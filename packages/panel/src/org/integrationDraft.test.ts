@@ -7,6 +7,7 @@ import {
   createOf,
   draftOf,
   draftProblems,
+  isChanged,
   isReady,
   isUnencrypted,
   updateOf,
@@ -114,5 +115,13 @@ describe("integration drafts", () => {
     expect(draftProblems({ ...registry, secret: "ghp token" }, "Access token").secret).toBe(
       "The access token cannot contain spaces.",
     );
+  });
+
+  it("sees no change in an untouched or only re-padded edit, so it is not saved", () => {
+    expect(isChanged(minio, draftOf(minio))).toBe(false);
+    expect(isChanged(minio, { ...draftOf(minio), name: " MinIO " })).toBe(false);
+    expect(isChanged(minio, { ...draftOf(minio), name: "NAS" })).toBe(true);
+    expect(isChanged(minio, { ...draftOf(minio), accessKeyId: "other" })).toBe(true);
+    expect(isChanged(minio, { ...draftOf(minio), secret: "new" })).toBe(true);
   });
 });

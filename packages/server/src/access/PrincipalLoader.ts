@@ -94,6 +94,10 @@ const RoleRow = Schema.Struct({
   ...LEVEL_COLUMNS,
 });
 const ScopeRow = Schema.Struct({ scope: Access.Scope });
+const InviteScopesRow = Schema.Struct({
+  scope: Access.Scope,
+  additional_scopes_json: Schema.fromJsonString(Schema.Array(Access.Scope)),
+});
 const encodeScopes = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 const placeOf = (row: typeof PlaceRow.Type): PermissionMatrix.Place | undefined => {
@@ -279,6 +283,10 @@ const heldOn = (role: Ids.RoleId, now: number) =>
       UNION
       SELECT scope FROM invite
       WHERE role_id = ${role} AND used_at IS NULL AND withdrawn_at IS NULL AND expires_at > ${now}
+      UNION
+      SELECT also.value FROM invite i, json_each(i.additional_scopes_json) also
+      WHERE i.role_id = ${role} AND i.used_at IS NULL AND i.withdrawn_at IS NULL
+        AND i.expires_at > ${now}
     `,
   ).pipe(Rows.all(ScopeRow), Effect.map(Arr.map((row) => row.scope)));
 
@@ -307,6 +315,7 @@ const targetScope = Effect.fn("PrincipalLoader.targetScope")(function* (targets:
 
 interface ResourceResolution {
   readonly scope?: Access.Scope | undefined;
+  readonly alsoScopes?: ReadonlyArray<Access.Scope> | undefined;
   readonly altScope?: Access.Scope | undefined;
   readonly origin?: Access.Scope | undefined;
   readonly role?: Ids.RoleId | undefined;
@@ -363,6 +372,22 @@ const resolveShareRevoke = Effect.fn("PrincipalLoader.resolveShareRevoke")(funct
   return { scope: row.scope, altScope: receiving };
 });
 
+/** An invite is withdrawn whole, so from every place it joins. */
+const resolveInviteWithdraw = Effect.fn("PrincipalLoader.resolveInviteWithdraw")(function* (
+  explicitScope: Access.Scope | undefined,
+  resource: string,
+): Effect.fn.Return<ResourceResolution | null, SqlError.SqlError, SqlClient.SqlClient> {
+  const sql = yield* SqlClient.SqlClient;
+  const found = yield* sql`
+    SELECT scope, additional_scopes_json FROM invite
+    WHERE id = ${resource} AND used_at IS NULL AND withdrawn_at IS NULL
+  `.pipe(Rows.all(InviteScopesRow));
+  const matched = matchScope(found, explicitScope);
+  return matched === null
+    ? null
+    : { ...matched, alsoScopes: Arr.flatMap(found, (row) => row.additional_scopes_json) };
+});
+
 type ResourceResolver = (
   targets: Access.Targets,
   explicitScope: Access.Scope | undefined,
@@ -386,14 +411,8 @@ const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolve
   "member.remove": scopedResolver((resource) =>
     SqlClient.SqlClient.use((sql) => sql`SELECT scope FROM membership WHERE id = ${resource}`),
   ),
-  "invite.withdraw": scopedResolver((resource) =>
-    SqlClient.SqlClient.use(
-      (sql) => sql`
-      SELECT scope FROM invite
-      WHERE id = ${resource} AND used_at IS NULL AND withdrawn_at IS NULL
-    `,
-    ),
-  ),
+  "invite.withdraw": (_targets, explicitScope, resource) =>
+    resolveInviteWithdraw(explicitScope, resource),
   "share.revoke": (_targets, explicitScope, resource) =>
     resolveShareRevoke(explicitScope, resource),
 };
@@ -567,14 +586,14 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   if (explicitScope === null) return undefined;
   const resolved = yield* resolveResource(action, targets, explicitScope);
   if (resolved === null) return undefined;
-  const { altScope, origin, role: roleId, scope } = resolved;
+  const { alsoScopes = [], altScope, origin, role: roleId, scope } = resolved;
   const role = roleId === undefined ? undefined : yield* roleOf(roleId);
   if (roleId !== undefined && role === undefined) return undefined;
   const wanted = yield* wantedOf(action, targets, scope, roleId, role, now);
   if (wanted === undefined) return undefined;
   const mounters = yield* mountersOf(targets.volume);
   const letIn = action === "person.resetPassword" ? yield* heldBy(targets.resource) : [];
-  const named = Arr.filter([scope, origin], (held) => held !== undefined);
+  const named = Arr.filter([scope, origin, ...alsoScopes], (held) => held !== undefined);
   const places = yield* resolvePlaces([
     ...named,
     ...(altScope === undefined ? [] : [altScope]),
@@ -594,6 +613,7 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   }
   const facts: PermissionMatrix.Facts = {
     place,
+    alsoPlaces: present(places, alsoScopes),
     altPlace,
     origin: origin === undefined ? undefined : places.get(origin),
     mounters: present(places, mounters),

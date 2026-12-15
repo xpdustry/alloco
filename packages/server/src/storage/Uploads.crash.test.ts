@@ -12,19 +12,13 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as Registries from "#catalog/Registries.ts";
-import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import * as EventBus from "#events/EventBus.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestCrash from "#ops/TestCrash.ts";
 import * as TestOps from "#ops/TestOps.ts";
@@ -33,18 +27,10 @@ import * as KeyRing from "#store/KeyRing.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as Files from "./Files.ts";
-import * as FileSteps from "./files/WorkerSteps.ts";
-import * as StorageLayer from "./StorageLayer.ts";
 import * as TestFiles from "./TestFiles.ts";
-import * as VolumeMounts from "./VolumeMounts.ts";
-import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as Volumes from "./Volumes.ts";
 
-const MiB = 1024 * 1024;
-const VOLUMES = "/srv/alloco/volumes";
+const { MiB, VOLUMES } = TestFiles;
 const STAGING = `${VOLUMES}/.uploads`;
-const WORKER = "alloco/alloco:1";
 const CAP = 64 * MiB;
 const PATH = "/data/world.zip";
 // A small part size exercises the exact same multi-chunk crash paths without hashing/copying 8 MiB per crash point.
@@ -66,32 +52,19 @@ type Machine = Layer.Success<typeof machine>;
 
 /** One boot of alloco on `directory` and `outside`, its host calls and commits counted by `crash`. */
 const boot = (directory: string, outside: Context.Context<Machine>, crash: TestCrash.Crash) =>
-  Files.layer({ volumesDir: VOLUMES, workerImage: WORKER, uploadChunkBytes: CHUNK_BYTES }).pipe(
-    Layer.provideMerge(
-      TestOps.operationRunner(
-        Effect.gen(function* () {
-          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
-          const helpers = yield* FileSteps.steps;
-          return { steps: { ...provisioner.steps, ...helpers } };
-        }),
+  TestFiles.services(
+    Secrets.layer.pipe(
+      Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
+      Layer.provideMerge(
+        Layer.effect(
+          CommitCoordinator,
+          Effect.map(CommitCoordinator, (commits) => crash.wrap("commit", commits)),
+        ),
       ),
+      Layer.provideMerge(TestStore.database(directory)),
     ),
-    // No NodeProbe here: the seccomp guard probe passed.
-    Layer.provideMerge(QuotaGuard.settled(true)),
-    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES })),
-    Layer.provideMerge(Registries.layer),
-    Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
-    Layer.provideMerge(Secrets.layer),
-    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(
-      Layer.effect(
-        CommitCoordinator,
-        Effect.map(CommitCoordinator, (commits) => crash.wrap("commit", commits)),
-      ),
-    ),
-    Layer.provideMerge(TestStore.database(directory)),
-    Layer.provideMerge(EventBus.layer()),
+    { uploadChunkBytes: CHUNK_BYTES },
+  ).pipe(
     Layer.provideMerge(
       Layer.succeedContext(
         Context.add(outside, Host, crash.wrap("host", Context.get(outside, Host))),
@@ -107,54 +80,10 @@ interface Scene {
 }
 
 /** A server mounting a prepared 64 MiB volume at `/data` on a node without quotas. */
-const arrange = Effect.gen(function* () {
-  const { admin, org } = yield* TestAccess.bootstrapped;
-  const project = yield* TestAccess.project(org, "games");
-  const unit = yield* TestAccess.unit(project, "paper");
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(
-    SqlClient.SqlClient.use((sql) =>
-      Effect.as(sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`, {
-        result: undefined,
-      }),
-    ),
-  );
-  const engine = yield* FakeEngineControl;
-  yield* engine.addImage(WORKER);
-  yield* Effect.flatMap(FakeHostControl, (host) => host.setQuotaUnavailable("no project quotas"));
-  const volumes = yield* Volumes.Volumes;
-  const created = yield* volumes.create(admin, project, {
-    name: "world",
-    capBytes: CAP,
-    ownerUid: 1000,
-    ownerGid: 1000,
-  });
-  const operationRunner = yield* OperationRunner;
-  const preparing = yield* VolumeProvisioner.prepare(admin, created, {
-    workerImage: WORKER,
-  });
-  yield* operationRunner.awaitOperation(preparing);
-  const volume = yield* commits.commit(
-    Effect.map(
-      VolumeMounts.attachMount({
-        unitId: unit,
-        volumeId: created.id,
-        target: "/data",
-        readOnly: false,
-        user: { uid: 1000, gid: 1000 },
-        shareGroupGid: null,
-      }),
-      (result) => ({ result }),
-    ),
-  );
-  const scene: Scene = {
-    admin,
-    unit,
-    volume: created.id,
-    directory: volume.allocation?.directory ?? "",
-  };
-  return scene;
-});
+const arrange = Effect.map(
+  TestFiles.arranged({ softQuota: true }),
+  ({ admin, unit, volume, directory }): Scene => ({ admin, unit, volume: volume.id, directory }),
+);
 
 /** The volume has exactly `bytes` free, as a walk of it finds. */
 const headroom = Effect.fn("headroom")(function* (directory: string, bytes: number) {

@@ -2,14 +2,16 @@ import { type ReactNode, useState } from "react";
 
 import { useOrgUsageIfReadable } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { same } from "../api/seen.ts";
 import { limitsDraftOf, limitsOf } from "../org/budget.ts";
 import { LimitSliders } from "../org/LimitSliders.tsx";
 import { processesProblem } from "../projects/limits.ts";
+import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { customized, ProcessAdvanced, TextArgs } from "./ProcessFields.tsx";
 import { processDraftOf, processEditProblem, processInput, shmProblem } from "./processText.ts";
-import { choicesFor, outsideLabel, sameOrder, toggled, type OrderedServer } from "./startOrder.ts";
+import { orderOptions, sameOrder, toggled, type OrderedServer } from "./startOrder.ts";
 import type { Edit } from "./unitSave.ts";
 import { SaveFooter, SaveNotice, useSeeded, useUnitSave, type UnitSave } from "./UnitSave.tsx";
 
@@ -84,7 +86,9 @@ export function LimitsDialog({
   const [draft, setDraft] = useSeeded(save, (basis) => limitsDraft(basis.limits));
   const limits = exactLimits(save.basis.limits, draft);
   const shm = shmProblem(save.basis.config?.process?.shmSizeBytes, limits.memoryMiB);
+  const retry = unit.config?.pendingRestartReasons.includes("limits_live_failed") === true;
   const valid =
+    (retry || !same(limits, save.original.limits)) &&
     limits.cpuMillis > 0 &&
     limits.memoryMiB > 0 &&
     shm === null &&
@@ -94,7 +98,9 @@ export function LimitsDialog({
     <EditDialog
       save={save}
       title="Edit resources"
-      description="No restart needed."
+      description={
+        retry ? "Save to retry applying these limits without restarting." : "No restart needed."
+      }
       valid={valid}
       edit={() => ({ limits })}
       onClose={onClose}
@@ -133,7 +139,7 @@ export function ProcessDialog({
       save={save}
       title="Edit process"
       description={`Applies when ${unit.name} next starts or restarts.`}
-      valid={input.image !== "" && problem === null}
+      valid={input.image !== "" && problem === null && !same(input, save.original.config?.process)}
       edit={() => ({ process: input })}
       onClose={onClose}
     >
@@ -169,14 +175,12 @@ export function ProcessDialog({
 export function StartOrderDialog({
   unit,
   servers,
-  outside,
   shared,
   outsideNames,
   onClose,
 }: {
   readonly unit: Unit;
   readonly servers: ReadonlyArray<OrderedServer>;
-  readonly outside: ReadonlyArray<string>;
   readonly shared: ReadonlySet<string>;
   readonly outsideNames: ReadonlyMap<string, string>;
   readonly onClose: () => void;
@@ -186,59 +190,69 @@ export function StartOrderDialog({
     save,
     (basis) => basis.startsAfter,
   );
-  const choices = choicesFor(servers, unit.id);
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
+  const choices = orderOptions(servers, save.basis, selected, shared, outsideNames);
+  const visible = choices.filter(({ name, project }) =>
+    `${project} ${name}`.toLowerCase().includes(needle),
+  );
   return (
     <EditDialog
       save={save}
       title="Edit start order"
-      description={`${unit.name} waits for these servers on its next start. No restart needed.`}
-      valid={!sameOrder(selected, save.basis.startsAfter)}
+      description="Wait for these servers on the next start. If a readiness check times out, startup continues."
+      valid={!sameOrder(selected, save.original.startsAfter)}
       edit={() => ({ startsAfter: [...selected] })}
       onClose={onClose}
     >
-      {choices.length === 0 && outside.length === 0 ? (
-        <p className="text-sm text-muted-foreground sm:col-span-3">
-          No other servers in this organisation.
-        </p>
+      {choices.length === 0 ? (
+        <p className="text-sm text-muted-foreground sm:col-span-3">No other servers available.</p>
       ) : (
-        <ul aria-label="Starts after" className="flex flex-col gap-2.5 sm:col-span-3">
-          {outside.map((id) => (
-            <li key={id} className="flex items-center justify-between gap-3">
-              <Checkbox
-                label={
-                  <span className="truncate font-medium">
-                    {outsideLabel(id, outsideNames.get(id), shared.has(id))}
-                  </span>
-                }
-                checked={selected.includes(id)}
-                onCheckedChange={() => setSelected(toggled(selected, id))}
-              />
-              <span className="shrink-0 text-xs text-muted-foreground">
-                {shared.has(id) ? "Shared with this organisation" : "Outside this organisation"}
-              </span>
-            </li>
-          ))}
-          {choices.map(({ server, loops }) => (
-            <li key={server.id} className="flex items-center justify-between gap-3">
-              <Checkbox
-                label={
-                  <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="truncate font-medium">{server.name}</span>
-                    <span className="truncate text-xs text-muted-foreground">{server.project}</span>
-                  </span>
-                }
-                checked={selected.includes(server.id)}
-                disabled={loops && !selected.includes(server.id)}
-                onCheckedChange={() => setSelected(toggled(selected, server.id))}
-              />
-              {loops ? (
-                <span className="shrink-0 text-xs text-muted-foreground">
-                  Already waits for {unit.name}
-                </span>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        <div className="flex min-w-0 flex-col gap-2 sm:col-span-3">
+          <div className="flex min-w-0 items-center gap-3">
+            <Input
+              type="search"
+              aria-label="Find a server or project"
+              placeholder="Find server…"
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+            />
+            <span className="shrink-0 text-xs text-muted-foreground tabular-nums" role="status">
+              {selected.length} selected
+            </span>
+          </div>
+          <ul
+            aria-label="Wait for"
+            className={cn("max-h-80 overflow-y-auto", choices.length > 8 && "h-80")}
+          >
+            {visible.map(({ id, name, project, loops }) => (
+              <li key={id}>
+                <Checkbox
+                  className="flex w-full rounded-md p-2 hover:bg-muted pointer-coarse:py-3"
+                  label={
+                    <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 wrap-anywhere">
+                      <span className="font-medium">{name}</span>
+                      {project ? (
+                        <span className="text-xs text-muted-foreground">{project}</span>
+                      ) : null}
+                      {loops ? (
+                        <span className="ml-auto text-xs text-muted-foreground">
+                          Already waits for {unit.name}
+                        </span>
+                      ) : null}
+                    </span>
+                  }
+                  checked={selected.includes(id)}
+                  disabled={loops && !selected.includes(id)}
+                  onCheckedChange={() => setSelected(toggled(selected, id))}
+                />
+              </li>
+            ))}
+            {visible.length === 0 ? (
+              <li className="p-4 text-center text-sm text-muted-foreground">No matching servers</li>
+            ) : null}
+          </ul>
+        </div>
       )}
     </EditDialog>
   );

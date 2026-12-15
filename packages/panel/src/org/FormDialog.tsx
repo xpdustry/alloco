@@ -1,10 +1,9 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 
 import { ALLOWED, type Capability } from "../api/capabilities.ts";
-import { Button } from "../ui/Button.tsx";
-import { Dialog } from "../ui/Dialog.tsx";
+import { FormSurface } from "../ui/FormSurface.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { FormProblem } from "../ui/ProblemBanner.tsx";
 
 const OPEN: Capability = ALLOWED;
 
@@ -20,6 +19,7 @@ export function FormDialog({
   side = "center",
   onSubmit,
   onClose,
+  confirmClose,
   children,
 }: {
   readonly title: string;
@@ -34,59 +34,44 @@ export function FormDialog({
   readonly side?: "center" | "wide";
   readonly onSubmit: () => void;
   readonly onClose: () => void;
+  readonly confirmClose?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   const formId = useId();
-  const problem = useRef<HTMLDivElement>(null);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls the banner's DOM node into view: on a phone the fields push a new refusal below the fold
-  useEffect(() => {
-    if (error !== null && error !== undefined) {
-      problem.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    }
-  }, [error]);
   const submit = gate.allowed && blocked !== null ? { allowed: false, reason: blocked } : gate;
-  const close = () => {
-    if (!pending) onClose();
-  };
   return (
-    <Dialog
-      open
-      dismissible={!pending}
-      onClose={close}
+    <FormSurface
+      pending={pending}
+      onClose={onClose}
+      confirmClose={confirmClose}
       title={title}
       description={description}
       side={side}
-      footer={
-        <>
-          <Button variant="ghost" disabled={pending} onClick={close}>
-            Cancel
-          </Button>
-          <GatedButton
-            gate={submit}
-            variant="default"
-            type="submit"
-            form={formId}
-            loading={pending}
-            disabled={!ready}
-          >
-            {submitLabel}
-          </GatedButton>
-        </>
+      action={
+        <GatedButton
+          className="touch-target"
+          gate={submit}
+          variant="default"
+          type="submit"
+          form={formId}
+          loading={pending}
+          disabled={!ready}
+        >
+          {submitLabel}
+        </GatedButton>
       }
     >
       <form
         id={formId}
-        className="grid gap-4"
+        className="grid grid-cols-1 gap-4"
         onSubmit={(event) => {
           event.preventDefault();
           if (ready && submit.allowed) onSubmit();
         }}
       >
         {children}
-        <div ref={problem} className="empty:hidden">
-          <ProblemBanner error={error} />
-        </div>
+        <FormProblem error={error} />
       </form>
-    </Dialog>
+    </FormSurface>
   );
 }

@@ -15,12 +15,13 @@ import {
   withBuild,
   withPreset,
   withRecipe,
+  withImage,
   newMount,
   recipeValueProblem,
   type Draft,
   type MountDraft,
 } from "./newServerDraft.ts";
-import { budgetOf } from "./newServerSummary.ts";
+import { budgetOf, summaryOf } from "./newServerSummary.ts";
 import { recipeFactsOf, recipeHintOf, recipeOwnerOf } from "./recipeFacts.ts";
 
 const NO_PORTS = { ranges: [], claims: [] };
@@ -126,6 +127,39 @@ describe("a new server's create request", () => {
     });
   });
 
+  it("sends a saved build back to Source once its image is no longer available", () => {
+    const draft = withBuild(EMPTY, { id: "bld_1", repository: "https://github.com/acme/web.git" });
+    const removed = { ...NO_PORTS, deployable: ["bld_2"] };
+    expect(reachableStep(draft, removed)).toBe(0);
+    expect(createOf(draft, removed)).toBe("This build is unavailable. Choose another source.");
+    expect(createOf(draft, { ...NO_PORTS, deployable: ["bld_1"] })).toMatchObject({
+      process: { buildId: "bld_1" },
+    });
+  });
+
+  it("masks secret install switches and lists each dependency separately in Review", () => {
+    const facts = recipeFactsOf("variables:\n  SWITCH: { type: boolean, secret: true }");
+    const rows = summaryOf(
+      {
+        ...withRecipe(EMPTY, "rrv_1", facts, NO_PORTS),
+        values: { SWITCH: "true" },
+        startsAfter: ["unt_1", "unt_2"],
+      },
+      {
+        recipe: "Test",
+        build: undefined,
+        names: new Map([
+          ["unt_1", "game / db"],
+          ["unt_2", "site / db"],
+        ]),
+        variables: facts.variables,
+        installs: false,
+      },
+    );
+    expect(rows).toContainEqual(expect.objectContaining({ label: "SWITCH", value: "(secret)" }));
+    expect(rows).toContainEqual({ label: "Wait for", mono: false, value: "game / db\nsite / db" });
+  });
+
   it("runs a Git build's image, never an image name", () => {
     const draft = withBuild(EMPTY, { id: "bld_1", repository: "https://github.com/acme/web.git" });
     expect(createOf(draft, NO_PORTS)).toMatchObject({ name: "web", process: { buildId: "bld_1" } });
@@ -227,9 +261,18 @@ describe("a recipe's YAML", () => {
       },
     ]);
     expect(facts.volumes).toEqual([{ name: "data", target: "/data", sizeGiB: 10 }]);
-    expect(facts.ports).toEqual([{ containerPort: 25565, protocol: "tcp" }]);
-    expect(facts.limits).toEqual({ cpuMillis: 2000, memoryMiB: 4096 });
+    expect(facts.ports).toEqual([{ name: "game", containerPort: 25565, protocol: "tcp" }]);
+    expect(facts.limits).toEqual({ cpuMillis: 2000, memoryMiB: 4096, pidsLimit: null });
     expect(facts.installs).toBe(true);
+  });
+
+  it("uses the recipe's process limit, capped like the node, and resets it on a switch", () => {
+    const limits = (count: number) => recipeFactsOf(`limits: { pidsLimit: ${count} }`);
+    const first = withRecipe(EMPTY, "one", limits(768), NO_PORTS);
+    expect(first.processes).toBe("768");
+    expect(withRecipe(first, "two", limits(8192), NO_PORTS).processes).toBe("4096");
+    expect(withRecipe(first, "three", recipeFactsOf(PAPER), NO_PORTS).processes).toBe("512");
+    expect(withImage(first).processes).toBe("512");
   });
 
   it("reads types as declared, never from a description or default", () => {
@@ -263,7 +306,7 @@ describe("a recipe's YAML", () => {
       variables: [],
       volumes: [],
       ports: [],
-      limits: { cpuMillis: null, memoryMiB: null },
+      limits: { cpuMillis: null, memoryMiB: null, pidsLimit: null },
       owner: null,
       installs: false,
     };

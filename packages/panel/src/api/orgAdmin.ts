@@ -2,7 +2,7 @@
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
-import { api, dropListed, read, send, useAction, type Schemas } from "./client.ts";
+import { api, dropListed, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
 
@@ -76,11 +76,9 @@ export const useSetRecipePolicy = (org: string) =>
   );
 
 export const membershipsQuery = (scope: string) =>
-  queryOptions({
-    queryKey: keys.memberships(scope),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/memberships", { params: { query: { scope } }, signal })),
-  });
+  readQuery(keys.memberships(scope), (signal) =>
+    api.GET("/v1/memberships", { params: { query: { scope } }, signal }),
+  );
 
 const RIGHTS = [roots.memberships, roots.roles, roots.checks, roots.people] as const;
 
@@ -127,15 +125,11 @@ export const useRemoveMembership = () =>
 const ON_NODE = "node";
 
 export const invitesQuery = (home: string) =>
-  queryOptions({
-    queryKey: keys.invites(home),
-    queryFn: ({ signal }) =>
-      read(
-        home === ON_NODE
-          ? api.GET("/v1/node/invites", { signal })
-          : api.GET("/v1/orgs/{orgId}/invites", { params: { path: { orgId: home } }, signal }),
-      ),
-  });
+  readQuery(keys.invites(home), (signal) =>
+    home === ON_NODE
+      ? api.GET("/v1/node/invites", { signal })
+      : api.GET("/v1/orgs/{orgId}/invites", { params: { path: { orgId: home } }, signal }),
+  );
 
 /** Returns the one-time invite code once; the node stores only its hash. */
 export const useCreateInvite = (home: string) =>
@@ -214,11 +208,9 @@ export const useDeleteRole = (home: string) =>
   );
 
 export const integrationsQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.integrations(org),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/orgs/{orgId}/integrations", { params: { path: { orgId: org } }, signal })),
-  });
+  readQuery(keys.integrations(org), (signal) =>
+    api.GET("/v1/orgs/{orgId}/integrations", { params: { path: { orgId: org } }, signal }),
+  );
 
 export const useCreateIntegration = (org: string) =>
   useAction(
@@ -266,11 +258,9 @@ export const useDeleteIntegration = (org: string) =>
   );
 
 export const recipeQuery = (recipe: string) =>
-  queryOptions({
-    queryKey: keys.recipe(recipe),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/recipes/{recipeId}", { params: { path: { recipeId: recipe } }, signal })),
-  });
+  readQuery(keys.recipe(recipe), (signal) =>
+    api.GET("/v1/recipes/{recipeId}", { params: { path: { recipeId: recipe } }, signal }),
+  );
 
 export const recipeRevisionsQuery = (recipe: string) =>
   infiniteQueryOptions({

@@ -16,6 +16,7 @@ import {
 import { useEffect, useSyncExternalStore } from "react";
 
 import { toast } from "../ui/Toaster.tsx";
+import { STALE_MS } from "../units/freshness.ts";
 import { type BuildWatch, pageBuild } from "./build.ts";
 import type { Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
@@ -80,9 +81,32 @@ let latest: ReadonlyMap<string, Sample> = new Map();
 let histories: ReadonlyMap<string, ReadonlyArray<Sample>> = new Map();
 const latestListeners = new Set<() => void>();
 
+const expiries = new Map<string, ReturnType<typeof setTimeout>>();
+
+// Expire the live views together, using arrival time so clock skew cannot hide fresh readings.
+// The unit's historical metrics remain in the query cache.
+const expireSample = (unit: string) => {
+  expiries.delete(unit);
+  const remaining = new Map(latest);
+  const runs = new Map(histories);
+  remaining.delete(unit);
+  runs.delete(unit);
+  latest = remaining;
+  histories = runs;
+  for (const notify of latestListeners) notify();
+};
+
 const pushSample = (client: QueryClient, unit: string, sample: Sample) => {
+  const previous = histories.get(unit) ?? NO_HISTORY;
+  const next = appendSample(previous, sample);
+  if (next === previous) return;
+  clearTimeout(expiries.get(unit));
+  expiries.set(
+    unit,
+    setTimeout(() => expireSample(unit), STALE_MS),
+  );
   latest = new Map(latest).set(unit, sample);
-  histories = new Map(histories).set(unit, appendSample(histories.get(unit) ?? NO_HISTORY, sample));
+  histories = new Map(histories).set(unit, next);
   for (const notify of latestListeners) notify();
   client.setQueryData(keys.metrics(unit), (old: Schemas["UnitMetricsSnapshot"] | undefined) =>
     old === undefined

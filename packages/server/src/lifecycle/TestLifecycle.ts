@@ -1,6 +1,7 @@
 /** Full fake-node harness up through `lifecycle/` (temp SQLite, `FakeEngine`, `FakeHost`, fake Caddy). */
 import { Ownership, Access, Ids, type System } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
+import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -36,6 +37,7 @@ import { Host } from "#host/Host.ts";
 import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { silent } from "#observability/Logger.ts";
 import { StepFailed } from "#ops/Errors.ts";
+import { writeCheckpoint } from "#ops/Journal.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
@@ -221,43 +223,48 @@ export const engineHost = (cpus: number, memoryMiB: number) =>
 
 const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
 
-export const desire = Effect.fn("TestLifecycle.desire")(function* (
+export const SPEC: ContainerSpec.UnitSpec = {
+  image: "registry.example/paper:1.21",
+  user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+  cmd: ["java", "-jar", "paper.jar"],
+  workingDir: "/data",
+  console: true,
+  stopGraceSeconds: 30,
+};
+
+export const desireSpec = Effect.fn("TestLifecycle.desireSpec")(function* (
   unitId: Ids.UnitId,
-  recipeRevision: Ids.RecipeRevisionId | null = null,
-  readiness?: ContainerSpec.UnitSpec["readiness"],
+  spec = SPEC,
+  revision: Ids.RecipeRevisionId | null = null,
 ) {
   const id = yield* Ids.make("spc");
-  const json = yield* Effect.orDie(
-    encodeSpec({
-      image: "registry.example/paper:1.21",
-      user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-      cmd: ["java", "-jar", "paper.jar"],
-      workingDir: "/data",
-      console: true,
-      stopGraceSeconds: 30,
-      ...(readiness === undefined ? {} : { readiness }),
-    }),
-  );
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(
+  const json = yield* Effect.orDie(encodeSpec(spec));
+  yield* TestStore.write(
     SqlClient.SqlClient.use((sql) =>
-      Effect.as(
-        Effect.andThen(
-          sql`
+      Effect.andThen(
+        sql`
           INSERT INTO effective_spec
-            (id, unit_id, image_ref, image_digest, spec_json, hash, recipe_revision_id,
-              created_at)
-          VALUES (${id}, ${unitId}, 'registry.example/paper:1.21', ${IMAGE}, ${json},
-            ${`hash-${id}`},
-            ${recipeRevision}, 0)
+            (id, unit_id, image_ref, image_digest, spec_json, hash, recipe_revision_id, created_at)
+          VALUES (${id}, ${unitId}, ${spec.image}, ${IMAGE}, ${json}, ${`hash-${id}`}, ${revision}, 0)
         `,
-          sql`UPDATE unit SET desired_spec_id = ${id} WHERE id = ${unitId}`,
-        ),
-        { result: undefined },
+        sql`UPDATE unit SET desired_spec_id = ${id} WHERE id = ${unitId}`,
       ),
     ),
   );
+  return id;
 });
+
+export const desire = (
+  unitId: Ids.UnitId,
+  recipeRevision: Ids.RecipeRevisionId | null = null,
+  readiness?: ContainerSpec.UnitSpec["readiness"],
+) => desireSpec(unitId, readiness === undefined ? SPEC : { ...SPEC, readiness }, recipeRevision);
+
+export const expectValue = <A, E, R>(
+  read: Effect.Effect<A, E, R>,
+  expected: NoInfer<A>,
+  message?: string,
+) => Effect.map(read, (actual) => assert.deepStrictEqual(actual, expected, message));
 
 const startSettings = Effect.fn("TestLifecycle.startSettings")(function* (
   edit: Partial<System.StartSettings>,
@@ -307,6 +314,20 @@ const preparedState = (
     permissions: "skipped",
   }));
 
+export const prepareVolume = Effect.fn("TestLifecycle.prepareVolume")(function* (
+  volume: VolumeRows.VolumeRecord,
+  prepared: boolean = true,
+) {
+  const directory = volume.allocation?.directory ?? "";
+  const host = yield* FakeHostControl;
+  yield* host.addDirectory(directory);
+  if (volume.allocation !== null) {
+    const done = prepared ? yield* preparedState(volume.id) : { directory: true };
+    yield* TestStore.write(VolumeRows.recordPreparation(volume.allocation.id, done));
+  }
+  return directory;
+});
+
 export const mount = Effect.fn("TestLifecycle.mount")(function* (
   unitId: Ids.UnitId,
   volumeId: Ids.VolumeId,
@@ -326,16 +347,7 @@ export const mount = Effect.fn("TestLifecycle.mount")(function* (
       (attached) => ({ result: attached }),
     ),
   );
-  const host = yield* FakeHostControl;
-  yield* host.addDirectory(volume.allocation?.directory ?? "");
-  if (volume.allocation !== null) {
-    const allocationId = volume.allocation.id;
-    const done = yield* preparedState(volumeId);
-    yield* commits.commit(
-      Effect.as(VolumeRows.recordPreparation(allocationId, done), { result: undefined }),
-    );
-  }
-  return volume.allocation?.directory ?? "";
+  return yield* prepareVolume(volume);
 });
 
 export const holds = Effect.fn("TestLifecycle.holds")(function* (
@@ -344,17 +356,8 @@ export const holds = Effect.fn("TestLifecycle.holds")(function* (
 ) {
   const readDb = yield* ReadDb;
   const volume = yield* readDb.read(VolumeRows.fetchVolume(volumeId));
-  const directory = volume.allocation?.directory ?? "";
+  const directory = yield* prepareVolume(volume);
   const host = yield* FakeHostControl;
-  yield* host.addDirectory(directory);
-  if (volume.allocation !== null) {
-    const allocationId = volume.allocation.id;
-    const commits = yield* CommitCoordinator;
-    const done = yield* preparedState(volumeId);
-    yield* commits.commit(
-      Effect.as(VolumeRows.recordPreparation(allocationId, done), { result: undefined }),
-    );
-  }
   yield* host.setUsage(directory, { bytesUsed, inodesUsed: 1 });
   yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
   return directory;
@@ -396,6 +399,20 @@ export const stuckOperation = Effect.fn("TestLifecycle.stuckOperation")(function
   yield* operationRunner.awaitOperation(id);
   return id;
 });
+
+/** Give the stuck test operation a finished worker without running a container. */
+export const recordWorkerLog = (operation: Ids.OperationId, logs: string) =>
+  CommitCoordinator.use((commits) =>
+    commits.commit(
+      Effect.as(
+        writeCheckpoint(operation, 0, {
+          input: null,
+          worker: { phase: "exited", containerId: ContainerId.make("worker"), exitCode: 0, logs },
+        }),
+        { result: undefined },
+      ),
+    ),
+  );
 
 export type Container = ContainerId;
 

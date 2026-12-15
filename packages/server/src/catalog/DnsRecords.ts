@@ -11,7 +11,7 @@
  */
 import * as NodeNet from "node:net";
 
-import { Access, type Events, Ids } from "@alloco/contract";
+import { Access, type Events, Gateway, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -41,9 +41,8 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
+import * as Hostnames from "./Hostnames.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
-
-export type DnsState = "pending" | "synced" | "conflict" | "failed";
 
 interface Shape {
   /** Queues a pass after a short quiet period; coalesces with one already queued. */
@@ -69,11 +68,9 @@ const RETRY_AFTER_MS = 60_000;
 const VERIFICATION_LABEL = "_alloco-verify";
 const VERIFICATION_PREFIX = "alloco-verify=";
 
-const withoutWildcard = (hostname: string) => hostname.replace(/^\*\./u, "");
-
 /** Verification TXT record name and value shared with `Domains` ownership checks. */
 export const verificationOf = (hostname: string, token: string) => ({
-  name: `${VERIFICATION_LABEL}.${withoutWildcard(hostname)}`,
+  name: `${VERIFICATION_LABEL}.${Hostnames.withoutWildcard(hostname)}`,
   value: `${VERIFICATION_PREFIX}${token}`,
 });
 
@@ -92,8 +89,6 @@ const madeFor = (
       candidate.comment === markerOf(row.id),
   );
 
-const DnsStateSchema = Schema.Literals(["pending", "synced", "conflict", "failed"]);
-
 /** `verification_token` is `NULL` exactly on a `direct` claim, which has no TXT record. */
 const OwnerRow = Schema.Struct({
   id: Ids.DomainClaimId,
@@ -103,7 +98,7 @@ const OwnerRow = Schema.Struct({
   integration_id: Ids.IntegrationId,
   proxied: Schema.Literals([0, 1]),
   waiting: Schema.Literals([0, 1]),
-  dns_state: DnsStateSchema,
+  dns_state: Gateway.DnsState,
   dns_detail: Schema.NullOr(Schema.String),
 });
 
@@ -147,7 +142,7 @@ interface Owner {
   readonly proxied: boolean;
   /** A `direct` claim whose zone Cloudflare has not been seen to call active: its records wait. */
   readonly waiting: boolean;
-  readonly state: DnsState;
+  readonly state: Gateway.DnsState;
   readonly detail: string | null;
   readonly wanted: ReadonlyArray<Wanted>;
   /** Why some of its records cannot exist yet, reported as `failed` once the rest converge. */
@@ -635,7 +630,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
   /** Drops `settled` when the domain's provisioning moved since the pass read it: its change woke the next. */
   const recordState = Effect.fn("DnsRecords.recordState")(function* (
     owner: Owner,
-    settled: { readonly state: DnsState; readonly detail: string | null },
+    settled: Gateway.DnsProvisioning,
   ) {
     yield* authorizer.runSystem(
       `DNS records ${settled.state}`,
@@ -744,7 +739,7 @@ const domainChanged = (
 const settle = (
   owner: Owner,
   outcomes: ReadonlyArray<Outcome>,
-): { readonly state: DnsState; readonly detail: string | null } | undefined => {
+): Gateway.DnsProvisioning | undefined => {
   if (outcomes.includes("skipped")) return undefined;
   const refusals = Arr.filter(
     outcomes,

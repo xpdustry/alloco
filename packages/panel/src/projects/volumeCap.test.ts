@@ -48,6 +48,13 @@ describe("what keeps a new disk limit from saving", () => {
     expect(capProblem(Bytes.GiB, Bytes.GiB)).toBeNull();
     expect(capProblem(Bytes.GiB, undefined)).toBeNull();
   });
+
+  it("checks the file count even when the bytes fit", () => {
+    expect(capProblem(8 * Bytes.MiB, 0, 1024)).toBeNull();
+    expect(capProblem(8 * Bytes.MiB, 0, 1025)).toContain("allows 1,024");
+    expect(capProblem(Bytes.GiB, 0, 65537)).toContain("allows 65,536");
+    expect(capProblem(2 * Bytes.GiB, 0, 65537)).toBeNull();
+  });
 });
 
 describe("a volume's owner", () => {

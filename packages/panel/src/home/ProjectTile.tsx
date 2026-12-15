@@ -1,4 +1,3 @@
-import { Bytes } from "@alloco/contract/pure";
 import { Pin } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
@@ -15,8 +14,15 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import type { DotTone } from "../ui/StatusDot.tsx";
-import { cpuFigure, Total } from "../ui/Usage.tsx";
-import { isActive, stateView } from "../units/UnitState.tsx";
+import { cpuFigure, cores, Total, usageValueTone } from "../ui/Usage.tsx";
+import {
+  formatMemory,
+  formatPair,
+  pulseOf,
+  shareOf,
+  type ProjectPulse,
+} from "../units/telemetry.ts";
+import { isRunning, needsAttention, unitView } from "../units/UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 type Sample = Schemas["MetricSample"];
@@ -27,44 +33,26 @@ export interface Summary {
   readonly read: RemoteData<ReadonlyArray<Unit>>["state"];
   readonly failure: Failure | null;
   readonly running: number;
-  readonly cpu: { readonly used: number; readonly held: number };
-  readonly mem: { readonly used: number; readonly held: number };
+  readonly pulse: ProjectPulse;
 }
-
-/** Ignores metric samples from previous runs. */
-const sampleOf = (unit: Unit, samples: ReadonlyMap<string, Sample>) => {
-  const sample = samples.get(unit.id);
-  return sample !== undefined && isActive(unit.observedState) && sample.runId === unit.runtime.runId
-    ? sample
-    : undefined;
-};
 
 export const summarise = (
   project: Schemas["Project"],
   read: RemoteData<ReadonlyArray<Unit>>,
-  samples: ReadonlyMap<string, Sample>,
+  samples: ReadonlyMap<string, ReadonlyArray<Sample>>,
 ): Summary => {
   const units = answered(read) ? read.data : [];
-  const on = units.filter((unit) => isActive(unit.observedState));
-  const sum = (pick: (unit: Unit) => number) => on.reduce((total, unit) => total + pick(unit), 0);
   return {
     project,
     units,
     read: read.state,
     failure: read.state === "failed" ? { error: read.error, retry: read.retry } : null,
-    running: units.filter((unit) => unit.observedState === "running").length,
-    cpu: {
-      used: sum((unit) => sampleOf(unit, samples)?.cpuCores ?? 0),
-      held: sum((unit) => unit.limits.cpuMillis / 1000),
-    },
-    mem: {
-      used: sum((unit) => sampleOf(unit, samples)?.memoryBytes ?? 0),
-      held: sum((unit) => unit.limits.memoryMiB * Bytes.MiB),
-    },
+    running: units.filter(isRunning).length,
+    pulse: pulseOf(units, samples),
   };
 };
 
-function Highlight({ text, needle }: { readonly text: string; readonly needle: string }) {
+export function Highlight({ text, needle }: { readonly text: string; readonly needle: string }) {
   const at = needle === "" ? -1 : text.toLowerCase().indexOf(needle);
   if (at < 0) return text;
   return (
@@ -78,8 +66,8 @@ function Highlight({ text, needle }: { readonly text: string; readonly needle: s
   );
 }
 
-const SEGMENT: Readonly<Record<DotTone, string>> = {
-  ok: "bg-success",
+export const SEGMENT: Readonly<Record<DotTone, string>> = {
+  ok: "bg-success-foreground/75",
   busy: "animate-pulse bg-info motion-reduce:animate-none",
   idle: "bg-muted-foreground/35",
   danger: "bg-destructive",
@@ -96,27 +84,28 @@ function HealthBar({
   readonly only: ReadonlySet<string> | undefined;
 }) {
   return (
-    <div
-      className="flex h-3 gap-0.5 [&>span:first-child>a]:rounded-l-md [&>span:last-child>a]:rounded-r-md"
-      role="list"
-      aria-label="Servers"
-    >
+    <div className="grid grid-health gap-x-0.5" role="list" aria-label="Servers">
       {units.map((unit) => {
-        const view = stateView(unit.observedState);
+        const view = unitView(unit);
         return (
-          <span key={unit.id} role="listitem" className="flex min-w-2 flex-1">
+          <span key={unit.id} role="listitem">
             <Tooltip>
               <TooltipTrigger
                 render={
                   <Link
                     to={paths.server(org, unit.id)}
                     aria-label={`${unit.name}, ${view.label}`}
-                    className={cn(
-                      "w-full rounded-xs focus-ring transition hover:scale-y-125",
-                      SEGMENT[view.tone],
-                      only !== undefined && !only.has(unit.id) && "opacity-20",
-                    )}
-                  />
+                    className="group/server flex h-6 items-center rounded-sm focus-ring"
+                  >
+                    <span
+                      data-health={view.tone}
+                      className={cn(
+                        "h-2 w-full rounded-xs transition-transform group-hover/server:scale-y-125 motion-reduce:transition-none",
+                        SEGMENT[view.tone],
+                        only !== undefined && !only.has(unit.id) && "opacity-20",
+                      )}
+                    />
+                  </Link>
                 }
               />
               <TooltipContent>
@@ -139,6 +128,7 @@ function TileBody({
   readonly summary: Summary;
   readonly only: ReadonlySet<string> | undefined;
 }) {
+  const { cpu, memory, active, reporting } = summary.pulse;
   if (summary.failure !== null) {
     return (
       <ProblemBanner
@@ -155,12 +145,80 @@ function TileBody({
   return (
     <>
       <HealthBar org={org} units={summary.units} only={only} />
-      <div className="mt-auto grid gap-x-3 gap-y-2 pt-2 @[19rem]/tile:grid-cols-2">
-        <Total label="CPU" used={summary.cpu.used} held={summary.cpu.held} format={cpuFigure} />
-        <Total label="MEM" used={summary.mem.used} held={summary.mem.held} format={Bytes.format} />
-      </div>
+      {active > 0 && reporting === 0 ? (
+        <p className="mt-2 text-xs text-muted-foreground">Waiting for metrics…</p>
+      ) : (
+        <div className="mt-auto grid grid-cols-2 gap-4 pt-1">
+          <Total
+            label="CPU"
+            used={cpu.used}
+            held={cpu.held}
+            detail={`${cpuFigure(cpu.used)} / ${cores(cpu.held)}`}
+          />
+          <Total
+            label="Memory"
+            used={memory.used}
+            held={memory.held}
+            detail={formatPair(formatMemory(memory.used), formatMemory(memory.held))}
+          />
+        </div>
+      )}
     </>
   );
+}
+
+const PROJECT_TILE_ICON = "size-8 rounded-lg ring-1 ring-current/15 ring-inset";
+
+const attentionTone = (units: ReadonlyArray<Unit>): "danger" | "warn" | null => {
+  let warn = false;
+  for (const unit of units) {
+    if (!needsAttention(unit)) continue;
+    if (unitView(unit).tone === "danger") return "danger";
+    warn = true;
+  }
+  return warn ? "warn" : null;
+};
+
+function CountLabel({
+  summary,
+  tone,
+}: {
+  readonly summary: Summary;
+  readonly tone: "danger" | "warn" | null;
+}) {
+  const { units, pulse } = summary;
+  if (pulse.reporting > 0 && pulse.reporting < pulse.active) {
+    return (
+      <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+        {pulse.reporting}/{pulse.active} reporting
+      </span>
+    );
+  }
+  if (units.length === 0) return null;
+  return (
+    <span
+      className={cn(
+        "shrink-0 font-mono text-xs tabular-nums",
+        tone === "danger"
+          ? "text-destructive-foreground"
+          : tone === "warn"
+            ? "text-warning-foreground"
+            : "text-muted-foreground",
+      )}
+    >
+      {summary.running}/{units.length}
+    </span>
+  );
+}
+
+interface ProjectTileProps {
+  readonly org: string;
+  readonly summary: Summary;
+  readonly needle: string;
+  readonly only: ReadonlySet<string> | undefined;
+  readonly look: Look;
+  readonly pinned: boolean;
+  readonly onTogglePin: () => void;
 }
 
 export function ProjectTile({
@@ -171,26 +229,28 @@ export function ProjectTile({
   look,
   pinned,
   onTogglePin,
-}: {
-  readonly org: string;
-  readonly summary: Summary;
-  readonly needle: string;
-  readonly only: ReadonlySet<string> | undefined;
-  readonly look: Look;
-  readonly pinned: boolean;
-  readonly onTogglePin: () => void;
-}) {
+}: ProjectTileProps) {
   const { project, units } = summary;
+  const tone = attentionTone(units);
   return (
-    <Card>
-      <div className="relative flex min-h-14 items-center gap-2.5 border-b py-2 pr-2.5 pl-3 transition-colors hover:bg-muted/50 has-[a:focus-visible]:ring-3 has-[a:focus-visible]:ring-ring/35 has-[a:focus-visible]:ring-inset">
-        <ProjectIcon look={look} />
+    <Card
+      className={cn(
+        "min-w-0 px-4 py-3.5 transition-colors",
+        tone === "danger"
+          ? "ring-destructive/35 hover:ring-destructive/50"
+          : tone === "warn"
+            ? "ring-warning/35 hover:ring-warning/50"
+            : "hover:ring-foreground/20",
+      )}
+    >
+      <div className="relative flex items-center gap-2.5">
+        <ProjectIcon look={look} className={PROJECT_TILE_ICON} />
         <Tooltip>
           <TooltipTrigger
             render={
               <Link
                 to={paths.project(org, project.id)}
-                className="min-w-0 flex-1 truncate text-sm font-medium outline-none after:absolute after:inset-0"
+                className="min-w-0 flex-1 truncate text-base font-semibold tracking-heading outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
               />
             }
           >
@@ -201,15 +261,10 @@ export function ProjectTile({
         {pinned ? (
           <Pin aria-label="Pinned" role="img" className="size-3.5 shrink-0 text-muted-foreground" />
         ) : null}
-        {units.length > 0 ? (
-          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-            {summary.running}/{units.length}
-          </span>
-        ) : null}
+        <CountLabel summary={summary} tone={tone} />
         <ProjectMenu
           org={org}
           project={project}
-          look={look}
           pinned={pinned}
           onTogglePin={onTogglePin}
           align="end"
@@ -223,9 +278,130 @@ export function ProjectTile({
           }
         />
       </div>
-      <div className="@container/tile flex flex-1 flex-col gap-2 p-3">
+      <div className="flex min-h-20 flex-1 flex-col pt-1.5">
         <TileBody org={org} summary={summary} only={only} />
       </div>
     </Card>
+  );
+}
+
+function RowReadings({ summary }: { readonly summary: Summary }) {
+  const { pulse, units } = summary;
+  if (summary.failure !== null || summary.read === "loading" || units.length === 0)
+    return <span className="col-span-2 text-muted-foreground">–</span>;
+  if (pulse.active > 0 && pulse.reporting === 0)
+    return <span className="col-span-2 font-sans text-muted-foreground">Waiting…</span>;
+  return (
+    <>
+      {(
+        [
+          ["CPU", pulse.cpu],
+          ["Memory", pulse.memory],
+        ] as const
+      ).map(([label, part]) => {
+        const value = part.held > 0 ? shareOf(part) : null;
+        return (
+          <span
+            key={label}
+            className={value === null ? "text-muted-foreground" : usageValueTone(value)}
+          >
+            <span className="sr-only">{label} </span>
+            {value === null ? "Off" : Math.round(value * 100) + "%"}
+          </span>
+        );
+      })}
+    </>
+  );
+}
+
+/** Dense desktop project row for list view; preserves links, health bar, metrics and actions. */
+export function ProjectRow({
+  org,
+  summary,
+  needle,
+  only,
+  look,
+  pinned,
+  onTogglePin,
+}: ProjectTileProps) {
+  const { project, units } = summary;
+  const tone = attentionTone(units);
+  return (
+    <div
+      data-project-row=""
+      className={cn(
+        "flex flex-col transition-colors",
+        tone === "danger"
+          ? "bg-destructive/6 hover:bg-destructive/10"
+          : tone === "warn"
+            ? "bg-warning/5 hover:bg-warning/9"
+            : "hover:bg-muted/35",
+      )}
+    >
+      <div className="relative flex min-h-13 items-center gap-3 px-4 py-2">
+        <ProjectIcon look={look} className={PROJECT_TILE_ICON} />
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Link
+                  to={paths.project(org, project.id)}
+                  className="min-w-0 truncate text-sm font-semibold tracking-heading outline-none after:absolute after:inset-y-1 after:right-12 after:left-2 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
+                />
+              }
+            >
+              <Highlight text={project.name} needle={needle} />
+            </TooltipTrigger>
+            <TooltipContent>{project.name}</TooltipContent>
+          </Tooltip>
+          {pinned ? (
+            <Pin
+              aria-label="Pinned"
+              role="img"
+              className="size-3.5 shrink-0 text-muted-foreground"
+            />
+          ) : null}
+        </div>
+        <div className="relative z-10 hidden w-40 shrink-0 @xl:block @3xl:w-56">
+          {summary.failure !== null ? null : summary.read === "loading" ? (
+            <Spinner className="mx-auto size-4" />
+          ) : units.length === 0 ? (
+            <span className="text-xs text-muted-foreground">No servers</span>
+          ) : (
+            <HealthBar org={org} units={units} only={only} />
+          )}
+        </div>
+        <div className="w-16 shrink-0 text-right">
+          <CountLabel summary={summary} tone={tone} />
+        </div>
+        <div className="hidden w-32 shrink-0 grid-cols-2 gap-2 text-right font-mono text-xs tabular-nums @2xl:grid">
+          <RowReadings summary={summary} />
+        </div>
+        <ProjectMenu
+          org={org}
+          project={project}
+          pinned={pinned}
+          onTogglePin={onTogglePin}
+          align="end"
+          trigger={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              className="relative z-10 text-muted-foreground"
+              aria-label={`Actions for ${project.name}`}
+            />
+          }
+        />
+      </div>
+      {summary.failure === null ? null : (
+        <div className="px-4 pb-3">
+          <ProblemBanner
+            title="Could not load servers"
+            error={summary.failure.error}
+            onRetry={summary.failure.retry}
+          />
+        </div>
+      )}
+    </div>
   );
 }

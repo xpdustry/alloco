@@ -19,6 +19,7 @@ import {
   answersProblem,
   answerText,
   as,
+  asAdmin,
   Created,
   elsewhere,
   expectClosed,
@@ -28,9 +29,10 @@ import {
   ORIGIN,
   PASSWORD,
   seed,
+  seeded,
+  type Sent,
   sessionOf,
   signIn,
-  type Sent,
 } from "#api/TestHttp.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
@@ -168,8 +170,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
   it.effect("lets only one of two accounts redeem an invite", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
+        const { send, cookie } = yield* asAdmin;
         const invite = yield* send("/v1/invites", {
           method: "POST",
           cookie,
@@ -317,9 +318,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
   it.effect("validates request shape and keeps a secret's escaped value as its literal", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { first } = yield* seed(send, cookie, org);
+        const { send, cookie, first } = yield* seeded(org);
         const path = `/v1/units/${first.id}/variables`;
         const edit = (value: string, kind: "value" | "secret", additional = {}) =>
           send(path, {
@@ -365,9 +364,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
   it.effect("conceals foreign start-order references and allows only the shared dependency", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
-        const { project } = yield* seed(send, admin, org);
+        const { send, cookie: admin, project } = yield* seeded(org);
         const other = yield* elsewhere(send, admin);
         const third = yield* send("/v1/orgs", {
           method: "POST",
@@ -446,9 +443,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
   it.effect("returns 503 for authorized operation-backed direct requests during an outage", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { project, first } = yield* seed(send, cookie, org);
+        const { send, cookie, project, first } = yield* seeded(org);
         const unit = `/v1/units/${first.id}`;
         const projects = `/v1/projects/${project.id}/units`;
         const operations = yield* select`SELECT count(*) FROM operation`;
@@ -498,9 +493,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
   it.effect("binds a child port to the named unit even across sibling projects", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
-        const { project, first } = yield* seed(send, admin, org);
+        const { send, cookie: admin, project, first } = yield* seeded(org);
         const sibling = yield* send(`/v1/orgs/${org}/projects`, {
           method: "POST",
           cookie: admin,
@@ -531,8 +524,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
   it.effect("binds a revision in the shared catalog to its recipe", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const admin = yield* signIn(send);
+        const { send, cookie: admin } = yield* asAdmin;
         const recipe = (slug: string) =>
           send("/v1/recipes", {
             method: "POST",

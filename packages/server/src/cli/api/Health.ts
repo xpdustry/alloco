@@ -1,10 +1,8 @@
 import { Catalog, Healthz, NodeStatusSnapshot, Readiness } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Command } from "effect/cli";
-import * as Effect from "effect/Effect";
 
 import * as Calls from "./Calls.ts";
-import * as Client from "./Client.ts";
 import * as Render from "./Render.ts";
 
 const showHealthz = Render.answer(Healthz, (health) => [
@@ -34,15 +32,7 @@ const REPORT_HINTS: Calls.Hints = {
 };
 
 const healthNode = Command.make("node", {}, () =>
-  Effect.gen(function* () {
-    const api = yield* Client.connect;
-    const snapshot = yield* Calls.sendOn(
-      api,
-      (client) => client.catalog.getNodeHealth(),
-      REPORT_HINTS,
-    );
-    yield* showNodeHealth(snapshot);
-  }),
+  Calls.read((api) => api.catalog.getNodeHealth(), showNodeHealth, REPORT_HINTS),
 ).pipe(
   Command.withDescription(
     "Show the full node health report with its fixes (Node read; others get health status instead)",
@@ -50,15 +40,7 @@ const healthNode = Command.make("node", {}, () =>
 );
 
 const healthRecheck = Command.make("recheck", {}, () =>
-  Effect.gen(function* () {
-    const api = yield* Client.connect;
-    const report = yield* Calls.sendOn(
-      api,
-      (client) => client.runtime.recheckNodeHealth(),
-      REPORT_HINTS,
-    );
-    yield* showReport(report);
-  }),
+  Calls.read((api) => api.runtime.recheckNodeHealth(), showReport, REPORT_HINTS),
 ).pipe(Command.withDescription("Re-run all node health checks now (Node full)"));
 
 const showReady = Render.answer(Readiness, (ready: Readiness) => [

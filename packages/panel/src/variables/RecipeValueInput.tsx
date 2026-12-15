@@ -37,6 +37,8 @@ export function RecipeValueInput({
     ...shared,
     value,
     spellCheck: false,
+    autoCapitalize: "off",
+    autoCorrect: "off",
     placeholder: variable.defaultValue ?? "",
     onChange: (event: { readonly target: { readonly value: string } }) =>
       onChange(event.target.value),

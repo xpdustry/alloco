@@ -184,9 +184,7 @@ export const command = (name: string, description: string, action: Runtime.Power
   Command.make(name, { unit: Args.unit }, ({ unit }) =>
     Effect.gen(function* () {
       const api = yield* Client.connect;
-      const send = Calls.sendOn(api, (client) =>
-        endpointOf(client, action)({ params: { unitId: unit } }),
-      );
+      const send = Calls.call(endpointOf(api, action)({ params: { unitId: unit } }));
       if (action === "cancel_wait" || !(yield* Calls.waiting)) {
         return yield* Effect.flatMap(send, showPower);
       }

@@ -12,7 +12,30 @@ import {
 } from "./shadcn/card.tsx";
 
 export function Card({ className, ...props }: ComponentProps<typeof Primitive>) {
-  return <Primitive className={cn("gap-0 overflow-clip py-0", className)} {...props} />;
+  return (
+    <Primitive
+      className={cn(
+        "gap-0 overflow-clip py-0",
+        "max-md:in-[[data-panel-page]]:mobile-section",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+/** A card's header when it holds a toolbar rather than CardHeader's title and actions. */
+export function HeaderBar({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="header-bar"
+      className={cn(
+        "flex header-bar shrink-0 items-center gap-2 border-b px-3 max-md:px-4 md:any-pointer-coarse:gap-y-3",
+        className,
+      )}
+      {...props}
+    />
+  );
 }
 
 export function CardHeader({
@@ -31,18 +54,23 @@ export function CardHeader({
   readonly stack?: boolean;
   readonly className?: string | undefined;
 }) {
-  const described = description !== undefined && description !== null && description !== "";
+  const described =
+    description !== undefined &&
+    description !== null &&
+    description !== false &&
+    description !== "";
   const stacked = stack ?? (described && actions !== undefined);
   return (
     <PrimitiveHeader
       className={cn(
-        "min-h-14 content-center border-b py-3 [.border-b]:pb-3",
-        !described && "items-center",
+        "content-center border-b",
+        described ? "min-h-14 py-3" : "header-bar items-center",
+        stacked && !described && "max-sm:py-3",
         className,
       )}
     >
       <CardTitle className={cn("text-sm", stacked && "max-sm:col-span-2")}>
-        <h2 className="flex items-center gap-2">
+        <h2 className="flex min-w-0 items-center gap-2 wrap-anywhere">
           {title}
           {count === undefined ? null : (
             <Badge variant="secondary" size="sm" className="tabular-nums">

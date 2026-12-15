@@ -1,0 +1,108 @@
+/* A drawer or touch device keeps a persistent menu. With a mouse, tabbing into
+   the project link reveals the same actions without moving the next row. */
+@media (width >= 48rem) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+  [data-sidebar-project] [data-sidebar="menu-action"] {
+    display: none;
+  }
+  [data-slot="sidebar"]:not([data-collapsible="icon"])
+    [data-sidebar-project]
+    [data-sidebar="menu-button"] {
+    padding-right: 0.5rem;
+    transition-property: background-color, color;
+  }
+  [data-slot="sidebar"]:not([data-collapsible="icon"])
+    [data-sidebar-project]:is(:hover, :has(:focus-visible))
+    [data-sidebar="menu-button"] {
+    padding-right: 5.25rem;
+    background-color: var(--sidebar-accent);
+  }
+  [data-project-shortcuts] button:hover {
+    background-color: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+    color: var(--sidebar-accent-foreground);
+  }
+  [data-sidebar-project]:is(:hover, :has(:focus-visible)) [data-project-count] {
+    display: none;
+  }
+  /* Keep shortcuts focusable for reverse tabbing and dialog focus restoration. */
+  [data-sidebar-project] [data-project-shortcuts] {
+    display: flex;
+    opacity: 0;
+    pointer-events: none;
+  }
+  [data-sidebar-project]:is(:hover, :has(:focus-visible)) [data-project-shortcuts] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  [data-collapsible="icon"] [data-sidebar-project] [data-project-shortcuts] {
+    display: none;
+  }
+}
+
+@media (width < 48rem), (any-pointer: coarse) {
+  [data-slot="sidebar"]:not([data-collapsible="icon"])
+    [data-sidebar-project]
+    [data-sidebar="menu-button"] {
+    height: 2.75rem;
+    padding-right: 3rem;
+  }
+  [data-sidebar-project] [data-sidebar="menu-action"] {
+    top: 0.625rem;
+    right: 0.625rem;
+  }
+  [data-sidebar-project] [data-sidebar="menu-action"]::after {
+    display: block;
+    inset: -0.625rem;
+  }
+}
+
+/* The first child is always the glyph. Fading the label keeps the link
+   named for screen readers and leaves its icon in place during the slide. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-sidebar="menu-button"] > span:not(:first-child) {
+    transition: opacity 100ms;
+  }
+}
+
+/* The whole rail is the link. Paint the highlight behind the icon and leave
+   the leading pseudo-element free for the active page marker. */
+[data-collapsible="icon"] [data-sidebar="menu-button"] {
+  isolation: isolate;
+  border-radius: 0;
+  overflow: visible;
+  @media (prefers-reduced-motion: no-preference) {
+    transition-property: height, color;
+  }
+  height: 2rem;
+  /* The frame is still wide on the first frame of collapse. Keep the
+     icon centred on the final rail, even if the transition reverses. */
+  padding: 0 0 0 calc(var(--sidebar-rail-inset) + 0.5rem);
+  background: transparent;
+  box-shadow: none;
+
+  & > span:not(:first-child) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  &[data-size="lg"] {
+    padding-left: var(--sidebar-rail-inset);
+  }
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 var(--sidebar-rail-inset);
+    z-index: -1;
+    border-radius: var(--radius-md);
+  }
+  &[data-active]::before {
+    left: calc(var(--sidebar-rail-inset) - 0.375rem);
+  }
+  &:is(:hover, :active, [data-active], [aria-expanded="true"])::after {
+    background: var(--sidebar-accent);
+  }
+  &[data-size="lg"]:is(:hover, [aria-expanded="true"])::after {
+    box-shadow: 0 0 0 2px var(--sidebar-accent);
+  }
+  &:focus-visible::after {
+    outline: 2px solid var(--sidebar-ring);
+  }
+}

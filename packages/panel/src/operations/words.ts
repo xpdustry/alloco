@@ -33,7 +33,7 @@ const STEP_LABELS: Readonly<Record<OperationSteps.Tag, string>> = {
   "lifecycle.restore.start": "Start the stopped servers again",
   "storage.volume.allocate": "Allocate the volume",
   "storage.volume.seed": "Copy the image's files into the volume",
-  "storage.volume.handOver": "Hand the files over to the server's user",
+  "storage.volume.handOver": "Set file ownership",
   "storage.volume.permissions": "Set the volume's permissions",
   "build.prepare": "Prepare the build",
   "build.fetch": "Fetch the source",

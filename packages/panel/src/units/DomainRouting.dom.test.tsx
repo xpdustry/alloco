@@ -5,43 +5,18 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { DomainRoutingFields } from "./DomainRouting.tsx";
 import { routingDraftOf } from "./routing.ts";
 
 const AT = "2026-12-01T00:00:00.000Z";
 
-const unit: Schemas["Unit"] = {
-  id: "unt_1",
-  projectId: "prj_1",
+const unit = testUnit({
   name: "web",
   kind: "app",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: null,
-    observedAt: null,
-    startedAt: null,
-    ready: false,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: {
-    process: null,
-    pinnedRecipeRevisionId: null,
-    mounts: [],
-    pendingRestart: false,
-    pendingRestartReasons: [],
-    restartNotes: [],
-  },
-  startsAfter: [],
-  revision: 1,
+  config: {},
   createdAt: AT,
-};
+});
 
 const domain: Schemas["HttpDomain"] = {
   id: "dom_http",

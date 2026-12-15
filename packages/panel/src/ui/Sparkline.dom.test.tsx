@@ -13,6 +13,13 @@ const tip = () =>
       child instanceof HTMLElement && child.querySelector("[role=img]") === null,
   );
 
+const touch = (target: Element, type: string, clientX: number) =>
+  act(async () =>
+    target.dispatchEvent(
+      new PointerEvent(type, { bubbles: true, clientX, pointerType: "touch", isPrimary: true }),
+    ),
+  );
+
 const mount = async (points: ReadonlyArray<Point>, max = 10) => {
   const host = document.body.appendChild(document.createElement("div"));
   await act(async () =>
@@ -46,7 +53,7 @@ const mount = async (points: ReadonlyArray<Point>, max = 10) => {
     box = to;
     await act(async () => globalThis.dispatchEvent(new Event("resize")));
   };
-  return { drawn, paths, hoverAt, tip, resize };
+  return { chart, drawn, paths, hoverAt, tip, resize };
 };
 
 afterEach(() => {
@@ -81,13 +88,17 @@ describe("a sparkline", () => {
     }
   });
 
-  it("shows a value only within half a step of a point", async () => {
-    const { hoverAt } = await mount([
+  it("snaps the marker and tooltip to a sample and leaves gaps unmarked", async () => {
+    const { chart, hoverAt } = await mount([
       { at: END - 20_000, value: 5 },
       { at: END - 18_000, value: 7 },
     ]);
-    expect(await hoverAt(400)).toBe(`t${END - 20_000}CPU 5`);
+    expect(await hoverAt(405)).toBe(`t${END - 20_000}CPU 5`);
+    const marker = chart.querySelector("span");
+    expect(marker?.style.top).toBe("50.5%");
+    expect(Number.parseFloat(marker?.parentElement?.style.left ?? "")).toBeCloseTo((100 * 2) / 3);
     expect(await hoverAt(380)).toBe(`t${END - 22_000}CPU –`);
+    expect(chart.querySelector("span")).toBeNull();
   });
 
   it("keeps its tooltip on the chart through a resize, and drops it once the pointer is off it", async () => {
@@ -98,6 +109,41 @@ describe("a sparkline", () => {
     expect(tip()?.style.left).toBe(`${400 + 8}px`);
     expect(tip()?.textContent).toContain(`t${END - 30_000}`);
     await resize(DOMRect.fromRect({ x: 500, y: 0, width: 400, height: 100 }));
+    expect(tip()).toBeUndefined();
+  });
+
+  it("leaves the sample a finger was lifted from picked until a press ends elsewhere", async () => {
+    const { chart } = await mount([
+      { at: END - 40_000, value: 3 },
+      { at: END - 20_000, value: 5 },
+    ]);
+    document.elementFromPoint = () => chart;
+    await touch(chart, "pointerdown", 200);
+    await touch(chart, "pointermove", 400);
+    await touch(chart, "pointerup", 400);
+    await touch(chart, "pointerleave", 400);
+    expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
+
+    // A scroll that happens to start on the chart is not a pick.
+    await touch(chart, "pointerdown", 200);
+    expect(tip()?.textContent).toBe(`t${END - 40_000}CPU 3`);
+    await touch(chart, "pointercancel", 200);
+    expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
+
+    document.elementFromPoint = () => document.body;
+    await act(async () => globalThis.dispatchEvent(new Event("scroll")));
+    expect(tip()).toBeUndefined();
+    document.elementFromPoint = () => chart;
+    await act(async () => globalThis.dispatchEvent(new Event("scroll")));
+    expect(tip()?.textContent).toBe(`t${END - 20_000}CPU 5`);
+
+    await act(async () =>
+      document.body.dispatchEvent(
+        new PointerEvent("pointermove", { bubbles: true, clientX: 10, pointerType: "pen" }),
+      ),
+    );
+    expect(tip()).toBeDefined();
+    await touch(document.body, "pointerup", 10);
     expect(tip()).toBeUndefined();
   });
 });

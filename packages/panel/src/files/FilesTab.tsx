@@ -1,18 +1,22 @@
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { fileRootsQuery, filesQuery } from "../api/files.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
 import { keyPatchesQuery, managedFilesQuery, volumesQuery } from "../api/storage.ts";
+import { useMobileKeyboard } from "../console/mobileKeyboard.ts";
 import { useMe } from "../navigation/me.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { togglePin, usePins } from "../pins/pins.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { useFlag } from "../ui/useFlag.ts";
+import { FolderViews } from "./FolderEntries.tsx";
 import { Asked, ManageMenu, NoVolumes } from "./Manage.tsx";
 import {
   managedConfigStateOf,
@@ -26,7 +30,7 @@ import { FilePane, FolderPane } from "./Panes.tsx";
 import { dottedView, keepOf, type Row, type View } from "./tree.ts";
 import { Tree } from "./Tree.tsx";
 import { Filters, TreeHead } from "./TreeHead.tsx";
-import { TreeToggle, useTreeShown } from "./TreeToggle.tsx";
+import { TreeToggle } from "./TreeToggle.tsx";
 import {
   gateOf,
   linkedEntryOf,
@@ -45,8 +49,6 @@ import {
 
 type ManagedFile = Schemas["ManagedFile"];
 type KeyPatch = Schemas["KeyPatch"];
-
-const onPhone = () => globalThis.matchMedia("(max-width: 47.99rem)").matches;
 
 const LOADING = { state: "loading" } as const;
 
@@ -69,7 +71,7 @@ const useNotables = (unit: string, roots: ReadonlyArray<string>, reads: Capabili
       ? LOADING
       : none<KeyPatch>();
   const person = useMe().person.id;
-  const pinList = `${person}:files:${unit}`;
+  const pinList = `${person}_files_${unit}`;
   const notables = notableOf(dataOf(managed) ?? [], dataOf(patches) ?? [], usePins(pinList));
   const [filter, setFilter] = useState<Filter>("all");
   const view: Omit<View, "dotted"> = {
@@ -120,8 +122,7 @@ function VolumePane({
   const write = useCapability({ action: "files.write", targets: { unit: unit.id } });
   const volumes = useQuery(volumesQuery(unit.projectId)).data?.volumes;
   const root = rootOf(mounts, shown.path);
-  const volume = mounts.find((mount) => mount.target === root)?.volumeId;
-  const shared = volumes?.some((each) => each.id === volume && each.shareGroupGid !== null);
+  const volumeId = mounts.find((mount) => mount.target === root)?.volumeId;
   return shown.folder ? (
     <FolderPane
       unit={unit.id}
@@ -142,8 +143,7 @@ function VolumePane({
       unit={unit.id}
       shown={shown}
       browsable={browsable}
-      onVolume={root !== null}
-      shared={shared === true}
+      volume={root === null ? null : volumes?.find((each) => each.id === volumeId)}
       notable={notable.notables.get(shown.path)}
       read={notable.kept.state === "read"}
       config={config}
@@ -210,8 +210,9 @@ const useWorkspaceNavigation = ({
   const linked = linkedEntryOf(mounts, link, knownListed, extra);
   const [shown, setShown] = useState<SelectedEntry>(linked);
   const [open, setOpen] = useState<ReadonlySet<string>>(() => openedFor(new Set(), roots, linked));
+  const paneRef = useRef<HTMLDivElement>(null);
   const [paned, setPaned] = useState(
-    () => linkedOf(mounts, link.path, extra) !== null || linkedFile !== null,
+    () => mounts.length === 1 || linkedOf(mounts, link.path, extra) !== null || linkedFile !== null,
   );
   // Back and Forward, or a reloaded `?file=` link whose parent listing just arrived, update `shown`.
   const [followed, setFollowed] = useState({
@@ -242,6 +243,7 @@ const useWorkspaceNavigation = ({
     shown,
     open,
     setOpen,
+    paneRef,
     paned,
     setPaned,
     show: (next: SelectedEntry) =>
@@ -256,7 +258,7 @@ const useWorkspaceNavigation = ({
           openedByPick(open, roots, {
             path: row.path,
             unfold,
-            refocus: onPhone() && row.path === shown.path,
+            refocus: paneRef.current?.offsetWidth === 0 && row.path === shown.path,
           }),
         );
       }),
@@ -297,7 +299,7 @@ function Workspace({
   });
   const [needle, setNeedle] = useState("");
   const [dotted, setDotted] = useState(false);
-  const tree = useTreeShown();
+  const [treeShown, toggleTree] = useFlag("alloco_files_tree", true);
   const pane: PaneProps = {
     unit,
     mounts,
@@ -308,9 +310,7 @@ function Workspace({
     shown: nav.shown,
     dotted,
     kept: [...roots, ...notable.view.extra],
-    back: (
-      <TreeToggle shown={tree.shown} onBack={() => nav.setPaned(false)} onToggle={tree.toggle} />
-    ),
+    back: <TreeToggle shown={treeShown} onBack={() => nav.setPaned(false)} onToggle={toggleTree} />,
     onDotted: () => setDotted((was) => !was),
     onAsk,
     onShow: nav.show,
@@ -318,18 +318,19 @@ function Workspace({
   return (
     <Card
       className={cn(
-        "grid min-h-128 overflow-hidden md:h-files md:grid-rows-1",
-        tree.shown ? "md:grid-cols-files" : "md:grid-cols-1",
+        "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
+        treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
       )}
     >
       <div
         className={cn(
-          "flex min-w-0 flex-col md:min-h-0 md:border-r",
-          nav.paned && "max-md:hidden",
-          !tree.shown && "md:hidden",
+          "flex min-h-0 min-w-0 flex-col @xl/files:border-r",
+          nav.paned && "@max-xl/files:hidden",
+          !treeShown && "@xl/files:hidden",
         )}
       >
         <TreeHead
+          onReturn={() => nav.setPaned(true)}
           needle={needle}
           filters={
             <Filters
@@ -358,8 +359,16 @@ function Workspace({
           onShowDotted={() => setDotted(true)}
         />
       </div>
-      <div className={cn("flex min-w-0 flex-col md:min-h-0", !nav.paned && "max-md:hidden")}>
-        <VolumePane {...pane} />
+      <div
+        ref={nav.paneRef}
+        className={cn(
+          "flex min-h-0 min-w-0 flex-col overflow-y-auto",
+          !nav.paned && "@max-xl/files:hidden",
+        )}
+      >
+        <FolderViews>
+          <VolumePane {...pane} />
+        </FolderViews>
       </div>
     </Card>
   );
@@ -443,6 +452,10 @@ const mountsOf = (
     : { state: "loaded", data: [] };
 
 export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
+  const mobile = useIsMobile();
+  const workspace = useRef<HTMLDivElement>(null);
+  const [focused, setFocused] = useState(false);
+  const { inset } = useMobileKeyboard(mobile, workspace, focused);
   const files = useCapability({ action: "files.read", targets: { unit: unit.id } });
   const browsable = asksFor(files);
   const roots = mountsOf(useQuery({ ...fileRootsQuery(unit.id), enabled: browsable }), browsable);
@@ -460,7 +473,15 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const [asking, setAsking] = useState<ManagePrompt>(null);
   const link: FileLink = { path: useSearchParam("path"), file: useSearchParam("file") };
   return (
-    <div className="flex flex-col gap-3">
+    <div
+      ref={workspace}
+      className="@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 md:-mb-7"
+      style={inset ? { paddingBottom: inset } : undefined}
+      onFocus={(event) =>
+        setFocused(event.target.isContentEditable || event.target instanceof HTMLInputElement)
+      }
+      onBlur={() => setFocused(false)}
+    >
       <Unread kept={notable.kept} />
       {roots.state === "failed" ? (
         <ProblemBanner

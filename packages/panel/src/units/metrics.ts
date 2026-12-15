@@ -6,6 +6,7 @@ import { Bytes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import { cores } from "../ui/Usage.tsx";
+import { formatMemory } from "./telemetry.ts";
 
 type Sample = Schemas["MetricSample"];
 type Rollup = Schemas["MetricRollup"];
@@ -184,6 +185,21 @@ export interface Disk {
   readonly cap: number;
 }
 
+/** A scan that hit a limit returns partial byte counts. Never add those to a measured total. */
+export const diskOf = (
+  usages: ReadonlyArray<Schemas["VolumeUsage"] | undefined>,
+): Disk | "incomplete" | null => {
+  if (usages.some((usage) => usage?.unmeasured !== undefined)) return "incomplete";
+  let used = 0;
+  let cap = 0;
+  for (const usage of usages) {
+    if (usage === undefined) return null;
+    used += usage.bytesUsed;
+    cap += usage.capBytes;
+  }
+  return { volumes: usages.length, used, cap };
+};
+
 export const statsOf = (
   unit: Pick<Schemas["Unit"], "limits">,
   last: Sample | undefined,
@@ -202,8 +218,8 @@ export const statsOf = (
     },
     {
       label: "Memory",
-      value: last === undefined ? "–" : Bytes.format(last.memoryBytes),
-      of: `of ${Bytes.format(memory)}`,
+      value: last === undefined ? "–" : formatMemory(last.memoryBytes),
+      of: `of ${formatMemory(memory)}`,
       part: last === undefined ? 0 : last.memoryBytes / memory,
     },
     ...(disk === null
@@ -355,4 +371,36 @@ export const currentOf = (
       write: rate((each) => each.writtenBytesTotal),
     },
   };
+};
+
+/** Why the usage cards show no live reading, said once for all of them; `null` when they do. */
+export type UsageNotice =
+  | { readonly kind: "loading" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "stale"; readonly at: string }
+  | { readonly kind: "empty" };
+
+export const usageNoticeOf = ({
+  loaded,
+  failed,
+  active,
+  latest,
+  fresh,
+  plotted,
+}: {
+  readonly loaded: boolean;
+  /** The error banner explains a failed load; this would only repeat or contradict it. */
+  readonly failed: boolean;
+  readonly active: boolean;
+  /** When this run's newest sample was taken. */
+  readonly latest: string | undefined;
+  readonly fresh: boolean;
+  /** Whether any chart has something to draw. */
+  readonly plotted: boolean;
+}): UsageNotice | null => {
+  if (failed) return null;
+  if (!loaded) return { kind: "loading" };
+  if (!active) return plotted ? null : { kind: "empty" };
+  if (latest === undefined) return { kind: "waiting" };
+  return fresh ? null : { kind: "stale", at: latest };
 };

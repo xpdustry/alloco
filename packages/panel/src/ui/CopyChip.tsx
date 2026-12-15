@@ -1,4 +1,3 @@
-import { Check, Copy } from "lucide-react";
 import { useState } from "react";
 
 import { announce } from "./Announcer.tsx";
@@ -39,22 +38,14 @@ export function CopyChip({
       <button
         type="button"
         aria-label={`Copy ${text}`}
+        data-copied={copied ? "" : undefined}
         className={cn(
-          "inline-flex max-w-full items-center gap-1 rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground transition-colors",
-          "focus-ring hover:bg-muted",
-          copied && "border-success/40 text-success-foreground",
+          "inline-flex max-w-full copy-value items-center rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground",
+          "data-copied:border-success/40 data-copied:text-success-foreground forced-colors:data-copied:underline forced-colors:data-copied:outline-2 forced-colors:data-copied:outline-ring",
         )}
         onClick={onClick}
       >
         <span className="wrap-anywhere">{text}</span>
-        {copied ? (
-          <>
-            <Check aria-hidden className="size-3 shrink-0" />
-            <span className="text-2xs">Copied</span>
-          </>
-        ) : (
-          <Copy aria-hidden className="size-3 shrink-0 text-muted-foreground" />
-        )}
       </button>
     </Tooltip>
   );

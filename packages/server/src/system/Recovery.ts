@@ -82,7 +82,7 @@ const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(functi
   if (Option.isSome(found) && !UpdateRecord.isFinal(found.value.stage)) {
     // Boot and the updater both read a missing update.json as no update: nothing rolls back then.
     return yield* refuse(
-      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update run\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then leave one node container, the one of the release this command runs from, under the name it was installed with, and remove the update's others (\`docker ps -a --filter name=alloco\`): a leftover ${OLD_NAME} fails the next update. If the one to keep is ${OLD_NAME}, remove the container holding the installed name and \`docker rename ${OLD_NAME} <name>\` before starting it.`,
+      `Update ${found.value.updateId} is ${found.value.stage} in ${file}, and finishing it may put the pre-update database back over this. Run \`alloco update resume\` to finish it first. If it cannot finish, give the update up by hand: move ${file} aside and run this again. Then leave one node container, the one of the release this command runs from, under the name it was installed with, and remove the update's others (\`docker ps -a --filter name=alloco\`): a leftover ${OLD_NAME} fails the next update. If the one to keep is ${OLD_NAME}, remove the container holding the installed name and \`docker rename ${OLD_NAME} <name>\` before starting it.`,
     );
   }
 });

@@ -16,7 +16,7 @@ function Spinner({
       className={cn(
         "size-4",
         immediate
-          ? "animate-spin motion-reduce:animate-none"
+          ? "animate-spin motion-reduce:animate-none!"
           : "animate-grace-spin opacity-0 motion-reduce:animate-grace-in",
         className,
       )}

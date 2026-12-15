@@ -561,32 +561,98 @@ const withoutSecrets = (variables: ReadonlyArray<Catalog.Variable>) =>
     variable.kind === "secret" ? { ...variable, value: null } : variable,
   );
 
-type Scope =
-  | { readonly projectId: Ids.ProjectId; readonly unitId?: undefined }
-  | { readonly unitId: Ids.UnitId; readonly projectId?: undefined };
+type Scope = { readonly projectId: Ids.ProjectId } | { readonly unitId: Ids.UnitId };
 
-const scopeOf = (scope: {
-  readonly projectId?: Ids.ProjectId | undefined;
-  readonly unitId?: Ids.UnitId | undefined;
-}): Effect.Effect<Scope, Refused> =>
-  scope.projectId !== undefined && scope.unitId === undefined
-    ? Effect.succeed({ projectId: scope.projectId })
-    : scope.unitId !== undefined && scope.projectId === undefined
-      ? Effect.succeed({ unitId: scope.unitId })
-      : Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
+const scopeOf = ({
+  projectId,
+  unitId,
+}: Params<"alloco_variables_list">): Effect.Effect<Scope, Refused> => {
+  if (projectId !== undefined && unitId === undefined) return Effect.succeed({ projectId });
+  if (unitId !== undefined && projectId === undefined) return Effect.succeed({ unitId });
+  return Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
+};
 
-const listVariables = (api: V1, scope: Scope) =>
-  scope.projectId === undefined
-    ? api.catalog.listUnitVariables({ params: { unitId: scope.unitId } })
-    : api.catalog.listProjectVariables({ params: { projectId: scope.projectId } });
+const listVariables = (api: V1, params: Scope) =>
+  "projectId" in params
+    ? api.catalog.listProjectVariables({ params })
+    : api.catalog.listUnitVariables({ params });
 
-const editVariables = (api: V1, scope: Scope, payload: Catalog.VariableEdits) =>
+const editVariables = (api: V1, params: Scope, payload: Catalog.VariableEdits) =>
   Effect.map(
-    scope.projectId === undefined
-      ? api.catalog.editUnitVariables({ params: { unitId: scope.unitId }, payload })
-      : api.catalog.editProjectVariables({ params: { projectId: scope.projectId }, payload }),
+    "projectId" in params
+      ? api.catalog.editProjectVariables({ params, payload })
+      : api.catalog.editUnitVariables({ params, payload }),
     withoutSecrets,
   );
+
+const managedFileSummary = (file: Runtime.ManagedFile) => Struct.omit(file, ["content"]);
+
+const managedFileGet = Effect.fn("Handlers.managedFileGet")(function* (
+  api: V1,
+  unitId: Ids.UnitId,
+  fileId: Ids.ManagedFileId,
+) {
+  const list = yield* call(api.storage.listManagedFiles({ params: { unitId } }));
+  const file = Arr.findFirst(list.files, (one) => one.id === fileId);
+  if (Option.isNone(file)) {
+    return yield* Effect.fail(refused(404, "Resource not found", { id: fileId }));
+  }
+  if (file.value.bytes > MAX_TEXT_CHARS || file.value.content.length > MAX_TEXT_CHARS) {
+    return yield* Effect.fail(
+      refused(413, "Managed file too large to read through a tool.", {
+        detail: `${file.value.target} (${file.value.id}) holds ${file.value.bytes} bytes; at most ${MAX_TEXT_CHARS} are read through a tool. Use the CLI or panel to read larger managed files.`,
+      }),
+    );
+  }
+  return file.value;
+});
+
+const managedFilesEdit = (
+  api: V1,
+  unitId: Ids.UnitId,
+  edit: Params<"alloco_managed_files_edit">["edit"],
+) => {
+  switch (edit.op) {
+    case "create":
+      return change(
+        Effect.map(
+          api.storage.createManagedFile({
+            params: { unitId },
+            payload: Struct.omit(edit, ["op"]),
+          }),
+          managedFileSummary,
+        ),
+      );
+    case "update":
+      if (
+        edit.content === undefined &&
+        edit.executable === undefined &&
+        edit.templated === undefined
+      ) {
+        return Effect.fail(
+          refused(400, "Pass at least one of `content`, `executable`, or `templated`.", {}),
+        );
+      }
+      return change(
+        Effect.map(
+          api.storage.updateManagedFile({
+            params: { unitId, fileId: edit.fileId },
+            payload: Struct.omit(edit, ["op", "fileId"]),
+          }),
+          managedFileSummary,
+        ),
+      );
+    case "delete":
+      return change(
+        emptied(
+          api.storage.deleteManagedFile({
+            params: { unitId, fileId: edit.fileId },
+            query: { revision: edit.revision },
+          }),
+        ),
+      );
+  }
+};
 
 const filesEdit = (
   api: V1,
@@ -866,6 +932,14 @@ export const layer = (api: V1, origin: string) =>
       ),
     alloco_files_edit: ({ unitId, edit, waitMs }) =>
       awaited(api, waitMs, filesEdit(api, unitId, edit)),
+    alloco_managed_files_list: ({ unitId }) =>
+      call(
+        Effect.map(api.storage.listManagedFiles({ params: { unitId } }), (list) => ({
+          files: Arr.map(list.files, managedFileSummary),
+        })),
+      ),
+    alloco_managed_file_get: ({ unitId, fileId }) => managedFileGet(api, unitId, fileId),
+    alloco_managed_files_edit: ({ unitId, edit }) => managedFilesEdit(api, unitId, edit),
     alloco_unit_create: ({ projectId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.catalog.createUnit({ params: { projectId }, payload }), {
         reread: unitAfter(api),
@@ -888,10 +962,8 @@ export const layer = (api: V1, origin: string) =>
           })),
         ),
       ),
-    alloco_variables_edit: ({ projectId, unitId, edits }) =>
-      Effect.flatMap(scopeOf({ projectId, unitId }), (resolved) =>
-        change(editVariables(api, resolved, { edits })),
-      ),
+    alloco_variables_edit: ({ edits, ...scope }) =>
+      Effect.flatMap(scopeOf(scope), (resolved) => change(editVariables(api, resolved, { edits }))),
     alloco_ports_edit: ({ unitId, edit }) => change(portsEdit(api, unitId, edit)),
     alloco_domains_edit: ({ unitId, edit }) => domainChange(domainsEdit(api, unitId, edit)),
     alloco_domain_verification_get: ({ orgId }) =>

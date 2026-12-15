@@ -140,30 +140,37 @@ export const moveEdit = (
   mounts: withMountTarget(currentMounts, volume.id, target),
 });
 
-export const mountedOf = (volume: Pick<Volume, "mounters">, server: string | undefined) => {
-  if (server !== undefined) {
-    return volume.mounters
-      .filter((mounter) => mounter.unitId === server)
-      .map((mounter) => `Mounted at ${mounter.target}`)
-      .join(", ");
-  }
-  return volume.mounters.length === 0
-    ? "Not mounted"
-    : volume.mounters.map((mounter) => mounter.unitName).join(", ");
+/** Prefer the matching server and path for shared volumes. On the server tab
+ * the mount shown must agree with the configuration used by its actions. */
+export const volumeRows = (
+  volumes: ReadonlyArray<Volume>,
+  server: { readonly id: string; readonly mounts: ReadonlyArray<UnitMount> } | undefined,
+  search: string,
+) => {
+  const needle = search.trim().toLowerCase();
+  const mounts = new Map(server?.mounts.map((mount) => [mount.volumeId, mount]));
+  const scoped = volumes.flatMap((volume) => {
+    if (server === undefined) return [{ volume, mounters: volume.mounters, mount: undefined }];
+    const current = volume.mounters.find((each) => each.unitId === server.id);
+    if (current === undefined) return [];
+    const mount = mounts.get(volume.id);
+    const mounter =
+      mount === undefined
+        ? current
+        : { ...current, target: mount.target, readOnly: mount.readOnly };
+    return [{ volume, mounters: [mounter], mount }];
+  });
+  const rows = scoped.flatMap(({ volume, mounters, mount }) => {
+    const match = mounters.find(
+      (each) =>
+        each.target.toLowerCase().includes(needle) ||
+        (server === undefined && each.unitName.toLowerCase().includes(needle)),
+    );
+    if (match === undefined && !volume.name.toLowerCase().includes(needle)) return [];
+    return [{ volume, mounter: match ?? mounters[0], mount }];
+  });
+  return { count: scoped.length, rows };
 };
-
-export const filterForServer = (
-  data: Schemas["VolumeList"] | undefined,
-  unitId: string,
-): Schemas["VolumeList"] | undefined =>
-  data === undefined
-    ? undefined
-    : {
-        ...data,
-        volumes: data.volumes.filter((volume) =>
-          volume.mounters.some((mounter) => mounter.unitId === unitId),
-        ),
-      };
 
 const NO_CONFIG: Capability = deniedBecause(
   "You don't have permission to read this server's configuration, so mounts cannot be edited.",

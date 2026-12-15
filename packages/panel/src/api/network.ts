@@ -1,6 +1,4 @@
-import { queryOptions } from "@tanstack/react-query";
-
-import { api, read, send, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
 
@@ -30,11 +28,9 @@ export const useSetPortRanges = (org: string) =>
   );
 
 export const domainsQuery = (unit: string) =>
-  queryOptions({
-    queryKey: keys.domains(unit),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/units/{unitId}/domains", { params: { path: { unitId: unit } }, signal })),
-  });
+  readQuery(keys.domains(unit), (signal) =>
+    api.GET("/v1/units/{unitId}/domains", { params: { path: { unitId: unit } }, signal }),
+  );
 
 export const useClaimDomain = (unit: string) =>
   useAction(
@@ -112,10 +108,9 @@ export const useSkipVerification = (unit: string) =>
     { inline: true, success: "Domain verified", invalidates: () => [keys.domains(unit)] },
   );
 
-export const domainSettingsQuery = queryOptions({
-  queryKey: keys.domainSettings,
-  queryFn: ({ signal }) => read(api.GET("/v1/node/gateway/domains", { signal })),
-});
+export const domainSettingsQuery = readQuery(keys.domainSettings, (signal) =>
+  api.GET("/v1/node/gateway/domains", { signal }),
+);
 
 export const useUpdateDomainSettings = () =>
   useAction(
@@ -125,16 +120,12 @@ export const useUpdateDomainSettings = () =>
   );
 
 export const orgDomainVerificationQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.orgDomainVerification(org),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/orgs/{orgId}/domain-verification", {
-          params: { path: { orgId: org } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.orgDomainVerification(org), (signal) =>
+    api.GET("/v1/orgs/{orgId}/domain-verification", {
+      params: { path: { orgId: org } },
+      signal,
+    }),
+  );
 
 export const useSetOrgDomainVerification = (org: string) =>
   useAction(

@@ -69,6 +69,8 @@ import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 
 import * as Assembly from "./Assembly.ts";
+import * as BuiltinRecipes from "./BuiltinRecipes.ts";
+import * as FakeShowcase from "./FakeShowcase.ts";
 import * as FakeUpdates from "./FakeUpdates.ts";
 
 const FAKE_ADMIN = { username: "admin", password: "alloco-fake-admin" } as const;
@@ -109,6 +111,8 @@ export interface Options {
   readonly slow?: Duration.Duration | undefined;
   /** When true (`pnpm dev`), mints a fake-admin session on unauthenticated `GET /v1/me` requests. */
   readonly autoLogin?: boolean | undefined;
+  /** `showcase` seeds an organisation shaped like xpdustry's in place of the small default one. */
+  readonly seed?: "default" | "showcase" | undefined;
 }
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
@@ -128,7 +132,7 @@ const WORLD_ARCHIVE = archive(
 
 const ARCHIVE_JOBS = new Set(["extract", "compress"]);
 
-const helpersOf = (slow: Duration.Duration) =>
+const helpersOf = (slow: Duration.Duration, showcase: boolean) =>
   Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
     const command = Arr.join(body.Cmd ?? [], " ");
     const archiving =
@@ -156,6 +160,11 @@ const helpersOf = (slow: Duration.Duration) =>
       const fs = yield* FileSystem.FileSystem;
       yield* fs.makeDirectory(out.value.Source, { recursive: true });
       yield* fs.writeFile(`${out.value.Source}/archive.tar.zst`, WORLD_ARCHIVE);
+      // Showcase backups look the size real ones would: padded sparse, so they hold no memory.
+      const bytes = showcase
+        ? FakeShowcase.backupBytes(Arr.map(body.HostConfig.Mounts, (mount) => mount.Source))
+        : undefined;
+      if (bytes !== undefined) yield* fs.truncate(`${out.value.Source}/archive.tar.zst`, bytes);
     }
     const exit = /\bexit ([1-9]\d*)\s*$/u.exec(command)?.[1];
     return { exitCode: exit === undefined ? 0 : Number(exit), logs: `ran: ${command}\n` };
@@ -197,14 +206,21 @@ const domainOf = (options: Options) =>
       update: { dataDir: options.dataDir },
     },
     {
-      engine: TestWorker.scripted(helpersOf(slowOf(options))),
+      engine: TestWorker.scripted(helpersOf(slowOf(options), options.seed === "showcase")),
       host: FakeHost.layer,
       gateway: GatewayLayer.layer({
         adminSocket: `${options.dataDir}/gateway.sock`,
         panelPort: options.port,
         cloudflareEvery: null,
       }).pipe(
-        Layer.provideMerge(DnsCheck.layer({ nodeAddresses: NODE.addresses })),
+        Layer.provideMerge(
+          DnsCheck.layer({
+            nodeAddresses: NODE.addresses,
+            ...(options.seed === "showcase"
+              ? { connect: FakeShowcase.resolver(NODE.addresses) }
+              : {}),
+          }),
+        ),
         Layer.provideMerge(NodeIdentity.layer(NODE)),
         Layer.provideMerge(FakeCaddy.layer()),
         Layer.provideMerge(TestCloudflare.layer()),
@@ -265,13 +281,16 @@ const seedWorld = Effect.fn("FakeNode.seedWorld")(function* (volume: Ids.VolumeI
   }
 });
 
-const seed = Effect.fn("FakeNode.seed")(function* () {
+const seed = Effect.fn("FakeNode.seed")(function* (travel: FakeShowcase.Travel | undefined) {
+  const showcase = travel !== undefined;
   const control = yield* FakeEngineControl;
-  yield* Effect.forEach([WORKER, GAME_IMAGE, APP_IMAGE], (image) => control.addImage(image), {
-    concurrency: 1,
-    discard: true,
-  });
-  for (const image of [GAME_IMAGE, APP_IMAGE]) {
+  const images = [GAME_IMAGE, APP_IMAGE, ...(showcase ? FakeShowcase.IMAGES : [])];
+  yield* Effect.forEach(
+    [WORKER, ...images],
+    (image) => control.addImage(image, showcase ? FakeShowcase.imageOf(image) : undefined),
+    { concurrency: 1, discard: true },
+  );
+  for (const image of images) {
     for (const [path, text] of Object.entries(IMAGE_USERS)) {
       yield* control.setImageFile(image, path, text);
     }
@@ -284,14 +303,25 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
     token: code,
     username: FAKE_ADMIN.username,
     password: Redacted.make(FAKE_ADMIN.password),
-    organisationName: "Fake Games",
-    budget: { cpuMillis: 8000, memoryMiB: 16 * 1024, diskMiB: 64 * 1024 },
+    organisationName: showcase ? FakeShowcase.ORGANISATION.name : "Fake Games",
+    budget: showcase
+      ? FakeShowcase.ORGANISATION.budget
+      : { cpuMillis: 8000, memoryMiB: 16 * 1024, diskMiB: 64 * 1024 },
   });
   const session = yield* authenticator.login(
     FAKE_ADMIN.username,
     Redacted.make(FAKE_ADMIN.password),
   );
   const admin = session.principal;
+  if (showcase) {
+    yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
+    const signIn = Effect.map(
+      authenticator.login(FAKE_ADMIN.username, Redacted.make(FAKE_ADMIN.password)),
+      (fresh) => fresh.principal,
+    );
+    yield* FakeShowcase.seed(signIn, org, travel);
+    return { org };
+  }
 
   const project = yield* (yield* Projects).create(admin, org, { name: "survival" });
   const volumes = yield* Volumes;
@@ -364,7 +394,7 @@ const seed = Effect.fn("FakeNode.seed")(function* () {
       { containerPort: 25565, protocol: "udp", hostPort: 25565 },
     ],
   });
-  return { org, project: project.id };
+  return { org };
 });
 
 interface Load {
@@ -392,6 +422,9 @@ const busywork = Effect.gen(function* () {
         { concurrency: 1 },
       );
       load.cpu = wander(load.cpu, 0.2, 0.02, 0.9, cpu ?? 0.5);
+      // Stays under the container's own memory limit, as a well-sized server would.
+      const { Memory: limit } = yield* control.resourcesOf(container.id);
+      const ceiling = limit > 0 ? Math.min(700 * MiB, limit * 0.8) : 700 * MiB;
       const burst = (spike ?? 1) < 0.15 ? 40_000 : 0;
       load.stats = {
         networks: {
@@ -400,7 +433,7 @@ const busywork = Effect.gen(function* () {
         },
         cpuUsageNanos: load.stats.cpuUsageNanos + Math.round(load.cpu * 1e9),
         memoryBytes: Math.round(
-          wander(load.stats.memoryBytes || 300 * MiB, 24 * MiB, 120 * MiB, 700 * MiB, ram ?? 0.5),
+          wander(load.stats.memoryBytes || 300 * MiB, 24 * MiB, 120 * MiB, ceiling, ram ?? 0.5),
         ),
         pids: load.stats.pids,
       };
@@ -523,8 +556,10 @@ export const layer = (options: Options) => {
     options.autoLogin === true ? devAutoLoginLayer.pipe(Layer.provide(router)) : router,
     { disableLogger: true },
   );
+  // The showcase writes months of history, so its clock starts in the past and catches up.
+  const showcase = options.seed === "showcase" ? FakeShowcase.makeClock() : undefined;
   const seeded = Layer.effectDiscard(
-    Effect.flatMap(seed(), (made) => announce(options, made)).pipe(Effect.orDie),
+    Effect.flatMap(seed(showcase?.travel), (made) => announce(options, made)).pipe(Effect.orDie),
   );
   const server = NodeHttpServer.layer(NodeHttp.createServer, {
     host: "127.0.0.1",
@@ -540,6 +575,9 @@ export const layer = (options: Options) => {
     Layer.provide(Logger.keepingLayer(LogFile.writer(logDirOf(options)).write)),
     Layer.provideMerge(NodeFileSystem.layer),
     Layer.provideMerge(NodePath.layer),
+    Layer.provide(
+      showcase === undefined ? Layer.empty : Layer.succeed(Clock.Clock, showcase.clock),
+    ),
   );
 };
 

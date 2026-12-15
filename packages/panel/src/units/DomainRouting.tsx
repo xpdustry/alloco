@@ -1,5 +1,4 @@
 import { DomainRouting } from "@alloco/contract/pure";
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
@@ -7,6 +6,7 @@ import { portsQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { REMOVE_MARK, useRowFocus } from "../projects/rowFocus.ts";
 import { Button } from "../ui/Button.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
@@ -29,10 +29,14 @@ const PATH_MARK = { "data-route-path": "" } as const;
  * HTTP ports of the project's servers a path may go to, besides the domain's own port (which
  * already answers every other path), plus those the domain routes to that are no longer listed.
  */
-const useTargets = (unit: Unit, domain: HttpDomain) => {
+export const useRouteTargets = (unit: Unit, domain: HttpDomain, scope: "project" | "linked") => {
   const units = useQuery(unitsQuery(unit.projectId));
   // oxlint-disable-next-line alloco/no-empty-query-fallback -- until the project's servers load, only the routes the domain holds are offered.
-  const listed = units.data?.units ?? [];
+  const all = units.data?.units ?? [];
+  const listed =
+    scope === "project"
+      ? all
+      : all.filter((each) => domain.routes.some((route) => route.unitId === each.id));
   const ports = useQueries({
     queries: listed.map((each) => ({ ...portsQuery(each.id), retry: false })),
     combine: (results) => ({
@@ -187,7 +191,7 @@ function PathRoutes({
   readonly problem: { readonly pointer: string; readonly detail: string } | null;
   readonly onChange: (draft: RoutingDraft) => void;
 }) {
-  const { targets, loading } = useTargets(unit, domain);
+  const { targets, loading } = useRouteTargets(unit, domain, "project");
   const focus = useRowFocus();
   const listProblem = problem?.pointer === "/routes" ? problem.detail : null;
   const full = draft.routes.length >= DomainRouting.MAX_ROUTES;
@@ -352,23 +356,23 @@ export function DomainRoutingFields({
 }) {
   const [open, setOpen] = useState(domain.redirect !== null || domain.routes.length > 0);
   return (
-    <Collapsible.Root
+    <Disclosure.Root
       open={open || problem !== null}
       onOpenChange={(next) => {
         if (next || problem === null) setOpen(next);
       }}
-      className="grid gap-3"
+      className="grid"
     >
-      <Collapsible.Trigger className="group/routing flex w-fit max-w-full items-center gap-2 rounded-md text-left text-sm text-muted-foreground focus-ring hover:text-foreground">
+      <Disclosure.Trigger className="group/routing flex w-fit max-w-full items-center gap-2 rounded-md text-left text-sm text-muted-foreground focus-ring hover:text-foreground">
         <Icon
           name="chevronRight"
-          className="size-4 shrink-0 transition-transform group-data-[panel-open]/routing:rotate-90"
+          className="size-4 shrink-0 group-data-[panel-open]/routing:rotate-90 motion-safe:transition-transform"
         />
         <span className="font-medium text-foreground">Redirect and path routing</span>
         <span className="truncate text-xs">{routingSummary(draft)}</span>
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="collapsible-panel">
-        <div className="grid gap-4">
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
+        <div className="grid gap-4 pt-3 pb-1">
           <Pills
             label="What the domain does"
             value={draft.mode}
@@ -387,7 +391,7 @@ export function DomainRoutingFields({
             />
           )}
         </div>
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }

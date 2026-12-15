@@ -9,7 +9,10 @@ import * as Rows from "#store/Rows.ts";
 
 const ReceiverRow = Schema.Struct({ receiving_organisation_id: Ids.OrgId });
 
-/** Removes memberships, token grants, pending invites, and active shares on a deleted scope and returns `rights.changed` events. */
+/**
+ * Removes memberships, token grants, pending invites, and active shares on a deleted scope and
+ * returns `rights.changed` events. An invite that also joins other places ends whole.
+ */
 export const endScope = Effect.fn("Scopes.endScope")(function* (
   place: { readonly scope: Access.TenantScope; readonly id: Ids.ProjectId | Ids.UnitId },
   now: number,
@@ -20,7 +23,8 @@ export const endScope = Effect.fn("Scopes.endScope")(function* (
   yield* sql`DELETE FROM token_grant WHERE scope = ${scope}`;
   yield* sql`
     UPDATE invite SET withdrawn_at = ${now}
-    WHERE scope = ${scope} AND used_at IS NULL AND withdrawn_at IS NULL
+    WHERE used_at IS NULL AND withdrawn_at IS NULL
+      AND (scope = ${scope} OR ${scope} IN (SELECT value FROM json_each(additional_scopes_json)))
   `;
   const revoked = yield* sql`
     UPDATE share SET revoked_at = ${now} WHERE scope = ${scope} AND revoked_at IS NULL

@@ -16,8 +16,9 @@ import { volumesQuery } from "../api/storage.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { BudgetPreview } from "../org/BudgetPreview.tsx";
+import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { Card } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -25,20 +26,9 @@ import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { deleteWords, recipeRunWords } from "./consequences.ts";
+import { SettingTitle } from "./Setting.tsx";
 
 type Unit = Schemas["Unit"];
-
-function Sentences({ lines }: { readonly lines: ReadonlyArray<string> }) {
-  return (
-    <ul className="flex list-disc flex-col gap-1.5 pl-4 text-left text-sm text-foreground">
-      {lines.map((line) => (
-        <li key={line} className="wrap-anywhere">
-          {line}
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 const RECIPE_RUNS: Readonly<
   Record<RecipeVerb, { readonly title: string; readonly label: string; readonly started: string }>
@@ -93,7 +83,7 @@ export function RecipeRunDialog({
       {accepted === undefined ? (
         <div className="flex flex-col gap-4">
           <Remote data={volumes} retrying={query.isFetching}>
-            {(list) => <Sentences lines={recipeRunWords(verb, unit, list)} />}
+            {(list) => <BulletList lines={recipeRunWords(verb, unit, list)} />}
           </Remote>
           <ProblemBanner error={run.error} />
         </div>
@@ -133,7 +123,7 @@ export function DeleteServerDialog({
       onClose={onClose}
       onConfirm={() => remove.mutate(undefined)}
     >
-      <Sentences lines={deleteWords(unit)} />
+      <BulletList lines={deleteWords(unit)} />
       {freed === null ? null : <BudgetPreview org={org} delta={freed} className="mt-1" />}
       <p className="font-medium text-foreground">This cannot be undone.</p>
     </ConfirmDialog>
@@ -148,39 +138,29 @@ export function Maintenance({ org, unit }: { readonly org: string; readonly unit
   const [asking, setAsking] = useState<Asking>(null);
   const close = () => setAsking(null);
   return (
-    <Card>
-      <CardHeader
-        title={
-          <>
-            <Wrench aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            Maintenance
-          </>
-        }
-        description=""
-      />
-      <CardBody className="flex flex-wrap gap-2">
-        {unit.kind === "game" ? (
-          <>
-            <GatedButton gate={update} size="sm" onClick={() => setAsking("update")}>
-              <Icon name="refresh" />
-              Update
-            </GatedButton>
-            <GatedButton gate={update} size="sm" onClick={() => setAsking("reinstall")}>
-              <Icon name="restart" />
-              Reinstall
-            </GatedButton>
-          </>
-        ) : null}
-        <GatedButton
-          gate={remove}
-          size="sm"
-          variant="destructive"
-          onClick={() => setAsking("delete")}
-        >
-          <Icon name="trash" />
-          Delete server
-        </GatedButton>
-      </CardBody>
+    <Card className="flex-row flex-wrap items-center justify-between gap-2 px-3 py-2 max-md:px-4 max-md:[&_button]:min-h-10">
+      <SettingTitle icon={Wrench}>Maintenance</SettingTitle>
+      {unit.kind === "game" && unit.recipeId !== null ? (
+        <div className="flex flex-wrap gap-2 @max-xl:order-last @max-xl:w-full @max-xl:border-t @max-xl:pt-2 @xl:mr-auto @xl:pl-3">
+          <GatedButton gate={update} size="sm" onClick={() => setAsking("update")}>
+            <Icon name="refresh" />
+            Update
+          </GatedButton>
+          <GatedButton gate={update} size="sm" onClick={() => setAsking("reinstall")}>
+            <Icon name="restart" />
+            Reinstall
+          </GatedButton>
+        </div>
+      ) : null}
+      <GatedButton
+        gate={remove}
+        size="sm"
+        variant="destructive"
+        onClick={() => setAsking("delete")}
+      >
+        <Icon name="trash" />
+        Delete server
+      </GatedButton>
       {asking !== null && asking !== "delete" ? (
         <RecipeRunDialog unit={unit} verb={asking} onClose={close} />
       ) : null}

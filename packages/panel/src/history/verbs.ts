@@ -6,6 +6,12 @@ import { humanize } from "../operations/words.ts";
 export type Tone = "up" | "down" | "cycle" | "self" | "domain" | "plain";
 
 export type Glyph =
+  | "create"
+  | "project"
+  | "domain"
+  | "command"
+  | "redeploy"
+  | "restart"
   | "start"
   | "stop"
   | "halt"
@@ -21,10 +27,18 @@ export type Glyph =
 export interface Reading {
   readonly before: string;
   readonly after: string;
+  /** Replacement for `before` when the subject server is omitted on its own page. */
+  readonly beforeLocal?: string;
+  /** Full sentence override when the subject server is omitted on its own page. */
+  readonly local?: string;
   readonly glyph: Glyph;
   readonly tone: Tone;
   readonly note: string | null;
 }
+
+export const localSentence = (reading: Reading) =>
+  reading.local ??
+  [reading.beforeLocal ?? reading.before, reading.after].filter((part) => part !== "").join(" ");
 
 type Detail = Readonly<Record<string, string | number | boolean | null>>;
 
@@ -84,78 +98,78 @@ const waitedOut = (detail: Detail) => {
     : `without ${late} dependencies that were not ready in time`;
 };
 
+const said = (
+  before: string,
+  after: string,
+  glyph: Glyph,
+  tone: Tone,
+  note: string | null = null,
+): Reading => ({ before, after, glyph, tone, note });
+
+const access = (before: string, note: string | null = null): Reading => ({
+  before,
+  after: "",
+  glyph: "person",
+  tone: "plain",
+  note,
+});
+
+const member = (d: Detail) => text(d["member"]) ?? "a former member";
+const role = (d: Detail) => text(d["role"]) ?? "a role";
+const token = (d: Detail) => {
+  const id = text(d["tokenId"]);
+  return id === null ? "an API token" : `API token …${id.slice(-6)}`;
+};
+
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
-  "unit.created": () => ({
-    before: "Created",
+  "unit.created": () => said("Created", "", "create", "plain"),
+  "unit.start": () => ({
+    before: "Requested start of",
+    beforeLocal: "Requested start",
     after: "",
-    glyph: "other",
-    tone: "plain",
+    glyph: "start",
+    tone: "up",
     note: null,
   }),
-  "unit.start": () => ({ before: "Started", after: "", glyph: "start", tone: "up", note: null }),
   "unit.start.now": () => ({
-    before: "Started",
+    before: "Requested start of",
+    beforeLocal: "Requested start",
     after: "without waiting for dependencies",
     glyph: "start",
     tone: "up",
     note: null,
   }),
   "unit.start.waitTimedOut": (detail) => ({
-    before: "Started",
+    before: "Requested start of",
+    beforeLocal: "Requested start",
     after: waitedOut(detail),
     glyph: "warn",
     tone: "self",
     note: null,
   }),
-  "unit.start.failed": (detail) => ({
-    before: "Failed to start",
-    after: "",
-    glyph: "lost",
-    tone: "down",
-    note: text(detail["reason"]),
-  }),
+  "unit.start.failed": (detail) =>
+    said("Failed to start", "", "lost", "down", text(detail["reason"])),
   "unit.ready.timedOut": (detail) => ({
     before: "Stopped waiting for",
     after: `to become ready${minutes(detail["waitedMs"])}`,
+    local: `Stopped waiting for readiness${minutes(detail["waitedMs"])}`,
     glyph: "warn",
     tone: "self",
     note: null,
   }),
   "unit.stop": (detail) => ({
-    before: "Stopped",
+    before: "Requested stop of",
+    beforeLocal: "Requested stop",
     after: "",
     glyph: "stop",
     tone: "plain",
-    note: text(detail["reason"]),
+    note: detail["reason"] === "Stopped." ? null : text(detail["reason"]),
   }),
-  "unit.stopped.outside": () => ({
-    before: "Stopped",
-    after: "outside alloco",
-    glyph: "stop",
-    tone: "self",
-    note: null,
-  }),
-  "unit.restarted.outside": () => ({
-    before: "Restarted",
-    after: "outside alloco",
-    glyph: "start",
-    tone: "self",
-    note: null,
-  }),
-  "unit.restarted.applied": () => ({
-    before: "Restarted",
-    after: "after a crash, with saved changes",
-    glyph: "recover",
-    tone: "self",
-    note: null,
-  }),
-  "unit.stopped.drift": () => ({
-    before: "Stopped",
-    after: "(started outside alloco)",
-    glyph: "stop",
-    tone: "self",
-    note: null,
-  }),
+  "unit.stopped.outside": () => said("Stopped", "outside alloco", "stop", "self"),
+  "unit.restarted.outside": () => said("Restarted", "outside alloco", "start", "self"),
+  "unit.restarted.applied": () =>
+    said("Restarted", "after a crash, with saved changes", "recover", "self"),
+  "unit.stopped.drift": () => said("Stopped", "(started outside alloco)", "stop", "self"),
   "unit.halted": (detail) => {
     const crashes = detail["crashes"];
     return {
@@ -173,23 +187,20 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     const how = ending(detail);
     return {
       before: "Lost track of",
+      beforeLocal: "Lost track",
       after: "as it exited",
       glyph: "lost",
       tone: "down",
       note: `Alloco could not determine how it exited${how === null ? "" : ` (${how})`}, so this does not count as a crash.`,
     };
   },
-  "unit.stopped.diskLimit": (detail) => ({
-    before: "Stopped",
-    after: "(disk limit exceeded)",
-    glyph: "disk",
-    tone: "self",
-    note: text(detail["volumes"]),
-  }),
+  "unit.stopped.diskLimit": (detail) =>
+    said("Stopped", "(disk limit exceeded)", "disk", "self", text(detail["volumes"])),
   "unit.exec": (detail) => ({
     before: "Ran a command in",
+    beforeLocal: "Ran a command",
     after: "",
-    glyph: "other",
+    glyph: "command",
     tone: "plain",
     note: commandNote(detail),
   }),
@@ -197,9 +208,10 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     const from = text(detail["from"]);
     const to = text(detail["to"]);
     return {
-      before: "Redeployed",
+      before: "Requested redeploy of",
+      beforeLocal: "Requested redeploy",
       after: detail["changed"] === true ? "on a new image digest" : "on the same image digest",
-      glyph: "start",
+      glyph: "redeploy",
       tone: "cycle",
       note:
         to === null
@@ -209,168 +221,113 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
             : `${digestOf(from)} → ${digestOf(to)}`,
     };
   },
-  "project.created": (detail) => ({
-    before: `Created project ${text(detail["name"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: null,
-  }),
+  "project.created": (detail) =>
+    said(`Created project ${text(detail["name"]) ?? ""}`.trim(), "", "project", "plain"),
   "project.renamed": (detail) => {
     const from = text(detail["from"]);
     const to = text(detail["to"]);
     return {
       before: to === null ? "Renamed the project" : `Renamed the project to ${to}`,
       after: "",
-      glyph: "other",
+      glyph: "project",
       tone: "plain",
       note: from === null ? null : `Was ${from}`,
     };
   },
-  "project.deleted": (detail) => ({
-    before: `Deleted project ${text(detail["name"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "delete",
-    tone: "plain",
-    note: null,
-  }),
-  "domain.zone.proven": (detail) => ({
-    before: `Proved the zone ${text(detail["zone"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: text(detail["hostname"]),
-  }),
-  "domain.zone.revoked": (detail) => ({
-    before: `Revoked the zone ${text(detail["zone"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "delete",
-    tone: "plain",
-    note: null,
-  }),
-  "domain.verified.manually": (detail) => ({
-    before: `Verified ${text(detail["hostname"]) ?? "a domain"} without proof`,
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: text(detail["despite"]),
-  }),
-  "domain.verified.approved": (detail) => ({
-    before: `Verified ${text(detail["hostname"]) ?? "a domain"}, approved by node policy`,
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: text(detail["approvedDomain"]),
-  }),
-  "domain.approved.changed": (detail) => ({
-    before: "Changed the approved domains",
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: detailLine(detail),
-  }),
-  "domain.settings.changed": (detail) => ({
-    before: "Changed the node's domain settings",
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: detailLine(detail),
-  }),
-  "domain.routing.changed": (detail) => ({
-    before: `Changed where ${text(detail["hostname"]) ?? "a domain"} sends requests`,
-    after: "",
-    glyph: "other",
-    tone: "plain",
-    note: routingNote(detail),
-  }),
-  "person.created": () => ({
-    before: "Created an account",
-    after: "",
-    glyph: "person",
-    tone: "plain",
-    note: null,
-  }),
-  "person.updated": () => ({
-    before: "Updated an account",
-    after: "",
-    glyph: "person",
-    tone: "plain",
-    note: null,
-  }),
-  "person.passwordReset": () => ({
-    before: "Reset an account password",
-    after: "",
-    glyph: "person",
-    tone: "plain",
-    note: null,
-  }),
-  "person.signedOut": () => ({
-    before: "Signed an account out of all sessions",
-    after: "",
-    glyph: "person",
-    tone: "plain",
-    note: null,
-  }),
-  "system.backup.created": () => ({
-    before: "Backed up the alloco database",
-    after: "",
-    glyph: "backup",
-    tone: "plain",
-    note: null,
-  }),
-  "system.backup.deleted": () => ({
-    before: "Deleted an alloco database backup",
-    after: "",
-    glyph: "delete",
-    tone: "plain",
-    note: null,
-  }),
-  "system.update.started": (detail) => ({
-    before: `Started an update to alloco ${text(detail["version"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "recover",
-    tone: "plain",
-    note: null,
-  }),
-  "system.restore.credentialsRevoked": () => ({
-    before: "Revoked every session, API token and invite as the database was restored",
-    after: "",
-    glyph: "recover",
-    tone: "plain",
-    note: null,
-  }),
-  "secret.revealed": (detail) => ({
-    before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "person",
-    tone: "plain",
-    note: null,
-  }),
-  "volume.export": (detail) => ({
-    before: `Exported volume ${text(detail["volume"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "backup",
-    tone: "plain",
-    note: null,
-  }),
-  "volume.import": (detail) => ({
-    before: `Imported an archive into volume ${text(detail["volume"]) ?? ""}`.trim(),
-    after: "",
-    glyph: "backup",
-    tone: "plain",
-    note: null,
-  }),
-  "operation.recovered": (detail) => ({
-    before: "Resolved a stuck operation",
-    after: "",
-    glyph: "recover",
-    tone: "plain",
-    note: text(detail["decision"]),
-  }),
+  "project.deleted": (detail) =>
+    said(`Deleted project ${text(detail["name"]) ?? ""}`.trim(), "", "delete", "plain"),
+  "domain.zone.proven": (detail) =>
+    said(
+      `Proved the zone ${text(detail["zone"]) ?? ""}`.trim(),
+      "",
+      "domain",
+      "domain",
+      text(detail["hostname"]),
+    ),
+  "domain.zone.revoked": (detail) =>
+    said(`Revoked the zone ${text(detail["zone"]) ?? ""}`.trim(), "", "delete", "plain"),
+  "domain.verified.manually": (detail) =>
+    said(
+      `Verified ${text(detail["hostname"]) ?? "a domain"} without proof`,
+      "",
+      "domain",
+      "domain",
+      text(detail["despite"]),
+    ),
+  "domain.verified.approved": (detail) =>
+    said(
+      `Verified ${text(detail["hostname"]) ?? "a domain"}`,
+      "",
+      "domain",
+      "domain",
+      `Approved by node policy${text(detail["approvedDomain"]) === null ? "" : ` for ${text(detail["approvedDomain"])}`}`,
+    ),
+  "domain.approved.changed": (detail) =>
+    said("Changed the approved domains", "", "domain", "domain", detailLine(detail)),
+  "domain.settings.changed": (detail) =>
+    said("Changed the node's domain settings", "", "domain", "domain", detailLine(detail)),
+  "domain.routing.changed": (detail) =>
+    said(
+      `Changed where ${text(detail["hostname"]) ?? "a domain"} sends requests`,
+      "",
+      "domain",
+      "domain",
+      routingNote(detail),
+    ),
+  "access.invite.created": (d) => access(`Created an invite for ${role(d)}`, text(d["places"])),
+  "access.invite.accepted": (d) => access(`Accepted an invite for ${role(d)}`, text(d["places"])),
+  "access.invite.withdrawn": (d) => access(`Withdrew an invite for ${role(d)}`, text(d["places"])),
+  "access.member.granted": (d) => access(`Granted ${role(d)} to ${member(d)}`, text(d["places"])),
+  "access.member.updated": (d) =>
+    access(`Changed ${member(d)}’s role to ${role(d)}`, text(d["places"])),
+  "access.member.removed": (d) => access(`Removed ${role(d)} from ${member(d)}`, text(d["places"])),
+  "access.role.created": (d) => access(`Created role ${role(d)}`),
+  "access.role.updated": (d) => access(`Changed role ${role(d)}`),
+  "access.role.deleted": (d) => access(`Deleted role ${role(d)}`),
+  "access.token.created": (d) =>
+    access(`Created ${token(d)}`, d["expires"] === "never" ? "Never expires" : null),
+  "access.token.updated": (d) =>
+    access(d["grantsChanged"] === true ? `Changed grants for ${token(d)}` : `Renamed ${token(d)}`),
+  "access.token.revoked": (d) => access(`Revoked ${token(d)}`),
+  "person.created": () => said("Created an account", "", "person", "plain"),
+  "person.updated": () => said("Updated an account", "", "person", "plain"),
+  "person.passwordReset": () => said("Reset an account password", "", "person", "plain"),
+  "person.signedOut": () => said("Signed an account out of all sessions", "", "person", "plain"),
+  "system.backup.created": () => said("Backed up the alloco database", "", "backup", "plain"),
+  "system.backup.deleted": () => said("Deleted an alloco database backup", "", "delete", "plain"),
+  "system.update.started": (detail) =>
+    said(
+      `Started an update to alloco ${text(detail["version"]) ?? ""}`.trim(),
+      "",
+      "recover",
+      "plain",
+    ),
+  "system.restore.credentialsRevoked": () =>
+    said(
+      "Revoked every session, API token and invite as the database was restored",
+      "",
+      "recover",
+      "plain",
+    ),
+  "secret.revealed": (detail) =>
+    said(`Revealed secret ${text(detail["key"]) ?? ""}`.trim(), "", "person", "plain"),
+  "volume.export": (detail) =>
+    said(`Exported volume ${text(detail["volume"]) ?? ""}`.trim(), "", "backup", "plain"),
+  "volume.import": (detail) =>
+    said(
+      `Imported an archive into volume ${text(detail["volume"]) ?? ""}`.trim(),
+      "",
+      "backup",
+      "plain",
+    ),
+  "operation.recovered": (detail) =>
+    said("Resolved a stuck operation", "", "recover", "plain", text(detail["decision"])),
 };
 
 /** Rows filed by an older or newer node may hold verbs this panel has no reading for. */
 const isKnown = (verb: string): verb is HistoryVerbs.Verb => Object.hasOwn(READINGS, verb);
+
+export const KNOWN_VERBS: ReadonlyArray<string> = Object.keys(READINGS);
 
 export const readVerb = (verb: string, detail: Detail): Reading =>
   isKnown(verb)

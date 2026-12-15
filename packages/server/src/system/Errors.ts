@@ -22,3 +22,11 @@ export class UpdaterUnavailable extends Schema.TaggedError<UpdaterUnavailable>()
     return this.detail;
   }
 }
+
+/** Wrong, decided, collected, or expired pairing code or poll key (intentionally indistinguishable). */
+export class PairingInvalid extends Schema.TaggedError<PairingInvalid>()("PairingInvalid", {}) {}
+
+/** Too many pairings wait already, from one address or in all. */
+export class PairingsFull extends Schema.TaggedError<PairingsFull>()("PairingsFull", {
+  retryAfterSeconds: Schema.Int,
+}) {}

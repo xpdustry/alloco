@@ -17,38 +17,12 @@ import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
 import { StoreBusy } from "./Errors.ts";
-import { ReadDb } from "./ReadDb.ts";
 import { WAL_SIZE_LIMIT_BYTES } from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
 import { WriteDb } from "./WriteDb.ts";
 
+const { addOrganisation, durable } = TestStore;
 const decodePageCount = Schema.decodeUnknownEffect(Schema.Tuple([Schema.Tuple([Schema.Int])]));
-const decodeCount = Schema.decodeUnknownEffect(
-  Schema.Tuple([Schema.Struct({ count: Schema.Int })]),
-);
-
-/** What is durable: how many organisations, and the last event sequence handed out. */
-const durable = Effect.gen(function* () {
-  const readDb = yield* ReadDb;
-  const snapshot = yield* readDb.snapshotRead(
-    "epoch",
-    SqlClient.SqlClient.use((sql) =>
-      sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
-    ),
-  );
-  return { organisations: snapshot.value[0].count, eventSeq: snapshot.eventSeq };
-});
-
-const addOrganisation = Effect.fn("addOrganisation")(function* (name: string) {
-  const commits = yield* CommitCoordinator;
-  const id = yield* Ids.make("org");
-  return yield* commits.commit(
-    Effect.as(TestStore.insertOrganisation(id, name), {
-      result: undefined,
-      events: [TestStore.draft("resource.deleted", id)],
-    }),
-  );
-});
 
 layer(TestStore.platform, { buildPerTest: true, concurrent: true })("store durability", (it) => {
   it.effect("a full disk fails the commit whole, and the next write lands once there is room", () =>

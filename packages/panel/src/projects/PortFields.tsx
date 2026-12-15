@@ -7,6 +7,7 @@ import type { Schemas } from "../api/client.ts";
 import { AddRangeDialog, usePublished } from "../org/PortRanges.tsx";
 import { MAX_PORT, portOf } from "../org/ports.ts";
 import { Button } from "../ui/Button.tsx";
+import { cn } from "../ui/cn.ts";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -133,15 +134,17 @@ function PublicPort({
 
 function Labeled({
   label,
+  className,
   htmlFor,
   children,
 }: {
   readonly label: string;
+  readonly className?: string;
   readonly htmlFor?: string;
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1.5">
+    <div className={cn("flex min-w-0 flex-col gap-1.5", className)}>
       <label htmlFor={htmlFor} className="text-xs text-muted-foreground">
         {label}
       </label>
@@ -169,7 +172,13 @@ export function PortFields({
     value.container === "" ? null : portDraftProblem({ ...value, exposure: "private" }, [], []);
   return (
     <div className="flex flex-col gap-2">
-      <div className="flex flex-wrap items-end gap-x-4 gap-y-3">
+      <div
+        className={
+          onRemove
+            ? "flex flex-wrap items-end gap-x-2 gap-y-3 @max-sm/form:grid @max-sm/form:grid-cols-new-port @xl/form:gap-x-4 @max-[19rem]/form:[&_button]:px-1 @[19rem]/form:@max-xl/form:[&_button]:px-1.5 pointer-coarse:[&_button]:min-h-9 pointer-coarse:[&_input]:h-10"
+            : "flex flex-wrap items-end gap-x-4 gap-y-3"
+        }
+      >
         <Labeled label="Container port" htmlFor={id}>
           <Input
             id={id}
@@ -179,7 +188,7 @@ export function PortFields({
             min="1"
             max={MAX_PORT}
             placeholder="8080"
-            className="w-24 font-mono"
+            className="w-24 font-mono @max-xl/form:w-20"
             aria-describedby={containerProblem === null ? undefined : `${id}-error`}
             aria-invalid={containerProblem !== null || undefined}
             value={value.container}
@@ -194,7 +203,7 @@ export function PortFields({
             onChange={(protocol) => onChange({ ...value, protocol })}
           />
         </Labeled>
-        <Labeled label="Exposure">
+        <Labeled label="Exposure" className="@max-sm/form:col-span-full @max-sm/form:row-start-2">
           <Pills
             label="Exposure"
             value={exposure}
@@ -206,7 +215,7 @@ export function PortFields({
           <Button
             size="icon-sm"
             variant="ghost"
-            className="ml-auto text-muted-foreground hover:text-destructive"
+            className="ml-auto text-muted-foreground hover:text-destructive @max-sm/form:col-start-3 @max-sm/form:row-start-1 pointer-coarse:size-9"
             aria-label={
               portOf(value.container) === null ? "Remove port" : `Remove port ${value.container}`
             }

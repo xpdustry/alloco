@@ -1,14 +1,14 @@
-import { Bytes } from "@alloco/contract/pure";
-import { ArrowDown } from "lucide-react";
-import type { ReactNode } from "react";
+import { ArrowDown, ArrowDownUp } from "lucide-react";
+import { useId, type ReactNode } from "react";
 
 import { cn } from "../ui/cn.ts";
-import { Bar, cores, cpuFigure, SplitBar, usageValueTone } from "../ui/Usage.tsx";
-import { Throughput } from "../units/ServerCard.tsx";
+import { cores, cpuFigure, usageValueTone } from "../ui/Usage.tsx";
 import {
+  formatMemory,
   formatPair,
   formatRate,
   shareOf,
+  totalRate,
   type ProjectPulse,
   type SortKey,
 } from "../units/telemetry.ts";
@@ -17,47 +17,70 @@ const percent = (part: number) => `${Math.round(part * 100)}%`;
 
 function Kpi({
   label,
+  coverage,
   value,
   valueClassName,
-  bar,
-  sub,
+  detail,
   active,
   onClick,
 }: {
   readonly label: string;
+  readonly coverage: string | null;
   readonly value: string;
   readonly valueClassName?: string | undefined;
-  readonly bar: ReactNode;
-  readonly sub: ReactNode;
+  readonly detail: ReactNode;
   readonly active: boolean;
   readonly onClick: () => void;
 }) {
+  const description = useId();
+  const Arrow = active ? ArrowDown : ArrowDownUp;
   return (
     <button
       type="button"
+      aria-label={`${label}, ${active ? "clear sort" : "sort servers highest first"}`}
+      aria-describedby={description}
       aria-pressed={active}
       onClick={onClick}
       className={cn(
-        "flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl bg-card px-4 py-3 text-left focus-ring ring-1 ring-foreground/10 transition hover:ring-foreground/20",
-        active && "ring-foreground/60 hover:ring-foreground/70",
+        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none max-md:first:pl-4 max-md:last:pr-4 max-md:last:text-right max-[23rem]:py-1 max-[23rem]:first:pl-3 max-[23rem]:last:pr-3 md:@xl:px-4 md:@5xl:min-h-14 md:@5xl:flex-row md:@5xl:items-center md:@5xl:gap-3 max-md:last:[&>span:first-child]:justify-end",
+        active && "bg-muted hover:bg-muted",
       )}
     >
-      <span className="flex min-w-0 items-baseline justify-between gap-3">
-        <span className="flex items-center gap-1 text-xs font-medium text-muted-foreground">
-          {label}
-          {active ? <ArrowDown aria-hidden className="size-3 text-foreground" /> : null}
-        </span>
+      <span className="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground md:@5xl:w-auto md:@5xl:shrink-0">
+        {label}
+        {coverage === null ? null : (
+          <span className="text-2xs tabular-nums">
+            {coverage}
+            <span className="hidden md:@lg:inline @5xl:hidden"> reporting</span>
+          </span>
+        )}
+        <Arrow
+          aria-hidden
+          className={cn(
+            "size-3 shrink-0",
+            coverage !== null && "hidden @md:block",
+            active ? "text-foreground" : "opacity-60 group-hover:opacity-100",
+          )}
+        />
+      </span>
+      <span
+        id={description}
+        className="flex w-full min-w-0 flex-col gap-x-2 tabular-nums @5xl:flex-row @5xl:items-center"
+      >
+        {coverage === null ? null : <span className="sr-only">{coverage} reporting, </span>}
         <span
           className={cn(
-            "truncate font-mono text-base font-semibold tracking-tight tabular-nums",
+            "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap md:@xs:text-sm @sm:text-sm md:@md:text-lg",
+            label === "Network" ? "@5xl:min-w-26" : "@5xl:min-w-12",
             valueClassName,
           )}
         >
           {value}
         </span>
+        <span className="sr-only text-2xs text-muted-foreground @2xl:not-sr-only @3xl:text-xs @5xl:@max-6xl:text-2xs">
+          {detail}
+        </span>
       </span>
-      {bar}
-      <span className="truncate font-mono text-2xs text-muted-foreground tabular-nums">{sub}</span>
     </button>
   );
 }
@@ -74,37 +97,72 @@ export function PulseStrip({
   const toggle = (key: SortKey) => () => onSort(sort === key ? null : key);
   const cpu = shareOf(pulse.cpu);
   const memory = shareOf(pulse.memory);
-  const { rxBytesPerSec, txBytesPerSec } = pulse.rate;
+  const { rate, active, reporting, reportingRate } = pulse;
+  const off = active === 0;
+  const awaitingSamples = reporting === 0;
+  const coverage = (count: number) =>
+    count === 0 || count === active ? null : `${count}/${active}`;
   return (
-    <div className="@container" role="group" aria-label="Sort servers">
-      <div className="grid grid-cols-1 gap-3 @3xl:grid-cols-3">
-        <Kpi
-          label="Project CPU"
-          value={percent(cpu)}
-          valueClassName={usageValueTone(cpu)}
-          bar={<Bar part={cpu} className="h-2" />}
-          sub={`${cpuFigure(pulse.cpu.used)} / ${cores(pulse.cpu.held)}`}
-          active={sort === "cpu"}
-          onClick={toggle("cpu")}
-        />
-        <Kpi
-          label="Project memory"
-          value={percent(memory)}
-          valueClassName={usageValueTone(memory)}
-          bar={<Bar part={memory} className="h-2" />}
-          sub={formatPair(Bytes.format(pulse.memory.used), Bytes.format(pulse.memory.held))}
-          active={sort === "memory"}
-          onClick={toggle("memory")}
-        />
-        <Kpi
-          label="Network I/O"
-          value={formatRate(rxBytesPerSec + txBytesPerSec)}
-          bar={<SplitBar first={rxBytesPerSec} second={txBytesPerSec} className="h-2" />}
-          sub={<Throughput rate={pulse.rate} />}
-          active={sort === "network"}
-          onClick={toggle("network")}
-        />
-      </div>
+    <div
+      role="group"
+      aria-label="Sort servers"
+      className="grid grid-cols-3 max-md:divide-x max-md:border-b max-md:bg-card/50 md:gap-1 md:rounded-xl md:bg-card md:p-1 md:ring-1 md:ring-foreground/10"
+    >
+      <Kpi
+        label="CPU"
+        coverage={coverage(reporting)}
+        value={off ? "Off" : awaitingSamples ? "–" : percent(cpu)}
+        valueClassName={usageValueTone(cpu)}
+        detail={
+          off
+            ? null
+            : awaitingSamples
+              ? "Awaiting samples"
+              : `${cpuFigure(pulse.cpu.used)} / ${cores(pulse.cpu.held)}`
+        }
+        active={sort === "cpu"}
+        onClick={toggle("cpu")}
+      />
+      <Kpi
+        label="Memory"
+        coverage={coverage(reporting)}
+        value={off ? "Off" : awaitingSamples ? "–" : percent(memory)}
+        valueClassName={usageValueTone(memory)}
+        detail={
+          off
+            ? null
+            : awaitingSamples
+              ? "Awaiting samples"
+              : formatPair(formatMemory(pulse.memory.used), formatMemory(pulse.memory.held))
+        }
+        active={sort === "memory"}
+        onClick={toggle("memory")}
+      />
+      <Kpi
+        label="Network"
+        coverage={coverage(reportingRate)}
+        value={off ? "Off" : rate === null ? "–" : formatRate(totalRate(rate))}
+        detail={
+          off ? null : rate === null ? (
+            "Awaiting samples"
+          ) : (
+            <span className="flex flex-wrap gap-x-1.5 font-mono whitespace-nowrap tabular-nums @5xl:flex-col">
+              <span>
+                <span aria-hidden>↓ </span>
+                <span className="sr-only">In </span>
+                {formatRate(rate.rxBytesPerSec)}
+              </span>
+              <span>
+                <span aria-hidden>↑ </span>
+                <span className="sr-only">Out </span>
+                {formatRate(rate.txBytesPerSec)}
+              </span>
+            </span>
+          )
+        }
+        active={sort === "network"}
+        onClick={toggle("network")}
+      />
     </div>
   );
 }

@@ -7,30 +7,14 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
-import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "./Commit.ts";
 import { Failpoints } from "./Failpoints.ts";
-import { ReadDb } from "./ReadDb.ts";
 import * as TestStore from "./TestStore.ts";
 
-const decodeCount = Schema.decodeUnknownEffect(
-  Schema.Tuple([Schema.Struct({ count: Schema.Int })]),
-);
-
-/** What is durable: how many organisations, and the last event sequence handed out. */
-const durable = Effect.gen(function* () {
-  const readDb = yield* ReadDb;
-  const snapshot = yield* readDb.snapshotRead(
-    "epoch",
-    SqlClient.SqlClient.use((sql) =>
-      sql`SELECT count(*) AS count FROM organisation`.pipe(Effect.flatMap(decodeCount)),
-    ),
-  );
-  return { organisations: snapshot.value[0].count, eventSeq: snapshot.eventSeq };
-});
+const { durable } = TestStore;
 
 const summary = (events: ReadonlyArray<Events.SequencedEvent>) =>
   Arr.map(events, ({ draft, eventSeq }) => `${eventSeq}:${draft.type}:${draft.resourceId}`);

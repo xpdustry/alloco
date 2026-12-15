@@ -1,10 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
+import { ArrowRight, Globe } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { type Capability, useCapability } from "../api/capabilities.ts";
 import { portsQuery, projectQuery, useAddPort, useRemovePort } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { nodeIdentityQuery } from "../api/node.ts";
+import { domainsQuery } from "../api/network.ts";
 import { ProblemError } from "../api/problem.ts";
 import {
   EMPTY_PORT,
@@ -16,18 +17,22 @@ import {
 import { PortFields, useOrgPorts, type OrgPorts } from "../projects/PortFields.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { Card } from "../ui/Card.tsx";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { AddressLine } from "./Addresses.tsx";
 import { formatHostPort } from "./addressFormat.ts";
+import { useNodeAddresses } from "./DnsRecordList.tsx";
+import { certificateState, endpointsForPort, portAccess, portsForDomain } from "./domains.ts";
 import { DomainsCard } from "./DomainsCard.tsx";
+import { NetworkHeader } from "./NetworkHeader.tsx";
 import { LIVE_PORT, PortEditDialog } from "./PortEditDialog.tsx";
 import { isActive } from "./UnitState.tsx";
 
@@ -151,7 +156,7 @@ function PortActions({
     },
     {
       key: "remove",
-      label: "Remove port",
+      label: "Remove port…",
       icon: "trash",
       danger: true,
       onSelect: onRemove,
@@ -167,56 +172,144 @@ function PortActions({
   );
 }
 
-function PublicCell({ port }: { readonly port: Schemas["UnitPort"] }) {
-  // oxlint-disable-next-line alloco/no-empty-query-fallback -- the port shows as `:port` until the node's address loads; the Overview and DNS records say when it could not.
-  const nodeAddresses = useQuery(nodeIdentityQuery).data?.node.addresses ?? [];
-  if (port.hostPort === null) {
-    return <span className="text-xs text-muted-foreground">Private</span>;
-  }
+type Port = Schemas["UnitPort"];
+type Domain = Schemas["Domain"];
+
+function LinkedDomains({
+  port,
+  domains,
+}: {
+  readonly port: Port;
+  readonly domains: ReadonlyArray<Domain>;
+}) {
   return (
-    <AddressLine address={{ kind: "port", text: formatHostPort(port.hostPort, nodeAddresses) }} />
+    <Popover>
+      <PopoverTrigger
+        aria-description="Public access"
+        className="flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm text-xs text-addr-domain focus-ring hover:underline max-md:min-h-10"
+      >
+        {port.hostPort === null ? <Globe aria-hidden className="size-3.5" /> : null}
+        {domains.length} {domains.length === 1 ? "domain" : "domains"}
+        <Icon name="chevronDown" className="size-3" />
+      </PopoverTrigger>
+      <PopoverContent align="start" className="max-w-(--available-width) gap-2 overflow-y-auto p-3">
+        <PopoverTitle className="text-xs">
+          Domains on {port.containerPort}/{port.protocol}
+        </PopoverTitle>
+        {domains.flatMap((domain) =>
+          endpointsForPort(domain, port).map((text) => (
+            <AddressLine
+              key={text}
+              address={{
+                kind: domain.kind === "direct" ? "port" : "domain",
+                text,
+                certificate: domain.kind === "http" ? certificateState(domain) : null,
+                redirects: domain.kind === "http" && domain.redirect !== null,
+              }}
+            />
+          )),
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
-const PORT_SORTS = {
-  Port: (port: Schemas["UnitPort"]) => port.containerPort,
-  "Internal address": (port: Schemas["UnitPort"]) => port.containerPort,
-  Public: (port: Schemas["UnitPort"]) => port.hostPort,
-};
+type Access = ReturnType<typeof portAccess>;
+
+const ACCESS_HINTS = {
+  Private: "Use the internal address to connect from other servers in this project.",
+  Public: "A domain on another server routes requests to this port.",
+  Unknown: "Alloco couldn’t confirm whether a domain routes to this port.",
+} satisfies Record<Access, string>;
+
+function AccessHint({ access }: { readonly access: Access }) {
+  const hint = ACCESS_HINTS[access];
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={250}
+        className="min-h-6 cursor-help rounded-sm text-muted-foreground underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 focus-ring max-md:min-h-10"
+        aria-description={hint}
+      >
+        {access}
+      </PopoverTrigger>
+      <PopoverContent side="top" className="w-fit max-w-xs px-3 py-1.5 text-xs">
+        {hint}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function AccessCell({
+  port,
+  domains,
+  access,
+}: {
+  readonly port: Port;
+  readonly domains: ReadonlyArray<Domain>;
+  readonly access: Access;
+}) {
+  const { addresses } = useNodeAddresses();
+  const address = port.hostPort === null ? null : formatHostPort(port.hostPort, addresses);
+  if (access !== "Public" || (address === null && domains.length === 0)) {
+    return <AccessHint access={access} />;
+  }
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+      {address === null ? null : address.startsWith(":") ? (
+        <span className="inline-flex items-center gap-1.5 font-mono">
+          <Globe aria-hidden className="size-3.5 text-addr-port" />
+          <span className="sr-only">Public port</span>
+          {address}
+        </span>
+      ) : (
+        <AddressLine address={{ kind: "port", text: address }} />
+      )}
+      {domains.length ? <LinkedDomains port={port} domains={domains} /> : null}
+    </div>
+  );
+}
+
+const protocolOf = (port: Port) => (port.http ? "HTTP" : port.protocol.toUpperCase());
 
 function PortRow({
   unit,
   port,
+  domains,
+  access,
   gate,
   removing,
   onEdit,
   onRemove,
 }: {
   readonly unit: Unit;
-  readonly port: Schemas["UnitPort"];
+  readonly port: Port;
+  readonly domains: ReadonlyArray<Domain>;
+  readonly access: Access;
   readonly gate: Capability;
   readonly removing: boolean;
   readonly onEdit: () => void;
   readonly onRemove: () => void;
 }) {
   return (
-    <Tr>
-      <Td className="py-1.5 font-mono text-xs">
-        <span className="flex flex-wrap items-center gap-x-2 gap-y-1 whitespace-nowrap">
-          {port.containerPort}/{port.protocol}
-          {port.http ? <Badge tone="web">HTTP</Badge> : null}
-        </span>
-        <span className="block text-muted-foreground sm:hidden">
-          {unit.name}:{port.containerPort}
-        </span>
+    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:py-1 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 max-md:[&>td]:px-4">
+      <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0">
+        <AccessCell port={port} domains={domains} access={access} />
       </Td>
-      <Td className="font-mono text-xs text-muted-foreground max-sm:hidden">
-        {unit.name}:{port.containerPort}
+      <Td className="@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:h-auto @max-xl:min-w-0 @max-xl:pr-0">
+        <div className="flex items-center gap-2">
+          <ArrowRight
+            aria-hidden
+            className="size-3.5 shrink-0 text-muted-foreground max-md:hidden"
+          />
+          <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
+        </div>
       </Td>
-      <Td>
-        <PublicCell port={port} />
+      <Td className="@max-xl:col-start-2 @max-xl:row-start-2 @max-xl:h-auto @max-xl:text-right">
+        <Badge tone={port.http ? "web" : "outline"}>{protocolOf(port)}</Badge>
       </Td>
-      <Td className="text-right">
+      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:h-auto md:@max-xl:-my-1 max-md:@max-xl:[&>button]:-mr-1">
         <PortActions
           port={port}
           running={isActive(unit.observedState)}
@@ -230,6 +323,116 @@ function PortRow({
   );
 }
 
+function PortConsequences({
+  port,
+  data,
+}: {
+  readonly port: Port;
+  readonly data: Schemas["DomainList"];
+}) {
+  // The domain's own port is what releases it, including redirects. A path
+  // or another protocol sharing a host port is not a claim on this port.
+  const released = data.domains.filter((domain) => domain.portId === port.id);
+  const paths = data.domains.flatMap((domain) =>
+    domain.kind === "http" && domain.portId !== port.id ? endpointsForPort(domain, port) : [],
+  );
+  const routed = port.http && data.routedPortIds?.includes(port.id) !== false;
+  return (
+    <>
+      {released.length > 0 ? (
+        <div>
+          <p>Alloco will release these domains and remove any DNS records it manages for them.</p>
+          <ul className="mt-1 font-mono text-xs text-foreground">
+            {released.map(({ hostname }) => (
+              <li key={hostname}>{hostname}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {routed || paths.length > 0 ? (
+        <div>
+          <p>Path routes to this port will be removed, including any from other servers.</p>
+          <ul className="mt-1 font-mono text-xs text-foreground">
+            {paths.map((path) => (
+              <li key={path}>{path}</li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function RemovePortDialog({
+  unit,
+  port,
+  gate,
+  ports,
+  remove,
+  onClose,
+}: {
+  readonly unit: Unit;
+  readonly port: Port;
+  readonly gate: Capability;
+  readonly ports: UseQueryResult<Schemas["PortList"]>;
+  readonly remove: ReturnType<typeof useRemovePort>;
+  readonly onClose: () => void;
+}) {
+  const domains = useQuery({ ...domainsQuery(unit.id), refetchOnMount: "always" });
+  const locked = port.hostPort !== null && isActive(unit.observedState);
+  const checking = domains.isFetching || ports.isFetching;
+  const failed = domains.isError || ports.isError;
+  return (
+    <ConfirmDialog
+      title={`Remove port ${port.containerPort}/${port.protocol} from ${unit.name}?`}
+      confirmLabel="Remove port"
+      pending={remove.isPending}
+      confirmDisabled={locked || !gate.allowed || domains.data === undefined || checking || failed}
+      onClose={onClose}
+      onConfirm={() => remove.mutate(port.id, { onSuccess: onClose })}
+    >
+      {locked ? <p>{LIVE_PORT}</p> : null}
+      {!gate.allowed ? <p>{gate.reason}</p> : null}
+      {port.hostPort === null ? (
+        <p>Other servers in this project will lose access through this port.</p>
+      ) : (
+        <p>
+          This also frees public port {port.hostPort}/{port.protocol}.
+        </p>
+      )}
+      {failed ? (
+        <ProblemBanner
+          title="Could not check the port and its domains"
+          error={ports.error ?? domains.error}
+          retrying={checking}
+          onRetry={() => {
+            if (ports.isError) void ports.refetch();
+            void domains.refetch();
+          }}
+        />
+      ) : (
+        <Loaded query={domains}>{(data) => <PortConsequences port={port} data={data} />}</Loaded>
+      )}
+    </ConfirmDialog>
+  );
+}
+
+const linkedDomains = (
+  ports: ReadonlyArray<Port> | undefined,
+  domains: ReadonlyArray<Domain> | undefined,
+) => {
+  const links = new Map<string, Domain[]>();
+  if (!ports || !domains) return links;
+  for (const domain of domains) {
+    for (const port of portsForDomain(domain, ports)) {
+      const linked = links.get(port.id);
+      if (linked) linked.push(domain);
+      else links.set(port.id, [domain]);
+    }
+  }
+  return links;
+};
+
 function Ports({
   unit,
   org,
@@ -240,16 +443,24 @@ function Ports({
   readonly write: Capability;
 }) {
   const ports = useQuery(portsQuery(unit.id));
+  const domains = useQuery(domainsQuery(unit.id));
+  const links = linkedDomains(ports.data?.ports, domains.data?.domains);
   const remove = useRemovePort(unit.id);
+  const accessOf = (port: Port) =>
+    portAccess(port, links.get(port.id) ?? [], domains.data?.routedPortIds);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<Schemas["UnitPort"] | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
+  const removing = ports.data?.ports.find((port) => port.id === removingId);
   const gate = org === undefined ? READING_ORG : write;
   return (
-    <Card>
-      <CardHeader
+    <Card className="@container min-w-0">
+      <NetworkHeader
         title="Ports"
+        count={ports.data?.ports.length}
+        empty="Add a port for other servers in this project. Publish it for external access."
         actions={
-          <GatedButton gate={gate} size="sm" onClick={() => setAdding(true)}>
+          <GatedButton gate={gate} size="toolbar" onClick={() => setAdding(true)}>
             <Icon name="plus" />
             Add port
           </GatedButton>
@@ -257,31 +468,33 @@ function Ports({
       />
       <Loaded query={ports} className="m-4">
         {({ ports: list }) =>
-          list.length === 0 ? (
-            <EmptyState icon="link" title="No ports yet">
-              Add a port so other servers in this project can connect. Publish it or attach a domain
-              to expose it to the internet.
-            </EmptyState>
-          ) : (
+          list.length === 0 ? null : (
             <SortedTable
+              className="table-fixed text-xs @max-xl:block @max-xl:[&_tbody]:block @max-xl:[&_thead]:hidden"
               columns={[
-                "Port",
-                { label: "Internal address", wide: true },
-                "Public",
-                { label: "Actions", hidden: true },
+                { label: "Access", className: "w-2/5 @2xl:w-80 @4xl:w-1/3" },
+                "Internal address",
+                { label: "Protocol", className: "w-28" },
+                { label: "Actions", hidden: true, className: "w-14" },
               ]}
               rows={list}
-              sortBy={PORT_SORTS}
+              sortBy={{
+                Access: (port) => `${accessOf(port)} ${port.hostPort ?? ""}`,
+                "Internal address": (port) => port.containerPort,
+                Protocol: protocolOf,
+              }}
             >
               {(port) => (
                 <PortRow
                   key={port.id}
                   unit={unit}
                   port={port}
+                  domains={links.get(port.id) ?? []}
+                  access={accessOf(port)}
                   gate={remove.isPending ? REMOVING : gate}
                   removing={remove.isPending && remove.variables === port.id}
                   onEdit={() => setEditing(port)}
-                  onRemove={() => remove.mutate(port.id)}
+                  onRemove={() => setRemovingId(port.id)}
                 />
               )}
             </SortedTable>
@@ -291,6 +504,16 @@ function Ports({
       {adding && org !== undefined ? (
         <AddPortFor unit={unit} org={org} onClose={() => setAdding(false)} />
       ) : null}
+      {removing === undefined ? null : (
+        <RemovePortDialog
+          unit={unit}
+          port={removing}
+          gate={gate}
+          ports={ports}
+          remove={remove}
+          onClose={() => setRemovingId(null)}
+        />
+      )}
       {editing !== null && org !== undefined ? (
         <PortEditDialog
           unitId={unit.id}
@@ -322,7 +545,7 @@ export function NetworkTab({ unit }: { readonly unit: Unit }) {
   const write = useCapability({ action: "network.write", targets: { scope: `unit:${unit.id}` } });
   const org = useQuery(projectQuery(unit.projectId)).data?.project.organisationId;
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-3 max-md:gap-0">
       <Ports unit={unit} org={org} write={write} />
       <DomainsCard unit={unit} org={org} write={write} />
     </div>

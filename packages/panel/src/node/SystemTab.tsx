@@ -13,7 +13,8 @@ import {
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyableId, CopyableValue, CopyButton } from "../ui/CopyButton.tsx";
+import { DataSize } from "../ui/DataSize.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -21,7 +22,6 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
 import { DockerHubCard } from "./DockerHubCard.tsx";
 import { RunSettings } from "./RunSettings.tsx";
 import { UpdatesCard } from "./UpdatesCard.tsx";
@@ -77,9 +77,9 @@ function ContainerState({ container }: { readonly container: Schemas["GatewayCon
 function LastBackup({ backup }: { readonly backup: Backup | null }) {
   if (backup === null) return <span className="text-warning-foreground">Never</span>;
   return (
-    <>
-      <Time at={backup.createdAt} />, {Bytes.format(backup.sizeBytes)}
-    </>
+    <span className="flex flex-wrap gap-x-2">
+      <Time at={backup.createdAt} /> <DataSize bytes={backup.sizeBytes} />
+    </span>
   );
 }
 
@@ -87,33 +87,34 @@ function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
   const { container } = status.gateway;
   return (
     <Card>
-      <CardHeader title="Status" description="Node runtime and managed gateway container." />
+      <CardHeader title="Runtime" />
       <CardBody>
-        <dl className="grid gap-4 sm:grid-cols-4">
-          <Detail label="Version" mono>
-            {status.version}
-          </Detail>
-          <Detail label="Started">
-            <Time at={status.startedAt} />
-          </Detail>
+        <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <Detail label="Uptime">{uptimeOf(status.uptimeSeconds)}</Detail>
           <Detail label="Gateway container">
             <ContainerState container={container} />
           </Detail>
-          <Detail label="Gateway image" mono>
-            {container.image ?? <span className="text-muted-foreground">None</span>}
-          </Detail>
-          <Detail label="Gateway started">
-            {container.startedAt === null ? (
-              <span className="text-muted-foreground">Never</span>
+          <Detail label="Gateway image">
+            {container.image ? (
+              <CopyableValue text={container.image} what="Gateway image" truncate />
             ) : (
-              <Time at={container.startedAt} />
+              <span className="text-muted-foreground">None</span>
             )}
           </Detail>
           <Detail label="Last backup">
             <LastBackup backup={status.lastBackup} />
           </Detail>
         </dl>
+        <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <span>
+            alloco started <Time at={status.startedAt} />
+          </span>
+          {container.startedAt ? (
+            <span>
+              Gateway started <Time at={container.startedAt} />
+            </span>
+          ) : null}
+        </p>
       </CardBody>
     </Card>
   );
@@ -135,21 +136,37 @@ function BackupRow({
   const gate = useCapability({ action: "systemBackup.delete", targets: {} });
   return (
     <Tr>
-      <Td className="whitespace-nowrap">
-        <Time at={backup.createdAt} />
+      <Td className="py-2">
+        <div className="flex flex-wrap items-center gap-1">
+          <Time at={backup.createdAt} />
+          <Badge className="lg:hidden" tone={kind.tone}>
+            {kind.label}
+          </Badge>
+        </div>
+        <div className="mt-1.5 flex flex-wrap gap-2 lg:hidden">
+          <CopyButton text={backup.id} what="Backup ID">
+            ID
+          </CopyButton>
+          <CopyButton text={backup.sha256} what="SHA-256">
+            SHA-256
+          </CopyButton>
+        </div>
       </Td>
-      <Td>
+      <Td className="max-lg:hidden">
         <Badge tone={kind.tone}>{kind.label}</Badge>
       </Td>
       <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-        {Bytes.format(backup.sizeBytes)}
+        <DataSize bytes={backup.sizeBytes} />
       </Td>
-      <Td className="font-mono text-xs whitespace-nowrap text-muted-foreground">
-        <Tooltip content={backup.sha256}>
-          <span>{backup.sha256.slice(0, 12)}…</span>
-        </Tooltip>
+      <Td className="text-muted-foreground max-lg:hidden">
+        <CopyableValue
+          text={backup.sha256}
+          what="SHA-256"
+          shown={backup.sha256.slice(0, 12) + "…"}
+          truncate
+        />
       </Td>
-      <Td className="max-w-48 text-muted-foreground">
+      <Td className="max-w-48 text-muted-foreground max-lg:hidden">
         <CopyableId id={backup.id} what="Backup ID" />
       </Td>
       <Td className="text-right">
@@ -157,6 +174,7 @@ function BackupRow({
           gate={gate}
           variant="ghost"
           size="icon-sm"
+          className="pointer-coarse:size-10"
           aria-label="Delete backup"
           onClick={onDelete}
         >
@@ -177,7 +195,7 @@ function Backups() {
     <Card>
       <CardHeader
         title="Database backups"
-        description="Consistent snapshots of alloco.db. Backups exclude master.key, so keep it stored separately to decrypt secrets during a restore."
+        description="Backups include alloco.db. Keep master.key separately to decrypt secrets after a restore."
         actions={
           <GatedButton
             gate={gate}
@@ -198,10 +216,10 @@ function Backups() {
             <SortedTable
               columns={[
                 "Created",
-                "Type",
+                { label: "Type", className: "max-lg:hidden" },
                 "Size",
-                "SHA-256",
-                "ID",
+                { label: "SHA-256", className: "max-lg:hidden" },
+                { label: "ID", className: "max-lg:hidden" },
                 { label: "Actions", hidden: true },
               ]}
               rows={list}
@@ -240,8 +258,8 @@ export function SystemTab() {
   const status = useQuery(systemStatusQuery);
   return (
     <>
-      <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
       <UpdatesCard />
+      <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
       <RunSettings />
       <DockerHubCard />
       <Backups />

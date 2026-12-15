@@ -1,5 +1,4 @@
 import type { Schemas } from "../api/client.ts";
-import { stripAnsi } from "../console/ansi.ts";
 import type { BadgeTone } from "../ui/Badge.tsx";
 
 type UnitRun = Schemas["UnitRun"];
@@ -99,9 +98,6 @@ export const linkedRunOf = <Run extends Pick<UnitRun, "id" | "cause" | "exitedAt
     (run) => run.exitedAt !== null && Date.parse(run.exitedAt) <= by + FILED_SLACK_MS,
   );
 };
-
-export const logsText = (lines: RunLogs["lines"]): string =>
-  lines.map((line) => stripAnsi(line.stream === "stdin" ? `> ${line.text}` : line.text)).join("\n");
 
 export type LogsNotice =
   | { readonly kind: "aged_out" }

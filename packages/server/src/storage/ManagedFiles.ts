@@ -671,8 +671,8 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
         const current = yield* fetchFile(unit, file);
         if (input.revision !== undefined && input.revision !== current.revision) {
           return yield* Conflict.make({
-            code: "managed_file_conflict",
-            detail: `${current.target}: ${`The file changed (revision ${current.revision}, requested ${input.revision}). Reload and retry.`}`,
+            code: "stale_revision",
+            detail: `${current.target}: The file changed (revision ${current.revision}, requested ${input.revision}). Reload and retry.`,
           });
         }
         const content = input.content ?? current.content;
@@ -848,7 +848,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           const current = yield* fetchFile(unit, file);
           if (revision !== undefined && revision !== current.revision) {
             return yield* Conflict.make({
-              code: "managed_file_conflict",
+              code: "stale_revision",
               detail: `${current.target}: The file changed (revision ${current.revision}, requested ${revision}). Reload and retry.`,
             });
           }

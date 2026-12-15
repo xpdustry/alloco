@@ -22,7 +22,7 @@ RUN set -eux; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       "docker-ce=5:${DOCKER_VERSION}.*" "docker-ce-cli=5:${DOCKER_VERSION}.*" containerd.io docker-buildx-plugin \
-      acl bzip2 e2fsprogs git iproute2 iptables mount unzip util-linux xfsprogs xz-utils zstd; \
+      acl bzip2 e2fsprogs git iproute2 iptables jq mount unzip util-linux xfsprogs xz-utils zstd; \
     rm -rf /var/lib/apt/lists/*; \
     npm install --global --no-fund --no-audit --no-update-notifier "pnpm@${PNPM_VERSION}"
 

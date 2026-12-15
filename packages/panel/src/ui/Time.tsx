@@ -91,9 +91,21 @@ export const formatRelative = (at: string, reference: number): string => {
   return relative.format(Math.round(delta / size), unit).replaceAll(".", "");
 };
 
-const formatAbsolute = (at: string): string => {
+export const formatAbsolute = (at: string): string => {
   const parsed = Date.parse(at);
   return Number.isFinite(parsed) ? absolute.format(parsed) : at;
+};
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+
+export const formatUptime = (startedAt: string, reference: number): string => {
+  const up = Math.max(0, reference - Date.parse(startedAt));
+  if (!Number.isFinite(up)) return "–";
+  if (up < MINUTE_MS) return "<1m";
+  if (up < HOUR_MS) return `${Math.floor(up / MINUTE_MS)}m`;
+  if (up < 2 * DAY_MS) return `${Math.floor(up / HOUR_MS)}h`;
+  return `${Math.floor(up / DAY_MS)}d`;
 };
 
 export const formatDuration = (since: string, untilMs: number): string => {

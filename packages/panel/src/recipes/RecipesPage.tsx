@@ -1,300 +1,99 @@
 import { useQuery } from "@tanstack/react-query";
+import { Command, Plus } from "lucide-react";
 import { useState } from "react";
 
-import { useCapabilities, useCapability, type Capability } from "../api/capabilities.ts";
-import { orgRecipesQuery, projectsQuery, recipesQuery } from "../api/catalog.ts";
+import { AlertsBell } from "../alerts/AlertsBell.tsx";
+import { useCapability, type Capability } from "../api/capabilities.ts";
+import { recipesQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { nodeIdentityQuery } from "../api/node.ts";
-import { useCreateRecipe } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
+import { setPalette } from "../navigation/palette.ts";
 import { navigate, paths } from "../navigation/router.ts";
-import { FormDialog } from "../org/FormDialog.tsx";
-import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { CodeArea } from "../ui/CodeArea.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { Page } from "../ui/Page.tsx";
+import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuTrigger,
-} from "../ui/shadcn/dropdown-menu.tsx";
-import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
-import { Time } from "../ui/Time.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
-import {
-  CATEGORY_LABELS,
-  CATEGORY_TONES,
-  categoryOf,
-  type Filter,
-  FILTERS,
-  filterRecipes,
-} from "./categories.ts";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { SidebarTrigger, useIsMobile } from "../ui/shadcn/sidebar.tsx";
+import { formatRelative, useNow } from "../ui/Time.tsx";
+import { profileOf } from "./catalogue.ts";
+import { categoryOf, type Filter, FILTERS, filterRecipes } from "./categories.ts";
+import { CreateRecipeDialog } from "./CreateRecipe.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
-import { MAX_NAME, RECIPE_WRITE, yamlProblemOf } from "./editor.ts";
+import { DeployButton, DeployNotice, type Deploy, useDeploy } from "./Deploy.tsx";
+import { RECIPE_WRITE } from "./editor.ts";
 import { NodeStream } from "./NodeStream.tsx";
-import { ShareGroups } from "./ShareGroups.tsx";
+import { RecipeIcon } from "./RecipeIcon.tsx";
+import { RecipeResources } from "./RecipeResources.tsx";
 
 type Recipe = Schemas["Recipe"];
-
-const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/u;
-
-interface Draft {
-  readonly slug: string;
-  readonly name: string;
-  readonly yaml: string;
-}
-
-const slugError = (slug: string) =>
-  slug === "" || SLUG.test(slug)
-    ? null
-    : "Use up to 63 lowercase letters, numbers, or hyphens, starting with a letter or number.";
-
-const isReady = (draft: Draft) => {
-  const name = draft.name.trim();
-  return (
-    name !== "" &&
-    name.length <= MAX_NAME &&
-    SLUG.test(draft.slug) &&
-    yamlProblemOf(draft.yaml) === null
-  );
-};
-
-function RecipeFields({
-  draft,
-  onChange,
-}: {
-  readonly draft: Draft;
-  readonly onChange: (draft: Draft) => void;
-}) {
-  return (
-    <>
-      <div className="grid gap-4 sm:grid-cols-2">
-        <Field label="Slug" error={slugError(draft.slug)}>
-          {(id, hint) => (
-            <Input
-              id={id}
-              data-autofocus
-              aria-describedby={hint}
-              placeholder="minecraft-paper"
-              className="font-mono"
-              value={draft.slug}
-              onChange={(event) => onChange({ ...draft, slug: event.target.value })}
-            />
-          )}
-        </Field>
-        <Field label="Name">
-          {(id) => (
-            <Input
-              id={id}
-              maxLength={MAX_NAME}
-              placeholder="Minecraft (Paper)"
-              value={draft.name}
-              onChange={(event) => onChange({ ...draft, name: event.target.value })}
-            />
-          )}
-        </Field>
-      </div>
-      <Field label="Recipe YAML" error={draft.yaml === "" ? null : yamlProblemOf(draft.yaml)}>
-        {(id, hint) => (
-          <CodeArea
-            id={id}
-            describedBy={hint}
-            label="Recipe YAML"
-            filename="recipe.yaml"
-            className="h-80"
-            text={draft.yaml}
-            readOnly={false}
-            onChange={(yaml) => onChange({ ...draft, yaml })}
-          />
-        )}
-      </Field>
-    </>
-  );
-}
-
-function CreateRecipeDialog({ onClose }: { readonly onClose: () => void }) {
-  const create = useCreateRecipe();
-  const [draft, setDraft] = useState<Draft>({ slug: "", name: "", yaml: "" });
-  return (
-    <FormDialog
-      side="wide"
-      title="New recipe"
-      description="Available to every organisation on this node when creating servers."
-      submitLabel="Add recipe"
-      pending={create.isPending}
-      ready={isReady(draft)}
-      error={create.error}
-      onSubmit={() =>
-        create.mutate(
-          { slug: draft.slug, name: draft.name.trim(), yaml: draft.yaml },
-          {
-            onSuccess: (made) => {
-              onClose();
-              if (made !== undefined) navigate(paths.recipe(made.id));
-            },
-          },
-        )
-      }
-      onClose={onClose}
-    >
-      <RecipeFields draft={draft} onChange={setDraft} />
-    </FormDialog>
-  );
-}
-
-type Asking = { readonly kind: "create" } | { readonly kind: "delete"; readonly recipe: Recipe };
-
-interface Deploy {
-  readonly org: string;
-  /** Recipes this organisation may run, once listed. */
-  readonly offered: ReadonlySet<string> | undefined;
-  /** Projects where this person may create a server. */
-  readonly projects: ReadonlyArray<Schemas["Project"]>;
-}
-
-const useDeploy = (org: string): Deploy => {
-  const offered = useQuery(orgRecipesQuery(org)).data?.recipes;
-  // oxlint-disable-next-line alloco/no-empty-query-fallback -- until projects load, Deploy links to the recipe instead; nothing is lost.
-  const projects = useQuery(projectsQuery(org)).data?.projects ?? [];
-  const gates = useCapabilities(
-    projects.map((project) => ({ action: "unit.create", targets: { project: project.id } })),
-  );
-  return {
-    org,
-    offered: offered === undefined ? undefined : new Set(offered.map((recipe) => recipe.id)),
-    projects: projects.filter((_, index) => gates[index]?.allowed === true),
-  };
-};
-
-const deployTo = (deploy: Deploy, recipe: Recipe, project: string) =>
-  navigate(
-    `${paths.newServer(deploy.org, project)}?recipe=${encodeURIComponent(recipe.latestRevision.id)}`,
-  );
-
-function DeployButton({
-  recipe,
-  deploy,
-}: {
-  readonly recipe: Recipe;
-  readonly deploy: Deploy | null;
-}) {
-  const runs = deploy !== null && deploy.offered?.has(recipe.id) === true;
-  const projects = runs ? deploy.projects : [];
-  const [only] = projects;
-  if (deploy === null || only === undefined) {
-    return (
-      <Button size="sm" render={<Link to={paths.recipe(recipe.id)} />} nativeButton={false}>
-        Details
-      </Button>
-    );
-  }
-  if (projects.length === 1) {
-    return (
-      <Button
-        size="sm"
-        aria-label={`Deploy ${recipe.name}`}
-        onClick={() => deployTo(deploy, recipe, only.id)}
-      >
-        Deploy
-      </Button>
-    );
-  }
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size="sm" aria-label={`Deploy ${recipe.name}`} />}>
-        Deploy
-        <Icon name="chevronDown" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-auto min-w-48">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Choose a project</DropdownMenuLabel>
-          {projects.map((project) => (
-            <DropdownMenuItem key={project.id} onClick={() => deployTo(deploy, recipe, project.id)}>
-              <Icon name="folder" />
-              <span className="truncate">{project.name}</span>
-            </DropdownMenuItem>
-          ))}
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function RecipeCard({
-  recipe,
-  gate,
-  deploy,
-  onAsk,
-}: {
-  readonly recipe: Recipe;
-  /** `null` for someone who only runs recipes: no edit or delete. */
+type Asking =
+  | { readonly kind: "create"; readonly source: Recipe | null }
+  | { readonly kind: "delete"; readonly recipe: Recipe };
+interface Controls {
   readonly gate: Capability | null;
-  readonly deploy: Deploy | null;
+  readonly deploy: Deploy;
   readonly onAsk: (asking: Asking) => void;
-}) {
-  const category = categoryOf(recipe);
+}
+
+function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe: Recipe }) {
+  const now = useNow();
+  const revision = recipe.latestRevision;
+  const profile = profileOf(revision);
+  const description = profile.description || profile.image || recipe.slug;
   const refused = gate === null ? null : { disabled: !gate.allowed, reason: gate.reason };
   return (
-    <article
-      aria-label={recipe.name}
-      className="flex min-h-40 flex-col gap-3 rounded-xl bg-card p-4 ring-1 ring-foreground/10 transition-shadow focus-within:ring-foreground/25 hover:ring-foreground/25"
-    >
-      <div className="flex min-w-0 items-start gap-3">
-        <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-          <Icon name="file" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <Tooltip content={recipe.name} className="max-w-full">
-            <Link
-              to={paths.recipe(recipe.id)}
-              className="block truncate text-sm font-medium underline-offset-4 hover:underline"
-            >
-              {recipe.name}
-            </Link>
-          </Tooltip>
-          <span className="block truncate font-mono text-xs text-muted-foreground">
-            {recipe.slug}
+    <li className="relative grid min-w-0 grid-cols-label-value items-center gap-x-1.5 gap-y-2 border-t px-4 py-3 transition-colors first:border-t-0 focus-within:bg-muted/40 hover:bg-muted/40 @xs:gap-x-3 @4xl:row-span-3 @4xl:grid-rows-subgrid @4xl:p-5 @4xl:even:border-l @4xl:nth-2:border-t-0">
+      <div className="flex min-w-0 items-center gap-2 @xs:gap-3">
+        <RecipeIcon recipe={recipe} />
+        <div className="min-w-0">
+          <Link
+            to={paths.recipe(recipe.id)}
+            className="block truncate text-sm font-semibold outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset md:font-medium @max-xl:line-clamp-2 @max-xl:wrap-anywhere @max-xl:whitespace-normal"
+          >
+            {recipe.name}
+          </Link>
+          <div className="hidden gap-2 text-xs text-muted-foreground @4xl:flex">
+            <span>Revision {revision.number}</span>
+            <time dateTime={revision.createdAt}>{formatRelative(revision.createdAt, now)}</time>
+          </div>
+          <span className="hidden truncate text-xs text-muted-foreground @xl:@max-4xl:block">
+            {description}
           </span>
         </div>
-        <Badge tone={CATEGORY_TONES[category]} className="shrink-0">
-          {CATEGORY_LABELS[category]}
-        </Badge>
       </div>
-      <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        <span className="tabular-nums">Revision {recipe.latestRevision.number}</span>
-        <span>
-          Updated <Time at={recipe.latestRevision.createdAt} />
-        </span>
-      </div>
-      {recipe.shareGroups.length === 0 ? null : (
-        <div className="text-xs">
-          <ShareGroups groups={recipe.shareGroups} />
-        </div>
-      )}
-      <div className="mt-auto flex items-center gap-2">
+      <span className="col-span-2 row-start-2 line-clamp-2 text-xs wrap-anywhere text-muted-foreground max-md:leading-4.5 @xl:@max-4xl:hidden @4xl:my-1">
+        {description}
+      </span>
+      <RecipeResources
+        profile={profile}
+        className="col-span-2 row-start-3 gap-x-4 max-md:justify-between @xl:@max-4xl:row-start-2 @xl:@max-4xl:pl-12 @4xl:gap-x-5"
+      />
+      <div className="relative col-start-2 row-start-1 flex items-center justify-end gap-1 text-foreground @max-sm:gap-0">
         <DeployButton recipe={recipe} deploy={deploy} />
         {refused === null ? null : (
           <Menu
             label={`Actions for ${recipe.name}`}
             align="end"
-            className="ml-auto text-muted-foreground"
+            className="text-muted-foreground pointer-coarse:size-10"
             entries={[
               {
                 key: "edit",
-                label: "Edit",
+                label: "Edit YAML",
                 icon: "edit",
-                onSelect: () => navigate(paths.recipe(recipe.id)),
+                onSelect: () => navigate(paths.recipe(recipe.id) + "?tab=yaml"),
+                ...refused,
+              },
+              {
+                key: "copy",
+                label: "Duplicate",
+                icon: "copy",
+                onSelect: () => onAsk({ kind: "create", source: recipe }),
                 ...refused,
               },
               {
@@ -302,6 +101,7 @@ function RecipeCard({
                 label: "Delete",
                 icon: "trash",
                 danger: true,
+                group: "delete",
                 onSelect: () => onAsk({ kind: "delete", recipe }),
                 ...refused,
               },
@@ -309,118 +109,67 @@ function RecipeCard({
           />
         )}
       </div>
-    </article>
+    </li>
   );
 }
 
-function NoMatch({
-  query,
-  filter,
-  onClear,
-}: {
-  readonly query: string;
-  readonly filter: Filter;
-  readonly onClear: () => void;
-}) {
-  const label = FILTERS.find((each) => each.value === filter)?.label ?? "";
-  return (
-    <EmptyState
-      icon="search"
-      title={
-        query.trim() === "" ? `No ${label} recipes yet.` : `No recipes match "${query.trim()}".`
-      }
-      action={<Button onClick={onClear}>Clear filters</Button>}
-    />
-  );
-}
-
-function Catalog({
-  list,
-  gate,
-  deploy,
-  onAsk,
-}: {
-  readonly list: ReadonlyArray<Recipe>;
-  readonly gate: Capability | null;
-  readonly deploy: Deploy | null;
-  readonly onAsk: (asking: Asking) => void;
-}) {
+function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArray<Recipe> }) {
   const [query, setQuery] = useState("");
-  const [filter, setFilter] = useState<Filter>("all");
+  const [category, setCategory] = useState<Filter>("all");
+  const kinds = new Set(list.map(categoryOf));
+  const filter = category !== "all" && kinds.size > 1 && kinds.has(category) ? category : "all";
   const shown = filterRecipes(list, query, filter);
+  const [first] = shown;
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-3">
-        <InputGroup className="max-w-sm min-w-56 flex-1">
-          <InputGroupAddon>
-            <Icon name="search" />
-          </InputGroupAddon>
-          <InputGroupInput
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-            onKeyDown={(event) => {
-              if (event.key === "Escape") setQuery("");
-            }}
-            placeholder="Search recipes"
-            aria-label="Search recipes"
-          />
-        </InputGroup>
-        <Pills label="Category" value={filter} choices={FILTERS} onChange={setFilter} />
-      </div>
-      {shown.length === 0 ? (
-        <NoMatch
-          query={query}
-          filter={filter}
-          onClear={() => {
-            setQuery("");
-            setFilter("all");
+    <Card className="@container">
+      <HeaderBar className="flex-wrap justify-between px-4">
+        <QuickFilter
+          label="Search recipes"
+          placeholder="Find a recipe"
+          className="flex-1 basis-40 @lg:max-w-80"
+          value={query}
+          onChange={setQuery}
+          onOpenFirst={() => {
+            if (first && query.trim()) navigate(paths.recipe(first.id));
           }}
         />
+        {kinds.size > 1 ? (
+          <Pills
+            label="Category"
+            value={filter}
+            choices={FILTERS.filter((each) => each.value === "all" || kinds.has(each.value))}
+            onChange={setCategory}
+          />
+        ) : null}
+        <span className="text-xs text-muted-foreground tabular-nums" role="status">
+          {shown.length === list.length ? list.length : `${shown.length} of ${list.length}`}{" "}
+          {list.length === 1 ? "recipe" : "recipes"}
+        </span>
+      </HeaderBar>
+      {shown.length === 0 ? (
+        <EmptyState
+          icon="search"
+          title="No matching recipes"
+          action={
+            <Button
+              onClick={() => {
+                setQuery("");
+                setCategory("all");
+              }}
+            >
+              Clear filters
+            </Button>
+          }
+        />
       ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+        <ul className="grid @4xl:grid-cols-2">
           {shown.map((recipe) => (
-            <RecipeCard key={recipe.id} recipe={recipe} gate={gate} deploy={deploy} onAsk={onAsk} />
+            <RecipeRow key={recipe.id} recipe={recipe} {...controls} />
           ))}
-        </div>
+        </ul>
       )}
-    </div>
+    </Card>
   );
-}
-
-function Recipes({
-  gate,
-  deploy,
-  onAsk,
-}: {
-  readonly gate: Capability | null;
-  readonly deploy: Deploy | null;
-  readonly onAsk: (asking: Asking) => void;
-}) {
-  const recipes = useQuery(recipesQuery);
-  return (
-    <Loaded query={recipes}>
-      {({ recipes: list }) =>
-        list.length > 0 ? (
-          <Catalog list={list} gate={gate} deploy={deploy} onAsk={onAsk} />
-        ) : gate === null ? (
-          <EmptyState icon="file" title="No recipes to run yet">
-            None of your organisations runs a recipe yet. The node admin adds recipes and chooses
-            which ones each organisation can run.
-          </EmptyState>
-        ) : (
-          <EmptyState icon="file" title="No recipes yet" />
-        )
-      }
-    </Loaded>
-  );
-}
-
-function DeployableRecipes(props: {
-  readonly org: string;
-  readonly gate: Capability | null;
-  readonly onAsk: (asking: Asking) => void;
-}) {
-  return <Recipes gate={props.gate} deploy={useDeploy(props.org)} onAsk={props.onAsk} />;
 }
 
 export function RecipesPage({
@@ -430,53 +179,71 @@ export function RecipesPage({
   readonly me: Schemas["Me"];
   readonly org: string | null;
 }) {
+  const mobile = useIsMobile();
   const recipes = useQuery(recipesQuery);
-  const nodeName = useQuery(nodeIdentityQuery).data?.node.name;
   const write = useCapability(RECIPE_WRITE);
-  // Only who manages the node edits recipes: everyone else sees what their organisations run.
   const gate = holdsOnNode(me, "node", "write") ? write : null;
+  const deploy = useDeploy(org);
   const [asking, setAsking] = useState<Asking | null>(null);
+  const create =
+    gate === null ? null : (
+      <GatedButton
+        gate={gate}
+        className="pointer-coarse:h-10"
+        onClick={() => setAsking({ kind: "create", source: null })}
+      >
+        <Plus />
+        <span>
+          New<span className="max-[380px]:sr-only"> recipe</span>
+        </span>
+      </GatedButton>
+    );
   return (
     <Page
       title="Recipes"
-      description={
-        <>
-          {nodeName === undefined || nodeName === "" ? null : (
-            <Badge tone="outline" className="max-w-full gap-1 text-muted-foreground">
-              <Icon name="server" />
-              <span className="truncate">{nodeName}</span>
-            </Badge>
-          )}
-          <span>
-            {gate === null
-              ? "Server templates your organisations can run. The node admin adds and edits recipes."
-              : "Shared server templates across every organisation on this node. Only the node admin can create or edit recipes."}
-          </span>
-        </>
+      headerClassName="flex-row flex-wrap items-center justify-between gap-2"
+      actions={create}
+      compactHeader={
+        mobile && (
+          <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
+            <SidebarTrigger className="size-11" />
+            <ScreenHeading className="min-w-0 flex-1 text-base leading-5 font-semibold">
+              Recipes
+            </ScreenHeading>
+            {create}
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label="Search all organisations"
+              aria-haspopup="dialog"
+              className="size-10"
+              data-search-trigger=""
+              onClick={() => setPalette(true)}
+            >
+              <Command />
+            </Button>
+            {org ? <AlertsBell org={org} /> : null}
+          </header>
+        )
       }
-      {...(gate === null
-        ? {}
-        : {
-            actions: (
-              <GatedButton
-                gate={gate}
-                variant="default"
-                onClick={() => setAsking({ kind: "create" })}
-              >
-                <Icon name="plus" />
-                New recipe
-              </GatedButton>
-            ),
-          })}
     >
       <NodeStream me={me} cursor={recipes.data?.cursor} />
-      {org === null ? (
-        <Recipes gate={gate} deploy={null} onAsk={setAsking} />
-      ) : (
-        <DeployableRecipes org={org} gate={gate} onAsk={setAsking} />
-      )}
+      <DeployNotice deploy={deploy} />
+      <Loaded query={recipes}>
+        {({ recipes: list }) =>
+          list.length > 0 ? (
+            <Catalog list={list} deploy={deploy} gate={gate} onAsk={setAsking} />
+          ) : (
+            <EmptyState icon="file" title="No recipes yet">
+              {gate === null
+                ? "Ask a node admin to make a recipe available."
+                : "Add a recipe to reuse a server configuration."}
+            </EmptyState>
+          )
+        }
+      </Loaded>
       {asking === null ? null : asking.kind === "create" ? (
-        <CreateRecipeDialog onClose={() => setAsking(null)} />
+        <CreateRecipeDialog source={asking.source} onClose={() => setAsking(null)} />
       ) : (
         <DeleteRecipeDialog recipe={asking.recipe} onClose={() => setAsking(null)} />
       )}

@@ -1,4 +1,4 @@
-import { Ownership, type Catalog, Ids } from "@alloco/contract";
+import { type Catalog, Ids } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -11,17 +11,14 @@ import * as PubSub from "effect/PubSub";
 import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
-import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
@@ -30,28 +27,18 @@ import { Engine } from "#engine/Engine.ts";
 import { type EngineFailure } from "#engine/Errors.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { objectName } from "#engine/Labels.ts";
 import { ContainerId, type ContainerInspect, type EngineEvent } from "#engine/Objects.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as FakeHost from "#host/FakeHost.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
 import * as QuotaGuard from "#host/QuotaGuard.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
-import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/Volumes.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
-import * as CommitHooks from "#store/CommitHooks.ts";
-import * as KeyRing from "#store/KeyRing.ts";
-import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
-import * as ContainerSpec from "./ContainerSpec.ts";
 import * as LifecycleLayer from "./LifecycleLayer.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import type * as UnitProbes from "./UnitProbes.ts";
@@ -71,30 +58,34 @@ export const RING_HORIZON_MS = 3_600_000;
  * One-shot gates a test closes to hold an engine call where it is, and one-shot effects a test
  * runs right after one returns.
  */
-interface Hooks {
-  readonly start: Ref.Ref<Option.Option<Deferred.Deferred<void>>>;
-  readonly info: Ref.Ref<Option.Option<Deferred.Deferred<void>>>;
-  readonly createNetwork: Ref.Ref<Option.Option<Deferred.Deferred<void>>>;
-  readonly afterCreate: Ref.Ref<Option.Option<Effect.Effect<void>>>;
-  /** Runs right after `docker start` acted; its failure is the start's, as a lost response. */
-  readonly afterStart: Ref.Ref<Option.Option<Effect.Effect<void, EngineFailure>>>;
-  /** A container whose stats never answer. */
-  readonly slowStats: Ref.Ref<Option.Option<ContainerId>>;
-  /** Every events stream opened while set ends at once, as a daemon whose events keep failing. */
-  readonly deadEvents: Ref.Ref<boolean>;
-  /** While set, a subscription is taken and never answered, as a wedged daemon's. */
-  readonly hangEvents: { on: boolean };
-  /** `docker rename` of one container: lists show it under this name. */
-  readonly renamed: { id: string | null; name: string };
-  readonly inspect: Ref.Ref<
-    Option.Option<{
-      readonly id: ContainerId;
-      readonly result: Effect.Effect<ContainerInspect, EngineFailure>;
-    }>
-  >;
-  readonly beforeEvent: Ref.Ref<(event: EngineEvent) => Effect.Effect<void>>;
-  readonly stopTimeouts: Array<number | undefined>;
-}
+const idleHooks = Effect.gen(function* () {
+  const renamed: { id: string | null; name: string } = { id: null, name: "" };
+  const stopTimeouts: Array<number | undefined> = [];
+  const hangEvents = { on: false };
+  return {
+    start: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
+    info: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
+    createNetwork: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
+    afterCreate: yield* Ref.make(Option.none<Effect.Effect<void>>()),
+    // A failure here simulates losing the response after Docker started the container.
+    afterStart: yield* Ref.make(Option.none<Effect.Effect<void, EngineFailure>>()),
+    slowStats: yield* Ref.make(Option.none<ContainerId>()),
+    // A dead stream ends at once. A hung subscription never answers.
+    deadEvents: yield* Ref.make(false),
+    hangEvents,
+    renamed,
+    inspect: yield* Ref.make(
+      Option.none<{
+        readonly id: ContainerId;
+        readonly result: Effect.Effect<ContainerInspect, EngineFailure>;
+      }>(),
+    ),
+    beforeEvent: yield* Ref.make<(event: EngineEvent) => Effect.Effect<void>>(() => Effect.void),
+    stopTimeouts,
+  } as const;
+});
+
+type Hooks = Effect.Success<typeof idleHooks>;
 
 const passGate = (gate: Ref.Ref<Option.Option<Deferred.Deferred<void>>>) =>
   Effect.flatMap(Ref.getAndSet(gate, Option.none()), (held) =>
@@ -179,20 +170,14 @@ const recordingLogger = (logged: Ref.Ref<ReadonlyArray<string>>) =>
     Logger.of({ emit: (event) => Ref.update(logged, (all) => [...all, event]) }),
   );
 
-const toRing = Layer.effect(
-  CommitHooks.CommitHooks,
-  Effect.map(EventBus.EventBus, (bus) => CommitHooks.CommitHooks.of({ onEvents: bus.publish })),
-);
-
 export const zone = (
   directory: string,
   hooks: Hooks,
   logged: Ref.Ref<ReadonlyArray<string>>,
   options: LifecycleLayer.Options,
   outside = Layer.merge(FakeEngine.layer(), FakeHost.layer),
-) => {
-  const ring = EventBus.layer();
-  return LifecycleLayer.layer({ volumesDir: VOLUMES, cgroupRoot: CGROUP, ...options }).pipe(
+) =>
+  LifecycleLayer.layer({ volumesDir: VOLUMES, cgroupRoot: CGROUP, ...options }).pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.map(VolumeProvisioner.VolumeProvisioner, (provisioner) => ({
@@ -216,19 +201,12 @@ export const zone = (
         records: new Map(),
       }),
     ),
-    Layer.provideMerge(CatalogLayer.layer.pipe(Layer.provideMerge(FakeCloudflareDns.layer()))),
-    Layer.provideMerge(TestCatalog.hostPorts),
-    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
-    Layer.provideMerge(Secrets.layer),
-    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(TestStore.database(directory, toRing.pipe(Layer.provide(ring)))),
-    Layer.provideMerge(ring),
+    Layer.provideMerge(TestCatalog.zone(directory, {})),
     Layer.provideMerge(
       TestOps.workersOn.pipe(Layer.provideMerge(gatedEngine(hooks)), Layer.provideMerge(outside)),
     ),
     Layer.provideMerge(recordingLogger(logged)),
   );
-};
 
 interface Scene {
   readonly directory: string;
@@ -239,32 +217,8 @@ interface Scene {
   readonly logged: Effect.Effect<ReadonlyArray<string>>;
 }
 
-/** Every hook passing straight through. */
-export const idleHooks = Effect.gen(function* () {
-  const hooks: Hooks = {
-    start: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
-    info: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
-    createNetwork: yield* Ref.make(Option.none<Deferred.Deferred<void>>()),
-    afterCreate: yield* Ref.make(Option.none<Effect.Effect<void>>()),
-    afterStart: yield* Ref.make(Option.none<Effect.Effect<void, EngineFailure>>()),
-    slowStats: yield* Ref.make(Option.none<ContainerId>()),
-    deadEvents: yield* Ref.make(false),
-    hangEvents: { on: false },
-    renamed: { id: null, name: "" },
-    inspect: yield* Ref.make(
-      Option.none<{
-        readonly id: ContainerId;
-        readonly result: Effect.Effect<ContainerInspect, EngineFailure>;
-      }>(),
-    ),
-    beforeEvent: yield* Ref.make<(event: EngineEvent) => Effect.Effect<void>>(() => Effect.void),
-    stopTimeouts: [],
-  };
-  return hooks;
-});
-
 /** The engine and host a node runs on, kept across its reboots. */
-export const machine = Effect.map(
+const machine = Effect.map(
   Layer.build(Layer.merge(FakeEngine.layer(), FakeHost.layer)),
   Layer.succeedContext,
 );
@@ -279,64 +233,51 @@ export const killedInto = Effect.fn("killedInto")(function* (directory: string, 
   yield* fs.copyFile(TestStore.keyFile(directory), TestStore.keyFile(copy));
 });
 
-/** A bootstrapped node with one project, the supervisor hydrated and watching the engine. */
-export const onNode = Effect.fn("onNode")(function* <A, E, R>(
-  test: (scene: Scene) => Effect.Effect<A, E, R>,
-  options: LifecycleLayer.Options = {},
+/** A node's first boot: bootstrapped, with one project, the supervisor hydrated and watching the engine. */
+const arrived = Effect.fn("arrived")(function* (
+  directory: string,
+  hooks: Hooks,
+  logged: Ref.Ref<ReadonlyArray<string>>,
 ) {
+  const { admin, org } = yield* TestAccess.bootstrapped;
+  const projects = yield* Projects;
+  const project = yield* projects.create(admin, org, { name: "games" });
+  const control = yield* FakeEngineControl;
+  yield* control.addImage(IMAGE);
+  const supervisor = yield* UnitReconciler;
+  yield* supervisor.boot;
+  const scene: Scene = { directory, admin, org, project, hooks, logged: Ref.get(logged) };
+  return scene;
+});
+
+export const onNode = Effect.fn("onNode")(function* <
+  A,
+  Y extends Effect.Effect<unknown, unknown, unknown>,
+>(test: (scene: Scene) => Generator<Y, A, unknown>, options: LifecycleLayer.Options = {}) {
   const directory = yield* TestStore.dataDir;
   const hooks = yield* idleHooks;
   const logged = yield* Ref.make<ReadonlyArray<string>>([]);
-  return yield* Effect.gen(function* () {
-    const { admin, org } = yield* TestAccess.bootstrapped;
-    const projects = yield* Projects;
-    const project = yield* projects.create(admin, org, { name: "games" });
-    const control = yield* FakeEngineControl;
-    yield* control.addImage(IMAGE);
-    const supervisor = yield* UnitReconciler;
-    yield* supervisor.boot;
-    return yield* test({ directory, admin, org, project, hooks, logged: Ref.get(logged) });
-  }).pipe(TestStore.boot(zone(directory, hooks, logged, options)));
-});
-
-export const write = Effect.fn("write")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
-
-const encodeSpec = Schema.encodeEffect(Schema.fromJsonString(ContainerSpec.UnitSpec));
-
-export const SPEC: ContainerSpec.UnitSpec = {
-  image: "registry.example/paper:1.21",
-  user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-  cmd: ["java", "-jar", "paper.jar"],
-  workingDir: "/data",
-  console: true,
-  stopGraceSeconds: 30,
-};
-
-/** A spec planned for the unit, made its desired one. */
-export const desire = Effect.fn("desire")(function* (
-  unitId: Ids.UnitId,
-  spec: ContainerSpec.UnitSpec = SPEC,
-) {
-  const id = yield* Ids.make("spc");
-  const json = yield* Effect.orDie(encodeSpec(spec));
-  yield* write(
-    SqlClient.SqlClient.use((sql) =>
-      Effect.andThen(
-        sql`
-        INSERT INTO effective_spec (id, unit_id, image_ref, image_digest, spec_json, hash, created_at)
-        VALUES (${id}, ${unitId}, ${spec.image}, ${IMAGE}, ${json}, ${`hash-${id}`}, 0)
-      `,
-        sql`UPDATE unit SET desired_spec_id = ${id} WHERE id = ${unitId}`,
-      ),
-    ),
+  return yield* Effect.flatMap(arrived(directory, hooks, logged), Effect.fnUntraced(test)).pipe(
+    TestStore.boot(zone(directory, hooks, logged, options)),
   );
-  return id;
 });
+
+/**
+ * A node on a machine that outlives it: `boot` starts alloco on the same store, engine and host
+ * each time, and `arrive`, run in the first boot, makes `onNode`'s scene.
+ */
+export const onMachine = Effect.fn("onMachine")(function* (options: LifecycleLayer.Options = {}) {
+  const directory = yield* TestStore.dataDir;
+  const hooks = yield* idleHooks;
+  const logged = yield* Ref.make<ReadonlyArray<string>>([]);
+  const outside = yield* machine;
+  const boot = TestStore.boot(zone(directory, hooks, logged, options, outside));
+  return { directory, hooks, logged, outside, boot, arrive: arrived(directory, hooks, logged) };
+});
+
+export const write = TestStore.write;
+
+export const { SPEC, desireSpec: desire } = TestLifecycle;
 
 export const server = Effect.fn("server")(function* (
   scene: Scene,
@@ -354,6 +295,12 @@ export const server = Effect.fn("server")(function* (
   return unit;
 });
 
+export const runningServer = Effect.fn("runningServer")(function* (scene: Scene, name: string) {
+  const unit = yield* server(scene, name);
+  yield* startNow(unit.id);
+  return unit;
+});
+
 /** A volume its preparation finished for, as a mount needs; `prepared: false` stops at the directory. */
 export const volume = Effect.fn("volume")(function* (
   scene: Scene,
@@ -362,58 +309,26 @@ export const volume = Effect.fn("volume")(function* (
   options: { readonly prepared?: boolean } = {},
 ) {
   const volumes = yield* Volumes.Volumes;
-  const engine = yield* Engine;
-  const host = yield* FakeHostControl;
   const created = yield* volumes.create(scene.admin, scene.project.id, {
     name,
     capBytes,
     ownerUid: 1000,
     ownerGid: 1000,
   });
-  const directory = created.allocation?.directory ?? "";
-  yield* host.addDirectory(directory);
-  if (created.allocation !== null) {
-    const allocationId = created.allocation.id;
-    yield* Effect.flatMap(CommitCoordinator, (commits) =>
-      commits.commit(
-        Effect.as(
-          VolumeRows.recordPreparation(
-            allocationId,
-            options.prepared === false
-              ? { directory: true }
-              : {
-                  directory: true,
-                  quota: "soft",
-                  engineVolume: objectName(engine.installation, created.id),
-                  seed: "skipped",
-                  handOver: true,
-                  permissions: "skipped",
-                },
-          ),
-          { result: undefined },
-        ),
-      ),
-    );
-    if (options.prepared !== false) yield* TestLifecycle.engineVolume(created.id);
-  }
+  const directory = yield* TestLifecycle.prepareVolume(created, options.prepared);
   return { id: created.id, directory };
 });
 
 export const mount = (unitId: Ids.UnitId, volumeId: Ids.VolumeId, target: string) =>
-  Effect.flatMap(CommitCoordinator, (commits) =>
-    commits.commit(
-      Effect.as(
-        VolumeMounts.attachMount({
-          unitId,
-          volumeId,
-          target,
-          readOnly: false,
-          user: { uid: 1000, gid: 1000 },
-          shareGroupGid: null,
-        }),
-        { result: undefined },
-      ),
-    ),
+  write(
+    VolumeMounts.attachMount({
+      unitId,
+      volumeId,
+      target,
+      readOnly: false,
+      user: { uid: 1000, gid: 1000 },
+      shareGroupGid: null,
+    }),
   );
 
 export const runtimeOf = Effect.fn("runtimeOf")(function* (unitId: Ids.UnitId) {
@@ -458,16 +373,7 @@ export const awaitStarted = (
           ),
       );
 
-/** A start as alloco itself makes it, returning once it ran. */
-export const startNow = (unitId: Ids.UnitId) =>
-  Effect.flatMap(UnitReconciler, (reconciler) =>
-    reconciler.startFor(unitId, { operationId: null }),
-  );
-
-export const stopNow = (unitId: Ids.UnitId) =>
-  Effect.flatMap(UnitReconciler, (reconciler) =>
-    reconciler.stopFor(unitId, { operationId: null, reason: "Stopped.", wanted: "stopped" }),
-  );
+export const { startNow, stopNow } = TestLifecycle;
 
 export const containerOf = Effect.fn("containerOf")(function* (unitId: Ids.UnitId) {
   const unit = yield* runtimeOf(unitId);
@@ -477,6 +383,9 @@ export const containerOf = Effect.fn("containerOf")(function* (unitId: Ids.UnitI
 
 export const { straysNow, recorded } = TestLifecycle;
 
+export const expectRuntime = (unitId: Ids.UnitId, expected: Partial<UnitView>, message?: string) =>
+  Effect.map(runtimeOf(unitId), (unit) => assert.deepInclude(unit, expected, message));
+
 export const check = <A, E, R>(effect: Effect.Effect<A, E, R>, assertion: (actual: A) => void) =>
   Effect.map(effect, assertion);
 
@@ -485,10 +394,10 @@ export const cell = <E, R>(read: Effect.Effect<ReadonlyArray<ReadonlyArray<unkno
   Effect.map(read, (found) => found[0]?.[0]);
 
 export const runsOf = (unitId: Ids.UnitId) =>
-  TestAccess.select`SELECT generation, cause, coalesce(cause IN ('crash', 'after OOM'), 0), 0 FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
+  TestAccess.select`SELECT generation, cause FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
 
 export const exactRuns = (unitId: Ids.UnitId) =>
-  TestAccess.select`SELECT generation, exited_at IS NULL, cause, exit_code, oom_killed, 0 FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
+  TestAccess.select`SELECT generation, exited_at IS NULL, cause, exit_code, oom_killed FROM run WHERE unit_id = ${unitId} ORDER BY generation`;
 
 export const emitAt = (
   id: ContainerId,

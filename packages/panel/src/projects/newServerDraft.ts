@@ -149,7 +149,7 @@ const switched = (draft: Draft, source: Source, suggestion: string): Draft => {
     suggestedName: suggestion,
     cores: supplied ? EMPTY.cores : draft.cores,
     memoryGiB: supplied ? EMPTY.memoryGiB : draft.memoryGiB,
-    processes: draft.processes,
+    processes: draft.source === "recipe" ? EMPTY.processes : draft.processes,
     startsAfter: draft.startsAfter,
     start: draft.start,
     customize: draft.customize,
@@ -173,7 +173,7 @@ export const published = (
     return [...made, host === null ? port : { ...port, exposure: "public", host: String(host) }];
   }, []);
 
-const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
+export const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
   const protocols = new Map<number, ReadonlySet<string>>();
   for (const port of facts.ports) {
     const protocol = port.protocol === "udp" ? "udp" : "tcp";
@@ -205,6 +205,7 @@ export const withRecipe = (
     ports: published(recipePortsOf(facts), room),
     cores: coresOf(facts.limits.cpuMillis, fresh.cores),
     memoryGiB: gibOf(facts.limits.memoryMiB, fresh.memoryGiB),
+    processes: String(facts.limits.pidsLimit ?? EMPTY.processes),
   };
 };
 
@@ -282,6 +283,8 @@ export interface DraftContext {
   readonly recipesOnly?: boolean;
   /** Latest revisions of the recipes this organisation may run, once listed. */
   readonly offered?: ReadonlyArray<string> | undefined;
+  /** Builds whose images can still be used by this project. */
+  readonly deployable?: ReadonlyArray<string> | undefined;
 }
 
 export const claimsFor = (
@@ -368,6 +371,12 @@ const sourceProblem = (draft: Draft, context: DraftContext) =>
     ],
     [draft.source === "preset" && presetOf(draft.preset) === undefined, "Select an app preset."],
     [draft.source === "build" && draft.build === "", "Select a build to deploy."],
+    [
+      draft.source === "build" &&
+        context.deployable !== undefined &&
+        !context.deployable.includes(draft.build),
+      "This build is unavailable. Choose another source.",
+    ],
   ]);
 
 /** Mirrors the node's check of an install value; an empty one keeps the recipe's default. */
@@ -391,20 +400,17 @@ const recipeValuesProblem = (draft: Draft, context: DraftContext) => {
   return null;
 };
 
-const processProblem = (draft: Draft) =>
-  kindOf(draft) === "game"
-    ? null
-    : (firstFailure([
-        [draft.source !== "build" && draft.image.trim() === "", "Enter a container image."],
-      ]) ?? processTextProblem(draft));
-
 /** Why the `/dev/shm` typed on Basics does not fit the memory picked on Resources. */
 export const shmFitProblem = (draft: Draft) =>
   kindOf(draft) === "game" ? null : shmProblem(shmBytesIn(draft.shmMiB), limitsOf(draft).memoryMiB);
 
 const basicsProblem = (draft: Draft, context: DraftContext) =>
-  firstFailure([[draft.name.trim() === "", "Enter a server name."]]) ??
-  processProblem(draft) ??
+  firstFailure([
+    [draft.source === "image" && draft.image.trim() === "", "Enter a container image."],
+    [draft.name.trim() === "", "Enter a server name."],
+    [draft.source === "preset" && draft.image.trim() === "", "Enter a container image."],
+  ]) ??
+  (kindOf(draft) === "game" ? null : processTextProblem(draft)) ??
   recipeValuesProblem(draft, context);
 
 const resourcesProblem = (draft: Draft) => {
@@ -423,11 +429,11 @@ const resourcesProblem = (draft: Draft) => {
 };
 
 export const STEPS = [
-  { id: "source", title: "Source", description: "Recipe, image, or build" },
-  { id: "basics", title: "Basics", description: "Name and runtime" },
-  { id: "resources", title: "Resources", description: "Limits and volumes" },
-  { id: "network", title: "Network", description: "Ports and variables" },
-  { id: "summary", title: "Summary", description: "Everything at a glance" },
+  { id: "source", title: "Source" },
+  { id: "basics", title: "Basics" },
+  { id: "resources", title: "Resources" },
+  { id: "network", title: "Network" },
+  { id: "summary", title: "Review" },
 ] as const;
 
 export type Step = (typeof STEPS)[number];
@@ -647,7 +653,7 @@ export const storedOf = (draft: Draft): Draft => ({
 });
 
 const newServerFamily: DraftFamily<Draft> = {
-  family: "new-server",
+  family: "new_server",
   parse: (stored) => storedOf(draftFrom(stored)),
   stored: storedOf,
   keeps: isModified,

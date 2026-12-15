@@ -1,8 +1,12 @@
-import { useId, type PointerEvent, type ReactNode } from "react";
+import { Bytes } from "@alloco/contract/pure";
+import { Info } from "lucide-react";
+import { useId, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
-import { Checkbox, Input } from "./Field.tsx";
-import { indexOf, overSpan, shownAmount, sliderView, type SliderView } from "./sliderStops.ts";
+import { Checkbox, FormLabel, Input } from "./Field.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./shadcn/popover.tsx";
+import { overSpan, shownAmount, sliderView, type SliderView } from "./sliderStops.ts";
+import { StopRange } from "./StopRange.tsx";
 
 const percent = (share: number) => `${Math.min(1, Math.max(0, share)) * 100}%`;
 
@@ -13,98 +17,40 @@ function Fill({ view, uncapped }: { readonly view: SliderView; readonly uncapped
   const over = overSpan(view);
   if (uncapped) {
     return (
-      <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted">
+      <div
+        data-slot="resource-rail"
+        className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted"
+      >
         <div aria-hidden className="absolute inset-0 bg-primary/15" />
       </div>
     );
   }
   return (
-    <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted">
+    <div
+      data-slot="resource-rail"
+      className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted"
+    >
       {free === null || free >= 1 ? null : (
         <div
           aria-hidden
+          data-slot="resource-excess"
           className="absolute inset-y-0 right-0 bg-destructive/20"
           style={{ left: percent(free) }}
         />
       )}
       <div
         aria-hidden
-        className="absolute inset-y-0 left-0 bg-primary transition-all duration-150"
+        className="absolute inset-y-0 left-0 bg-primary motion-safe:transition-all motion-safe:duration-150"
         style={{ width: percent(over === null ? at : over.from) }}
       />
       {over === null ? null : (
         <div
           aria-hidden
-          className="absolute inset-y-0 bg-destructive transition-all duration-150"
+          className="absolute inset-y-0 bg-destructive motion-safe:transition-all motion-safe:duration-150"
           style={{ left: percent(over.from), width: percent(over.to - over.from) }}
         />
       )}
     </div>
-  );
-}
-
-const KEY_STOPS: Readonly<Record<string, (span: number) => number>> = {
-  ArrowLeft: (span) => span - 1,
-  ArrowDown: (span) => span - 1,
-  PageDown: (span) => span - 1,
-  ArrowRight: (span) => span,
-  ArrowUp: (span) => span,
-  PageUp: (span) => span,
-  Home: () => 0,
-  End: (span) => span,
-};
-
-const stopAt = (event: PointerEvent<HTMLInputElement>, span: number) => {
-  const track = (event.currentTarget.parentElement ?? event.currentTarget).getBoundingClientRect();
-  const share = track.width > 0 ? (event.clientX - track.left) / track.width : 1;
-  return Math.round(Math.min(1, Math.max(0, share)) * span);
-};
-
-const restingIndex = (stops: ReadonlyArray<number>, amount: number | null, uncapped: boolean) => {
-  if (uncapped) return spanOf(stops);
-  return amount === null ? 0 : indexOf(stops, amount);
-};
-
-function RangeInput({
-  label,
-  stops,
-  valueText,
-  index,
-  disabled,
-  uncapped,
-  onPickIndex,
-}: {
-  readonly label: string;
-  readonly stops: ReadonlyArray<number>;
-  readonly valueText: string;
-  readonly index: number;
-  readonly disabled: boolean;
-  readonly uncapped: boolean;
-  readonly onPickIndex: (index: number) => void;
-}) {
-  const span = spanOf(stops);
-  return (
-    <input
-      type="range"
-      min={0}
-      max={span}
-      step={1}
-      disabled={disabled}
-      value={index}
-      aria-label={label}
-      aria-valuetext={valueText}
-      className="peer absolute -inset-x-2 inset-y-0 z-10 cursor-pointer opacity-0 disabled:cursor-not-allowed"
-      onPointerDown={(event) => {
-        if (uncapped && event.button === 0) onPickIndex(stopAt(event, span));
-      }}
-      onKeyDown={(event) => {
-        const to = KEY_STOPS[event.key];
-        if (!uncapped || to === undefined) return;
-        event.preventDefault();
-        onPickIndex(to(span));
-      }}
-      onChange={(event) => onPickIndex(Number(event.target.value))}
-    />
   );
 }
 
@@ -115,6 +61,9 @@ const thumbTone = (view: SliderView, uncapped: boolean) => {
 
 function Track({
   label,
+  descriptionId,
+  description,
+  invalid,
   unit,
   stops,
   view,
@@ -123,6 +72,9 @@ function Track({
   onPick,
 }: {
   readonly label: string;
+  readonly descriptionId: string | undefined;
+  readonly description: string | undefined;
+  readonly invalid: boolean;
   readonly unit: string;
   readonly stops: ReadonlyArray<number>;
   readonly view: SliderView;
@@ -132,14 +84,17 @@ function Track({
 }) {
   const span = spanOf(stops);
   const { amount } = view;
-  const at = uncapped ? 1 : view.at;
+  const noLimitHistory = uncapped && amount === null;
+  const at = noLimitHistory ? 1 : view.at;
   const valueText = amount === null ? "Not set" : `${shownAmount(amount)} ${unit}`;
   return (
-    <div className="relative h-5">
+    <div data-slot="resource-track" className="relative h-5 pointer-coarse:h-8">
       <Fill view={view} uncapped={uncapped} />
       {stops.map((stop, index) => (
         <span
           key={stop}
+          data-slot="resource-tick"
+          data-filled={(!uncapped && index / span <= at) || undefined}
           aria-hidden
           className={cn(
             "absolute top-1/2 size-1 -translate-1/2 rounded-full",
@@ -148,11 +103,14 @@ function Track({
           style={{ left: percent(index / span) }}
         />
       ))}
-      <RangeInput
+      <StopRange
+        descriptionId={descriptionId}
+        description={description}
+        invalid={invalid}
         label={label}
         stops={stops}
         valueText={uncapped ? "Unlimited" : valueText}
-        index={restingIndex(stops, amount, uncapped)}
+        amount={noLimitHistory ? (stops.at(-1) ?? null) : amount}
         disabled={disabled}
         uncapped={uncapped}
         onPickIndex={(index) => {
@@ -161,9 +119,10 @@ function Track({
         }}
       />
       <span
+        data-slot="resource-thumb"
         aria-hidden
         className={cn(
-          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-disabled:opacity-50",
+          "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 shadow-sm peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-disabled:opacity-50 motion-safe:transition-all motion-safe:duration-150 motion-safe:peer-hover:scale-110",
           thumbTone(view, uncapped),
         )}
         style={{ left: percent(at) }}
@@ -172,40 +131,41 @@ function Track({
   );
 }
 
-const labelPlace = (index: number, span: number) => {
-  if (index === 0) return "";
-  if (index === span) return "-translate-x-full";
-  return cn("-translate-x-1/2", span > 5 && index % 2 === 1 && "max-sm:hidden");
-};
-
 function StopLabels({
   stops,
-  view,
+  amount,
+  freeAmount,
   disabled,
   onPick,
 }: {
   readonly stops: ReadonlyArray<number>;
-  readonly view: SliderView;
+  readonly amount: number | null;
+  readonly freeAmount: number | null;
   readonly disabled: boolean;
   readonly onPick: (stop: number) => void;
 }) {
   const span = spanOf(stops);
-  const { amount, freeAmount } = view;
+  const maxWidth = percent(1 / span);
   return (
-    <div aria-hidden className="relative h-4">
+    <div data-slot="resource-stops" aria-hidden className="relative h-4 pointer-coarse:h-11">
       {stops.map((stop, index) => (
         <button
           key={stop}
           type="button"
+          data-selected={amount === stop || undefined}
+          data-over={(freeAmount !== null && stop > freeAmount) || undefined}
           tabIndex={-1}
           disabled={disabled}
           className={cn(
-            "absolute top-0 font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground",
-            labelPlace(index, span),
+            "absolute top-0 flex -translate-x-1/2 items-center justify-center font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground max-md:text-xs pointer-coarse:size-11",
+            span > 5 && index < span && (index % 2 === 1 || index === span - 1) && "max-sm:hidden",
             amount === stop && "text-foreground",
-            freeAmount !== null && stop > freeAmount && "text-destructive/70",
+            freeAmount !== null && stop > freeAmount && "text-destructive",
           )}
-          style={{ left: percent(index / span) }}
+          style={{
+            left: percent(index / span),
+            maxWidth,
+          }}
           onClick={() => onPick(stop)}
         >
           {stop}
@@ -223,132 +183,176 @@ const noteOf = (
 ) => {
   if (error !== null && error !== undefined) return { text: error, alarm: true };
   if (view.over && view.freeAmount !== null) {
+    const remaining =
+      unit === "GiB"
+        ? Bytes.format(view.freeAmount * Bytes.GiB)
+        : `${shownAmount(view.freeAmount)} ${unit}`;
     return {
-      text: `Exceeds the ${shownAmount(view.freeAmount)} ${unit} remaining in the budget.`,
+      text: `Exceeds the ${remaining} remaining in the budget.`,
       alarm: true,
     };
   }
   return hint === undefined ? null : { text: hint, alarm: false };
 };
 
-function AmountBox({
+interface AmountProps {
+  readonly label: string;
+  readonly unit: string;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+  readonly disabled?: boolean;
+  readonly placeholder?: string;
+  readonly unlimited?: boolean;
+  /** Fires with false before onChange when interacting with an unlimited slider so the final state update carries the selected amount. */
+  readonly onUnlimitedChange?: (unlimited: boolean) => void;
+}
+
+interface ResourceParts {
+  readonly label: ReactNode;
+  readonly unlimited: ReactNode;
+  readonly amount: ReactNode;
+  readonly rail: ReactNode;
+  readonly note: ReactNode;
+}
+
+const labelInSentence = (label: string) =>
+  /^[A-Z]{2,}\b/u.test(label) ? label : label.toLowerCase();
+
+function LabelInfo({ label, info }: { readonly label: string; readonly info: ReactNode }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={250}
+        aria-label={`About ${labelInSentence(label)}`}
+        className="relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:-right-4 pointer-coarse:after:-left-0.5"
+      >
+        <Info aria-hidden className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent side="top" className="w-fit max-w-xs px-3 py-1.5 text-xs">
+        {info}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
+function AmountInput({
   id,
   unit,
   value,
   onChange,
-  disabled,
+  disabled = false,
   placeholder,
+  unlimited = false,
   note,
-  unlimited,
-  onUnlimitedChange,
-}: {
+  description,
+}: AmountProps & {
   readonly id: string;
-  readonly unit: string;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
-  readonly disabled: boolean;
-  readonly placeholder: string | undefined;
-  readonly note: { readonly alarm: boolean } | null;
-  readonly unlimited: boolean | undefined;
-  readonly onUnlimitedChange: ((unlimited: boolean) => void) | undefined;
+  readonly note: ReturnType<typeof noteOf>;
+  readonly description: string | undefined;
 }) {
-  const switched =
-    unlimited === undefined ? null : (
-      <Checkbox
-        label="Unlimited"
-        className="mr-1.5 text-xs text-muted-foreground"
-        checked={unlimited}
-        disabled={disabled}
-        onCheckedChange={(checked) => onUnlimitedChange?.(checked)}
-      />
-    );
-  if (unlimited === true) return switched;
   return (
     <>
-      {switched}
       <Input
         id={id}
         type="number"
         inputMode="decimal"
         min="0"
         step="any"
-        disabled={disabled}
-        placeholder={placeholder}
+        disabled={disabled || unlimited}
+        placeholder={unlimited ? "∞" : placeholder}
         value={value}
-        aria-describedby={note === null ? undefined : `${id}-note`}
+        aria-describedby={note === null ? undefined : id + "-note"}
+        aria-description={description}
         aria-invalid={note?.alarm === true || undefined}
-        className="h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans sm:w-24 md:text-xs"
+        className="h-8 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 md:h-7 md:text-xs pointer-coarse:h-9"
         onChange={(event) => onChange(event.target.value)}
       />
-      <span className="w-9 shrink-0 text-xs text-muted-foreground">{unit}</span>
+      <span className="w-8 shrink-0 text-xs text-muted-foreground max-md:text-sm sm:w-9">
+        {unit}
+      </span>
     </>
   );
 }
 
-export function ResourceSlider({
-  label,
-  unit,
-  stops,
-  value,
-  onChange,
-  available,
-  hint,
-  error,
-  disabled = false,
-  placeholder,
-  aside,
-  unlimited,
-  onUnlimitedChange,
-  className,
-}: {
-  readonly label: string;
-  readonly unit: string;
+const stacked = ({ label, amount, rail, note }: ResourceParts, className: string | undefined) => (
+  <div className={cn("flex min-w-0 flex-col gap-2", className)}>
+    <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-2 gap-y-1">
+      {label}
+      <span
+        data-slot="resource-amount"
+        className="ml-auto flex min-h-8 min-w-0 items-center gap-1.5 md:min-h-7 pointer-coarse:min-h-9"
+      >
+        {amount}
+      </span>
+    </div>
+    {/* Reserve half a 44px target at each end so every label centres on its tick. */}
+    <div className="mx-5.5">{rail}</div>
+    {note}
+  </div>
+);
+
+interface ResourceSliderProps extends AmountProps {
   readonly stops: ReadonlyArray<number>;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
   readonly available?: number | null | undefined;
   readonly hint?: ReactNode;
+  readonly info?: ReactNode;
   readonly error?: string | null | undefined;
-  readonly disabled?: boolean;
-  readonly placeholder?: string;
-  readonly aside?: ReactNode;
-  readonly unlimited?: boolean;
-  /** Fires with false before onChange when interacting with an unlimited slider so the final state update carries the selected amount. */
-  readonly onUnlimitedChange?: (unlimited: boolean) => void;
   readonly className?: string | undefined;
-}) {
+}
+
+export function ResourceSlider({
+  stops,
+  available,
+  hint,
+  info,
+  error,
+  className,
+  ...amount
+}: ResourceSliderProps) {
+  const { label, unit, value, onChange, disabled = false, unlimited, onUnlimitedChange } = amount;
+
   const id = useId();
   const uncapped = unlimited === true;
-  const view = uncapped ? sliderView(stops, "", null) : sliderView(stops, value, available);
+  const view = sliderView(stops, value, uncapped ? null : available);
   const note = noteOf(view, unit, uncapped ? null : error, hint);
+  const description = typeof info === "string" ? info : undefined;
   const complains = error !== undefined || (available !== undefined && available !== null);
   const pick = (stop: number) => {
     if (uncapped) onUnlimitedChange?.(false);
     onChange(shownAmount(stop));
   };
-  return (
-    <div className={cn("flex min-w-0 flex-col gap-2", className)}>
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1">
-        <label htmlFor={id} className="min-w-0 text-xs text-muted-foreground">
-          {label}
-        </label>
-        <span className="ml-auto flex min-h-7 min-w-0 items-center gap-1.5">
-          {aside}
-          <AmountBox
-            id={id}
-            unit={unit}
-            value={value}
-            onChange={onChange}
-            disabled={disabled}
-            placeholder={placeholder}
-            note={note}
-            unlimited={unlimited}
-            onUnlimitedChange={onUnlimitedChange}
-          />
+  const labelEl = <FormLabel htmlFor={id}>{label}</FormLabel>;
+  const parts: ResourceParts = {
+    label:
+      info === undefined ? (
+        labelEl
+      ) : (
+        <span
+          data-budget={unlimited === undefined ? undefined : "label"}
+          className="inline-flex min-w-0 items-center gap-1"
+        >
+          {labelEl}
+          <LabelInfo label={label} info={info} />
         </span>
-      </div>
-      <div className="mx-2">
+      ),
+    unlimited:
+      unlimited === undefined ? null : (
+        <Checkbox
+          label="Unlimited"
+          className="min-h-7 text-xs text-muted-foreground sm:mr-1.5 pointer-coarse:min-h-9"
+          checked={unlimited}
+          disabled={disabled}
+          onCheckedChange={(checked) => onUnlimitedChange?.(checked)}
+        />
+      ),
+    amount: <AmountInput {...amount} id={id} note={note} description={description} />,
+    rail: (
+      <>
         <Track
+          descriptionId={note === null ? undefined : id + "-note"}
+          description={description}
+          invalid={note?.alarm === true}
           label={label}
           unit={unit}
           stops={stops}
@@ -357,10 +361,18 @@ export function ResourceSlider({
           uncapped={uncapped}
           onPick={pick}
         />
-        <StopLabels stops={stops} view={view} disabled={disabled} onPick={pick} />
-      </div>
-      {/* A slider that can complain keeps its note's line, so crossing the budget never moves the box being typed in. */}
-      {note === null && !complains ? null : (
+        <StopLabels
+          stops={stops}
+          amount={uncapped ? null : view.amount}
+          freeAmount={view.freeAmount}
+          disabled={disabled}
+          onPick={pick}
+        />
+      </>
+    ),
+    // A slider that can complain keeps its note's line, so crossing the budget never moves the box being typed in.
+    note:
+      note === null && !complains ? null : (
         <p
           id={`${id}-note`}
           className={cn(
@@ -370,7 +382,22 @@ export function ResourceSlider({
         >
           {note?.text}
         </p>
-      )}
+      ),
+  };
+  if (unlimited === undefined) return stacked(parts, className);
+  return (
+    <div
+      role="group"
+      aria-label={label}
+      data-budget-row=""
+      data-uncapped={uncapped || undefined}
+      className={className}
+    >
+      {parts.label}
+      <div data-budget="rail">{parts.rail}</div>
+      <div data-budget="amount">{parts.amount}</div>
+      <div data-budget="unlimited">{parts.unlimited}</div>
+      <div data-budget="note">{parts.note}</div>
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { ResourceSlider } from "../ui/ResourceSlider.tsx";
 import { MEMORY_STOPS, stopsAround } from "../ui/sliderStops.ts";
 import { ProcessAdvanced, TextArgs } from "../units/ProcessFields.tsx";
 import { RecipeValueInput } from "../variables/RecipeValueInput.tsx";
-import { buildLabel } from "./buildView.ts";
+import { sourceName, shortCommit } from "./buildView.ts";
 import { kindOf, quick, recipeValueProblem, type Draft } from "./newServerDraft.ts";
 import { checkLabelOf, type RecipeVariable } from "./recipeFacts.ts";
 
@@ -88,13 +88,7 @@ function RecipeValues({
   readonly draft: Draft;
   readonly set: Change;
 }) {
-  if (variables.length === 0) {
-    return (
-      <p className="text-sm text-muted-foreground sm:col-span-3">
-        This recipe requires no install values.
-      </p>
-    );
-  }
+  if (variables.length === 0) return null;
   return (
     <>
       <h3 className="text-sm font-medium sm:col-span-3">Install values</h3>
@@ -107,6 +101,29 @@ function RecipeValues({
         />
       ))}
     </>
+  );
+}
+
+function ImageField({ draft, set }: { readonly draft: Draft; readonly set: Change }) {
+  return (
+    <Field
+      label="Image"
+      className={
+        draft.source === "image" ? "sm:col-span-3" : "sm:col-span-3 sm:@xl/form:col-span-2"
+      }
+    >
+      {(id) => (
+        <Input
+          autoCapitalize="none"
+          autoCorrect="off"
+          id={id}
+          className="font-mono"
+          placeholder="ghcr.io/acme/web:1"
+          value={draft.image}
+          onChange={(event) => set("image", event.target.value)}
+        />
+      )}
+    </Field>
   );
 }
 
@@ -124,30 +141,21 @@ function Process({
   return (
     <>
       {draft.source === "build" ? (
-        <Field label="Image" className="sm:col-span-3" hint="Built from Git in this project.">
-          {(id, hint) => (
-            <Input
-              id={id}
-              readOnly
-              aria-describedby={hint}
-              className="font-mono"
-              value={build === undefined ? draft.build : buildLabel(build)}
-            />
-          )}
-        </Field>
-      ) : (
-        <Field label="Image" className="sm:col-span-3">
-          {(id) => (
-            <Input
-              id={id}
-              className="font-mono"
-              placeholder="ghcr.io/acme/web:1"
-              value={draft.image}
-              onChange={(event) => set("image", event.target.value)}
-            />
-          )}
-        </Field>
-      )}
+        <div className="flex min-w-0 flex-col gap-2 sm:col-span-3 sm:@xl/form:col-span-2">
+          <span className="text-xs text-muted-foreground">Git build</span>
+          <div className="flex min-h-10 flex-wrap items-center gap-x-3 gap-y-1 text-sm wrap-anywhere">
+            <span className="font-medium">
+              {build ? sourceName(build.repository) : draft.build}
+            </span>
+            <span className="font-mono text-xs text-muted-foreground">{build?.ref}</span>
+            {build?.commit ? (
+              <span className="font-mono text-xs">{shortCommit(build.commit)}</span>
+            ) : null}
+          </div>
+        </div>
+      ) : draft.source === "preset" ? (
+        <ImageField draft={draft} set={set} />
+      ) : null}
       <TextArgs label="Command" value={draft.command} onChange={(value) => set("command", value)} />
       <ProcessAdvanced text={draft} patch={patch} />
     </>
@@ -178,7 +186,12 @@ function Memory({
 
 export function CustomizeLink({ onCustomize }: { readonly onCustomize: () => void }) {
   return (
-    <Button size="sm" variant="ghost" className="w-fit text-muted-foreground" onClick={onCustomize}>
+    <Button
+      size="sm"
+      variant="outline"
+      className="w-fit max-w-full pointer-coarse:h-10"
+      onClick={onCustomize}
+    >
       <Icon name="sliders" />
       Customize resources & network
     </Button>
@@ -205,9 +218,17 @@ export function BasicsStep({
   const game = kindOf(draft) === "game";
   return (
     <div className="grid gap-4 sm:grid-cols-3">
-      <Field label="Name" className="sm:col-span-2">
+      {draft.source === "image" ? <ImageField draft={draft} set={set} /> : null}
+      <Field
+        label="Name"
+        className={
+          game || draft.source === "image" ? "sm:col-span-3" : "@max-xl/form:sm:col-span-3"
+        }
+      >
         {(id) => (
           <Input
+            autoCapitalize="none"
+            autoCorrect="off"
             id={id}
             placeholder={game ? "survival" : "web"}
             value={draft.name}

@@ -249,6 +249,12 @@ export const UnitReadinessProbe = Schema.Struct({
 export type UnitReadinessProbe = typeof UnitReadinessProbe.Type;
 
 export const UnitRuntime = Schema.Struct({
+  console: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "Whether the running container was started with standard input open. Independent of pending edits and permission to send commands. Omitted when unknown.",
+    }),
+  ),
   cause: Schema.NullOr(Schema.String),
   runId: Schema.NullOr(Ids.RunId),
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),

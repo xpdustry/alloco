@@ -4,7 +4,7 @@ import type { Schemas } from "../api/client.ts";
 import type { BudgetDelta } from "../org/budgetPreview.ts";
 import { capabilitiesIn } from "../units/processText.ts";
 import { presetOf } from "./AppPresets.ts";
-import { kindOf, newVolumeNames, type Draft } from "./newServerDraft.ts";
+import { kindOf, quick, newVolumeNames, type Draft } from "./newServerDraft.ts";
 import { exposureOf, protocolsOf, type PortDraft } from "./portDraft.ts";
 import type { RecipeVariable } from "./recipeFacts.ts";
 
@@ -63,8 +63,9 @@ const optionalRow = (label: string, value: string, mono = true): ReadonlyArray<S
   value === "" ? [] : [{ label, value, mono }];
 
 const shownOf = (variable: RecipeVariable, value: string) => {
+  if (variable.secret) return HIDDEN;
   if (variable.type === "boolean") return value === "true" ? "Yes" : "No";
-  return variable.secret ? HIDDEN : value;
+  return value;
 };
 
 const valueText = (variable: RecipeVariable, value: string) => {
@@ -117,7 +118,7 @@ const mountsText = (draft: Draft, names: ReadonlyMap<string, string>) => {
 };
 
 const listOr = (items: ReadonlyArray<string>, none: string) =>
-  items.length === 0 ? none : items.join(", ");
+  items.length === 0 ? none : items.join("\n");
 
 export const summaryOf = (draft: Draft, known: SummaryNames): ReadonlyArray<SummaryRow> => [
   { label: "Name", value: draft.name.trim() },
@@ -131,7 +132,7 @@ export const summaryOf = (draft: Draft, known: SummaryNames): ReadonlyArray<Summ
     label: "Volumes",
     value: listOr(
       mountsText(draft, known.names),
-      "None (files are lost when the container is replaced)",
+      "None. Replacing the container discards its files.",
     ),
   },
   {
@@ -141,21 +142,22 @@ export const summaryOf = (draft: Draft, known: SummaryNames): ReadonlyArray<Summ
       kindOf(draft) === "game" ? "Recipe defaults (private)" : "None",
     ),
   },
-  {
-    label: "Variables",
-    value: listOr(
+  ...optionalRow(
+    "Variables",
+    listOr(
       draft.variables.map((row) => `${row.key.trim()}=${row.secret ? HIDDEN : row.value}`),
-      "Project defaults only",
+      quick(draft) ? "" : "Project defaults only",
     ),
-    mono: draft.variables.length > 0,
-  },
-  {
-    label: "Starts after",
-    value: listOr(
+    draft.variables.length > 0,
+  ),
+  ...optionalRow(
+    "Wait for",
+    listOr(
       draft.startsAfter.map((id) => known.names.get(id) ?? id),
-      "None",
+      quick(draft) ? "" : "None",
     ),
-  },
+    false,
+  ),
   { label: "After creation", value: afterText(draft, known.installs) },
 ];
 

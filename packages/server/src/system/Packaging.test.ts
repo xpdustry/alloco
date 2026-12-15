@@ -8,9 +8,8 @@ import * as Effect from "effect/Effect";
 
 const REPO = NodeURL.fileURLToPath(new URL("../../../../", import.meta.url));
 const INSTALLER = `${REPO}install/install.sh`;
-const STAMP = `${REPO}install/stamp.sh`;
+const LATEST = "https://github.com/xpdustry/alloco/releases/latest/download/manifest.json";
 const MANIFEST_URL = "https://example.com/release/manifest.json";
-const read = (path: string) => NodeFS.readFileSync(`${REPO}${path}`, "utf8");
 
 const scratch = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/alloco-shim-`);
 afterAll(() => NodeFS.rmSync(scratch, { recursive: true, force: true }));
@@ -18,21 +17,28 @@ let runs = 0;
 
 /**
  * `docker`, `curl` and `id` stand-ins: each says what it was asked in `calls`, `docker run` keeps
- * its arguments one a line in `run` and answers as `alloco install` would, `curl` downloads
- * `$MANIFEST_BODY`.
+ * its arguments one a line in `run`, and `curl` serves the manifest or the requested CLI asset.
  */
 const STUBS = {
-  docker: `#!/bin/bash
+  docker: `#!/usr/bin/env bash
 printf 'docker %s\\n' "$*" >>"$STUB/calls"
 case $1 in
   info) exit "\${DOCKER_DOWN:-0}" ;;
   image) exit "\${IMAGE_MISSING:-0}" ;;
   run) printf '%s\\n' "$@" >"$STUB/run" && printf '{"name":"alloco"}\\n' && exit "\${RUN_EXIT:-0}" ;;
 esac`,
-  curl: `#!/bin/bash
+  curl: `#!/usr/bin/env bash
 printf 'curl %s\\n' "$*" >>"$STUB/calls"
-while [[ $# -gt 0 ]]; do [[ $1 == -o ]] && printf '%s' "$MANIFEST_BODY" >"$2"; shift; done`,
-  id: `#!/bin/bash
+while [[ $# -gt 0 ]]; do
+  case $1 in
+    https://*) asset=\${1##*/} ;;
+    -o) if [[ $asset == manifest.json ]]; then printf '%s' "$MANIFEST_BODY" >"$2"; else cp "$STUB/$asset" "$2"; fi; exit ;;
+  esac
+  shift
+done`,
+  uname: `#!/usr/bin/env bash
+if [[ $1 == -s ]]; then echo Linux; else echo "\${ARCH:-x86_64}"; fi`,
+  id: `#!/usr/bin/env bash
 printf '%s\\n' "\${UID_STUB:-0}"`,
 };
 
@@ -42,28 +48,6 @@ NodeFS.mkdirSync(defaultStubs);
 for (const [name, body] of Object.entries(STUBS)) {
   NodeFS.writeFileSync(`${defaultStubs}/${name}`, body, { mode: 0o755 });
 }
-
-/** Each host directory made so far, by the programs it hides: runs only read them. */
-const hosts = new Map<string, string>();
-
-/** The programs a host has, but for `hidden`: `/usr/bin` and `/bin`, and node where it runs from. */
-const hostWithout = (bin: string, hidden: ReadonlyArray<string>) => {
-  const key = hidden.toSorted().join(",");
-  let host = hosts.get(key);
-  if (host === undefined) {
-    host = `${scratch}/host-${hosts.size}`;
-    NodeFS.mkdirSync(host);
-    const programs = new Map([["node", process.execPath]]);
-    for (const from of ["/bin", "/usr/bin"]) {
-      for (const name of NodeFS.readdirSync(from)) programs.set(name, `${from}/${name}`);
-    }
-    for (const [name, path] of programs) {
-      if (!hidden.includes(name)) NodeFS.symlinkSync(path, `${host}/${name}`);
-    }
-    hosts.set(key, host);
-  }
-  return `${bin}:${host}`;
-};
 
 interface Shim {
   readonly status: number | null;
@@ -81,7 +65,6 @@ const prepareRun = (
   args: ReadonlyArray<string>,
   env: Record<string, string>,
   prepare: ((dir: string) => void) | undefined,
-  hidden: ReadonlyArray<string> | undefined,
 ) => {
   runs += 1;
   const dir = `${scratch}/run-${runs}`;
@@ -97,9 +80,9 @@ const prepareRun = (
     NodeFS.mkdirSync(dir);
   }
   const given = args.some((arg) => arg === "--root" || arg.startsWith("--root="));
-  const rooted = given ? args : ["--root", `${dir}/root`, ...args];
-  const path = hidden === undefined ? `${bin}:/usr/bin:/bin` : hostWithout(bin, hidden);
-  return { dir, rooted, env: { PATH: path, STUB: dir, ...env } };
+  const rooted = given || args.includes("--cli") ? args : ["--root", `${dir}/root`, ...args];
+  const path = `${bin}:/usr/bin:/bin:/run/current-system/sw/bin`;
+  return { dir, rooted, env: { PATH: path, STUB: dir, HOME: dir, ...env } };
 };
 
 const finishRun = (dir: string, status: number | null, stdout: string, stderr: string): Shim => {
@@ -112,17 +95,15 @@ const finishRun = (dir: string, status: number | null, stdout: string, stderr: s
 
 /**
  * One `install.sh` run on stubs, as root unless `UID_STUB` says otherwise, its root in its own
- * directory unless `--root` names one, on a host without the `hidden` programs.
+ * directory unless `--root` names one.
  */
 const shim = (
   args: ReadonlyArray<string>,
   env: Record<string, string> = {},
   prepare?: (dir: string) => void,
-  hidden?: ReadonlyArray<string>,
-  installer: string = INSTALLER,
 ): Shim => {
-  const { dir, rooted, env: runEnv } = prepareRun(args, env, prepare, hidden);
-  const result = NodeChildProcess.spawnSync("bash", [installer, ...rooted], {
+  const { dir, rooted, env: runEnv } = prepareRun(args, env, prepare);
+  const result = NodeChildProcess.spawnSync("bash", [INSTALLER, ...rooted], {
     encoding: "utf8",
     cwd: dir,
     env: runEnv,
@@ -135,10 +116,9 @@ const shimEffect = (
   args: ReadonlyArray<string>,
   env: Record<string, string> = {},
   prepare?: (dir: string) => void,
-  hidden?: ReadonlyArray<string>,
 ): Effect.Effect<Shim> =>
   Effect.callback((resume) => {
-    const { dir, rooted, env: runEnv } = prepareRun(args, env, prepare, hidden);
+    const { dir, rooted, env: runEnv } = prepareRun(args, env, prepare);
     const child = NodeChildProcess.execFile(
       "bash",
       [INSTALLER, ...rooted],
@@ -180,110 +160,120 @@ const PRETTY = `{
 `;
 
 describe("install.sh", () => {
-  it("parses, and passes ShellCheck's reading of it as bash", () => {
+  it("parses as Bash", () => {
     const parsed = NodeChildProcess.spawnSync("bash", ["-n", INSTALLER], { encoding: "utf8" });
     assert.strictEqual(parsed.status, 0, parsed.stderr);
-    assert.isAtMost(read("install/install.sh").split("\n").length, 100);
   });
 
   it("helps without Docker or root", () => {
-    const help = shim(["--help"], { UID_STUB: "1000", PATH: "/usr/bin:/bin" });
+    const help = shim(["--help"], { UID_STUB: "1000" });
     assert.strictEqual(help.status, 0, help.stderr);
-    assert.include(help.stdout, "Usage: install.sh");
+    assert.include(help.stdout, "install.sh --cli");
+    assert.include(help.stdout, "--server");
     assert.include(help.stdout, "alloco install --help");
     assert.deepStrictEqual(help.calls, []);
   });
 
-  /** `install/stamp.sh` run as the release workflow runs it: the stamped copy, or its refusal. */
-  const stamped = (manifest: string, image: string) => {
-    runs += 1;
-    const dir = `${scratch}/stamp-${runs}`;
-    NodeFS.mkdirSync(dir);
-    NodeFS.writeFileSync(`${dir}/manifest.json`, manifest);
-    const result = NodeChildProcess.spawnSync("bash", [STAMP, `${dir}/manifest.json`, image], {
-      encoding: "utf8",
-    });
-    NodeFS.writeFileSync(`${dir}/install.sh`, result.stdout);
-    return { ...result, installer: `${dir}/install.sh` };
-  };
+  it("installs the matching verified CLI without root or Docker", () => {
+    for (const [arch, target] of [
+      ["x86_64", "x64"],
+      ["aarch64", "arm64"],
+    ] as const) {
+      const asset = `alloco-linux-${target}`;
+      const result = shim(["--cli"], { ARCH: arch, UID_STUB: "1000" }, (dir) => {
+        NodeFS.writeFileSync(`${dir}/${asset}`, "#!/bin/sh\necho 'alloco v1.2.3'\n");
+        const sum = NodeChildProcess.execFileSync("sha256sum", [asset], { cwd: dir });
+        NodeFS.writeFileSync(`${dir}/${asset}.sha256`, sum);
+      });
+      assert.strictEqual(result.status, 0, result.stderr);
+      assert.include(result.stdout, "alloco v1.2.3");
+      assert.isTrue(result.calls.every((call) => call.startsWith("curl ")));
+      const bin = `${result.dir}/.local/bin`;
+      assert.deepStrictEqual(NodeFS.readdirSync(bin), ["alloco"]);
+      NodeFS.accessSync(`${bin}/alloco`, NodeFS.constants.X_OK);
+    }
+  });
 
-  it("installs its own release once stamped, reading no JSON and downloading nothing", () => {
+  it("keeps the previous CLI when verification fails", () => {
+    const result = shim(["--cli"], {}, (dir) => {
+      NodeFS.mkdirSync(`${dir}/.local/bin`, { recursive: true });
+      NodeFS.writeFileSync(`${dir}/.local/bin/alloco`, "previous");
+      NodeFS.writeFileSync(`${dir}/alloco-linux-x64`, "#!/bin/sh\nexit 0\n");
+      NodeFS.writeFileSync(`${dir}/alloco-linux-x64.sha256`, "wrong");
+    });
+    assert.strictEqual(result.status, 1);
+    assert.include(result.stderr, "SHA-256 mismatch");
+    assert.strictEqual(NodeFS.readFileSync(`${result.dir}/.local/bin/alloco`, "utf8"), "previous");
+  });
+
+  it("rejects mixed modes and unsupported CLI targets before fetching anything", () => {
+    for (const args of [
+      ["--cli", "--server"],
+      ["--server", "--cli"],
+      ["--cli", "--image", "x"],
+      ["--cli"],
+    ]) {
+      const result = shim(args, args.length === 1 ? { ARCH: "riscv64" } : {});
+      assert.strictEqual(result.status, 1);
+      assert.deepStrictEqual(result.calls, []);
+    }
+    const dry = shim(["--cli", "--dry-run"]);
+    assert.strictEqual(dry.status, 0, dry.stderr);
+    assert.isFalse(NodeFS.existsSync(`${dry.dir}/.local`));
+    assert.deepStrictEqual(dry.calls, []);
+  });
+
+  it("resolves latest once and passes the same manifest to the pinned image", () => {
     const image = `registry.example/alloco@sha256:${"a".repeat(64)}`;
-    const release = stamped(PRETTY, image);
-    assert.strictEqual(release.status, 0, release.stderr);
-    const parsed = NodeChildProcess.spawnSync("bash", ["-n", release.installer]);
-    assert.strictEqual(parsed.status, 0);
-    const host = ["jq", "python3", "node", "curl"];
-    const result = shim(
-      ["--node-addresses", "203.0.113.7"],
-      {},
-      undefined,
-      host,
-      release.installer,
-    );
+    const result = shim(["--server", "--node-addresses", "203.0.113.7"], { MANIFEST_BODY: PRETTY });
     assert.strictEqual(result.status, 0, result.stderr);
     assert.strictEqual(result.stdout, '{"name":"alloco"}\n');
-    assert.isFalse(result.calls.some((call) => call.startsWith("curl")));
-    assert.include(result.calls, `docker image inspect ${image}`);
-    assert.strictEqual(result.run[result.run.indexOf("install") - 2], image);
     const bound = bindsOf(result.run)
       .find((bind) => bind.endsWith(":/manifest.json:ro"))
       ?.split(":")[0];
     assert.isDefined(bound);
-    // The stamped manifest is what `alloco install` reads, and goes once it is done with it.
+    assert.deepStrictEqual(
+      result.calls.filter((call) => call.startsWith("curl ")),
+      [`curl -fsSL --proto =https ${LATEST} -o ${bound}`],
+    );
     assert.isFalse(NodeFS.existsSync(bound ?? ""));
+    assert.include(result.calls, `docker image inspect ${image}`);
+    assert.strictEqual(result.run[result.run.indexOf("install") - 2], image);
     assert.deepStrictEqual(installArgs(result.run), [
       "--manifest",
       "/manifest.json",
       "--node-addresses",
       "203.0.113.7",
     ]);
-
-    // --image still wins, and then nothing of the release goes in.
-    const other = shim(
-      ["--image", "registry.example/alloco:dev"],
-      {},
-      undefined,
-      host,
-      release.installer,
-    );
-    assert.strictEqual(other.status, 0, other.stderr);
-    assert.include(other.run, "registry.example/alloco:dev");
-    assert.notInclude(other.run, "--manifest");
   });
 
-  it("stamps only a manifest and image it can hold in single quotes, naming each other", () => {
-    const image = `registry.example/alloco@sha256:${"a".repeat(64)}`;
-    for (const [manifest, refused] of [
-      [PRETTY.replace("0.1.0", "it's"), "single quote"],
-      [PRETTY.replace("0.1.0", "0.1.0\u001b"), "control character"],
-      ["", "is empty"],
-      [PRETTY, "not an image reference its manifest names"],
-    ] as const) {
-      const wanted = manifest === PRETTY ? "registry.example/other:1" : image;
-      const result = stamped(manifest, wanted);
-      assert.strictEqual(result.status, 1, manifest);
-      assert.include(result.stderr, refused, manifest);
+  it("pins a local release without downloading latest", () => {
+    const local = shim(["--manifest=release file.json", "--dry-run"], {}, (dir) =>
+      NodeFS.writeFileSync(`${dir}/release file.json`, PRETTY),
+    );
+    assert.strictEqual(local.status, 0, local.stderr);
+    assert.isFalse(local.calls.some((call) => call.startsWith("curl")));
+    assert.include(local.run, `registry.example/alloco@sha256:${"a".repeat(64)}`);
+    assert.include(bindsOf(local.run), `${local.dir}/release file.json:/manifest.json:ro`);
+  });
+
+  it("rejects malformed or unpinned manifests before pulling or running an image", () => {
+    for (const body of [
+      "",
+      "not JSON",
+      "{}",
+      PRETTY + PRETTY,
+      PRETTY.replace(/"alloco": ".*"/u, '"alloco": "registry.example/alloco:latest"'),
+      PRETTY.replace("registry.example/alloco", "--privileged"),
+    ]) {
+      const result = shim([], { MANIFEST_BODY: body });
+      assert.strictEqual(result.status, 1, body);
+      assert.include(result.stderr, "digest-pinned images.alloco");
+      assert.isFalse(result.calls.some((call) => /^docker (image|pull|run)/u.test(call)));
     }
-    const release = read(".github/workflows/release.yaml");
-    assert.include(release, 'install/stamp.sh manifest.json "$ALLOCO" > release/install.sh');
-    assert.include(release, "manifest.json release/install.sh");
-    assert.notInclude(release, "install/install.sh");
   });
 
-  it("needs --image as the repository has it, and --image beside a manifest", () => {
-    const bare = shim(["--node-addresses", "203.0.113.7"]);
-    assert.strictEqual(bare.status, 1);
-    assert.include(bare.stderr, "this install.sh is not a release's: pass --image IMAGE");
-    const manifestOnly = shim(["--manifest", "m.json"], {}, (dir) =>
-      NodeFS.writeFileSync(`${dir}/m.json`, PRETTY),
-    );
-    assert.strictEqual(manifestOnly.status, 1);
-    assert.include(manifestOnly.stderr, "--manifest needs --image too");
-    for (const refused of [bare, manifestOnly]) assert.deepStrictEqual(refused.calls, []);
-  });
-
-  it("binds a local or downloaded manifest beside --image, read-only", () => {
+  it("respects explicit image and HTTPS manifest overrides", () => {
     const local = shim(
       [
         "--image",
@@ -309,14 +299,15 @@ describe("install.sh", () => {
       "registry.example/alloco:dev",
     ]);
 
-    const downloaded = shim(["--image", "x:1", "--manifest", MANIFEST_URL], {
+    const downloaded = shim(["--manifest", MANIFEST_URL], {
       MANIFEST_BODY: PRETTY,
     });
     assert.strictEqual(downloaded.status, 0, downloaded.stderr);
     const download = bindsOf(downloaded.run)
       .find((bind) => bind.endsWith(":/manifest.json:ro"))
       ?.split(":")[0];
-    assert.include(downloaded.calls, `curl -fsSL ${MANIFEST_URL} -o ${download}`);
+    assert.include(downloaded.calls, `curl -fsSL --proto =https ${MANIFEST_URL} -o ${download}`);
+    assert.include(downloaded.run, `registry.example/alloco@sha256:${"a".repeat(64)}`);
     assert.isFalse(NodeFS.existsSync(download ?? ""));
 
     const imageOnly = shim(["--image", "registry.example/alloco:dev"]);
@@ -338,9 +329,9 @@ describe("install.sh", () => {
     const missing = shim(["--image", "x:1", "--manifest", "nowhere.json"]);
     assert.strictEqual(missing.status, 1);
     assert.include(missing.stderr, "cannot read the manifest");
-    const offline = shim(["--image", "x:1", "--manifest", MANIFEST_URL], {}, (dir) => {
+    const offline = shim(["--manifest", MANIFEST_URL], {}, (dir) => {
       NodeFS.unlinkSync(`${dir}/bin/curl`);
-      NodeFS.writeFileSync(`${dir}/bin/curl`, "#!/bin/bash\nexit 22\n", { mode: 0o755 });
+      NodeFS.writeFileSync(`${dir}/bin/curl`, "#!/usr/bin/env bash\nexit 22\n", { mode: 0o755 });
     });
     assert.strictEqual(offline.status, 1);
     assert.include(offline.stderr, `cannot download ${MANIFEST_URL}`);

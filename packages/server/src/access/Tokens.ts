@@ -12,6 +12,7 @@ import { SqlClient, type Statement } from "effect/sql";
 import { NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
+import { append } from "./AccessHistory.ts";
 import {
   Authorizer,
   type ReadFailure,
@@ -154,7 +155,18 @@ const make = Effect.gen(function* () {
           return yield* Effect.die("a minted token returned no row");
         }
         const created: Access.AgentTokenCreated = { token, secret: Redacted.value(minted.secret) };
-        return { result: created };
+        const filed = yield* append({
+          home: Access.NODE_SCOPE,
+          at: now,
+          actor: PrincipalLoader.actorKey(proof.actor),
+          verb: "access.token.created",
+          detail: {
+            tokenId: id,
+            grants: String(token.grants.length),
+            expires: token.expiresAt === null ? "never" : DateTime.formatIso(token.expiresAt),
+          },
+        });
+        return { result: created, events: [filed] };
       }),
     );
 
@@ -194,7 +206,18 @@ const make = Effect.gen(function* () {
           grants === undefined
             ? []
             : [yield* rightsChanged({ scope: `person:${owner}`, resourceId: resource })];
-        return { result: updated, events: changed };
+        const filed = yield* append({
+          home: Access.NODE_SCOPE,
+          at: now,
+          actor: PrincipalLoader.actorKey(proof.actor),
+          verb: "access.token.updated",
+          detail: {
+            tokenId: resource,
+            grantsChanged: grants !== undefined,
+            grants: String(updated.grants.length),
+          },
+        });
+        return { result: updated, events: [...changed, filed] };
       }),
     );
 
@@ -227,7 +250,14 @@ const make = Effect.gen(function* () {
           (tokenId) => rightsChanged({ scope: `person:${owner}`, resourceId: tokenId }),
           { concurrency: 1 },
         );
-        return { result: undefined, events };
+        const filed = yield* append({
+          home: Access.NODE_SCOPE,
+          at: now,
+          actor: PrincipalLoader.actorKey(proof.actor),
+          verb: "access.token.revoked",
+          detail: { tokenId: resource, descendants: String(descendants.length) },
+        });
+        return { result: undefined, events: [...events, filed] };
       }),
     );
 

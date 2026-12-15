@@ -1,9 +1,6 @@
 import {
-  Box,
   CircleDashed,
   CircleX,
-  Database,
-  Gamepad2,
   Globe,
   LoaderCircle,
   OctagonX,
@@ -18,7 +15,10 @@ import type { Schemas } from "../api/client.ts";
 import { announce } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { Badge as ReuiBadge } from "../ui/reui/badge.tsx";
-import type { DotTone } from "../ui/StatusDot.tsx";
+import { Tooltip as TooltipRoot, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
+import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
+import { formatAbsolute, formatDuration, formatUptime, useNow } from "../ui/Time.tsx";
+import { kindGlyphs } from "./KindGlyphs.tsx";
 
 type Unit = Schemas["Unit"];
 type UnitState = Schemas["UnitState"];
@@ -38,7 +38,7 @@ const STATES: Readonly<Record<UnitState, { readonly label: string; readonly tone
 
 const UNKNOWN = { label: "Unknown", tone: "idle" } as const;
 
-export const stateView = (state: UnitState | null) => (state === null ? UNKNOWN : STATES[state]);
+const stateView = (state: UnitState | null) => (state === null ? UNKNOWN : STATES[state]);
 
 type Look = "game" | "web" | "database" | "service";
 
@@ -64,12 +64,7 @@ const kindOf = (unit: Unit): Kind =>
 export const isActive = (state: UnitState | null) =>
   state !== null && state !== "stopped" && state !== "halted" && state !== "new";
 
-const LOOK_ICON: Readonly<Record<Look, LucideIcon>> = {
-  game: Gamepad2,
-  web: Globe,
-  database: Database,
-  service: Box,
-};
+const LOOK_ICON = { ...kindGlyphs, web: Globe };
 const LOOK_CLASS: Readonly<Record<Look, string>> = {
   game: "bg-tone-game/12 text-tone-game ring-tone-game/25",
   web: "bg-tone-web/12 text-tone-web ring-tone-web/25",
@@ -143,32 +138,82 @@ const SETUP: Readonly<
   done: { label: "Set up", tone: "ok", icon: Play },
 };
 
-export const unitView = (unit: Pick<Unit, "observedState" | "setup">) =>
-  unit.setup === null
-    ? {
-        ...stateView(unit.observedState),
-        icon: unit.observedState === null ? CircleDashed : STATE_ICON[unit.observedState],
-      }
-    : SETUP[unit.setup.state];
+export const isRunning = (unit: Unit) => unit.setup === null && unit.observedState === "running";
+
+export const unexpectedStop = (unit: Unit) =>
+  unit.observedState === "stopped" && unit.wantedState === "running" ? unit.runtime.cause : null;
+
+export const unitView = (unit: Unit) => {
+  if (unit.setup !== null) return SETUP[unit.setup.state];
+  if (unexpectedStop(unit) !== null) {
+    return { label: "Unexpected stop", tone: "warn", icon: TriangleAlert } as const;
+  }
+  return {
+    ...stateView(unit.observedState),
+    icon: unit.observedState === null ? CircleDashed : STATE_ICON[unit.observedState],
+  };
+};
+
+export const needsAttention = (unit: Unit) => {
+  const { tone } = unitView(unit);
+  return tone === "warn" || tone === "danger";
+};
+
+const useAnnounceState = (name: string, label: string) => {
+  const announced = useRef(label);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells assistive tech about a state change while the badge is on screen, not the state it mounted with.
+  useEffect(() => {
+    if (announced.current === label) return;
+    announced.current = label;
+    announce(`${name}: ${label}`);
+  }, [name, label]);
+};
+
+function BadgeUptime({ since }: { readonly since: string }) {
+  const now = useNow();
+  return (
+    <time dateTime={since} className="font-normal proportional-nums">
+      <span aria-hidden>{formatUptime(since, now)}</span>
+      <span className="sr-only">
+        {" for "}
+        {formatDuration(since, now)}
+      </span>
+    </time>
+  );
+}
+
+function UptimeTooltipContent({ since }: { readonly since: string }) {
+  const now = useNow();
+  return (
+    <TooltipContent>
+      <span className="flex flex-col gap-0.5">
+        <span>Up {formatDuration(since, now)}</span>
+        <span className="text-muted-foreground">Started {formatAbsolute(since)}</span>
+      </span>
+    </TooltipContent>
+  );
+}
 
 export function StateBadge({
   unit,
+  uptime = true,
+  tooltip = false,
   className,
 }: {
   readonly unit: Unit;
+  readonly uptime?: boolean;
+  readonly tooltip?: boolean;
   readonly className?: string;
 }) {
   const view = unitView(unit);
   const Glyph = view.icon;
-  const announced = useRef(view.label);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells assistive tech about a state change while the badge is on screen, not the state it mounted with.
-  useEffect(() => {
-    if (announced.current === view.label) return;
-    announced.current = view.label;
-    announce(`${unit.name}: ${view.label}`);
-  }, [unit.name, view.label]);
-  return (
-    <ReuiBadge variant={STATE_VARIANT[view.tone]} className={cn("gap-1", className)}>
+  const startedAt = uptime && isRunning(unit) ? unit.runtime.startedAt : null;
+  useAnnounceState(unit.name, view.label);
+  const badge = (
+    <ReuiBadge
+      variant={STATE_VARIANT[view.tone]}
+      className={cn("gap-1", tooltip && startedAt !== null && "cursor-help", className)}
+    >
       <Glyph
         aria-hidden
         className={cn(
@@ -177,7 +222,62 @@ export function StateBadge({
           unit.observedState === "running" && "fill-current",
         )}
       />
-      {view.label}
+      <span>{view.label}</span>
+      {startedAt === null ? null : (
+        <>
+          <span aria-hidden className="mx-0.5 h-2.5 border-l border-current/30" />
+          <BadgeUptime since={startedAt} />
+        </>
+      )}
     </ReuiBadge>
+  );
+  if (!tooltip || startedAt === null) return badge;
+  return (
+    <TooltipRoot>
+      <TooltipTrigger render={<span tabIndex={0} className="inline-flex rounded-sm focus-ring" />}>
+        {badge}
+      </TooltipTrigger>
+      <UptimeTooltipContent since={startedAt} />
+    </TooltipRoot>
+  );
+}
+
+const PILL_TONE: Readonly<Record<DotTone, string>> = {
+  ok: "bg-success/12 text-success-foreground",
+  busy: "bg-info/12 text-info-foreground",
+  warn: "bg-warning/12 text-warning-foreground",
+  danger: "bg-destructive/15 text-destructive-foreground",
+  idle: "bg-muted text-muted-foreground",
+};
+
+/** Compact rounded pill for the mobile server header, optionally showing elapsed uptime when running. */
+export function StatePill({
+  unit,
+  size = "default",
+}: {
+  readonly unit: Unit;
+  readonly size?: "default" | "row";
+}) {
+  const view = unitView(unit);
+  const startedAt = size === "default" && isRunning(unit) ? unit.runtime.startedAt : null;
+  useAnnounceState(unit.name, view.label);
+  return (
+    <span
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium whitespace-nowrap",
+        PILL_TONE[view.tone],
+        size === "row" &&
+          "max-w-full gap-1 px-1.5 py-0 text-2xs whitespace-normal max-[23rem]:px-1",
+      )}
+    >
+      <StatusDot tone={view.tone} className="size-1.5" />
+      <span>{view.label}</span>
+      {startedAt === null ? null : (
+        <span className="hidden items-center gap-1.5 @[336px]/header:inline-flex">
+          <span aria-hidden className="h-2.5 border-l border-current/30" />
+          <BadgeUptime since={startedAt} />
+        </span>
+      )}
+    </span>
   );
 }

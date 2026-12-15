@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import { type SqlError, SqlClient } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
@@ -29,10 +29,8 @@ interface Script {
   readonly checks: Ref.Ref<number>;
 }
 
-const write = (statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>) =>
-  Effect.flatMap(CommitCoordinator, (commits) =>
-    commits.commit(Effect.as(Effect.orDie(statement), { result: undefined })),
-  );
+const write = <E>(statement: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
+  TestStore.write(Effect.orDie(statement));
 
 const unused = () => Effect.die("not used by the scheduler");
 

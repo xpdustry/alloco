@@ -20,9 +20,9 @@ import { SelfUpdate } from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
 import { SystemLogs } from "#system/SystemLogs.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import { statusOf } from "./Gateway.ts";
-import { problems, problemsUpstream } from "./ProblemMap.ts";
+import { problemsUpstream } from "./ProblemMap.ts";
 
 export const layer = HttpApiBuilder.group(
   Api,
@@ -72,101 +72,66 @@ export const layer = HttpApiBuilder.group(
         .pipe(Effect.map(({ value }) => value));
 
     return handlers
-      .handle("listPeople", () =>
-        asCaller((principal) =>
-          problems(users.list(principal)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, people: value })),
-          ),
-        ),
-      )
+      .handle("listPeople", () => snapshot("people", users.list))
       .handle("createPerson", ({ payload }) =>
-        asCaller((principal) =>
-          problems(
-            users.create(principal, {
-              username: payload.username,
-              password: Redacted.make(payload.password),
-            }),
-          ),
-        ),
+        call(users.create, {
+          username: payload.username,
+          password: Redacted.make(payload.password),
+        }),
       )
-      .handle("updatePerson", ({ params, payload }) =>
-        asCaller((principal) => problems(users.update(principal, params.personId, payload))),
-      )
+      .handle("updatePerson", ({ params, payload }) => call(users.update, params.personId, payload))
       .handle("resetPassword", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            users.resetPassword(principal, params.personId, Redacted.make(payload.password)),
-          ),
-        ),
+        call(users.resetPassword, params.personId, Redacted.make(payload.password)),
       )
-      .handle("revokePersonSessions", ({ params }) =>
-        asCaller((principal) => problems(users.revokeSessions(principal, params.personId))),
-      )
+      .handle("revokePersonSessions", ({ params }) => call(users.revokeSessions, params.personId))
       .handle("getSystem", () => asCaller((principal) => problemsUpstream(statusFor(principal))))
-      .handle("getSystemUpdate", () => asCaller((principal) => problems(updates.status(principal))))
+      .handle("getSystemUpdate", () => call(updates.status))
       .handle("checkSystemUpdate", () =>
         asCaller((principal) => problemsUpstream(updates.check(principal))),
       )
       .handle("startSystemUpdate", ({ payload }) =>
         asCaller((principal) => problemsUpstream(updates.start(principal, payload))),
       )
-      .handle("readSystemLogs", ({ query }) =>
-        asCaller((principal) => problems(logs.read(principal, query))),
-      )
-      .handle("getBuildSettings", () =>
-        asCaller((principal) => problems(buildSettingsFor(principal))),
-      )
+      .handle("readSystemLogs", ({ query }) => call(logs.read, query))
+      .handle("getBuildSettings", () => call(buildSettingsFor))
       .handle("updateBuildSettings", ({ payload }) =>
-        asCaller((principal) =>
-          problems(
-            authorizer.run(principal, "system.builds.update", {}, () =>
-              Clock.currentTimeMillis.pipe(
-                Effect.flatMap((now) => BuildSettings.write(payload, now)),
-                Effect.map((saved) => ({ result: saved })),
-              ),
+        call((principal) =>
+          authorizer.run(principal, "system.builds.update", {}, () =>
+            Clock.currentTimeMillis.pipe(
+              Effect.flatMap((now) => BuildSettings.write(payload, now)),
+              Effect.map((saved) => ({ result: saved })),
             ),
           ),
         ),
       )
-      .handle("getStartSettings", () =>
-        asCaller((principal) => problems(startSettingsFor(principal))),
-      )
+      .handle("getStartSettings", () => call(startSettingsFor))
       .handle("updateStartSettings", ({ payload }) =>
-        asCaller((principal) =>
-          problems(
-            authorizer
-              .run(principal, "node.settings.update", {}, () =>
-                Clock.currentTimeMillis.pipe(
-                  Effect.flatMap((now) => StartSettings.write(payload, now)),
-                  Effect.map((saved) => ({ result: saved })),
-                ),
-              )
-              .pipe(Effect.tap(() => reconciler.dispatch)),
-          ),
+        call((principal) =>
+          authorizer
+            .run(principal, "node.settings.update", {}, () =>
+              Clock.currentTimeMillis.pipe(
+                Effect.flatMap((now) => StartSettings.write(payload, now)),
+                Effect.map((saved) => ({ result: saved })),
+              ),
+            )
+            .pipe(Effect.tap(() => reconciler.dispatch)),
         ),
       )
       .handle("getDockerHubCredential", () =>
-        asCaller((principal) =>
-          problems(
-            authorizer
-              .read(principal, (viewer) =>
-                Effect.andThen(
-                  viewer.require("node.settings.update", {}),
-                  Registries.readDockerHub,
-                ),
-              )
-              .pipe(Effect.map(({ value }) => value)),
-          ),
+        call((principal) =>
+          authorizer
+            .read(principal, (viewer) =>
+              Effect.andThen(viewer.require("node.settings.update", {}), Registries.readDockerHub),
+            )
+            .pipe(Effect.map(({ value }) => value)),
         ),
       )
       .handle("updateDockerHubCredential", ({ payload }) =>
-        asCaller((principal) =>
-          problems(
-            authorizer.run(principal, "node.settings.update", {}, () =>
-              Clock.currentTimeMillis.pipe(
-                Effect.flatMap((now) => registries.writeDockerHub(payload, now)),
-                Effect.map((saved) => ({ result: saved })),
-              ),
+        call((principal) =>
+          authorizer.run(principal, "node.settings.update", {}, () =>
+            Clock.currentTimeMillis.pipe(
+              Effect.flatMap((now) => registries.writeDockerHub(payload, now)),
+              Effect.map((saved) => ({ result: saved })),
             ),
           ),
         ),

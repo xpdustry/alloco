@@ -6,18 +6,12 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
-import * as NodeZlib from "node:zlib";
 
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
-import * as Walks from "#host/Walks.ts";
-
-import { zstdBound } from "./Codecs.ts";
-import { archiveTally } from "./Tar.ts";
 import { Rng } from "./TestFuzz.ts";
-import { put, scratch } from "./TestTrees.ts";
-import { backup } from "./Volume.ts";
+import { measured, put, scratch } from "./TestTrees.ts";
 
 const BLOCK = 512;
 
@@ -107,25 +101,6 @@ const randomTree = (root: string, seed: number) => {
   }
   return { linkedNames: tree.linkedNames };
 };
-
-/**
- * The tar the worker writes for `root` against what the walk reserved for it, and its compressed
- * archive held to zstd's bound of that reservation, as the host holds it.
- */
-const measured = Effect.fn("measured")(function* (root: string) {
-  const tally = archiveTally();
-  const walked = yield* Walks.measure(root, undefined, tally.visit);
-  assert.isUndefined(walked.unmeasured);
-  const archive = NodePath.join(NodePath.dirname(root), "archive.tar.zst");
-  const maxBytes = zstdBound(tally.bytes());
-  yield* Effect.promise(() =>
-    backup({ volume: root, archive, exclude: [], leaveOut: [], maxBytes, snapshot: null }),
-  );
-  assert.isAtMost(NodeFS.statSync(archive).size, maxBytes);
-  const written = NodeZlib.zstdDecompressSync(NodeFS.readFileSync(archive)).byteLength;
-  NodeFS.rmSync(archive);
-  return { reserved: tally.bytes(), written };
-});
 
 /**
  * The most a name of a file with several names is charged beyond what it takes: its whole header

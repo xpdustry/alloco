@@ -4,10 +4,13 @@ import type { Schemas } from "../api/client.ts";
 import {
   directNameOf,
   directProblem,
+  endpointsForPort,
   factsOf,
-  hasDetail,
+  domainNotice,
+  portsForDomain,
   introOf,
   keeperOf,
+  portAccess,
   portDomainNotes,
   targetsOf,
 } from "./domains.ts";
@@ -86,6 +89,15 @@ const http: Schemas["HttpDomain"] = {
 };
 
 describe("domains", () => {
+  it("labels published ports and domain targets public, including paths from other servers", () => {
+    expect(portAccess(GAME_TCP, [], undefined)).toBe("Public");
+    expect(portAccess(PRIVATE, [], undefined)).toBe("Private");
+    expect(portAccess(WEB, [http], [])).toBe("Public");
+    expect(portAccess(WEB, [], [WEB.id])).toBe("Public");
+    expect(portAccess(WEB, [], [])).toBe("Private");
+    expect(portAccess(WEB, [], undefined)).toBe("Unknown");
+  });
+
   it("offers HTTP ports, and published TCP/UDP ports as one choice per host port", () => {
     expect(targetsOf([GAME_UDP, WEB, PRIVATE, GAME_TCP, QUERY])).toEqual([
       { kind: "http", portId: "prt_web", label: "8080/tcp (HTTP)" },
@@ -109,11 +121,11 @@ describe("domains", () => {
     expect(target?.label).toBe("6567/tcp and 7000/udp, public port 6567");
   });
 
-  it("never says HTTP-only when the server has TCP or UDP ports", () => {
-    expect(introOf([WEB]).description).toMatch(/^Routed through the gateway over HTTPS/u);
-    expect(introOf([WEB, PRIVATE]).description).toMatch(/Publish a TCP or UDP port/u);
-    expect(introOf([WEB, GAME_TCP]).description).toMatch(/published TCP and UDP ports/u);
-    expect(introOf([GAME_TCP]).description).not.toMatch(/HTTPS/u);
+  it("describes the available targets when there are no domains", () => {
+    expect(introOf([WEB]).empty).toMatch(/HTTPS/u);
+    expect(introOf([WEB, PRIVATE]).empty).toMatch(/HTTPS/u);
+    expect(introOf([WEB, GAME_TCP]).empty).toMatch(/published port/u);
+    expect(introOf([GAME_TCP]).empty).not.toMatch(/HTTPS/u);
     for (const ports of [[WEB], [GAME_TCP], [WEB, GAME_TCP]]) {
       expect(introOf(ports).blocked).toBeNull();
     }
@@ -121,8 +133,8 @@ describe("domains", () => {
 
   it("points at publishing a port, or adding one, when nothing can take a domain", () => {
     expect(introOf([PRIVATE]).blocked).toMatch(/^Publish a port/u);
-    expect(introOf([PRIVATE]).empty).toMatch(/Ports above/u);
-    expect(introOf([]).blocked).toMatch(/^Add a port/u);
+    expect(introOf([PRIVATE]).empty).toMatch(/HTTP port/u);
+    expect(introOf([]).blocked).toMatch(/^Add an HTTP/u);
   });
 
   it("takes one exact name for a TCP or UDP port", () => {
@@ -145,12 +157,12 @@ describe("domains", () => {
       certificate: "Direct (6567)",
       records: { label: "Synced" },
       access: "DNS only",
-      check: null,
+      retry: false,
     });
-    expect(hasDetail(synced)).toBe(false);
+    expect(domainNotice(direct(GAME_TCP.id, "synced"), synced)).toBeNull();
     const failed = factsOf(direct(GAME_TCP.id, "conflict", "A record holds it."), [GAME_TCP]);
-    expect(failed).toMatchObject({ check: "Retry", problem: "A record holds it." });
-    expect(hasDetail(failed)).toBe(true);
+    expect(failed).toMatchObject({ retry: true, problem: "A record holds it." });
+    expect(domainNotice(direct(GAME_TCP.id, "conflict"), failed)).toBe("A record holds it.");
     expect(factsOf(direct("prt_gone", "pending"), []).certificate).toBe("Direct");
   });
 
@@ -160,7 +172,7 @@ describe("domains", () => {
       certificate: { label: "Waiting for DNS" },
       records: null,
       access: "Public",
-      check: "Check DNS",
+      retry: false,
       manual: true,
     });
     const kept = factsOf(
@@ -179,10 +191,53 @@ describe("domains", () => {
       records: { label: "Failed" },
       proxied: true,
       access: "Cloudflare only",
-      check: "Retry",
+      retry: true,
       problem: "Cloudflare refused the token.",
       manual: false,
     });
+  });
+
+  it("separates DNS authorization from the certificate served by the gateway", () => {
+    const ready = { ...http, acmeState: "active" as const };
+    expect(factsOf(ready, [WEB]).certificate).toMatchObject({ label: "Pending" });
+    const failed = {
+      ...ready,
+      certificate: { ...ready.certificate, state: "failed" as const, reason: "Expired" },
+    };
+    const facts = factsOf(failed, [WEB]);
+    expect(facts.certificate).toMatchObject({ label: "Failed", tone: "danger" });
+    expect(domainNotice(failed, facts)).toBe("Expired");
+    expect(
+      factsOf({ ...ready, certificate: { ...ready.certificate, state: "active" } }, [WEB])
+        .certificate,
+    ).toMatchObject({ label: "Active" });
+  });
+
+  it("matches direct names by public port and HTTP routes by destination", () => {
+    const other = port("prt_api", 8081, "tcp", null, true);
+    const ports = [WEB, GAME_TCP, { ...GAME_UDP, containerPort: 7777 }, other, PRIVATE];
+    expect(portsForDomain(direct(GAME_TCP.id, "synced"), ports)).toEqual(ports.slice(1, 3));
+    expect(portsForDomain(direct("missing", "synced"), ports)).toEqual([]);
+    const route = { path: "/api", stripPrefix: false, portId: other.id, unitId: other.unitId };
+    expect(portsForDomain({ ...http, routes: [route, { ...route, path: "/v2" }] }, ports)).toEqual([
+      WEB,
+      other,
+    ]);
+    expect(
+      portsForDomain(
+        { ...http, redirect: { status: 308, to: "https://example.org", preservePath: true } },
+        ports,
+      ),
+    ).toEqual([]);
+  });
+
+  it("copies only the paths reaching the selected port and the public port for a direct name", () => {
+    const api = port("prt_api", 9090, "tcp", null, true);
+    const route = { path: "/api", stripPrefix: true, portId: api.id, unitId: api.unitId };
+    const routed = { ...http, routes: [route, { ...route, path: "/v2" }] };
+    expect(endpointsForPort(routed, WEB)).toEqual([http.hostname]);
+    expect(endpointsForPort(routed, api)).toEqual(["map.example.org/api", "map.example.org/v2"]);
+    expect(endpointsForPort(direct(QUERY.id, "synced"), QUERY)).toEqual(["play.example.org:27016"]);
   });
 
   it("names both halves of a pair by a synced direct domain, and nothing before it syncs", () => {

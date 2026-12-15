@@ -1,5 +1,6 @@
 /**
- * History API router; the node serves index.html for all non-/v1 paths.
+ * History API router. Addresses use /o/:code, /projects/:code and /servers/:code.
+ * Screens and navigation targets use the expanded paths below, with the full IDs for API calls.
  *
  *   /                                     the first organisation's home
  *   /o/:org                               home
@@ -11,6 +12,7 @@
  *   /o/:org/shared                        what it shares and what is shared with it
  *   /account                              the person's own page
  *   /account/tokens/:token[?add=…]        one of their tokens, or a link asking to extend it
+ *   /account/connect                      where an agent's setup code is approved
  *   /orgs                                 every organisation the person sees
  *   /node[/:tab]                          the node's page: health, people, roles, logs, history
  *   /recipes                              the node's recipes
@@ -18,6 +20,8 @@
  *   /bootstrap  /invite?code=…            ways in, shown signed out too
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
+
+import { panelHref } from "./links.ts";
 
 export const SERVER_TABS = [
   "overview",
@@ -84,6 +88,7 @@ export type Route =
   | { readonly page: "shared"; readonly org: string }
   | { readonly page: "account" }
   | { readonly page: "token"; readonly token: string }
+  | { readonly page: "connect" }
   | { readonly page: "orgs" }
   | { readonly page: "node"; readonly tab: NodeTab }
   | { readonly page: "recipes" }
@@ -165,6 +170,7 @@ const parseNode = ([tab = "health", ...extra]: Parts): Route => {
 
 const parseAccount = ([section, token, ...extra]: Parts): Route => {
   if (section === undefined) return { page: "account" };
+  if (section === "connect" && token === undefined) return { page: "connect" };
   return section === "tokens" && token !== undefined && extra.length === 0
     ? { page: "token", token }
     : NOT_FOUND;
@@ -215,6 +221,7 @@ export const paths = {
   shared: (org: string) => `/o/${segment(org)}/shared`,
   account: "/account",
   token: (token: string) => `/account/tokens/${segment(token)}`,
+  connect: "/account/connect",
   orgs: "/orgs",
   node: (tab: NodeTab = "health") => (tab === "health" ? "/node" : `/node/${tab}`),
   recipes: "/recipes",
@@ -239,6 +246,7 @@ type Blocker = (proceed: Proceed) => void;
 
 interface HistoryEntry {
   readonly idx: number;
+  readonly path?: string;
 }
 
 export interface RouterHost {
@@ -262,7 +270,11 @@ const indexOf = (state: unknown): number | null => {
   return typeof idx === "number" && Number.isInteger(idx) ? idx : null;
 };
 
-const locationOf = ({ pathname, search }: RouterHost["location"]) => `${pathname}${search}`;
+/** Keep the full path in this history entry so following links and Back/Forward need no lookup. */
+const locationOf = ({ location: { pathname, search }, history: { state } }: RouterHost) => {
+  const path = typeof state === "object" && state !== null && "path" in state ? state.path : null;
+  return (typeof path === "string" && panelHref(path) === pathname ? path : pathname) + search;
+};
 
 export const pathOf = (location: string) => {
   const query = location.indexOf("?");
@@ -277,27 +289,31 @@ export const searchOf = (location: string) => {
 export const createHistoryRouter = (host: RouterHost) => {
   const listeners = new Set<() => void>();
   let blocker: Blocker | null = null;
-  let currentLocation = locationOf(host.location);
+  let currentLocation = locationOf(host);
   let currentIdx = 0;
   let initialized = false;
   let bouncing = false;
   let replayAfterBounce: Proceed | null = null;
 
-  const readLocation = () => locationOf(host.location);
+  const readLocation = () => locationOf(host);
   const readHref = () => `${host.location.pathname}${host.location.search}${host.location.hash}`;
   const notifyAll = () => {
     for (const notify of listeners) notify();
   };
 
+  const write = (to: string, replace: boolean) => {
+    const url = panelHref(to);
+    const entry: HistoryEntry =
+      url === to ? { idx: currentIdx } : { idx: currentIdx, path: to.split(/[?#]/u, 1)[0] ?? "" };
+    if (replace) host.history.replaceState(entry, "", url);
+    else host.history.pushState(entry, "", url);
+  };
+
   const go = (to: string, options: { readonly replace?: boolean } = {}) => {
     ensureInitialized();
     if (to === currentLocation && to === readLocation()) return;
-    if (options.replace === true) {
-      host.history.replaceState({ idx: currentIdx } satisfies HistoryEntry, "", to);
-    } else {
-      currentIdx += 1;
-      host.history.pushState({ idx: currentIdx } satisfies HistoryEntry, "", to);
-    }
+    if (options.replace !== true) currentIdx += 1;
+    write(to, options.replace === true);
     currentLocation = readLocation();
     notifyAll();
   };
@@ -306,7 +322,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     const delta = nextIdx === null ? 0 : nextIdx - currentIdx;
     if (delta === 0) {
       const targetHref = readHref();
-      host.history.pushState({ idx: currentIdx } satisfies HistoryEntry, "", currentLocation);
+      write(currentLocation, false);
       activeBlocker(() => go(targetHref));
       return;
     }
@@ -347,12 +363,9 @@ export const createHistoryRouter = (host: RouterHost) => {
     initialized = true;
     currentLocation = readLocation();
     const existing = indexOf(host.history.state);
-    if (existing === null) {
-      currentIdx = 0;
-      host.history.replaceState({ idx: 0 } satisfies HistoryEntry, "", readHref());
-    } else {
-      currentIdx = existing;
-    }
+    currentIdx = existing ?? 0;
+    const href = readHref();
+    if (existing === null || panelHref(href) !== href) write(href, true);
     currentLocation = readLocation();
     host.addEventListener("popstate", onPopState);
   };
@@ -374,6 +387,21 @@ export const createHistoryRouter = (host: RouterHost) => {
     guarded,
     navigate: (to: string, options: { readonly replace?: boolean } = {}) =>
       guarded(() => go(to, options)),
+    /** Reflect a view within the mounted page. The draft stays mounted, so no leave prompt. */
+    replaceView: (name: string, value: string | null) => {
+      ensureInitialized();
+      const query = new URLSearchParams(searchOf(currentLocation));
+      if (value === null) query.delete(name);
+      else query.set(name, value);
+      go(pathOf(currentLocation) + (query.size ? `?${query}` : "") + host.location.hash, {
+        replace: true,
+      });
+    },
+    /** Complete a pasted link in place, only if the browser is still on that address. */
+    resolve: (source: string, expanded: string) => {
+      if (source !== host.location.pathname || source !== pathOf(currentLocation)) return;
+      go(expanded + host.location.search + host.location.hash, { replace: true });
+    },
     setBlocker: (next: Blocker | null) => {
       blocker = next;
     },
@@ -429,6 +457,11 @@ export const dropHash = () => browser?.dropHash();
 
 export const navigate = (to: string, options: { readonly replace?: boolean } = {}) =>
   browser?.navigate(to, options);
+
+export const replaceView = (name: string, value: string | null) =>
+  browser?.replaceView(name, value);
+
+export const resolvePath = (source: string, expanded: string) => browser?.resolve(source, expanded);
 
 /** Checks whether the current path still references id so late delete responses do not navigate away from a new page. */
 export const showing = (id: string) => browser?.getSnapshot().includes(id) ?? false;

@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+
 import {
   describeProblem,
   problemText,
@@ -24,7 +26,7 @@ function Explanation({
   return (
     <>
       {detail === null ? null : (
-        <p className="mt-0.5 text-xs break-words text-muted-foreground">{detail}</p>
+        <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{detail}</p>
       )}
       {points.length === 0 ? null : (
         <ul className="mt-1 list-disc pl-4 text-xs text-muted-foreground">
@@ -78,13 +80,13 @@ export function ProblemBanner({
     >
       <Icon name="alert" className={cn("text-destructive-foreground", multiLine && "mt-0.5")} />
       <div className="min-w-0 flex-1">
-        <p className="leading-5 font-medium break-words text-destructive-foreground">
+        <p className="leading-5 font-medium wrap-anywhere text-destructive-foreground">
           {summary.title}
         </p>
         <Explanation detail={detail} points={summary.points} />
         {reference === null ? null : (
           <p className="mt-1 text-2xs text-muted-foreground">
-            Reference <span className="font-mono select-all">{reference}</span>
+            Reference <span className="font-mono wrap-anywhere select-all">{reference}</span>
           </p>
         )}
       </div>
@@ -95,13 +97,28 @@ export function ProblemBanner({
           loading={retrying}
           onClick={onRetry}
           className={cn(
-            "shrink-0 border-destructive/30 bg-background/60 text-foreground hover:bg-destructive/15",
+            "shrink-0 border-destructive/30 bg-background/60 text-foreground hover:bg-destructive/15 pointer-coarse:min-h-10",
             multiLine && "-mt-0.5",
           )}
         >
           Try again
         </Button>
       )}
+    </div>
+  );
+}
+
+/** A failed submission can put the explanation below the last visible field. */
+export function FormProblem({ error }: { readonly error: unknown }) {
+  const problem = useRef<HTMLDivElement>(null);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scroll the new failure into view after the browser has laid out the error.
+  useEffect(() => {
+    if (error !== null && error !== undefined)
+      problem.current?.scrollIntoView({ block: "nearest" });
+  }, [error]);
+  return error === null || error === undefined ? null : (
+    <div ref={problem}>
+      <ProblemBanner error={error} />
     </div>
   );
 }

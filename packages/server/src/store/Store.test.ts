@@ -99,6 +99,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "history_entry.targets_json": "the ids an entry names",
   "installation.health_checks_json": "check results",
   "installation.settings_json": "gateway and build settings, no credentials",
+  "invite.additional_scopes_json": "scopes an invite joins beside its first",
   "key_patch.entries_json": "key patches fill no secret into a file",
   "operation_step.writer_states_json": "units and their states",
   "organisation.allowed_recipe_ids_json": "recipe ids",

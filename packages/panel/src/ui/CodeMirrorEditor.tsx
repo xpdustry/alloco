@@ -13,8 +13,15 @@ import {
   SearchQuery,
   setSearchQuery,
 } from "@codemirror/search";
-import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import {
+  Compartment,
+  EditorSelection,
+  EditorState,
+  RangeSetBuilder,
+  type Extension,
+} from "@codemirror/state";
+import {
+  Decoration,
   drawSelection,
   dropCursor,
   EditorView,
@@ -25,7 +32,7 @@ import {
   lineNumbers,
   type ViewUpdate,
 } from "@codemirror/view";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 import { CodeFindBar, NO_FIND, type Find } from "./CodeFindBar.tsx";
 import { languageOf } from "./codeLanguages.ts";
@@ -39,12 +46,21 @@ import {
 import { adoptEditorStyles, codeTheme } from "./codeTheme.ts";
 import { echoed, emit } from "./echoes.ts";
 
+/** What a toolbar outside the editor can ask of it. */
+export interface CodeHandle {
+  readonly find: () => void;
+  readonly focus: () => void;
+}
+
 interface Props {
   readonly id?: string | undefined;
   readonly describedBy?: string | undefined;
   readonly label: string;
   readonly text: string;
   readonly readOnly: boolean;
+  readonly templated: boolean;
+  readonly wrap: boolean;
+  readonly ref?: Ref<CodeHandle> | undefined;
   readonly filename?: string | undefined;
   readonly onChange: (text: string) => void;
 }
@@ -57,8 +73,26 @@ interface Hooks {
 }
 
 const language = new Compartment();
+const templates = new Compartment();
 const access = new Compartment();
+const wrapping = new Compartment();
 const attributes = new Compartment();
+
+const variable = Decoration.mark({ class: "cm-templateVariable" });
+// Consume {{{{ as a literal before looking for a name, as in storage/Templates.ts.
+// The outer mark keeps a placeholder together even when YAML splits it into several tokens.
+const templateVariables = EditorView.outerDecorations.of((view) => {
+  const marks = new RangeSetBuilder<Decoration>();
+  for (const { from, to } of view.visibleRanges) {
+    const text = view.state.doc.sliceString(from, to);
+    for (const match of text.matchAll(/\{\{(?:\{\{|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\})?/gu)) {
+      if (match[1] === undefined) continue;
+      const start = from + match.index;
+      marks.add(start, start + match[0].length, variable);
+    }
+  }
+  return marks.finish();
+});
 
 /** Keeps read-only editors focusable (tabindex) so selection, copy, and Ctrl+F still work. */
 const accessOf = (readOnly: boolean): Extension =>
@@ -85,10 +119,18 @@ const queryOf = (find: Find) =>
     regexp: find.regexp,
   });
 
+const statusOf = (state: EditorState | null, find: Find) => {
+  if (state === null || find.search === "") return null;
+  const query = queryOf(find);
+  return query.valid
+    ? { text: formatMatches(countMatches(state, query)), invalid: false }
+    : { text: "Invalid", invalid: true };
+};
+
 const reveal = (from: number, to = from) =>
   EditorView.scrollIntoView(EditorSelection.range(from, to), { yMargin: 64 });
 
-const baseOf = (hooks: Hooks): Extension => [
+const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
   lineNumbers(),
   highlightSpecialChars(),
   history(),
@@ -109,7 +151,7 @@ const baseOf = (hooks: Hooks): Extension => [
     { key: "Mod-g", run: () => hooks.command("next"), shift: () => hooks.command("previous") },
     ...defaultKeymap,
     ...historyKeymap,
-    indentWithTab,
+    ...(inDialog ? [] : [indentWithTab]),
   ]),
   // Stop Escape propagation so closing the find bar does not dismiss an enclosing dialog.
   EditorView.domEventHandlers({
@@ -123,31 +165,21 @@ const baseOf = (hooks: Hooks): Extension => [
   EditorView.updateListener.of(hooks.updated),
 ];
 
-const stateOf = (props: Props, hooks: Hooks) =>
+const stateOf = (props: Props, hooks: Hooks, parent: HTMLElement) =>
   EditorState.create({
     doc: props.text,
     extensions: [
-      baseOf(hooks),
+      baseOf(hooks, parent.closest('[role="dialog"]') !== null),
       language.of(languageOf(props.filename)?.support ?? []),
+      templates.of(props.templated ? templateVariables : []),
       access.of(accessOf(props.readOnly)),
+      wrapping.of(props.wrap ? EditorView.lineWrapping : []),
       attributes.of(attributesOf(props)),
     ],
   });
 
-const loadLanguage = (view: EditorView, filename: string | undefined, live: () => boolean) => {
-  const description = languageOf(filename);
-  if (description === null || description.support !== undefined) return;
-  description.load().then(
-    (support) => {
-      if (live()) view.dispatch({ effects: language.reconfigure(support) });
-    },
-    // Fall back to plain text if the grammar chunk fails to load.
-    () => undefined,
-  );
-};
-
 export function CodeMirrorEditor(props: Props) {
-  const { text, readOnly, label, id, describedBy, filename, onChange } = props;
+  const { text, readOnly, label, id, describedBy, filename, templated, wrap, onChange } = props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const emitted = useRef<ReadonlyArray<string>>([]);
@@ -177,6 +209,11 @@ export function CodeMirrorEditor(props: Props) {
     showQuery(editor, next);
     setSnapshot(editor.state);
   };
+
+  useImperativeHandle(props.ref, () => ({
+    find: () => openFind(false),
+    focus: () => view.current?.focus(),
+  }));
 
   const closeFind = () => {
     setOpen(false);
@@ -265,31 +302,48 @@ export function CodeMirrorEditor(props: Props) {
   });
 
   const hooks = useEffectEvent((): Hooks => ({ command, updated }));
-  const mount = useEffectEvent((parent: HTMLDivElement, live: () => boolean) => {
+  const mount = useEffectEvent((parent: HTMLDivElement) => {
     adoptEditorStyles();
-    const editor = new EditorView({ parent, state: stateOf(props, hooks()) });
+    const editor = new EditorView({ parent, state: stateOf(props, hooks(), parent) });
     view.current = editor;
-    loadLanguage(editor, filename, live);
     return editor;
   });
 
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- owns the CodeMirror view mounted in this host and its grammar's load, destroyed on unmount.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- owns the CodeMirror view mounted in this host, destroyed on unmount.
   useEffect(() => {
     const parent = host.current;
     if (parent === null) return;
-    let live = true;
-    const editor = mount(parent, () => live);
+    const editor = mount(parent);
     return () => {
-      live = false;
       view.current = null;
       editor.destroy();
     };
   }, []);
 
+  const grammar = languageOf(filename);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- switch the grammar of a renamed draft without resetting its undo history. Ignore late loads for old names.
+  useEffect(() => {
+    const editor = view.current;
+    if (editor === null) return;
+    editor.dispatch({ effects: language.reconfigure(grammar?.support ?? []) });
+    if (grammar === null || grammar.support !== undefined) return;
+    let live = true;
+    grammar.load().then(
+      (support) => {
+        if (live) editor.dispatch({ effects: language.reconfigure(support) });
+      },
+      // Fall back to plain text if the grammar chunk fails to load.
+      () => undefined,
+    );
+    return () => {
+      live = false;
+    };
+  }, [grammar]);
+
   const reload = useEffectEvent((editor: EditorView) => {
     emitted.current = [];
     anchor.current = 0;
-    editor.setState(stateOf(props, hooks()));
+    editor.setState(stateOf(props, hooks(), editor.dom));
     editor.scrollDOM.scrollTo({ top: 0, left: 0 });
     if (!open) return;
     openSearchPanel(editor);
@@ -305,30 +359,25 @@ export function CodeMirrorEditor(props: Props) {
     else if (text !== editor.state.doc.toString()) reload(editor);
   }, [text]);
 
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- reconfigures the view when it turns read-only or its accessible name changes.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- update editor settings in place to keep the selection and undo history.
   useEffect(() => {
     view.current?.dispatch({
       effects: [
+        templates.reconfigure(templated ? templateVariables : []),
         access.reconfigure(accessOf(readOnly)),
+        wrapping.reconfigure(wrap ? EditorView.lineWrapping : []),
         attributes.reconfigure(attributesOf({ label, id, describedBy })),
       ],
     });
-  }, [readOnly, label, id, describedBy]);
+  }, [readOnly, label, id, describedBy, templated, wrap]);
 
-  const query = queryOf(find);
-  const status =
-    snapshot === null || find.search === ""
-      ? null
-      : query.valid
-        ? { text: formatMatches(countMatches(snapshot, query)), invalid: false }
-        : { text: "Invalid", invalid: true };
   return (
     <>
-      <div ref={host} className="min-h-0 flex-1" />
+      <div ref={host} className="min-h-24 flex-1 overflow-hidden" />
       {open ? (
         <CodeFindBar
           find={find}
-          status={status}
+          status={statusOf(snapshot, find)}
           readOnly={readOnly}
           focusKey={focusKey}
           onFind={changeFind}

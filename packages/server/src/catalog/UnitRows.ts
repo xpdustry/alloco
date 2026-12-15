@@ -58,6 +58,7 @@ const UnitRow = Schema.Struct({
   image_digest: Schema.NullOr(Schema.String),
   recipe_revision_id: Schema.NullOr(Ids.RecipeRevisionId),
   applied_config: Schema.NullOr(Schema.String),
+  applied_console: Schema.NullOr(Schema.Literals([0, 1])),
   setup_id: Schema.NullOr(Ids.OperationId),
   setup_state: Schema.NullOr(Events.OperationState),
   setup_error: Schema.NullOr(Schema.String),
@@ -285,10 +286,15 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       u.limits_json, u.wanted_state, u.observed_state, u.observed_cause, u.observed_run_id,
       r.started_at AS run_started_at, r.ready_at AS run_ready_at,
       r.ready_probe_json AS run_ready_probe, u.observed_at, u.observed_unconfirmed, s.spec_json, s.image_digest, s.recipe_revision_id,
-      u.applied_config, c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
+      u.applied_config,
+      CASE WHEN ${sql.in("u.observed_state", [...CONTAINED])}
+        AND u.observed_unconfirmed = 0 AND applied.id IS NOT NULL
+        THEN coalesce(json_extract(applied.spec_json, '$.console'), 0) END AS applied_console,
+      c.id AS setup_id, c.state AS setup_state, c.error AS setup_error,
       coalesce(c.finished_at, c.created_at) AS setup_at, u.revision, u.created_at
     FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
     LEFT JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id)
+    LEFT JOIN effective_spec applied ON applied.id = u.applied_spec_id
     LEFT JOIN run r ON r.id = u.observed_run_id
     LEFT JOIN operation c ON c.scope = 'unit:' || u.id AND c.kind = 'unit.create'
       AND c.state <> 'done' AND u.observed_run_id IS NULL
@@ -318,6 +324,7 @@ export const selectUnits = Effect.fn("UnitRows.selectUnits")(function* (
       observedState: observedOf(row),
       setup: setupOf(row),
       runtime: {
+        ...(row.applied_console === null ? {} : { console: row.applied_console === 1 }),
         cause: row.observed_unconfirmed === 1 ? UNCONFIRMED_CAUSE : row.observed_cause,
         runId: row.observed_run_id,
         startedAt: row.run_started_at === null ? null : DateTime.makeUnsafe(row.run_started_at),

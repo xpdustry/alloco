@@ -71,6 +71,7 @@ function ArgLine({
         <div className="flex items-center justify-between gap-1 sm:justify-start">
           <Checkbox
             label="Secret"
+            className="pointer-coarse:min-h-10 pointer-coarse:items-center"
             checked={arg.secret}
             onCheckedChange={(secret) => onChange({ ...arg, secret })}
           />
@@ -78,7 +79,7 @@ function ArgLine({
             variant="ghost"
             size="icon-sm"
             aria-label={`Remove ${label}`}
-            className="text-muted-foreground hover:text-destructive"
+            className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
             {...REMOVE_MARK}
             onClick={onRemove}
           >
@@ -111,11 +112,12 @@ export function BuildArgsEditor({
     <fieldset className="flex flex-col gap-2 sm:col-span-3">
       <legend className="mb-1 text-sm font-medium">Build arguments</legend>
       <p className="text-xs text-muted-foreground">
-        Plain ones fill the Dockerfile’s <code className="font-mono">ARG</code>s and stay in the
-        image’s history. Secret ones are mounted only for the{" "}
-        <code className="font-mono whitespace-nowrap">RUN --mount=type=secret,id=NAME</code> steps
-        that request them, and are not shown again; what a step copies out of one is the
-        Dockerfile’s responsibility.
+        <code>ARG</code> values can appear in image history. Tick <strong>Secret</strong> to mount
+        the value only in steps that use{" "}
+        <code className="inline-block max-w-full wrap-anywhere">
+          RUN --mount=type=secret,id=NAME
+        </code>
+        .
       </p>
       {args.length === 0 ? null : (
         <ul ref={focus.list} aria-label="Build arguments" className="flex flex-col gap-4 sm:gap-2">
@@ -138,15 +140,17 @@ export function BuildArgsEditor({
           ref={focus.add}
           variant={args.length === 0 ? "outline" : "ghost"}
           size="sm"
-          className="w-fit"
+          className="w-fit pointer-coarse:h-10"
           disabled={full}
           onClick={() => {
             onChange(addArg(args));
-            requestAnimationFrame(() =>
-              [...(focus.list.current?.querySelectorAll<HTMLInputElement>("[data-arg-name]") ?? [])]
-                .at(-1)
-                ?.focus(),
-            );
+            requestAnimationFrame(() => {
+              const row = focus.list.current?.lastElementChild;
+              row
+                ?.querySelector<HTMLInputElement>("[data-arg-name]")
+                ?.focus({ preventScroll: true });
+              row?.scrollIntoView({ block: "nearest" });
+            });
           }}
         >
           <Icon name="plus" />

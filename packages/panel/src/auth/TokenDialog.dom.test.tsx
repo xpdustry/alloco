@@ -6,28 +6,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
+import { json, until, typed } from "../test/dom.ts";
+import { ADA as ME } from "../test/fixtures.ts";
 import { EditTokenDialog, MintTokenDialog } from "./TokenDialog.tsx";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const PROJECT = "prj_01kbx6z1yq8wqz3y3m2v9n4t5p";
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
 const CUSTOM_ROLE = "rol_01kbx6z1yq8wqz3y3m2v9n4t5r";
-
-const ME: Schemas["Me"] = {
-  cursor: "c1",
-  person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
-  sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
-  tokenId: null,
-  node: {
-    console: "none",
-    power: "none",
-    data: "none",
-    config: "none",
-    network: "none",
-    access: "none",
-    node: "none",
-  },
-};
 
 interface Check {
   readonly action: string;
@@ -40,19 +26,6 @@ interface Check {
     }>;
   };
 }
-
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
-const until = (seen: () => void) =>
-  act(async () => {
-    await vi.waitFor(seen);
-  });
-
-const typed = (input: HTMLInputElement, value: string) => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-};
 
 const NODE_VIEWER: Schemas["Me"]["node"] = {
   ...ME.node,
@@ -103,7 +76,9 @@ const open = async ({
   node = ME.node,
   orgRoles = [],
   nodeRoles = [],
+  refuse = false,
 }: {
+  readonly refuse?: boolean;
   readonly org?: string | null;
   readonly node?: Schemas["Me"]["node"];
   readonly orgRoles?: ReadonlyArray<Schemas["Role"]>;
@@ -127,6 +102,9 @@ const open = async ({
     if (path === "/v1/node/roles") return json({ cursor: "c1", roles: nodeRoles });
     if (path === "/v1/me/tokens" && request.method === "POST") {
       minted.push(await request.json());
+      if (refuse) {
+        return json({ title: "Conflict", status: 409, detail: "The token was refused." }, 409);
+      }
       return json({ token: {}, secret: "alloco_secret" });
     }
     if (path === "/v1/checks") {
@@ -199,7 +177,7 @@ const open = async ({
   const named = async (value: string) => {
     const name = document.body.querySelector<HTMLInputElement>("input");
     if (name === null) throw new Error("the dialog has no name field");
-    await act(async () => typed(name, value));
+    await typed(name, value);
   };
   const addScope = async (label: string) => {
     const add = document.body.querySelector<HTMLElement>('[aria-label="Add scope"]');
@@ -255,6 +233,42 @@ describe("New token", () => {
     await until(() => expect(dialog.cell("Data", "Full")?.disabled).toBe(true));
     expect(dialog.cell("Data", "Write")?.disabled).toBe(false);
     expect(document.body.textContent).toContain("Bounded by your own access.");
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("keeps node health opt-in and adds just Node read without replacing other grants", async () => {
+    const dialog = await open({ node: NODE_VIEWER });
+    await dialog.named("laptop");
+    await until(() => expect(dialog.button("Add Node read")?.disabled).toBe(false));
+    expect(document.body.textContent).toContain(
+      "Node read adds health, logs, activity and builds.",
+    );
+    await act(async () => dialog.button("Add Node read")?.click());
+    expect(dialog.cell("Node", "Read")?.getAttribute("aria-checked")).toBe("true");
+    expect(dialog.cell("Power", "None")?.getAttribute("aria-checked")).toBe("true");
+    expect(dialog.button("Add Node read")).toBeUndefined();
+    const minted = await dialog.create();
+    expect(minted?.["grants"]).toHaveLength(7);
+    expect(minted?.["grants"]).toContainEqual({ scope: "node", category: "node", level: "read" });
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("starts at a name capped where the server stops, and shows a refusal below the fold", async () => {
+    const scrolled: Array<Element> = [];
+    vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolled.push(this);
+    });
+    const dialog = await open({ refuse: true });
+    const name = document.body.querySelector<HTMLInputElement>("input");
+    await until(() => expect(document.activeElement).toBe(name));
+    expect(name?.maxLength).toBe(64);
+    await dialog.named("laptop");
+    await dialog.create();
+    await until(() => expect(document.body.textContent).toContain("The token was refused."));
+    expect(scrolled.some((each) => each.textContent?.includes("The token was refused."))).toBe(
+      true,
+    );
+    vi.restoreAllMocks();
     await act(async () => dialog.root.unmount());
   });
 
@@ -351,8 +365,14 @@ describe("New token", () => {
     const dialog = await open();
     expect(dialog.pressed("Expires")).toEqual(["30d"]);
     expect(document.body.querySelector("input[type=date]")).toBeNull();
+    const warning = "This token stays active until you revoke it.";
+    expect(document.body.textContent).not.toContain(warning);
     await act(async () => dialog.pill("Expires", "Never")?.click());
     expect(dialog.pressed("Expires")).toEqual(["Never"]);
+    expect(document.body.textContent).toContain(warning);
+    await act(async () => dialog.pill("Expires", "7d")?.click());
+    expect(document.body.textContent).not.toContain(warning);
+    await act(async () => dialog.pill("Expires", "Never")?.click());
     await dialog.named("claude-sandbox");
     const minted = await dialog.create();
     expect(minted).not.toHaveProperty("expiresAt");
@@ -558,7 +578,7 @@ describe("Edit token", () => {
     const dialog = await openEdit({ token, denyGrantChecks: true });
     const name = document.body.querySelector<HTMLInputElement>("input:not([type=date])");
     if (name === null) throw new Error("the dialog has no name field");
-    await act(async () => typed(name, "new-name"));
+    await typed(name, "new-name");
     await until(() => expect(dialog.button("Save changes")?.disabled).toBe(false));
     expect(
       dialog.seenChecks.some(

@@ -1,59 +1,77 @@
+import { useState } from "react";
+
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useRemoveMembership, useUpdateMembership } from "../api/orgAdmin.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Select } from "../ui/Field.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
+import { Menu } from "../ui/Menu.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Time } from "../ui/Time.tsx";
-import { roleNameOf } from "./grid.ts";
-import { roleOptions } from "./RoleFields.tsx";
-import { ScopeName, useScopeOptions } from "./ScopeName.tsx";
+import { FormDialog } from "./FormDialog.tsx";
+import type { Holder } from "./members.ts";
+import { RoleBadge } from "./RoleAccess.tsx";
+import { PlaceAndRole } from "./RoleFields.tsx";
+import { ScopeName } from "./ScopeName.tsx";
 
 type Membership = Schemas["Membership"];
 type Role = Schemas["Role"];
 
-function RoleCell({
+function EditAccess({
   membership,
+  org,
   roles,
+  onClose,
 }: {
   readonly membership: Membership;
-  readonly roles: ReadonlyArray<Role> | undefined;
+  readonly org: string;
+  readonly roles: ReadonlyArray<Role>;
+  readonly onClose: () => void;
 }) {
-  const gate = useCapability({ action: "member.update", targets: { resource: membership.id } });
   const update = useUpdateMembership();
-  const name = roleNameOf(roles, membership.roleId);
-  if (!gate.allowed || roles === undefined) return <Badge tone="outline">{name}</Badge>;
+  const [basis] = useState(membership);
+  const [roleId, setRole] = useState(basis.roleId);
+  const [scope, setScope] = useState(basis.scope);
+  const moved = basis.scope !== membership.scope || basis.roleId !== membership.roleId;
+  const gate = useCapability({
+    action: "member.update",
+    targets: { resource: membership.id, role: roleId, scope },
+  });
   return (
-    <Select
-      aria-label={`Role for ${membership.person.username}`}
-      className="w-40 md:w-full"
-      value={membership.roleId}
-      disabled={update.isPending}
-      options={roleOptions(roles)}
-      onValueChange={(roleId) => update.mutate({ membership: membership.id, update: { roleId } })}
-    />
-  );
-}
-
-function PlaceCell({ org, membership }: { readonly org: string; readonly membership: Membership }) {
-  const gate = useCapability({ action: "member.update", targets: { resource: membership.id } });
-  const update = useUpdateMembership();
-  const scopes = useScopeOptions(org);
-  if (!gate.allowed) {
-    return <ScopeName org={org} scope={membership.scope} />;
-  }
-  return (
-    <Select
-      aria-label={`Scope for ${membership.person.username}`}
-      className="w-56 max-w-full md:w-full"
-      value={membership.scope}
-      disabled={update.isPending}
-      options={scopes}
-      onValueChange={(scope) => update.mutate({ membership: membership.id, update: { scope } })}
-    />
+    <FormDialog
+      title={`Edit access for ${membership.person.username}`}
+      description="Changing the scope moves this role. Other roles stay in place."
+      submitLabel="Save access"
+      gate={gate}
+      pending={update.isPending}
+      error={update.error}
+      ready={
+        !moved &&
+        (scope !== basis.scope || roleId !== basis.roleId) &&
+        roles.some((role) => role.id === roleId)
+      }
+      onSubmit={() =>
+        update.mutate(
+          { membership: membership.id, update: { scope, roleId } },
+          { onSuccess: onClose },
+        )
+      }
+      onClose={onClose}
+    >
+      <PlaceAndRole
+        org={org}
+        roles={roles}
+        scope={scope}
+        roleId={roleId}
+        onScope={setScope}
+        onRole={setRole}
+      />
+      {moved ? (
+        <p role="alert" className="text-sm text-warning-foreground">
+          Access changed. Close and reopen to review the latest role.
+        </p>
+      ) : null}
+    </FormDialog>
   );
 }
 
@@ -98,52 +116,99 @@ export function PersonLabel({
   readonly me: string | undefined;
 }) {
   return (
-    <span className="flex min-w-0 items-center gap-3">
+    <span className="flex min-w-0 items-center gap-3 @xs:@max-sm:gap-1.5">
       <Avatar size="sm">
         <AvatarFallback className="text-2xs">
           {person.username.slice(0, 2).toUpperCase()}
         </AvatarFallback>
       </Avatar>
-      <span className="min-w-0 font-medium break-words md:truncate">{person.username}</span>
+      <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>
       {person.id === me ? <Badge tone="outline">You</Badge> : null}
     </span>
   );
 }
 
-export function MemberRow({
+interface AccessProps {
+  readonly org: string;
+  readonly roles: ReadonlyArray<Role> | undefined;
+  readonly onRemove: (grant: Membership) => void;
+}
+
+function Grant({
   org,
   membership,
   roles,
-  me,
   onRemove,
-}: {
-  readonly org: string;
-  readonly membership: Membership;
-  readonly roles: ReadonlyArray<Role> | undefined;
-  readonly me: string;
-  readonly onRemove: () => void;
-}) {
-  const remove = useCapability({ action: "member.remove", targets: { resource: membership.id } });
+}: AccessProps & { readonly membership: Membership }) {
+  const [editing, setEditing] = useState(false);
+  const targets = { resource: membership.id };
+  const remove = useCapability({ action: "member.remove", targets });
+  const edit = useCapability({ action: "member.update", targets });
   return (
-    <li className="grid grid-cols-volume-phone items-center gap-x-3 gap-y-2 px-4 py-2.5 transition-colors hover:bg-accent/40 md:grid-cols-member">
-      <PersonLabel person={membership.person} me={me} />
-      <div className="col-span-2 flex min-w-0 flex-wrap items-center gap-2 md:col-span-1 md:contents">
-        <RoleCell membership={membership} roles={roles} />
-        <PlaceCell org={org} membership={membership} />
-        <span className="hidden text-xs whitespace-nowrap text-muted-foreground md:block">
-          <Time at={membership.createdAt} />
-        </span>
+    <div className="flex min-w-0 items-center gap-2 @max-md:pl-9 @md:col-start-2 any-pointer-coarse:min-h-10">
+      <div className="min-w-0 flex-1">
+        <RoleBadge
+          org={org}
+          roleId={membership.roleId}
+          roles={roles}
+          scope={membership.scope}
+          direct={false}
+        />
       </div>
-      <GatedButton
-        gate={remove}
-        size="icon-sm"
-        variant="ghost"
-        className="col-start-2 row-start-1 text-muted-foreground hover:text-destructive md:col-start-auto md:row-start-auto"
-        aria-label={`Remove ${membership.person.username}`}
-        onClick={onRemove}
-      >
-        <Icon name="trash" />
-      </GatedButton>
+      <span className="hidden w-24 text-right text-xs text-muted-foreground @xl:block">
+        <span className="sr-only">Added </span>
+        <Time at={membership.createdAt} />
+      </span>
+      <Menu
+        label={`Manage access for ${membership.person.username}`}
+        align="end"
+        className="touch-target shrink-0 pointer-coarse:size-10"
+        entries={[
+          {
+            key: "edit",
+            label: "Edit access…",
+            icon: "edit",
+            disabled: !edit.allowed || !roles,
+            reason: edit.reason,
+            onSelect: () => setEditing(true),
+          },
+          {
+            key: "remove",
+            label: "Remove access…",
+            icon: "trash",
+            disabled: !remove.allowed,
+            reason: remove.reason,
+            danger: true,
+            onSelect: () => onRemove(membership),
+          },
+        ]}
+      />
+      {editing && roles ? (
+        <EditAccess
+          membership={membership}
+          org={org}
+          roles={roles}
+          onClose={() => setEditing(false)}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export function MemberRow({
+  holder,
+  me,
+  ...props
+}: AccessProps & {
+  readonly holder: Holder;
+  readonly me: string;
+}) {
+  return (
+    <li className="grid items-center gap-x-3 gap-y-1 px-4 py-2.5 transition-colors focus-within:bg-accent/40 hover:bg-accent/40 @md:grid-cols-access-compact">
+      <PersonLabel person={holder.person} me={me} />
+      {holder.grants.map((grant) => (
+        <Grant key={grant.id} membership={grant} {...props} />
+      ))}
     </li>
   );
 }

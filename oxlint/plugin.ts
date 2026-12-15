@@ -9,7 +9,6 @@ import { noCallbackIntoTx } from "./noCallbackIntoTx.ts";
 import { noDirectCaddyLoad } from "./noDirectCaddyLoad.ts";
 import { noDirectFetchInUi } from "./noDirectFetchInUi.ts";
 import { noDomTestEnvironment } from "./noDomTestEnvironment.ts";
-import { noEmDashCopy } from "./noEmDashCopy.ts";
 import { noEmptyQueryFallback } from "./noEmptyQueryFallback.ts";
 import { noGlobalProcessRuntime } from "./noGlobalProcessRuntime.ts";
 import { noHooklessUseFunction } from "./noHooklessUseFunction.ts";
@@ -17,7 +16,6 @@ import { noInlineSchemaCompile } from "./noInlineSchemaCompile.ts";
 import { noManualEffectRuntimeInTests } from "./noManualEffectRuntimeInTests.ts";
 import { noManualMemo } from "./noManualMemo.ts";
 import { noMapSemaphore } from "./noMapSemaphore.ts";
-import { noMiddleDotCopy } from "./noMiddleDotCopy.ts";
 import { noModuleMocking } from "./noModuleMocking.ts";
 import { noNativeTitleTooltip } from "./noNativeTitleTooltip.ts";
 import { noPathnameFsSecurityOps } from "./noPathnameFsSecurityOps.ts";
@@ -37,7 +35,10 @@ import { noUnreasonedStateSync } from "./noUnreasonedStateSync.ts";
 import { noUnredactedSecretLog } from "./noUnredactedSecretLog.ts";
 import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { noWallClockInTests } from "./noWallClockInTests.ts";
+import { panelButton } from "./panelButton.ts";
+import { noEmDashCopy, noMiddleDotCopy } from "./panelCopy.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
+import { panelSurface } from "./panelSurface.ts";
 import { preferCatchTags } from "./preferCatchTags.ts";
 import { preferEffectFn } from "./preferEffectFn.ts";
 import { requireSuppressionReason } from "./requireSuppressionReason.ts";
@@ -85,6 +86,8 @@ export default definePlugin({
     "no-unredacted-secret-log": noUnredactedSecretLog,
     "no-unscoped-has": noUnscopedHas,
     "no-wall-clock-in-tests": noWallClockInTests,
+    "panel-button": panelButton,
+    "panel-surface": panelSurface,
     "panel-function-style": panelFunctionStyle,
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,

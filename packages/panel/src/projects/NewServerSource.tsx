@@ -1,39 +1,41 @@
-import { useQuery } from "@tanstack/react-query";
-import { Box, Database, Gamepad2, GitBranch, Globe, Layers, Plus } from "lucide-react";
+import { Box, Database, GitBranch, Globe, Layers } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-import { buildsQuery, isActive, isDeployable } from "../api/builds.ts";
-import { useCapability, type Capability } from "../api/capabilities.ts";
+import { isActive, isDeployable } from "../api/builds.ts";
+import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { answered, dataOf, remoteOf, type RemoteData } from "../api/remote.ts";
+import { dataOf, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
+import { matchesRecipe, profileOf } from "../recipes/catalogue.ts";
+import { RecipeIcon } from "../recipes/RecipeIcon.tsx";
+import { RecipeResources } from "../recipes/RecipeResources.tsx";
 import { Badge } from "../ui/Badge.tsx";
+import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
+import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { APP_PRESETS, type AppPreset } from "./AppPresets.ts";
-import { BUILD_STATES, repoLabel, shortCommit } from "./buildView.ts";
-import { NewBuildDialog } from "./NewBuildDialog.tsx";
+import { BUILD_STATES, sourceName, shortCommit } from "./buildView.ts";
 import type { Draft } from "./newServerDraft.ts";
 
-type Tone = "game" | AppPreset["tone"] | "image" | "build";
+type Tone = AppPreset["tone"] | "build";
 
 const TILES: Readonly<Record<Tone, { readonly icon: ReactNode; readonly className: string }>> = {
-  game: { icon: <Gamepad2 />, className: "bg-tone-game/12 text-tone-game" },
   database: { icon: <Database />, className: "bg-tone-database/12 text-tone-database" },
   web: { icon: <Globe />, className: "bg-tone-web/12 text-tone-web" },
   service: { icon: <Layers />, className: "bg-tone-service/12 text-tone-service" },
-  image: { icon: <Box />, className: "bg-muted text-muted-foreground" },
   build: { icon: <GitBranch />, className: "bg-muted text-muted-foreground" },
 };
 
 function Choice({
   tone,
+  recipe,
   title,
   detail,
   picked,
@@ -41,66 +43,94 @@ function Choice({
   badge,
   onPick,
 }: {
-  readonly tone: Tone;
   readonly title: string;
   readonly detail: ReactNode;
   readonly picked: boolean;
   readonly disabled?: boolean;
   readonly badge?: ReactNode;
   readonly onPick: () => void;
-}) {
-  const tile = TILES[tone];
+} & (
+  | { readonly tone: Tone; readonly recipe?: never }
+  | { readonly recipe: Schemas["Recipe"]; readonly tone?: never }
+)) {
+  const compact = tone !== undefined && tone !== "build";
   return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={picked}
-      disabled={disabled}
-      onClick={onPick}
-      className={cn(
-        "flex min-w-0 items-center gap-3 rounded-lg border p-3 text-left focus-ring transition-colors focus-visible:border-ring",
-        picked ? "border-foreground/40 bg-accent/60" : "hover:bg-muted/50",
-        disabled && "cursor-not-allowed opacity-60 hover:bg-transparent",
-      )}
+    <Tooltip
+      className="min-w-0"
+      content={
+        <span className="flex flex-col wrap-anywhere">
+          <span>{title}</span>
+          {detail}
+        </span>
+      }
     >
-      <span
+      <button
+        type="button"
+        disabled={disabled}
+        aria-current={picked ? "true" : undefined}
+        onClick={onPick}
         className={cn(
-          "flex size-8 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
-          tile.className,
+          "flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-2 text-left focus-ring transition-colors disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-11",
+          picked ? "bg-brand/10" : "enabled:hover:bg-muted/60 enabled:active:bg-muted/60",
         )}
       >
-        {tile.icon}
-      </span>
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{title}</span>
-          {badge}
+        {recipe ? (
+          <RecipeIcon recipe={recipe} />
+        ) : (
+          <span
+            className={cn(
+              "flex size-7 shrink-0 items-center justify-center rounded-md [&_svg]:size-4",
+              TILES[tone].className,
+            )}
+          >
+            {picked && compact ? <Icon name="check" className="text-brand" /> : TILES[tone].icon}
+          </span>
+        )}
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2">
+            <span className="truncate text-sm font-medium">{title}</span>
+            {badge}
+          </span>
+          <span
+            className={cn(
+              "block truncate font-mono text-xs text-muted-foreground",
+              compact && "@[17rem]/form:@max-sm/form:sr-only",
+            )}
+          >
+            {detail}
+          </span>
         </span>
-        <span className="block truncate font-mono text-xs text-muted-foreground">{detail}</span>
-      </span>
-    </button>
+        {picked && !compact ? <Icon name="check" className="size-4 shrink-0 text-brand" /> : null}
+      </button>
+    </Tooltip>
   );
 }
 
 function Group({
   title,
   hint,
+  compact,
   children,
 }: {
   readonly title: string;
   readonly hint?: ReactNode;
+  readonly compact?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
+    <section className="flex flex-col gap-2">
+      <div className="flex items-center gap-3">
         <h3 className="text-sm font-medium">{title}</h3>
+        <span aria-hidden className="h-px flex-1 bg-border" />
         {hint === undefined ? null : <span className="text-xs text-muted-foreground">{hint}</span>}
       </div>
       <div
-        role="radiogroup"
+        role="group"
         aria-label={title}
-        className="grid gap-3 sm:grid-cols-2 2xl:grid-cols-3"
+        className={cn(
+          "-mx-2 grid gap-x-3 gap-y-0.5 @sm/form:grid-cols-2 @3xl/form:grid-cols-3",
+          compact && "@[17rem]/form:@max-sm/form:grid-cols-2",
+        )}
       >
         {children}
       </div>
@@ -112,75 +142,6 @@ const matches = (query: string, ...texts: ReadonlyArray<string>) => {
   const needle = query.trim().toLowerCase();
   return needle === "" || texts.some((text) => text.toLowerCase().includes(needle));
 };
-
-function Builds({
-  org,
-  project,
-  query,
-  draft,
-  onBuild,
-}: {
-  readonly org: string;
-  readonly project: string;
-  readonly query: string;
-  readonly draft: Draft;
-  readonly onBuild: (build: Schemas["Build"]) => void;
-}) {
-  const list = useCapability({ action: "build.list", targets: { project } });
-  const create = useCapability({ action: "build.create", targets: { project } });
-  const read = remoteOf(
-    useQuery({ ...buildsQuery(project), enabled: list.allowed }),
-    (data) => data.builds,
-  );
-  const builds = answered(read) ? read.data : [];
-  const [creating, setCreating] = useState(false);
-  if (!list.allowed && !create.allowed) return null;
-  const shown = builds.filter(
-    (build) =>
-      (isDeployable(build) || isActive(build.state)) && matches(query, build.repository, build.ref),
-  );
-  return (
-    <Group title="Git builds" hint="Images built from Git repositories in this project">
-      {read.state === "failed" ? (
-        <ProblemBanner title="Could not load builds" error={read.error} onRetry={read.retry} />
-      ) : null}
-      {shown.map((build) => (
-        <Choice
-          key={build.id}
-          tone="build"
-          title={repoLabel(build.repository)}
-          detail={`${build.ref}${build.commit === null ? "" : ` @ ${shortCommit(build.commit)}`}`}
-          picked={draft.source === "build" && draft.build === build.id}
-          disabled={!isDeployable(build)}
-          badge={
-            isActive(build.state) ? (
-              <Badge tone={BUILD_STATES[build.state].tone} size="sm">
-                {BUILD_STATES[build.state].label}
-              </Badge>
-            ) : null
-          }
-          onPick={() => onBuild(build)}
-        />
-      ))}
-      <Tooltip content={create.allowed ? null : create.reason}>
-        <button
-          type="button"
-          disabled={!create.allowed}
-          onClick={() => setCreating(true)}
-          className="flex min-w-0 items-center gap-3 rounded-lg border border-dashed p-3 text-left text-sm text-muted-foreground focus-ring transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted [&_svg]:size-4">
-            <Plus />
-          </span>
-          Build from a Git repository
-        </button>
-      </Tooltip>
-      {creating ? (
-        <NewBuildDialog org={org} project={project} onClose={() => setCreating(false)} />
-      ) : null}
-    </Group>
-  );
-}
 
 function NoRecipes({ org, admin }: { readonly org: string; readonly admin: boolean }) {
   return (
@@ -201,89 +162,81 @@ function NoRecipes({ org, admin }: { readonly org: string; readonly admin: boole
   );
 }
 
-function Recipes({
-  recipes,
-  query,
-  hint,
+function BuildChoices({
+  images,
   draft,
-  onRecipe,
+  searching,
+  onBuild,
 }: {
-  readonly recipes: RemoteData<ReadonlyArray<Schemas["Recipe"]>>;
-  readonly query: string;
-  readonly hint: string;
+  readonly images: ReadonlyArray<Schemas["Build"]>;
   readonly draft: Draft;
-  readonly onRecipe: (recipe: Schemas["Recipe"]) => void;
+  readonly searching: boolean;
+  readonly onBuild: (build: Schemas["Build"]) => void;
 }) {
-  const all = dataOf(recipes) ?? [];
-  const games = all.filter((recipe) => matches(query, recipe.name, recipe.slug));
+  const now = useNow();
+  const [expanded, setExpanded] = useState(false);
+  const selected = images.findIndex((each) => draft.source === "build" && draft.build === each.id);
+  const visible =
+    expanded || searching || images.length <= 8 || selected >= 6 ? images : images.slice(0, 6);
+
   return (
-    <Group title="Game servers" hint={hint}>
-      {games.map((recipe) => (
+    <Group
+      title="Git builds"
+      hint={
+        visible.length < images.length ? (
+          <Button
+            size="sm"
+            variant="outline"
+            className="pointer-coarse:h-10"
+            onClick={() => setExpanded(true)}
+          >
+            Show all {images.length}
+          </Button>
+        ) : undefined
+      }
+    >
+      {visible.map((build) => (
         <Choice
-          key={recipe.id}
-          tone="game"
-          title={recipe.name}
-          detail={`revision ${recipe.latestRevision.number}`}
-          picked={draft.source === "recipe" && draft.recipe === recipe.latestRevision.id}
-          onPick={() => onRecipe(recipe)}
+          key={build.id}
+          tone="build"
+          title={sourceName(build.repository)}
+          detail={
+            <span className="flex min-w-0 gap-2">
+              <span className="truncate">{build.ref}</span>
+              {build.commit ? <span className="shrink-0">{shortCommit(build.commit)}</span> : null}
+              <span className="ml-auto shrink-0 font-sans">
+                {formatRelative(build.createdAt, now)}
+              </span>
+            </span>
+          }
+          picked={draft.source === "build" && draft.build === build.id}
+          disabled={!isDeployable(build)}
+          badge={
+            isActive(build.state) ? (
+              <Badge tone={BUILD_STATES[build.state].tone} size="sm">
+                {BUILD_STATES[build.state].label}
+              </Badge>
+            ) : null
+          }
+          onPick={() => onBuild(build)}
         />
       ))}
-      {recipes.state === "loading" ? (
-        <Spinner className="text-muted-foreground" />
-      ) : recipes.state === "failed" ? (
-        <ProblemBanner
-          className="sm:col-span-2 xl:col-span-3"
-          title="Could not load recipes"
-          error={recipes.error}
-          onRetry={recipes.retry}
-        />
-      ) : games.length === 0 ? (
-        <p className="text-sm text-muted-foreground sm:col-span-2 xl:col-span-3">
-          {all.length === 0
-            ? "No recipes available to this organisation yet."
-            : "No matching recipes."}
-        </p>
-      ) : null}
     </Group>
   );
 }
 
-export function SourceStep({
-  org,
-  project,
-  recipes,
-  custom,
-  recipesOnly,
-  admin,
-  draft,
-  onRecipe,
-  onPreset,
-  onImage,
-  onBuild,
-}: {
-  readonly org: string;
-  readonly project: string;
+interface Reads {
   readonly recipes: RemoteData<ReadonlyArray<Schemas["Recipe"]>>;
+  readonly builds: RemoteData<ReadonlyArray<Schemas["Build"]>>;
+  readonly buildList: Capability;
+  readonly createBuild: Capability;
   /** Whether this person may run an image or a build in this project (`unit.custom`). */
   readonly custom: Capability;
-  /** The organisation's policy only runs recipes. */
-  readonly recipesOnly: boolean;
-  readonly admin: boolean;
-  readonly draft: Draft;
-  readonly onRecipe: (recipe: Schemas["Recipe"]) => void;
-  readonly onPreset: (preset: AppPreset) => void;
-  readonly onImage: () => void;
-  readonly onBuild: (build: Schemas["Build"]) => void;
-}) {
-  const [query, setQuery] = useState("");
-  if (recipes.state === "empty" && custom.state === "denied")
-    return <NoRecipes org={org} admin={admin} />;
-  const presets = APP_PRESETS.filter((preset) =>
-    matches(query, preset.title, preset.description, preset.image),
-  );
-  const searched = custom.allowed ? "Search recipes, presets, and builds" : "Search recipes";
+}
+
+function SourceErrors({ custom, recipes, builds, buildList }: Reads) {
   return (
-    <div className="flex flex-col gap-6">
+    <>
       {custom.state === "failed" ? (
         <ProblemBanner
           title="Could not check which sources you can use"
@@ -291,54 +244,207 @@ export function SourceStep({
           onRetry={custom.retry}
         />
       ) : null}
-      <div className="relative">
-        <Icon
-          name="search"
-          className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2 text-muted-foreground"
+      {recipes.state === "failed" ? (
+        <ProblemBanner
+          title="Could not load recipes"
+          error={recipes.error}
+          onRetry={recipes.retry}
         />
-        <Input
-          type="search"
-          aria-label={searched}
-          placeholder={searched}
-          className="pl-8"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
+      ) : null}
+      {custom.allowed && buildList.state === "failed" ? (
+        <ProblemBanner
+          title="Could not check build access"
+          error={buildList.error}
+          onRetry={buildList.retry}
         />
-      </div>
-      <Recipes
-        recipes={recipes}
-        query={query}
-        hint={
-          recipesOnly
-            ? "This organisation only runs recipes"
-            : "Recipes with install steps, console support, and storage"
-        }
-        draft={draft}
-        onRecipe={onRecipe}
+      ) : null}
+      {custom.allowed && buildList.allowed && builds.state === "failed" ? (
+        <ProblemBanner title="Could not load builds" error={builds.error} onRetry={builds.retry} />
+      ) : null}
+    </>
+  );
+}
+
+const optionsOf = ({ recipes, custom, builds, buildList, createBuild }: Reads, query: string) => {
+  const presets = custom.allowed
+    ? APP_PRESETS.filter((preset) => matches(query, preset.title, preset.description, preset.image))
+    : [];
+  const image = custom.allowed && matches(query, "Custom image", "Docker", "Container registry");
+  const git =
+    custom.allowed && createBuild.allowed && matches(query, "Git repository", "New build");
+  const games = (dataOf(recipes) ?? []).filter((recipe) => matchesRecipe(recipe, query));
+  const images =
+    custom.allowed && buildList.allowed
+      ? (dataOf(builds) ?? []).filter(
+          (build) =>
+            (isDeployable(build) || isActive(build.state)) &&
+            matches(query, build.repository, build.ref, build.commit ?? ""),
+        )
+      : [];
+  const searching = query.trim() !== "";
+  const loading =
+    recipes.state === "loading" ||
+    custom.state === "checking" ||
+    (custom.allowed &&
+      (buildList.state === "checking" || (buildList.allowed && builds.state === "loading")));
+  const noMatches =
+    searching && !loading && !git && !image && !presets.length && !games.length && !images.length;
+
+  return { image, git, presets, games, images, searching, loading, noMatches };
+};
+
+export const useSourceFilter = (reads: Reads) => {
+  const [query, setQuery] = useState("");
+  const options = optionsOf(reads, query);
+  return { ...options, query, setQuery, reads };
+};
+
+function SourceToolbar({
+  onGit,
+  filter,
+  picked,
+  onImage,
+}: {
+  readonly onGit: () => void;
+  readonly filter: ReturnType<typeof useSourceFilter>;
+  readonly picked: boolean;
+  readonly onImage: () => void;
+}) {
+  const {
+    query,
+    setQuery,
+    image,
+    reads: { custom },
+  } = filter;
+  return (
+    <div className="flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-y-3">
+      <QuickFilter
+        label={custom.allowed ? "Find a source" : "Find a recipe"}
+        value={query}
+        onChange={setQuery}
+        className="basis-full @xl/form:mr-auto @xl/form:max-w-80 @xl/form:flex-1"
       />
-      {custom.allowed ? (
-        <>
-          <Group title="Apps and services" hint="Presets prefill sensible defaults you can adjust">
-            {presets.map((preset) => (
-              <Choice
-                key={preset.id}
-                tone={preset.tone}
-                title={preset.title}
-                detail={preset.image}
-                picked={draft.source === "preset" && draft.preset === preset.id}
-                onPick={() => onPreset(preset)}
-              />
-            ))}
+      {image || filter.git ? (
+        // Equal columns, so the pair lines up however long either label is.
+        <div className="grid auto-cols-fr grid-flow-col gap-2 @max-xl/form:grow">
+          {image ? (
+            <Button
+              aria-current={picked ? "true" : undefined}
+              className={cn(
+                "touch-target max-md:h-10",
+                picked && "border-brand/60 bg-brand/5 dark:border-brand/60 dark:bg-brand/5",
+              )}
+              onClick={onImage}
+            >
+              {picked ? <Icon name="check" className="text-brand" /> : <Box />}
+              Custom image
+            </Button>
+          ) : null}
+          {filter.git ? (
+            <Button className="touch-target max-md:h-10" onClick={onGit}>
+              <GitBranch /> Git repository
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export function SourceStep({
+  org,
+  filter,
+  portsReady,
+  recipesOnly,
+  admin,
+  draft,
+  decided,
+  onRecipe,
+  onPreset,
+  onImage,
+  onBuild,
+  onGit,
+}: {
+  readonly onGit: () => void;
+  readonly filter: ReturnType<typeof useSourceFilter>;
+  readonly org: string;
+  readonly portsReady: boolean;
+  /** The organisation's policy only runs recipes. */
+  readonly recipesOnly: boolean;
+  readonly admin: boolean;
+  readonly draft: Draft;
+  /** Whether the draft holds a source someone chose; the empty one only defaults to an image. */
+  readonly decided: boolean;
+  readonly onRecipe: (recipe: Schemas["Recipe"]) => void;
+  readonly onPreset: (preset: AppPreset) => void;
+  readonly onImage: () => void;
+  readonly onBuild: (build: Schemas["Build"]) => void;
+}) {
+  const { recipes, custom } = filter.reads;
+  if (recipes.state === "empty" && custom.state === "denied")
+    return <NoRecipes org={org} admin={admin} />;
+  const { setQuery, presets, games, images, loading, noMatches, searching } = filter;
+  return (
+    <div className="flex flex-col gap-5">
+      <SourceToolbar
+        onGit={onGit}
+        filter={filter}
+        picked={decided && draft.source === "image"}
+        onImage={onImage}
+      />
+      <SourceErrors {...filter.reads} />
+      {games.length ? (
+        <Group
+          title="Game servers"
+          hint={
+            !portsReady
+              ? "Checking available ports…"
+              : recipesOnly
+                ? "This organisation only runs recipes"
+                : undefined
+          }
+        >
+          {games.map((recipe) => (
             <Choice
-              tone="image"
-              title="Custom image"
-              detail="Any container registry"
-              picked={draft.source === "image"}
-              onPick={onImage}
+              key={recipe.id}
+              recipe={recipe}
+              disabled={!portsReady}
+              title={recipe.name}
+              detail={<RecipeResources profile={profileOf(recipe.latestRevision)} />}
+              picked={draft.source === "recipe" && draft.recipe === recipe.latestRevision.id}
+              onPick={() => onRecipe(recipe)}
             />
-          </Group>
-          <Builds org={org} project={project} query={query} draft={draft} onBuild={onBuild} />
-        </>
+          ))}
+        </Group>
+      ) : null}
+      {presets.length ? (
+        <Group compact title="Apps and services">
+          {presets.map((preset) => (
+            <Choice
+              key={preset.id}
+              tone={preset.tone}
+              title={preset.title}
+              detail={preset.image}
+              picked={draft.source === "preset" && draft.preset === preset.id}
+              onPick={() => onPreset(preset)}
+            />
+          ))}
+        </Group>
+      ) : null}
+      {images.length > 0 ? (
+        <BuildChoices images={images} draft={draft} searching={searching} onBuild={onBuild} />
+      ) : null}
+      {loading ? <Spinner className="text-muted-foreground" /> : null}
+      {noMatches ? (
+        <EmptyState
+          icon="search"
+          title="No matching sources"
+          action={
+            <Button size="sm" onClick={() => setQuery("")}>
+              Clear filter
+            </Button>
+          }
+        />
       ) : null}
     </div>
   );

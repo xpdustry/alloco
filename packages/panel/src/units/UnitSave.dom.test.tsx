@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { mountEdit } from "../projects/mounts.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { useSeeded, useUnitSave, type UnitSave } from "./UnitSave.tsx";
 
 const json = (status: number, body: unknown, type = "application/json") =>
@@ -17,38 +18,15 @@ const unit = (
   revision: number,
   pidsLimit = 512,
   mounts: ReadonlyArray<Mount> = [],
-): Schemas["Unit"] => ({
-  id: "unt_1",
-  projectId: "prj_1",
-  name: "paper",
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: null,
-    observedAt: null,
-    startedAt: null,
-    ready: false,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: {
-    process: null,
-    pinnedRecipeRevisionId: null,
-    mounts: [...mounts],
-    pendingRestart: false,
-    pendingRestartReasons: [],
-    restartNotes: [],
-  },
-  startsAfter: [],
-  revision,
-  createdAt: "2026-11-23T00:00:00Z",
-});
+): Schemas["Unit"] =>
+  testUnit({
+    name: "paper",
+    limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit },
+    config: {
+      mounts: [...mounts],
+    },
+    revision,
+  });
 
 const STALE = {
   type: "https://alloco.dev/problems/conflict",

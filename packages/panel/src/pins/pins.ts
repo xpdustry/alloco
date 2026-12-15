@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
-const keyOf = (list: string) => `alloco:pins:${list}`;
+const PREFIX = "alloco_pins_";
+const keyOf = (list: string) => PREFIX + list;
 const listeners = new Set<() => void>();
 const cache = new Map<string, ReadonlyArray<string>>();
 
@@ -39,7 +40,7 @@ const subscribe = (listener: () => void) => {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
     // storage event sets key to null when another tab calls localStorage.clear().
-    if (event.key !== null && !event.key.startsWith("alloco:pins:")) return;
+    if (event.key !== null && !event.key.startsWith(PREFIX)) return;
     cache.clear();
     listener();
   };

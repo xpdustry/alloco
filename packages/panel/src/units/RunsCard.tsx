@@ -6,7 +6,6 @@ import { unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -31,7 +30,7 @@ function RunLogs({
   if (!run.hasLogs) return <span className="text-muted-foreground">No saved logs</span>;
   return (
     <>
-      <Button size="xs" onClick={() => setLogsOpen(true)}>
+      <Button size="toolbar" onClick={() => setLogsOpen(true)}>
         <Icon name="terminal" />
         Logs
       </Button>
@@ -94,11 +93,7 @@ export function RunsCard({ unit }: { readonly unit: string }) {
   const runs = useInfiniteQuery(unitRunsQuery(unit));
   const logs = useCapability({ action: "console.read", targets: { unit } });
   return (
-    <Card>
-      <CardHeader
-        title="Run history"
-        description="Recent runs for this server, newest first. Open a run to view its logs."
-      />
+    <>
       <Loaded query={runs} className="m-4">
         {(data) => {
           const list = data.pages.flatMap((page) => page.runs);
@@ -120,6 +115,6 @@ export function RunsCard({ unit }: { readonly unit: string }) {
         }}
       </Loaded>
       <LoadMore query={runs} />
-    </Card>
+    </>
   );
 }

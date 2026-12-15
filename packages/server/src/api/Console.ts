@@ -9,7 +9,7 @@ import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type * as Ring from "#console/Ring.ts";
 import { UnitExec } from "#lifecycle/UnitExec.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { concealed, problems } from "./ProblemMap.ts";
 
@@ -49,35 +49,31 @@ export const layer = HttpApiBuilder.group(
 
     return handlers
       .handle("sendConsoleCommand", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.flatMap(
-              authorizer.run(principal, "console.write", { unit: params.unitId }, () =>
-                Effect.succeed({ result: undefined }),
-              ),
-              sendAfter(params.unitId, payload.command),
+        call((principal) =>
+          Effect.flatMap(
+            authorizer.run(principal, "console.write", { unit: params.unitId }, () =>
+              Effect.succeed({ result: undefined }),
             ),
-          ).pipe(concealed(params.unitId)),
-        ),
+            sendAfter(params.unitId, payload.command),
+          ),
+        ).pipe(concealed(params.unitId)),
       )
       .handle("readConsoleOutput", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(
-            authorizer.read(principal, (viewer) =>
-              viewer.require("console.read", { unit: params.unitId }),
-            ),
-          ).pipe(
-            Effect.andThen(
-              problems(readPage(broker, params.unitId, query.after, query.limit ?? DEFAULT_LIMIT)),
-            ),
-            Effect.map((page): Console.ConsoleOutput => ({
-              lines: Arr.map(page.lines, lineOf),
-              oldestSeq: page.lines[0]?.seq ?? null,
-              latestSeq: page.lastSeq,
-              truncated: page.truncated,
-            })),
-            concealed(params.unitId),
+        call((principal) =>
+          authorizer.read(principal, (viewer) =>
+            viewer.require("console.read", { unit: params.unitId }),
           ),
+        ).pipe(
+          Effect.andThen(
+            problems(readPage(broker, params.unitId, query.after, query.limit ?? DEFAULT_LIMIT)),
+          ),
+          Effect.map((page): Console.ConsoleOutput => ({
+            lines: Arr.map(page.lines, lineOf),
+            oldestSeq: page.lines[0]?.seq ?? null,
+            latestSeq: page.lastSeq,
+            truncated: page.truncated,
+          })),
+          concealed(params.unitId),
         ),
       )
       .handle("execInUnit", ({ params, payload }) =>

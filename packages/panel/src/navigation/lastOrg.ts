@@ -4,7 +4,7 @@
  */
 import { useSyncExternalStore } from "react";
 
-const KEY = "alloco:last-org";
+const KEY = "alloco_last_org";
 const listeners = new Set<() => void>();
 
 const stored = () => {

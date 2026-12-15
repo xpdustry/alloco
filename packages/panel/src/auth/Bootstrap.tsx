@@ -74,9 +74,15 @@ function Steps({
 }) {
   const at = SETUP_STEPS.findIndex(({ step }) => step === current);
   return (
-    <ol aria-label="Setup steps" className="mb-5 flex items-center gap-2 text-xs">
+    <ol aria-label="Setup steps" className="mb-4 flex items-center gap-2 text-xs">
       {SETUP_STEPS.map(({ step, title }, index) => (
-        <li key={step} className="flex min-w-0 flex-1 items-center gap-2">
+        <li
+          key={step}
+          className={cn(
+            "flex min-w-0 items-center gap-2",
+            index < SETUP_STEPS.length - 1 && "flex-1",
+          )}
+        >
           <StepMark
             title={title}
             number={index + 1}
@@ -102,9 +108,9 @@ type Place = -1 | 0 | 1;
 const MARK = {
   [-1]: {
     button: "text-muted-foreground hover:text-foreground",
-    dot: "border-primary/50 text-primary",
+    dot: "border-success/30 bg-success/10 text-success-foreground",
   },
-  0: { button: "text-foreground", dot: "border-primary bg-primary text-primary-foreground" },
+  0: { button: "text-foreground", dot: "border-brand bg-brand text-primary-foreground" },
   1: { button: "text-muted-foreground", dot: "" },
 } as const;
 
@@ -124,7 +130,10 @@ function StepMark({
       type="button"
       disabled={state !== -1}
       aria-current={state === 0 ? "step" : undefined}
-      className={cn("flex min-w-0 items-center gap-1.5 rounded-md focus-ring", MARK[state].button)}
+      className={cn(
+        "flex min-w-0 items-center gap-1.5 rounded-md focus-ring pointer-coarse:min-h-10 pointer-coarse:min-w-9",
+        MARK[state].button,
+      )}
       onClick={onPick}
     >
       <span
@@ -135,7 +144,7 @@ function StepMark({
       >
         {state === -1 ? <Icon name="check" className="size-3" /> : number}
       </span>
-      <span className="sr-only truncate sm:not-sr-only">{title}</span>
+      <span className={cn("truncate", state !== 0 && "max-sm:sr-only")}>{title}</span>
       {state === -1 ? <span className="sr-only">(completed)</span> : null}
     </button>
   );
@@ -152,12 +161,12 @@ const BUDGET_CHOICES = [
   {
     unlimited: true,
     title: "Unlimited resources",
-    text: "No organisation-wide cap. Each server uses its own limits.",
+    text: "Only individual server limits apply.",
   },
   {
     unlimited: false,
     title: "Set a budget",
-    text: "Cap the total CPU, memory, and disk shared across servers.",
+    text: "Limit total CPU, memory and disk.",
   },
 ] as const;
 
@@ -180,7 +189,7 @@ function BudgetChoice({
     radios.current[next]?.focus();
   };
   return (
-    <div role="radiogroup" aria-label="Budget" className="grid gap-2 sm:grid-cols-2">
+    <div role="radiogroup" aria-label="Budget" className="divide-y border-y">
       {BUDGET_CHOICES.map((option, index) => {
         const checked = unlimited === option.unlimited;
         return (
@@ -196,12 +205,21 @@ function BudgetChoice({
             onClick={() => onChange(option.unlimited)}
             onKeyDown={(event) => move(event, index)}
             className={cn(
-              "rounded-lg border p-3 text-left focus-ring transition-colors",
-              checked ? "border-foreground/40 bg-accent" : "border-border hover:bg-accent/50",
+              "flex w-full items-center gap-3 py-3 text-left focus-ring transition-colors",
+              checked ? "text-foreground" : "text-muted-foreground hover:text-foreground",
             )}
           >
-            <span className="block text-sm font-medium">{option.title}</span>
-            <span className="block text-xs text-muted-foreground">{option.text}</span>
+            <span
+              aria-hidden
+              className={cn(
+                "size-4 shrink-0 rounded-full border",
+                checked ? "border-4 border-brand" : "border-muted-foreground/60",
+              )}
+            />
+            <span>
+              <span className="block text-sm font-medium">{option.title}</span>
+              <span className="block text-xs text-muted-foreground">{option.text}</span>
+            </span>
           </button>
         );
       })}
@@ -242,7 +260,9 @@ function CodeStep({ draft, set, errors }: StepProps) {
       label="Setup code"
       spellCheck={false}
       autoComplete="off"
-      hint="Found in bootstrap.code in the node's data directory after first startup."
+      autoCapitalize="none"
+      autoCorrect="off"
+      hint="Find bootstrap.code in the node’s data directory."
       error={errors.code}
       value={draft.code}
       onValue={set("code")}
@@ -256,6 +276,9 @@ function AccountStep({ draft, set, errors }: StepProps) {
       <TextField
         label="Username"
         autoComplete="username"
+        autoCapitalize="none"
+        spellCheck={false}
+        autoCorrect="off"
         autoFocus
         hint="Lowercase letters, numbers, dots, hyphens, or underscores."
         error={errors.username}
@@ -316,7 +339,6 @@ function OrganisationStep({
       <TextField
         label="Organisation name"
         autoFocus
-        hint="The team or group that owns these servers. You can add more organisations later."
         error={errors.organisation}
         value={draft.organisation}
         onValue={set("organisation")}
@@ -376,16 +398,11 @@ function Navigation({
       {index === 0 ? (
         <span />
       ) : (
-        <Button type="button" variant="ghost" onClick={onBack}>
+        <Button type="button" variant="ghost" className="pointer-coarse:h-11" onClick={onBack}>
           Back
         </Button>
       )}
-      <Button
-        type="submit"
-        variant="default"
-        size={last ? "lg" : "default"}
-        loading={last && pending}
-      >
+      <Button type="submit" variant="brand" size="lg" loading={last && pending}>
         {last ? "Complete setup" : "Continue"}
       </Button>
     </div>

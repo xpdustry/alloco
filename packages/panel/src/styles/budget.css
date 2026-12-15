@@ -1,0 +1,179 @@
+[data-budget-fields] {
+  container: budget / inline-size;
+}
+[data-budget-row] {
+  --control: 2.25rem;
+  display: grid;
+  align-items: center;
+  column-gap: 0.75rem;
+  padding-block: 0.875rem 0.5rem;
+}
+[data-budget-row] + [data-budget-row] {
+  border-top: 1px solid var(--border);
+}
+[data-budget-row] > label,
+[data-budget="label"] {
+  grid-area: label;
+  justify-self: start;
+}
+[data-budget-row] > label,
+[data-budget="label"] label {
+  color: var(--foreground);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+[data-budget-row]:first-child {
+  padding-top: 0;
+}
+[data-budget-row]:last-child {
+  padding-bottom: 0;
+}
+
+/* The rail and the field share a centre line. */
+[data-budget-row] {
+  grid-template:
+    "label label" auto
+    "rail amount" auto
+    "unlimited unlimited" auto
+    "note note" minmax(1.25rem, auto) / minmax(0, 1fr) auto;
+}
+[data-budget="amount"] {
+  align-self: start;
+}
+[data-budget="unlimited"] {
+  --control: 1.75rem;
+  justify-self: center;
+}
+[data-budget="note"] {
+  text-align: center;
+}
+
+[data-budget="rail"] {
+  grid-area: rail;
+  padding-inline: 0.5rem;
+}
+[data-budget="unlimited"] {
+  grid-area: unlimited;
+}
+[data-budget="unlimited"] label {
+  min-height: var(--control);
+  margin: 0;
+  font-size: 0.8125rem;
+}
+[data-budget="amount"] {
+  grid-area: amount;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  height: var(--control);
+}
+[data-budget="amount"] input {
+  width: 4.5rem;
+  height: 2rem;
+  appearance: textfield;
+  font: 500 0.875rem var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+[data-budget="amount"] input::-webkit-inner-spin-button {
+  appearance: none;
+}
+[data-budget="amount"] span {
+  width: 2.125rem;
+  font-size: 0.8125rem;
+  text-align: right;
+}
+[data-budget="note"] {
+  grid-area: note;
+  align-self: start;
+  padding-top: 0.25rem;
+  line-height: 1rem;
+}
+
+[data-budget-row] [data-slot="resource-track"] {
+  --primary: var(--brand);
+  --muted: color-mix(in srgb, var(--foreground) 20%, var(--card));
+  height: var(--control);
+}
+[data-budget-row] [data-slot="resource-rail"] {
+  height: 0.25rem;
+}
+[data-budget-row] [data-slot="resource-tick"] {
+  width: 0.5rem;
+  height: 0.5rem;
+  background: var(--muted);
+}
+[data-budget-row] [data-slot="resource-tick"][data-filled] {
+  background: var(--primary);
+}
+[data-budget-row] [data-slot="resource-thumb"] {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+[data-budget-row] [data-slot="resource-stops"] {
+  height: 1.25rem;
+  margin-top: -0.375rem;
+}
+[data-budget-row] [data-slot="resource-stops"] button {
+  width: 2.75rem;
+  height: 1.25rem;
+  font: 500 0.75rem var(--font-sans);
+  font-variant-numeric: tabular-nums;
+}
+[data-budget-row] [data-slot="resource-stops"] [data-selected]:enabled {
+  color: var(--brand);
+}
+
+/* Fade the whole rail together, so the line never shows through the handle. */
+[data-budget-row]:has(input[type="range"]:disabled) {
+  --brand: color-mix(in srgb, var(--muted-foreground) 60%, var(--card));
+}
+[data-budget-row] input:disabled + [data-slot="resource-thumb"] {
+  opacity: 1;
+}
+
+/* The checkbox already says it. Leave one quiet rail behind the remembered amount. */
+[data-budget-row][data-uncapped] [data-slot="resource-rail"] > div {
+  display: none;
+}
+
+/* Eight steps need about 30px each before every label fits. */
+@container budget (width < 26rem) {
+  [data-slot="resource-stops"] button:nth-child(even):not(:last-child),
+  [data-slot="resource-stops"] button:nth-last-child(2) {
+    display: none;
+  }
+}
+@container budget (width < 18rem) {
+  /* Beside the field, the steps would shrink to 14px. Lift the field to the label's line. */
+  [data-budget-row] {
+    grid-template:
+      "label amount" auto
+      "rail rail" auto
+      "unlimited unlimited" auto
+      "note note" minmax(1.25rem, auto) / 1fr auto;
+  }
+}
+
+@media (pointer: coarse) {
+  [data-budget-row],
+  [data-budget="unlimited"] {
+    --control: 2.75rem;
+  }
+  [data-budget="amount"] input {
+    height: 2.75rem;
+    font-size: 1rem;
+  }
+  /* Let a tap on a label land on the rail, which already picks the nearest stop. */
+  [data-budget-row] input[type="range"] {
+    bottom: -0.875rem;
+    height: auto;
+  }
+}
+@media (forced-colors: active) {
+  [data-budget-row] [data-slot="resource-rail"],
+  [data-budget-row] [data-slot="resource-tick"] {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+}

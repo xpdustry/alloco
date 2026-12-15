@@ -17,56 +17,32 @@ import {
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
-import { Badge, type BadgeTone } from "../ui/Badge.tsx";
+import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
+import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Loaded } from "../ui/Loaded.tsx";
+import { Remote } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
-import { Time, useNow } from "../ui/Time.tsx";
+import { BackupFilter, filterBackups, type BackupSelection } from "./BackupFilter.tsx";
+import { BackupTable } from "./BackupTable.tsx";
 import { destinationOf } from "./Policies.tsx";
 
 type Backup = Schemas["Backup"];
 type Volume = Schemas["Volume"];
-
-const KINDS: Readonly<
-  Record<Schemas["BackupKind"], { readonly label: string; readonly tone: BadgeTone }>
-> = {
-  scheduled: { label: "Scheduled", tone: "neutral" },
-  manual: { label: "Manual", tone: "info" },
-  safety: { label: "Safety", tone: "warning" },
-  export: { label: "Export", tone: "outline" },
-  uploaded: { label: "Uploaded", tone: "transfer" },
-};
-
-const STATES: Readonly<
-  Record<Schemas["BackupState"], { readonly label: string; readonly tone: BadgeTone }>
-> = {
-  running: { label: "Running", tone: "info" },
-  done: { label: "Done", tone: "success" },
-  failed: { label: "Failed", tone: "danger" },
-  deleting: { label: "Deleting", tone: "neutral" },
-  missing: { label: "Archive missing", tone: "danger" },
-};
-
-/** An upload still arriving is not a backup being taken. */
-const stateOf = (backup: Backup) =>
-  backup.kind === "uploaded" && backup.state === "running"
-    ? { label: "Uploading", tone: "info" as const }
-    : STATES[backup.state];
 
 /** What a row is called in prose: exports and uploads are transfers, not backups. */
 const nounOf = (backup: Pick<Backup, "kind">) =>
@@ -74,41 +50,88 @@ const nounOf = (backup: Pick<Backup, "kind">) =>
 
 const capitalized = (word: string) => word.charAt(0).toUpperCase() + word.slice(1);
 
-const sizeOf = (backup: Backup) =>
-  backup.sizeBytes === null ? "–" : Bytes.format(backup.sizeBytes);
-
-const taken = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short" });
+const taken = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium" });
 
 const takenAt = (backup: Backup) => taken.format(Date.parse(backup.createdAt));
-
-const stoppedBy = (backup: Backup, volumes: ReadonlyArray<Volume>) => {
-  return [
-    ...new Set(
-      volumes
-        .filter((volume) => volume.id === backup.volume.id)
-        .flatMap((volume) => volume.mounters.map((mounter) => mounter.unitName)),
-    ),
-  ];
-};
 
 const listed = (names: ReadonlyArray<string>) =>
   names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
-const destinationLocation = (destination: Schemas["BackupDestination"]) =>
-  destination.kind === "local" ? "on this node" : `in S3 bucket ${destination.bucket}`;
-
 const destinationSource = (destination: Schemas["BackupDestination"]) =>
   destination.kind === "local" ? "this node" : `S3 bucket ${destination.bucket}`;
 
-const consequenceOf = (backup: Backup, servers: ReadonlyArray<string>, startAgain: boolean) => {
+function ArchiveDetails({ backup }: { readonly backup: Backup }) {
+  return (
+    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-y py-3 text-xs">
+      <span className="inline-flex items-center gap-1.5">
+        <Icon name="calendar" className="size-3.5 text-muted-foreground" />
+        {takenAt(backup)}
+      </span>
+      <span className="inline-flex min-w-0 items-center gap-1.5 wrap-anywhere">
+        <Icon name="disk" className="size-3.5 text-muted-foreground" />
+        {destinationOf(backup.destination)}
+      </span>
+      {backup.sizeBytes === null ? null : <DataSize bytes={backup.sizeBytes} />}
+    </div>
+  );
+}
+
+function RestoreOptions({
+  backup,
+  volume,
+  startAgain,
+  pending,
+  onChange,
+}: {
+  readonly backup: Backup;
+  readonly volume: Volume | undefined;
+  readonly startAgain: boolean;
+  readonly pending: boolean;
+  readonly onChange: (value: boolean) => void;
+}) {
   const importing = backup.kind === "uploaded";
-  const holds = importing
-    ? `All files in ${backup.volume.name} will be deleted and replaced with the archive. A safety backup is taken first.`
-    : `A safety backup of ${backup.volume.name} will be taken first, then its contents will be replaced.`;
-  if (servers.length === 0) return holds;
-  const after = startAgain ? "restart afterwards" : "stay stopped afterwards";
-  return `${listed(servers)} will stop during the ${importing ? "import" : "restore"} and ${after}. ${holds}`;
-};
+  const servers = [...new Set(volume?.mounters.map((mounter) => mounter.unitName))];
+  const names = listed(servers);
+  const action = importing ? "import" : "restore";
+  return (
+    <>
+      {importing ? (
+        <p>
+          Alloco will extract the uploaded archive and rewrite managed files when the servers start.
+        </p>
+      ) : null}
+      {backup.includesManagedFiles ? (
+        <Alert variant="warning">
+          <Icon name="alert" />
+          <AlertDescription className="text-foreground">
+            Restoring managed files can bring back old secret values.
+          </AlertDescription>
+        </Alert>
+      ) : null}
+      {servers.length > 0 || volume === undefined ? (
+        <Checkbox
+          label={
+            <span className="wrap-anywhere">
+              Restart {servers.length === 1 ? names : "servers"} after{" "}
+              {importing ? "importing" : "restoring"}
+              <span className="mt-1 block text-xs font-normal text-muted-foreground">
+                {volume === undefined
+                  ? `The ${action} stops all active servers using this volume.`
+                  : `${names} will stop during the ${action}.`}{" "}
+                {startAgain
+                  ? "Only servers that were active will restart."
+                  : "They will stay stopped afterwards."}
+              </span>
+            </span>
+          }
+          checked={startAgain}
+          disabled={pending}
+          onCheckedChange={onChange}
+        />
+      ) : null}
+    </>
+  );
+}
 
 function RestoreFooter({
   label,
@@ -124,41 +147,52 @@ function RestoreFooter({
   readonly onClose: () => void;
 }) {
   if (accepted) return <Button onClick={onClose}>Close</Button>;
-  const importing = label === "Import";
   return (
     <>
       <Button variant="ghost" onClick={onClose}>
         Cancel
       </Button>
-      <Button variant={importing ? "destructive" : "default"} loading={pending} onClick={onRestore}>
+      <Button variant="destructive" loading={pending} onClick={onRestore}>
         {label}
       </Button>
     </>
   );
 }
 
-const titleOf = (backup: Backup, state: Schemas["OperationState"] | "unsent" | undefined) => {
+const titleOf = (
+  backup: Backup,
+  into: string,
+  state: Schemas["OperationState"] | "unsent" | undefined,
+) => {
   if (backup.kind === "uploaded") {
-    const into = backup.volume.name;
     if (state === "unsent") return `Import into ${into}?`;
     if (state === "done") return `Imported into ${into}`;
     if (state === undefined || state === "running") return `Importing into ${into}…`;
     return `Import into ${into} did not finish`;
   }
   const what = `backup from ${takenAt(backup)}`;
-  if (state === "unsent") return `Restore ${what}?`;
+  if (state === "unsent") return `Restore ${into}?`;
   if (state === "done") return `Restored ${what}`;
   if (state === undefined || state === "running") return `Restoring ${what}…`;
   return `Restore of ${what} did not finish`;
 };
 
+// A fresh volume has nothing to copy. The node only takes a safety backup for a prepared one.
+const restoreNotice = (volume: Volume | undefined) => {
+  if (volume === undefined)
+    return "This archive replaces all files on the volume. Alloco backs up any existing data first.";
+  return volume.allocation === null || volume.allocation.quota === null
+    ? "Alloco will prepare this empty volume and extract the archive. There’s no existing data to back up."
+    : "Alloco takes a safety backup, then replaces every file on the volume with this archive.";
+};
+
 function RestoreDialog({
   backup,
-  servers,
+  volume,
   onClose,
 }: {
   readonly backup: Backup;
-  readonly servers: ReadonlyArray<string>;
+  readonly volume: Volume | undefined;
   readonly onClose: () => void;
 }) {
   const importing = backup.kind === "uploaded";
@@ -173,8 +207,12 @@ function RestoreDialog({
     <Dialog
       open
       onClose={onClose}
-      title={titleOf(backup, accepted === undefined ? "unsent" : state)}
-      description={accepted === undefined ? consequenceOf(backup, servers, startAgain) : undefined}
+      title={titleOf(
+        backup,
+        volume?.name ?? backup.volume.name,
+        accepted === undefined ? "unsent" : state,
+      )}
+      description={accepted === undefined ? restoreNotice(volume) : undefined}
       footer={
         <RestoreFooter
           label={importing ? "Import" : "Restore"}
@@ -187,30 +225,14 @@ function RestoreDialog({
     >
       {accepted === undefined ? (
         <div className="flex flex-col gap-4 text-sm">
-          <p className="text-xs text-muted-foreground">
-            {backup.volume.name}
-            {backup.sizeBytes === null ? "" : ` (${Bytes.format(backup.sizeBytes)})`}, stored{" "}
-            {destinationLocation(backup.destination)}.
-          </p>
-          {importing ? (
-            <p>
-              This archive was uploaded, not taken by alloco. Its files replace the volume's as they
-              were sent; managed files are written again when its servers start.
-            </p>
-          ) : null}
-          {backup.includesManagedFiles ? (
-            <p>
-              This backup includes managed files that may contain secret values. Restoring it
-              restores those values too.
-            </p>
-          ) : null}
-          {servers.length === 0 ? null : (
-            <Checkbox
-              label={`Restart ${listed(servers)} after ${importing ? "importing" : "restoring"}`}
-              checked={startAgain}
-              onCheckedChange={(checked) => setStartAgain(checked)}
-            />
-          )}
+          <ArchiveDetails backup={backup} />
+          <RestoreOptions
+            backup={backup}
+            volume={volume}
+            startAgain={startAgain}
+            pending={restore.isPending}
+            onChange={setStartAgain}
+          />
           <ProblemBanner error={restore.error} />
         </div>
       ) : (
@@ -279,7 +301,8 @@ const useBackupActions = (project: string, backup: Backup) => {
     action: "secret.reveal",
     targets: { scope: `project:${project}` },
   });
-  const removing = backup.state === "running" ? unfinishedReason(backup) : remove.reason;
+  const busy = backup.state === "running" || backup.state === "deleting";
+  const removing = busy ? unfinishedReason(backup) : remove.reason;
   return {
     restore: actionOn(backup, restoreVolume, {
       gate: editConfig,
@@ -289,45 +312,23 @@ const useBackupActions = (project: string, backup: Backup) => {
       gate: reveal,
       why: "downloading it also needs permission to reveal the project's secrets.",
     }),
-    remove: { allowed: backup.state !== "running" && remove.allowed, reason: removing },
+    remove: { allowed: !busy && remove.allowed, reason: removing },
   };
 };
 
-const BACKUP_SORTS = {
-  Created: (backup: Backup) => Date.parse(backup.createdAt),
-  Volumes: (backup: Backup) => backup.volume.name,
-  Size: (backup: Backup) => backup.sizeBytes,
-};
-
-/** When a transfer expires; one already gone (restored, or superseded) reads as such. */
-function Expiry({ at }: { readonly at: string }) {
-  const now = useNow();
-  return (
-    <span className="mt-1 block text-xs text-muted-foreground">
-      {Date.parse(at) <= now ? (
-        "Expired"
-      ) : (
-        <>
-          Expires <Time at={at} />
-        </>
-      )}
-    </span>
-  );
-}
-
-function BackupRow({
+function BackupActions({
   project,
   backup,
+  expired,
   onRestore,
   onDelete,
 }: {
   readonly project: string;
   readonly backup: Backup;
+  readonly expired: boolean;
   readonly onRestore: () => void;
   readonly onDelete: () => void;
 }) {
-  const kind = KINDS[backup.kind];
-  const state = stateOf(backup);
   const { restore, remove, download } = useBackupActions(project, backup);
   // An export is a copy to download, not a restore point; an upload is what someone sent.
   const restoring: ReadonlyArray<MenuEntry> =
@@ -338,8 +339,8 @@ function BackupRow({
             key: "restore",
             label: backup.kind === "uploaded" ? "Import…" : "Restore…",
             icon: "restart",
-            disabled: !restore.allowed,
-            reason: restore.reason,
+            disabled: expired || !restore.allowed,
+            reason: expired ? "This upload has expired." : restore.reason,
             onSelect: onRestore,
           },
         ];
@@ -351,50 +352,32 @@ function BackupRow({
             key: "download",
             label: "Download archive",
             icon: "download",
-            disabled: !download.allowed,
-            reason: download.reason,
+            disabled: expired || !download.allowed,
+            reason: expired ? "This export has expired." : download.reason,
             // Stream directly via browser navigation because archives can exceed in-memory Blob limits.
             onSelect: () => window.location.assign(backupArchiveHref(backup.id)),
           },
         ];
   return (
-    <Tr>
-      <Td className="whitespace-nowrap">
-        <Time at={backup.createdAt} />
-      </Td>
-      <Td>
-        <span className="flex gap-1.5">
-          <Badge tone={kind.tone}>{kind.label}</Badge>
-          <Badge tone={state.tone}>{state.label}</Badge>
-          {backup.includesManagedFiles ? <Badge tone="warning">Managed files</Badge> : null}
-        </span>
-        {backup.expiresAt === null ? null : <Expiry at={backup.expiresAt} />}
-      </Td>
-      <Td className="font-mono text-xs text-muted-foreground">{backup.volume.name}</Td>
-      <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-        {sizeOf(backup)}
-      </Td>
-      <Td className="text-xs text-muted-foreground">{destinationOf(backup.destination)}</Td>
-      <Td className="text-right">
-        <Menu
-          label="Backup actions"
-          align="end"
-          entries={[
-            ...restoring,
-            ...downloading,
-            {
-              key: "delete",
-              label: "Delete…",
-              icon: "trash",
-              danger: true,
-              disabled: !remove.allowed,
-              reason: remove.reason,
-              onSelect: onDelete,
-            },
-          ]}
-        />
-      </Td>
-    </Tr>
+    <Menu
+      className="touch-target"
+      label={`Backup actions for ${backup.volume.name} (${backup.kind}, ${takenAt(backup)})`}
+      align="end"
+      entries={[
+        ...restoring,
+        ...downloading,
+        {
+          key: "delete",
+          label: "Delete…",
+          icon: "trash",
+          danger: true,
+          group: "delete",
+          disabled: !remove.allowed,
+          reason: remove.reason,
+          onSelect: onDelete,
+        },
+      ]}
+    />
   );
 }
 
@@ -434,29 +417,39 @@ function NoBackups({
   readonly unit: Schemas["Unit"];
   readonly ids: ReadonlySet<string> | null;
 }) {
+  const read = useCapability({
+    action: "config.read",
+    targets: { scope: `project:${unit.projectId}` },
+  });
   if (ids?.size === 0) {
     return (
       <EmptyState
         icon="archive"
         title="No volumes to back up"
         action={
-          <Button
-            size="sm"
-            render={<Link to={paths.server(org, unit.id, "volumes")} />}
-            nativeButton={false}
-          >
-            <Icon name="disk" />
-            Open Volumes
-          </Button>
+          read.allowed ? (
+            <Button
+              size="sm"
+              render={<Link to={paths.server(org, unit.id, "volumes")} />}
+              nativeButton={false}
+            >
+              <Icon name="disk" />
+              Open Volumes
+            </Button>
+          ) : null
         }
       >
-        Backups copy a server's mounted volumes. Mount one on the Volumes tab to back it up.
+        Mount a volume to start taking backups.
       </EmptyState>
     );
   }
   return (
     <EmptyState icon="archive" title="No backups yet">
-      Back up now, or pick a backup schedule for the volume on the Volumes tab.
+      {ids === null
+        ? "This project has no backups."
+        : read.allowed
+          ? "Take a backup now or choose a schedule in Volumes."
+          : "There are no backups for this server’s volumes."}
     </EmptyState>
   );
 }
@@ -473,51 +466,73 @@ function Backups({
   readonly volumes: ReadonlyArray<Volume>;
 }) {
   const project = unit.projectId;
-  const backups = useQuery(backupsQuery(project));
+  const backups = remoteOf(useQuery(backupsQuery(project)), ({ backups: list }) =>
+    ids === null ? list : list.filter((backup) => ids.has(backup.volume.id)),
+  );
   const [pending, setPending] = useState<Pending>(null);
+  const [selection, setSelection] = useState<BackupSelection>("All");
+  const rows = dataOf(backups) ?? [];
+  const filter = filterBackups(rows, selection);
+  const filtered = rows.length > 0 && filter.key !== "All";
   const close = () => setPending(null);
   return (
-    <Card>
-      <CardHeader
-        title="Backups"
-        description="Restoring replaces a volume's contents in place. A safety backup is always taken first."
-        actions={<BackUpNow project={project} volumes={volumes} />}
-      />
-      <Loaded query={backups} className="m-4">
-        {({ backups: list }) => {
-          const mine = ids === null ? list : list.filter((backup) => ids.has(backup.volume.id));
-          return mine.length === 0 ? (
-            <NoBackups org={org} unit={unit} ids={ids} />
+    <Card className="@container min-w-0">
+      <HeaderBar>
+        <h2 className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm font-medium">
+          {ids === null ? "Project backups" : "Backups"}
+          {rows.length > 0 ? (
+            <Badge size="sm" className="tabular-nums" aria-live="polite">
+              {filter.rows.length !== rows.length
+                ? `${filter.rows.length} of ${rows.length}`
+                : rows.length}
+            </Badge>
+          ) : null}
+        </h2>
+        {rows.length > 0 ? <BackupFilter filter={filter} onChange={setSelection} /> : null}
+        <BackUpNow project={project} volumes={volumes} />
+      </HeaderBar>
+      {filtered ? (
+        <div className="border-b px-3 py-1 max-md:px-4 @md:hidden">
+          <button
+            type="button"
+            className="touch-target inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring max-md:h-10"
+            aria-label="Clear backup filter"
+            onClick={() => setSelection("All")}
+          >
+            <span className="truncate">{filter.label}</span>
+            <Icon name="close" className="size-3" />
+          </button>
+        </div>
+      ) : null}
+      <Remote data={backups} className="m-4" empty={<NoBackups org={org} unit={unit} ids={ids} />}>
+        {() =>
+          filter.rows.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-5 text-sm text-muted-foreground">
+              <span role="status">No matching backups</span>
+              <Button size="sm" onClick={() => setSelection("All")}>
+                Show all
+              </Button>
+            </div>
           ) : (
-            <SortedTable
-              columns={[
-                "Created",
-                "Type",
-                "Volumes",
-                "Size",
-                "Destination",
-                { label: "Actions", hidden: true },
-              ]}
-              rows={mine}
-              sortBy={BACKUP_SORTS}
-            >
-              {(backup) => (
-                <BackupRow
-                  key={backup.id}
+            <BackupTable
+              rows={filter.rows}
+              actions={(backup, expired) => (
+                <BackupActions
                   project={project}
                   backup={backup}
+                  expired={expired}
                   onRestore={() => setPending({ kind: "restore", backup })}
                   onDelete={() => setPending({ kind: "delete", backup })}
                 />
               )}
-            </SortedTable>
-          );
-        }}
-      </Loaded>
+            />
+          )
+        }
+      </Remote>
       {pending?.kind === "restore" ? (
         <RestoreDialog
           backup={pending.backup}
-          servers={stoppedBy(pending.backup, volumes)}
+          volume={volumes.find((volume) => volume.id === pending.backup.volume.id)}
           onClose={close}
         />
       ) : null}
@@ -550,22 +565,22 @@ function BackUpNow({
     return (
       <GatedButton
         gate={create}
-        size="sm"
+        size="toolbar"
         loading={backUp.isPending}
         onClick={() => backUp.mutate(only.id)}
       >
-        <Icon name="archive" />
+        <Icon name="archive" className="@max-sm:hidden" />
         Back up now
       </GatedButton>
     );
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size="sm" loading={backUp.isPending} />}>
-        <Icon name="archive" />
+      <DropdownMenuTrigger render={<Button size="toolbar" loading={backUp.isPending} />}>
+        <Icon name="archive" className="@max-sm:hidden" />
         Back up now
         <Icon name="chevronDown" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto min-w-44">
+      <DropdownMenuContent align="end" className="w-auto max-w-(--available-width) min-w-44">
         {volumes.map((volume) => (
           <DropdownMenuItem key={volume.id} onClick={() => backUp.mutate(volume.id)}>
             <span className="truncate font-mono text-xs">{volume.name}</span>
@@ -584,21 +599,32 @@ export function ServerBackups({
   readonly unit: Schemas["Unit"];
 }) {
   const ids = mountedIds(unit);
+  const read = useCapability({
+    action: "config.read",
+    targets: { scope: `project:${unit.projectId}` },
+  });
+  const canList = ids !== null && read.allowed;
   const volumes = remoteOf(
-    useQuery({ ...volumesQuery(unit.projectId), enabled: ids !== null }),
+    useQuery({ ...volumesQuery(unit.projectId), enabled: canList }),
     (data) => data.volumes.filter((volume) => ids?.has(volume.id) === true),
   );
   return (
     <>
-      {volumes.state === "failed" ? (
+      {canList && volumes.state === "failed" ? (
         <ProblemBanner
           title="Could not load this server's volumes"
-          hint="Backups are listed without their volume names."
+          hint="You can still browse backups. Retry to load the volumes available for a new backup."
           error={volumes.error}
           onRetry={volumes.retry}
         />
       ) : null}
-      <Backups org={org} unit={unit} ids={ids} volumes={dataOf(volumes) ?? []} />
+      <Backups
+        key={unit.id}
+        org={org}
+        unit={unit}
+        ids={ids}
+        volumes={canList ? (dataOf(volumes) ?? []) : []}
+      />
     </>
   );
 }

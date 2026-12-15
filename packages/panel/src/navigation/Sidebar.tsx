@@ -1,17 +1,19 @@
+import "./sidebarProjects.css";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
+  ArrowUpCircle,
   Building2,
   Check,
   ChevronsUpDown,
   Globe,
-  History,
-  House,
+  Server,
+  Layers,
   KeyRound,
   LogOut,
   Pin,
   Plus,
-  ScrollText,
+  BookOpen,
   Settings,
   Share2,
   ShieldCheck,
@@ -29,6 +31,7 @@ import { useLiveness, type Liveness } from "../api/events.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, type RemoteData, remoteOf } from "../api/remote.ts";
 import { orgSharesQuery } from "../api/shares.ts";
+import { offeredRelease, systemUpdateQuery } from "../api/system.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
@@ -40,6 +43,7 @@ import { activeShares } from "../shares/shares.ts";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
+import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -72,6 +76,7 @@ import { Link } from "./Link.tsx";
 import { holdsOnNode } from "./me.ts";
 import { OrgMark } from "./OrgMark.tsx";
 import { navigate, paths, type OrgTab, type Route } from "./router.ts";
+import { ThemeMenu } from "./ThemeMenu.tsx";
 
 const useClose = () => {
   const { setOpenMobile } = useSidebar();
@@ -95,6 +100,8 @@ function OrgItem({
   const close = useClose();
   return (
     <DropdownMenuItem
+      role="menuitemradio"
+      aria-checked={current}
       onClick={() => {
         close();
         navigate(paths.home(each.id));
@@ -138,7 +145,7 @@ function NavItem({
 
 /** Collapsed to icons, the groups lose their labels; a hairline keeps them apart. */
 const DIVIDED =
-  "group-data-[collapsible=icon]:border-t group-data-[collapsible=icon]:border-sidebar-border/70";
+  "group-data-[collapsible=icon]:before:pointer-events-none group-data-[collapsible=icon]:before:absolute group-data-[collapsible=icon]:before:inset-x-2 group-data-[collapsible=icon]:before:top-0 group-data-[collapsible=icon]:before:h-px group-data-[collapsible=icon]:before:bg-sidebar-border/70";
 
 const projectOf = (route: Route) =>
   route.page === "project" || route.page === "new-server" ? route.project : null;
@@ -162,7 +169,7 @@ function ProjectItem({
 }) {
   const close = useClose();
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem data-sidebar-project="">
       <SidebarMenuButton
         render={
           <Link
@@ -175,7 +182,7 @@ function ProjectItem({
         tooltip={project.name}
       >
         <ProjectGlyph look={look} />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 group-data-[collapsible=icon]:hidden">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="truncate">{project.name}</span>
           {pinned ? (
             <Pin
@@ -185,30 +192,27 @@ function ProjectItem({
             />
           ) : null}
         </span>
+        {units === undefined ? null : (
+          <span
+            aria-hidden
+            data-project-count=""
+            className="shrink-0 text-xs tabular-nums group-data-[collapsible=icon]:hidden"
+          >
+            {units}
+          </span>
+        )}
       </SidebarMenuButton>
       <ProjectMenu
         org={org}
         project={project}
-        look={look}
         pinned={pinned}
         onTogglePin={onTogglePin}
+        sidebar
         side="right"
         align="start"
         onNavigate={close}
-        trigger={
-          <SidebarMenuAction
-            showOnHover
-            className="md:group-focus-within/menu-item:opacity-100! md:group-hover/menu-item:opacity-100! md:aria-expanded:opacity-100!"
-            aria-label={`Actions for ${project.name}`}
-          />
-        }
+        trigger={<SidebarMenuAction aria-label={`Actions for ${project.name}`} />}
       />
-      {/* ! overrides shadcn's md:opacity-0 regardless of Tailwind output order. */}
-      {units === undefined ? null : (
-        <SidebarMenuBadge className="max-md:right-8 md:group-focus-within/menu-item:opacity-0! md:group-hover/menu-item:opacity-0! md:group-has-[[aria-expanded=true]]/menu-item:opacity-0!">
-          {units}
-        </SidebarMenuBadge>
-      )}
     </SidebarMenuItem>
   );
 }
@@ -224,7 +228,7 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
   );
 }
 
-function ProjectNav({
+function OrganisationNav({
   org,
   person,
   route,
@@ -245,42 +249,50 @@ function ProjectNav({
   const [adding, setAdding] = useState(false);
   const current = projectOf(route);
   return (
-    <SidebarGroup className={DIVIDED}>
-      <SidebarGroupLabel>Projects</SidebarGroupLabel>
-      {create.allowed ? (
-        <Tooltip>
-          <TooltipTrigger
-            render={<SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />}
-          >
-            <Plus />
-          </TooltipTrigger>
-          <TooltipContent side="right">New project</TooltipContent>
-        </Tooltip>
-      ) : null}
-      <SidebarGroupContent>
-        <SidebarMenu>
-          {projects.map((project, index) => (
-            <ProjectItem
-              key={project.id}
-              org={org}
-              project={project}
-              units={counts[index]}
-              active={current === project.id}
-              look={lookOf(looks, project.id)}
-              pinned={pins.includes(project.id)}
-              onTogglePin={() => togglePin(person, project.id)}
-            />
-          ))}
-          {read.state === "empty" ? (
-            <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
-              No projects yet
-            </p>
+    <>
+      <SidebarGroup className={DIVIDED}>
+        <SidebarGroupLabel>
+          Projects
+          {create.allowed ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />
+                }
+              >
+                <Plus />
+              </TooltipTrigger>
+              <TooltipContent side="right">New project</TooltipContent>
+            </Tooltip>
           ) : null}
-          {read.state === "failed" ? <Unread what="projects" retry={read.retry} /> : null}
-        </SidebarMenu>
-      </SidebarGroupContent>
-      {adding ? <NewProjectDialog org={org} onClose={() => setAdding(false)} /> : null}
-    </SidebarGroup>
+        </SidebarGroupLabel>
+        <SidebarGroupContent>
+          <SidebarMenu>
+            {projects.map((project, index) => (
+              <ProjectItem
+                key={project.id}
+                org={org}
+                project={project}
+                units={counts[index]}
+                active={current === project.id}
+                look={lookOf(looks, project.id, project.name)}
+                pinned={pins.includes(project.id)}
+                onTogglePin={() => togglePin(person, project.id)}
+              />
+            ))}
+            {read.state === "empty" ? (
+              <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
+                No projects yet
+              </p>
+            ) : null}
+            {read.state === "failed" ? <Unread what="projects" retry={read.retry} /> : null}
+          </SidebarMenu>
+        </SidebarGroupContent>
+        {adding ? <NewProjectDialog org={org} onClose={() => setAdding(false)} /> : null}
+      </SidebarGroup>
+      {/* The project list determines the position of every organisation link. */}
+      {read.state === "loading" ? null : <OrgNav org={org} route={route} />}
+    </>
   );
 }
 
@@ -343,14 +355,12 @@ const PRESENCES: Readonly<Record<Liveness["state"], Presence>> = {
   offline: { tone: "danger", label: "Offline" },
 };
 
-/** `<username> · <dot> Live`: who is signed in, and whether the node's stream is live. */
-function PresenceLine({ name }: { readonly name: string }) {
+function PresenceLine() {
   const health = useQuery(healthzQuery);
   const live = useLiveness();
   const view = health.isError ? PRESENCES.offline : PRESENCES[live.state];
   return (
     <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-foreground/70">
-      <span className="truncate">{name}</span>
       <StatusDot tone={view.tone} className="size-1.5 shrink-0" />
       <span className="shrink-0">{view.label}</span>
     </span>
@@ -372,19 +382,126 @@ function Release() {
   );
 }
 
-/**
- * The one card at the bottom (variant 7C): the organisation and who is signed in. It opens the
- * organisation switcher, the node, the account and sign-out in one menu at the sidebar's width.
- */
-function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | null }) {
+function SidebarDropdown({
+  position,
+  label,
+  mark,
+  summary,
+  children,
+}: {
+  readonly position: "top" | "bottom";
+  readonly label: string;
+  readonly mark: ReactNode;
+  readonly summary: ReactNode;
+  readonly children: ReactNode;
+}) {
+  const { isMobile, state } = useSidebar();
+  const rail = state === "collapsed" && !isMobile;
+  const top = position === "top";
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem
+        className={cn(
+          "group-data-[state=expanded]:-mx-2",
+          top && "group-data-[collapsible=icon]:-mx-4",
+        )}
+      >
+        <DropdownMenu>
+          <DropdownMenuTrigger
+            render={
+              <SidebarMenuButton
+                size="lg"
+                tooltip={label}
+                aria-label={label}
+                className="bg-background/40 inset-ring inset-ring-sidebar-border aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
+              />
+            }
+          >
+            {mark}
+            <span className="grid min-w-0 flex-1 text-left leading-tight">{summary}</span>
+            <ChevronsUpDown className="ml-auto opacity-60 group-data-[collapsible=icon]:hidden" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent
+            side={rail ? "right" : top ? "bottom" : "top"}
+            align={rail && !top ? "end" : "start"}
+            sideOffset={6}
+            className={cn(
+              "any-pointer-coarse:[&_[data-slot=dropdown-menu-item]]:min-h-11",
+              rail && "w-60",
+            )}
+          >
+            {children}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}
+
+function OrgSwitcher({ org }: { readonly org: string | null }) {
   const read = remoteOf(useQuery(orgsQuery), (data) => data.organisations);
   const orgs = answered(read) ? read.data : [];
   const current = orgs.find((each) => each.id === org) ?? PLACEHOLDERS[read.state];
   const create = useCapability({ action: "org.create", targets: {} });
-  const signOut = useSignOut();
   const [adding, setAdding] = useState(false);
-  const { isMobile, state } = useSidebar();
-  const rail = state === "collapsed" && !isMobile;
+  const close = useClose();
+  return (
+    <>
+      <SidebarDropdown
+        position="top"
+        label={`Switch organisation, ${current.name}`}
+        mark={
+          current.id ? (
+            <OrgMark id={current.id} name={current.name} />
+          ) : (
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted">
+              <Building2 />
+            </span>
+          )
+        }
+        summary={<span className="truncate text-sm font-medium">{current.name}</span>}
+      >
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>Organisations</DropdownMenuLabel>
+          {orgs.map((each) => (
+            <OrgItem key={each.id} each={each} current={each.id === org} />
+          ))}
+          {read.state === "failed" ? (
+            <DropdownMenuItem onClick={read.retry}>Retry loading organisations</DropdownMenuItem>
+          ) : null}
+        </DropdownMenuGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          onClick={() => {
+            close();
+            navigate(paths.orgs);
+          }}
+        >
+          <Building2 />
+          All organisations
+        </DropdownMenuItem>
+        {create.allowed ? (
+          <DropdownMenuItem onClick={() => setAdding(true)}>
+            <Plus />
+            New organisation
+          </DropdownMenuItem>
+        ) : null}
+      </SidebarDropdown>
+      {adding ? (
+        <NewOrgDialog
+          onCreated={(made) => {
+            close();
+            navigate(paths.home(made.id));
+          }}
+          onClose={() => setAdding(false)}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
+  const signOut = useSignOut();
   const close = useClose();
   const go = (to: string) => {
     close();
@@ -394,87 +511,45 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
   const node = holdsOnNode(me, "node", "read");
   const people = holdsOnNode(me, "access", "read");
   return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            render={
-              <SidebarMenuButton
-                size="lg"
-                tooltip={current.name}
-                aria-label={`${current.name} as ${name}: organisations, node and account`}
-                className="border border-sidebar-border bg-background/40 group-data-[collapsible=icon]:border-transparent group-data-[collapsible=icon]:bg-transparent aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
-              />
-            }
-          >
-            <OrgMark id={current.id} name={current.name} />
-            <span className="grid min-w-0 flex-1 text-left leading-tight">
-              <span className="truncate text-sm font-medium">{current.name}</span>
-              <PresenceLine name={name} />
-            </span>
-            <ChevronsUpDown className="ml-auto opacity-60" />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent
-            side={rail ? "right" : "top"}
-            align={rail ? "end" : "start"}
-            sideOffset={6}
-            className={rail ? "w-60" : undefined}
-          >
-            <DropdownMenuGroup>
-              <DropdownMenuLabel>Organisations</DropdownMenuLabel>
-              {orgs.map((each) => (
-                <OrgItem key={each.id} each={each} current={each.id === org} />
-              ))}
-              <DropdownMenuItem onClick={() => go(paths.orgs)}>
-                <Building2 />
-                All organisations
-              </DropdownMenuItem>
-              {create.allowed ? (
-                <DropdownMenuItem onClick={() => setAdding(true)}>
-                  <Plus />
-                  New organisation
-                </DropdownMenuItem>
-              ) : null}
-            </DropdownMenuGroup>
-            {node || people ? (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onClick={() => go(node ? paths.node() : paths.node("people"))}>
-                  <Activity />
-                  Node
-                </DropdownMenuItem>
-              </>
-            ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => go(paths.account)}>
-              <KeyRound />
-              Account & tokens
-            </DropdownMenuItem>
-            <DropdownMenuItem
-              closeOnClick={false}
-              disabled={signOut.isPending}
-              onClick={() => signOut.mutate()}
-            >
-              <span className="relative grid place-items-center">
-                <LogOut className={cn(signOut.isPending && "animate-grace-out")} />
-                {signOut.isPending ? <Spinner className="absolute" /> : null}
-              </span>
-              {signOut.isPending ? "Signing out…" : "Sign out"}
-            </DropdownMenuItem>
-            <Release />
-          </DropdownMenuContent>
-        </DropdownMenu>
-        {adding ? (
-          <NewOrgDialog
-            onCreated={(made) => {
-              close();
-              navigate(paths.home(made.id));
-            }}
-            onClose={() => setAdding(false)}
-          />
-        ) : null}
-      </SidebarMenuItem>
-    </SidebarMenu>
+    <SidebarDropdown
+      position="bottom"
+      label={`Account menu, ${name}`}
+      mark={
+        <Avatar aria-hidden>
+          <AvatarFallback className="font-semibold">{name.charAt(0).toUpperCase()}</AvatarFallback>
+        </Avatar>
+      }
+      summary={
+        <>
+          <span className="truncate text-sm font-medium">{name}</span>
+          <PresenceLine />
+        </>
+      }
+    >
+      <DropdownMenuItem onClick={() => go(paths.account)}>
+        <KeyRound />
+        Account & tokens
+      </DropdownMenuItem>
+      {node || people ? (
+        <DropdownMenuItem onClick={() => go(node ? paths.node() : paths.node("people"))}>
+          <Server />
+          Node
+        </DropdownMenuItem>
+      ) : null}
+      <DropdownMenuSeparator />
+      <DropdownMenuItem
+        closeOnClick={false}
+        disabled={signOut.isPending}
+        onClick={() => signOut.mutate()}
+      >
+        <span className="relative grid place-items-center">
+          <LogOut className={cn(signOut.isPending && "animate-grace-out")} />
+          {signOut.isPending ? <Spinner className="absolute" /> : null}
+        </span>
+        {signOut.isPending ? "Signing out…" : "Sign out"}
+      </DropdownMenuItem>
+      <Release />
+    </SidebarDropdown>
   );
 }
 
@@ -485,6 +560,31 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
     <SidebarContent ref={list.watch} onScroll={list.onScroll} className={list.fade}>
       <div className="flex min-h-full flex-col">{children}</div>
     </SidebarContent>
+  );
+}
+
+/** Reads the last check made by the node. Opening the sidebar never starts an update or a check. */
+function UpdateLink() {
+  const close = useClose();
+  const status = useQuery({ ...systemUpdateQuery, staleTime: 60_000, refetchInterval: 300_000 });
+  if (!status.data || status.isError) return null;
+  const release = offeredRelease(status.data);
+  if (!release) return null;
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          tooltip={`Update to ${release.version}`}
+          render={<Link to={paths.node("system")} onClick={close} />}
+        >
+          <ArrowUpCircle className="text-brand" />
+          <span className="truncate">Update available</span>
+          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground">
+            {release.version}
+          </span>
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
   );
 }
 
@@ -502,9 +602,16 @@ export function Sidebar({
     <Frame variant="inset" collapsible="icon">
       {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
       <SidebarHeader>
-        <div className="flex h-8 items-center pl-1">
-          <AllocoLogo open={isMobile || state === "expanded"} />
-        </div>
+        {isMobile ? (
+          <ThemeMenu>
+            <AllocoLogo open className="[&_svg]:size-full!" />
+          </ThemeMenu>
+        ) : (
+          <div className="flex h-8 items-center pl-1">
+            <AllocoLogo open={state === "expanded"} />
+          </div>
+        )}
+        <OrgSwitcher org={org} />
       </SidebarHeader>
       <NavScroll>
         <SidebarGroup>
@@ -513,33 +620,33 @@ export function Sidebar({
               {org === null ? null : (
                 <NavItem
                   to={paths.home(org)}
-                  icon={House}
-                  label="Home"
+                  icon={Layers}
+                  label="Fleet"
                   active={route.page === "home" || route.page === "root"}
                 />
               )}
               {org === null ? null : (
                 <NavItem
                   to={paths.history(org)}
-                  icon={History}
+                  icon={Activity}
                   label="Activity"
                   active={route.page === "history"}
                 />
               )}
               <NavItem
                 to={paths.recipes}
-                icon={ScrollText}
+                icon={BookOpen}
                 label="Recipes"
                 active={route.page === "recipes" || route.page === "recipe"}
               />
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {org === null ? null : <ProjectNav org={org} person={me.person.id} route={route} />}
-        {org === null ? null : <OrgNav org={org} route={route} />}
+        {org === null ? null : <OrganisationNav org={org} person={me.person.id} route={route} />}
       </NavScroll>
       <SidebarFooter>
-        <ContextCard me={me} org={org} />
+        {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}
+        <AccountMenu me={me} />
       </SidebarFooter>
     </Frame>
   );

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { ALLOWED } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { DomainDiagnostics } from "./DomainDiagnostics.tsx";
 
@@ -60,26 +61,12 @@ const domain: Schemas["HttpDomain"] = {
   updatedAt: "2026-12-09T09:00:00Z",
 };
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
 const mount = async (admin: boolean, shown: Schemas["HttpDomain"] = domain) => {
   const sent: Array<string> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map(() =>
-          admin
-            ? { status: "allow", reason: null, missing: [], extendUrl: null }
-            : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
-        ),
-      });
+      return answerChecks(request, () => admin);
     }
     if (path === "/v1/node") {
       return json({ cursor: "c1", node: { name: "xn4", addresses: ["203.0.113.24"] } });
@@ -156,16 +143,16 @@ describe("DomainDiagnostics", () => {
     await admin.unmount();
   });
 
-  it("folds the records away once the domain is verified", async () => {
+  it("shows checks without asking for another TXT record once verified", async () => {
     const view = await mount(false, {
       ...domain,
       verification: { ...domain.verification, verifiedAt: "2026-12-09T10:05:00Z", method: "txt" },
-      lastCheck:
-        domain.lastCheck === null ? null : { ...domain.lastCheck, warnings: [], checks: [] },
+      lastCheck: domain.lastCheck === null ? null : { ...domain.lastCheck, warnings: [] },
     });
     expect(view.host.textContent).toContain("Verified");
     expect(view.host.textContent).toContain("TXT record");
-    expect(view.host.querySelector("table")).toBeNull();
+    expect(view.host.querySelector("table")).not.toBeNull();
+    expect(view.host.textContent).not.toContain("TXT record to add");
     expect(view.button("Skip verification…")).toBeUndefined();
     await view.unmount();
   });

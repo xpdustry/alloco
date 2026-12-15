@@ -2,6 +2,7 @@ import { Access, Ids } from "@alloco/contract";
 import { TokenExtension } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -29,6 +30,20 @@ const grantsText = (grants: ReadonlyArray<Access.TokenGrant>) =>
 
 const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
   `minted ${created.token.id} (${created.token.name}): ${grantsText(created.token.grants)}`,
+  created.token.expiresAt === null
+    ? "Never expires. Revoke this token when you stop using it."
+    : `expires ${Render.when(created.token.expiresAt)}`,
+  ...(created.token.grants.some(
+    (grant) =>
+      grant.scope === Access.NODE_SCOPE &&
+      ("roleId" in grant
+        ? Access.BUILT_IN_ROLES.some(
+            (role) => role.id === grant.roleId && role.levels.node !== "none",
+          )
+        : grant.category === "node"),
+  )
+    ? []
+    : ["Node health requires node:read, directly or through a role."]),
   `secret (shown once): ${created.secret}`,
 ]);
 
@@ -99,21 +114,29 @@ const tokensMint = Command.make(
     grants: grantsFlag(1, "What the token may do, within what you hold"),
     expiresAt: Flag.String("expires-at").pipe(
       Flag.withMetavar("ISO"),
-      Flag.withDescription("Expiration timestamp in ISO-8601 UTC"),
+      Flag.withDescription("Expiration timestamp in ISO-8601 UTC (default 30 days)"),
       Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString)),
       Flag.optional,
+    ),
+    never: Flag.Boolean("never").pipe(
+      Flag.withDescription("Keep the token valid until explicitly revoked"),
+      Flag.withDefault(false),
     ),
     store: Flag.Boolean("store").pipe(
       Flag.withDescription("Save the new token as the local CLI credential"),
       Flag.withDefault(false),
     ),
   },
-  ({ name, grants, expiresAt, store }) =>
+  ({ name, grants, expiresAt, never, store }) =>
     Effect.gen(function* () {
+      if (never && Option.isSome(expiresAt))
+        return yield* usage("choose either --never or --expires-at");
+      const now = yield* DateTime.now;
+      const expiry = Option.getOrElse(expiresAt, () => DateTime.add(now, { days: 30 }));
       const connection = yield* Credentials.resolve;
       const created = yield* Calls.send((api) =>
         api.access.mintToken({
-          payload: { name, grants, ...Args.some("expiresAt", expiresAt) },
+          payload: { name, grants, ...(never ? {} : { expiresAt: expiry }) },
         }),
       );
       if (store) {

@@ -31,19 +31,12 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 import * as Stream from "effect/Stream";
 
-import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
-import type { Forbidden } from "#access/Errors.ts";
+import { Authorizer } from "#access/Authorizer.ts";
 import type { Check } from "#access/Policy.ts";
 import { actorKey, type Principal } from "#access/PrincipalLoader.ts";
 import { BackupStore } from "#backup-store/BackupStore.ts";
 import { type Destination, digester } from "#backup-store/Destination.ts";
-import {
-  BackupCorrupt,
-  type BackupDestinationInvalid,
-  type BackupNotFound,
-  type BackupStoreError,
-} from "#backup-store/Errors.ts";
-import type { OperationBusy } from "#ops/Errors.ts";
+import { BackupCorrupt } from "#backup-store/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner, type Submission } from "#ops/OperationRunner.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -69,8 +62,8 @@ import {
   writersOf,
 } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
-import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
-import { type StoreFailure, NotFound, Conflict, Invalid } from "#store/Errors.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import * as Codecs from "#worker/contained/Codecs.ts";
@@ -86,172 +79,7 @@ import {
 import { DEFAULT_BACKUPS_DIR, NODE_LOCAL, resolver, StoredDestination } from "./BackupTargets.ts";
 import { UploadTooLarge } from "./Errors.ts";
 
-interface BackupRecord {
-  readonly id: Ids.BackupId;
-  readonly projectId: Ids.ProjectId;
-  readonly policyId: Ids.BackupPolicyId | null;
-  readonly kind: BackupKind;
-  /** The volume and its name at backup time; it may have been deleted since. */
-  readonly volume: { readonly id: Ids.VolumeId; readonly name: string };
-  readonly destination: StoredDestination;
-  readonly state: typeof BackupState.Type;
-  readonly sizeBytes: number | null;
-  readonly sha256: string | null;
-  /** Whether the archive includes the volume's managed files, rendered secrets included. */
-  readonly includesManagedFiles: boolean;
-  readonly format: Wire.ArchiveFormat | null;
-  readonly createdAt: DateTime.Utc;
-  readonly finishedAt: DateTime.Utc | null;
-  /** When an export or upload is deleted. */
-  readonly expiresAt: DateTime.Utc | null;
-}
-
-/** A finished backup's archive, streamed from its destination and verified while streaming. */
-interface Archive {
-  /** `tar.zst`, or `tar` for a backup from before backups were compressed. */
-  readonly format: Wire.ArchiveFormat;
-  readonly sizeBytes: number;
-  readonly sha256: string;
-  readonly bytes: Stream.Stream<
-    Uint8Array,
-    BackupStoreError | BackupDestinationInvalid | BackupNotFound | BackupCorrupt
-  >;
-}
-
-type SubmitFailure = RunFailure<OperationBusy | Conflict> | NotFound | StoreFailure;
-
-type UploadFailure =
-  | RunFailure<Conflict | NotFound>
-  | NotFound
-  | Conflict
-  | Invalid
-  | UploadTooLarge
-  | BackupStoreError
-  | BackupDestinationInvalid
-  | StoreFailure
-  | CommitFailure;
-
-type ResolveFailure = Effect.Error<ReturnType<Effect.Success<typeof resolver>>>;
-
-type DeleteFailure =
-  | RunFailure<NotFound | Conflict>
-  | NotFound
-  | ResolveFailure
-  | BackupStoreError
-  | BackupDestinationInvalid
-  | StoreFailure
-  | CommitFailure;
-
-type DownloadFailure =
-  | ReadFailure<Forbidden | NotFound>
-  | NotFound
-  | Conflict
-  | ResolveFailure
-  | BackupStoreError
-  | BackupDestinationInvalid
-  | StoreFailure;
-
-interface Shape {
-  readonly list: (
-    principal: Principal,
-    project: Ids.ProjectId,
-  ) => Effect.Effect<Seen<ReadonlyArray<BackupRecord>>, ReadFailure<Forbidden | NotFound>>;
-  readonly get: (
-    principal: Principal,
-    backup: Ids.BackupId,
-  ) => Effect.Effect<Seen<BackupRecord>, ReadFailure<Forbidden | NotFound>>;
-  /**
-   * The checks for restoring `backup`, read before anything else about it: `volume.restore` on
-   * the destination volume (`target`, else the backed-up volume).
-   */
-  readonly restoreChecks: (
-    backup: Ids.BackupId,
-    target?: Ids.VolumeId,
-  ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Access.Check>, NotFound | StoreFailure>;
-  /**
-   * Claims the backup, removes the archive from its destination, then deletes the record. If the
-   * removal fails, the record stays `deleting` and the next sweep finishes it.
-   */
-  readonly delete: (
-    principal: Principal,
-    backup: Ids.BackupId,
-  ) => Effect.Effect<void, DeleteFailure>;
-  /** Streams a finished backup's archive to a caller who may restore it into its project. */
-  readonly download: (
-    principal: Principal,
-    backup: Ids.BackupId,
-  ) => Effect.Effect<Archive, DownloadFailure>;
-  /**
-   * A manual backup of one volume, quiescing its writers, kept until someone deletes it; or an
-   * export, a copy without managed files kept on this node for its download until it expires.
-   */
-  readonly backup: (
-    principal: Principal,
-    volume: Ids.VolumeId,
-    kind?: "manual" | "export",
-  ) => Effect.Effect<
-    { readonly operationId: Ids.OperationId; readonly backupId: Ids.BackupId },
-    SubmitFailure
-  >;
-  /** A scheduled backup run by the policy scheduler; its policy prunes it. */
-  readonly scheduled: (
-    volume: Ids.VolumeId,
-  ) => Effect.Effect<
-    Ids.OperationId,
-    OperationBusy | Conflict | CommitFailure | NotFound | StoreFailure
-  >;
-  /**
-   * Retention hook: for failed backups that ended before `before`, removes their partial archive,
-   * then their record. A backup whose archive cannot be removed now is kept for the next pass.
-   */
-  readonly expireFailed: (before: number) => Effect.Effect<number, StoreFailure>;
-  /**
-   * Replaces a volume's contents with the backup in place, after taking a safety backup. The
-   * target is the backed-up volume, or `volumeId` in the same project; a volume no server has
-   * mounted yet is prepared first.
-   */
-  readonly restore: (
-    principal: Principal,
-    backup: Ids.BackupId,
-    input: { readonly keepStopped: boolean; readonly volumeId?: Ids.VolumeId | undefined },
-  ) => Effect.Effect<Ids.OperationId, SubmitFailure | NotFound | Conflict>;
-  /**
-   * Level-triggered cleanup: finishes every claimed deletion and deletes failed and safety backups
-   * beyond each volume's retention. Failures are retried on the next pass.
-   */
-  readonly settle: Effect.Effect<ReadonlyArray<Ids.BackupId>, StoreFailure>;
-  /**
-   * Finishes deleting `backups`, which were claimed elsewhere (a volume deletion claims all its
-   * backups). Failures stay `deleting` for the next sweep. Returns the ids it finished.
-   */
-  readonly finishDeletions: (
-    backups: ReadonlyArray<Ids.BackupId>,
-  ) => Effect.Effect<ReadonlyArray<Ids.BackupId>, StoreFailure>;
-  /**
-   * Lists every destination that holds finished backups. A record whose archive is gone becomes
-   * `missing`; one whose archive reappeared becomes `done` again. Then sweeps leftovers of
-   * interrupted uploads. A destination that cannot be listed changes nothing.
-   */
-  readonly checkArchives: Effect.Effect<
-    { readonly missing: ReadonlyArray<Ids.BackupId>; readonly found: ReadonlyArray<Ids.BackupId> },
-    StoreFailure | CommitFailure
-  >;
-  /**
-   * At boot, before anything else runs: removes every upload still marked arriving, archive and
-   * record. No request can be sending one then, so none will finish.
-   */
-  readonly dropUnfinishedUploads: Effect.Effect<number, StoreFailure | CommitFailure>;
-  /** Stores an archive someone sent for `volume` as an `uploaded` backup, to restore from. */
-  readonly upload: (
-    principal: Principal,
-    volume: Ids.VolumeId,
-    input: {
-      /** `Content-Length`: required, so the room can be reserved before the archive arrives. */
-      readonly declaredBytes: number | undefined;
-      readonly body: Stream.Stream<Uint8Array, Conflict>;
-    },
-  ) => Effect.Effect<BackupRecord, UploadFailure>;
-}
+type Shape = Effect.Success<ReturnType<typeof make>>;
 
 export class Backups extends Context.Service<Backups, Shape>()("alloco/lifecycle/Backups") {}
 
@@ -274,7 +102,6 @@ const Row = Schema.Struct({
   expires_at: Schema.NullOr(Schema.Int),
 });
 type Row = typeof Row.Type;
-const PolicyIdRow = Schema.Struct({ backup_policy_id: Schema.NullOr(Ids.BackupPolicyId) });
 const StateRow = Schema.Struct({ state: BackupState });
 
 const OrgRow = Schema.Struct({ organisation_id: Ids.OrgId });
@@ -286,7 +113,7 @@ const SweptRow = Schema.Struct({
 });
 type SweptRow = typeof SweptRow.Type;
 
-const recordOf = (row: Row): BackupRecord => ({
+const recordOf = (row: Row): Wire.Backup => ({
   id: row.id,
   projectId: row.project_id,
   policyId: row.backup_policy_id,
@@ -408,24 +235,16 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   kind: BackupKind,
   workerImage: string,
 ) {
-  const sql = yield* SqlClient.SqlClient;
   const volume = yield* fetchVolume(volumeId);
-  const [row] = yield* sql`SELECT backup_policy_id FROM volume WHERE id = ${volumeId}`.pipe(
-    Rows.all(PolicyIdRow),
-  );
-  // An export is a copy for download, not a backup of record: it stays on this node.
-  const policyId = kind === "export" ? null : (row?.backup_policy_id ?? null);
+  // Exports stay on this node even if the volume's backup policy points elsewhere.
+  const policyId = kind === "export" ? null : volume.backupPolicyId;
   const policy =
     policyId === null
-      ? Option.none()
+      ? null
       : yield* fetchPolicy(policyId).pipe(
-          Effect.asSome,
-          Effect.catchTags({ NotFound: () => Effect.succeedNone }),
+          Effect.catchTags({ NotFound: () => Effect.succeed(null) }),
         );
-  const destination = Option.match(policy, {
-    onNone: () => NODE_LOCAL,
-    onSome: (found) => found.destination,
-  });
+  const destination = policy?.destination ?? NODE_LOCAL;
   const backupId = yield* Ids.make("bak");
   const steps: ReadonlyArray<Steps.StepDefinition> = [
     { tag: STEPS.copy, input: { volumeId, backupId, kind, workerImage } },
@@ -435,7 +254,7 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
         volumeId,
         backupId,
         kind,
-        policyId: Option.isSome(policy) ? policyId : null,
+        policyId: policy?.id ?? null,
         destination,
       },
     },
@@ -684,7 +503,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         );
         const writers = yield* writersOf(volumeId);
         const units = Arr.dedupe(Arr.map(writers, (writer) => writer.unitId));
-        const submission: Submission<Conflict> = {
+        const submission = {
           kind: "volume.backup",
           scope: Access.projectScope(volume.projectId),
           steps,
@@ -704,7 +523,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
               refuseIfDestinationGone(destination),
               refuseIfMountersChanged(volumeId, units, writersOf),
             ),
-        };
+        } satisfies Submission<Conflict>;
         return {
           scope: Access.projectScope(volume.projectId),
           submission,
@@ -716,7 +535,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     );
   });
 
-  const list: Shape["list"] = (principal, project) =>
+  const list = (principal: Principal, project: Ids.ProjectId) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("backup.list", { scope: Access.projectScope(project) }),
@@ -727,7 +546,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       ),
     );
 
-  const get: Shape["get"] = (principal, backup) =>
+  const get = (principal: Principal, backup: Ids.BackupId) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const row = yield* rowOf(backup);
@@ -736,7 +555,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       }),
     );
 
-  const restoreChecks: Shape["restoreChecks"] = (backup, target) =>
+  const restoreChecks = (backup: Ids.BackupId, target?: Ids.VolumeId) =>
     readDb.read(
       // Also checks the backup itself: a backup in a project the caller cannot see is not found,
       // whatever target volume they name.
@@ -761,7 +580,11 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       ),
     );
 
-  const remove: Shape["delete"] = Effect.fn("Backups.delete")(function* (principal, backup) {
+  /** Claim the deletion before removing bytes. A failed removal stays `deleting` for the sweep. */
+  const remove = Effect.fn("Backups.delete")(function* (
+    principal: Principal,
+    backup: Ids.BackupId,
+  ) {
     const { row, org } = yield* owned(backup);
     yield* authorizer.run(
       principal,
@@ -789,7 +612,10 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     yield* deletion.finish(commits.commit, row, org, backupsDir);
   });
 
-  const download: Shape["download"] = Effect.fn("Backups.download")(function* (principal, backup) {
+  const download = Effect.fn("Backups.download")(function* (
+    principal: Principal,
+    backup: Ids.BackupId,
+  ) {
     const { row, org } = yield* owned(backup);
     yield* authorizer.read(principal, (viewer) =>
       Effect.andThen(
@@ -852,10 +678,10 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     return { format: row.format, sizeBytes, sha256, bytes };
   });
 
-  const backup: Shape["backup"] = Effect.fn("Backups.backup")(function* (
-    principal,
-    volumeId,
-    kind = "manual",
+  const backup = Effect.fn("Backups.backup")(function* (
+    principal: Principal,
+    volumeId: Ids.VolumeId,
+    kind: "manual" | "export" = "manual",
   ) {
     const { scope, submission, destination, backupId, volume } = yield* backupSubmission(
       volumeId,
@@ -865,7 +691,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     // space.
     yield* admitted(principal, [
       { action: "backup.create", targets: { scope } },
-      ...(submission.requiredChecks ?? []),
+      ...submission.requiredChecks,
     ]);
     if (volume.allocation === null || !isPrepared(volume.allocation.preparation)) {
       return yield* Conflict.make({
@@ -887,17 +713,14 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         ? submission
         : {
             ...submission,
-            beforeInsert: (actor, operation) =>
-              Effect.andThen(
-                submission.beforeInsert?.(actor, operation) ?? Effect.void,
-                refuseManualPastLimit(volumeId),
-              ),
+            beforeInsert: () =>
+              Effect.andThen(submission.beforeInsert(), refuseManualPastLimit(volumeId)),
           },
     );
     return { operationId, backupId };
   });
 
-  const scheduled: Shape["scheduled"] = Effect.fn("Backups.scheduled")(function* (volumeId) {
+  const scheduled = Effect.fn("Backups.scheduled")(function* (volumeId: Ids.VolumeId) {
     const { scope, submission, destination } = yield* backupSubmission(volumeId, "scheduled");
     yield* refuseWithoutRoom("this backup", volumeId, destination, 0);
     return yield* operationRunner.submitSystem(
@@ -908,50 +731,52 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     );
   });
 
-  const restore: Shape["restore"] = Effect.fn("Backups.restore")(
-    function* (principal, backupId, input) {
-      const checks = yield* restoreChecks(backupId, input.volumeId);
-      yield* admitted(principal, checks);
-      const { volume, steps, units, archiveBytes, safetyDestination, reveal, fresh, uploaded } =
-        yield* readDb.read(
-          restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
-        );
-      yield* refuseLargerThan(volume, archiveBytes);
-      yield* refuseWithoutRoom("this restore", volume.id, safetyDestination, archiveBytes);
-      return yield* operationRunner.submit(
-        principal,
-        "volume.restore",
-        { volume: volume.id },
-        {
-          kind: "volume.restore",
-          scope: Access.projectScope(volume.projectId),
-          steps,
-          locks: [Locks.volumeLock(volume.id), ...Arr.map(units, Locks.unitLock)],
-          refs: { volumeId: volume.id, sourceBackupId: backupId },
-          input: { volumeId: volume.id, backupId, keepStopped: input.keepStopped },
-          requiredChecks: reveal,
-          ...(uploaded
-            ? {
-                history: {
-                  verb: "volume.import",
-                  detail: { volumeId: volume.id, volume: volume.name },
-                },
-              }
-            : {}),
-          beforeInsert: () =>
-            Effect.all(
-              [
-                refuseUnlessFinished(backupId),
-                refuseIfDestinationGone(safetyDestination),
-                refuseIfMountersChanged(volume.id, units, affectedMountersOf),
-                refuseIfPreparedSince(volume, fresh),
-              ],
-              { concurrency: 1, discard: true },
-            ),
-        },
+  const restore = Effect.fn("Backups.restore")(function* (
+    principal: Principal,
+    backupId: Ids.BackupId,
+    input: { readonly keepStopped: boolean; readonly volumeId?: Ids.VolumeId | undefined },
+  ) {
+    const checks = yield* restoreChecks(backupId, input.volumeId);
+    yield* admitted(principal, checks);
+    const { volume, steps, units, archiveBytes, safetyDestination, reveal, fresh, uploaded } =
+      yield* readDb.read(
+        restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
       );
-    },
-  );
+    yield* refuseLargerThan(volume, archiveBytes);
+    yield* refuseWithoutRoom("this restore", volume.id, safetyDestination, archiveBytes);
+    return yield* operationRunner.submit(
+      principal,
+      "volume.restore",
+      { volume: volume.id },
+      {
+        kind: "volume.restore",
+        scope: Access.projectScope(volume.projectId),
+        steps,
+        locks: [Locks.volumeLock(volume.id), ...Arr.map(units, Locks.unitLock)],
+        refs: { volumeId: volume.id, sourceBackupId: backupId },
+        input: { volumeId: volume.id, backupId, keepStopped: input.keepStopped },
+        requiredChecks: reveal,
+        ...(uploaded
+          ? {
+              history: {
+                verb: "volume.import",
+                detail: { volumeId: volume.id, volume: volume.name },
+              },
+            }
+          : {}),
+        beforeInsert: () =>
+          Effect.all(
+            [
+              refuseUnlessFinished(backupId),
+              refuseIfDestinationGone(safetyDestination),
+              refuseIfMountersChanged(volume.id, units, affectedMountersOf),
+              refuseIfPreparedSince(volume, fresh),
+            ],
+            { concurrency: 1, discard: true },
+          ),
+      },
+    );
+  });
 
   const deleteSwept = (row: SweptRow) =>
     row.state === "deleting"
@@ -971,7 +796,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       ),
     );
 
-  const settle: Shape["settle"] = Effect.gen(function* () {
+  const settle = Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     const [claimed, safety, expired] = yield* readDb.read(
       Effect.all(
@@ -996,7 +821,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     return Arr.getSomes(deleted);
   }).pipe(Effect.withSpan("Backups.settle"));
 
-  const expireFailed: Shape["expireFailed"] = (before) =>
+  /** Drop partial archives before forgetting failed backups. Retry failed removals next pass. */
+  const expireFailed = (before: number) =>
     readDb
       .read(
         sweptRows(
@@ -1009,7 +835,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         Effect.withSpan("Backups.expireFailed"),
       );
 
-  const finishDeletions: Shape["finishDeletions"] = (ids) =>
+  /** Finish deletions claimed by a volume deletion, returning the ids removed. */
+  const finishDeletions = (ids: ReadonlyArray<Ids.BackupId>) =>
     ids.length === 0
       ? Effect.succeed([])
       : Effect.gen(function* () {
@@ -1068,7 +895,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     }
   });
 
-  const checkArchives: Shape["checkArchives"] = Effect.gen(function* () {
+  /** Reconcile finished and missing records. Skip destinations that failed to list. */
+  const checkArchives = Effect.gen(function* () {
     const rows = yield* readDb.read(sweptRows((sql) => sql`b.state IN ('done', 'missing')`));
     const groups = Arr.groupBy(rows, destinationKey);
     const missing: Array<SweptRow> = [];
@@ -1138,7 +966,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     );
   }).pipe(Effect.withSpan("Backups.checkArchives"));
 
-  const dropUnfinishedUploads: Shape["dropUnfinishedUploads"] = Effect.gen(function* () {
+  /** Run at boot, before a new upload can be mistaken for an interrupted one. */
+  const dropUnfinishedUploads = Effect.gen(function* () {
     const rows = yield* readDb.read(
       sweptRows((sql) => sql`b.kind = 'uploaded' AND b.state = 'running'`),
     );
@@ -1169,65 +998,71 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
 
   const local: Destination = { kind: "local", root: backupsDir };
 
-  const upload: Shape["upload"] = Effect.fn("Backups.upload")(
-    function* (principal, volumeId, input) {
-      yield* admitted(principal, [{ action: "volume.restore", targets: { volume: volumeId } }]);
-      const declared = input.declaredBytes;
-      if (declared === undefined) {
-        return yield* Invalid.make({
-          code: "length_required",
-          detail: "Send the archive's size as Content-Length.",
-        });
-      }
-      const volume = yield* readDb.read(fetchVolume(volumeId));
-      yield* restorableInto(volume, volume.projectId);
-      const fits = archiveRoomOf(volume);
-      const limit = Math.min(fits, Retention.UPLOAD_MAX_BYTES);
-      if (declared > limit) {
-        return yield* UploadTooLarge.make({
-          limitBytes: limit,
-          detail:
-            limit === fits
-              ? `${volume.name} holds at most ${Bytes.format(volume.capBytes)}; the archive is ${Bytes.format(declared)}.`
-              : `An upload takes at most ${Bytes.format(Retention.UPLOAD_MAX_BYTES)}; the archive is ${Bytes.format(declared)}.`,
-        });
-      }
-      const backupId = yield* Ids.make("bak");
-      const key = `${volume.id}/${backupId}.upload`;
-      const head = new Uint8Array(HEAD_BYTES);
-      let headBytes = 0;
-      const keepHead = (chunk: Uint8Array) =>
-        Effect.sync(() => {
-          const take = Math.min(HEAD_BYTES - headBytes, chunk.byteLength);
-          if (take <= 0) return;
-          head.set(chunk.subarray(0, take), headBytes);
-          headBytes += take;
-        });
-      const arrive = authorizer.run(
-        principal,
-        "volume.restore",
-        { volume: volume.id },
-        Effect.fn("Backups.arrive")(function* (proof) {
-          const sql = yield* SqlClient.SqlClient;
-          const now = yield* Clock.currentTimeMillis;
-          const arriving = yield* sql`
+  const upload = Effect.fn("Backups.upload")(function* (
+    principal: Principal,
+    volumeId: Ids.VolumeId,
+    input: {
+      readonly declaredBytes: number | undefined;
+      readonly body: Stream.Stream<Uint8Array, Conflict>;
+    },
+  ) {
+    yield* admitted(principal, [{ action: "volume.restore", targets: { volume: volumeId } }]);
+    const declared = input.declaredBytes;
+    if (declared === undefined) {
+      return yield* Invalid.make({
+        code: "length_required",
+        detail: "Send the archive's size as Content-Length.",
+      });
+    }
+    const volume = yield* readDb.read(fetchVolume(volumeId));
+    yield* restorableInto(volume, volume.projectId);
+    const fits = archiveRoomOf(volume);
+    const limit = Math.min(fits, Retention.UPLOAD_MAX_BYTES);
+    if (declared > limit) {
+      return yield* UploadTooLarge.make({
+        limitBytes: limit,
+        detail:
+          limit === fits
+            ? `${volume.name} holds at most ${Bytes.format(volume.capBytes)}; the archive is ${Bytes.format(declared)}.`
+            : `An upload takes at most ${Bytes.format(Retention.UPLOAD_MAX_BYTES)}; the archive is ${Bytes.format(declared)}.`,
+      });
+    }
+    const backupId = yield* Ids.make("bak");
+    const key = `${volume.id}/${backupId}.upload`;
+    const head = new Uint8Array(HEAD_BYTES);
+    let headBytes = 0;
+    const keepHead = (chunk: Uint8Array) =>
+      Effect.sync(() => {
+        const take = Math.min(HEAD_BYTES - headBytes, chunk.byteLength);
+        if (take <= 0) return;
+        head.set(chunk.subarray(0, take), headBytes);
+        headBytes += take;
+      });
+    const arrive = authorizer.run(
+      principal,
+      "volume.restore",
+      { volume: volume.id },
+      Effect.fn("Backups.arrive")(function* (proof) {
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* Clock.currentTimeMillis;
+        const arriving = yield* sql`
           SELECT count(*) AS count FROM backup
           WHERE volume_id = ${volume.id} AND kind = 'uploaded' AND state = 'running'
         `.pipe(Rows.count);
-          if (arriving > 0) {
-            return yield* Conflict.make({
-              code: "upload_in_progress",
-              detail: `An archive is already arriving for ${volume.name}. Wait for it, or cancel it, first.`,
-            });
-          }
-          // A volume keeps only its latest upload.
-          yield* sql`
+        if (arriving > 0) {
+          return yield* Conflict.make({
+            code: "upload_in_progress",
+            detail: `An archive is already arriving for ${volume.name}. Wait for it, or cancel it, first.`,
+          });
+        }
+        // A volume keeps only its latest upload.
+        yield* sql`
           UPDATE backup SET expires_at = ${now}
           WHERE volume_id = ${volume.id} AND kind = 'uploaded' AND expires_at > ${now}
         `;
-          const destination = yield* Effect.orDie(encodeDestination(NODE_LOCAL));
-          const seq = yield* takeCaptureSeq;
-          yield* sql`
+        const destination = yield* Effect.orDie(encodeDestination(NODE_LOCAL));
+        const seq = yield* takeCaptureSeq;
+        yield* sql`
           INSERT INTO backup
             (id, project_id, volume_id, volume_name, destination_json, kind, object_key, state,
               size_bytes, managed_files, seq, created_at, uploaded_by, expires_at)
@@ -1235,86 +1070,85 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
             ${destination}, 'uploaded', ${key}, 'running', ${declared}, 0, ${seq}, ${now},
             ${actorKey(proof.actor)}, ${now + UPLOAD_KEPT_MS})
         `;
-          return {
-            result: undefined,
-            events: [backupChanged(volume.projectId, backupId, "running", declared, now)],
-          };
-        }),
-      );
-      const arrived = (written: { readonly bytes: number; readonly sha256: string }) =>
-        commits.commit(
-          Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            const now = yield* Clock.currentTimeMillis;
-            const format = FORMATS[Codecs.sniff(Buffer.from(head.subarray(0, headBytes)))];
-            yield* sql`
+        return {
+          result: undefined,
+          events: [backupChanged(volume.projectId, backupId, "running", declared, now)],
+        };
+      }),
+    );
+    const arrived = (written: { readonly bytes: number; readonly sha256: string }) =>
+      commits.commit(
+        Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          const now = yield* Clock.currentTimeMillis;
+          const format = FORMATS[Codecs.sniff(Buffer.from(head.subarray(0, headBytes)))];
+          yield* sql`
             UPDATE backup SET state = 'done', sha256 = ${written.sha256}, format = ${format},
               finished_at = ${now}, expires_at = ${now + UPLOAD_KEPT_MS}
             WHERE id = ${backupId}
           `;
-            return {
-              result: undefined,
-              events: [backupChanged(volume.projectId, backupId, "done", written.bytes, now)],
-            };
+          return {
+            result: undefined,
+            events: [backupChanged(volume.projectId, backupId, "done", written.bytes, now)],
+          };
+        }),
+      );
+    const receive = Effect.fn("Backups.receive")(function* (
+      restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
+    ) {
+      // Only waiting on the sender is interruptible: once the archive is whole, it is stored
+      // and recorded even if its sender hangs up.
+      const body = Stream.transformPull(
+        bounded(input.body, declared).pipe(Stream.tap(keepHead)),
+        (pull) => Effect.succeed(restore(pull)),
+      );
+      const written = yield* store
+        .put(local, key, body)
+        .pipe(Effect.catchTags({ BackupCorrupt: Effect.die }));
+      if (written.bytes !== declared) {
+        return yield* Conflict.make({
+          code: "upload_rejected",
+          detail: `The archive ended after ${written.bytes} of its declared ${declared} bytes.`,
+        });
+      }
+      yield* arrived(written);
+    });
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        yield* room.admit("this upload", [{ path: backupsDir, bytes: declared }]).pipe(
+          Effect.catchTags({
+            NoDiskRoom: (refusal) =>
+              Conflict.make({ code: "node_disk_full", detail: refusal.message }),
+            HostFsError: Effect.die,
           }),
         );
-      const receive = Effect.fn("Backups.receive")(function* (
-        restore: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>,
-      ) {
-        // Only waiting on the sender is interruptible: once the archive is whole, it is stored
-        // and recorded even if its sender hangs up.
-        const body = Stream.transformPull(
-          bounded(input.body, declared).pipe(Stream.tap(keepHead)),
-          (pull) => Effect.succeed(restore(pull)),
-        );
-        const written = yield* store
-          .put(local, key, body)
-          .pipe(Effect.catchTags({ BackupCorrupt: Effect.die }));
-        if (written.bytes !== declared) {
-          return yield* Conflict.make({
-            code: "upload_rejected",
-            detail: `The archive ended after ${written.bytes} of its declared ${declared} bytes.`,
-          });
-        }
-        yield* arrived(written);
-      });
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          yield* room.admit("this upload", [{ path: backupsDir, bytes: declared }]).pipe(
-            Effect.catchTags({
-              NoDiskRoom: (refusal) =>
-                Conflict.make({ code: "node_disk_full", detail: refusal.message }),
-              HostFsError: Effect.die,
-            }),
-          );
-          // The arrival is acquired whole: an interrupt either stops it or finds its release set.
-          yield* Effect.uninterruptibleMask((restore) =>
-            Effect.acquireUseRelease(
-              arrive,
-              () => receive(restore),
-              (_, exit) =>
-                exit._tag === "Success"
-                  ? Effect.void
-                  : Effect.ignore(
-                      Effect.andThen(
-                        store.remove(local, key),
-                        commits.commit(
-                          Effect.flatMap(Clock.currentTimeMillis, (now) =>
-                            forgetBackup({ id: backupId, project_id: volume.projectId }, now),
-                          ),
+        // The arrival is acquired whole: an interrupt either stops it or finds its release set.
+        yield* Effect.uninterruptibleMask((restore) =>
+          Effect.acquireUseRelease(
+            arrive,
+            () => receive(restore),
+            (_, exit) =>
+              exit._tag === "Success"
+                ? Effect.void
+                : Effect.ignore(
+                    Effect.andThen(
+                      store.remove(local, key),
+                      commits.commit(
+                        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+                          forgetBackup({ id: backupId, project_id: volume.projectId }, now),
                         ),
                       ),
                     ),
-            ),
-          );
-        }),
-      );
-      const stored = yield* readDb.read(rowOf(backupId));
-      return recordOf(stored);
-    },
-  );
+                  ),
+          ),
+        );
+      }),
+    );
+    const stored = yield* readDb.read(rowOf(backupId));
+    return recordOf(stored);
+  });
 
-  return Backups.of({
+  return {
     upload,
     list,
     get,
@@ -1329,7 +1163,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     finishDeletions,
     checkArchives,
     dropUnfinishedUploads,
-  });
+  } as const;
 });
 
 /** Requires the operation runner, whose registry must include the backup steps. */

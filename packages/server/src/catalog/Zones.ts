@@ -7,21 +7,21 @@
 import * as Str from "effect/String";
 import * as Tldts from "tldts";
 
-const withoutWildcard = (hostname: string) => Str.replace(/^\*\./u, "")(hostname);
+import * as Hostnames from "./Hostnames.ts";
 
 /**
  * The zone holding `hostname`, by the public suffix list this build ships; `null` when the name is
  * itself a public suffix. A suffix the list does not know counts as an ordinary top-level domain.
  */
 export const of = (hostname: string): string | null =>
-  Tldts.getDomain(withoutWildcard(hostname), {
+  Tldts.getDomain(Hostnames.withoutWildcard(hostname), {
     allowPrivateDomains: true,
     validateHostname: false,
   });
 
 /** Returns true if `hostname` is `name` or lies beneath it. */
 export const covers = (name: string, hostname: string): boolean => {
-  const bare = withoutWildcard(hostname);
+  const bare = Hostnames.withoutWildcard(hostname);
   return bare === name || Str.endsWith(`.${name}`)(bare);
 };
 
@@ -31,4 +31,4 @@ export const covers = (name: string, hostname: string): boolean => {
  */
 export const touches = (zone: string, hostname: string): boolean =>
   covers(zone, hostname) ||
-  (hostname.startsWith("*.") && Str.endsWith(`.${withoutWildcard(hostname)}`)(zone));
+  (hostname.startsWith("*.") && Str.endsWith(`.${Hostnames.withoutWildcard(hostname)}`)(zone));

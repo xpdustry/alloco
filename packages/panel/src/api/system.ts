@@ -8,7 +8,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 
-import { api, read, type Schemas, send, useAction } from "./client.ts";
+import { api, read, readQuery, type Schemas, send, useAction } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
 
@@ -43,6 +43,16 @@ export const useDeleteSystemBackup = () =>
 
 type UpdateStatus = Schemas["SystemUpdateStatus"];
 
+/** The checked release, when it is newer than this node and this node can install it. */
+export const offeredRelease = (status: UpdateStatus) =>
+  status.supported &&
+  !status.inProgress &&
+  !status.needsRecovery &&
+  status.available !== null &&
+  !status.available.upToDate
+    ? status.available
+    : null;
+
 /** Polled every 2 seconds while an update is under way, so a reloaded page follows it too. */
 export const systemUpdateQuery = queryOptions({
   queryKey: keys.systemUpdate,
@@ -68,13 +78,19 @@ export interface StartedUpdate {
   readonly at: number;
 }
 
-export const useStartSystemUpdate = () =>
-  useAction(
+export const useStartSystemUpdate = () => {
+  const client = useQueryClient();
+  return useAction(
     (allocoImage: string) => read(api.POST("/v1/system/update", { body: { allocoImage } })),
     {
       inline: true,
+      // Start following immediately. The node may already be replacing itself.
+      after: () => {
+        void client.invalidateQueries({ queryKey: keys.systemUpdate });
+      },
     },
   );
+};
 
 /** One look at the node mid-update: who answers `/v1/readyz`, and what it says of the update. */
 export interface UpdateProbe {
@@ -208,10 +224,9 @@ export const refreshSystemLogs = (client: QueryClient, filter: LogFilter) => {
   return client.refetchQueries({ queryKey, exact: true });
 };
 
-export const buildSettingsQuery = queryOptions({
-  queryKey: keys.buildSettings,
-  queryFn: ({ signal }) => read(api.GET("/v1/system/builds", { signal })),
-});
+export const buildSettingsQuery = readQuery(keys.buildSettings, (signal) =>
+  api.GET("/v1/system/builds", { signal }),
+);
 
 export const useUpdateBuildSettings = () =>
   useAction(
@@ -219,10 +234,9 @@ export const useUpdateBuildSettings = () =>
     { inline: true, success: "Build settings saved", invalidates: () => [keys.buildSettings] },
   );
 
-export const startSettingsQuery = queryOptions({
-  queryKey: keys.startSettings,
-  queryFn: ({ signal }) => read(api.GET("/v1/system/starts", { signal })),
-});
+export const startSettingsQuery = readQuery(keys.startSettings, (signal) =>
+  api.GET("/v1/system/starts", { signal }),
+);
 
 export const useUpdateStartSettings = () =>
   useAction(
@@ -230,10 +244,9 @@ export const useUpdateStartSettings = () =>
     { inline: true, success: "Start settings saved", invalidates: () => [keys.startSettings] },
   );
 
-export const dockerHubQuery = queryOptions({
-  queryKey: keys.dockerHub,
-  queryFn: ({ signal }) => read(api.GET("/v1/system/registry/docker-hub", { signal })),
-});
+export const dockerHubQuery = readQuery(keys.dockerHub, (signal) =>
+  api.GET("/v1/system/registry/docker-hub", { signal }),
+);
 
 export const useUpdateDockerHub = (success: string) =>
   useAction(

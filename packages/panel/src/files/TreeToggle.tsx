@@ -1,35 +1,7 @@
-import { ChevronLeft, PanelLeftClose, PanelLeftOpen } from "lucide-react";
-import { useState } from "react";
+import { FolderTree, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 
 import { Button } from "../ui/shadcn/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-
-const KEY = "alloco:files:tree";
-
-const storedShown = () => {
-  try {
-    return globalThis.localStorage.getItem(KEY) !== "hidden";
-  } catch {
-    return true;
-  }
-};
-
-const storeShown = (shown: boolean) => {
-  try {
-    globalThis.localStorage.setItem(KEY, shown ? "shown" : "hidden");
-  } catch {}
-};
-
-export const useTreeShown = () => {
-  const [shown, setShown] = useState(storedShown);
-  return {
-    shown,
-    toggle: () => {
-      storeShown(!shown);
-      setShown(!shown);
-    },
-  };
-};
 
 export function TreeToggle({
   shown,
@@ -45,20 +17,20 @@ export function TreeToggle({
     <>
       <Button
         variant="ghost"
-        size="icon-sm"
-        className="md:hidden"
-        aria-label="Back to file tree"
+        size="toolbar-icon"
+        className="@xl/files:hidden"
+        aria-label="Show file tree"
         onClick={onBack}
       >
-        <ChevronLeft />
+        <FolderTree />
       </Button>
       <Tooltip>
         <TooltipTrigger
           render={
             <Button
               variant="ghost"
-              size="icon-sm"
-              className="max-md:hidden"
+              size="toolbar-icon"
+              className="@max-xl/files:hidden"
               aria-label={label}
               onClick={onToggle}
             />

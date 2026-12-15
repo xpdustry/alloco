@@ -120,6 +120,9 @@ export const startDrafts = (org: string | null, onNode: boolean): ReadonlyArray<
       ? [{ scope: NODE_SCOPE, levels: builtInLevels(BuiltInRoles.NODE_VIEWER_ROLE_ID) }]
       : [];
 
+/** Mirrors the server's `Name`: what a token may be called, after trimming. */
+export const MAX_TOKEN_NAME = 64;
+
 const DAY_MS = 86_400_000;
 
 export type Expiry = "7" | "30" | "90" | "never";

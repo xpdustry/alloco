@@ -1,6 +1,8 @@
 import { RecipeVariables } from "@alloco/contract/pure";
 import { parseDocument } from "yaml";
 
+import { recipeProcesses } from "./limits.ts";
+
 export interface RecipeVariable extends RecipeVariables.Typed {
   readonly key: string;
   readonly description: string;
@@ -16,8 +18,16 @@ export interface RecipeFacts {
     readonly target: string;
     readonly sizeGiB: number;
   }>;
-  readonly ports: ReadonlyArray<{ readonly containerPort: number; readonly protocol: string }>;
-  readonly limits: { readonly cpuMillis: number | null; readonly memoryMiB: number | null };
+  readonly ports: ReadonlyArray<{
+    readonly name: string | null;
+    readonly containerPort: number;
+    readonly protocol: string;
+  }>;
+  readonly limits: {
+    readonly cpuMillis: number | null;
+    readonly memoryMiB: number | null;
+    readonly pidsLimit: number | null;
+  };
   readonly owner: { readonly uid: number; readonly gid: number } | null;
   readonly installs: boolean;
 }
@@ -79,7 +89,7 @@ const variablesOf = (root: Fields): ReadonlyArray<RecipeVariable> =>
 export const checkLabelOf = (variable: RecipeVariable) =>
   variable.description === "" ? variable.key : variable.description;
 
-const boundsOf = ({ min, max }: RecipeVariable) => {
+export const boundsOf = ({ min, max }: RecipeVariable) => {
   if (min !== undefined && max !== undefined) return `, ${min} to ${max}`;
   if (min !== undefined) return `, at least ${min}`;
   return max === undefined ? "" : `, at most ${max}`;
@@ -106,9 +116,9 @@ const ownerOf = (root: Fields): RecipeFacts["owner"] => {
   return uid === null || gid === null ? null : { uid, gid };
 };
 
-export const recipeFactsOf = (yaml: string): RecipeFacts => {
-  const root = rootOf(yaml);
+const factsOf = (root: Fields): RecipeFacts => {
   const limits = fieldsOf(root["limits"]);
+  const processes = intOf(limits["pidsLimit"]);
   return {
     variables: variablesOf(root),
     volumes: listOf(root["volumes"]).flatMap((volume) => {
@@ -122,12 +132,64 @@ export const recipeFactsOf = (yaml: string): RecipeFacts => {
       const containerPort = intOf(port["containerPort"]);
       return containerPort === null
         ? []
-        : [{ containerPort, protocol: textOf(port["protocol"]) ?? "tcp" }];
+        : [
+            {
+              name: textOf(port["name"]),
+              containerPort,
+              protocol: textOf(port["protocol"]) ?? "tcp",
+            },
+          ];
     }),
-    limits: { cpuMillis: intOf(limits["cpuMillis"]), memoryMiB: intOf(limits["memoryMiB"]) },
+    limits: {
+      cpuMillis: intOf(limits["cpuMillis"]),
+      memoryMiB: intOf(limits["memoryMiB"]),
+      pidsLimit: processes === null ? null : recipeProcesses(processes),
+    },
     owner: ownerOf(root),
     installs: listOf(root["install"]).length > 0,
   };
 };
+
+export const recipeFactsOf = (yaml: string) => factsOf(rootOf(yaml));
+
+const stepOf = (step: Fields) => {
+  const github = fieldsOf(step["github_release"]);
+  const steam = fieldsOf(step["steamcmd"]);
+  const repo = textOf(github["repo"]);
+  const app = intOf(steam["appId"]);
+  const source =
+    repo !== null
+      ? `${repo}@${textOf(github["tag"]) ?? "latest"}`
+      : app !== null
+        ? `SteamCMD ${app}`
+        : "Shell";
+  return { name: textOf(step["name"]), source };
+};
+
+/** Read the same defaults as the new server form, plus the steps shown on the recipe page. */
+export const recipeProfileOf = (yaml: string) => {
+  const root = rootOf(yaml);
+  const runtime = fieldsOf(root["runtime"]);
+  const facts = factsOf(root);
+  const install = listOf(root["install"]).map(stepOf);
+  const phase = (key: string) =>
+    root[key] === undefined ? install : listOf(root[key]).map(stepOf);
+  return {
+    ...facts,
+    description: textOf(root["description"])?.trim() ?? "",
+    version: textOf(root["version"]),
+    image: textOf(runtime["image"]),
+    console: runtime["console"] === true,
+    steps: { install, update: phase("update"), reinstall: phase("reinstall") },
+    wipe: listOf(root["wipe"]).flatMap((entry) => {
+      const mount = facts.volumes.find((volume) => volume.name === entry["volume"]);
+      const path = textOf(entry["path"]);
+      if (!mount || !path) return [];
+      return [mount.target === "/" ? `/${path}` : `${mount.target}/${path}`];
+    }),
+  };
+};
+
+export type RecipeProfile = ReturnType<typeof recipeProfileOf>;
 
 export const recipeOwnerOf = (yaml: string) => recipeFactsOf(yaml).owner;

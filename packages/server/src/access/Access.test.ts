@@ -8,8 +8,10 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
+import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as AuthenticatorModule from "./Authenticator.ts";
@@ -681,8 +683,9 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(takenNames, ["Conflict", "Conflict"]);
         assert.strictEqual(foreign, "NotFound", "a role is copied inside its organisation");
         assert.deepStrictEqual([within.levels.data, within.revision], ["write", 2]);
-        assert.deepStrictEqual(TestAccess.since(before, afterEdit), [
+        assert.deepStrictEqual(TestAccess.accessChanges(before, afterEdit), [
           `rights.changed:${caretaker.id}`,
+          "history.appended",
         ]);
         assert.deepStrictEqual(
           beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
@@ -782,8 +785,9 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [granted.person.username, granted.roleId, granted.scope],
           ["rook", OPERATOR, Access.unitScope(paper)],
         );
-        assert.deepStrictEqual(TestAccess.since(before, afterGrant), [
+        assert.deepStrictEqual(TestAccess.accessChanges(before, afterGrant), [
           `rights.changed:${granted.id}`,
+          "history.appended",
         ]);
         assert.strictEqual(twice, "Conflict");
         assert.strictEqual(outsideHerProject, "Forbidden");
@@ -1022,6 +1026,251 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
+  it.effect("joins every place of one invite at once, for new and existing accounts", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const memberships = yield* Memberships;
+        const { games, lobby, mia, paper, rook, rookId, site, web } = yield* scene(world);
+        const { admin, org } = world;
+        const places = [Access.unitScope(paper), Access.projectScope(web), Access.unitScope(lobby)];
+        const [scope = Access.NODE_SCOPE, ...additionalScopes] = places;
+        const created = yield* memberships.createInvite(admin, {
+          scope,
+          additionalScopes,
+          role: VIEWER,
+        });
+        const code = Redacted.make(created.code);
+        const preview = yield* memberships.previewInvite(code);
+        const kai = { kind: "new", username: "kai", password: TestAccess.PASSWORD } as const;
+        const takenName = yield* refusal(
+          memberships.acceptInvite(code, { ...kai, username: "lena" }),
+        );
+        const before = yield* world.published;
+        const joined = yield* memberships.acceptInvite(code, kai);
+        const published = yield* world.published;
+        const events = TestAccess.since(before, published);
+        const reused = yield* refusal(
+          memberships.acceptInvite(code, { kind: "existing", principal: rook }),
+        );
+        const held = (person: Ids.PersonId) =>
+          TestAccess.select`
+            SELECT scope, role_id FROM membership WHERE person_id = ${person} ORDER BY scope
+          `;
+        const kaiHolds = yield* held(joined.person.id);
+
+        yield* memberships.grant(admin, {
+          person: rookId,
+          scope: Access.unitScope(site),
+          role: VIEWER,
+        });
+        const second = yield* memberships.createInvite(admin, {
+          scope: Access.projectScope(games),
+          additionalScopes: [Access.unitScope(site)],
+          role: OPERATOR,
+        });
+        const existing = yield* memberships.acceptInvite(Redacted.make(second.code), {
+          kind: "existing",
+          principal: rook,
+        });
+        const rookHolds = yield* held(rookId);
+        const alone = yield* memberships.createInvite(admin, { scope, role: VIEWER });
+        const alonePreview = yield* memberships.previewInvite(Redacted.make(alone.code));
+        const { value: listed } = yield* memberships.invites(mia, org);
+
+        assert.deepStrictEqual(created.invite.additionalScopes, additionalScopes);
+        assert.deepStrictEqual(
+          [preview.scope, preview.scopeName, preview.additionalScopes],
+          [scope, "xpdustry / games / paper", additionalScopes],
+        );
+        assert.deepStrictEqual(preview.additionalScopeNames, [
+          "xpdustry / web",
+          "xpdustry / games / lobby",
+        ]);
+        assert.strictEqual(takenName, "Conflict", "and the invite is still good");
+        assert.deepStrictEqual([joined.scope, joined.roleId], [scope, VIEWER]);
+        assert.deepStrictEqual(
+          kaiHolds,
+          Arr.map(places.toSorted(), (place) => [place, VIEWER]),
+        );
+        assert.strictEqual(
+          Arr.filter(events, (event) => event.startsWith("rights.changed")).length,
+          3,
+          "each place hears of its new member",
+        );
+        assert.strictEqual(reused, "InviteInvalid", "one use, however many places");
+        assert.strictEqual(existing.scope, Access.projectScope(games));
+        assert.includeDeepMembers(
+          [...rookHolds],
+          [
+            [Access.projectScope(games), OPERATOR],
+            [Access.unitScope(site), OPERATOR],
+          ],
+          "the role it brings replaces the one held there",
+        );
+        assert.deepStrictEqual(
+          Arr.map(
+            Arr.filter(listed, ({ id }) => id === created.invite.id),
+            (found) => [found.state, found.additionalScopes],
+          ),
+          [["used", additionalScopes]],
+        );
+        assert.notProperty(alone.invite, "additionalScopes");
+        assert.notProperty(alonePreview, "additionalScopes");
+        assert.notProperty(alonePreview, "additionalScopeNames");
+      }),
+    ),
+  );
+
+  it.effect("creates and withdraws an invite only for who may on every place it joins", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const memberships = yield* Memberships;
+        const { beta, lena, lenaId, mia, paper, site, web } = yield* scene(world);
+        const { admin } = world;
+        const elsewhere = yield* TestAccess.project(beta, "elsewhere");
+        const onBoth = {
+          scope: Access.unitScope(paper),
+          additionalScopes: [Access.unitScope(site)],
+          role: VIEWER,
+        };
+        const pending = yield* memberships.createInvite(admin, onBoth);
+        const attempts = Effect.all(
+          [
+            refusal(memberships.createInvite(lena, onBoth)),
+            refusal(memberships.withdrawInvite(lena, pending.invite.id)),
+          ],
+          { concurrency: 1 },
+        );
+        const unseen = yield* attempts;
+        yield* memberships.grant(admin, {
+          person: lenaId,
+          scope: Access.projectScope(web),
+          role: VIEWER,
+        });
+        const seen = yield* attempts;
+        const agent = yield* TestAccess.agent(admin, [
+          { scope: Access.unitScope(paper), roleId: OWNER },
+          { scope: Access.unitScope(site), roleId: VIEWER },
+        ]);
+        const byToken = yield* Effect.flip(memberships.createInvite(agent, onBoth));
+        const aboveCeiling = yield* refusal(
+          memberships.createInvite(mia, { ...onBoth, role: OWNER }),
+        );
+        const acrossOrgs = yield* refusal(
+          memberships.createInvite(admin, {
+            ...onBoth,
+            additionalScopes: [Access.projectScope(elsewhere)],
+          }),
+        );
+        const missing = yield* refusal(
+          memberships.createInvite(admin, {
+            ...onBoth,
+            additionalScopes: [
+              Access.projectScope(Ids.ProjectId.make(`prj_${TestAccess.NOWHERE}`)),
+            ],
+          }),
+        );
+        const left = yield* TestAccess.select`
+          SELECT count(*) FROM invite WHERE additional_scopes_json <> '[]'
+        `;
+        yield* memberships.withdrawInvite(mia, pending.invite.id);
+        const withdrawn = yield* refusal(memberships.previewInvite(Redacted.make(pending.code)));
+
+        assert.deepStrictEqual(unseen, ["NotFound", "NotFound"], "a place she cannot see");
+        assert.deepStrictEqual(seen, ["Forbidden", "Forbidden"], "one she sees and cannot manage");
+        assert.strictEqual(byToken._tag, "Forbidden");
+        if (byToken._tag === "Forbidden") {
+          assert.deepStrictEqual(byToken.missing, [
+            { kind: "level", category: "access", level: "write", scope: Access.unitScope(site) },
+          ]);
+        }
+        assert.strictEqual(aboveCeiling, "GrantCeilingExceeded");
+        assert.strictEqual(acrossOrgs, "NotFound", "though the admin sees both organisations");
+        assert.strictEqual(missing, "NotFound");
+        assert.deepStrictEqual(left, [[1]], "nothing refused was kept");
+        assert.strictEqual(withdrawn, "InviteInvalid");
+      }),
+    ),
+  );
+
+  it.effect("grants nothing of an invite once one of its places no longer stands", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const memberships = yield* Memberships;
+        const roles = yield* Roles;
+        const commits = yield* CommitCoordinator;
+        const { games, lena, lenaId, lobby, mia, miaId, paper, site, web } = yield* scene(world);
+        const { admin, org } = world;
+        const onWeb = yield* memberships.grant(admin, {
+          person: lenaId,
+          scope: Access.projectScope(web),
+          role: OWNER,
+        });
+        const demoted = yield* memberships.createInvite(lena, {
+          scope: Access.unitScope(paper),
+          additionalScopes: [Access.unitScope(site)],
+          role: OPERATOR,
+        });
+        const orphaned = yield* memberships.createInvite(admin, {
+          scope: Access.unitScope(paper),
+          additionalScopes: [Access.unitScope(lobby)],
+          role: VIEWER,
+        });
+        const custom = yield* roles.create(admin, org, {
+          name: "Starter",
+          levels: OPERATOR_LEVELS,
+        });
+        yield* memberships.createInvite(admin, {
+          scope: Access.unitScope(paper),
+          additionalScopes: [Access.unitScope(site)],
+          role: custom.id,
+        });
+        yield* memberships.grant(admin, {
+          person: miaId,
+          scope: Access.projectScope(games),
+          role: OWNER,
+        });
+        const escalate = yield* refusal(
+          roles.update(mia, org, custom.id, {
+            name: "Starter",
+            levels: { ...OPERATOR_LEVELS, data: "full" },
+            revision: custom.revision,
+          }),
+        );
+
+        yield* memberships.update(admin, onWeb.id, { role: VIEWER });
+        yield* commits.commit(
+          SqlClient.SqlClient.use((sql) =>
+            Effect.as(sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`, {
+              result: undefined,
+            }),
+          ),
+        );
+        const taken = (code: string) =>
+          refusal(
+            memberships.acceptInvite(Redacted.make(code), {
+              kind: "new",
+              username: "kai",
+              password: TestAccess.PASSWORD,
+            }),
+          );
+        const afterDemotion = yield* taken(demoted.code);
+        const afterDeletion = yield* taken(orphaned.code);
+        const preview = yield* memberships.previewInvite(Redacted.make(orphaned.code));
+        const left = yield* TestAccess.select`
+          SELECT (SELECT count(*) FROM person WHERE username = 'kai'),
+            (SELECT count(*) FROM membership WHERE scope = ${Access.unitScope(paper)})
+        `;
+
+        assert.strictEqual(escalate, "GrantCeilingExceeded", "Mia owns games, not web");
+        assert.strictEqual(afterDemotion, "InviteInvalid", "Lena still owns games, not web");
+        assert.strictEqual(afterDeletion, "InviteInvalid");
+        assert.deepStrictEqual(preview.additionalScopeNames, [null]);
+        assert.deepStrictEqual(left, [[0, 0]], "no account, and no role where one still could be");
+      }),
+    ),
+  );
+
   it.effect("mints tokens under their owner's ceiling, for a person only, and revokes them", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
@@ -1115,8 +1364,9 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         assert.strictEqual(listedByToken, "Forbidden");
         assert.strictEqual(notTheirs, "NotFound");
-        assert.deepStrictEqual(TestAccess.since(before, after), [
+        assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
           `rights.changed:${child.token.id}`,
+          "history.appended",
         ]);
         assert.deepStrictEqual([revokedTwice, revoked], ["NotFound", "Unauthenticated"]);
         assert.sameMembers(
@@ -1188,7 +1438,10 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           ],
           ["deployer", [`org:${org} ${VIEWER}`, `org:${beta} ${OPERATOR}`].toSorted()],
         );
-        assert.deepStrictEqual(TestAccess.since(before, after), [`rights.changed:${id}`]);
+        assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
+          `rights.changed:${id}`,
+          "history.appended",
+        ]);
         assert.deepStrictEqual(
           [narrowed.name, narrowed.grants],
           ["watcher", [grant(Access.orgScope(org), VIEWER)]],

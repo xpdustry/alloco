@@ -126,6 +126,9 @@ const ensurePrivateDirectory = Effect.fn("Credentials.ensurePrivateDirectory")(f
   }
 });
 
+/** Fails now what {@link write} would refuse later, before anything worth keeping is asked for. */
+export const prepare = Effect.flatMap(directory, ensurePrivateDirectory);
+
 export const write = Effect.fn("Credentials.write")(function* (stored: Stored) {
   const dir = yield* directory;
   const at = yield* file;
@@ -161,11 +164,11 @@ const credentialOf = (stored: Stored["credential"]): Credential => ({
   secret: Redacted.make(stored.secret),
 });
 
-const parseServer = (server: string) => {
+export const parseServer = (server: string, flag = "--server") => {
   const url = URL.parse(server);
   return url !== null && (url.protocol === "http:" || url.protocol === "https:")
     ? Effect.succeed(url)
-    : Exit.usage(`invalid --server "${server}": expected an http:// or https:// URL`);
+    : Exit.usage(`invalid ${flag} "${server}": expected an http:// or https:// URL`);
 };
 
 /**

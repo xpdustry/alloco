@@ -1,6 +1,8 @@
 # Synced with .gitignore (keep in order; verified by Dockerfiles.test.ts).
 **/node_modules
 **/dist
+/result
+/result-*
 **/coverage
 **/.fallow
 **/*.tsbuildinfo

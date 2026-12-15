@@ -8,76 +8,26 @@ import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
-import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
-import * as Registries from "#catalog/Registries.ts";
 import { Variables } from "#catalog/Variables.ts";
-import * as CatalogVariables from "#catalog/Variables.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
-import { OperationRunner } from "#ops/OperationRunner.ts";
-import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as Files from "./Files.ts";
 import { versionOf } from "./files/PathAccess.ts";
-import * as FileSteps from "./files/WorkerSteps.ts";
 import { ManagedFiles, managedPathsIn } from "./ManagedFiles.ts";
-import * as StorageLayer from "./StorageLayer.ts";
 import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
-import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as VolumeRows from "./VolumeRows.ts";
-import * as Volumes from "./Volumes.ts";
 
-const MiB = 1024 * 1024;
-const VOLUMES = "/srv/alloco/volumes";
-const WORKER = "alloco/alloco:1";
 const BUILTINS = { server: "paper", project: "games", domain: null, url: null, ports: {} };
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-const zone = (directory: string) =>
-  Files.layer({ volumesDir: VOLUMES, workerImage: WORKER }).pipe(
-    Layer.provideMerge(
-      TestOps.operationRunner(
-        Effect.gen(function* () {
-          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
-          const helpers = yield* FileSteps.steps;
-          return { steps: { ...provisioner.steps, ...helpers } };
-        }),
-      ),
-    ),
-    Layer.provideMerge(QuotaGuard.settled(true)),
-    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES, managedDir: "/srv/managed" })),
-    Layer.provideMerge(Registries.layer),
-    Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(CatalogVariables.layer),
-    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
-    Layer.provideMerge(Secrets.layer),
-    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(TestStore.database(directory)),
-    Layer.provideMerge(EventBus.layer()),
-    Layer.provideMerge(
-      TestOps.scriptedWorkers(() =>
-        Effect.succeed({ exitCode: 0, logs: 'alloco-result {"status":"ok"}\n' }),
-      ),
-    ),
-    Layer.provideMerge(FakeHost.layer),
-  );
 
 const SECRET_FILE = "/data/cfg/server.properties";
 const RENDERED = "rcon.password=hunter2\n";
@@ -86,84 +36,43 @@ const RENDERED = "rcon.password=hunter2\n";
  * A node where `paper` mounts a volume at `/data` and manages `server.properties` there from a
  * template holding its RCON password, a secret, and a literal `motd.txt`, both rendered.
  */
-const onNode = Effect.fn("onNode")(function* <A, E, R>(
-  test: (scene: {
-    readonly org: Ids.OrgId;
-    readonly admin: Principal;
-    readonly project: Ids.ProjectId;
-    readonly unit: Ids.UnitId;
-    readonly volume: VolumeRows.VolumeRecord;
-    readonly callers: Readonly<Record<Caller, Principal>>;
-  }) => Effect.Effect<A, E, R>,
-) {
-  const directory = yield* TestStore.dataDir;
-  return yield* Effect.gen(function* () {
-    const { admin, org } = yield* TestAccess.bootstrapped;
-    const project = yield* TestAccess.project(org, "games");
-    const unit = yield* TestAccess.unit(project, "paper");
-    const commits = yield* CommitCoordinator;
-    yield* commits.commit(
-      SqlClient.SqlClient.use((sql) =>
-        Effect.as(
-          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
-          {
-            result: undefined,
-          },
-        ),
-      ),
-    );
-    yield* Effect.flatMap(FakeEngineControl, (control) => control.addImage(WORKER));
-    const volumes = yield* Volumes.Volumes;
-    const created = yield* volumes.create(admin, project, {
-      name: "world",
-      capBytes: 64 * MiB,
-      ownerUid: 1000,
-      ownerGid: 1000,
-    });
-    const operationRunner = yield* OperationRunner;
-    const preparing = yield* VolumeProvisioner.prepare(admin, created, { workerImage: WORKER });
-    yield* operationRunner.awaitOperation(preparing);
-    yield* commits.commit(
-      Effect.map(
-        VolumeMounts.attachMount({
-          unitId: unit,
-          volumeId: created.id,
-          target: "/data",
-          readOnly: false,
-          user: { uid: 1000, gid: 1000 },
-          shareGroupGid: null,
-        }),
-        (result) => ({ result }),
-      ),
-    );
-    const variables = yield* Variables;
-    yield* variables.edit(admin, { kind: "unit", id: unit }, [
-      { op: "set", key: "RCON_PASSWORD", kind: "secret", value: "hunter2" },
-    ]);
-    const managed = yield* ManagedFiles;
-    yield* managed.create(admin, unit, {
-      target: SECRET_FILE,
-      content: "rcon.password={{RCON_PASSWORD}}\n",
-      templated: true,
-    });
-    yield* managed.create(admin, unit, { target: "/data/motd.txt", content: "hello\n" });
-    yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
-    const scope = Access.orgScope(org);
-    const person = (name: string, role: Ids.RoleId) =>
-      Effect.map(TestAccess.join(admin, name, scope, role), (joined) => joined.principal);
-    const token = (role: Ids.RoleId) => TestAccess.agent(admin, [{ scope, roleId: role }]);
-    const callers: Record<Caller, Principal> = {
-      "viewer token": yield* token(Access.VIEWER_ROLE_ID),
-      "viewer person": yield* person("vera", Access.VIEWER_ROLE_ID),
-      "operator token": yield* token(Access.OPERATOR_ROLE_ID),
-      "operator person": yield* person("otto", Access.OPERATOR_ROLE_ID),
-      "owner token": yield* token(Access.OWNER_ROLE_ID),
-      "owner person": yield* person("olga", Access.OWNER_ROLE_ID),
-    };
-    const volume = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(created.id));
-    return yield* test({ org, admin, project, unit, volume, callers });
-  }).pipe(TestStore.boot(zone(directory)));
-});
+const onNode = <A, E, R>(
+  test: (
+    scene: Pick<TestFiles.Scene, "org" | "admin" | "project" | "unit" | "volume"> & {
+      readonly callers: Readonly<Record<Caller, Principal>>;
+    },
+  ) => Effect.Effect<A, E, R>,
+) =>
+  TestFiles.onNode(
+    Effect.fnUntraced(function* ({ org, admin, project, unit, volume }) {
+      const variables = yield* Variables;
+      yield* variables.edit(admin, { kind: "unit", id: unit }, [
+        { op: "set", key: "RCON_PASSWORD", kind: "secret", value: "hunter2" },
+      ]);
+      const managed = yield* ManagedFiles;
+      yield* managed.create(admin, unit, {
+        target: SECRET_FILE,
+        content: "rcon.password={{RCON_PASSWORD}}\n",
+        templated: true,
+      });
+      yield* managed.create(admin, unit, { target: "/data/motd.txt", content: "hello\n" });
+      yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
+      const scope = Access.orgScope(org);
+      const person = (name: string, role: Ids.RoleId) =>
+        Effect.map(TestAccess.join(admin, name, scope, role), (joined) => joined.principal);
+      const token = (role: Ids.RoleId) => TestAccess.agent(admin, [{ scope, roleId: role }]);
+      const callers: Record<Caller, Principal> = {
+        "viewer token": yield* token(Access.VIEWER_ROLE_ID),
+        "viewer person": yield* person("vera", Access.VIEWER_ROLE_ID),
+        "operator token": yield* token(Access.OPERATOR_ROLE_ID),
+        "operator person": yield* person("otto", Access.OPERATOR_ROLE_ID),
+        "owner token": yield* token(Access.OWNER_ROLE_ID),
+        "owner person": yield* person("olga", Access.OWNER_ROLE_ID),
+      };
+      return yield* test({ org, admin, project, unit, volume, callers });
+    }),
+    { managedDir: "/srv/managed" },
+  );
 
 const CALLERS = [
   "viewer token",

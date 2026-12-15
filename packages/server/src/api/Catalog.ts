@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { Authorizer } from "#access/Authorizer.ts";
+import { resolveLink } from "#catalog/Links.ts";
 import { NodeHealth } from "#catalog/NodeHealth.ts";
 import { NodeIdentity } from "#catalog/NodeIdentity.ts";
 import { parentOf } from "#catalog/Parents.ts";
@@ -18,7 +19,7 @@ import * as Readiness from "#lifecycle/Readiness.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { checkProjectEdits, checkRecipeEdits } from "#lifecycle/UnitSpecs.ts";
 
-import { asCaller } from "./Callers.ts";
+import { asCaller, call, snapshot } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { referenced } from "./Named.ts";
 import { DEFAULT_PAGE_LIMIT } from "./Operations.ts";
@@ -52,56 +53,26 @@ export const layer = HttpApiBuilder.group(
     const changes = yield* UnitChanges;
     const engine = yield* EngineGate.make;
 
-    const listVariables = (owner: Owner) =>
-      asCaller((principal) =>
-        problems(variables.list(principal, owner)).pipe(
-          Effect.map(({ cursor, value }) => ({ cursor, variables: value })),
-        ),
-      );
+    const listVariables = (owner: Owner) => snapshot("variables", variables.list, owner);
     const editVariables = (owner: Owner, edits: ReadonlyArray<Catalog.VariableEdit>) =>
-      asCaller((principal) =>
-        problems(
-          variables.edit(principal, owner, edits, (target, sent) =>
-            target.kind === "unit"
-              ? checkRecipeEdits(target.id, sent)
-              : checkProjectEdits(target.id, sent),
-          ),
-        ),
+      call(variables.edit<Catalog.VariableEdit>, owner, edits, (target, sent) =>
+        target.kind === "unit"
+          ? checkRecipeEdits(target.id, sent)
+          : checkProjectEdits(target.id, sent),
       );
-    const revealSecret = (owner: Owner, key: string) =>
-      asCaller((principal) => problems(variables.reveal(principal, owner, key)));
+    const revealSecret = (owner: Owner, key: string) => call(variables.reveal, owner, key);
 
     return handlers
-      .handle("listProjects", ({ params }) =>
-        asCaller((principal) =>
-          problems(projects.list(principal, params.orgId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, projects: value })),
-          ),
-        ),
-      )
+      .handle("listProjects", ({ params }) => snapshot("projects", projects.list, params.orgId))
       .handle("createProject", ({ params, payload }) =>
-        asCaller((principal) => problems(projects.create(principal, params.orgId, payload))),
+        call(projects.create, params.orgId, payload),
       )
-      .handle("getProject", ({ params }) =>
-        asCaller((principal) =>
-          problems(projects.get(principal, params.projectId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, project: value })),
-          ),
-        ),
-      )
+      .handle("getProject", ({ params }) => snapshot("project", projects.get, params.projectId))
       .handle("updateProject", ({ params, payload }) =>
-        asCaller((principal) => problems(projects.update(principal, params.projectId, payload))),
+        call(projects.update, params.projectId, payload),
       )
-      .handle("deleteProject", ({ params }) =>
-        asCaller((principal) => problems(projects.delete(principal, params.projectId))),
-      )
-      .handle("listUnits", ({ params }) =>
-        asCaller((principal) =>
-          problems(units.list(principal, params.projectId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, units: value })),
-          ),
-        ),
-      )
+      .handle("deleteProject", ({ params }) => call(projects.delete, params.projectId))
+      .handle("listUnits", ({ params }) => snapshot("units", units.list, params.projectId))
       .handle("createUnit", ({ params, payload }) =>
         asCaller((principal) => {
           const primary = {
@@ -119,13 +90,7 @@ export const layer = HttpApiBuilder.group(
           ).pipe(concealed(params.projectId));
         }),
       )
-      .handle("getUnit", ({ params }) =>
-        asCaller((principal) =>
-          problems(units.get(principal, params.unitId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, unit: value })),
-          ),
-        ),
-      )
+      .handle("getUnit", ({ params }) => snapshot("unit", units.get, params.unitId))
       .handle("updateUnit", ({ params, payload }) =>
         asCaller((principal) => {
           const primary = { action: "unit.update", targets: { unit: params.unitId } } as const;
@@ -151,26 +116,12 @@ export const layer = HttpApiBuilder.group(
             .pipe(concealed(params.unitId)),
         ),
       )
-      .handle("listPorts", ({ params }) =>
-        asCaller((principal) =>
-          problems(units.ports(principal, params.unitId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, ports: value })),
-          ),
-        ),
-      )
-      .handle("addPort", ({ params, payload }) =>
-        asCaller((principal) => problems(units.addPort(principal, params.unitId, payload))),
-      )
+      .handle("listPorts", ({ params }) => snapshot("ports", units.ports, params.unitId))
+      .handle("addPort", ({ params, payload }) => call(units.addPort, params.unitId, payload))
       .handle("updatePort", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(units.updatePort(principal, params.unitId, params.portId, payload)),
-        ),
+        call(units.updatePort, params.unitId, params.portId, payload),
       )
-      .handle("removePort", ({ params }) =>
-        asCaller((principal) =>
-          problems(units.removePort(principal, params.unitId, params.portId)),
-        ),
-      )
+      .handle("removePort", ({ params }) => call(units.removePort, params.unitId, params.portId))
       .handle("listProjectVariables", ({ params }) => listVariables(projectOwner(params.projectId)))
       .handle("editProjectVariables", ({ params, payload }) =>
         editVariables(projectOwner(params.projectId), payload.edits),
@@ -185,72 +136,41 @@ export const layer = HttpApiBuilder.group(
       .handle("revealUnitSecret", ({ params }) =>
         revealSecret(unitOwner(params.unitId), params.key),
       )
-      .handle("listRecipes", ({ query }) =>
-        asCaller((principal) =>
-          problems(recipes.list(principal, query.organisationId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, recipes: value })),
-          ),
-        ),
-      )
-      .handle("createRecipe", ({ payload }) =>
-        asCaller((principal) => problems(recipes.create(principal, payload))),
-      )
-      .handle("getRecipe", ({ params }) =>
-        asCaller((principal) =>
-          problems(recipes.get(principal, params.recipeId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, recipe: value })),
-          ),
-        ),
-      )
+      .handle("listRecipes", ({ query }) => snapshot("recipes", recipes.list, query.organisationId))
+      .handle("createRecipe", ({ payload }) => call(recipes.create, payload))
+      .handle("getRecipe", ({ params }) => snapshot("recipe", recipes.get, params.recipeId))
       .handle("listRecipeRevisions", ({ params, query }) =>
-        asCaller((principal) =>
-          problems(
-            recipes.revisions(principal, params.recipeId, {
-              before: query.before,
-              limit: query.limit ?? DEFAULT_PAGE_LIMIT,
-            }),
-          ).pipe(Effect.map(({ cursor, value }) => ({ cursor, ...value }))),
-        ),
+        call(recipes.revisions, params.recipeId, {
+          before: query.before,
+          limit: query.limit ?? DEFAULT_PAGE_LIMIT,
+        }).pipe(Effect.map(({ cursor, value }) => ({ cursor, ...value }))),
       )
       .handle("getRecipeRevision", ({ params }) =>
-        asCaller((principal) =>
-          problems(recipes.revision(principal, params.recipeId, params.revisionId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, revision: value })),
-          ),
-        ),
+        snapshot("revision", recipes.revision, params.recipeId, params.revisionId),
       )
       .handle("updateRecipe", ({ params, payload }) =>
-        asCaller((principal) => problems(recipes.update(principal, params.recipeId, payload))),
+        call(recipes.update, params.recipeId, payload),
       )
-      .handle("deleteRecipe", ({ params }) =>
-        asCaller((principal) => problems(recipes.delete(principal, params.recipeId))),
+      .handle("deleteRecipe", ({ params }) => call(recipes.delete, params.recipeId))
+      .handle("resolveLink", ({ params }) =>
+        call((principal) =>
+          authorizer.read(principal, (viewer) => resolveLink(viewer, params.kind, params.code)),
+        ).pipe(Effect.map(({ value }) => value)),
       )
       .handle("getResourceParent", ({ params }) =>
-        asCaller((principal) =>
-          problems(
-            authorizer.read(principal, (viewer) => parentOf(viewer, params.resourceId)),
-          ).pipe(Effect.map(({ value }) => value)),
-        ),
+        call((principal) =>
+          authorizer.read(principal, (viewer) => parentOf(viewer, params.resourceId)),
+        ).pipe(Effect.map(({ value }) => value)),
       )
-      .handle("getNode", () =>
-        asCaller((principal) =>
-          problems(node.read(principal)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, node: value })),
-          ),
-        ),
-      )
+      .handle("getNode", () => snapshot("node", node.read))
       .handle("getNodeHealth", () =>
-        asCaller((principal) =>
-          problems(
-            health.read(principal).pipe(
-              Effect.zipWith(live, ({ cursor, value }, fresh) => ({
-                cursor,
-                report: {
-                  checks: [...fresh, ...value.checks.filter((check) => !liveIds.has(check.id))],
-                },
-              })),
-            ),
-          ),
+        call(health.read).pipe(
+          Effect.zipWith(live, ({ cursor, value }, fresh) => ({
+            cursor,
+            report: {
+              checks: [...fresh, ...value.checks.filter((check) => !liveIds.has(check.id))],
+            },
+          })),
         ),
       );
   }),

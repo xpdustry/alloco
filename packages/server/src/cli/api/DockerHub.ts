@@ -8,7 +8,6 @@ import * as Schema from "effect/Schema";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
-import * as Client from "./Client.ts";
 import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 
@@ -29,26 +28,23 @@ const accountGet = Command.make("get", {}, () =>
 );
 
 /** Saves `username` (null clears) on the revision given, or the one read right before. */
-const save = Effect.fn("DockerHub.save")(function* (
+const save = (
   username: string | null,
   token: Option.Option<Redacted.Redacted<string>>,
   revision: Option.Option<number>,
-) {
-  const api = yield* Client.connect;
-  const based = Option.isSome(revision)
-    ? revision.value
-    : (yield* Calls.call(api.system.getDockerHubCredential())).revision;
-  const saved = yield* Calls.sendOn(api, (client) =>
-    client.system.updateDockerHubCredential({
-      payload: {
-        revision: based,
-        username,
-        ...Args.some("credential", Option.map(token, Redacted.value)),
-      },
-    }),
-  );
-  yield* showAccount(saved);
-});
+) =>
+  Calls.revise(
+    revision,
+    (api) => Effect.map(api.system.getDockerHubCredential(), (read) => read.revision),
+    (api, based) =>
+      api.system.updateDockerHubCredential({
+        payload: {
+          revision: based,
+          username,
+          ...Args.some("credential", Option.map(token, Redacted.value)),
+        },
+      }),
+  ).pipe(Effect.flatMap(showAccount));
 
 const accountSet = Command.make(
   "set",

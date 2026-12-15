@@ -33,6 +33,14 @@ const FADES = {
 const fadeOf = ({ start, end }: Beyond) =>
   FADES[start ? (end ? "both" : "above") : end ? "below" : "none"];
 
+/** Observe changes to a scroll viewport and, when needed, the extent of its contents. */
+export const observeScrollArea = (box: HTMLElement, changed: () => void, includeContent = true) => {
+  const observer = new ResizeObserver(changed);
+  observer.observe(box);
+  if (includeContent && box.firstElementChild !== null) observer.observe(box.firstElementChild);
+  return () => observer.disconnect();
+};
+
 /**
  * Give `watch` as the scrolling element's `ref` and `onScroll` as its scroll handler; `fade` is the
  * class that fades a vertical list out where more of it lies beyond.
@@ -48,10 +56,7 @@ export const useScrollEdges = (axis: Axis) => {
     fade: fadeOf(beyond),
     watch: (box: HTMLElement | null) => {
       if (box === null) return;
-      const observer = new ResizeObserver(() => read(box));
-      observer.observe(box);
-      if (box.firstElementChild !== null) observer.observe(box.firstElementChild);
-      return () => observer.disconnect();
+      return observeScrollArea(box, () => read(box));
     },
     onScroll: (event: UIEvent<HTMLElement>) => read(event.currentTarget),
   };

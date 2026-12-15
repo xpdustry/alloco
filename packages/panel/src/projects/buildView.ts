@@ -1,4 +1,5 @@
 import type { Schemas } from "../api/client.ts";
+import { stripAnsi } from "../console/ansi.ts";
 import type { BadgeTone } from "../ui/Badge.tsx";
 
 type Build = Schemas["Build"];
@@ -16,8 +17,27 @@ export const BUILD_STATES: Readonly<
 export const repoLabel = (repository: string) =>
   repository
     .replace(/^https:\/\//u, "")
-    .replace(/\.git$/u, "")
-    .replace(/\/$/u, "");
+    .replace(/\/$/u, "")
+    .replace(/\.git$/u, "");
+
+/** A generic worker failure may be followed by the BuildKit log tail. */
+export const failureReason = (error: string) => {
+  const [first, ...tail] = stripAnsi(error).trim().split(/\r?\n/u);
+  if (!first) return "";
+  if (first.endsWith(" could not be fetched.")) {
+    return tail.find((line) => /^(?:fatal|remote): /iu.test(line)) ?? first;
+  }
+  if (first !== "The build failed.") return first;
+  const prefix = /^(?:#\d+ (?:\d+(?:\.\d+)? )?)?ERROR: (.+)/iu;
+  for (const line of tail) {
+    const reason = prefix.exec(line)?.[1];
+    if (reason) return reason;
+  }
+  return first;
+};
+
+export const sourceName = (repository: string) =>
+  repoLabel(repository).replace(/^github\.com\//u, "");
 
 export const shortCommit = (commit: string) => commit.slice(0, 7);
 
@@ -25,6 +45,22 @@ export const dockerfileLabel = (build: Pick<Build, "context" | "dockerfile">) =>
   build.context === "." || build.context === ""
     ? build.dockerfile
     : `${build.context.replace(/\/$/u, "")}/${build.dockerfile}`;
+
+export const filteredBuilds = (builds: ReadonlyArray<Build>, query: string) => {
+  const term = query.trim().toLowerCase();
+  if (!term) return builds;
+  return builds.filter((build) =>
+    [
+      build.repository,
+      build.ref,
+      build.commit,
+      dockerfileLabel(build),
+      BUILD_STATES[build.state].label,
+      build.error,
+      !build.imageAvailable && build.state === "succeeded" ? "Image pruned" : null,
+    ].some((value) => value?.toLowerCase().includes(term)),
+  );
+};
 
 /** How many arguments a build took, and how many of them were secret: "5 (2 secret)". */
 export const argsCount = (args: Build["args"]) => {

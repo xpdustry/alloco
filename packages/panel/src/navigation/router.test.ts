@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { expandLink, panelHref, shortLink } from "./links.ts";
 import {
   homeOf,
   createHistoryRouter,
@@ -96,6 +97,20 @@ const makeBlocker = () => {
 };
 
 describe("history router leave guard", () => {
+  it("updates the visible tab without losing other parameters or releasing a draft", () => {
+    const fake = makeFakeHost("/recipes?order=new");
+    const router = createHistoryRouter(fake.host);
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    router.replaceView("tab", "yaml");
+    expect(router.getSnapshot()).toBe("/recipes?order=new&tab=yaml");
+    router.replaceView("tab", null);
+    expect(router.getSnapshot()).toBe("/recipes?order=new");
+    expect(blocker.current()).toBeNull();
+    router.navigate("/orgs");
+    expect(blocker.current()).not.toBeNull();
+  });
+
   it("guards browser Back and Forward when unsaved work is active", () => {
     const fake = makeFakeHost("/o/org_1");
     const router = createHistoryRouter(fake.host);
@@ -238,6 +253,74 @@ describe("dropping a setup link's fragment", () => {
   });
 });
 
+describe("short panel links", () => {
+  const org = "org_01m83gn9e8ef7bz15dxksj99sv";
+  const project = "prj_01m83gn9e8ef7bz1abcdefghjk";
+  const unit = "unt_01m83gn9e8ef7bz10123456789";
+
+  it("round-trips the resource and tab without exposing the organisation on child links", () => {
+    for (const [full, href, kind, id] of [
+      [paths.home(org), "/o/5dxksj99sv", "org", org],
+      [paths.history(org), "/o/5dxksj99sv/history", "org", org],
+      [paths.org(org, "members", "rol_1"), "/o/5dxksj99sv/members/rol_1", "org", org],
+      [paths.project(org, project), "/projects/abcdefghjk", "project", project],
+      [paths.newServer(org, project), "/projects/abcdefghjk/new", "project", project],
+      [paths.server(org, unit), "/servers/0123456789", "unit", unit],
+      [paths.server(org, unit, "console"), "/servers/0123456789/console", "unit", unit],
+    ] as const) {
+      expect(panelHref(full)).toBe(href);
+      expect(panelHref(href)).toBe(href);
+      const link = shortLink(href);
+      expect(link).toMatchObject({ kind, code: id.slice(-10) });
+      if (link !== null) expect(expandLink(link, { id, organisationId: org })).toBe(full);
+    }
+  });
+
+  it("leaves unrelated paths, token grants and invalid codes alone", () => {
+    for (const path of [
+      "/",
+      `/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power:write:${unit}`,
+      "/servers/012345678",
+      "/projects/01234567890",
+      "/o/abcdilou01",
+    ]) {
+      expect(panelHref(path)).toBe(path);
+      expect(shortLink(path)).toBeNull();
+    }
+  });
+
+  it("shortens an old bookmark in place and keeps full IDs through Back and Forward", () => {
+    const full = paths.server(org, unit, "files");
+    const query = "?path=%2Fdata%2Fworld";
+    const fake = makeFakeHost(`${full}${query}#entry`);
+    const router = createHistoryRouter(fake.host);
+    expect(router.getSnapshot()).toBe(full + query);
+    expect(fake.browserUrl()).toBe(`/servers/0123456789/files${query}#entry`);
+    router.navigate(paths.newServer(org, project));
+    expect(fake.browserPath()).toBe("/projects/abcdefghjk/new");
+    fake.host.history.go(-1);
+    expect(router.getSnapshot()).toBe(full + query);
+    fake.host.history.go(1);
+    expect(parseRoute(router.getSnapshot())).toEqual({ page: "new-server", org, project });
+  });
+
+  it("resolves a pasted link in place and ignores a late answer after navigation", () => {
+    const path = "/servers/0123456789/files";
+    const full = paths.server(org, unit, "files");
+    const fake = makeFakeHost(`${path}?file=%2Fdata%2Fa#entry`);
+    const router = createHistoryRouter(fake.host);
+    expect(router.getSnapshot()).toBe(`${path}?file=%2Fdata%2Fa`);
+    router.resolve(path, full);
+    expect(router.getSnapshot()).toBe(`${full}?file=%2Fdata%2Fa`);
+    expect(fake.browserUrl()).toBe(`${path}?file=%2Fdata%2Fa#entry`);
+    expect(fake.browserState()).toMatchObject({ idx: 0 });
+    router.navigate(paths.home(org));
+    router.resolve(path, full);
+    expect(router.getSnapshot()).toBe(paths.home(org));
+    expect(fake.browserPath()).toBe("/o/5dxksj99sv");
+  });
+});
+
 describe("organisation page routes", () => {
   it("opens each of the organisation's tabs one level under it", () => {
     for (const tab of ORG_TABS) {
@@ -262,6 +345,12 @@ describe("organisation page routes", () => {
     expect(parseRoute(paths.token("tok_1"))).toEqual({ page: "token", token: "tok_1" });
     expect(parseRoute("/account/tokens")).toEqual({ page: "not-found" });
     expect(parseRoute("/account/tokens/tok_1/extra")).toEqual({ page: "not-found" });
+  });
+
+  it("opens the page that connects an agent, and nothing deeper", () => {
+    expect(paths.connect).toBe("/account/connect");
+    expect(parseRoute(paths.connect)).toEqual({ page: "connect" });
+    expect(parseRoute("/account/connect/BCDF-GHJK")).toEqual({ page: "not-found" });
   });
 
   it("reads a malformed percent-encoding as a page that does not exist", () => {

@@ -469,6 +469,8 @@
       "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
       "excludeFiles": ["packages/panel/src/ui/**"],
       "rules": {
+        "alloco/panel-button": "error",
+        "alloco/panel-surface": "error",
         "alloco/no-native-title-tooltip": "error",
         "alloco/no-raw-resize-observer": "error",
         "eslint/no-restricted-imports": [
@@ -481,6 +483,14 @@
               }
             ],
             "patterns": [
+              {
+                "group": [
+                  "@base-ui/react",
+                  "@base-ui/react/{dialog,drawer,alert-dialog,collapsible,accordion}",
+                  "**/ui/shadcn/{dialog,sheet,alert-dialog}*"
+                ],
+                "message": "Use the shared Dialog, FormSurface, ConfirmDialog, LogSheet or Disclosure. Keep primitive composition in ui/."
+              },
               {
                 "group": ["**/ui/*"],
                 "importNames": ["buttonVariants", "badgeVariants", "toggleVariants"],

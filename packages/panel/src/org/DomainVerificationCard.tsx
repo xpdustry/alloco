@@ -6,7 +6,7 @@ import type { Schemas } from "../api/client.ts";
 import { orgDomainVerificationQuery, useRevokeProvenZone } from "../api/network.ts";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -17,19 +17,17 @@ function ZoneRecord({ value }: { readonly value: string }) {
   return (
     <div className="flex flex-col gap-2">
       <p className="text-xs text-muted-foreground">
-        Publish this TXT record at the apex of a zone to prove it once, for every hostname beneath
-        it.
+        Publish this TXT record in the zone’s DNS settings.
       </p>
-      <dl className="flex flex-col gap-2 rounded-lg border p-3 text-xs">
+      <dl className="flex flex-col gap-1 text-xs">
         <div className="flex min-w-0 items-center gap-3">
           <dt className="w-12 shrink-0 text-muted-foreground">Name</dt>
-          <dd className="min-w-0 font-mono break-all">_alloco-verify.&lt;zone&gt;</dd>
+          <dd className="min-w-0 flex-1 truncate font-mono">_alloco-verify.&lt;zone&gt;</dd>
         </div>
         <div className="flex min-w-0 items-center gap-3">
           <dt className="w-12 shrink-0 text-muted-foreground">Value</dt>
-          <dd className="flex min-w-0 items-center gap-1">
-            <span className="min-w-0 font-mono break-all">{value}</span>
-            <CopyButton text={value} what="TXT value" />
+          <dd className="flex min-w-0 flex-1 items-center gap-1">
+            <CopyableValue text={value} what="TXT value" truncate />
           </dd>
         </div>
       </dl>
@@ -53,9 +51,9 @@ function Zones({
   }
   return (
     <>
-      <ul aria-label="Proven zones" className="divide-y rounded-lg border">
+      <ul aria-label="Proven zones" className="divide-y">
         {zones.map((zone) => (
-          <li key={zone.zone} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+          <li key={zone.zone} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
             <span className="min-w-0 flex-1 font-mono text-xs break-all">{zone.zone}</span>
             <span className="text-xs text-muted-foreground">
               Proven <Time at={zone.verifiedAt} />
@@ -98,7 +96,7 @@ function Body({
 }) {
   const gate = useCapability({ action: "org.setDomainVerification", targets: { org } });
   return (
-    <CardBody className="flex flex-col gap-5">
+    <CardBody className="flex flex-col gap-3">
       <ZoneRecord value={verification.zoneRecordValue} />
       <div className="flex flex-col gap-2">
         <h3 className="text-xs font-medium">Proven zones</h3>
@@ -117,7 +115,7 @@ export function DomainVerificationCard({ org }: { readonly org: string }) {
     <Card>
       <CardHeader
         title="Domain verification"
-        description="Prove a zone once and every hostname beneath it routes without its own TXT record."
+        description="Verify a zone once to cover all its subdomains."
       />
       <Loaded query={verification} className="m-4">
         {(loaded) => <Body org={org} verification={loaded} />}

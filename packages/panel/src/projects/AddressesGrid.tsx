@@ -10,10 +10,14 @@ import { Badge } from "../ui/reui/badge.tsx";
 import { type Address, AddressLine, useAddressRead } from "../units/Addresses.tsx";
 import { KindTile } from "../units/UnitState.tsx";
 
-function Reach({ address }: { readonly address: Address }) {
+export function Reach({ address }: { readonly address: Address }) {
   if (address.kind === "domain") {
+    if (address.certificate === "failed")
+      return <Badge variant="destructive-light">Certificate failed</Badge>;
+    if (address.certificate === "waiting_for_dns")
+      return <Badge variant="warning-light">Waiting for DNS</Badge>;
     if (address.redirects) return <Badge variant="outline">Redirect</Badge>;
-    return address.pending ? (
+    return address.certificate === "pending" ? (
       <Badge variant="info-light">Certificate pending</Badge>
     ) : (
       <Badge variant="success-light">HTTPS</Badge>

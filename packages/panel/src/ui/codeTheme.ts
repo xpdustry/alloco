@@ -44,13 +44,12 @@ const view = EditorView.theme(
     ".cm-scroller": {
       fontFamily: "inherit",
       lineHeight: "16px",
-      scrollbarWidth: "thin",
-      scrollbarColor: `${mix("--foreground", 20)} transparent`,
     },
     ".cm-content": { padding: "8px 0", caretColor: "var(--foreground)" },
     ".cm-line": { padding: "0 10px" },
     ".cm-gutters": {
-      backgroundColor: mix("--muted", 30),
+      // Opaque (editor-paper in index.css): long lines scroll underneath it.
+      backgroundColor: "var(--editor-gutter)",
       color: mix("--muted-foreground", 60),
       borderRight: `1px solid ${mix("--border", 60)}`,
     },
@@ -69,6 +68,8 @@ const view = EditorView.theme(
     "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection":
       { backgroundColor: mix("--info", 22) },
     ".cm-selectionMatch": { backgroundColor: mix("--foreground", 10) },
+    ".cm-templateVariable": { backgroundColor: mix("--brand", 12), borderRadius: "3px" },
+    ".cm-templateVariable, .cm-templateVariable span": { color: PALETTE.number },
     "&.cm-focused .cm-matchingBracket, .cm-matchingBracket": {
       backgroundColor: mix("--foreground", 12),
       outline: `1px solid ${mix("--foreground", 30)}`,

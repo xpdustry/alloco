@@ -237,3 +237,72 @@ describe("cli/api invite --node", () => {
     }),
   );
 });
+
+const PROJECT_SCOPE = "project:prj_01m83gn9e8ef7bz15dxksj99sv";
+const UNIT_SCOPE = "unit:unt_01m83gn9e8ef7bz15dxksj99sv";
+
+/** A node holding one pending invite to a project and a unit. */
+const sharingNode = () => {
+  const places = { scope: PROJECT_SCOPE, additionalScopes: [UNIT_SCOPE] };
+  const held = {
+    ...nodeInvite,
+    ...places,
+    organisationId: ORG,
+    roleId: Access.VIEWER_ROLE_ID,
+  };
+  return node(({ method, path }) => {
+    if (method === "POST") return { status: 201, json: { invite: held, code: INVITE_CODE } };
+    return path.startsWith("/v1/invites/preview")
+      ? {
+          status: 200,
+          json: {
+            ...places,
+            organisationName: "acme",
+            roleName: "Viewer",
+            scopeName: "acme / games",
+            additionalScopeNames: ["acme / web / site"],
+            expiresAt: AT,
+          },
+        }
+      : { status: 200, json: { cursor: CURSOR, invites: [held] } };
+  });
+};
+
+describe("cli/api invite create --also", () => {
+  const onProject = ["invite", "create", "viewer", "--project", PROJECT_SCOPE.slice(8)];
+
+  it.effect("invites to several projects and units at once, and shows each of them", () =>
+    Effect.gen(function* () {
+      const fake = sharingNode();
+      const created = yield* alloco([...onProject, "--also", UNIT_SCOPE], fake);
+      assert.strictEqual(created.code, EXIT.ok);
+      assert.include(created.out[0] ?? "", `invited to ${PROJECT_SCOPE}, ${UNIT_SCOPE} as viewer`);
+      const listed = yield* alloco(["invite", "list", "--org", ORG], fake);
+      assert.include(listed.out.join("\n"), `${PROJECT_SCOPE}, ${UNIT_SCOPE}`);
+      const previewed = yield* alloco(["invite", "preview", "--code-env", "INVITE"], fake, {
+        env: { INVITE: INVITE_CODE },
+      });
+      assert.match(previewed.out.join("\n"), /place:\s+acme \/ games\nand:\s+acme \/ web \/ site/u);
+      assert.deepStrictEqual(sent(fake.sent)[0], [
+        "POST",
+        "/v1/invites",
+        {
+          scope: PROJECT_SCOPE,
+          additionalScopes: [UNIT_SCOPE],
+          roleId: Access.VIEWER_ROLE_ID,
+        },
+      ]);
+    }),
+  );
+
+  it.effect("refuses a whole organisation, the node, a repeated or an unreadable place", () =>
+    Effect.gen(function* () {
+      const fake = sharingNode();
+      for (const place of [`org:${ORG}`, "node", PROJECT_SCOPE, "project:nowhere"]) {
+        const refused = yield* alloco([...onProject, "--also", place], fake);
+        assert.strictEqual(refused.code, EXIT.invalid, place);
+      }
+      assert.deepStrictEqual(fake.sent, []);
+    }),
+  );
+});

@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
-# Installs an alloco node on a Docker host: pulls the alloco image, then runs `alloco install` from
-# it, with the host paths it sets up bound under /host. Every flag but --manifest goes on as given.
+# Install the standalone CLI or run the server installer from its Docker image.
 set -euo pipefail
 export LC_ALL=C # character classes mean ASCII, whatever the operator's locale
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
-# A release's copy names its alloco image and holds its manifest.json on this line
-# (install/stamp.sh), so it needs nothing on the host to read JSON; the repository's needs --image.
-release_image='' release_manifest=''
-
 # Absolute, without ., .., empty segments, a trailing slash or a colon (Docker's -v splits on it).
 clean_path() { [[ $1 == /* && $1/ != *//* && $1/ != */./* && $1/ != */../* && $1 != *:* ]]; }
 
-image=${ALLOCO_IMAGE:-} manifest=${ALLOCO_MANIFEST:-} root=/srv/alloco log_dir=
+latest=https://github.com/xpdustry/alloco/releases/latest/download
+mode='' image='' manifest='' root=/srv/alloco log_dir=
 dry_run=0 args=() own=()
 while [[ $# -gt 0 ]]; do
   case $1 in
     -h | --help)
-      printf '%s\n' "Usage: install.sh [--image IMAGE [--manifest FILE|URL]] [--root DIR] [--log-dir DIR] [--dry-run] [FLAG...]" \
-        "Runs \`alloco install\` from the alloco image, by default this release's." \
-        "Every flag: docker run --rm IMAGE alloco install --help"
+      printf '%s\n' "Usage: install.sh --cli [--dry-run]" \
+        "       install.sh [--server] [--manifest FILE|URL] [--image IMAGE] [--dry-run] [FLAG...]" \
+        "--cli installs the latest Linux CLI into ~/.local/bin without sudo or Docker." \
+        "--server (default) requires Docker. Pass --image to skip manifest lookup with jq." \
+        "Server flags: docker run --rm IMAGE alloco install --help"
       exit 0 ;;
+    --server | --cli)
+      [[ -z $mode ]] || die "choose either --server or --cli"
+      mode=$1 ;;
     --image=* | --manifest=* | --root=* | --log-dir=*)
       set -- "${1%%=*}" "${1#*=}" "${@:2}" && continue ;;
     --image | --manifest | --root | --log-dir)
@@ -37,14 +38,37 @@ while [[ $# -gt 0 ]]; do
   esac
   shift
 done
+
+if [[ $mode == --cli ]]; then
+  [[ ${#args[@]} -eq 0 && -z $manifest ]] || die "--cli only accepts --dry-run"
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64) asset=alloco-linux-x64 ;;
+    Linux-aarch64 | Linux-arm64) asset=alloco-linux-arm64 ;;
+    *) die "the CLI supports Linux x64 and arm64" ;;
+  esac
+  bin=${HOME:?}/.local/bin
+  if [[ $dry_run -eq 1 ]]; then echo "Would install $latest/$asset to $bin/alloco"; exit 0; fi
+
+  # Stage beside the destination so a failed download or incompatible binary leaves it intact.
+  mkdir -p -- "$bin"
+  stage=$(mktemp -d "$bin/.alloco.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  cd "$stage"
+  curl -fsSL --proto '=https' "$latest/$asset.sha256" -o checksum
+  curl -fsSL --proto '=https' "$latest/$asset" -o "$asset"
+  actual=$(sha256sum "$asset")
+  [[ $actual == "$(<checksum)" ]] || die "SHA-256 mismatch for $asset"
+  chmod 0755 "$asset"
+  "./$asset" --version
+  mv -fT -- "$asset" "$bin/alloco"
+  echo "Installed $bin/alloco"
+  exit 0
+fi
+
+image=${image:-${ALLOCO_IMAGE:-}}
+manifest=${manifest:-${ALLOCO_MANIFEST:-}}
 # The shim's own flags go first: past a `--`, alloco install would read them as given.
 [[ $dry_run -eq 0 ]] || own+=(--dry-run)
-if [[ -z $image ]]; then
-  [[ -z $manifest ]] || die "--manifest needs --image too: its images.alloco"
-  [[ -n $release_image ]] || die "this install.sh is not a release's: pass --image IMAGE, or run a release's install.sh (https://github.com/xpdustry/alloco/releases/latest/download/install.sh)"
-  image=$release_image manifest=$(mktemp) && trap 'rm -f -- "$manifest"' EXIT
-  printf '%s\n' "$release_manifest" >"$manifest"
-fi
 
 [[ $dry_run -eq 1 || $(id -u) -eq 0 ]] || die "run as root (or try --dry-run)"
 docker info >/dev/null 2>&1 || die "Docker is not installed or its daemon is not reachable"
@@ -55,14 +79,24 @@ for flag in root log-dir; do
 done
 [[ -z $log_dir || ($log_dir/ != "$root"/* && $root/ != "$log_dir"/*) ]] || die "--log-dir must be outside --root: $log_dir"
 
+# Resolve latest once. The container reads the same manifest that selected its image.
+if [[ -z $image ]]; then
+  command -v jq >/dev/null || die "install jq to read the release manifest"
+  manifest=${manifest:-$latest/manifest.json}
+fi
 if [[ $manifest == https://* ]]; then
   download=$(mktemp) && trap 'rm -f -- "$download"' EXIT
-  curl -fsSL "$manifest" -o "$download" || die "cannot download $manifest"
+  curl -fsSL --proto '=https' "$manifest" -o "$download" || die "cannot download $manifest"
   manifest=$download
 fi
-# Only to bind it: the manifest is checked inside, against the image it names.
 if [[ -n $manifest ]]; then
-  manifest=$(readlink -f -- "$manifest") && [[ -r $manifest ]] || die "cannot read the manifest $manifest"
+  [[ -f $manifest && -r $manifest ]] || die "cannot read the manifest $manifest"
+  manifest=$(readlink -f -- "$manifest")
+fi
+if [[ -z $image ]]; then
+  image=$(jq -ers 'select(length == 1) | .[0] | select(.version | strings | length > 0)
+    | .images.alloco | strings | select(test("\\A[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}\\z"))' <"$manifest") ||
+    die "expected a release manifest with a version and a digest-pinned images.alloco"
 fi
 word='^[^-[:space:][:cntrl:]][^[:space:][:cntrl:]]*$'
 [[ $image =~ $word ]] || die "not an image reference (one word, not starting with -): '$image'"

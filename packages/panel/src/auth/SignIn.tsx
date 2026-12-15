@@ -32,6 +32,9 @@ export function SignInForm({ children }: { readonly children?: ReactNode }) {
           <Input
             id={id}
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoCorrect="off"
             required
             value={username}
             aria-invalid={refused || undefined}
@@ -53,7 +56,7 @@ export function SignInForm({ children }: { readonly children?: ReactNode }) {
         )}
       </Field>
       {refused ? null : <ProblemBanner error={signIn.error} />}
-      <Button type="submit" variant="default" size="lg" loading={signIn.isPending}>
+      <Button type="submit" variant="brand" size="lg" loading={signIn.isPending}>
         Sign in
       </Button>
       {children}

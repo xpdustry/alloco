@@ -53,8 +53,8 @@ const startsSet = Command.make(
       }
       const api = yield* Client.connect;
       const current = yield* Calls.call(api.system.getStartSettings());
-      const saved = yield* Calls.sendOn(api, (client) =>
-        client.system.updateStartSettings({
+      const saved = yield* Calls.call(
+        api.system.updateStartSettings({
           payload: {
             maxConcurrentStarts: Option.getOrElse(
               maxConcurrentStarts,

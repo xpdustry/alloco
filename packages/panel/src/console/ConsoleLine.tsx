@@ -2,12 +2,15 @@
  * Renders a console line with ANSI SGR styling. Stderr looks like stdout: many daemons (PostgreSQL,
  * Valkey, nginx, Go and Python loggers) write their normal logs there.
  */
+import type { ReactNode } from "react";
+
 import type { Schemas } from "../api/client.ts";
 import type { Hole } from "../api/console.ts";
 import { cn } from "../ui/cn.ts";
 import { Clock } from "../ui/Time.tsx";
 import { describeRun } from "../units/runs.ts";
 import { ansiSpans } from "./ansi.ts";
+import type { Match } from "./logSearch.ts";
 import { LogLine } from "./LogView.tsx";
 import type { RunMark } from "./runMarks.ts";
 
@@ -17,24 +20,62 @@ const STREAM_INK: Readonly<Record<Schemas["ConsoleStream"], string>> = {
   stdin: "text-info-foreground",
 };
 
-export function AnsiText({ text }: { readonly text: string }) {
-  return ansiSpans(text).map((span, index) =>
-    span.className === "" && span.style === undefined ? (
+interface Highlights {
+  readonly matches?: ReadonlyArray<Match> | undefined;
+  readonly current?: number | undefined;
+}
+
+/** Match offsets are over the whole line. A single hit can cross several ANSI runs. */
+export function AnsiText({ text, matches, current }: Highlights & { readonly text: string }) {
+  let offset = 0;
+  let index = 0;
+  return ansiSpans(text).map((span) => {
+    const start = offset;
+    offset += span.text.length;
+    const pieces: ReactNode[] = [];
+    let cursor = start;
+    let hit = matches?.[index];
+    while (hit !== undefined && hit.from < offset) {
+      const first = Math.max(start, hit.from);
+      if (first > cursor) pieces.push(span.text.slice(cursor - start, first - start));
+      const active = hit.from === current;
+      pieces.push(
+        <mark
+          key={hit.from}
+          aria-current={active && first === hit.from ? "true" : undefined}
+          data-active={active ? "" : undefined}
+          className={
+            active
+              ? "bg-warning-foreground text-primary-foreground"
+              : "bg-warning/25 text-foreground"
+          }
+        >
+          {span.text.slice(first - start, hit.to - start)}
+        </mark>,
+      );
+      cursor = hit.to;
+      if (cursor > offset) break;
+      index++;
+      hit = matches?.[index];
+    }
+    const content = pieces.length === 0 ? span.text : [...pieces, span.text.slice(cursor - start)];
+    return span.className === "" && span.style === undefined && !pieces.length ? (
       span.text
     ) : (
-      // oxlint-disable-next-line react/no-array-index-key -- spans are positional runs of one immutable line.
-      <span key={index} className={span.className} style={span.style}>
-        {span.text}
+      <span key={start} className={span.className} style={span.style}>
+        {content}
       </span>
-    ),
-  );
+    );
+  });
 }
 
 export function ConsoleLineRow({
   line,
+  matches,
+  current,
   wrap,
   stamps,
-}: {
+}: Highlights & {
   readonly line: Schemas["ConsoleLine"];
   readonly wrap: boolean;
   readonly stamps: boolean;
@@ -42,7 +83,7 @@ export function ConsoleLineRow({
   return (
     <LogLine at={line.at} wrap={wrap} stamps={stamps} className={STREAM_INK[line.stream]}>
       {line.stream === "stdin" ? "> " : ""}
-      <AnsiText text={line.text} />
+      <AnsiText text={line.text} matches={matches} current={current} />
     </LogLine>
   );
 }
@@ -94,7 +135,11 @@ export function RunMarkRow({ mark }: { readonly mark: RunMark<Schemas["UnitRun"]
     >
       <span aria-hidden className="h-px w-6 shrink-0 bg-current opacity-30" />
       <span className="shrink-0">
-        {ended ? `${view.label}${code} at ` : "Started at "}
+        {ended
+          ? `${view.label}${code} at `
+          : mark.kind === "restarted"
+            ? "Restarted at "
+            : "Started at "}
         <Clock at={ended ? (run.exitedAt ?? run.startedAt) : run.startedAt} precision="seconds" />
       </span>
       <span aria-hidden className="h-px min-w-6 flex-1 bg-current opacity-30" />

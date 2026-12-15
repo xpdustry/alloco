@@ -32,10 +32,16 @@ describe("the log view toggles", () => {
       throw new DOMException("full", "QuotaExceededError");
     });
     await mount();
+    expect(look?.wrap).toBe(false);
+    await act(async () => look?.toggleWrap());
     expect(look?.wrap).toBe(true);
     await act(async () => look?.toggleWrap());
     expect(look?.wrap).toBe(false);
-    await act(async () => look?.toggleWrap());
+  });
+
+  it("honours an explicit wrap preference", async () => {
+    localStorage.setItem("alloco_console_wrap", "on");
+    await mount();
     expect(look?.wrap).toBe(true);
   });
 
@@ -43,9 +49,9 @@ describe("the log view toggles", () => {
     await mount();
     await act(async () => look?.toggleStamps());
     expect(look?.stamps).toBe(false);
-    localStorage.setItem("alloco:console:timestamps", "on");
+    localStorage.setItem("alloco_console_timestamps", "on");
     await act(async () =>
-      globalThis.dispatchEvent(new StorageEvent("storage", { key: "alloco:console:timestamps" })),
+      globalThis.dispatchEvent(new StorageEvent("storage", { key: "alloco_console_timestamps" })),
     );
     expect(look?.stamps).toBe(true);
   });

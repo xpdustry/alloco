@@ -37,7 +37,6 @@ const exec = (
     Effect.provideService(InteractiveErr, terminals.err),
     Effect.map((result) => ({
       ...result,
-      sent: fake.sent,
       rawOut: joined(result.stdout),
       rawErr: joined(result.stderr),
     })),

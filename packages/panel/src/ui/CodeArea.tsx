@@ -1,6 +1,7 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, type Ref } from "react";
 
 import { cn } from "./cn.ts";
+import type { CodeHandle } from "./CodeMirrorEditor.tsx";
 
 const CodeMirrorEditor = lazy(() =>
   import("./CodeMirrorEditor.tsx").then((module) => ({ default: module.CodeMirrorEditor })),
@@ -26,7 +27,7 @@ function Loading({ text }: { readonly text: string }) {
     <div aria-busy className="flex min-h-0 flex-1 overflow-hidden">
       <pre
         aria-hidden
-        className="shrink-0 border-r border-border/60 bg-muted/30 px-2.5 py-2 text-right text-muted-foreground tabular-nums select-none"
+        className="shrink-0 border-r border-border/60 bg-(--editor-gutter) px-2.5 py-2 text-right text-muted-foreground tabular-nums select-none"
       >
         {lineNumbersOf(text)}
       </pre>
@@ -42,6 +43,10 @@ export function CodeArea({
   text,
   readOnly,
   filename,
+  templated = false,
+  wrap = false,
+  flush = false,
+  ref,
   className,
   onChange,
 }: {
@@ -51,25 +56,35 @@ export function CodeArea({
   readonly text: string;
   readonly readOnly: boolean;
   readonly filename?: string | undefined;
+  readonly templated?: boolean;
+  readonly wrap?: boolean;
+  /** Borderless editor filling a card pane: draws an inset focus ring above the opaque gutter. */
+  readonly flush?: boolean;
+  readonly ref?: Ref<CodeHandle> | undefined;
   readonly className?: string;
   readonly onChange: (text: string) => void;
 }) {
   return (
     <div
       className={cn(
-        "@container relative flex h-128 min-h-24 flex-col overflow-hidden rounded-lg border border-input font-mono text-xs leading-4 focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/35 dark:bg-input/30",
+        "@container relative flex h-128 min-h-24 flex-col overflow-hidden editor-paper font-mono text-xs leading-4",
+        flush
+          ? "rounded-none border-0 after:pointer-events-none after:absolute after:inset-0 after:z-10 after:ring-ring/35 after:ring-inset focus-within:after:ring-1 forced-colors:focus-within:after:outline-2 forced-colors:focus-within:after:-outline-offset-2 forced-colors:focus-within:after:outline-ring"
+          : "rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/35 forced-colors:focus-within:outline-2 forced-colors:focus-within:outline-ring",
         className,
       )}
     >
       <Suspense fallback={<Loading text={text} />}>
         <CodeMirrorEditor
-          key={filename}
           id={id}
           describedBy={describedBy}
           label={label}
           text={text}
           readOnly={readOnly}
           filename={filename}
+          templated={templated}
+          wrap={wrap}
+          ref={ref}
           onChange={onChange}
         />
       </Suspense>

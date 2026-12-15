@@ -6,12 +6,12 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 
 import { Backups } from "./Backups.ts";
-import { firstRecord, onNode, ran, type Scene, server, statesOf } from "./TestBackups.ts";
+import { takeBackup, onNode, ran, type Scene, server, statesOf } from "./TestBackups.ts";
+import { expectValue } from "./TestLifecycle.ts";
 
 /** What the restore worker says as it ends: its exit code and result line (`null`: none). */
 interface Said {
@@ -95,8 +95,7 @@ const ARCHIVE = new TextEncoder().encode("an archive from another host");
 const sourceOf = Effect.fn("sourceOf")(function* (scene: Scene, source: "backup" | "upload") {
   const backups = yield* Backups;
   if (source === "backup") {
-    yield* ran(backups.backup(scene.admin, scene.volume.id));
-    const taken = yield* firstRecord(scene.admin, scene.project.id);
+    const taken = yield* takeBackup(scene);
     return taken.id;
   }
   const uploaded = yield* backups.upload(scene.admin, scene.volume.id, {
@@ -120,73 +119,64 @@ const CASES = ROWS.flatMap((row) =>
 
 layer(TestStore.platform, { buildPerTest: true })("restore verdicts", (it) => {
   it.effect.each(CASES)("restoring from a $source, a worker that $said ends $ends", (row) =>
-    onNode((scene) =>
-      Effect.gen(function* () {
-        const game = yield* server(scene, "paper", "game");
-        const backups = yield* Backups;
-        const operationRunner = yield* OperationRunner;
-        const from = yield* sourceOf(scene, row.source);
-        const expiry = yield* TestAccess.select`SELECT expires_at FROM backup WHERE id = ${from}`;
-        if (row.retried) yield* tell(scene, diskFull(true));
-        else yield* tell(scene, row.worker);
-        let restore = yield* ran(backups.restore(scene.admin, from, { keepStopped: false }));
-        if (row.retried) {
-          assert.strictEqual(restore.state, "needs_attention", restore.error ?? "");
-          yield* tell(scene, row.worker);
-          yield* operationRunner.recover(scene.admin, restore.id, "retry");
-          restore = yield* operationRunner.awaitOperation(restore.id);
-        }
-        assert.strictEqual(restore.state, row.ends, restore.error ?? "");
-        if (row.error !== undefined) assert.include(restore.error ?? "", row.error);
-        const done = row.ends === "done";
-        const changed = row.ends === "needs_attention";
-        const states = yield* statesOf([game]);
-        assert.deepStrictEqual(states, [changed ? "exited" : "running"]);
-        const pinned =
-          yield* TestAccess.select`SELECT restore_safety_id IS NOT NULL FROM volume WHERE id = ${scene.volume.id}`;
-        assert.deepStrictEqual(pinned, [[changed ? 1 : 0]], "the safety backup is pinned");
-        const jobs = yield* Ref.get(scene.script.restoreJobs);
-        const sources = yield* Effect.forEach(jobs, (job) => Effect.orDie(decodeSource(job)), {
-          concurrency: 1,
-        });
-        assert.lengthOf(sources, row.retried ? 2 : 1);
-        for (const job of sources) assert.strictEqual(job.source, row.source);
-        if (row.source === "upload") {
-          const now = yield* Clock.currentTimeMillis;
-          const after = yield* TestAccess.select`SELECT expires_at FROM backup WHERE id = ${from}`;
-          if (done) assert.isAtMost(Number(after[0]?.[0]), now, "a restored upload expires");
-          else assert.deepStrictEqual(after, expiry, "a failed restore keeps its upload");
-        }
-      }),
-    ),
+    onNode(function* (scene, backups, operationRunner) {
+      const game = yield* server(scene, "paper", "game");
+
+      const from = yield* sourceOf(scene, row.source);
+      const expiry = yield* TestAccess.select`SELECT expires_at FROM backup WHERE id = ${from}`;
+      if (row.retried) yield* tell(scene, diskFull(true));
+      else yield* tell(scene, row.worker);
+      let restore = yield* ran(backups.restore(scene.admin, from, { keepStopped: false }));
+      if (row.retried) {
+        assert.strictEqual(restore.state, "needs_attention", restore.error ?? "");
+        yield* tell(scene, row.worker);
+        yield* operationRunner.recover(scene.admin, restore.id, "retry");
+        restore = yield* operationRunner.awaitOperation(restore.id);
+      }
+      assert.strictEqual(restore.state, row.ends, restore.error ?? "");
+      if (row.error !== undefined) assert.include(restore.error ?? "", row.error);
+      const done = row.ends === "done";
+      const changed = row.ends === "needs_attention";
+      yield* expectValue(statesOf([game]), [changed ? "exited" : "running"]);
+      const pinned =
+        yield* TestAccess.select`SELECT restore_safety_id IS NOT NULL FROM volume WHERE id = ${scene.volume.id}`;
+      assert.deepStrictEqual(pinned, [[changed ? 1 : 0]], "the safety backup is pinned");
+      const jobs = yield* Ref.get(scene.script.restoreJobs);
+      const sources = yield* Effect.forEach(jobs, (job) => Effect.orDie(decodeSource(job)), {
+        concurrency: 1,
+      });
+      assert.lengthOf(sources, row.retried ? 2 : 1);
+      for (const job of sources) assert.strictEqual(job.source, row.source);
+      if (row.source === "upload") {
+        const now = yield* Clock.currentTimeMillis;
+        const after = yield* TestAccess.select`SELECT expires_at FROM backup WHERE id = ${from}`;
+        if (done) assert.isAtMost(Number(after[0]?.[0]), now, "a restored upload expires");
+        else assert.deepStrictEqual(after, expiry, "a failed restore keeps its upload");
+      }
+    }),
   );
 
   it.effect("ends a restore whose archive its check refuses before any server stops", () =>
-    onNode((scene) =>
-      Effect.gen(function* () {
-        const game = yield* server(scene, "paper", "game");
-        const backups = yield* Backups;
-        const from = yield* sourceOf(scene, "upload");
-        const before = yield* TestAccess.select`SELECT id FROM backup ORDER BY id`;
-        yield* Ref.set(scene.script.checkExit, AllocoWorker.EXIT_REFUSED);
-        yield* Ref.set(scene.script.checkResult, {
-          status: "refused",
-          detail: "config/motd.txt/sub: it lies below config/motd.txt, a file alloco manages",
-          mutated: false,
-        });
-        const restore = yield* ran(backups.restore(scene.admin, from, { keepStopped: false }));
-        assert.strictEqual(restore.state, "failed");
-        assert.include(restore.error ?? "", "it lies below config/motd.txt");
-        assert.include(restore.error ?? "", "nothing was changed");
-        const steps = restore.steps.map((step) => step.state);
-        assert.deepStrictEqual(steps.slice(0, 2), ["failed", "cancelled"], "nothing stopped");
-        const after = yield* TestAccess.select`SELECT id FROM backup ORDER BY id`;
-        assert.deepStrictEqual(after, before, "no safety backup was taken");
-        const restores = yield* Ref.get(scene.script.restores);
-        assert.strictEqual(restores, 0);
-        const states = yield* statesOf([game]);
-        assert.deepStrictEqual(states, ["running"]);
-      }),
-    ),
+    onNode(function* (scene, backups) {
+      const game = yield* server(scene, "paper", "game");
+      const from = yield* sourceOf(scene, "upload");
+      const before = yield* TestAccess.select`SELECT id FROM backup ORDER BY id`;
+      yield* Ref.set(scene.script.checkExit, AllocoWorker.EXIT_REFUSED);
+      yield* Ref.set(scene.script.checkResult, {
+        status: "refused",
+        detail: "config/motd.txt/sub: it lies below config/motd.txt, a file alloco manages",
+        mutated: false,
+      });
+      const restore = yield* ran(backups.restore(scene.admin, from, { keepStopped: false }));
+      assert.strictEqual(restore.state, "failed");
+      assert.include(restore.error ?? "", "it lies below config/motd.txt");
+      assert.include(restore.error ?? "", "nothing was changed");
+      const steps = restore.steps.map((step) => step.state);
+      assert.deepStrictEqual(steps.slice(0, 2), ["failed", "cancelled"], "nothing stopped");
+      const after = yield* TestAccess.select`SELECT id FROM backup ORDER BY id`;
+      assert.deepStrictEqual(after, before, "no safety backup was taken");
+      yield* expectValue(Ref.get(scene.script.restores), 0);
+      yield* expectValue(statesOf([game]), ["running"]);
+    }),
   );
 });

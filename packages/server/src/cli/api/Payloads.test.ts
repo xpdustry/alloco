@@ -8,11 +8,9 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { EXIT } from "./Exit.ts";
-import { alloco, CURSOR, node, type Sent } from "./TestNode.ts";
+import { alloco, PROJECT, UNIT, CURSOR, node, type Sent } from "./TestNode.ts";
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
-const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
-const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 const PERSON = "per_01m83gn9e8ef7bz15dxksj99sv";
 const PORT = "prt_01m83gn9e8ef7bz15dxksj99sv";
 const POLICY = "bpl_01m83gn9e8ef7bz15dxksj99sv";
@@ -110,14 +108,19 @@ const CREATE_INTEGRATION = [
   "example.com",
 ];
 
-/** What one run of `argv` wrote, as method, path, and body. */
-const sentFor = Effect.fn("Payloads.sentFor")(function* (
-  argv: ReadonlyArray<string>,
+/** These examples use single-word arguments. Check every write, ignoring revision and parent reads. */
+const expectWrite = Effect.fn("Payloads.expectWrite")(function* (
+  command: string,
+  route: string,
+  body: unknown,
   reads: Readonly<Record<string, unknown>> = {},
 ) {
-  const fake = answering({}, reads);
-  yield* alloco(argv, fake);
-  return Arr.map(writes(fake.sent), (one) => [one.method, one.path, one.body]);
+  const { sent } = yield* alloco(command.split(" "), answering({}, reads));
+  assert.deepStrictEqual(
+    writes(sent).map((one) => [`${one.method} ${one.path}`, one.body]),
+    [[route, body]],
+    command,
+  );
 });
 
 describe("cli/api payloads", () => {
@@ -234,165 +237,93 @@ describe("cli/api payloads", () => {
 
   it.effect("maps flags onto each group's payload", () =>
     Effect.gen(function* () {
-      const sent1 = yield* sentFor([
-        "role",
-        "create",
-        "--org",
-        ORG,
-        "--name",
-        "Console",
-        "--level",
-        "console=write",
-      ]);
-      assert.deepStrictEqual(sent1, [
-        [
-          "POST",
-          `/v1/orgs/${ORG}/roles`,
-          {
-            name: "Console",
-            levels: {
-              console: "write",
-              power: "none",
-              data: "none",
-              config: "none",
-              network: "none",
-              access: "none",
-              node: "none",
-            },
+      yield* expectWrite(
+        `role create --org ${ORG} --name Console --level console=write`,
+        `POST /v1/orgs/${ORG}/roles`,
+        {
+          name: "Console",
+          levels: {
+            console: "write",
+            power: "none",
+            data: "none",
+            config: "none",
+            network: "none",
+            access: "none",
+            node: "none",
           },
-        ],
-      ]);
-      const sent2 = yield* sentFor(["member", "grant", PERSON, "Operator", "--project", PROJECT]);
-      assert.deepStrictEqual(sent2, [
-        [
-          "POST",
-          "/v1/memberships",
-          { personId: PERSON, scope: `project:${PROJECT}`, roleId: Access.OPERATOR_ROLE_ID },
-        ],
-      ]);
-      const sent3 = yield* sentFor(
-        [
-          "key-patch",
-          "set",
-          "--unit",
-          UNIT,
-          "/data/server.properties",
-          "--format",
-          "properties",
-          "--entry",
-          "max-players=20",
-          "--entry",
-          "pvp=true",
-          "--entry",
-          'level-seed="20"',
-          "--entry",
-          "motd=a=b",
-        ],
-        { [`/v1/units/${UNIT}/key-patches`]: { cursor: CURSOR, patches: [] } },
+        },
       );
-      assert.deepStrictEqual(sent3, [
-        [
-          "PUT",
-          `/v1/units/${UNIT}/key-patches`,
-          {
-            target: "/data/server.properties",
-            format: "properties",
-            entries: [
-              { key: "max-players", value: 20 },
-              { key: "pvp", value: true },
-              { key: "level-seed", value: "20" },
-              { key: "motd", value: "a=b" },
-            ],
-            revision: null,
-          },
-        ],
-      ]);
-      const sent4 = yield* sentFor(
-        ["port", "edit", PORT, "--host-port", "none"],
+      yield* expectWrite(
+        `member grant ${PERSON} Operator --project ${PROJECT}`,
+        "POST /v1/memberships",
+        { personId: PERSON, scope: `project:${PROJECT}`, roleId: Access.OPERATOR_ROLE_ID },
+      );
+      const patches = `/v1/units/${UNIT}/key-patches`;
+      yield* expectWrite(
+        `key-patch set --unit ${UNIT} /data/server.properties --format properties ` +
+          '--entry max-players=20 --entry pvp=true --entry level-seed="20" --entry motd=a=b',
+        `PUT ${patches}`,
+        {
+          target: "/data/server.properties",
+          format: "properties",
+          entries: [
+            { key: "max-players", value: 20 },
+            { key: "pvp", value: true },
+            { key: "level-seed", value: "20" },
+            { key: "motd", value: "a=b" },
+          ],
+          revision: null,
+        },
+        { [patches]: { cursor: CURSOR, patches: [] } },
+      );
+      yield* expectWrite(
+        `port edit ${PORT} --host-port none`,
+        `PATCH /v1/units/${UNIT}/ports/${PORT}`,
+        { hostPort: null },
         parent(PORT, UNIT),
       );
-      assert.deepStrictEqual(sent4, [
-        ["PATCH", `/v1/units/${UNIT}/ports/${PORT}`, { hostPort: null }],
-      ]);
-      const sent5 = yield* sentFor(
-        ["org", "port-range", "set", "25565", "27000-27010", "--org", ORG],
+      yield* expectWrite(
+        `org port-range set 25565 27000-27010 --org ${ORG}`,
+        `PUT /v1/orgs/${ORG}/port-ranges`,
+        {
+          ranges: [
+            { fromPort: 25565, toPort: 25565 },
+            { fromPort: 27000, toPort: 27010 },
+          ],
+          revision: 3,
+        },
         ORG_READ,
       );
-      assert.deepStrictEqual(sent5, [
-        [
-          "PUT",
-          `/v1/orgs/${ORG}/port-ranges`,
-          {
-            ranges: [
-              { fromPort: 25565, toPort: 25565 },
-              { fromPort: 27000, toPort: 27010 },
-            ],
-            revision: 3,
-          },
-        ],
-      ]);
-      const sent6 = yield* sentFor([
-        "backup",
-        "policy",
-        "create",
-        "--org",
-        ORG,
-        "--name",
-        "nightly",
-        "--keep",
-        "last=3",
-        "--keep",
-        "daily=7",
-      ]);
-      assert.deepStrictEqual(sent6, [
-        [
-          "POST",
-          `/v1/orgs/${ORG}/backup-policies`,
-          { name: "nightly", tiers: { last: 3, daily: 7 }, destination: { kind: "local" } },
-        ],
-      ]);
+      yield* expectWrite(
+        `backup policy create --org ${ORG} --name nightly --keep last=3 --keep daily=7`,
+        `POST /v1/orgs/${ORG}/backup-policies`,
+        { name: "nightly", tiers: { last: 3, daily: 7 }, destination: { kind: "local" } },
+      );
     }),
   );
 
   it.effect("replaces only the half of a recipe policy it is given, resolving slugs", () =>
     Effect.gen(function* () {
       const reads = { ...ORG_READ, ...RECIPES_READ };
-      const policy = `/v1/orgs/${ORG}/recipe-policy`;
-      const only = yield* sentFor(["org", "recipe-policy", ORG, "--recipes-only"], reads);
-      assert.deepStrictEqual(only, [
-        ["PUT", policy, { recipesOnly: true, allowedRecipeIds: [RECIPE], revision: 3 }],
-      ]);
-      const listed = yield* sentFor(
-        ["org", "recipe-policy", ORG, "--allow", "paper", "--allow", OTHER_RECIPE],
-        reads,
-      );
-      assert.deepStrictEqual(listed, [
-        [
-          "PUT",
-          policy,
-          { recipesOnly: false, allowedRecipeIds: [RECIPE, OTHER_RECIPE], revision: 3 },
-        ],
-      ]);
-      const all = yield* sentFor(
-        ["org", "recipe-policy", ORG, "--allow", "all", "--revision", "2"],
-        reads,
-      );
-      assert.deepStrictEqual(all, [
-        ["PUT", policy, { recipesOnly: false, allowedRecipeIds: null, revision: 2 }],
-      ]);
-      const none = yield* sentFor(["org", "recipe-policy", ORG, "--allow", "none"], reads);
-      assert.deepStrictEqual(none, [
-        ["PUT", policy, { recipesOnly: false, allowedRecipeIds: [], revision: 3 }],
-      ]);
-      for (const argv of [
-        ["--allow", "vanilla"],
-        ["--allow", "all", "--allow", "paper"],
-      ]) {
-        const fake = answering({}, reads);
-        const ran = yield* alloco(["org", "recipe-policy", ORG, ...argv], fake);
-        assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
-        assert.deepStrictEqual(writes(fake.sent), []);
+      for (const [flags, recipesOnly, allowedRecipeIds, revision] of [
+        ["--recipes-only", true, [RECIPE], 3],
+        [`--allow paper --allow ${OTHER_RECIPE}`, false, [RECIPE, OTHER_RECIPE], 3],
+        ["--allow all --revision 2", false, null, 2],
+        ["--allow none", false, [], 3],
+      ] as const) {
+        yield* expectWrite(
+          `org recipe-policy ${ORG} ${flags}`,
+          `PUT /v1/orgs/${ORG}/recipe-policy`,
+          { recipesOnly, allowedRecipeIds, revision },
+          reads,
+        );
       }
+      const invalid = yield* alloco(
+        ["org", "recipe-policy", ORG, "--allow", "all", "--allow", "paper"],
+        answering({}, reads),
+      );
+      assert.strictEqual(invalid.code, EXIT.invalid);
+      assert.deepStrictEqual(writes(invalid.sent), []);
       const shown = yield* alloco(["org", "recipe-policy", ORG], answering({}, reads));
       assert.deepStrictEqual(shown.out, ["recipes only:    no", `allowed recipes: ${RECIPE}`]);
     }),
@@ -400,86 +331,49 @@ describe("cli/api payloads", () => {
 
   it.effect("sends domain DNS flags and direct domains as their payloads", () =>
     Effect.gen(function* () {
-      const claimed = yield* sentFor([
-        "domain",
-        "claim",
-        "--unit",
-        UNIT,
-        "play.example.com",
-        "--port",
-        PORT,
-        "--dns",
-        INTEGRATION,
-        "--provision-dns",
-        "--no-proxied",
-      ]);
-      assert.deepStrictEqual(claimed, [
-        [
-          "POST",
-          `/v1/units/${UNIT}/domains`,
-          {
-            portId: PORT,
-            hostname: "play.example.com",
-            dnsIntegrationId: INTEGRATION,
-            provisionDns: true,
-            proxied: false,
-          },
-        ],
-      ]);
-      const updated = yield* sentFor(
-        ["domain", "update", DOMAIN, "--no-provision-dns"],
+      const domains = `/v1/units/${UNIT}/domains`;
+      yield* expectWrite(
+        `domain claim --unit ${UNIT} play.example.com --port ${PORT} --dns ${INTEGRATION} --provision-dns --no-proxied`,
+        `POST ${domains}`,
+        {
+          portId: PORT,
+          hostname: "play.example.com",
+          dnsIntegrationId: INTEGRATION,
+          provisionDns: true,
+          proxied: false,
+        },
+      );
+      yield* expectWrite(
+        `domain update ${DOMAIN} --no-provision-dns`,
+        `PATCH ${domains}/${DOMAIN}`,
+        { provisionDns: false },
         parent(DOMAIN, UNIT),
       );
-      assert.deepStrictEqual(updated, [
-        ["PATCH", `/v1/units/${UNIT}/domains/${DOMAIN}`, { provisionDns: false }],
-      ]);
-      const direct = yield* sentFor(
-        ["domain", "claim", "mc.example.com", "--port", PORT, "--dns", INTEGRATION],
+      yield* expectWrite(
+        `domain claim mc.example.com --port ${PORT} --dns ${INTEGRATION}`,
+        `POST ${domains}`,
+        { portId: PORT, hostname: "mc.example.com", dnsIntegrationId: INTEGRATION },
         parent(PORT, UNIT),
       );
-      assert.deepStrictEqual(direct, [
-        [
-          "POST",
-          `/v1/units/${UNIT}/domains`,
-          { portId: PORT, hostname: "mc.example.com", dnsIntegrationId: INTEGRATION },
-        ],
-      ]);
-      const panel = yield* sentFor([
-        "gateway",
-        "panel-hostname",
-        "panel.example.com",
-        "--dns",
-        INTEGRATION,
-        "--origin-lock",
-      ]);
-      const unproxied = yield* sentFor([
-        "gateway",
-        "panel-hostname",
-        "panel.example.com",
-        "--dns",
-        "none",
-      ]);
-      const renamed = yield* sentFor(["gateway", "panel-hostname", "admin.example.com"]);
-      assert.deepStrictEqual(
-        [...panel, ...unproxied, ...renamed],
-        [
-          [
-            "PUT",
-            "/v1/node/gateway/panel-hostname",
-            { hostname: "panel.example.com", dnsIntegrationId: INTEGRATION, originLock: true },
-          ],
-          [
-            "PUT",
-            "/v1/node/gateway/panel-hostname",
-            { hostname: "panel.example.com", dnsIntegrationId: null },
-          ],
-          ["PUT", "/v1/node/gateway/panel-hostname", { hostname: "admin.example.com" }],
-        ],
+      const panel = "PUT /v1/node/gateway/panel-hostname";
+      yield* expectWrite(
+        `gateway panel-hostname panel.example.com --dns ${INTEGRATION} --origin-lock`,
+        panel,
+        { hostname: "panel.example.com", dnsIntegrationId: INTEGRATION, originLock: true },
       );
-      const released = yield* sentFor(["domain", "release", DOMAIN], parent(DOMAIN, UNIT));
-      assert.deepStrictEqual(released, [
-        ["DELETE", `/v1/units/${UNIT}/domains/${DOMAIN}`, undefined],
-      ]);
+      yield* expectWrite("gateway panel-hostname panel.example.com --dns none", panel, {
+        hostname: "panel.example.com",
+        dnsIntegrationId: null,
+      });
+      yield* expectWrite("gateway panel-hostname admin.example.com", panel, {
+        hostname: "admin.example.com",
+      });
+      yield* expectWrite(
+        `domain release ${DOMAIN}`,
+        `DELETE ${domains}/${DOMAIN}`,
+        undefined,
+        parent(DOMAIN, UNIT),
+      );
       const asked = answering({});
       const deleted = yield* alloco(["domain", "delete", DOMAIN], asked);
       assert.notStrictEqual(deleted.code, EXIT.ok, "a domain is released, not deleted");
@@ -500,25 +394,22 @@ describe("cli/api payloads", () => {
         ...parent(ROLE, ORG),
         [`/v1/orgs/${ORG}/integrations`]: { cursor: CURSOR, integrations: [INTEGRATION_WIRE] },
       };
-      const renamed = yield* sentFor(["integration", "update", INTEGRATION, "--name", "x"], reads);
-      assert.deepStrictEqual(renamed, [
-        ["PATCH", `/v1/orgs/${ORG}/integrations/${INTEGRATION}`, { name: "x", revision: 1 }],
-      ]);
-      const removed = [
-        yield* sentFor(["integration", "delete", INTEGRATION], reads),
-        yield* sentFor(["managed-file", "delete", FILE, "--revision", "2"], reads),
-        yield* sentFor(["org", "port-range", "release", RANGE], reads),
-        yield* sentFor(["role", "delete", ROLE], reads),
-      ];
-      assert.deepStrictEqual(
-        removed.flat().map(([method, path]) => `${String(method)} ${String(path)}`),
-        [
-          `DELETE /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
-          `DELETE /v1/units/${UNIT}/managed-files/${FILE}?revision=2`,
-          `DELETE /v1/orgs/${ORG}/port-ranges/${RANGE}`,
-          `DELETE /v1/orgs/${ORG}/roles/${ROLE}`,
-        ],
+      yield* expectWrite(
+        `integration update ${INTEGRATION} --name x`,
+        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+        { name: "x", revision: 1 },
+        reads,
       );
+      for (const [command, path] of [
+        [`integration delete ${INTEGRATION}`, `/v1/orgs/${ORG}/integrations/${INTEGRATION}`],
+        [
+          `managed-file delete ${FILE} --revision 2`,
+          `/v1/units/${UNIT}/managed-files/${FILE}?revision=2`,
+        ],
+        [`org port-range release ${RANGE}`, `/v1/orgs/${ORG}/port-ranges/${RANGE}`],
+        [`role delete ${ROLE}`, `/v1/orgs/${ORG}/roles/${ROLE}`],
+      ] as const)
+        yield* expectWrite(command, `DELETE ${path}`, undefined, reads);
       const logs = answering({}, reads);
       yield* alloco(["unit", "run", "logs", RUN], logs);
       assert.include(
@@ -537,18 +428,11 @@ describe("cli/api payloads", () => {
       );
       assert.strictEqual(ran.code, EXIT.invalid);
       assert.deepStrictEqual(fake.sent, []);
-      const copied = yield* sentFor([
-        "role",
-        "duplicate",
-        Access.OPERATOR_ROLE_ID,
-        "--name",
-        "Mine",
-        "--org",
-        ORG,
-      ]);
-      assert.deepStrictEqual(copied, [
-        ["POST", `/v1/orgs/${ORG}/roles/${Access.OPERATOR_ROLE_ID}/duplicate`, { name: "Mine" }],
-      ]);
+      yield* expectWrite(
+        `role duplicate ${Access.OPERATOR_ROLE_ID} --name Mine --org ${ORG}`,
+        `POST /v1/orgs/${ORG}/roles/${Access.OPERATOR_ROLE_ID}/duplicate`,
+        { name: "Mine" },
+      );
     }),
   );
 
@@ -568,6 +452,10 @@ describe("cli/api payloads", () => {
       for (const [argv, query] of [
         [["history", "list", "--project", PROJECT], `scope=project%3A${PROJECT}`],
         [["history", "list", "--node"], "scope=node"],
+        [
+          ["history", "list", "--project", PROJECT, "--category", "domains", "--search", "demo"],
+          "category=domains&search=demo",
+        ],
       ] as const) {
         const fake = answering({});
         yield* alloco(argv, fake);

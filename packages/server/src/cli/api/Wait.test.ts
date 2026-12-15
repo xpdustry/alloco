@@ -10,34 +10,22 @@ import * as Fiber from "effect/Fiber";
 
 import * as Calls from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
-import { type Answer, alloco, CURSOR, node, operationAt, UNIT, unitJson } from "./TestNode.ts";
+import {
+  type Answer,
+  alloco,
+  CURSOR,
+  node,
+  operationAt,
+  buildJson,
+  BUILD,
+  OPERATION,
+  UNIT,
+  unitJson,
+} from "./TestNode.ts";
 import { capturing } from "./TestOutput.ts";
 
-const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
-const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
 const READ = `GET /v1/operations/${OPERATION}`;
 const ACCEPTED: Answer = { status: 202, json: { operationId: OPERATION } };
-
-const build = (state: string) => ({
-  id: BUILD,
-  projectId: "prj_01m83gn9e8ef7bz15dxksj99sv",
-  repository: "https://git.example/app.git",
-  ref: "main",
-  context: ".",
-  dockerfile: "Dockerfile",
-  integrationId: null,
-  args: {},
-  commit: null,
-  imageId: null,
-  imageBytes: null,
-  imageAvailable: false,
-  state,
-  error: null,
-  operationId: OPERATION,
-  actor: "system",
-  createdAt: "2026-12-06T12:00:00.000Z",
-  finishedAt: null,
-});
 
 /** A node answering each change with `change`, and each read of the operation with the next state. */
 const scripted = (change: Answer, reads: ReadonlyArray<Answer>, onRead?: () => void) => {
@@ -48,7 +36,7 @@ const scripted = (change: Answer, reads: ReadonlyArray<Answer>, onRead?: () => v
       return { status: 200, json: { cursor: CURSOR, unit: unitJson(5) } };
     }
     if (path === `/v1/builds/${BUILD}`) {
-      return { status: 200, json: { cursor: CURSOR, build: build("cancelled") } };
+      return { status: 200, json: { cursor: CURSOR, build: buildJson({ state: "cancelled" }) } };
     }
     if (path !== `/v1/operations/${OPERATION}`) return undefined;
     read += 1;
@@ -187,7 +175,7 @@ describe("cli/api --wait", () => {
     Effect.gen(function* () {
       const ran = yield* run(
         ["build", "cancel", BUILD, "--wait"],
-        { status: 200, json: build("running") },
+        { status: 200, json: buildJson() },
         [operationAt(OPERATION, "cancelled")],
       );
       assert.strictEqual(ran.code, EXIT.ok);

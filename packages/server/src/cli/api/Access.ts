@@ -295,10 +295,13 @@ export const role = Command.make("role").pipe(
   Command.withSubcommands([roleList, roleCreate, roleDuplicate, roleUpdate, roleDelete]),
 );
 
+const invitedTo = (invite: Access.Invite) =>
+  Arr.join([invite.scope, ...(invite.additionalScopes ?? [])], ", ");
+
 const inviteRow = (invite: Access.Invite) => [
   invite.id,
   Args.roleName(invite.roleId),
-  invite.scope,
+  invitedTo(invite),
   invite.state,
   Render.when(invite.expiresAt),
 ];
@@ -308,7 +311,7 @@ const showInvites = Render.answer(Access.InviteList, (list) =>
 );
 
 const showCreatedInvite = Render.answer(Access.InviteCreated, (created) => [
-  `invited to ${created.invite.scope} as ${Args.roleName(created.invite.roleId)} (${created.invite.id}, expires ${Render.when(created.invite.expiresAt)})`,
+  `invited to ${invitedTo(created.invite)} as ${Args.roleName(created.invite.roleId)} (${created.invite.id}, expires ${Render.when(created.invite.expiresAt)})`,
   `code (shown once): ${created.code}`,
 ]);
 
@@ -317,6 +320,7 @@ const showPreview = Render.answer(Access.InvitePreview, (preview) =>
     ["organisation", Render.orDash(preview.organisationName)],
     ["role", preview.roleName],
     ["place", preview.scope === Access.NODE_SCOPE ? "the node" : Render.orDash(preview.scopeName)],
+    ...Arr.map(preview.additionalScopeNames ?? [], (name) => ["and", Render.orDash(name)] as const),
     ["expires", Render.when(preview.expiresAt)],
   ]),
 );
@@ -335,16 +339,34 @@ const inviteList = Command.make("list", homeFlags, (given) =>
   ),
 ).pipe(Command.withDescription("List an organisation's invites, or the node's (--node)"));
 
+const also = Flag.String("also").pipe(
+  Flag.withMetavar("SCOPE"),
+  Flag.withDescription(
+    "Another place the same invite joins, beside --project or --unit: project:prj_... or unit:unt_... of the same organisation (repeatable, up to 19)",
+  ),
+  Flag.atLeast(0),
+  Flag.mapEffect((given) => Effect.forEach(given, Args.parse(Access.Scope), { concurrency: 1 })),
+);
+
+const decodeInvite = Schema.decodeEffect(Access.InviteCreate);
+
 const inviteCreate = Command.make(
   "create",
-  { role: Args.role, ...Args.placeFlags },
-  ({ role, ...given }) =>
-    Effect.flatMap(Args.placeOf(given), (scope) =>
-      Calls.send((api) => api.access.createInvite({ payload: { scope, roleId: role } })),
-    ).pipe(Effect.flatMap(showCreatedInvite)),
+  { role: Args.role, ...Args.placeFlags, also },
+  ({ also: additionalScopes, role, ...given }) =>
+    Effect.gen(function* () {
+      const scope = yield* Args.placeOf(given);
+      const payload = yield* decodeInvite({
+        scope,
+        ...(additionalScopes.length === 0 ? {} : { additionalScopes }),
+        roleId: role,
+      }).pipe(Effect.catch((error) => usage(`--also: ${error.message}`)));
+      const created = yield* Calls.send((api) => api.access.createInvite({ payload }));
+      return yield* showCreatedInvite(created);
+    }),
 ).pipe(
   Command.withDescription(
-    "Invite someone to a role at an organisation, project or unit, or on the node itself with --node (the code is shown once)",
+    "Invite someone to a role at an organisation, at one or more projects and units, or on the node itself with --node (the code is shown once)",
   ),
 );
 

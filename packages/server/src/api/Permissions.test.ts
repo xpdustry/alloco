@@ -14,13 +14,14 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Formatter from "effect/Formatter";
-import { HttpApi, OpenApi } from "effect/http-api";
+import { HttpApi } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as Tuple from "effect/Tuple";
 
+import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
@@ -29,14 +30,15 @@ import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import { operations } from "./TestContract.ts";
 import {
-  answersProblem,
   answers,
-  as,
-  Created,
+  answersProblem,
   answerText,
+  asAdmin,
+  bodyAs,
+  Created,
   encodeJson,
-  harness,
   inviteBob,
   makeVolume,
   MiB,
@@ -45,6 +47,8 @@ import {
   seed,
   type Send,
   signIn,
+  withAdmin,
+  withSeed,
 } from "./TestHttp.ts";
 
 type IdName =
@@ -171,15 +175,7 @@ const RECIPES = { untenanted: "recipes are the node's catalog, not an organisati
 const RECIPE_READ = { ...RECIPES, refused: SIGNED_IN } as const;
 const RECIPE_WRITE = { ...RECIPES, refused: ADMIN_ONLY } as const;
 
-const LEVELS = {
-  console: "none",
-  power: "read",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
+const LEVELS = { ...NO_LEVELS, power: "read" };
 
 const body = (json: unknown) => (): Request => ({ json });
 const bytes = { bytes: new TextEncoder().encode("hi") } satisfies Request;
@@ -201,6 +197,26 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "health.healthz": { ...PUBLIC, refused: null },
   "health.readyz": { ...PUBLIC, refused: null },
   "health.nodeStatus": ANY_NODE,
+  "auth.startPairing": { ...PUBLIC, request: body({ name: "agent" }), refused: null },
+  "auth.claimPairing": {
+    ...PUBLIC,
+    request: body({ pollKey: "missing" }),
+    refused: by("anonymous", 404),
+  },
+  "auth.previewPairing": { ...MINE, request: body({ code: "BCDF-GHJK" }) },
+  "auth.denyPairing": { ...MINE, request: body({ code: "BCDF-GHJK" }) },
+  "auth.approvePairing": {
+    ...MINE,
+    request: (ids) => ({
+      json: {
+        code: "BCDF-GHJK",
+        token: {
+          name: "agent",
+          grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }],
+        },
+      },
+    }),
+  },
   "auth.logout": MINE,
   "auth.me": OWN,
   "auth.listSessions": OWN,
@@ -359,6 +375,10 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "catalog.getRecipeRevision": RECIPE_READ,
   "catalog.updateRecipe": { ...RECIPE_WRITE, request: body({ ...RECIPE, revision: 1 }) },
   "catalog.deleteRecipe": RECIPE_WRITE,
+  "catalog.resolveLink": {
+    ...SERVER_READ,
+    params: (ids) => ({ kind: "unit", code: ids.unitId.slice(-10) }),
+  },
   // Hidden reads as missing: whoever may not list the parent gets 404, never 403.
   "catalog.getResourceParent": {
     ...SERVER_READ,
@@ -584,7 +604,7 @@ const routeOf = (endpoint: Endpoint, call: Call, ids: Ids) => {
 const namedBy = (endpoint: Endpoint, call: Call, ids: Ids) =>
   `${routeOf(endpoint, call, ids)} ${Formatter.format(call.request?.(ids).json)}`;
 
-const mask = (ids: Ids, text: string) =>
+const mask = (ids: Readonly<Record<string, string>>, text: string) =>
   Arr.reduce(Rec.toEntries(ids), text, (masked, [name, id]) =>
     Str.replaceAll(id, `<${name}>`)(masked),
   );
@@ -612,10 +632,13 @@ const oracle = Effect.fn("Permissions.oracle")(function* <C extends Call>(
         });
         const answer = yield* answerText(sent.json);
         const named = yield* encodeJson(request.json ?? null).pipe(Effect.orDie);
+        // A short link names only the code. A full ID in its refusal would disclose the target.
+        const given =
+          endpoint.key === "catalog.resolveLink" ? { code: ids.unitId.slice(-10) } : ids;
         return {
           key: endpoint.key,
-          asked: mask(ids, `${endpoint.method} ${route} ${named}`),
-          answer: mask(ids, `${sent.status} ${answer}`),
+          asked: mask(given, `${endpoint.method} ${route} ${named}`),
+          answer: mask(given, `${sent.status} ${answer}`),
           status: sent.status,
         };
       }),
@@ -676,7 +699,7 @@ const snapshot = Effect.fn("Permissions.snapshot")(function* (
   return yield* Effect.forEach(
     reads,
     (read) =>
-      Effect.flatMap(send(read, { cookie }), (sent) =>
+      Effect.flatMap(send.get(read, cookie), (sent) =>
         Effect.map(
           answerText(sent.json),
           (text) => `${read} ${sent.status} ${Str.replace(CURSOR, "")(text)}`,
@@ -685,11 +708,6 @@ const snapshot = Effect.fn("Permissions.snapshot")(function* (
     { concurrency: 1 },
   );
 });
-
-const decoded =
-  <A>(decode: (input: unknown) => Effect.Effect<A>) =>
-  (sent: { readonly json: unknown }) =>
-    decode(sent.json);
 
 /** Org A with one of everything an id can name, made through the API by its Owner. */
 const orgA = Effect.fn("Permissions.orgA")(function* (
@@ -704,53 +722,51 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
   const range = yield* post(`/v1/orgs/${orgId}/port-ranges`, {
     fromPort: 30_000,
     toPort: 30_010,
-  }).pipe(Effect.flatMap(decoded(as(Access.PortRange))));
+  }).pipe(bodyAs(Access.PortRange));
   const port = yield* post(`/v1/units/${unit.id}/ports`, {
     containerPort: 8080,
     protocol: "tcp",
     http: true,
-  }).pipe(Effect.flatMap(decoded(as(Catalog.UnitPort))));
+  }).pipe(bodyAs(Catalog.UnitPort));
   const role = yield* post(`/v1/orgs/${orgId}/roles`, {
     name: "Watcher",
     levels: LEVELS,
-  }).pipe(Effect.flatMap(decoded(as(Access.Role))));
+  }).pipe(bodyAs(Access.Role));
   const nodeRole = yield* post("/v1/node/roles", {
     name: "Watcher",
     levels: { ...LEVELS, node: "read" },
-  }).pipe(Effect.flatMap(decoded(as(Access.Role))));
+  }).pipe(bodyAs(Access.Role));
   const carol = yield* post("/v1/people", {
     username: "carol",
     password: PASSWORD,
-  }).pipe(Effect.flatMap(decoded(as(System.Person))));
+  }).pipe(bodyAs(System.Person));
   const membership = yield* post("/v1/memberships", {
     personId: carol.id,
     scope: Access.orgScope(orgId),
     roleId: Access.VIEWER_ROLE_ID,
-  }).pipe(Effect.flatMap(decoded(as(Access.Membership))));
+  }).pipe(bodyAs(Access.Membership));
   const invite = yield* post("/v1/invites", {
     scope: Access.orgScope(orgId),
     roleId: Access.VIEWER_ROLE_ID,
-  }).pipe(Effect.flatMap(decoded(as(Access.InviteCreated))));
+  }).pipe(bodyAs(Access.InviteCreated));
   const token = yield* post("/v1/me/tokens", {
     name: "agent",
     grants: [{ scope: `org:${orgId}`, roleId: Access.VIEWER_ROLE_ID }],
-  }).pipe(Effect.flatMap(decoded(as(Created))));
+  }).pipe(bodyAs(Created));
   const third = yield* post("/v1/orgs", { name: "third", budget: ADMIN.budget }).pipe(
-    Effect.flatMap(decoded(as(Access.Organisation))),
+    bodyAs(Access.Organisation),
   );
   const share = yield* post("/v1/shares", {
     scope: `unit:${unit.id}`,
     receivingOrgId: third.id,
-  }).pipe(Effect.flatMap(decoded(as(Access.Share))));
-  const sessions = yield* send("/v1/me/sessions", { cookie }).pipe(
-    Effect.flatMap(decoded(as(Access.SessionList))),
-  );
+  }).pipe(bodyAs(Access.Share));
+  const sessions = yield* send.get("/v1/me/sessions", cookie).pipe(bodyAs(Access.SessionList));
   const volume = yield* makeVolume(send, cookie, project.id, "world");
   yield* TestLifecycle.mount(unit.id, volume.id, "/data");
   const file = yield* post(`/v1/units/${unit.id}/managed-files`, {
     target: "/data/motd.txt",
     content: "hi",
-  }).pipe(Effect.flatMap(decoded(as(Runtime.ManagedFile))));
+  }).pipe(bodyAs(Runtime.ManagedFile));
   yield* post(
     `/v1/units/${unit.id}/key-patches`,
     {
@@ -766,34 +782,34 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     kind: "cloudflare",
     address: "example.com",
     credential: "cf-token-0123456789abcdef",
-  }).pipe(Effect.flatMap(decoded(as(Gateway.Integration))));
+  }).pipe(bodyAs(Gateway.Integration));
   const domain = yield* post(`/v1/units/${unit.id}/domains`, {
     portId: port.id,
     hostname: "play.example.com",
-  }).pipe(Effect.flatMap(decoded(as(Gateway.Domain))));
+  }).pipe(bodyAs(Gateway.Domain));
   const upload = yield* post(`/v1/units/${unit.id}/uploads`, {
     path: "/data/up.bin",
     totalBytes: 2,
     ifMatch: null,
-  }).pipe(Effect.flatMap(decoded(as(Files.Upload))));
+  }).pipe(bodyAs(Files.Upload));
   const policy = yield* post(`/v1/orgs/${orgId}/backup-policies`, {
     name: "nightly",
     tiers: { daily: 7 },
     destination: { kind: "local" },
-  }).pipe(Effect.flatMap(decoded(as(Backups.BackupPolicy))));
+  }).pipe(bodyAs(Backups.BackupPolicy));
   const backupId = yield* TestLifecycle.backedUp(volume.id);
   const buildId = yield* TestBuilds.built(project.id);
   const systemBackup = yield* post("/v1/system/backups", undefined).pipe(
-    Effect.flatMap(decoded(as(System.SystemBackup))),
+    bodyAs(System.SystemBackup),
   );
   const operationId = yield* TestLifecycle.stuckOperation(admin, unit.id);
   const alertId = yield* TestOps.alerted(Access.unitScope(unit.id), `unit:${unit.id}`);
   const recipe = yield* post("/v1/recipes", { ...RECIPE, slug: "paper", name: "Paper" }).pipe(
-    Effect.flatMap(decoded(as(Catalog.Recipe))),
+    bodyAs(Catalog.Recipe),
   );
-  const revisions = yield* send(`/v1/recipes/${recipe.id}/revisions`, { cookie }).pipe(
-    Effect.flatMap(decoded(as(Catalog.RecipeRevisionList))),
-  );
+  const revisions = yield* send
+    .get(`/v1/recipes/${recipe.id}/revisions`, cookie)
+    .pipe(bodyAs(Catalog.RecipeRevisionList));
   const ids: Ids = {
     orgId,
     rangeId: range.id,
@@ -834,16 +850,14 @@ const holding = Effect.fn("Permissions.holding")(function* (
   org: ContractIds.OrgId,
   roleId: string,
 ) {
-  const person = yield* send("/v1/people", {
-    method: "POST",
-    cookie,
-    json: { username, password: PASSWORD },
-  }).pipe(Effect.flatMap(decoded(as(System.Person))));
+  const person = yield* send
+    .post("/v1/people", cookie, { username, password: PASSWORD })
+    .pipe(bodyAs(System.Person));
   yield* answers(
-    send("/v1/memberships", {
-      method: "POST",
-      cookie,
-      json: { personId: person.id, scope: Access.orgScope(org), roleId },
+    send.post("/v1/memberships", cookie, {
+      personId: person.id,
+      scope: Access.orgScope(org),
+      roleId,
     }),
     201,
   );
@@ -852,73 +866,98 @@ const holding = Effect.fn("Permissions.holding")(function* (
 
 layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   it("classifies every OpenAPI operation, including the separately served streams", () => {
-    const operations = Object.values(OpenApi.fromApi(Api).paths).flatMap((route) =>
-      Object.values(route).flatMap((entry) =>
-        typeof entry === "object" &&
-        entry !== null &&
-        "operationId" in entry &&
-        typeof entry.operationId === "string"
-          ? [entry.operationId]
-          : [],
-      ),
-    );
     // SSE permission is checked in Api.test.ts; upgrades require ConsoleStream.test.ts's socket.
     assert.deepStrictEqual(
-      operations.toSorted(),
+      operations.map(({ id }) => id).toSorted(),
       [...Object.keys(CASES), "events.stream", "console.connect"].toSorted(),
     );
   });
 
-  it.effect("names the parent of every kind of child ID to who may list it", () =>
-    TestLifecycle.world(({ admin, org }) =>
-      Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const ids = yield* orgA(send, cookie, admin, org);
-        const run = yield* ContractIds.make("run");
-        yield* (yield* CommitCoordinator).commit(
-          SqlClient.SqlClient.use((sql) =>
-            Effect.as(
-              sql`
+  it.effect(
+    "resolves panel links within a single-server invitation",
+    withSeed(function* ({ send, cookie: admin, project, first, second }, { org }) {
+      yield* inviteBob(send, admin, Access.unitScope(first.id));
+      const cookie = yield* signIn(send, "bob");
+      for (const [kind, id] of [
+        ["org", org],
+        ["project", project.id],
+        ["unit", first.id],
+      ] as const) {
+        const link = yield* send.get(`/v1/links/${kind}/${id.slice(-10)}`, cookie);
+        assert.deepStrictEqual(link.json, { id, organisationId: org }, kind);
+      }
+      yield* answersProblem(send.get(`/v1/links/unit/${second.id.slice(-10)}`, cookie), 404);
+      yield* answersProblem(send.get("/v1/links/unit/short", cookie), 400);
+    }),
+  );
+
+  it.effect(
+    "never reassigns a deleted organisation's link, even when a live ID matches",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const code = org.slice(-10);
+      const old = `org_1111111111111111${code}`;
+      yield* (yield* CommitCoordinator).commit(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.as(
+            sql`INSERT INTO organisation (id, name, created_at, updated_at, deleted_at)
+                  VALUES (${old}, 'retired', 1, 1, 2),
+                         ('org_1111111111111111zzzzzzzzzz', 'gone', 1, 1, 2)`,
+            { result: undefined },
+          ),
+        ),
+      );
+      yield* answersProblem(send.get(`/v1/links/org/${code}`, cookie), 404);
+      yield* answersProblem(send.get("/v1/links/org/zzzzzzzzzz", cookie), 404);
+      yield* answers(send.get(`/v1/orgs/${org}`, cookie), 200);
+    }),
+  );
+
+  it.effect(
+    "names the parent of every kind of child ID to who may list it",
+    withAdmin(function* ({ send, cookie }, { admin, org }) {
+      const ids = yield* orgA(send, cookie, admin, org);
+      const run = yield* ContractIds.make("run");
+      yield* (yield* CommitCoordinator).commit(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.as(
+            sql`
                 INSERT INTO run
                   (id, unit_id, container_id, generation, started_at, engine_started_at)
                 VALUES (${run}, ${ids.unitId}, 'c0ffee', 1, 1, '1')
               `,
-              { result: undefined },
-            ),
+            { result: undefined },
           ),
-        );
-        const parentOf = (id: string, who = cookie) =>
-          send(`/v1/resources/${id}/parent`, { cookie: who });
-        for (const [id, parentId] of [
-          [ids.portId, ids.unitId],
-          [ids.domainId, ids.unitId],
-          [ids.fileId, ids.unitId],
-          [run, ids.unitId],
-          [ids.integrationId, ids.orgId],
-          [ids.policyId, ids.orgId],
-          [ids.roleId, ids.orgId],
-          [ids.rangeId, ids.orgId],
-        ] as const) {
-          const answered = yield* parentOf(id);
-          assert.deepStrictEqual(answered.json, { id, parentId }, id);
-        }
-        yield* answersProblem(parentOf(Access.VIEWER_ROLE_ID), 404);
-        const viewer = yield* signIn(send, "carol");
-        for (const id of [ids.fileId, ids.roleId]) {
-          assert.strictEqual((yield* parentOf(id, viewer)).status, 200, id);
-        }
-        // A role of Power read alone keeps the Network floor, but reads neither files nor roles:
-        // those parents are as missing to it as no ID.
-        const member = yield* holding(send, cookie, "dave", org, ids.roleId);
-        for (const id of [run, ids.domainId]) {
-          assert.strictEqual((yield* parentOf(id, member)).status, 200, id);
-        }
-        for (const id of [ids.fileId, ids.roleId]) {
-          yield* answersProblem(parentOf(id, member), 404);
-        }
-      }),
-    ),
+        ),
+      );
+      const parentOf = (id: string, who = cookie) => send.get(`/v1/resources/${id}/parent`, who);
+      for (const [id, parentId] of [
+        [ids.portId, ids.unitId],
+        [ids.domainId, ids.unitId],
+        [ids.fileId, ids.unitId],
+        [run, ids.unitId],
+        [ids.integrationId, ids.orgId],
+        [ids.policyId, ids.orgId],
+        [ids.roleId, ids.orgId],
+        [ids.rangeId, ids.orgId],
+      ] as const) {
+        const answered = yield* parentOf(id);
+        assert.deepStrictEqual(answered.json, { id, parentId }, id);
+      }
+      yield* answersProblem(parentOf(Access.VIEWER_ROLE_ID), 404);
+      const viewer = yield* signIn(send, "carol");
+      for (const id of [ids.fileId, ids.roleId]) {
+        assert.strictEqual((yield* parentOf(id, viewer)).status, 200, id);
+      }
+      // A role of Power read alone keeps the Network floor, but reads neither files nor roles:
+      // those parents are as missing to it as no ID.
+      const member = yield* holding(send, cookie, "dave", org, ids.roleId);
+      for (const id of [run, ids.domainId]) {
+        assert.strictEqual((yield* parentOf(id, member)).status, 200, id);
+      }
+      for (const id of [ids.fileId, ids.roleId]) {
+        yield* answersProblem(parentOf(id, member), 404);
+      }
+    }),
   );
 
   it.effect(
@@ -950,13 +989,10 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
             ([, entry]) => !isUntenanted(entry) || entry.untenanted !== PUBLIC.untenanted,
           );
 
-          const { send } = yield* harness;
-          const cookie = yield* signIn(send);
-          const orgB = yield* send("/v1/orgs", {
-            method: "POST",
-            cookie,
-            json: { name: "beta", budget: ADMIN.budget },
-          }).pipe(Effect.flatMap(decoded(as(Access.Organisation))));
+          const { send, cookie } = yield* asAdmin;
+          const orgB = yield* send
+            .post("/v1/orgs", cookie, { name: "beta", budget: ADMIN.budget })
+            .pipe(bodyAs(Access.Organisation));
           yield* inviteBob(send, cookie, Access.orgScope(orgB.id), Access.OWNER_ROLE_ID);
           const stranger = yield* signIn(send, "bob");
           const real = yield* orgA(send, cookie, admin, org);
@@ -964,9 +1000,8 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           const member = yield* holding(send, cookie, "dave", org, real.roleId);
           const viewer = yield* signIn(send, "carol");
           const third = Arr.findFirst(
-            (yield* send("/v1/orgs", { cookie }).pipe(
-              Effect.flatMap(decoded(as(Access.OrganisationList))),
-            )).organisations,
+            (yield* send.get("/v1/orgs", cookie).pipe(bodyAs(Access.OrganisationList)))
+              .organisations,
             (each) => each.name === "third",
           );
           const receiver = yield* holding(
@@ -978,14 +1013,12 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           );
           const operator = yield* holding(send, cookie, "oscar", org, Access.OPERATOR_ROLE_ID);
           const owner = yield* holding(send, cookie, "erin", org, Access.OWNER_ROLE_ID);
-          const { secret: bearer } = yield* send("/v1/me/tokens", {
-            method: "POST",
-            cookie: owner,
-            json: {
+          const { secret: bearer } = yield* send
+            .post("/v1/me/tokens", owner, {
               name: "agent",
               grants: [{ scope: `org:${org}`, roleId: Access.OWNER_ROLE_ID }],
-            },
-          }).pipe(Effect.flatMap(decoded(as(Created))));
+            })
+            .pipe(bodyAs(Created));
           const credentials: Credentials = {
             anonymous: {},
             stranger: { cookie: stranger },

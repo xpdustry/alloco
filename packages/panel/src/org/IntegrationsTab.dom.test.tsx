@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 
@@ -24,25 +25,10 @@ const integration = (id: string, address: string): Schemas["Integration"] => ({
   updatedAt: "2026-11-23T00:00:00Z",
 });
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
 const mount = async () => {
   vi.stubGlobal("fetch", async (request: Request) => {
     if (new URL(request.url).pathname === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
-      return json({
-        cursor: "c1",
-        decisions: body.checks.map(() => ({
-          status: "allow",
-          reason: null,
-          missing: [],
-          extendUrl: null,
-        })),
-      });
+      return answerChecks(request, () => true);
     }
     return json({
       cursor: "c1",
@@ -63,11 +49,13 @@ const mount = async () => {
       </QueryClientProvider>,
     ),
   );
-  const card = (name: string) => host.querySelector(`section[aria-label="${name}"]`);
+  const provider = (name: string) => host.querySelector(`button[aria-label="Add ${name}"]`);
   await act(async () => {
-    await vi.waitFor(() => expect(card("Cloudflare DNS")?.textContent).toContain("connected"));
+    await vi.waitFor(() =>
+      expect(provider("Cloudflare DNS")?.getAttribute("aria-description")).toContain("connected"),
+    );
   });
-  return { host, card, unmount: () => act(async () => root.unmount()) };
+  return { host, provider, unmount: () => act(async () => root.unmount()) };
 };
 
 describe("IntegrationsTab", () => {
@@ -76,26 +64,20 @@ describe("IntegrationsTab", () => {
     document.body.innerHTML = "";
   });
 
-  it("shows one card per provider with what is connected", async () => {
+  it("offers a direct action per provider and describes its state", async () => {
     const tab = await mount();
-    expect(tab.card("Cloudflare DNS")?.textContent).toContain("2 zones connected");
-    expect(tab.card("Git")?.textContent).toContain("Not connected");
-    expect(tab.card("Git")?.textContent).toContain("Connect");
-    expect(tab.card("S3 storage")?.textContent).toContain("Off-node volume backups.");
-    expect(tab.card("Image registry")?.textContent).toContain("Not connected");
-    await tab.unmount();
-  });
-
-  it("keeps planned providers inert", async () => {
-    const tab = await mount();
-    for (const name of ["OIDC sign-in, planned"]) {
-      expect(tab.card(name)?.textContent).toContain("Not available yet");
-      expect(tab.card(name)?.querySelector("button")).toBeNull();
+    expect(tab.provider("Cloudflare DNS")?.getAttribute("aria-description")).toBe(
+      "2 zones connected",
+    );
+    for (const name of ["Git", "S3 storage", "Image registry"]) {
+      expect(tab.provider(name)?.getAttribute("aria-description")).toBe("Not connected");
+      expect(tab.provider(name)?.textContent).toBe(name);
     }
+    expect(tab.host.textContent).not.toContain("Planned");
     await tab.unmount();
   });
 
-  it("still lists each connected integration below the cards", async () => {
+  it("still lists each connected integration", async () => {
     const tab = await mount();
     const items = [...tab.host.querySelectorAll("li")].map((each) => each.textContent ?? "");
     expect(items.some((each) => each.includes("xpdustry.com"))).toBe(true);

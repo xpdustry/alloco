@@ -17,6 +17,7 @@ import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
 import * as DoctorNode from "./DoctorNode.ts";
+import * as ResumeCommand from "./ResumeCommand.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export interface Problem {
@@ -143,20 +144,22 @@ const volumeState = Effect.fn("Doctor.volumeState")(function* (
 
 const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) {
   return yield* UpdateRecord.read(dataDir).pipe(
-    Effect.map((found) => {
-      const record = Option.getOrNull(found);
-      const problems: ReadonlyArray<Problem> =
-        record !== null && !UpdateRecord.isFinal(record.stage)
-          ? [
-              {
-                code: "update-unfinished",
-                what: `update ${record.updateId} stopped while ${record.stage}`,
-                fix: "run `alloco update run` to finish it",
-              },
-            ]
-          : [];
-      return { record, problems };
-    }),
+    Effect.flatMap(
+      Effect.fnUntraced(function* (found) {
+        const record = Option.getOrNull(found);
+        const problems: ReadonlyArray<Problem> =
+          record !== null && !UpdateRecord.isFinal(record.stage)
+            ? [
+                {
+                  code: "update-unfinished",
+                  what: `update ${record.updateId} stopped while ${record.stage}`,
+                  fix: `resume it: \`${yield* ResumeCommand.of(dataDir, record)}\``,
+                },
+              ]
+            : [];
+        return { record, problems };
+      }),
+    ),
     Effect.catch((error) =>
       Effect.succeed({
         record: null,

@@ -5,12 +5,34 @@ import { createRoot } from "react-dom/client";
 
 import { createQueryClient } from "./api/queryClient.ts";
 import { App } from "./App.tsx";
+import { syncPalette } from "./ui/theme.ts";
 
-import "./index.css";
+import "./panel.css";
+
+syncPalette();
 
 const root = document.querySelector("#root");
 if (root === null) {
   throw new Error("index.html has no #root element.");
+}
+
+// A phone keyboard can shrink just the visual viewport. Keep portalled dialogs in its
+// visible part, leaving pinch zoom to the browser. The listeners live with the document.
+const view = window.visualViewport;
+if (view) {
+  const sizeDialogs = () => {
+    const style = document.documentElement.style;
+    if (view.scale !== 1 || view.height >= window.innerHeight) {
+      style.removeProperty("--visible-top");
+      style.removeProperty("--visible-height");
+    } else {
+      style.setProperty("--visible-top", `${view.offsetTop}px`);
+      style.setProperty("--visible-height", `${view.height}px`);
+    }
+  };
+  sizeDialogs();
+  view.addEventListener("resize", sizeDialogs);
+  view.addEventListener("scroll", sizeDialogs);
 }
 
 createRoot(root).render(

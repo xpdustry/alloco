@@ -29,6 +29,18 @@ export type Verb =
   | "domain.verified.approved"
   | "domain.settings.changed"
   | "domain.routing.changed"
+  | "access.invite.created"
+  | "access.invite.accepted"
+  | "access.invite.withdrawn"
+  | "access.member.granted"
+  | "access.member.updated"
+  | "access.member.removed"
+  | "access.role.created"
+  | "access.role.updated"
+  | "access.role.deleted"
+  | "access.token.created"
+  | "access.token.updated"
+  | "access.token.revoked"
   | "person.created"
   | "person.updated"
   | "person.passwordReset"
@@ -41,3 +53,79 @@ export type Verb =
   | "volume.export"
   | "volume.import"
   | "operation.recovered";
+
+/** Failures also appear with the server events they concern. */
+export const categories = [
+  "servers",
+  "failures",
+  "projects",
+  "domains",
+  "access",
+  "commands",
+  "storage",
+  "system",
+] as const;
+export type Category = (typeof categories)[number];
+
+export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
+  servers: [
+    "unit.created",
+    "unit.start",
+    "unit.start.now",
+    "unit.start.waitTimedOut",
+    "unit.start.failed",
+    "unit.ready.timedOut",
+    "unit.stop",
+    "unit.stopped.outside",
+    "unit.restarted.outside",
+    "unit.restarted.applied",
+    "unit.stopped.drift",
+    "unit.halted",
+    "unit.exited.unknown",
+    "unit.stopped.diskLimit",
+    "unit.redeploy",
+  ],
+  failures: [
+    "unit.start.waitTimedOut",
+    "unit.start.failed",
+    "unit.ready.timedOut",
+    "unit.restarted.applied",
+    "unit.halted",
+    "unit.exited.unknown",
+    "unit.stopped.diskLimit",
+  ],
+  projects: ["project.created", "project.renamed", "project.deleted"],
+  domains: [
+    "domain.zone.proven",
+    "domain.zone.revoked",
+    "domain.verified.manually",
+    "domain.approved.changed",
+    "domain.verified.approved",
+    "domain.settings.changed",
+    "domain.routing.changed",
+  ],
+  access: [
+    "access.invite.created",
+    "access.invite.accepted",
+    "access.invite.withdrawn",
+    "access.member.granted",
+    "access.member.updated",
+    "access.member.removed",
+    "access.role.created",
+    "access.role.updated",
+    "access.role.deleted",
+    "access.token.created",
+    "access.token.updated",
+    "access.token.revoked",
+    "person.created",
+    "person.updated",
+    "person.passwordReset",
+    "person.signedOut",
+    "secret.revealed",
+  ],
+  commands: ["unit.exec"],
+  storage: ["system.backup.created", "system.backup.deleted", "volume.export", "volume.import"],
+  system: ["system.update.started", "system.restore.credentialsRevoked", "operation.recovered"],
+};
+
+export const SEARCH_LIMIT = 128;

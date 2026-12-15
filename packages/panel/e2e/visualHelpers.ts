@@ -1,0 +1,164 @@
+/**
+ * Shared Playwright helpers for deterministic visual, layout-stability, and reduced-motion checks
+ * against the local fake node.
+ */
+import { expect, type Locator, type Page } from "@playwright/test";
+
+import { checkCompactControls } from "./compact.ts";
+import { test as baseTest } from "./harness.ts";
+
+export const test = baseTest.extend({ reducedMotion: "reduce" });
+
+/** Waits for pending spinners, web fonts, and two layout frames so measurements are deterministic. */
+export const waitUntilSettled = async (page: Page) => {
+  await expect(page.locator('main [data-slot="spinner"], main [data-slot="skeleton"]')).toHaveCount(
+    0,
+    { timeout: 15_000 },
+  );
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve())),
+    );
+  });
+};
+
+/** Checks overflow, shell framing, and unexpected clipping inside `<main>`. */
+export const assertCleanLayout = async (page: Page, label: string) => {
+  const report = await page.evaluate(() => {
+    const viewport = document.querySelector<HTMLElement>('main [data-slot="scroll-area-viewport"]');
+    const wrapper = document.querySelector<HTMLElement>('[data-slot="sidebar-wrapper"]');
+    const clipped: Array<{
+      readonly tag: string;
+      readonly text: string;
+      readonly overflow: number;
+    }> = [];
+    for (const element of document.querySelectorAll<HTMLElement>(
+      'main [data-slot="card"], main h1, main h2, main [role="tab"], main nav button span',
+    )) {
+      if (element.clientWidth <= 0 || element.clientHeight <= 0) continue;
+      const style = getComputedStyle(element);
+      if (
+        element.classList.contains("truncate") ||
+        style.textOverflow === "ellipsis" ||
+        style.overflowX === "auto" ||
+        style.overflowX === "scroll" ||
+        element.closest('[data-slot="tabs-strip"], [data-table-frame]') !== null
+      ) {
+        continue;
+      }
+      const overflow = element.scrollWidth - element.clientWidth;
+      if (overflow > 2) {
+        clipped.push({
+          tag: element.tagName,
+          text: (element.textContent ?? "").trim().slice(0, 40),
+          overflow,
+        });
+      }
+    }
+    return {
+      documentOverflow: Math.max(0, document.documentElement.scrollWidth - window.innerWidth),
+      viewportOverflow:
+        viewport === null ? 0 : Math.max(0, viewport.scrollWidth - viewport.clientWidth),
+      frameHeightDelta:
+        wrapper === null
+          ? 0
+          : Math.abs(Math.round(wrapper.getBoundingClientRect().height) - window.innerHeight),
+      clipped: clipped.slice(0, 6),
+    };
+  });
+  expect(report.documentOverflow, `${label}: document horizontal overflow`).toBeLessThanOrEqual(1);
+  expect(
+    report.viewportOverflow,
+    `${label}: main viewport horizontal overflow`,
+  ).toBeLessThanOrEqual(1);
+  expect(report.frameHeightDelta, `${label}: shell fills viewport frame`).toBeLessThanOrEqual(2);
+  expect(report.clipped, `${label}: unexpected element clipping`).toEqual([]);
+};
+
+/** Checks desktop elevated card surfaces vs portrait continuous flat surfaces and idle touch scrollbars. */
+export const assertSurfaceConsistency = async (page: Page, label: string) => {
+  await checkCompactControls(page);
+  const surface = await page.evaluate(() => {
+    const mobile = window.matchMedia("(max-width: 767px)").matches;
+    const coarse = window.matchMedia("(pointer: coarse)").matches;
+    const inset = document.querySelector<HTMLElement>('[data-slot="sidebar-inset"]');
+    const insetBg = inset === null ? "" : getComputedStyle(inset).backgroundColor;
+    const pageRoot = document.querySelector<HTMLElement>("[data-panel-page]");
+    const visible = (selector: string) =>
+      pageRoot === null
+        ? []
+        : [...pageRoot.querySelectorAll<HTMLElement>(selector)].filter(
+            (el) => el.offsetParent !== null && el.getBoundingClientRect().height > 0,
+          );
+    const mismatchedCards = visible('[data-slot="card"]').flatMap((card) => {
+      const { borderRadius: radius, backgroundColor: bg } = getComputedStyle(card);
+      const bad = mobile ? radius !== "0px" || bg !== insetBg : radius === "0px" || bg === insetBg;
+      return bad ? [{ radius, bg, expectedBg: insetBg }] : [];
+    });
+    const mismatchedTableHeaders = mobile
+      ? visible("thead th").flatMap((cell) => {
+          const bg = getComputedStyle(cell).backgroundColor;
+          return bg !== insetBg
+            ? [{ text: (cell.textContent ?? "").trim(), bg, expectedBg: insetBg }]
+            : [];
+        })
+      : [];
+    const visibleIdleTouchScrollbars = coarse
+      ? [...document.querySelectorAll<HTMLElement>('[data-slot="scroll-area-scrollbar"]')]
+          .filter((bar) => !bar.hasAttribute("data-scrolling"))
+          .map((bar) => Number.parseFloat(getComputedStyle(bar).opacity))
+          .filter((opacity) => opacity > 0.01)
+      : [];
+    return { mismatchedCards, mismatchedTableHeaders, visibleIdleTouchScrollbars };
+  });
+  expect(surface.mismatchedCards, `${label}: card surface style`).toEqual([]);
+  expect(surface.mismatchedTableHeaders, `${label}: mobile sticky table header surface`).toEqual(
+    [],
+  );
+  expect(surface.visibleIdleTouchScrollbars, `${label}: idle touch scrollbar opacity`).toEqual([]);
+};
+
+/** Portals sit outside main, so route checks alone cannot catch a broken form. */
+export const checkTaskSurface = async (dialog: Locator) => {
+  await expect(dialog).toBeVisible();
+  await expect
+    .poll(() =>
+      dialog.evaluate((el) => {
+        const phone = matchMedia("(width < 48rem)").matches;
+        const rect = el.getBoundingClientRect();
+        const view = visualViewport;
+        const top = view?.offsetTop ?? 0;
+        const bottom = top + (view?.height ?? innerHeight);
+        const issues: string[] = [];
+        if (!el.contains(document.activeElement)) issues.push("focus escaped");
+        if (
+          rect.left < -1 ||
+          rect.right > innerWidth + 1 ||
+          rect.top < top - 1 ||
+          rect.bottom > bottom + 1
+        )
+          issues.push("outside viewport");
+        if (phone) {
+          if (
+            el.getAttribute("data-side") !== "bottom" ||
+            Math.abs(rect.bottom - bottom) > 1 ||
+            Math.abs(rect.width - innerWidth) > 1
+          )
+            issues.push("detached sheet");
+          for (const input of el.querySelectorAll(
+            "textarea, input:not([aria-hidden=true],[type=hidden],[type=range],[type=checkbox],[type=radio])",
+          )) {
+            if (input.getClientRects().length && parseFloat(getComputedStyle(input).fontSize) < 16)
+              issues.push("small editable text");
+          }
+        } else if (el.getAttribute("data-slot") !== "dialog-content")
+          issues.push("unexpected desktop surface");
+        for (const area of [el, ...el.querySelectorAll('[data-slot="scroll-area-viewport"]')]) {
+          if (area.scrollWidth > area.clientWidth + 1) issues.push("horizontal overflow");
+        }
+        return issues;
+      }),
+    )
+    .toEqual([]);
+};

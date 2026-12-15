@@ -1,9 +1,10 @@
-import { Access, Backups, Catalog, type Events, Ids, Runtime } from "@alloco/contract";
+import { Access, Backups, Catalog, type Events, FileMode, Ids, Runtime } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Formatter from "effect/Formatter";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -11,7 +12,7 @@ import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
-import { ADMIN, CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
+import { ADMIN, CHEAP_PASSWORD_HASH, select } from "#access/TestAccess.ts";
 import {
   as,
   harnessOf,
@@ -24,6 +25,7 @@ import {
 } from "#api/TestHttp.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
+import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
@@ -56,6 +58,8 @@ const WORKER = "alloco/alloco:1";
 const DATA_DIR = "/data";
 export const IMAGE = "registry.example/paper@sha256:abc";
 const MiB = 1024 * 1024;
+/** An image like a real non-root one: `USER appuser`, its account in its own user database. */
+export const NAMED = "ghcr.io/acme/named:1";
 
 const RECIPE = `
 slug: paper
@@ -206,6 +210,75 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
 });
 
 export const decodeAccepted = as(Backups.OperationAccepted);
+
+export const status = (sent: Sent, expected: number) =>
+  Effect.sync(() => assert.strictEqual(sent.status, expected, Formatter.format(sent.json)));
+
+/** The operation a change started, once it ended. */
+export const ended = Effect.fn("ended")(function* (operationId: Ids.OperationId | null) {
+  if (operationId === null) return yield* Effect.die("the change started no operation");
+  return yield* (yield* OperationRunner).awaitOperation(operationId);
+});
+
+export const directoryOf = Effect.fn("directoryOf")(function* (volume: Ids.VolumeId) {
+  const record = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume));
+  return yield* Effect.fromNullishOr(record.allocation?.directory);
+});
+
+/** What `path` holds on the host: its text, `null` when there is no file. */
+export const fileAt = Effect.fn("fileAt")(function* (path: string) {
+  const entry = yield* (yield* FakeHost.FakeHostControl).entry(path);
+  return entry?.type === "file" ? new TextDecoder().decode(entry.content) : null;
+});
+
+export const expectFile = Effect.fn("expectFile")(function* (
+  path: string,
+  expected: string | null,
+) {
+  const found = yield* fileAt(path);
+  assert.strictEqual(found, expected, path);
+});
+
+/** What Docker was asked to make `unit`'s recorded container of, its labels left out. */
+export const madeOf = Effect.fn("madeOf")(function* (unit: Ids.UnitId) {
+  const [row] = yield* select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
+  const control = yield* FakeEngine.FakeEngineControl;
+  const made = yield* control.created;
+  const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
+  const { Labels: _labels, ...rest } = container.body;
+  return canonicalJson(rest);
+});
+
+export const withNamedImage = Effect.gen(function* () {
+  const control = yield* FakeEngine.FakeEngineControl;
+  yield* control.addImage(NAMED, { user: "appuser" });
+  yield* control.setImageFile(
+    NAMED,
+    "/etc/passwd",
+    "root:x:0:0:root:/root:/bin/sh\nappuser:x:1001:1001::/app:/sbin/nologin\n",
+  );
+  yield* control.setImageFile(NAMED, "/etc/group", "root:x:0:\nappgroup:x:1001:\n");
+});
+
+/** The named image declares and holds `VOLUME /app/data`: a volume mounted there is seeded from it. */
+export const seedsData = Effect.gen(function* () {
+  const control = yield* FakeEngine.FakeEngineControl;
+  const engine = yield* Engine;
+  const image = yield* Effect.orDie(engine.inspectImage(NAMED));
+  const digest = yield* Effect.fromNullishOr(image.repoDigests[0]);
+  yield* control.declareVolumes(digest, ["/app/data"]);
+  yield* control.setArchive(digest, "/app/data", {
+    stat: {
+      name: "data",
+      size: 4096,
+      kind: "directory",
+      mode: FileMode.of({ owner: { r: true, w: true, x: true }, group: { r: true, x: true } }),
+      mtime: "",
+      linkTarget: "",
+    },
+    chunks: [new TextEncoder().encode("tar")],
+  });
+});
 
 export interface Node {
   readonly send: Send;

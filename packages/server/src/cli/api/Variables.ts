@@ -12,36 +12,21 @@ import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 
-/** Where variables live: a project's, shared by its units, or one unit's own. */
-type Holder =
-  | { readonly kind: "project"; readonly projectId: Ids.ProjectId }
-  | { readonly kind: "unit"; readonly unitId: Ids.UnitId };
+type Holder = { readonly projectId: Ids.ProjectId } | { readonly unitId: Ids.UnitId };
 
-/** Each holder's endpoints answer alike; `Calls.call` reports either one's refusals the same way. */
-const listOf = (api: Client.V1, holder: Holder) =>
-  holder.kind === "project"
-    ? Calls.call(api.catalog.listProjectVariables({ params: { projectId: holder.projectId } }))
-    : Calls.call(api.catalog.listUnitVariables({ params: { unitId: holder.unitId } }));
+const listVariables = (api: Client.V1, params: Holder) =>
+  "projectId" in params
+    ? api.catalog.listProjectVariables({ params })
+    : api.catalog.listUnitVariables({ params });
 
-const editOf = (api: Client.V1, holder: Holder, edits: ReadonlyArray<Catalog.VariableEdit>) =>
-  holder.kind === "project"
-    ? Calls.call(
-        api.catalog.editProjectVariables({
-          params: { projectId: holder.projectId },
-          payload: { edits },
-        }),
-      )
-    : Calls.call(
-        api.catalog.editUnitVariables({
-          params: { unitId: holder.unitId },
-          payload: { edits },
-        }),
-      );
-
-const revealOf = (api: Client.V1, holder: Holder, key: string) =>
-  holder.kind === "project"
-    ? Calls.call(api.catalog.revealProjectSecret({ params: { projectId: holder.projectId, key } }))
-    : Calls.call(api.catalog.revealUnitSecret({ params: { unitId: holder.unitId, key } }));
+const editVariables = (
+  api: Client.V1,
+  params: Holder,
+  edits: ReadonlyArray<Catalog.VariableEdit>,
+) =>
+  "projectId" in params
+    ? api.catalog.editProjectVariables({ params, payload: { edits } })
+    : api.catalog.editUnitVariables({ params, payload: { edits } });
 
 const holderFlags = {
   project: Args.flag("project", Ids.ProjectId, "The project's variables (prj_...)").pipe(
@@ -50,13 +35,11 @@ const holderFlags = {
   unit: Args.flag("unit", Ids.UnitId, "The unit's own variables (unt_...)").pipe(Flag.optional),
 };
 
-const holderOf = (given: Command.Command.Config.Infer<typeof holderFlags>) => {
-  if (Option.isSome(given.project) && Option.isNone(given.unit)) {
-    return Effect.succeed<Holder>({ kind: "project", projectId: given.project.value });
-  }
-  if (Option.isSome(given.unit) && Option.isNone(given.project)) {
-    return Effect.succeed<Holder>({ kind: "unit", unitId: given.unit.value });
-  }
+const holderOf = ({ project, unit }: Command.Command.Config.Infer<typeof holderFlags>) => {
+  if (Option.isSome(project) && Option.isNone(unit))
+    return Effect.succeed<Holder>({ projectId: project.value });
+  if (Option.isSome(unit) && Option.isNone(project))
+    return Effect.succeed<Holder>({ unitId: unit.value });
   return usage("pass exactly one of --project or --unit");
 };
 
@@ -80,7 +63,7 @@ const key = Args.argument("key", Catalog.VariableKey, "Variable name");
 
 const variableList = Command.make("list", holderFlags, (given) =>
   Effect.flatMap(holderOf(given), (holder) =>
-    Calls.read((api) => listOf(api, holder), showVariables),
+    Calls.read((api) => listVariables(api, holder), showVariables),
   ),
 ).pipe(Command.withDescription("List variables; secret values stay hidden"));
 
@@ -89,7 +72,7 @@ const revisionOf = (api: Client.V1, holder: Holder, name: string, given: Option.
   Option.match(given, {
     onSome: (revision) => Effect.succeed<number | null>(revision),
     onNone: () =>
-      Effect.map(listOf(api, holder), (list) =>
+      Effect.map(listVariables(api, holder), (list) =>
         Option.match(
           Arr.findFirst(list.variables, (variable) => variable.key === name),
           { onNone: () => null, onSome: (variable) => variable.revision },
@@ -144,7 +127,7 @@ const variableSet = Command.make(
       const written = yield* valueOf(value, { file, env }, secret);
       const edited = yield* Calls.send((api) =>
         Effect.flatMap(revisionOf(api, holder, name, revision), (based) =>
-          editOf(api, holder, [
+          editVariables(api, holder, [
             {
               op: "set",
               key: name,
@@ -165,12 +148,12 @@ const variableDelete = Command.make(
   ({ project, unit, key: name, revision }) =>
     Effect.gen(function* () {
       const holder = yield* holderOf({ project, unit });
-      const edited = yield* Calls.send((api) =>
-        Effect.flatMap(revisionOf(api, holder, name, revision), (based) =>
-          based === null
-            ? stop(EXIT.notFound, `error: no variable ${name}`)
-            : editOf(api, holder, [{ op: "remove", key: name, revision: based }]),
-        ),
+      const edited = yield* Calls.send(
+        Effect.fnUntraced(function* (api) {
+          const based = yield* revisionOf(api, holder, name, revision);
+          if (based === null) return yield* stop(EXIT.notFound, `error: no variable ${name}`);
+          return yield* editVariables(api, holder, [{ op: "remove", key: name, revision: based }]);
+        }),
       );
       yield* showEdited(edited);
     }),
@@ -184,7 +167,11 @@ const variableReveal = Command.make(
   ({ project, unit, key: name }) =>
     Effect.gen(function* () {
       const holder = yield* holderOf({ project, unit });
-      const revealed = yield* Calls.send((api) => revealOf(api, holder, name));
+      const revealed = yield* Calls.send((api) =>
+        "projectId" in holder
+          ? api.catalog.revealProjectSecret({ params: { ...holder, key: name } })
+          : api.catalog.revealUnitSecret({ params: { ...holder, key: name } }),
+      );
       yield* showRevealed(revealed);
     }),
 ).pipe(

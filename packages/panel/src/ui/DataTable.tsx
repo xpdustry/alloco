@@ -17,6 +17,7 @@ export type Column =
       readonly hidden?: boolean;
       readonly end?: boolean;
       readonly wide?: boolean;
+      readonly className?: string;
     };
 
 const headOf = (column: Column) => (typeof column === "string" ? { label: column } : column);
@@ -47,7 +48,7 @@ function SortButton({
     <button
       type="button"
       className={cn(
-        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground",
+        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors pointer-coarse:min-h-9",
         end && "flex-row-reverse",
         direction !== "none" && "text-foreground",
       )}
@@ -66,7 +67,7 @@ function Th({
   readonly column: Column;
   readonly sorting: Sorting | undefined;
 }) {
-  const { label, hidden = false, end = false, wide = false } = headOf(column);
+  const { label, hidden = false, end = false, wide = false, className } = headOf(column);
   const direction = directionOf(sorting, label);
   return (
     <th
@@ -74,9 +75,10 @@ function Th({
       aria-sort={direction ?? undefined}
       className={cn(
         // Sticky cells leave collapsed borders behind, so draw the bottom rule on the cell itself.
-        "sticky top-0 z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border",
+        "sticky top-0 z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border max-md:in-[[data-panel-page]]:bg-background",
         end && "text-right",
         wide && "max-sm:hidden",
+        className,
       )}
     >
       {direction === null || sorting === undefined ? (
@@ -215,7 +217,7 @@ export function Tr({ className, ...props }: ComponentProps<"tr">) {
   return (
     <tr
       className={cn(
-        "border-b border-border/60 transition-colors last:border-b-0 hover:bg-accent/40",
+        "border-b border-border/60 last:border-b-0 hover:bg-accent/40 motion-safe:transition-colors",
         className,
       )}
       {...props}

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json } from "../test/dom.ts";
 import { Announcer } from "../ui/Announcer.tsx";
 import { Toaster } from "../ui/Toaster.tsx";
 import { useVolumeTransfers } from "./VolumeTransfers.tsx";
@@ -104,19 +105,6 @@ const operationOf = (kind: string, state: Schemas["OperationState"]): Schemas["O
   finishedAt: state === "running" ? null : "2026-12-07T12:01:00.000Z",
 });
 
-const json = (body: unknown) =>
-  new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json" },
-  });
-
-const ALLOW: Schemas["CapabilityDecision"] = {
-  status: "allow",
-  reason: null,
-  missing: [],
-  extendUrl: null,
-};
-
 interface Node {
   /** The project's backups, among them the export alloco keeps for the volume. */
   readonly backups?: ReadonlyArray<Schemas["Backup"]>;
@@ -136,8 +124,7 @@ const node = (answers: Node) => {
     const path = new URL(request.url).pathname;
     asked.push(path);
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
-      return json({ cursor: "c1", decisions: body.checks.map(() => ALLOW) });
+      return answerChecks(request, () => true);
     }
     if (path.endsWith("/restore") && request.method === "POST") {
       return answers.restored?.() ?? json({ operationId: OPERATION });

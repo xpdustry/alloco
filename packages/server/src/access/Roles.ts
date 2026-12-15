@@ -12,6 +12,7 @@ import { SqlClient } from "effect/sql";
 import { NotFound, Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
+import { append } from "./AccessHistory.ts";
 import {
   Authorizer,
   type ReadFailure,
@@ -201,7 +202,11 @@ const levelsIn = (home: Home, levels: Access.Levels): Access.Levels =>
       : { ...levels, node: "none", access: levels.access === "full" ? "write" : levels.access },
   );
 
-const insert = Effect.fn("Roles.insert")(function* (home: Home, input: RoleInput) {
+const insert = Effect.fn("Roles.insert")(function* (
+  home: Home,
+  input: RoleInput,
+  actor: PrincipalLoader.Actor,
+) {
   const sql = yield* SqlClient.SqlClient;
   yield* refuseTakenName(home, input.name, null);
   const id = yield* Ids.make("rol");
@@ -216,7 +221,14 @@ const insert = Effect.fn("Roles.insert")(function* (home: Home, input: RoleInput
       ${levels.node}, ${now}, ${now})
   `;
   const created = yield* fetchOne(home, id);
-  return { result: created };
+  const filed = yield* append({
+    home,
+    at: now,
+    actor: PrincipalLoader.actorKey(actor),
+    verb: "access.role.created",
+    detail: { roleId: id, role: created.name, ...levels },
+  });
+  return { result: created, events: [filed] };
 });
 
 const make = Effect.gen(function* () {
@@ -229,7 +241,7 @@ const make = Effect.gen(function* () {
 
   const create: Shape["create"] = (principal, home, input) =>
     authorizer.run(principal, "role.create", targetOf(home), (proof) =>
-      insert(homeOf(proof.targets), input),
+      insert(homeOf(proof.targets), input, proof.actor),
     );
 
   const duplicate: Shape["duplicate"] = (principal, home, source, name) =>
@@ -240,7 +252,7 @@ const make = Effect.gen(function* () {
       Effect.fn("Roles.duplicate")(function* (proof) {
         const owner = homeOf(proof.targets);
         const copied = yield* fetchOne(owner, source);
-        return yield* insert(owner, { name, levels: copied.levels });
+        return yield* insert(owner, { name, levels: copied.levels }, proof.actor);
       }),
     );
 
@@ -290,7 +302,14 @@ const make = Effect.gen(function* () {
               rights.push(change);
             }
           }
-          return { result: yield* fetchOne(owner, edited), events: rights };
+          const filed = yield* append({
+            home: owner,
+            at: now,
+            actor: PrincipalLoader.actorKey(proof.actor),
+            verb: "access.role.updated",
+            detail: { roleId: edited, role: input.name, ...levels },
+          });
+          return { result: yield* fetchOne(owner, edited), events: [...rights, filed] };
         }),
       ),
     );
@@ -315,13 +334,24 @@ const make = Effect.gen(function* () {
               detail: `This role is still assigned (${holders}). Remove those assignments first.`,
             });
           }
-          yield* sql`
+          const deleted = yield* sql`
             UPDATE role SET deleted_at = ${now}, updated_at = ${now}
             WHERE id = ${removed} AND ${ownedBy(sql, owner)} AND deleted_at IS NULL
-            RETURNING id
-          `.pipe(Rows.orNotFound(removed));
+            RETURNING name
+          `.pipe(
+            Rows.oneOr(Schema.Struct({ name: Schema.String }), () =>
+              NotFound.make({ resource: removed }),
+            ),
+          );
           const rights = yield* rightsChanged({ scope: scopeOf(owner), resourceId: removed });
-          return { result: undefined, events: [rights] };
+          const filed = yield* append({
+            home: owner,
+            at: now,
+            actor: PrincipalLoader.actorKey(proof.actor),
+            verb: "access.role.deleted",
+            detail: { roleId: removed, role: deleted.name },
+          });
+          return { result: undefined, events: [rights, filed] };
         }),
       ),
     );

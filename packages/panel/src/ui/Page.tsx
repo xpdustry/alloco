@@ -36,17 +36,19 @@ const claimOnMount = (heading: HTMLHeadingElement | null) => {
   if (now === null || now === document.body) takeFocus(heading);
 };
 
-/** The `h1` of a screen that does not use `Page` (sign-in, setup, invites), focused as it mounts. */
+/** Only screens outside the shell should take focus on initial load. The shell has a skip link. */
 export function ScreenHeading({
+  standalone = false,
   className,
   children,
 }: {
+  readonly standalone?: boolean;
   readonly className?: string | undefined;
   readonly children: ReactNode;
 }) {
   return (
     <h1
-      ref={claimOnMount}
+      ref={standalone ? claimOnMount : claimFocus}
       tabIndex={-1}
       data-page-heading
       className={cn("font-heading tracking-heading outline-none", className)}
@@ -68,7 +70,7 @@ function Heading({
   readonly icon: ReactNode;
 }) {
   return (
-    <div className="flex min-h-12 min-w-0 items-center gap-3">
+    <div className="flex min-h-12 max-w-full min-w-0 items-center gap-3">
       {icon}
       <div className="min-w-0">
         {eyebrow === undefined ? null : (
@@ -94,8 +96,11 @@ function Heading({
   );
 }
 
+/** Keep the same child tree across rotations, including dialogs and drafts inside the active pane. */
 export function Page({
+  compactHeader,
   title,
+  headerClassName,
   eyebrow,
   description,
   icon,
@@ -103,6 +108,8 @@ export function Page({
   children,
 }: {
   readonly title: ReactNode;
+  readonly compactHeader?: ReactNode;
+  readonly headerClassName?: string;
   readonly eyebrow?: ReactNode;
   readonly icon?: ReactNode;
   readonly description?: ReactNode;
@@ -110,34 +117,27 @@ export function Page({
   readonly children: ReactNode;
 }) {
   return (
-    <div className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-6 px-4 pt-6 pb-12 md:px-6">
-      <header className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <Heading title={title} eyebrow={eyebrow} description={description} icon={icon} />
-        {actions === undefined ? null : (
-          <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
-        )}
-      </header>
+    <div
+      data-panel-page
+      className={cn(
+        "@container/page mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col",
+        !compactHeader && "gap-2 pb-6 md:page-gap-6 md:px-6 md:pt-6 md:pb-12",
+      )}
+    >
+      {compactHeader || (
+        <header
+          className={cn(
+            "flex flex-col gap-4 max-md:gap-2 max-md:px-4 max-md:pt-3 max-md:pb-1 sm:flex-row sm:items-center sm:justify-between",
+            headerClassName,
+          )}
+        >
+          <Heading title={title} eyebrow={eyebrow} description={description} icon={icon} />
+          {actions === undefined ? null : (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+          )}
+        </header>
+      )}
       {children}
     </div>
-  );
-}
-
-export function Section({
-  title,
-  actions,
-  children,
-}: {
-  readonly title: ReactNode;
-  readonly actions?: ReactNode;
-  readonly children: ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-2.5">
-      <div className="flex min-h-8 items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-sm font-medium">{title}</h2>
-        {actions === undefined ? null : <div className="flex items-center gap-2">{actions}</div>}
-      </div>
-      {children}
-    </section>
   );
 }

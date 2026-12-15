@@ -107,6 +107,8 @@ export const useUnitSave = (
     run,
     pending,
     outcome,
+    // The rebased draft already contains our edits. Compare against the actual saved values.
+    original: before.base,
     basis: seed.basis,
     generation: seed.generation,
   };

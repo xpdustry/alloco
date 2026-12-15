@@ -50,22 +50,26 @@ function PasswordStrengthMeter({ password }: { readonly password: string }) {
         </div>
         <span className={cn("text-xs font-medium", TEXT_TONE[tone])}>{label}</span>
       </div>
-      <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-muted-foreground">
-        {checks.map((check) => (
-          <li key={check.key} className="flex items-center gap-1.5">
-            <span
-              aria-hidden
-              className={cn(
-                "flex size-3.5 shrink-0 items-center justify-center rounded-full",
-                check.met ? "bg-success/15 text-success-foreground" : "bg-muted",
-              )}
-            >
-              {check.met ? <Check className="size-2.5" /> : null}
-            </span>
-            <span className={check.met ? "text-foreground/85" : undefined}>{check.label}</span>
-          </li>
-        ))}
-      </ul>
+      {score === 4 ? null : (
+        <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-muted-foreground">
+          {checks.map((check) => (
+            <li key={check.key} className="flex items-center gap-1.5">
+              <span
+                aria-hidden
+                className={cn(
+                  "flex size-3.5 shrink-0 items-center justify-center rounded-full",
+                  check.met
+                    ? "bg-success/15 text-success-foreground"
+                    : "bg-muted ring-1 ring-border ring-inset",
+                )}
+              >
+                {check.met ? <Check className="size-2.5" /> : null}
+              </span>
+              <span className={check.met ? "text-foreground/85" : undefined}>{check.label}</span>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }

@@ -57,61 +57,61 @@ export const targetsOf = (ports: ReadonlyArray<UnitPort>): ReadonlyArray<Target>
   ];
 };
 
-export interface DomainsIntro {
-  readonly description: string;
-  readonly empty: string;
-  /** Reason claiming is disabled, or `null` when at least one port can be claimed. */
-  readonly blocked: string | null;
-}
+/** A direct name follows every protocol published on the same host port. */
+export const portsForDomain = (domain: Domain, ports: ReadonlyArray<UnitPort>) => {
+  if (domain.kind === "http") {
+    if (domain.redirect !== null) return [];
+    return ports.filter(
+      (port) =>
+        port.id === domain.portId || domain.routes.some((route) => route.portId === port.id),
+    );
+  }
+  const published = ports.find((port) => port.id === domain.portId)?.hostPort;
+  return ports.filter((port) => port.hostPort !== null && port.hostPort === published);
+};
 
-/** Builds Domains card header, empty state, and claim-button gate copy based on the unit's ports. */
-export const introOf = (ports: ReadonlyArray<UnitPort>): DomainsIntro => {
-  const targets = targetsOf(ports);
-  const http = targets.some((target) => target.kind === "http");
-  const direct = targets.some((target) => target.kind === "direct");
-  const unpublished = ports.some((port) => !port.http && port.hostPort === null);
-  if (http && direct) {
+/** HTTP paths can point here from a domain owned by a different server. */
+export const portAccess = (
+  port: UnitPort,
+  linked: readonly Domain[],
+  routedPortIds: readonly string[] | undefined,
+) => {
+  if (port.hostPort !== null || linked.length > 0) return "Public";
+  if (!port.http) return "Private";
+  if (routedPortIds === undefined) return "Unknown";
+  return routedPortIds.includes(port.id) ? "Public" : "Private";
+};
+
+/** Copy the path as well when the hostname's root points to a different port. */
+export const endpointsForPort = (domain: Domain, port: UnitPort): ReadonlyArray<string> => {
+  if (domain.kind === "direct")
+    return port.hostPort === null ? [] : [directAddress(domain.hostname, port.hostPort)];
+  if (domain.redirect !== null) return [];
+  if (domain.portId === port.id) return [domain.hostname];
+  return domain.routes
+    .filter((route) => route.portId === port.id)
+    .map((route) => domain.hostname + route.path);
+};
+
+export const introOf = (ports: ReadonlyArray<UnitPort>) => {
+  const http = ports.some((port) => port.http);
+  const direct = ports.some((port) => !port.http && port.hostPort !== null);
+  if (http && direct)
     return {
-      description:
-        "HTTP ports are served over HTTPS through the gateway; published TCP and UDP ports get a name pointing straight at this node. The first HTTP domain is this server's primary address.",
-      empty:
-        "Give this server a domain like map.example.org for its website, or a name like play.example.org that players connect to instead of this node's address.",
+      empty: "Choose an HTTP port for HTTPS or a published port for a direct connection.",
       blocked: null,
     };
-  }
-  if (http) {
+  if (http) return { empty: "Claim a domain to serve this site over HTTPS.", blocked: null };
+  if (direct)
     return {
-      description: unpublished
-        ? "Routed through the gateway over HTTPS. The first domain is this server's primary address. Publish a TCP or UDP port in Ports to give it a domain too."
-        : "Routed through the gateway over HTTPS. The first domain is this server's primary address.",
-      empty:
-        "Give this server a custom domain like map.example.org. Visitors connect over HTTPS, and alloco manages the certificate automatically.",
+      empty: "Give players a name like play.example.org to use with the public port.",
       blocked: null,
     };
-  }
-  if (direct) {
-    return {
-      description:
-        "Names players connect to instead of this node's address, as name:port. Their DNS records point straight at this node.",
-      empty:
-        "Give players a name like play.example.org to connect to instead of this node's address.",
-      blocked: null,
-    };
-  }
-  if (unpublished) {
-    return {
-      description: "Publish a port in Ports above to give it a domain.",
-      empty:
-        "Publish this server's port in Ports above, then give players a name like play.example.org to connect to.",
-      blocked: "Publish a port first, in Ports above.",
-    };
-  }
-  return {
-    description: "Add a port in Ports above to give this server a domain.",
-    empty:
-      "Add a port in Ports above. An HTTP port gets a domain served over HTTPS; a published TCP or UDP port gets a name pointing straight at this node.",
-    blocked: "Add a port first, in Ports above.",
-  };
+  const blocked =
+    ports.length === 0
+      ? "Add an HTTP or published port first."
+      : "Publish a port or add an HTTP port first.";
+  return { empty: blocked, blocked };
 };
 
 /** Why a direct domain's hostname cannot be sent yet, or `null`; `""` while nothing is typed. */
@@ -129,8 +129,13 @@ export const keeperOf = (offered: number | null, chosen: Keeper | null): Keeper 
 
 export const directAddress = (hostname: string, hostPort: number) => `${hostname}:${hostPort}`;
 
-const ACME: Readonly<Record<Schemas["AcmeState"], Tone>> = {
+export const certificateState = (domain: Schemas["HttpDomain"]) =>
+  domain.acmeState === "waiting_for_dns" ? "waiting_for_dns" : domain.certificate.state;
+
+const TLS: Readonly<Record<ReturnType<typeof certificateState>, Tone>> = {
   waiting_for_dns: { label: "Waiting for DNS", tone: "warning" },
+  pending: { label: "Pending", tone: "warning" },
+  failed: { label: "Failed", tone: "danger" },
   active: { label: "Active", tone: "success" },
 };
 
@@ -141,7 +146,7 @@ export interface DomainFacts {
   readonly records: Tone | null;
   readonly proxied: boolean;
   readonly access: string;
-  readonly check: "Retry" | "Check DNS" | null;
+  readonly retry: boolean;
   /** Actionable detail for `conflict` or `failed` DNS states. */
   readonly problem: string | null;
   readonly warning: Schemas["DomainDnsWarning"] | null;
@@ -155,7 +160,9 @@ const troubled = (dns: Schemas["DnsProvisioning"] | null) =>
 /** Derives table row display state from a domain and its unit's ports. */
 export const factsOf = (domain: Domain, ports: ReadonlyArray<UnitPort>): DomainFacts => {
   const retry = troubled(domain.dns);
-  const problem = retry ? (domain.dns?.detail ?? null) : null;
+  const problem = retry
+    ? (domain.dns?.detail ?? "DNS setup failed. Check the records and retry.")
+    : null;
   if (domain.kind === "direct") {
     const hostPort = ports.find((port) => port.id === domain.portId)?.hostPort ?? null;
     return {
@@ -163,7 +170,7 @@ export const factsOf = (domain: Domain, ports: ReadonlyArray<UnitPort>): DomainF
       records: DNS_STATE[domain.dns.state],
       proxied: false,
       access: "DNS only",
-      check: retry ? "Retry" : null,
+      retry,
       problem,
       warning: null,
       manual: false,
@@ -171,19 +178,32 @@ export const factsOf = (domain: Domain, ports: ReadonlyArray<UnitPort>): DomainF
   }
   const manual = !domain.provisionDns && domain.acmeState === "waiting_for_dns";
   return {
-    certificate: ACME[domain.acmeState],
+    certificate: TLS[certificateState(domain)],
     records: domain.provisionDns ? DNS_STATE[domain.dns?.state ?? "pending"] : null,
     proxied: domain.provisionDns && domain.proxied,
     access: domain.originLock ? "Cloudflare only" : "Public",
-    check: retry ? "Retry" : domain.acmeState === "waiting_for_dns" ? "Check DNS" : null,
+    retry,
     problem,
     warning: domain.dnsWarning,
     manual,
   };
 };
 
-export const hasDetail = (facts: DomainFacts) =>
-  facts.problem !== null || facts.warning !== null || facts.manual;
+/** The most useful next step for a collapsed row. Full diagnostics stay available on demand. */
+export const domainNotice = (domain: Domain, facts: DomainFacts) => {
+  if (facts.problem) return facts.problem;
+  if (domain.kind === "direct") return null;
+  if (certificateState(domain) === "failed") {
+    return domain.certificate.reason ?? "Certificate issuance failed. Check the DNS records.";
+  }
+  if (facts.warning !== null) return facts.warning.detail;
+  if (facts.manual)
+    return domain.verification.verifiedAt === null
+      ? "Add the DNS records to verify ownership and connect this domain."
+      : "Point this domain at the node to enable HTTPS.";
+  if (domain.acmeState === "waiting_for_dns") return domain.lastCheck?.summary ?? null;
+  return null;
+};
 
 /**
  * The name a published port is reached by: a synced direct domain on any port sharing its host

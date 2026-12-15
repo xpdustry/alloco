@@ -36,9 +36,11 @@ function PathField({
   readonly onChange: (mount: MountDraft) => void;
 }) {
   return (
-    <Field label="Mount path" className="min-w-0 sm:flex-1">
+    <Field label="Mount path" className="min-w-0 @sm/form:flex-1">
       {(id) => (
         <Input
+          autoCapitalize="none"
+          autoCorrect="off"
           id={id}
           className="font-mono"
           placeholder="/data"
@@ -72,14 +74,16 @@ function NewVolumeFields({
 }) {
   return (
     <>
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+      <div className="flex flex-col gap-3 @sm/form:flex-row @sm/form:items-start">
         <Field
           label="Volume name"
           error={clashes ? `${name} already exists. Choose another name or use that volume.` : null}
-          className="min-w-0 sm:flex-1"
+          className="min-w-0 @sm/form:flex-1"
         >
           {(id, note) => (
             <Input
+              autoCapitalize="none"
+              autoCorrect="off"
               id={id}
               aria-describedby={note}
               aria-invalid={clashes || undefined}
@@ -121,8 +125,8 @@ function ExistingVolumeFields({
     owner,
   );
   return (
-    <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
-      <Field label="Volume" hint={warning} className="min-w-0 sm:flex-2">
+    <div className="flex flex-col gap-3 @sm/form:flex-row @sm/form:items-start">
+      <Field label="Volume" hint={warning} className="min-w-0 @sm/form:flex-2">
         {(id, hint) => (
           <Select
             id={id}
@@ -170,8 +174,8 @@ function MountRow({
 }) {
   const refused = mount.mode === "create" && createGate.state === "denied";
   return (
-    <li className="flex flex-col gap-3 rounded-lg border p-3">
-      <div className="flex items-center justify-between gap-2">
+    <li className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-2 pointer-coarse:[&_button]:min-h-9">
         <Pills<MountMode>
           label="Volume source"
           value={mount.mode}
@@ -184,7 +188,7 @@ function MountRow({
         <Button
           size="icon-sm"
           variant="ghost"
-          className="text-muted-foreground hover:text-destructive"
+          className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
           aria-label={
             mount.target.trim() === "" ? "Remove mount" : `Remove mount at ${mount.target.trim()}`
           }
@@ -251,12 +255,25 @@ function Storage({
   const mayCreate = createGate.state !== "denied";
   const focus = useRowFocus();
   return (
-    <section className="flex flex-col gap-3">
+    <section className="flex min-w-0 flex-col gap-4 border-t pt-4 @4xl/form:border-t-0 @4xl/form:border-l @4xl/form:pt-0 @4xl/form:pl-6">
       <div>
-        <h3 className="text-sm font-medium">Volumes</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-medium">Volumes</h3>
+          <Button
+            ref={focus.add}
+            size="sm"
+            className="w-fit pointer-coarse:h-10"
+            disabled={!mayCreate && volumes.length === 0}
+            onClick={() =>
+              onChange((list) => [...list, addedMount(list, mayCreate ? "create" : "existing")])
+            }
+          >
+            <Icon name="plus" />
+            Mount volume
+          </Button>
+        </div>
         <p className="text-xs text-muted-foreground">
-          Files outside volumes are lost when the container is replaced. New volumes are created
-          with the server.
+          Only files on volumes survive a container replacement.
         </p>
       </div>
       {read.state === "failed" ? (
@@ -268,7 +285,7 @@ function Storage({
         />
       ) : null}
       {mounts.length === 0 ? null : (
-        <ul ref={focus.list} aria-label="Mounts" className="flex flex-col gap-3">
+        <ul ref={focus.list} aria-label="Mounts" className="divide-y">
           {mounts.map((mount, index) => (
             <MountRow
               // oxlint-disable-next-line react/no-array-index-key -- rows have no identity but their place
@@ -298,19 +315,6 @@ function Storage({
           ))}
         </ul>
       )}
-      <Button
-        ref={focus.add}
-        size="sm"
-        className="w-fit"
-        variant={mounts.length > 0 ? "ghost" : "outline"}
-        disabled={!mayCreate && volumes.length === 0}
-        onClick={() =>
-          onChange((list) => [...list, addedMount(list, mayCreate ? "create" : "existing")])
-        }
-      >
-        <Icon name="plus" />
-        Mount volume
-      </Button>
     </section>
   );
 }
@@ -322,7 +326,6 @@ export function ResourcesStep({
   draft,
   change,
 }: {
-  readonly org: string;
   readonly project: string;
   readonly usage: Usage;
   readonly owner: Owner | null;
@@ -330,9 +333,9 @@ export function ResourcesStep({
   readonly change: (next: (draft: Draft) => Draft) => void;
 }) {
   return (
-    <div className="flex flex-col gap-8">
+    <div className="grid gap-5 @4xl/form:grid-cols-2 @4xl/form:gap-6">
       <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">Limits</h3>
+        <h3 className="flex min-h-7 items-center text-sm font-medium">Limits</h3>
         <LimitSliders
           usage={usage}
           draft={draft}

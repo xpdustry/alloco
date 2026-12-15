@@ -1,6 +1,13 @@
 import { Bytes } from "@alloco/contract/pure";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import { CircleX, LoaderCircle, Play, TriangleAlert } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  CircleX,
+  LoaderCircle,
+  Play,
+  TriangleAlert,
+} from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -8,8 +15,12 @@ import { metricsQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
 import { volumeUsageQuery } from "../api/storage.ts";
-import { Feed } from "../history/Feed.tsx";
+import { ConsolePreview } from "../console/ConsoleTab.tsx";
+import { useConsolePin } from "../console/LogView.tsx";
+import { RecentActivity } from "../history/Feed.tsx";
+import { summarize } from "../history/timeline.ts";
 import { CardLinkHeader } from "../navigation/CardLinkHeader.tsx";
+import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -19,22 +30,20 @@ import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { Meter } from "../ui/Meter.tsx";
-import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
-import { Card as Tile, CardContent } from "../ui/shadcn/card.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Sparkline, TONE, type Line } from "../ui/Sparkline.tsx";
-import { dayHeading, Duration, Time, useNow } from "../ui/Time.tsx";
-import { cores } from "../ui/Usage.tsx";
-import { ADDRESS_WORD, AddressLine, useAddressRead } from "./Addresses.tsx";
+import { Clock, Time, useNow } from "../ui/Time.tsx";
+import { cores, usageValueTone } from "../ui/Usage.tsx";
 import { useRecent } from "./freshness.ts";
 import { ImageCard } from "./ImageCard.tsx";
 import { DeleteServerDialog, RecipeRunDialog } from "./Maintenance.tsx";
 import {
   alignedEnd,
   currentOf,
+  diskOf,
   hasPoints,
   nextCeiling,
   peakOf,
@@ -43,12 +52,17 @@ import {
   readingsOf,
   statsOf,
   type MetricPoints,
+  type Stat,
   type Range,
+  type UsageNotice,
+  usageNoticeOf,
 } from "./metrics.ts";
+import { MobileConsolePreview, MobileOverviewLinks } from "./MobileOverviewSections.tsx";
 import { useUnitPower } from "./PowerControls.tsx";
-import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
+import { RestartNotes } from "./RestartNeeded.tsx";
 import { outOfMemory } from "./runs.ts";
-import { isActive, stateView } from "./UnitState.tsx";
+import { formatPair } from "./telemetry.ts";
+import { isActive, isRunning, unexpectedStop } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
@@ -66,7 +80,7 @@ function PowerButton({
   if (!gate.allowed) return null;
   return (
     <AlertAction>
-      <Button size="sm" loading={power.pending} disabled={power.locked} onClick={power.run}>
+      <Button size="toolbar" loading={power.pending} disabled={power.locked} onClick={power.run}>
         {children}
       </Button>
     </AlertAction>
@@ -171,10 +185,8 @@ function SetupAlert({ org, unit }: { readonly org: string; readonly unit: Unit }
 }
 
 function MemoryAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  // oxlint-disable-next-line alloco/no-empty-query-fallback -- the alert only adds a hint; Activity shows the runs and their failure.
-  const runs = useInfiniteQuery(unitRunsQuery(unit.id)).data?.pages[0]?.runs ?? [];
   const edit = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
-  if (!outOfMemory(runs)) return null;
+
   const limit = Bytes.format(unit.limits.memoryMiB * Bytes.MiB);
   return (
     <Alert variant="destructive">
@@ -203,7 +215,9 @@ function HaltedAlert({ unit }: { readonly unit: Unit }) {
   return (
     <Alert variant="destructive">
       <CircleX />
-      <AlertTitle>{unit.runtime.cause ?? "Halted after repeated crashes"}</AlertTitle>
+      <AlertTitle className="line-clamp-none wrap-anywhere">
+        {unit.runtime.cause ?? "Halted after repeated crashes"}
+      </AlertTitle>
       <AlertDescription>
         This server crashed 3 times within 10 minutes, so alloco stopped restarting it.
       </AlertDescription>
@@ -216,14 +230,14 @@ function HaltedAlert({ unit }: { readonly unit: Unit }) {
 }
 
 function StoppedAlert({ unit }: { readonly unit: Unit }) {
-  const unasked = unit.observedState === "stopped" && unit.wantedState === "running";
-  if (!unasked || unit.runtime.cause === null) return null;
+  const cause = unexpectedStop(unit);
+  if (cause === null) return null;
   return (
     <Alert variant="warning">
       <TriangleAlert />
       <AlertTitle>Stopped unexpectedly</AlertTitle>
       <AlertDescription>
-        <p>{unit.runtime.cause}</p>
+        <p className="wrap-anywhere">{cause}</p>
         {unit.runtime.observedAt === null ? null : (
           <p className="text-xs text-muted-foreground">
             <Time at={unit.runtime.observedAt} />
@@ -256,80 +270,112 @@ const useDisk = (unit: Unit) => {
       ...volumeUsageQuery(mount.volumeId),
       enabled: project.allowed,
     })),
-    combine: (results) => results.map((result) => result.data?.usage),
+    combine: (results) =>
+      results.map((result) => (result.isError ? undefined : result.data?.usage)),
   });
-  const known = usages.filter((usage) => usage !== undefined);
-  if (project.state === "denied") return null;
-  return {
-    volumes: mounts.length,
-    used: known.reduce((total, usage) => total + usage.bytesUsed, 0),
-    cap: known.reduce((total, usage) => total + usage.capBytes, 0),
-  };
+  return project.allowed && unit.config !== null ? diskOf(usages) : null;
 };
 
 function StatCard({
   label,
-  legend,
+  detail,
   chart,
-  className,
   children,
+  warning,
+  flat = false,
 }: {
   readonly label: string;
-  readonly legend?: ReactNode;
-  readonly chart?: ReactNode;
-  readonly className?: string | undefined;
+  readonly detail: string;
+  readonly chart: ReactNode;
   readonly children: ReactNode;
+  readonly warning?: string | undefined;
+  readonly flat?: boolean;
 }) {
-  return (
-    <Tile size="sm" className={className}>
-      <CardContent className="flex flex-col gap-1.5">
-        <span className="text-sm text-muted-foreground">{label}</span>
+  const body = (
+    <>
+      <div
+        className={cn(
+          "flex justify-between gap-1 text-xs text-muted-foreground",
+          flat ? "items-baseline px-3.5 pt-2.5" : "items-center px-2.5 pt-2 @xl:px-3",
+        )}
+      >
+        <span className={cn("shrink-0", flat && "text-foreground/80")}>{label}</span>
+        <span className={cn("truncate text-2xs", warning)}>{detail}</span>
+      </div>
+      <div
+        className={cn(
+          "leading-6 font-semibold tracking-tight whitespace-nowrap",
+          flat ? "px-3.5 pt-0.5 pb-1 text-lg" : "px-2.5 text-base @xl:px-3 @xl:text-lg",
+        )}
+      >
         {children}
-        {legend}
-      </CardContent>
-      {chart === undefined ? null : <div className="mt-auto -mb-(--card-spacing)">{chart}</div>}
-    </Tile>
+      </div>
+      <div className="mt-auto">{chart}</div>
+    </>
+  );
+  return flat ? (
+    <div className="flex min-w-0 flex-col bg-card tabular-nums">{body}</div>
+  ) : (
+    <Card className="min-w-0 tabular-nums">{body}</Card>
   );
 }
 
-function Figure({ value, of }: { readonly value: string; readonly of?: string }) {
-  return (
-    <div className="flex flex-wrap items-baseline gap-x-1.5">
-      <span className="text-xl font-medium tracking-tight whitespace-nowrap tabular-nums sm:text-2xl">
-        {value}
-      </span>
-      {of === undefined ? null : (
-        <span className="text-sm whitespace-nowrap text-muted-foreground tabular-nums">{of}</span>
-      )}
-    </div>
-  );
-}
-
-/** Each line's current value, beside its colour. */
-function Legend({
+function Transfer({
+  label,
   lines,
   values,
+  disk,
 }: {
+  readonly label: string;
   readonly lines: ReadonlyArray<Line>;
   readonly values: ReadonlyArray<number | null>;
+  readonly disk?: string | undefined;
 }) {
+  const total = sumOf(values);
+  if (total === null && disk === undefined) return <span className="flex h-6 items-center">–</span>;
   return (
-    <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-      {lines.map((line, index) => {
-        const value = values[index] ?? null;
-        return (
-          <span key={line.key} className="flex items-center gap-1.5 whitespace-nowrap">
-            <span aria-hidden className={cn("size-2 rounded-xs", TONE[line.tone])} />
-            <span className="text-muted-foreground">{line.label}</span>
-            <span className="tabular-nums">{value === null ? "–" : line.format(value)}</span>
-          </span>
-        );
-      })}
-    </span>
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={350}
+        // The hit zone grows sideways and up into the static label row, never down over the chart.
+        className="relative -mx-1 flex h-6 w-fit items-center gap-1 rounded-md px-1 focus-ring transition-colors after:absolute after:-inset-x-1.5 after:-top-1.5 after:bottom-0 hover:bg-accent/60 any-pointer-coarse:after:-top-5"
+      >
+        <span className="sr-only">{label} breakdown, </span>
+        {total === null ? "–" : rate(total)}
+        <ChevronDown className="size-3 text-muted-foreground" />
+      </PopoverTrigger>
+      <PopoverContent
+        aria-label={`${label} breakdown`}
+        align="start"
+        className="w-fit gap-2 px-3 py-2"
+      >
+        <dl className="grid grid-cols-label-value gap-x-4 gap-y-1 text-xs tabular-nums">
+          {lines.map((line, index) => {
+            const value = values[index] ?? null;
+            return (
+              <div key={line.key} className="contents">
+                <dt className="flex items-center gap-1.5 text-muted-foreground">
+                  <span aria-hidden className={cn("size-2 rounded-xs", TONE[line.tone])} />
+                  {line.label}
+                </dt>
+                <dd className="text-right font-mono">
+                  {value === null ? "–" : line.format(value)}
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+        {disk === undefined ? null : (
+          <p className="border-t pt-2 text-xs text-muted-foreground">{disk}</p>
+        )}
+      </PopoverContent>
+    </Popover>
   );
 }
 
-const CHART = "h-24";
+/** On a phone, tall enough for a finger. */
+const CHART = "h-11 md:h-8 md:@xl:h-10";
 
 /** What a card's chart area says while it has nothing to draw. */
 function Quiet({ children }: { readonly children: ReactNode }) {
@@ -356,11 +402,10 @@ interface Plot {
   /** How far apart the drawn points are. */
   readonly stepMs: number;
   readonly words: string;
+  readonly plotted: boolean;
   readonly end: number;
   readonly live: boolean;
   readonly stamp: (at: number) => string;
-  /** Says why there is nothing to draw, or `null` when there is. */
-  readonly quiet: ReactNode;
 }
 
 function Chart({
@@ -368,15 +413,14 @@ function Chart({
   lines,
   max,
   label,
-  ceiling,
 }: {
   readonly plot: Plot;
   readonly lines: ReadonlyArray<Line>;
   readonly max: number;
   readonly label: string;
-  readonly ceiling: string;
 }) {
-  if (!lines.some((line) => hasPoints(line.points))) return <Quiet>{plot.quiet}</Quiet>;
+  if (!plot.plotted) return <div aria-hidden className={CHART} />;
+  if (!lines.some((line) => hasPoints(line.points))) return <Quiet>No data</Quiet>;
   return (
     <Sparkline
       lines={lines}
@@ -387,7 +431,6 @@ function Chart({
       lagMs={LAG_MS}
       stepMs={plot.stepMs}
       label={`${label} over ${plot.words}`}
-      ceiling={ceiling}
       stamp={plot.stamp}
       className={CHART}
     />
@@ -406,59 +449,6 @@ const stampOf = (range: Range) => {
     ? (at: number) => `${day.format(at)} ${time.format(at)}`
     : (at: number) => time.format(at);
 };
-
-const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" });
-
-/** When the server started, by the clock: the uptime beside it already says how long ago. */
-function StartedAt({ at }: { readonly at: string }) {
-  const day = dayHeading(at, useNow());
-  return (
-    <span className="text-sm text-muted-foreground">
-      Started{" "}
-      {day === null || day.isToday
-        ? null
-        : `${day.label === "Yesterday" ? "yesterday" : day.label} `}
-      at{" "}
-      <time dateTime={at} className="tabular-nums">
-        {CLOCK.format(Date.parse(at))}
-      </time>
-    </span>
-  );
-}
-
-/** Alone on its row below 1440 px, so it lays out sideways there rather than as a tall column. */
-function UptimeCard({ unit, className }: { readonly unit: Unit; readonly className?: string }) {
-  const view = stateView(unit.observedState);
-  const started = unit.observedState === "running" ? unit.runtime.startedAt : null;
-  const seen = unit.runtime.observedAt;
-  return (
-    <Tile size="sm" className={className}>
-      <CardContent className="flex flex-wrap items-end justify-between gap-x-4 gap-y-1.5 min-[90rem]:flex-col min-[90rem]:flex-nowrap min-[90rem]:items-start">
-        <div className="flex flex-col gap-1.5">
-          <span className="text-sm text-muted-foreground">
-            {started === null ? view.label : "Uptime"}
-          </span>
-          {started === null ? (
-            <span className="text-lg font-medium tracking-tight">
-              {seen === null ? (
-                "Not seen yet"
-              ) : (
-                <>
-                  Last seen <Time at={seen} />
-                </>
-              )}
-            </span>
-          ) : (
-            <span className="text-xl font-medium tracking-tight whitespace-nowrap tabular-nums sm:text-2xl">
-              <Duration since={started} />
-            </span>
-          )}
-        </div>
-        {started === null ? null : <StartedAt at={started} />}
-      </CardContent>
-    </Tile>
-  );
-}
 
 /** A rate chart's ceiling for the peak it shows, held through dips; starts over for a new range. */
 const useCeiling = (
@@ -484,22 +474,125 @@ const sumOf = (values: ReadonlyArray<number | null>) =>
     ? null
     : values.reduce<number>((total, value) => total + (value ?? 0), 0);
 
+function IdleUsage({
+  unit,
+  quiet,
+  space,
+  tone,
+  flat = false,
+}: {
+  readonly unit: Unit;
+  readonly quiet: ReactNode;
+  readonly space: string | undefined;
+  readonly tone: string | undefined;
+  readonly flat?: boolean;
+}) {
+  const content = (
+    <>
+      {quiet === null ? null : (
+        <span role="status" className="mr-auto w-full text-muted-foreground @xl:w-auto">
+          {quiet}
+        </span>
+      )}
+      <dl className="flex flex-1 justify-between gap-2 @xl:flex-none @xl:gap-6">
+        <div>
+          <dt className="text-muted-foreground">CPU limit</dt>
+          <dd>{cores(unit.limits.cpuMillis / 1000)}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">Memory limit</dt>
+          <dd>{Bytes.format(unit.limits.memoryMiB * Bytes.MiB)}</dd>
+        </div>
+        {space === undefined ? null : (
+          <div>
+            <dt className="text-muted-foreground">Disk used</dt>
+            <dd className={tone}>{space}</dd>
+          </div>
+        )}
+      </dl>
+    </>
+  );
+  if (flat) {
+    return (
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-4 py-3 text-xs tabular-nums">
+        {content}
+      </div>
+    );
+  }
+  return (
+    <Card className="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3 text-xs tabular-nums">
+      {content}
+    </Card>
+  );
+}
+
+const diskDetails = (reading: ReturnType<typeof useDisk>, stat: Stat | undefined) => {
+  if (reading === "incomplete")
+    return {
+      space: "Partial scan",
+      tone: "text-warning-foreground",
+      detail: "Disk scan incomplete. Check Volumes.",
+    };
+  if (reading === null || reading.volumes === 0 || stat === undefined)
+    return { space: undefined, tone: undefined, detail: undefined };
+  return {
+    space: formatPair(stat.value, Bytes.format(reading.cap)),
+    tone: usageValueTone(stat.part),
+    detail: `${stat.value} ${stat.of} used`,
+  };
+};
+
+function NoticeText({ notice, words }: { readonly notice: UsageNotice; readonly words: string }) {
+  switch (notice.kind) {
+    case "loading":
+      return (
+        <span className="inline-flex animate-grace-in items-center gap-1.5 opacity-0 motion-reduce:opacity-100">
+          <Spinner />
+          Loading metrics
+        </span>
+      );
+    case "waiting":
+      return "Waiting for live readings";
+    case "stale":
+      return (
+        <span>
+          Readings paused. Last sample at <Clock at={notice.at} precision="seconds" />.
+        </span>
+      );
+    case "empty":
+      return `No usage data for ${words}`;
+  }
+}
+
+function CurrentValue({ stat }: { readonly stat: Stat | undefined }) {
+  return <span className={usageValueTone(stat?.part ?? 0)}>{stat?.value ?? "–"}</span>;
+}
+
 function Cards({
   unit,
   current,
   range,
   points,
   plot,
+  notice,
+  flat = false,
 }: {
   readonly unit: Unit;
   readonly current: ReturnType<typeof currentOf>;
   readonly range: Range;
   readonly points: MetricPoints;
   readonly plot: Plot;
+  readonly notice: UsageNotice | null;
+  readonly flat?: boolean;
 }) {
   const cpus = unit.limits.cpuMillis / 1000;
   const memory = unit.limits.memoryMiB * Bytes.MiB;
-  const [cpu, ram, disk] = statsOf(unit, current?.sample, useDisk(unit));
+  const reading = useDisk(unit);
+  const [cpu, ram, disk] = statsOf(
+    unit,
+    current?.sample,
+    reading === "incomplete" ? null : reading,
+  );
   const live = current?.values;
   const network: ReadonlyArray<Line> = [
     { key: "rx", label: "In", tone: 3, points: points.rx, format: rate },
@@ -509,99 +602,118 @@ function Cards({
     { key: "read", label: "Read", tone: 5, points: points.read, format: rate },
     { key: "write", label: "Write", tone: 1, points: points.write, format: rate },
   ];
-  const netMax = useCeiling(range, plot, points.rx, points.tx);
+  const netMax = Math.max(10 * Bytes.KiB, useCeiling(range, plot, points.rx, points.tx));
   const ioMax = useCeiling(range, plot, points.read, points.write);
   const throughput = [live?.rx ?? null, live?.tx ?? null];
   const transfer = [live?.read ?? null, live?.write ?? null];
-  const total = sumOf(throughput);
+  const { space, tone, detail } = diskDetails(reading, disk);
+  const { plotted } = plot;
+  const message = notice === null ? null : <NoticeText notice={notice} words={plot.words} />;
+  if (!plotted && !isActive(unit.observedState))
+    return <IdleUsage unit={unit} quiet={message} space={space} tone={tone} flat={flat} />;
   return (
-    <div className="grid gap-4 sm:grid-cols-2 min-[90rem]:grid-cols-5">
-      <StatCard
-        label="CPU"
-        chart={
-          <Chart
-            plot={plot}
-            max={cpus}
-            ceiling={cores(cpus)}
-            label="CPU usage"
-            lines={[
-              {
-                key: "cpu",
-                label: "CPU",
-                tone: 1,
-                points: points.cpuCores,
-                format: (value) => `${coresExact(value)} (${Math.round((value / cpus) * 100)}%)`,
-              },
-            ]}
-          />
+    <div className="relative">
+      <div
+        className={
+          flat
+            ? "grid grid-cols-2 gap-px border-b border-border bg-border"
+            : "grid grid-cols-2 gap-2 @2xl:grid-cols-4 @2xl:gap-3"
         }
       >
-        <Figure value={cpu?.value ?? "–"} of={cpu?.of ?? `of ${cores(cpus)}`} />
-      </StatCard>
-      <StatCard
-        label="Memory"
-        chart={
-          <Chart
-            plot={plot}
-            max={memory}
-            ceiling={Bytes.format(memory)}
-            label="Memory usage"
-            lines={[
-              {
-                key: "memory",
-                label: "Memory",
-                tone: 2,
-                points: points.memoryBytes,
-                format: (value) =>
-                  `${Bytes.format(value, 2)} (${Math.round((value / memory) * 100)}%)`,
-              },
-            ]}
-          />
-        }
-      >
-        <Figure value={ram?.value ?? "–"} of={ram?.of ?? `of ${Bytes.format(memory)}`} />
-      </StatCard>
-      <StatCard
-        label="Network"
-        legend={<Legend lines={network} values={throughput} />}
-        chart={
-          <Chart
-            plot={plot}
-            max={netMax}
-            ceiling={rate(netMax)}
-            label="Network I/O"
-            lines={network}
-          />
-        }
-      >
-        <Figure value={total === null ? "–" : rate(total)} of="in + out" />
-      </StatCard>
-      <StatCard
-        label="Disk"
-        legend={
-          <>
-            <Legend lines={io} values={transfer} />
-            {disk === undefined || disk.of === "no volumes" ? null : (
-              <Meter value={disk.part} max={1} label="Disk" className="mt-0.5" />
-            )}
-          </>
-        }
-        chart={<Chart plot={plot} max={ioMax} ceiling={rate(ioMax)} label="Disk I/O" lines={io} />}
-      >
-        {disk === undefined ? (
-          <Figure value="–" of="usage hidden" />
-        ) : (
-          <Figure value={disk.value} of={disk.of} />
-        )}
-      </StatCard>
-      <UptimeCard unit={unit} className="sm:col-span-2 min-[90rem]:col-span-1" />
+        <StatCard
+          label="CPU"
+          detail={cores(cpus)}
+          flat={flat}
+          chart={
+            <Chart
+              plot={plot}
+              max={cpus}
+              label="CPU usage"
+              lines={[
+                {
+                  key: "cpu",
+                  label: "CPU",
+                  tone: 1,
+                  points: points.cpuCores,
+                  format: (value) => `${coresExact(value)} (${Math.round((value / cpus) * 100)}%)`,
+                },
+              ]}
+            />
+          }
+        >
+          <CurrentValue stat={cpu} />
+        </StatCard>
+        <StatCard
+          label="Memory"
+          detail={Bytes.format(memory)}
+          flat={flat}
+          chart={
+            <Chart
+              plot={plot}
+              max={memory}
+              label="Memory usage"
+              lines={[
+                {
+                  key: "memory",
+                  label: "Memory",
+                  tone: 2,
+                  points: points.memoryBytes,
+                  format: (value) =>
+                    `${Bytes.format(value, 2)} (${Math.round((value / memory) * 100)}%)`,
+                },
+              ]}
+            />
+          }
+        >
+          <CurrentValue stat={ram} />
+        </StatCard>
+        <StatCard
+          label="Network"
+          detail="in + out"
+          flat={flat}
+          chart={<Chart plot={plot} max={netMax} label="Network I/O" lines={network} />}
+        >
+          <Transfer label="Network" lines={network} values={throughput} />
+        </StatCard>
+        <StatCard
+          label="Disk I/O"
+          detail={space ?? "read + write"}
+          warning={tone}
+          flat={flat}
+          chart={<Chart plot={plot} max={ioMax} label="Disk I/O" lines={io} />}
+        >
+          <Transfer label="Disk" lines={io} values={transfer} disk={detail} />
+        </StatCard>
+      </div>
+      {message === null ? null : (
+        <p
+          role="status"
+          className={cn(
+            "text-xs text-muted-foreground",
+            !plotted
+              ? "pointer-events-none absolute inset-x-0 bottom-0 flex h-10 items-center justify-center px-2 text-center"
+              : flat
+                ? "border-b border-border bg-card px-4 py-2"
+                : "px-1 pt-2",
+          )}
+        >
+          <span className="rounded-md bg-card px-2 py-1">{message}</span>
+        </p>
+      )}
     </div>
   );
 }
 
-function Usage({ unit }: { readonly unit: Unit }) {
+function Usage({
+  unit,
+  range,
+  flat = false,
+}: {
+  readonly unit: Unit;
+  readonly range: Range;
+  readonly flat?: boolean;
+}) {
   const metrics = useQuery(metricsQuery(unit.id));
-  const [range, setRange] = useState<Range>("1m");
   const now = useNow();
   const data = metrics.data?.metrics;
   const newest = data?.samples.at(-1);
@@ -609,7 +721,7 @@ function Usage({ unit }: { readonly unit: Unit }) {
   const latest = currentOf(data?.samples ?? [], active ? unit.runtime.runId : null);
   const fresh = useRecent(latest === undefined ? null : latest.sample.sampledAt);
   const current = fresh ? latest : undefined;
-  const end = active && newest !== undefined ? Date.parse(newest.sampledAt) : now;
+  const end = current === undefined ? now : Date.parse(current.sample.sampledAt);
   const readings = data === undefined ? [] : readingsOf(data);
   const points = pointsOf(readings, range, end, LAG_MS + 10_000);
   const { seconds, words, points: count } = RANGES[range];
@@ -617,90 +729,64 @@ function Usage({ unit }: { readonly unit: Unit }) {
     seconds,
     stepMs: range === "1m" ? (newest?.intervalMs ?? 2000) : (seconds * 1000) / count,
     words,
+    plotted: Object.values(points).some(hasPoints),
     end: range === "1m" ? end : alignedEnd(range, end),
-    live: range === "1m" && active && newest !== undefined,
+    live: range === "1m" && current !== undefined,
     stamp: stampOf(range),
-    quiet:
-      data === undefined && !metrics.isError ? (
-        <Spinner />
-      ) : active ? (
-        "No metrics yet"
-      ) : (
-        "Not running"
-      ),
   };
+  const notice = usageNoticeOf({
+    loaded: data !== undefined,
+    failed: metrics.isError,
+    active,
+    latest: latest?.sample.sampledAt,
+    fresh,
+    plotted: plot.plotted,
+  });
   return (
-    <section aria-label="Usage" className="flex flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-medium">Usage</h2>
-        <Pills
-          label="Time range"
-          value={range}
-          choices={Object.values(RANGES)}
-          onChange={setRange}
-        />
-      </div>
-      <Cards unit={unit} current={current} range={range} points={points} plot={plot} />
+    <section aria-label="Usage" className={cn("flex flex-col", !flat && "gap-3")}>
+      <Cards
+        unit={unit}
+        current={current}
+        range={range}
+        points={points}
+        plot={plot}
+        notice={notice}
+        flat={flat}
+      />
       {metrics.isError ? (
-        <ProblemBanner
-          error={metrics.error}
-          title="Could not load metrics"
-          onRetry={() => void metrics.refetch()}
-          retrying={metrics.isFetching}
-        />
+        <div className={flat ? "border-b border-border px-4 py-2.5" : undefined}>
+          <ProblemBanner
+            error={metrics.error}
+            title="Could not load metrics"
+            onRetry={() => void metrics.refetch()}
+            retrying={metrics.isFetching}
+          />
+        </div>
       ) : null}
     </section>
   );
 }
 
-const reachOf = (address: {
-  readonly kind: "domain" | "port" | "inside";
-  readonly protocol: string | null;
-  readonly redirects: boolean;
-}) => {
-  if (address.kind === "domain") return address.redirects ? "Redirect (HTTPS)" : "Public (HTTPS)";
-  if (address.kind === "port") return `Public (${(address.protocol ?? "tcp").toUpperCase()})`;
-  return ADDRESS_WORD.inside;
-};
-
-function AddressesCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  const network = useCapability({ action: "network.read", targets: { scope: `unit:${unit.id}` } });
-  const { addresses, failure } = useAddressRead(unit, network.allowed);
-  return (
-    <Card>
-      <CardLinkHeader to={paths.server(org, unit.id, "network")}>Addresses</CardLinkHeader>
-      {failure === null ? null : (
-        <ProblemBanner
-          className="m-4 mb-0"
-          title="Some addresses could not be loaded"
-          error={failure.error}
-          onRetry={failure.retry}
-        />
-      )}
-      <ul className="divide-y">
-        {addresses.map((address) => (
-          <li key={address.text} className="flex flex-col gap-0.5 px-4 py-3">
-            <AddressLine address={address} />
-            <span className="pl-5 text-sm text-muted-foreground">{reachOf(address)}</span>
-          </li>
-        ))}
-      </ul>
-    </Card>
-  );
-}
-
-function Activity({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+function Activity({
+  org,
+  unit,
+  limit,
+}: {
+  readonly org: string;
+  readonly unit: Unit;
+  readonly limit: number;
+}) {
   const history = useInfiniteQuery(historyQuery(`unit:${unit.id}`));
   return (
-    <Card>
-      <CardLinkHeader to={paths.server(org, unit.id, "history")}>Activity</CardLinkHeader>
-      <CardBody>
+    <Card className="min-w-0">
+      <CardLinkHeader to={paths.server(org, unit.id, "history")}>Recent activity</CardLinkHeader>
+      <CardBody className="px-3 py-1.5">
         <Loaded query={history}>
           {(data) => (
-            <Feed
-              entries={data.pages.flatMap((page) => page.entries).slice(0, 5)}
-              units={new Map([[unit.id, { name: unit.name, org }]])}
-              here={unit.id}
+            <RecentActivity
+              entries={summarize(data.pages.flatMap((page) => page.entries)).slice(0, limit)}
+              unit={unit}
+              org={org}
             />
           )}
         </Loaded>
@@ -709,22 +795,145 @@ function Activity({ org, unit }: { readonly org: string; readonly unit: Unit }) 
   );
 }
 
-export function Overview({ org, unit }: { readonly org: string; readonly unit: Unit }) {
+/** Use the same retained run on both layouts. It may predate the most recent exit. */
+function SavedLogs({
+  org,
+  unit,
+  runs,
+  mobile,
+}: {
+  readonly org: string;
+  readonly unit: Unit;
+  readonly runs: ReadonlyArray<Schemas["UnitRun"]>;
+  readonly mobile: boolean;
+}) {
+  // A stop event can arrive before run history records the exit.
+  if (runs[0]?.exitedAt === null) return null;
+  const saved = runs.find((run) => run.exitedAt !== null && run.hasLogs);
+  if (!saved?.exitedAt) return null;
+  return (
+    <Link
+      to={`${paths.server(org, unit.id, "console")}?run=${encodeURIComponent(saved.id)}`}
+      className={cn(
+        "flex min-h-12 items-center gap-2 text-sm font-medium focus-ring-inset hover:bg-muted/50 active:bg-accent",
+        mobile ? "border-b px-4" : "rounded-xl border bg-card px-3",
+      )}
+    >
+      <span className="mr-auto">Open saved logs</span>
+      <Time
+        at={saved.exitedAt}
+        className="text-xs font-normal text-muted-foreground no-underline"
+      />
+      <ArrowUpRight aria-hidden className="size-4 text-muted-foreground" />
+    </Link>
+  );
+}
+
+function RunAlerts({
+  org,
+  unit,
+  consoleAllowed,
+  mobile,
+}: {
+  readonly org: string;
+  readonly unit: Unit;
+  readonly consoleAllowed: boolean;
+  readonly mobile: boolean;
+}) {
+  const power = useCapability({ action: "power.read", targets: { unit: unit.id } });
+  const history = useInfiniteQuery({
+    ...unitRunsQuery(unit.id),
+    enabled: power.allowed,
+    retry: false,
+  });
+  const runs = power.allowed ? history.data?.pages[0]?.runs : undefined;
+  const inactive = !isActive(unit.observedState);
+  const saved =
+    inactive && consoleAllowed && runs ? (
+      <SavedLogs org={org} unit={unit} runs={runs} mobile={mobile} />
+    ) : null;
   return (
     <>
       <SetupAlert org={org} unit={unit} />
-      <MemoryAlert org={org} unit={unit} />
+      {runs && outOfMemory(runs) ? <MemoryAlert org={org} unit={unit} /> : null}
       <HaltedAlert unit={unit} />
       <StoppedAlert unit={unit} />
       <WaitingAlert unit={unit} />
-      <RestartAlert unit={unit} />
       <RestartNotes unit={unit} />
-      <Usage unit={unit} />
-      <div className="grid gap-6 lg:grid-cols-2">
-        <ImageCard org={org} unit={unit} />
-        <AddressesCard org={org} unit={unit} />
+      {saved}
+    </>
+  );
+}
+
+export function Overview({
+  org,
+  unit,
+  range,
+  consoleAllowed,
+  consolePending = false,
+  mobile = false,
+  backupsShown = false,
+  backupsAllowed = false,
+  settingsShown = false,
+}: {
+  readonly org: string;
+  readonly unit: Unit;
+  readonly range: Range;
+  readonly consoleAllowed: boolean;
+  /** Whether that is still being checked: the phone's preview keeps its place meanwhile. */
+  readonly consolePending?: boolean;
+  readonly mobile?: boolean;
+  readonly backupsShown?: boolean;
+  readonly backupsAllowed?: boolean;
+  readonly settingsShown?: boolean;
+}) {
+  const [pinned] = useConsolePin(unit);
+  const alerts = (
+    <RunAlerts org={org} unit={unit} consoleAllowed={consoleAllowed} mobile={mobile} />
+  );
+  if (mobile) {
+    return (
+      <div className="flex min-w-0 flex-col">
+        <div className="flex flex-col empty:hidden [&>[data-slot=alert]]:rounded-none [&>[data-slot=alert]]:border-x-0 [&>[data-slot=alert]]:border-t-0 [&>[data-slot=alert]]:px-4 [&>[data-slot=alert]]:py-3">
+          {alerts}
+        </div>
+        <Usage unit={unit} range={range} flat />
+        {isActive(unit.observedState) && (consoleAllowed || consolePending) && pinned ? (
+          <MobileConsolePreview key={unit.id} org={org} unit={unit} pending={consolePending} />
+        ) : null}
+        <MobileOverviewLinks
+          org={org}
+          unit={unit}
+          backupsShown={backupsShown}
+          backupsAllowed={backupsAllowed}
+          settingsShown={settingsShown}
+        />
+        <ImageCard org={org} unit={unit} flat />
       </div>
-      <Activity org={org} unit={unit} />
+    );
+  }
+  const preview = consoleAllowed && pinned && isRunning(unit);
+  return (
+    <>
+      {alerts}
+      <Usage unit={unit} range={range} />
+      <div className={cn("grid items-start gap-3", preview && "@4xl:grid-cols-3")}>
+        {preview ? (
+          <div className="min-w-0 @4xl:col-span-2">
+            <ConsolePreview key={unit.id} org={org} unit={unit} />
+          </div>
+        ) : null}
+        <div
+          className={cn(
+            "grid min-w-0 gap-3",
+            unit.config?.process != null && "@2xl:grid-cols-2",
+            preview && "@4xl:grid-cols-1",
+          )}
+        >
+          <Activity org={org} unit={unit} limit={preview ? 3 : 5} />
+          <ImageCard org={org} unit={unit} />
+        </div>
+      </div>
     </>
   );
 }

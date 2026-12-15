@@ -2,11 +2,9 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
   Bot,
-  Box,
   Building2,
-  Gamepad2,
   History,
-  House,
+  Layers,
   Logs,
   ScrollText,
   Settings,
@@ -16,11 +14,10 @@ import { useEffect } from "react";
 
 import { orgsQuery, projectsQuery, recipesQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { answered, type Failure, failureOf, remoteOf } from "../api/remote.ts";
+import { answered, type Failure, failureOf, type RemoteData, remoteOf } from "../api/remote.ts";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { lookOf, useLooks } from "../projects/look.ts";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
-import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import {
   Command,
@@ -32,29 +29,10 @@ import {
   CommandList,
   CommandSeparator,
 } from "../ui/shadcn/command.tsx";
+import { KindTile } from "../units/UnitState.tsx";
 import { useHoldsOnNode } from "./me.ts";
 import { setPalette, togglePalette, usePaletteOpen } from "./palette.ts";
 import { navigate, paths } from "./router.ts";
-
-const KIND_LOOKS: Readonly<Record<Schemas["UnitKind"], string>> = {
-  game: "bg-tone-game/12 text-tone-game ring-tone-game/25",
-  app: "bg-tone-service/12 text-tone-service ring-tone-service/25",
-};
-
-function KindTile({ kind }: { readonly kind: Schemas["UnitKind"] }) {
-  const Glyph = kind === "game" ? Gamepad2 : Box;
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "inline-flex size-5 shrink-0 items-center justify-center rounded ring-1 ring-inset [&_svg]:size-3",
-        KIND_LOOKS[kind],
-      )}
-    >
-      <Glyph />
-    </span>
-  );
-}
 
 const go = (to: string) => () => {
   setPalette(false);
@@ -83,7 +61,11 @@ interface Found {
 
 const useFindables = (
   open: boolean,
-): { readonly found: ReadonlyArray<Found>; readonly failure: Failure | null } => {
+): {
+  readonly found: ReadonlyArray<Found>;
+  readonly failure: Failure | null;
+  readonly loading: boolean;
+} => {
   const orgsRead = remoteOf(useQuery(orgsQuery), (data) => data.organisations);
   const orgs = answered(orgsRead) ? orgsRead.data : [];
   const projectReads = useQueries({
@@ -104,13 +86,15 @@ const useFindables = (
         ? (units[index] ?? []).map((unit) => ({ unit, project: names.get(project.id) ?? "" }))
         : [],
     );
+  const reads = [orgsRead, ...projectReads, ...unitReads];
   return {
+    loading: reads.some((read) => read.state === "loading"),
     found: orgs.map((org, index) => ({
       org,
       projects: projects[index] ?? [],
       units: unitsOf(org.id),
     })),
-    failure: failureOf([orgsRead, ...projectReads, ...unitReads]),
+    failure: failureOf(reads),
   };
 };
 
@@ -128,8 +112,7 @@ function OrgPages({ org }: { readonly org: string }) {
   ));
 }
 
-function RecipeItems({ open }: { readonly open: boolean }) {
-  const read = remoteOf(useQuery({ ...recipesQuery, enabled: open }), (data) => data.recipes);
+function RecipeItems({ read }: { readonly read: RemoteData<ReadonlyArray<Schemas["Recipe"]>> }) {
   if (read.state === "loading" || read.state === "empty") return null;
   return (
     <>
@@ -179,29 +162,40 @@ export function Palette({ org }: { readonly org: string | null }) {
   const looks = useLooks();
   const open = usePaletteOpen();
   useShortcut();
-  const { found, failure } = useFindables(open);
+  const { found, failure, loading } = useFindables(open);
+  const recipes = remoteOf(useQuery({ ...recipesQuery, enabled: open }), (data) => data.recipes);
   const many = found.length > 1;
   return (
     <CommandDialog
       open={open}
       onOpenChange={setPalette}
+      focusAfterRotation={() =>
+        document.querySelector<HTMLElement>("[data-search-trigger]") ??
+        document.querySelector<HTMLElement>("h1[data-page-heading]") ??
+        true
+      }
       title="Search"
       description="Search servers, projects, recipes, and pages"
     >
-      <Command className="**:data-[selected=true]:bg-muted **:data-selected:bg-transparent">
-        <CommandInput placeholder="Search servers, projects, and pages..." />
+      <Command
+        label="Search all organisations"
+        className="**:data-[selected=true]:bg-muted **:data-selected:bg-transparent"
+      >
+        <CommandInput data-autofocus placeholder="Search all organisations…" />
         <Unloaded failure={failure} />
         <CommandList>
-          <CommandEmpty>No matching results.</CommandEmpty>
+          <CommandEmpty>
+            {loading || recipes.state === "loading" ? "Searching…" : "No matching results."}
+          </CommandEmpty>
           <CommandGroup heading="Servers">
             {found.flatMap(({ org: each, units }) =>
               units.map(({ unit, project }) => (
                 <CommandItem
                   key={unit.id}
-                  value={`server ${unit.name} ${project} ${unit.id}`}
+                  value={`server ${unit.name} ${project} ${each.name} ${unit.id}`}
                   onSelect={go(paths.server(each.id, unit.id))}
                 >
-                  <KindTile kind={unit.kind} />
+                  <KindTile unit={unit} size="sm" />
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     {unit.name}
                     <span className="flex gap-x-2 text-xs text-muted-foreground">
@@ -219,10 +213,10 @@ export function Palette({ org }: { readonly org: string | null }) {
               projects.map((project) => (
                 <CommandItem
                   key={project.id}
-                  value={`project ${project.name} ${project.id}`}
+                  value={`project ${project.name} ${each.name} ${project.id}`}
                   onSelect={go(paths.project(each.id, project.id))}
                 >
-                  <ProjectGlyph look={lookOf(looks, project.id)} />
+                  <ProjectGlyph look={lookOf(looks, project.id, project.name)} />
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     {project.name}
                     {many ? (
@@ -236,10 +230,19 @@ export function Palette({ org }: { readonly org: string | null }) {
           <CommandSeparator />
           <CommandGroup heading="Pages">
             {org === null ? null : (
-              <CommandItem value="page home" onSelect={go(paths.home(org))}>
-                <House />
-                Home
-              </CommandItem>
+              <>
+                <CommandItem value="page home fleet" onSelect={go(paths.home(org))}>
+                  <Layers />
+                  Fleet
+                </CommandItem>
+                <CommandItem
+                  value="page organisation activity history"
+                  onSelect={go(paths.history(org))}
+                >
+                  <History />
+                  Activity
+                </CommandItem>
+              </>
             )}
             <CommandItem value="page agents tokens account" onSelect={go(paths.account)}>
               <Bot />
@@ -292,7 +295,7 @@ export function Palette({ org }: { readonly org: string | null }) {
               </CommandItem>
             ) : null}
           </CommandGroup>
-          <RecipeItems open={open} />
+          <RecipeItems read={recipes} />
           {many ? (
             <>
               <CommandSeparator />

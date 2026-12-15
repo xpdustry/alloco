@@ -3,6 +3,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -41,7 +42,6 @@ import * as VolumeMounts from "#storage/VolumeMounts.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as Volumes from "#storage/Volumes.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
@@ -72,43 +72,7 @@ interface Pack {
   readonly seen: ReadonlyArray<string>;
 }
 
-/** What the scripted workers see and do. */
-interface Script {
-  /** What the copy writes into its scratch directory: nothing, if unset. */
-  readonly archive: Ref.Ref<Uint8Array | undefined>;
-  readonly copyExit: Ref.Ref<number>;
-  /**
-   * The result line the copy ends with, when it fails or `snapshotted`: then it leaves a
-   * snapshot for `pack` instead of the archive.
-   */
-  readonly copyResult: Ref.Ref<AllocoWorker.Result | undefined>;
-  readonly packExit: Ref.Ref<number>;
-  readonly packResult: Ref.Ref<AllocoWorker.Result | undefined>;
-  /** Each pack worker's job and mounts, and each writer's container state while it ran. */
-  readonly packs: Ref.Ref<ReadonlyArray<Pack>>;
-  /** Each writer's container state while the copy ran. */
-  readonly seen: Ref.Ref<ReadonlyArray<string>>;
-  /** Runs while the copy runs, with its job as its command carried it. */
-  readonly duringCopy: Ref.Ref<(job: unknown) => Effect.Effect<void>>;
-  /** Each check worker's job, as its command carried it. */
-  readonly checkJobs: Ref.Ref<ReadonlyArray<unknown>>;
-  readonly checkExit: Ref.Ref<number>;
-  readonly checkResult: Ref.Ref<AllocoWorker.Result | undefined>;
-  readonly restores: Ref.Ref<number>;
-  readonly restoreExit: Ref.Ref<number>;
-  /** What the restore worker ends with; `null` ends it with no result line, as if killed. */
-  readonly restoreResult: Ref.Ref<AllocoWorker.Result | undefined | null>;
-  /** Each restore worker's job, as its command carried it. */
-  readonly restoreJobs: Ref.Ref<ReadonlyArray<unknown>>;
-  /** How the archive a restore reads was staged, as the worker found it. */
-  readonly staged: Ref.Ref<ReadonlyArray<unknown>>;
-  readonly watched: Ref.Ref<ReadonlyArray<Ids.UnitId>>;
-  /** Wraps every step's own cleanup, for a test to hold one where it runs. */
-  readonly aroundCleanup: Ref.Ref<AroundCleanup>;
-  /** Wraps every step's run, for a test to hold one before it runs. */
-  readonly aroundRun: Ref.Ref<AroundRun>;
-  readonly aroundRemove: Ref.Ref<AroundRemove>;
-}
+type Script = Effect.Success<typeof makeScript>;
 
 type Cleanup = NonNullable<Steps.StepHandler["cleanup"]>;
 type AroundCleanup = (
@@ -121,6 +85,36 @@ type AroundRun = (
 ) => Effect.Effect<void, Steps.StepError>;
 type Remove = BackupStore.BackupStore["Service"]["remove"];
 type AroundRemove = (key: string, remove: ReturnType<Remove>) => ReturnType<Remove>;
+
+/** What the scripted workers see and do. */
+const makeScript = Effect.gen(function* () {
+  return {
+    archive: yield* Ref.make<Uint8Array | undefined>(VOLUME_ARCHIVE),
+    copyExit: yield* Ref.make(0),
+    // A snapshot leaves the archive for the pack worker after writers resume.
+    copyResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
+    packExit: yield* Ref.make(0),
+    packResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
+    packs: yield* Ref.make<ReadonlyArray<Pack>>([]),
+    // Each writer's state during the copy.
+    seen: yield* Ref.make<ReadonlyArray<string>>([]),
+    duringCopy: yield* Ref.make<(job: unknown) => Effect.Effect<void>>(() => Effect.void),
+    checkJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),
+    checkExit: yield* Ref.make(0),
+    checkResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
+    restores: yield* Ref.make(0),
+    restoreExit: yield* Ref.make(0),
+    // A killed worker emits no result line.
+    restoreResult: yield* Ref.make<AllocoWorker.Result | undefined | null>(undefined),
+    restoreJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),
+    // Ownership and permissions of the incoming restore directory and archive.
+    staged: yield* Ref.make<ReadonlyArray<unknown>>([]),
+    watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
+    aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
+    aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
+    aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
+  } as const;
+});
 
 const wrapped = (script: Script, steps: Steps.StepRegistry["steps"]) =>
   Record.map(steps, (handler, tag): Steps.StepHandler => {
@@ -315,9 +309,7 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 );
 
 export const write = <E>(statement: Effect.Effect<unknown, E, SqlClient.SqlClient>) =>
-  Effect.flatMap(CommitCoordinator, (commits) =>
-    commits.commit(Effect.as(Effect.orDie(statement), { result: undefined })),
-  );
+  TestStore.write(Effect.orDie(statement));
 
 /** A write the store itself refuses, for `reason`, whatever checked it before. */
 export const refusedByStore = Effect.fn("refusedByStore")(function* (
@@ -330,34 +322,20 @@ export const refusedByStore = Effect.fn("refusedByStore")(function* (
 });
 
 /** A bootstrapped node with one project and one prepared 64 MiB volume, backups kept in a temp dir. */
-export const onNode = Effect.fn("onNode")(function* <A, E, R>(
-  test: (scene: Scene) => Effect.Effect<A, E, R>,
+export const onNode = Effect.fn("onNode")(function* <
+  A,
+  Y extends Effect.Effect<unknown, unknown, unknown>,
+>(
+  test: (
+    scene: Scene,
+    backups: Backups["Service"],
+    operationRunner: OperationRunner["Service"],
+  ) => Generator<Y, A, unknown>,
 ) {
   const directory = yield* TestStore.dataDir;
   const volumesDir = yield* tempDir;
   const backupsDir = yield* tempDir;
-  const script: Script = {
-    archive: yield* Ref.make<Uint8Array | undefined>(VOLUME_ARCHIVE),
-    copyExit: yield* Ref.make(0),
-    copyResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
-    packExit: yield* Ref.make(0),
-    packResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
-    packs: yield* Ref.make<ReadonlyArray<Pack>>([]),
-    seen: yield* Ref.make<ReadonlyArray<string>>([]),
-    duringCopy: yield* Ref.make<(job: unknown) => Effect.Effect<void>>(() => Effect.void),
-    checkJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),
-    checkExit: yield* Ref.make(0),
-    checkResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
-    restores: yield* Ref.make(0),
-    restoreExit: yield* Ref.make(0),
-    restoreResult: yield* Ref.make<AllocoWorker.Result | undefined | null>(undefined),
-    restoreJobs: yield* Ref.make<ReadonlyArray<unknown>>([]),
-    staged: yield* Ref.make<ReadonlyArray<unknown>>([]),
-    watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
-    aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
-    aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
-    aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
-  };
+  const script = yield* makeScript;
   return yield* Effect.gen(function* () {
     const { admin, org } = yield* TestAccess.bootstrapped;
     const projects = yield* Projects;
@@ -381,7 +359,12 @@ export const onNode = Effect.fn("onNode")(function* <A, E, R>(
     yield* operationRunner.awaitOperation(preparing);
     const readDb = yield* ReadDb;
     const volume = yield* readDb.read(VolumeRows.fetchVolume(created.id));
-    return yield* test({ admin, org, project, volume, backupsDir, volumesDir, script });
+    const backups = yield* Backups;
+    return yield* test(
+      { admin, org, project, volume, backupsDir, volumesDir, script },
+      backups,
+      operationRunner,
+    );
   }).pipe(TestStore.boot(zone(directory, volumesDir, backupsDir, script)));
 });
 
@@ -415,16 +398,9 @@ export const server = Effect.fn("server")(function* (
 
 /** Pauses a running unit's container, as a person can. */
 export const pause = Effect.fn("pause")(function* (unit: Ids.UnitId) {
-  const readDb = yield* ReadDb;
   const engine = yield* Engine;
-  const [row] = yield* readDb.read(
-    SqlClient.SqlClient.use(
-      (sql) => sql`SELECT applied_container_id FROM unit WHERE id = ${unit}`.values,
-    ),
-  );
-  const container = row?.[0];
-  if (typeof container !== "string") return yield* Effect.die("the unit runs");
-  yield* Effect.orDie(engine.pauseContainer(ContainerId.make(container)));
+  const container = yield* TestLifecycle.containerOf(unit);
+  yield* Effect.orDie(engine.pauseContainer(container));
 });
 
 /** Whether anything is at `path` on the real filesystem. */
@@ -447,13 +423,28 @@ export const ran = <E, R>(
     ),
   );
 
-export const firstRecord = (principal: Principal, project: Ids.ProjectId) =>
-  Effect.flatMap(recordsOf(principal, project), (records) => present(records[0]));
-
-export const recordsOf = (principal: Principal, project: Ids.ProjectId) =>
+export const recordsOf = (scene: Scene) =>
   Effect.flatMap(Backups, (backups) =>
-    Effect.map(backups.list(principal, project), (seen) => seen.value),
+    Effect.map(backups.list(scene.admin, scene.project.id), (seen) => seen.value),
   );
+
+export const firstRecord = (scene: Scene) =>
+  Effect.flatMap(recordsOf(scene), (records) => present(records[0]));
+
+/** Take and verify the source backup before exercising a restore or a deletion. */
+export const takeBackup = Effect.fn("takeBackup")(function* (
+  scene: Scene,
+  kind: "manual" | "scheduled" = "manual",
+) {
+  const backups = yield* Backups;
+  const operation = yield* ran(
+    kind === "scheduled"
+      ? backups.scheduled(scene.volume.id)
+      : backups.backup(scene.admin, scene.volume.id),
+  );
+  assert.strictEqual(operation.state, "done", operation.error ?? "");
+  return yield* firstRecord(scene);
+});
 
 export const encodeDestination = Schema.encodeEffect(
   Schema.fromJsonString(BackupTargets.StoredDestination),
@@ -483,6 +474,21 @@ export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
       (sql) => sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
     ),
   );
+});
+
+/** Holds every backup's upload from when it says `uploading` until `upload` is released. */
+export const heldUpload = Effect.fn("heldUpload")(function* (scene: Scene) {
+  const uploading = yield* Deferred.make<void>();
+  const upload = yield* Deferred.make<void>();
+  yield* Ref.set(scene.script.aroundRun, (tag, run) =>
+    tag === BackupSteps.STEPS.store
+      ? Deferred.succeed(uploading, undefined).pipe(
+          Effect.andThen(Deferred.await(upload)),
+          Effect.andThen(run),
+        )
+      : run,
+  );
+  return { uploading, upload };
 });
 
 /** A literal managed file of `unit` at `/data/eula.txt`: `eula.txt` in the volume. */

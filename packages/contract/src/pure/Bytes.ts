@@ -8,6 +8,9 @@ export const MiB = 1024 * KiB;
 export const GiB = 1024 * MiB;
 export const TiB = 1024 * GiB;
 
+/** Volume and build quotas allow one inode per 16 KiB, with a minimum of 1024. */
+export const inodeCapOf = (capBytes: number) => Math.max(1024, Math.floor(capBytes / (16 * KiB)));
+
 /** Largest whole MiB value whose byte count stays within `Number.MAX_SAFE_INTEGER`. */
 export const MAX_MIB = Math.floor(Number.MAX_SAFE_INTEGER / MiB);
 

@@ -18,6 +18,7 @@ import {
   jsonText,
   ORIGIN,
   seed,
+  seeded,
   signIn,
   watch,
 } from "#api/TestHttp.ts";
@@ -190,9 +191,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
   it.effect("refuses to start a server whose secret cannot be unsealed, naming the variable", () =>
     TestLifecycle.world(({ org }) =>
       Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { first } = yield* seed(send, cookie, org);
+        const { send, cookie, first } = yield* seeded(org);
         const unit = `/v1/units/${first.id}`;
         yield* answers(
           send(`${unit}/variables`, {

@@ -17,7 +17,6 @@ import { isActive } from "../units/UnitState.tsx";
 import {
   figsFromUsage,
   holdsByUnit,
-  serverHoldMeta,
   specialHoldsOf,
   type Figs,
   type OrgUsage,
@@ -25,26 +24,16 @@ import {
   type SpecialHold,
   type Unread,
   type VolumeInput,
-  type WorkerUser,
 } from "./usage.ts";
 
 type Unit = Schemas["Unit"];
-
-export interface ServerUsage {
-  readonly unit: Unit;
-  readonly name: string;
-  readonly figs: Figs;
-  readonly workers: ReadonlyArray<WorkerUser>;
-  readonly heldByOperation: boolean;
-}
 
 export interface ProjectUsage {
   readonly project: Schemas["Project"];
   readonly name: string;
   readonly figs: Figs;
-  readonly servers: RemoteData<ReadonlyArray<ServerUsage>>;
+  readonly serversFailed: Failure | null;
   readonly volumesFailed: Failure | null;
-  readonly running: number;
 }
 
 export interface Gap extends Failure, Unread {}
@@ -91,29 +80,6 @@ export const useOrgUsage = (org: string) => {
   const holdings: ReadonlyArray<ProjectUsage> = rows.map((row, index) => {
     const volumes = dataOf(volumeReads[index] ?? { state: "loading" });
     const units = row.units;
-    const mounted = (unit: Unit) =>
-      (volumes ?? []).filter((volume) =>
-        unit.config?.mounts.some((mount) => mount.volumeId === volume.id),
-      );
-    const servers: RemoteData<ReadonlyArray<ServerUsage>> = answered(row.read)
-      ? {
-          state: row.read.state,
-          data: row.read.data.map((unit) => {
-            const meta = serverHoldMeta(byUnit?.get(unit.id) ?? []);
-            return {
-              unit,
-              name: unit.name,
-              figs: figsFromUsage(
-                [serverOf(unit, samples)],
-                volumes === undefined ? undefined : mounted(unit).map(volumeOf),
-                byUnit,
-              ),
-              workers: meta.workers,
-              heldByOperation: meta.heldByOperation,
-            };
-          }),
-        }
-      : row.read;
     return {
       project: row.project,
       name: row.project.name,
@@ -122,9 +88,8 @@ export const useOrgUsage = (org: string) => {
         volumes?.map(volumeOf),
         byUnit,
       ),
-      servers,
+      serversFailed: failureOf([row.read]),
       volumesFailed: failureOf([volumeReads[index] ?? { state: "loading" }]),
-      running: (units ?? []).filter((unit) => isActive(unit.observedState)).length,
     };
   });
 
@@ -143,7 +108,7 @@ export const useOrgUsage = (org: string) => {
   const gaps: ReadonlyArray<Gap> = [
     ...projectsGap,
     ...holdings.flatMap((holding) => {
-      const servers = failureOf([holding.servers]);
+      const servers = holding.serversFailed;
       return [
         ...(servers === null
           ? []

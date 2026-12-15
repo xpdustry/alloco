@@ -15,9 +15,7 @@ export const LEVEL_LABELS: Readonly<Record<Level, string>> = {
   full: "Full",
 };
 
-export const FULL_MEANS = "Leaves the recipe sandbox or cannot be undone.";
-
-const READS_SECRETS = "can read the server's secrets";
+const READS_SECRETS = "can expose server secrets";
 
 /** Whose roles: an organisation's (its id), or the node's own. */
 export type RoleHome = string;
@@ -47,7 +45,7 @@ const TENANT_CATEGORIES: ReadonlyArray<CategoryInfo> = [
     id: "console",
     label: "Console",
     icon: "terminal",
-    means: { none: "No access", read: "View output", write: "Send commands" },
+    means: { none: "No access", read: "View output", write: "View output and send commands" },
     warns: { write: `Running commands ${READS_SECRETS}.` },
   },
   {
@@ -65,9 +63,9 @@ const TENANT_CATEGORIES: ReadonlyArray<CategoryInfo> = [
     icon: "disk",
     means: {
       none: "No access",
-      read: "Browse and download files; list backups",
-      write: "Edit files; create and download backups",
-      full: "Restore and delete backups; delete volumes; set backup policies",
+      read: "Browse and download files and list backups",
+      write: "Browse, download and edit files. Create and download backups.",
+      full: "Edit files, manage backups, restore or delete volumes and set volume backup policies",
     },
     warns: { write: `Editing files ${READS_SECRETS}.` },
   },
@@ -78,8 +76,8 @@ const TENANT_CATEGORIES: ReadonlyArray<CategoryInfo> = [
     means: {
       none: "No access",
       read: "View settings",
-      write: "Edit variables, limits, and mounts; create servers from recipes",
-      full: "Run custom images and Git builds; create and delete projects; rename the organisation",
+      write: "Edit settings, reveal secrets and create servers from recipes",
+      full: "Edit settings, reveal secrets, run custom images and builds, and manage projects and organisation settings",
     },
   },
   {
@@ -108,8 +106,8 @@ const NODE_ACCESS: CategoryInfo = {
   means: {
     none: "No access",
     read: "View people and access lists",
-    write: "Create and disable people; manage members of every organisation",
-    full: "Reset passwords; grant and edit node roles",
+    write: "Create and disable accounts and manage organisation members",
+    full: "Manage accounts, reset passwords and grant node roles",
   },
 };
 
@@ -120,8 +118,8 @@ const NODE_CATEGORY: CategoryInfo = {
   means: {
     none: "No access",
     read: "View node health, logs, activity and builds",
-    write: "Create organisations, set budgets, ports and recipe policies; edit recipes",
-    full: "Change node settings, update the node, delete organisations",
+    write: "Create organisations and manage budgets, ports and recipes",
+    full: "Manage organisations, budgets, ports, recipes, node settings and updates",
   },
 };
 
@@ -162,6 +160,7 @@ export interface MatrixRow {
   readonly subtitle: string;
   /** What each level gives here; a level left out does not exist for this category. */
   readonly means: Partial<Readonly<Record<Level, string>>>;
+  readonly warns?: CategoryInfo["warns"];
   /** The Node row outside the node scope: shown, but nothing can be picked. */
   readonly locked: boolean;
 }
@@ -191,6 +190,7 @@ export const matrixRows = ({
         label: info.label,
         subtitle: id === "access" && atNode ? "Members, roles, people" : SUBTITLES[id],
         means: noneAlways ? { none: "No access", ...info.means } : info.means,
+        warns: info.warns,
         locked: id === "node" && !atNode,
       },
     ];
@@ -218,15 +218,13 @@ interface BuiltInRole extends Pick<Schemas["Role"], "id" | "name" | "levels"> {
 }
 
 const ROLE_SUMMARIES: Readonly<Record<BuiltInRoles.BuiltInRoleId, string>> = {
-  [BuiltInRoles.OWNER_ROLE_ID]:
-    "Everything where they are invited: custom images, Git builds, settings and access.",
-  [BuiltInRoles.HOST_ROLE_ID]:
-    "Create and run game servers from recipes; cannot run custom images or builds.",
+  [BuiltInRoles.OWNER_ROLE_ID]: "Manage servers, secrets and access. Run custom images and builds.",
+  [BuiltInRoles.HOST_ROLE_ID]: "Manage servers, secrets and backups. Create servers from recipes.",
   [BuiltInRoles.OPERATOR_ROLE_ID]:
-    "Run servers, use their console, edit files and back up; cannot change settings.",
-  [BuiltInRoles.VIEWER_ROLE_ID]: "See everything, change nothing.",
+    "Run servers, send console commands, edit files and create backups.",
+  [BuiltInRoles.VIEWER_ROLE_ID]: "View status, logs, settings and members, and download files.",
   [BuiltInRoles.NODE_ADMIN_ROLE_ID]: "Full control of this node and all organisations.",
-  [BuiltInRoles.NODE_OPERATOR_ROLE_ID]: "Manages orgs, budgets, recipes, builds, and gateway.",
+  [BuiltInRoles.NODE_OPERATOR_ROLE_ID]: "Manage organisations, budgets, ports and recipes.",
   [BuiltInRoles.NODE_VIEWER_ROLE_ID]: "Read-only view of node health, logs, and status.",
 };
 
@@ -238,7 +236,8 @@ const withSummary = (role: BuiltInRoles.BuiltInRoleSpec): BuiltInRole => ({
 export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> =
   BuiltInRoles.TENANT_ROLES.map(withSummary);
 
-export const NODE_VIEWER_ROLE = BuiltInRoles.NODE_VIEWER_ROLE_ID;
+export const viewerRoleOf = (home: RoleHome) =>
+  home === NODE_HOME ? BuiltInRoles.NODE_VIEWER_ROLE_ID : BuiltInRoles.VIEWER_ROLE_ID;
 
 export const NODE_BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> =
   BuiltInRoles.NODE_ROLES.map(withSummary);
@@ -248,11 +247,31 @@ export const builtInRolesOf = (home: RoleHome): ReadonlyArray<BuiltInRole> =>
 
 const ALL_BUILT_IN = [...BUILT_IN_ROLES, ...NODE_BUILT_IN_ROLES];
 
-const BUILT_IN_NAMES = new Map(ALL_BUILT_IN.map((role) => [role.id, role.name] as const));
+export const roleOf = (roles: ReadonlyArray<Schemas["Role"]> | undefined, id: string) =>
+  roles?.find((role) => role.id === id) ?? ALL_BUILT_IN.find((role) => role.id === id);
 
-/** What a built-in role is for, in one line; `null` for a custom role. */
-export const roleSummaryOf = (id: string): string | null =>
-  ALL_BUILT_IN.find((role) => role.id === id)?.summary ?? null;
+const SERVER_SUMMARIES = new Map<string, string>([
+  [BuiltInRoles.OWNER_ROLE_ID, "Manage this server, its settings, secrets and access."],
+  [BuiltInRoles.HOST_ROLE_ID, "Manage this server, its settings, secrets and networking."],
+  [BuiltInRoles.OPERATOR_ROLE_ID, "Run this server, send console commands and edit files."],
+]);
+
+export const roleSummaryOf = (id: string, scope?: string): string | null => {
+  const local = scope?.startsWith("unit:") ? SERVER_SUMMARIES.get(id) : undefined;
+  return local ?? ALL_BUILT_IN.find((role) => role.id === id)?.summary ?? null;
+};
+
+// A server grant does not cover the parent project's backups, volumes, builds or servers.
+export const permissionDetail = (scope: string, category: Category, level: Level) => {
+  if (scope.startsWith("unit:") && level !== "none") {
+    if (category === "data")
+      return level === "read" ? "Browse and download files" : "Browse, download and edit files";
+    if (category === "config" && level !== "read") return "Edit settings and reveal secrets";
+  }
+  if (scope.startsWith("project:") && category === "config" && level === "full")
+    return "Edit settings, reveal secrets and run custom images and builds";
+  return categoriesOf(scope).find(({ id }) => id === category)?.means[level] ?? LEVEL_LABELS[level];
+};
 
 const isTenantBuiltIn = (id: string) => BUILT_IN_ROLES.some((role) => role.id === id);
 
@@ -287,4 +306,4 @@ export const roleGroupsOf = <R extends Pick<Schemas["Role"], "id" | "name">>(
 };
 
 export const roleNameOf = (roles: ReadonlyArray<Schemas["Role"]> | undefined, id: string) =>
-  roles?.find((role) => role.id === id)?.name ?? BUILT_IN_NAMES.get(id) ?? "Custom role";
+  roleOf(roles, id)?.name ?? "Custom role";

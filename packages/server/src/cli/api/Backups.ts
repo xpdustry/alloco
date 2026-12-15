@@ -11,7 +11,6 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
-import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
@@ -119,16 +118,10 @@ const download = Effect.fn("Backups.download")(function* (backup: Ids.BackupId, 
   const response = yield* Calls.call(
     api.backups.downloadBackup({ params: { backupId: backup }, responseMode: "response-only" }),
   );
-  if (response.status < 200 || response.status >= 300) {
-    yield* Calls.call(decodeDownload(response));
-    return yield* stop(EXIT.failed, `error: node answered HTTP ${response.status}`);
-  }
-  const bytes = yield* Transfers.save(response, out, backup);
-  if (out === Input.STDIN) return;
-  yield* Render.done(`wrote ${Bytes.format(bytes)} to ${out}`, {
-    backupId: backup,
-    path: out,
-    bytes,
+  yield* Transfers.save(response, out, {
+    decode: decodeDownload,
+    what: backup,
+    details: { backupId: backup, path: out },
   });
 });
 

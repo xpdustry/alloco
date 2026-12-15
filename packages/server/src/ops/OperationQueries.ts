@@ -293,25 +293,43 @@ const problemOf = (operation: Journal.OperationRecord): Runtime.OperationProblem
       )
     : null;
 
-const describe = (operation: Journal.OperationRecord): Runtime.Operation => ({
-  id: operation.id,
-  kind: operation.kind,
-  actor: operation.actor,
-  state: operation.state,
-  scope: operation.scope,
-  error: operation.error,
-  problem: problemOf(operation),
-  steps: Arr.map(operation.steps, (step) => ({
-    index: step.idx,
-    tag: step.tag,
-    state: step.state,
-    attempts: step.attempts,
-    startedAt: at(step.startedAt),
-    finishedAt: at(step.finishedAt),
-  })),
-  outputCursor: outputCursorOf(outputsOf(operation)),
-  createdAt: DateTime.makeUnsafe(operation.createdAt),
-  finishedAt: at(operation.finishedAt),
+const describe = Effect.fn("OperationQueries.describe")(function* (
+  viewer: Viewer,
+  operation: Journal.OperationRecord,
+): Effect.fn.Return<Runtime.Operation, SqlError.SqlError> {
+  const outputs = outputsOf(operation);
+  const logged = new Set<number>();
+  for (const entry of outputs) {
+    if (entry.output.trim() !== "") logged.add(entry.step);
+  }
+  // Reading a unit's operation only takes power.read. Its logs also need config.read.
+  const readable =
+    logged.size > 0 &&
+    (!isTenantScope(operation.scope) ||
+      (yield* allows(
+        viewer.decide({ action: "config.read", targets: { scope: operation.scope } }),
+      )));
+  return {
+    id: operation.id,
+    kind: operation.kind,
+    actor: operation.actor,
+    state: operation.state,
+    scope: operation.scope,
+    error: operation.error,
+    problem: problemOf(operation),
+    steps: Arr.map(operation.steps, (step) => ({
+      index: step.idx,
+      tag: step.tag,
+      state: step.state,
+      attempts: step.attempts,
+      hasLogs: readable && logged.has(step.idx),
+      startedAt: at(step.startedAt),
+      finishedAt: at(step.finishedAt),
+    })),
+    outputCursor: outputCursorOf(outputs),
+    createdAt: DateTime.makeUnsafe(operation.createdAt),
+    finishedAt: at(operation.finishedAt),
+  };
 });
 
 const readOperation = (operationId: Ids.OperationId) =>
@@ -339,7 +357,8 @@ const make = Effect.gen(function* () {
         const page = yield* scopedPage(viewer, filter.scope, listPage(filter), filter.limit);
         const items = yield* Effect.forEach(
           page.items,
-          (row) => Effect.map(readOperation(row.id), describe),
+          (row) =>
+            Effect.flatMap(readOperation(row.id), (operation) => describe(viewer, operation)),
           { concurrency: 1 },
         );
         return { items, nextBefore: page.nextBefore };
@@ -347,7 +366,9 @@ const make = Effect.gen(function* () {
     );
 
   const get: Shape["get"] = (principal, id) =>
-    authorizer.read(principal, (viewer) => Effect.map(visibleOperation(viewer, id), describe));
+    authorizer.read(principal, (viewer) =>
+      Effect.flatMap(visibleOperation(viewer, id), (operation) => describe(viewer, operation)),
+    );
 
   const log: Shape["log"] = (principal, id, after) =>
     authorizer.read(principal, (viewer) =>

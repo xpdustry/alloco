@@ -12,9 +12,9 @@ import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
 
-import { asCaller } from "./Callers.ts";
+import { call, snapshot } from "./Callers.ts";
 import { referenced } from "./Named.ts";
-import { type Known, concealed, problems } from "./ProblemMap.ts";
+import { type Known, concealed } from "./ProblemMap.ts";
 
 type Status = Effect.Success<CaddySync["Service"]["status"]>;
 type DomainRecord =
@@ -92,63 +92,51 @@ export const layer = HttpApiBuilder.group(
     const changeDomain = <E extends Known>(
       params: { readonly unitId: Ids.UnitId; readonly domainId: Ids.DomainClaimId },
       change: (principal: Principal) => Effect.Effect<DomainRecord, E>,
-    ) => asCaller((principal) => problems(change(principal)).pipe(concealed(params.domainId)));
+    ) => call(change).pipe(concealed(params.domainId));
 
     return handlers
       .handle("listIntegrations", ({ params }) =>
-        asCaller((principal) =>
-          problems(integrations.list(principal, params.orgId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, integrations: value })),
-          ),
-        ),
+        snapshot("integrations", integrations.list, params.orgId),
       )
       .handle("createIntegration", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            integrations.create(principal, params.orgId, {
-              ...payload,
-              credential: Redacted.make(payload.credential),
-            }),
-          ),
-        ),
+        call(integrations.create, params.orgId, {
+          ...payload,
+          credential: Redacted.make(payload.credential),
+        }),
       )
       .handle("updateIntegration", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            integrations.update(principal, params.orgId, params.integrationId, updateOf(payload)),
-          ).pipe(concealed(params.integrationId)),
+        call(integrations.update, params.orgId, params.integrationId, updateOf(payload)).pipe(
+          concealed(params.integrationId),
         ),
       )
       .handle("deleteIntegration", ({ params }) =>
-        asCaller((principal) =>
-          problems(integrations.delete(principal, params.orgId, params.integrationId)).pipe(
-            concealed(params.integrationId),
-          ),
+        call(integrations.delete, params.orgId, params.integrationId).pipe(
+          concealed(params.integrationId),
         ),
       )
       .handle("listDomains", ({ params }) =>
-        asCaller((principal) =>
-          problems(domains.list(principal, params.unitId)).pipe(
-            Effect.map(({ cursor, value }) => ({ cursor, domains: value })),
-            concealed(params.unitId),
-          ),
+        call(domains.list, params.unitId).pipe(
+          Effect.map(({ cursor, value, routedPortIds }) => ({
+            cursor,
+            domains: value,
+            routedPortIds,
+          })),
+          concealed(params.unitId),
         ),
       )
       .handle("claimDomain", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.andThen(
-              authorizer.sees(principal, [
-                { id: params.unitId },
-                ...referenced("gateway.claimDomain", { body: payload }),
-              ]),
-              Effect.map(
-                domains.claim(principal, params.unitId, payload),
-                (claimed) => claimed.domain,
-              ),
+        call((principal) =>
+          Effect.andThen(
+            authorizer.sees(principal, [
+              { id: params.unitId },
+              ...referenced("gateway.claimDomain", { body: payload }),
+            ]),
+            Effect.map(
+              domains.claim(principal, params.unitId, payload),
+              (claimed) => claimed.domain,
             ),
-          ).pipe(concealed(params.unitId)),
-        ),
+          ),
+        ).pipe(concealed(params.unitId)),
       )
       .handle("updateDomain", ({ params, payload }) =>
         changeDomain(params, (principal) =>
@@ -162,11 +150,9 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("releaseDomain", ({ params }) =>
-        asCaller((principal) =>
-          problems(
-            domains.release(principal, params.unitId, params.domainId).pipe(Effect.asVoid),
-          ).pipe(concealed(params.domainId)),
-        ),
+        call((principal) =>
+          domains.release(principal, params.unitId, params.domainId).pipe(Effect.asVoid),
+        ).pipe(concealed(params.domainId)),
       )
       .handle("retryDomain", ({ params }) =>
         changeDomain(params, (principal) =>
@@ -182,67 +168,53 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("getOrgDomainVerification", ({ params }) =>
-        asCaller((principal) =>
-          problems(domains.orgVerification(principal, params.orgId)).pipe(
-            Effect.map(({ value }) => value),
-          ),
-        ),
+        call(domains.orgVerification, params.orgId).pipe(Effect.map(({ value }) => value)),
       )
       .handle("setOrgDomainVerification", ({ params, payload }) =>
-        asCaller((principal) =>
-          problems(domains.setOrgVerification(principal, params.orgId, payload)),
-        ),
+        call(domains.setOrgVerification, params.orgId, payload),
       )
       .handle("revokeProvenZone", ({ params }) =>
-        asCaller((principal) => problems(domains.revokeZone(principal, params.orgId, params.zone))),
+        call(domains.revokeZone, params.orgId, params.zone),
       )
       .handle("getDomainSettings", () =>
-        asCaller((principal) =>
-          problems(domains.settings(principal)).pipe(Effect.map(({ value }) => value)),
-        ),
+        call(domains.settings).pipe(Effect.map(({ value }) => value)),
       )
-      .handle("updateDomainSettings", ({ payload }) =>
-        asCaller((principal) => problems(domains.updateSettings(principal, payload))),
-      )
-      .handle("getGateway", () => asCaller((principal) => problems(statusFor(principal))))
+      .handle("updateDomainSettings", ({ payload }) => call(domains.updateSettings, payload))
+      .handle("getGateway", () => call(statusFor))
       .handle("setPanelHostname", ({ payload }) =>
-        asCaller((principal) =>
-          problems(
-            Effect.flatMap(domains.setPanelHostname(principal, payload), withStatus(principal)),
-          ),
+        call((principal) =>
+          Effect.flatMap(domains.setPanelHostname(principal, payload), withStatus(principal)),
         ),
       )
       .handle("reconcileGateway", () =>
-        asCaller((principal) =>
-          problems(
-            // Authorized before the container is touched; startup failures surface through caddySync.resync.
-            authorizer.authorize(principal, "gateway.reconcile", {}).pipe(
-              Effect.andThen(
-                caddyContainer.ensureRunning.pipe(
-                  Effect.catchTags({
-                    GatewayRuntimeFailed: (error) =>
-                      Effect.logWarning("gateway container not running", error),
-                  }),
-                ),
+        call((principal) =>
+          // Authorized before the container is touched; startup failures surface through caddySync.resync.
+          authorizer.authorize(principal, "gateway.reconcile", {}).pipe(
+            Effect.andThen(
+              caddyContainer.ensureRunning.pipe(
+                Effect.catchTags({
+                  GatewayRuntimeFailed: (error) =>
+                    Effect.logWarning("gateway container not running", error),
+                }),
               ),
-              Effect.andThen(
-                Effect.zipWith(
-                  caddySync.resync,
-                  authorizer.read(principal, (viewer) =>
-                    Effect.flatMap(
-                      viewer.decide({ action: "node.settings.update", targets: {} }),
-                      (reads) =>
-                        reads.status === "allow"
-                          ? Effect.asSome(GatewaySettings.read)
-                          : Effect.succeedNone,
-                    ),
+            ),
+            Effect.andThen(
+              Effect.zipWith(
+                caddySync.resync,
+                authorizer.read(principal, (viewer) =>
+                  Effect.flatMap(
+                    viewer.decide({ action: "node.settings.update", targets: {} }),
+                    (reads) =>
+                      reads.status === "allow"
+                        ? Effect.asSome(GatewaySettings.read)
+                        : Effect.succeedNone,
                   ),
-                  (status, { value }) =>
-                    Option.match(value, {
-                      onNone: () => outcomeOf(status),
-                      onSome: ({ settings }) => statusOf(status, settings),
-                    }),
                 ),
+                (status, { value }) =>
+                  Option.match(value, {
+                    onNone: () => outcomeOf(status),
+                    onSome: ({ settings }) => statusOf(status, settings),
+                  }),
               ),
             ),
           ),

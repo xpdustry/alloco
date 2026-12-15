@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, remoteOf } from "../api/remote.ts";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import type { DnsRecord } from "./dns.ts";
 
@@ -12,15 +12,6 @@ export const useNodeAddresses = () => {
   return { node, addresses: answered(node) ? node.data : [] };
 };
 
-function Copyable({ text, what }: { readonly text: string; readonly what: string }) {
-  return (
-    <span className="inline-flex min-w-0 items-center gap-0.5">
-      <span className="min-w-0 break-all">{text}</span>
-      <CopyButton text={text} what={what} />
-    </span>
-  );
-}
-
 function RecordLine({ record }: { readonly record: DnsRecord }) {
   const what = `${record.type} record`;
   return (
@@ -29,11 +20,11 @@ function RecordLine({ record }: { readonly record: DnsRecord }) {
       <span className="flex min-w-0 flex-1 flex-col gap-x-3 sm:flex-row">
         <span className="min-w-0 sm:flex-1">
           <span className="sr-only">Name: </span>
-          <Copyable text={record.name} what={`${what} name`} />
+          <CopyableValue text={record.name} what={`${what} name`} truncate />
         </span>
         <span className="min-w-0 sm:flex-1">
           <span className="sr-only">Value: </span>
-          <Copyable text={record.value} what={`${what} value`} />
+          <CopyableValue text={record.value} what={`${what} value`} truncate />
         </span>
       </span>
     </li>

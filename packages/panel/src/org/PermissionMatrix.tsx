@@ -1,18 +1,12 @@
-import { Loader2 } from "lucide-react";
+import { Info, Loader2 } from "lucide-react";
 import type { KeyboardEvent } from "react";
 
 import { type Capability, useCapabilities } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { cn } from "../ui/cn.ts";
+import { Popover, PopoverContent, PopoverTrigger, PopoverTitle } from "../ui/shadcn/popover.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import {
-  type Category,
-  FULL_MEANS,
-  LEVEL_LABELS,
-  LEVELS,
-  type Level,
-  type MatrixRow,
-} from "./grid.ts";
+import { type Category, LEVEL_LABELS, LEVELS, type Level, type MatrixRow } from "./grid.ts";
 
 const rank = (level: Level) => LEVELS.indexOf(level);
 
@@ -21,9 +15,78 @@ const CELLS = "grid w-38 shrink-0 grid-cols-4 gap-0.5";
 const ABOVE = "Above your access.";
 
 const hintOf = (row: MatrixRow, level: Level) =>
-  [`${LEVEL_LABELS[level]}: ${row.means[level] ?? ""}.`, level === "full" ? FULL_MEANS : null]
-    .filter((part) => part !== null)
+  [`${LEVEL_LABELS[level]}: ${row.means[level] ?? ""}`, row.warns?.[level]]
+    .filter(Boolean)
     .join(" ");
+
+function PermissionHelp({
+  row,
+  value,
+  busy,
+}: {
+  readonly row: MatrixRow;
+  readonly value: Level;
+  readonly busy: boolean;
+}) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        type="button"
+        aria-label={`About ${row.label} permissions`}
+        className="flex min-h-9 min-w-0 flex-1 flex-col justify-center rounded-md text-left leading-tight focus-ring pointer-coarse:min-h-10"
+      >
+        <span className="flex items-center gap-1 text-xs font-medium @xs/matrix:text-sm">
+          {row.label}
+          {busy ? (
+            <Loader2
+              aria-hidden
+              data-slot="spinner"
+              className="size-3 animate-grace-spin text-muted-foreground opacity-0 motion-reduce:animate-grace-in"
+            />
+          ) : (
+            <Info aria-hidden className="size-3 text-muted-foreground" />
+          )}
+        </span>
+        <span className="hidden text-xs text-pretty text-muted-foreground @sm/matrix:block">
+          {row.locked ? "Node scope only" : row.subtitle}
+        </span>
+      </PopoverTrigger>
+      <PopoverContent
+        sticky
+        side="top"
+        align="start"
+        className="max-w-(--available-width) overflow-y-auto p-3"
+      >
+        <PopoverTitle>{row.label} permissions</PopoverTitle>
+        <p className="mb-1 text-xs text-muted-foreground">
+          {row.locked ? "Node scope only" : row.subtitle}
+        </p>
+        <dl className="divide-y text-xs">
+          {LEVELS.map((level) =>
+            row.means[level] === undefined ? null : (
+              <div key={level} className="flex gap-2 py-2 last:pb-0">
+                <dt
+                  className={cn(
+                    "w-10 shrink-0 font-medium",
+                    level === value && !row.locked && "text-brand",
+                  )}
+                >
+                  {LEVEL_LABELS[level]}
+                </dt>
+                <dd>
+                  {row.means[level]}
+                  {row.warns?.[level] && (
+                    <span className="mt-1 block text-warning-foreground">{row.warns[level]}</span>
+                  )}
+                </dd>
+              </div>
+            ),
+          )}
+        </dl>
+      </PopoverContent>
+    </Popover>
+  );
+}
 
 type GateOf = (category: Category, level: Level) => Capability | null;
 
@@ -65,13 +128,13 @@ function Dot({ level, value }: { readonly level: Level; readonly value: Level })
         at && level === "full" && "border-destructive bg-destructive",
         at && level !== "full" && "border-foreground bg-foreground",
         under && "border-muted-foreground bg-muted-foreground",
-        !at && !under && "border-border",
+        !at && !under && "border-muted-foreground/75",
       )}
     />
   );
 }
 
-const CELL = "flex h-8 items-center justify-center rounded-md";
+const CELL = "flex h-8 pointer-coarse:h-10 items-center justify-center rounded-md";
 
 const pickedLook = (level: Level) =>
   level === "full"
@@ -133,7 +196,11 @@ function PickCells({
         return (
           <Tooltip
             key={level}
-            content={blocked && !row.locked && !checking ? ABOVE : hintOf(row, level)}
+            content={
+              blocked && !row.locked && !checking
+                ? `${hintOf(row, level)} ${ABOVE}`
+                : hintOf(row, level)
+            }
             className="flex w-full"
           >
             <button
@@ -141,6 +208,7 @@ function PickCells({
               role="radio"
               aria-checked={!row.locked && level === value}
               aria-label={LEVEL_LABELS[level]}
+              aria-description={row.means[level]}
               tabIndex={level === value ? 0 : -1}
               disabled={blocked}
               className={cn(
@@ -191,9 +259,9 @@ export function PermissionMatrix({
       role="group"
       aria-label={label}
       aria-busy={busy !== null || undefined}
-      className="overflow-hidden rounded-lg border border-border bg-background"
+      className="@container/matrix min-w-0"
     >
-      <div aria-hidden className="flex h-8 items-center gap-2 border-b border-border px-3">
+      <div aria-hidden className="flex h-8 items-center gap-1 border-b">
         <span className="min-w-0 flex-1 text-xs text-muted-foreground">Category</span>
         <span className={cn(CELLS, "text-center text-xs text-muted-foreground")}>
           {LEVELS.map((level) => (
@@ -207,30 +275,11 @@ export function PermissionMatrix({
             key={row.id}
             data-category={row.id}
             className={cn(
-              "flex min-h-11 items-center gap-2 px-3 py-1",
+              "flex min-h-10 items-center gap-1 py-0.5",
               row.id === "node" && "bg-muted/25",
             )}
           >
-            <span
-              className={cn(
-                "flex min-w-0 flex-1 flex-col leading-tight",
-                row.locked && "opacity-50",
-              )}
-            >
-              <span className="flex items-center gap-1.5 text-sm font-medium">
-                {row.label}
-                {busy === row.id ? (
-                  <Loader2
-                    aria-hidden
-                    data-slot="spinner"
-                    className="size-3 animate-grace-spin text-muted-foreground opacity-0 motion-reduce:animate-grace-in"
-                  />
-                ) : null}
-              </span>
-              <span className="text-xs text-pretty text-muted-foreground">
-                {row.locked ? "Node scope only" : row.subtitle}
-              </span>
-            </span>
+            <PermissionHelp row={row} value={levels[row.id]} busy={busy === row.id} />
             {onChange === undefined ? (
               <ShownCells row={row} value={levels[row.id]} />
             ) : (
@@ -246,17 +295,8 @@ export function PermissionMatrix({
           </div>
         ))}
       </div>
-      <p className="flex flex-wrap gap-x-3 gap-y-0.5 border-t border-border px-3 py-2 text-xs text-muted-foreground">
-        <span>
-          <b className="font-medium text-foreground/80">Read</b> views
-        </span>
-        <span>
-          <b className="font-medium text-foreground/80">Write</b> changes
-        </span>
-        <span>
-          <b className="font-medium text-foreground/80">Full</b> deletes, reveals secrets, and
-          manages access
-        </span>
+      <p className="border-t py-2 text-xs text-muted-foreground">
+        Higher levels include all lower permissions. Config Write can reveal secrets.
       </p>
     </div>
   );

@@ -10,8 +10,10 @@ import * as Ref from "effect/Ref";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
+import * as Calls from "./Calls.ts";
 import { EXIT, stop } from "./Exit.ts";
 import * as Input from "./Input.ts";
+import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 
 const REDRAW_MILLIS = 250;
@@ -97,15 +99,28 @@ const sinkOf = (out: string) =>
     : Effect.map(FileSystem.FileSystem, (fs) => fs.sink(out));
 
 /**
- * Writes `response`'s body to `out` (`-` for stdout) as it arrives and returns how many bytes it
- * wrote. A download cut short removes the partial file and fails, naming `what`.
+ * Writes `response`'s body to `out` (`-` for stdout) as it arrives. Refusals are decoded before
+ * opening the destination. A download cut short removes the partial file and fails, naming `what`.
  */
-export const save = Effect.fn("Transfers.save")(function* (
+export const save = Effect.fn("Transfers.save")(function* <A, E, R>(
   response: HttpClientResponse.HttpClientResponse,
   out: string,
-  what: string,
-  shown?: string,
+  {
+    decode,
+    what,
+    details,
+    shown,
+  }: {
+    readonly decode: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, E, R>;
+    readonly what: string;
+    readonly details: object;
+    readonly shown?: string;
+  },
 ) {
+  if (response.status < 200 || response.status >= 300) {
+    yield* Calls.call(decode(response));
+    return yield* stop(EXIT.failed, `error: node answered HTTP ${response.status}`);
+  }
   const written = yield* Ref.make(0);
   const sink = yield* sinkOf(out);
   const length = Number(response.headers["content-length"]);
@@ -126,5 +141,7 @@ export const save = Effect.fn("Transfers.save")(function* (
       ),
     ),
   );
-  return yield* Ref.get(written);
+  if (out === Input.STDIN) return;
+  const bytes = yield* Ref.get(written);
+  yield* Render.done(`wrote ${Bytes.format(bytes)} to ${out}`, { ...details, bytes });
 });

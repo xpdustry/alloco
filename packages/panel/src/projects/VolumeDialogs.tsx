@@ -1,4 +1,4 @@
-import { Bytes, Retention } from "@alloco/contract/pure";
+import { Retention } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
@@ -17,12 +17,10 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { ceilingIn, freeIn } from "../org/budget.ts";
 import { Button } from "../ui/Button.tsx";
-import { Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Checkbox, Field, Input, Select, selected } from "../ui/Field.tsx";
+import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { Meter } from "../ui/Meter.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
 import { DISK_STOPS, stopsAround } from "../ui/sliderStops.ts";
@@ -38,6 +36,7 @@ import {
   type MountEdit,
 } from "./mounts.ts";
 import { bytesOf, capOf, capProblem, ownerOf, volumeOwnerOf } from "./volumeCap.ts";
+import { VolumeUsage } from "./VolumeUsage.tsx";
 
 type Volume = Schemas["Volume"];
 type Unit = Schemas["Unit"];
@@ -124,6 +123,7 @@ function OwnerFields({
   const auto = uid.trim() === "" && gid.trim() === "";
   return (
     <Advanced
+      invalid={invalid}
       className="sm:col-span-3"
       summary={auto ? "auto (matches first server)" : `owner ${uid}:${gid}`}
     >
@@ -246,16 +246,17 @@ export function ResizeVolume({
   const resize = useResizeVolume();
   const pinned = usePinned(volume);
   const usage = useQuery(volumeUsageQuery(volume.id));
-  const used = usage.data?.usage.bytesUsed;
+  const reading =
+    usage.isError || usage.data?.usage.unmeasured !== undefined ? undefined : usage.data?.usage;
   const [cap, setCap] = useState(() => capOf(volume.capBytes));
   const capBytes = bytesOf(cap);
-  const problem = capProblem(capBytes, used);
+  const problem = capProblem(capBytes, reading?.bytesUsed, reading?.inodesUsed);
   const changed = capBytes !== volume.capBytes;
   return (
     <Dialog
       open
       onClose={onClose}
-      title={`Disk limit for ${volume.name}`}
+      title={<span className="wrap-anywhere">Disk limit for {volume.name}</span>}
       description="Increasing the limit counts towards your organisation's disk budget."
       footer={
         <>
@@ -286,11 +287,7 @@ export function ResizeVolume({
           );
         }}
       >
-        <dl className="grid grid-cols-2 gap-4">
-          <Detail label="Current limit">{Bytes.format(volume.capBytes)}</Detail>
-          <Detail label="Used">{used === undefined ? "…" : Bytes.format(used)}</Detail>
-        </dl>
-        <Meter value={used ?? 0} max={volume.capBytes} label={`Disk used by ${volume.name}`} />
+        <VolumeUsage volume={volume} query={usage} />
         <CapSlider
           org={org}
           label="New disk limit"
@@ -364,6 +361,12 @@ const sendMounts = (save: UnitSave, edit: MountEdit | null) => {
   if (body !== null) void save.run(body, false);
 };
 
+const mountHint = (volume: Volume) => {
+  const [first, ...others] = volume.mounters;
+  if (first === undefined) return "Not mounted";
+  return `Mounted on ${first.unitName}${others.length > 0 ? ` and ${others.length} more` : ""}`;
+};
+
 export function MountVolumeDialog({
   org,
   server,
@@ -386,8 +389,7 @@ export function MountVolumeDialog({
   const formId = useId();
   const save = useMountSave(server, onClose);
   const currentMounts = basedOn(save);
-  const { target, readOnly } = draft;
-  const volumeId = selected(draft.volumeId, available);
+  const { target, readOnly, volumeId } = draft;
   const volume = available.find((each) => each.id === volumeId);
   const problem = targetProblem(target, currentMounts);
   const valid = volume !== undefined && problem === null;
@@ -442,17 +444,26 @@ export function MountVolumeDialog({
           }}
         >
           <SaveNotice save={save} />
-          <Field label="Volume" hint="Only volumes in this project can be mounted.">
+          <Field
+            label="Volume"
+            hint={volume === undefined ? undefined : mountHint(volume)}
+            error={
+              volume === undefined && volumeId !== ""
+                ? "This volume is no longer available. Choose another."
+                : null
+            }
+          >
             {(id, hint) => (
               <div className="flex items-center gap-2">
                 <Select
                   id={id}
                   className="min-w-0 flex-1"
                   aria-describedby={hint}
-                  value={volumeId}
+                  value={volume?.id ?? ""}
+                  placeholder="Choose a volume"
                   options={available.map((each) => ({
                     value: each.id,
-                    label: `${each.name}${each.mounters.length > 0 ? " (mounted elsewhere)" : ""}`,
+                    label: each.mounters.length === 0 ? each.name : `${each.name} (in use)`,
                   }))}
                   onValueChange={(next) => onDraft({ ...draft, volumeId: next })}
                 />

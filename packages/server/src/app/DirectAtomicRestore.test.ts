@@ -18,10 +18,9 @@ import * as Formatter from "effect/Formatter";
 import * as Option from "effect/Option";
 
 import * as TestAccess from "#access/TestAccess.ts";
-import { as, type Sent } from "#api/TestHttp.ts";
+import { as } from "#api/TestHttp.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
-import { FakeHostControl } from "#host/FakeHost.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -33,17 +32,20 @@ import {
   booted,
   created,
   decodeAccepted,
+  directoryOf,
+  expectFile,
   IMAGE,
+  madeOf,
+  NAMED,
   type Node,
   powered,
   setUp,
+  status,
   unitOf,
   volumeIn,
 } from "./TestNode.ts";
 
 const MiB = 1024 * 1024;
-/** An image whose `USER` names an account: pinning it reads its user database first. */
-const NAMED = "ghcr.io/acme/named:1";
 
 const KEPT = `
 slug: kept
@@ -82,8 +84,6 @@ const MOVED = KEPT.replace(
   .replace("MODE: { default: survival }", "DIFFICULTY: { default: hard }")
   .replace('cmd: ["serve"]', 'cmd: ["serve", "--new"]');
 
-const status = (sent: Sent, expected: number) =>
-  Effect.sync(() => assert.strictEqual(sent.status, expected, Formatter.format(sent.json)));
 const post = (node: Node, path: string, json: unknown) =>
   node.send(path, { method: "POST", cookie: node.cookie, json });
 const patch = (node: Node, unit: Ids.UnitId, json: unknown) =>
@@ -105,17 +105,6 @@ const revised = Effect.fn("revised")(function* (node: Node, recipe: Ids.RecipeId
   });
   yield* status(sent, 200);
   return yield* as(Catalog.Recipe)(sent.json);
-});
-
-const directoryOf = Effect.fn("directoryOf")(function* (volume: Ids.VolumeId) {
-  const record = yield* (yield* ReadDb).read(VolumeRows.fetchVolume(volume));
-  return yield* Effect.fromNullishOr(record.allocation?.directory);
-});
-/** Asserts what `path` holds on the host, `null` for no file. */
-const expectFile = Effect.fn("expectFile")(function* (path: string, content: string | null) {
-  const entry = yield* (yield* FakeHostControl).entry(path);
-  const found = entry?.type === "file" ? new TextDecoder().decode(entry.content) : null;
-  assert.strictEqual(found, content, path);
 });
 
 /** A volume no server mounted yet, nor prepared: the server that mounts it first owns it. */
@@ -154,16 +143,6 @@ const savedOf = Effect.fn("savedOf")(function* (unit: Ids.UnitId) {
       yield* TestAccess.select`SELECT rel_path FROM file_redaction WHERE unit_id = ${unit} ORDER BY 1`,
   };
   return canonicalJson(rows);
-});
-
-/** What Docker was asked to make `unit`'s recorded container of, its labels left out. */
-const madeOf = Effect.fn("madeOf")(function* (unit: Ids.UnitId) {
-  const [row] = yield* TestAccess.select`SELECT applied_container_id FROM unit WHERE id = ${unit}`;
-  const control = yield* FakeEngine.FakeEngineControl;
-  const made = yield* control.created;
-  const container = yield* Effect.fromOption(Arr.findFirst(made, ({ id }) => id === row?.[0]));
-  const { Labels: _labels, ...rest } = container.body;
-  return canonicalJson(rest);
 });
 
 /** A game on the node's volume at `KEPT`, started; its recipe's next revision is `MOVED`. */

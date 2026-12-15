@@ -2,12 +2,11 @@ import type { Schemas } from "../api/client.ts";
 import { budgetAxes } from "../org/budgetPreview.ts";
 import { BudgetPreview } from "../org/BudgetPreview.tsx";
 import { cn } from "../ui/cn.ts";
-import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { buildLabel } from "./buildView.ts";
 import { CustomizeLink } from "./NewServerBasics.tsx";
 import { quick, type Draft } from "./newServerDraft.ts";
-import { PortReach } from "./NewServerNetwork.tsx";
+import { PortReach, useSharedDependencies } from "./NewServerNetwork.tsx";
 import { budgetOf, summaryOf } from "./newServerSummary.ts";
 import type { OrgPorts } from "./PortFields.tsx";
 import { recipeFactsOf } from "./recipeFacts.ts";
@@ -24,7 +23,7 @@ function Budget({
   const delta = budgetOf(body, installs);
   return (
     <section className="flex flex-col gap-2">
-      <h3 className="text-xs font-medium tracking-wide text-muted-foreground uppercase">Budget</h3>
+      <h3 className="text-sm font-medium">Organisation budget</h3>
       {budgetAxes(delta).length === 0 ? (
         <p className="text-sm text-muted-foreground">CPU and memory are reserved on first start.</p>
       ) : (
@@ -57,47 +56,51 @@ export function SummaryStep({
   readonly error: unknown;
   readonly onCustomize: () => void;
 }) {
-  const problem = typeof body === "string" ? body : null;
   const facts = recipe === undefined ? undefined : recipeFactsOf(recipe.latestRevision.yaml);
   const installs = facts?.installs ?? false;
+  const { shared } = useSharedDependencies(org);
   const rows = summaryOf(draft, {
     recipe:
       recipe === undefined
         ? undefined
         : `${recipe.name} (revision ${recipe.latestRevision.number})`,
     build: build === undefined ? undefined : buildLabel(build),
-    names,
+    names: new Map([
+      ...names,
+      ...shared.map((server) => [server.id, server.from + " / " + server.name] as const),
+    ]),
     variables: facts?.variables ?? [],
     installs,
   });
   return (
     <div className="flex flex-col gap-4">
-      {problem === null ? null : (
-        <p className="flex items-center gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm">
-          <Icon name="alert" className="text-warning" />
-          {problem}
-        </p>
-      )}
       <PortReach ports={ports} draft={draft} change={change} />
-      <dl className="divide-y rounded-lg border">
-        {rows.map((row) => (
-          <div key={row.label} className="flex flex-col gap-1 px-4 py-2.5 sm:flex-row sm:gap-4">
-            <dt className="text-xs text-muted-foreground sm:w-40 sm:shrink-0 sm:pt-0.5">
-              {row.label}
-            </dt>
-            <dd
-              className={cn(
-                "min-w-0 text-sm break-words",
-                row.mono === true && "font-mono text-xs sm:pt-0.5",
-              )}
+      <div className="grid items-start gap-5 @4xl/form:grid-cols-3 @4xl/form:gap-8">
+        <dl className="min-w-0 divide-y @4xl/form:col-span-2">
+          {rows.map((row) => (
+            <div
+              key={row.label}
+              className="flex items-baseline gap-2 py-2 first:pt-0 last:pb-0 @sm/form:gap-4"
             >
-              {row.value}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      {quick(draft) ? <CustomizeLink onCustomize={onCustomize} /> : null}
-      {typeof body === "string" ? null : <Budget org={org} body={body} installs={installs} />}
+              <dt className="w-20 shrink-0 text-xs wrap-anywhere text-muted-foreground @sm/form:w-32">
+                {row.label}
+              </dt>
+              <dd
+                className={cn(
+                  "min-w-0 text-sm wrap-anywhere whitespace-pre-wrap",
+                  row.mono === true && "font-mono text-xs",
+                )}
+              >
+                {row.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <div className="flex min-w-0 flex-col gap-3">
+          {typeof body === "string" ? null : <Budget org={org} body={body} installs={installs} />}
+          {quick(draft) ? <CustomizeLink onCustomize={onCustomize} /> : null}
+        </div>
+      </div>
       <ProblemBanner error={error} title="Could not create the server" />
     </div>
   );

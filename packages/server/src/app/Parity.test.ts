@@ -24,12 +24,14 @@ const ACCESS = not("People decide who may do what: agents manage no accounts, ro
 const TOKENS = not(
   "Only a signed-in person lists, mints or changes tokens: an agent asks for more with alloco_token_extend_url.",
 );
+const PAIRING = not("A person decides in the panel what an agent asking for a token gets.");
 const PROBE = not("An unauthenticated probe; alloco_node_health reports the node's checks.");
 const BINARY = not("Binary transfers stay in the CLI.");
 const SETUP = not("First-run and sign-up flows belong to the panel.");
 const NODE = not("No tool yet: node administration stays in the CLI and panel.");
 const HOUSEKEEPING = not("No tool yet: renaming and deleting these stays in the CLI and panel.");
 const SETTINGS = not("No tool yet: set in the CLI or panel.");
+const PANEL_LINK = not("Panel navigation resolves short links. Agents already have full IDs.");
 
 const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Coverage }>> = {
   "alerts.listAlerts": { cli: "alert list", mcp: "alloco_alerts_list" },
@@ -49,6 +51,11 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "auth.login": { cli: "auth login", mcp: ACCOUNT },
   "auth.previewInvite": { cli: "invite preview", mcp: ACCOUNT },
   "auth.signUp": { cli: SETUP, mcp: SETUP },
+  "auth.startPairing": { cli: "mcp setup", mcp: ACCOUNT },
+  "auth.claimPairing": { cli: "mcp setup", mcp: ACCOUNT },
+  "auth.previewPairing": { cli: PAIRING, mcp: PAIRING },
+  "auth.approvePairing": { cli: PAIRING, mcp: PAIRING },
+  "auth.denyPairing": { cli: PAIRING, mcp: PAIRING },
 
   "access.listOrganisations": { cli: "org list", mcp: "alloco_overview" },
   "access.createOrganisation": { cli: "org create", mcp: "alloco_org_create" },
@@ -129,6 +136,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "catalog.getRecipeRevision": { cli: "recipe yaml", mcp: "alloco_recipe_get" },
   "catalog.updateRecipe": { cli: "recipe update", mcp: NODE },
   "catalog.deleteRecipe": { cli: "recipe delete", mcp: NODE },
+  "catalog.resolveLink": { cli: PANEL_LINK, mcp: PANEL_LINK },
   "catalog.getResourceParent": {
     cli: "port edit",
     mcp: not("Tools take the parent's ID, which the read tools give."),
@@ -143,10 +151,10 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "storage.deleteVolume": { cli: "volume delete", mcp: "alloco_volume_edit" },
   "storage.setVolumeBackupPolicy": { cli: "volume backup-policy", mcp: SETTINGS },
   "storage.getVolumeUsage": { cli: "volume usage", mcp: SETTINGS },
-  "storage.listManagedFiles": { cli: "managed-file list", mcp: SETTINGS },
-  "storage.createManagedFile": { cli: "managed-file create", mcp: SETTINGS },
-  "storage.updateManagedFile": { cli: "managed-file edit", mcp: SETTINGS },
-  "storage.deleteManagedFile": { cli: "managed-file delete", mcp: SETTINGS },
+  "storage.listManagedFiles": { cli: "managed-file list", mcp: "alloco_managed_files_list" },
+  "storage.createManagedFile": { cli: "managed-file create", mcp: "alloco_managed_files_edit" },
+  "storage.updateManagedFile": { cli: "managed-file edit", mcp: "alloco_managed_files_edit" },
+  "storage.deleteManagedFile": { cli: "managed-file delete", mcp: "alloco_managed_files_edit" },
   "storage.listKeyPatches": { cli: "key-patch list", mcp: SETTINGS },
   "storage.setKeyPatch": { cli: "key-patch set", mcp: SETTINGS },
   "storage.deleteKeyPatch": { cli: "key-patch delete", mcp: SETTINGS },

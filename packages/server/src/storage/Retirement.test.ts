@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
@@ -25,7 +25,6 @@ import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as TestOps from "#ops/TestOps.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -83,13 +82,6 @@ const causes = (error: unknown): string => {
       : "";
   return Predicate.hasProperty(error, "cause") ? `${message} ${causes(error.cause)}` : message;
 };
-
-const write = Effect.fn("write")(function* (
-  statement: Effect.Effect<unknown, SqlError.SqlError, SqlClient.SqlClient>,
-) {
-  const commits = yield* CommitCoordinator;
-  yield* commits.commit(Effect.as(statement, { result: undefined }));
-});
 
 const NameRow = Schema.Struct({ name: Schema.String });
 const ForeignKeyRow = Schema.Struct({ table: Schema.String, from: Schema.String });
@@ -206,14 +198,14 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         });
         const managedFile = yield* Ids.make("mfl");
         const domain = yield* Ids.make("dom");
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
             INSERT INTO mount (unit_id, volume_id, target) VALUES (${paper.id}, ${world.id}, '/data')
           `,
           ),
         );
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
             INSERT INTO managed_file (id, unit_id, target, kind, content, created_at, updated_at)
@@ -221,7 +213,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
           `,
           ),
         );
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
             INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
@@ -229,7 +221,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
           `,
           ),
         );
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
             INSERT INTO domain_claim
@@ -284,7 +276,7 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
           protocol: "tcp",
           hostPort: 30_001,
         });
-        const release = write(
+        const release = TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`UPDATE port_range SET released_at = 1 WHERE id = ${range.id}`,
           ),
@@ -310,19 +302,19 @@ layer(TestStore.platform, { buildPerTest: true })("retirement", (it) => {
         const paper = yield* TestAccess.unit(games, "paper");
         const site = yield* TestAccess.unit(web, "site");
         const world = yield* TestAccess.volume(games, "world", [paper]);
-        const attached = yield* write(
+        const attached = yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`
               INSERT INTO mount (unit_id, volume_id, target) VALUES (${site}, ${world}, '/data')
             `,
           ),
         ).pipe(Effect.flip);
-        const moved = yield* write(
+        const moved = yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`UPDATE mount SET unit_id = ${site} WHERE unit_id = ${paper}`,
           ),
         ).pipe(Effect.flip);
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use(
             (sql) => sql`UPDATE mount SET read_only = 1 WHERE unit_id = ${paper}`,
           ),

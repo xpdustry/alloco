@@ -1,201 +1,277 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { Bytes } from "@alloco/contract/pure";
+import { GitBranch } from "lucide-react";
+import { Fragment, useState } from "react";
 
-import { isActive, LOG_KEPT, useBuildLog, type LogSoFar } from "../api/builds.ts";
+import {
+  isActive,
+  isDeployable,
+  useBuildLog,
+  useCancelBuild,
+  type LogSoFar,
+} from "../api/builds.ts";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { stripAnsi } from "../console/ansi.ts";
 import { AnsiText } from "../console/ConsoleLine.tsx";
-import {
-  atBottom,
-  FollowToggle,
-  LogArea,
-  LogLine,
-  LogToggles,
-  useLogLook,
-  type LogLook,
-} from "../console/LogView.tsx";
+import { useLogSearch, useLogViewport } from "../console/LogFind.tsx";
+import { LogTools } from "../console/LogTools.tsx";
+import { LogArea, LogLine, useLogLook } from "../console/LogView.tsx";
+import { Link } from "../navigation/Link.tsx";
+import { navigate, paths } from "../navigation/router.ts";
+import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { cn } from "../ui/cn.ts";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
+import { DataSize } from "../ui/DataSize.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from "../ui/shadcn/sheet.tsx";
+import { LogSheet, LogSheetDescription, LogNotice } from "../ui/LogSheet.tsx";
+import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Time } from "../ui/Time.tsx";
 import { SECRET_BADGE } from "../variables/SecretValue.tsx";
-import { BUILD_STATES, dockerfileLabel, repoLabel } from "./buildView.ts";
+import { BuildDuration } from "./BuildDuration.tsx";
+import {
+  BUILD_STATES,
+  buildLabel,
+  dockerfileLabel,
+  failureReason,
+  shortCommit,
+  sourceName,
+} from "./buildView.ts";
+import { draftFromBuild } from "./newServerDraft.ts";
 import { RebuildButton } from "./RebuildButton.tsx";
 
 type Build = Schemas["Build"];
 
-function Lines({
-  log,
-  look,
-  follow,
-  onFollow,
-}: {
-  readonly log: LogSoFar;
-  readonly look: LogLook;
-  readonly follow: boolean;
-  readonly onFollow: (follow: boolean) => void;
-}) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const pinnedAt = useRef<number | null>(null);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keeps a live log scrolled to its newest line while the person follows it.
-  useLayoutEffect(() => {
-    const box = viewportRef.current;
-    if (box !== null && follow && log.lines.length > 0) {
-      box.scrollTop = box.scrollHeight;
-      pinnedAt.current = box.scrollTop;
-    }
-  }, [log.lines, follow]);
-  if (log.lines.length === 0) {
-    return <EmptyState icon="terminal" title={log.done ? "No build output" : "Starting build…"} />;
-  }
+function Output({ log, live }: { readonly log: LogSoFar; readonly live: boolean }) {
+  const look = useLogLook();
+  const search = useLogSearch(log.lines);
+  const [follow, setFollow] = useState(true);
+  const { viewportRef, onScroll, searching } = useLogViewport(follow, setFollow, search);
   return (
-    <LogArea
-      wrap={look.wrap}
-      label="Build output"
-      viewportRef={viewportRef}
-      onScroll={(event) => {
-        const box = event.currentTarget;
-        if (follow && box.scrollTop === pinnedAt.current) return;
-        const bottom = atBottom(box);
-        if (bottom !== follow) onFollow(bottom);
-      }}
-      onLatest={follow ? null : () => onFollow(true)}
-      className="flex-1 overflow-hidden rounded-md border border-border bg-background text-foreground"
-    >
-      {log.lines.map((line) => (
-        <LogLine key={line.seq} wrap={look.wrap} stamps={false}>
-          <AnsiText text={line.text} />
-        </LogLine>
-      ))}
-    </LogArea>
+    <>
+      <LogTools
+        look={look}
+        search={search}
+        lines={log.lines}
+        stamps={false}
+        live={live ? { follow, onFollow: setFollow } : undefined}
+      >
+        <span className="flex items-center gap-2 pl-1 text-xs font-medium">
+          <Icon name="terminal" className="size-4 text-muted-foreground" />
+          Build log
+        </span>
+      </LogTools>
+      {log.trimmed > 0 || (log.lines[0]?.seq ?? 1) > 1 ? (
+        <LogNotice>
+          Showing the latest {log.lines.length.toLocaleString("en")}{" "}
+          {log.lines.length === 1 ? "line" : "lines"}.
+        </LogNotice>
+      ) : null}
+      <LogArea
+        wrap={look.wrap}
+        label="Build output"
+        viewportRef={viewportRef}
+        onScroll={onScroll}
+        onLatest={!live || follow || searching ? null : () => setFollow(true)}
+        className="flex-1 bg-background text-foreground"
+      >
+        {log.lines.length === 0 ? (
+          <EmptyState
+            icon="terminal"
+            title={log.done ? "No build output" : "Starting build…"}
+            className="font-sans"
+          />
+        ) : null}
+        {log.lines.map((line) => (
+          <LogLine key={line.seq} wrap={look.wrap} stamps={false}>
+            <AnsiText
+              text={line.text}
+              matches={search.byLine.get(line.seq)}
+              current={search.current?.seq === line.seq ? search.current.from : undefined}
+            />
+          </LogLine>
+        ))}
+      </LogArea>
+    </>
   );
 }
 
-/** Arguments shown before "Show all" opens the rest. */
-const ARGS_SHOWN = 4;
+function BuildDetails({ build }: { readonly build: Build }) {
+  const count = Object.keys(build.args).length;
+  const path = dockerfileLabel(build);
+  const summary = [
+    build.state === "succeeded" && !build.imageAvailable
+      ? "Image pruned"
+      : build.imageBytes !== null
+        ? Bytes.format(build.imageBytes)
+        : null,
+    path === "Dockerfile" ? null : path,
+    count > 0 ? `${count} argument${count === 1 ? "" : "s"}` : null,
+  ]
+    .filter(Boolean)
+    .join(", ");
 
-function BuildArgs({ args }: { readonly args: Build["args"] }) {
-  const [all, setAll] = useState(false);
-  const entries = Object.entries(args);
-  if (entries.length === 0) return null;
-  const shown = all ? entries : entries.slice(0, ARGS_SHOWN);
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      <dl aria-label="Build arguments" className="contents">
-        {shown.map(([name, arg]) => (
-          <div
-            key={name}
-            className="flex max-w-full min-w-0 items-center rounded-md border border-border px-1.5 py-0.5 font-mono text-xs"
-          >
-            <dt className="font-medium">{name}</dt>
-            {arg.secret ? (
-              <dd className="ml-1.5 font-sans">{SECRET_BADGE}</dd>
-            ) : (
-              <dd className="min-w-0 wrap-anywhere text-muted-foreground">
-                <span aria-hidden>=</span>
-                {arg.value}
+    <Disclosure.Root className="text-xs">
+      <Disclosure.Trigger className="group flex w-full items-center gap-1 rounded py-1 font-medium text-muted-foreground focus-ring hover:text-foreground max-md:min-h-11 any-pointer-coarse:min-h-11">
+        <Icon
+          name="chevronRight"
+          className="size-3.5 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+        />
+        <span className="shrink-0">Build details</span>
+        <span className="ml-1 truncate font-normal">{summary}</span>
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
+        <dl className="mt-1 grid grid-cols-build-details items-baseline gap-x-3 gap-y-1">
+          <dt className="text-muted-foreground">Repository</dt>
+          <dd className="min-w-0">
+            <CopyableValue text={build.repository} what="Repository" />
+          </dd>
+          <dt className="text-muted-foreground">Git ref</dt>
+          <dd className="min-w-0">
+            <CopyableValue text={build.ref} what="Git ref" />
+          </dd>
+          <dt className="text-muted-foreground">Dockerfile</dt>
+          <dd className="min-w-0">
+            <CopyableValue text={dockerfileLabel(build)} what="Dockerfile path" />
+          </dd>
+          {build.imageBytes !== null ? (
+            <>
+              <dt className="text-muted-foreground">Image</dt>
+              <dd>
+                <DataSize bytes={build.imageBytes} />
+                {build.imageAvailable ? null : " (pruned)"}
               </dd>
-            )}
-          </div>
-        ))}
-      </dl>
-      {entries.length > ARGS_SHOWN ? (
-        <Button
-          size="xs"
-          variant="ghost"
-          aria-expanded={all}
-          className="text-muted-foreground"
-          onClick={() => setAll(!all)}
-        >
-          {all ? "Show fewer" : `Show all ${entries.length}`}
-        </Button>
-      ) : null}
+            </>
+          ) : null}
+        </dl>
+        {Object.keys(build.args).length > 0 ? (
+          <dl aria-label="Build arguments" className="mt-2 flex flex-wrap gap-1.5">
+            {Object.entries(build.args).map(([name, arg]) => (
+              <div
+                key={name}
+                className="flex max-w-full flex-wrap items-center rounded-md border px-1.5 py-0.5 font-mono wrap-anywhere"
+              >
+                <dt>{name}</dt>
+                {arg.secret ? (
+                  <dd className="ml-1.5 font-sans">{SECRET_BADGE}</dd>
+                ) : (
+                  <dd className="text-muted-foreground">={arg.value}</dd>
+                )}
+              </div>
+            ))}
+          </dl>
+        ) : null}
+      </Disclosure.Panel>
+    </Disclosure.Root>
+  );
+}
+
+function ErrorDetail({ error, failed }: { readonly error: string; readonly failed: boolean }) {
+  const summary = failureReason(error);
+  const message = stripAnsi(error).trim();
+  return (
+    <div
+      className={cn(
+        "border-t px-4 text-xs wrap-anywhere",
+        failed ? "bg-destructive/5 text-destructive-foreground" : "text-muted-foreground",
+      )}
+    >
+      {message === summary ? (
+        <p className="flex items-start gap-2 py-2">
+          {failed ? <Icon name="alert" className="mt-0.5 size-3.5" /> : null}
+          {summary}
+        </p>
+      ) : (
+        <Disclosure.Root className="min-w-0">
+          <Disclosure.Trigger className="group flex min-h-8 w-full items-center gap-2 rounded py-1.5 text-left focus-ring max-md:min-h-11 any-pointer-coarse:min-h-11">
+            {failed ? <Icon name="alert" className="size-3.5" /> : null}
+            <span className="line-clamp-2 flex-1">{summary}</span>
+            <Icon
+              name="chevronDown"
+              className="size-4 group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
+            />
+          </Disclosure.Trigger>
+          <Disclosure.Panel>
+            <pre className="pb-2 font-mono whitespace-pre-wrap text-foreground">{message}</pre>
+          </Disclosure.Panel>
+        </Disclosure.Root>
+      )}
     </div>
   );
 }
 
-function LogBody({
-  org,
-  build,
-  onCancel,
-  cancelling,
-}: {
-  readonly org: string;
-  readonly build: Build;
-  readonly onCancel: () => void;
-  readonly cancelling: boolean;
-}) {
-  const log = useBuildLog(build.id);
-  const look = useLogLook();
-  const [follow, setFollow] = useState(true);
-  const live = isActive(build.state);
-  const cancel = useCapability({
+function CancelBuild({ build }: { readonly build: Build }) {
+  const cancel = useCancelBuild(build.projectId);
+  const [asking, setAsking] = useState(false);
+  const gate = useCapability({
     action: "build.cancel",
     targets: { project: build.projectId, resource: build.id },
   });
-  const text = log.data?.lines.map((line) => stripAnsi(line.text)).join("\n") ?? "";
   return (
     <>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 p-4">
-        {build.error === null ? null : (
-          <p className="flex items-start gap-1.5 text-sm text-destructive">
-            <Icon name="alert" className="mt-0.5 size-3.5" />
-            {build.error}
-          </p>
-        )}
-        <Loaded query={log}>
-          {(data) => (
-            <>
-              <div className="flex min-h-8 items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">
-                  {data.trimmed === 0
-                    ? null
-                    : `Showing the latest ${LOG_KEPT.toLocaleString("en")} lines.`}
-                </p>
-                <div className="flex shrink-0 items-center gap-1">
-                  <LogToggles look={look} stamps={false} />
-                  {live ? <FollowToggle follow={follow} onFollow={setFollow} /> : null}
-                </div>
-              </div>
-              <Lines log={data} look={look} follow={follow} onFollow={setFollow} />
-            </>
-          )}
-        </Loaded>
-      </div>
-      <SheetFooter className="flex-row flex-wrap justify-end border-t">
-        {live ? (
-          <GatedButton
-            gate={cancel}
-            size="sm"
-            variant="destructive"
-            loading={cancelling}
-            onClick={onCancel}
-          >
-            <Icon name="stop" />
-            Cancel build
-          </GatedButton>
-        ) : (
-          <RebuildButton org={org} build={build} variant="ghost" />
-        )}
-        {text === "" ? null : (
-          <CopyButton text={text} what="Log">
-            Copy log
-          </CopyButton>
-        )}
-      </SheetFooter>
+      <GatedButton
+        gate={gate}
+        size="sm"
+        className="pointer-coarse:h-10"
+        variant="destructive"
+        disabled={cancel.isSuccess}
+        loading={cancel.isPending}
+        onClick={() => setAsking(true)}
+      >
+        <Icon name="stop" /> {cancel.isSuccess ? "Cancelling…" : "Cancel build"}
+      </GatedButton>
+      {asking ? (
+        <ConfirmDialog
+          title="Cancel this build?"
+          confirmLabel="Cancel build"
+          cancelLabel="Keep build"
+          pending={cancel.isPending}
+          confirmDisabled={!gate.allowed}
+          onClose={() => setAsking(false)}
+          onConfirm={() => cancel.mutate(build.id, { onSettled: () => setAsking(false) })}
+        >
+          This stops the build of <strong>{buildLabel(build)}</strong>. You’ll need to rebuild to
+          try again.
+        </ConfirmDialog>
+      ) : null}
     </>
+  );
+}
+
+function NewServer({ org, build }: { readonly org: string; readonly build: Build }) {
+  const project = build.projectId;
+  const gate = allOf([
+    useCapability({ action: "unit.create", targets: { project } }),
+    useCapability({ action: "unit.custom", targets: { project } }),
+  ]);
+  return (
+    <GatedButton
+      gate={gate}
+      size="sm"
+      variant="default"
+      className="pointer-coarse:h-10"
+      onClick={() => {
+        draftFromBuild(build);
+        navigate(paths.newServer(org, project));
+      }}
+    >
+      <Icon name="server" /> New server
+    </GatedButton>
+  );
+}
+
+function BuildLog({ build }: { readonly build: Build }) {
+  const log = useBuildLog(build.id);
+  return (
+    <Loaded query={log} className="m-4">
+      {(data) => <Output log={data} live={isActive(build.state)} />}
+    </Loaded>
   );
 }
 
@@ -204,35 +280,85 @@ export function BuildLogSheet({
   build,
   open,
   onOpenChange,
-  onCancel,
-  cancelling,
+  onStarted,
 }: {
   readonly org: string;
   readonly build: Build;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
-  readonly onCancel: () => void;
-  readonly cancelling: boolean;
+  readonly onStarted: (id: string) => void;
 }) {
   const state = BUILD_STATES[build.state];
   return (
-    <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-3xl">
-        <SheetHeader className="border-b pr-12">
-          <SheetTitle className="flex flex-wrap items-center gap-2 break-words">
-            <span className="min-w-0">{repoLabel(build.repository)}</span>
-            <Badge tone={state.tone}>{state.label}</Badge>
-          </SheetTitle>
-          <SheetDescription className="break-words">
-            <span className="font-mono">{build.ref}</span>, {dockerfileLabel(build)}, started{" "}
-            <Time at={build.createdAt} />.
-          </SheetDescription>
-          <BuildArgs args={build.args} />
-        </SheetHeader>
-        {open ? (
-          <LogBody org={org} build={build} onCancel={onCancel} cancelling={cancelling} />
-        ) : null}
-      </SheetContent>
-    </Sheet>
+    <LogSheet
+      open={open}
+      onOpenChange={onOpenChange}
+      title={sourceName(build.repository)}
+      status={
+        <Badge tone={state.tone} role="status" className="shrink-0">
+          {state.label}
+        </Badge>
+      }
+      description={
+        <ScrollArea key={build.id} className="max-h-2/5 shrink-0 border-b">
+          <div className="flex flex-col gap-1 px-4 pb-2">
+            <LogSheetDescription>
+              <span className="inline-flex max-w-full min-w-0 items-center gap-1.5 font-mono">
+                <GitBranch className="size-3.5 shrink-0" />
+                <span className="truncate">{build.ref}</span>
+              </span>
+              {build.commit ? (
+                <CopyableValue
+                  className="pointer-coarse:min-h-9"
+                  text={build.commit}
+                  what="Commit"
+                  shown={shortCommit(build.commit)}
+                  truncate
+                />
+              ) : null}
+              <span className="inline-flex items-center gap-3">
+                <span>
+                  Started <Time at={build.createdAt} />
+                </span>
+                <BuildDuration build={build} />
+              </span>
+            </LogSheetDescription>
+            <BuildDetails build={build} />
+            {build.state === "needs_attention" ? (
+              <p className="text-xs text-warning-foreground">
+                Review this build under Operations in{" "}
+                <Link
+                  to={paths.project(org, build.projectId, "history")}
+                  className="rounded underline focus-ring"
+                >
+                  Activity
+                </Link>
+                .
+              </p>
+            ) : null}
+          </div>
+          {build.error ? (
+            <ErrorDetail error={build.error} failed={build.state === "failed"} />
+          ) : null}
+        </ScrollArea>
+      }
+      footer={
+        isActive(build.state) ? (
+          <CancelBuild key={build.id} build={build} />
+        ) : (
+          <Fragment key={build.id}>
+            <RebuildButton
+              org={org}
+              build={build}
+              onStarted={onStarted}
+              className="pointer-coarse:h-10"
+            />
+            {isDeployable(build) ? <NewServer org={org} build={build} /> : null}
+          </Fragment>
+        )
+      }
+    >
+      <BuildLog key={build.id} build={build} />
+    </LogSheet>
   );
 }

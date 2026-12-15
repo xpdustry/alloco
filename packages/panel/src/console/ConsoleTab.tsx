@@ -1,40 +1,66 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { ChevronDown, CornerDownLeft, Eraser } from "lucide-react";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  CornerDownLeft,
+  Maximize2,
+  Pin,
+  SquareTerminal,
+} from "lucide-react";
 import {
   useEffect,
   useId,
-  useLayoutEffect,
   useRef,
   useState,
+  type ChangeEvent,
+  type FormEvent,
   type KeyboardEvent,
-  type ReactNode,
+  type PointerEvent,
+  type RefObject,
 } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
-import { unitRunsQuery } from "../api/catalog.ts";
+import { recipesQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
-import { useSearchParam } from "../navigation/router.ts";
+import { Link } from "../navigation/Link.tsx";
+import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/router.ts";
+import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
-import { Badge } from "../ui/reui/badge.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
-import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
-import { formatRelative, useNow } from "../ui/Time.tsx";
-import { RunLogsSheet, type RunSummary } from "../units/RunLogsSheet.tsx";
+import { Input } from "../ui/shadcn/input.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
+import { StatusDot } from "../ui/StatusDot.tsx";
+import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
+import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
+import {
+  chipsForRecipe,
+  recallStep,
+  recordComposerSent,
+  setComposerDraft,
+  useComposerState,
+  type CommandChip,
+} from "./composerState.ts";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
-import { atBottom, FollowToggle, LogArea, LogToggles, useLogLook } from "./LogView.tsx";
+import { consoleOf } from "./interactive.ts";
+import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
+import { LogTools } from "./LogTools.tsx";
+import { LogArea, LogToggles, useConsolePin, useLogLook, ViewToggle } from "./LogView.tsx";
+import { useMobileKeyboard } from "./mobileKeyboard.ts";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
 
@@ -57,7 +83,7 @@ const useRuns = (unit: string) => {
   const pages = query.data?.pages;
   return {
     runs: reads.allowed && pages !== undefined ? pages.flatMap((page) => page.runs) : NO_RUNS,
-    loaded: reads.state !== "checking" && (!reads.allowed || !query.isPending),
+    loaded: reads.allowed && query.isSuccess,
     hasMore:
       reads.allowed &&
       query.hasNextPage &&
@@ -76,38 +102,52 @@ const pastOf = (runs: ReadonlyArray<Schemas["UnitRun"]>): ReadonlyArray<PastRun>
     .filter((past) => past.run.exitedAt !== null)
     .slice(0, PAST_RUNS);
 
-function PastRunsMenu({
+function RunPicker({
   runs,
+  saved,
   onOpen,
 }: {
   readonly runs: ReadonlyArray<PastRun>;
+  readonly saved: string | undefined;
   readonly onOpen: (past: PastRun) => void;
 }) {
   const now = useNow();
+  if (!runs.length) return null;
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size="sm" variant="ghost" />}>
-        <Icon name="history" />
+      <DropdownMenuTrigger
+        render={
+          <Button
+            size="toolbar"
+            variant="ghost"
+            className="shrink-0 gap-1 px-1.5 @xs/log:gap-2 @xs/log:px-2"
+          />
+        }
+      >
+        <Icon name="history" className="hidden @xs/log:block" />
         Past runs
         <ChevronDown className="opacity-60" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto min-w-56">
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Past run logs</DropdownMenuLabel>
+      <DropdownMenuContent align="start" className="w-auto max-w-72 min-w-56">
+        <DropdownMenuGroup aria-label="Past runs">
           {runs.map((past) => (
             <DropdownMenuItem
               key={past.run.id}
+              className="gap-2 pointer-coarse:min-h-11"
+              aria-current={past.run.id === saved ? "true" : undefined}
               disabled={!past.run.hasLogs}
               onClick={() => onOpen(past)}
             >
-              <Icon name="terminal" />
+              <StatusDot tone={past.view.tone === "danger" ? "danger" : "idle"} />
               <span className="flex min-w-0 flex-1 flex-col">
                 <span className="truncate">{past.view.label}</span>
-                <span className="text-xs text-muted-foreground">
-                  Started {formatRelative(past.run.startedAt, now)}
-                  {past.run.hasLogs ? "" : ", no saved logs"}
+                <span className="flex flex-wrap items-baseline gap-x-1.5 text-xs text-muted-foreground">
+                  <span>{dayHeading(past.run.startedAt, now)?.label}</span>
+                  <Clock at={past.run.startedAt} precision="seconds" />
+                  {past.run.hasLogs ? null : <span>No saved logs</span>}
                 </span>
               </span>
+              {past.run.id === saved ? <Check /> : null}
             </DropdownMenuItem>
           ))}
         </DropdownMenuGroup>
@@ -116,41 +156,14 @@ function PastRunsMenu({
   );
 }
 
-interface StatusView {
-  readonly tone: DotTone;
-  readonly label: string;
-}
-
-type StatusOf = { readonly [S in ConsoleStatus as S["kind"]]: S };
-
 const CLOSED: Readonly<Record<"expired" | "forbidden", string>> = {
   expired: "Session expired. Sign in again.",
   forbidden: "You no longer have access to this console.",
 };
 
-const STATUSES: { readonly [K in keyof StatusOf]: (status: StatusOf[K]) => StatusView | null } = {
-  connecting: () => ({ tone: "busy", label: "Connecting" }),
-  live: () => null,
-  retrying: (status) => ({ tone: "warn", label: `Reconnecting (attempt ${status.attempt})` }),
-  closed: (status) => ({ tone: "danger", label: CLOSED[status.reason] }),
-};
-
-const BADGE: Readonly<
-  Record<
-    DotTone,
-    "success-light" | "info-light" | "warning-light" | "destructive-light" | "outline"
-  >
-> = {
-  ok: "success-light",
-  busy: "info-light",
-  warn: "warning-light",
-  danger: "destructive-light",
-  idle: "outline",
-};
-
-const statusAs = <K extends keyof StatusOf>(kind: K, status: StatusOf[K]) => STATUSES[kind](status);
-
 function Output({
+  compact = false,
+  search,
   lines,
   holes,
   connecting,
@@ -160,7 +173,10 @@ function Output({
   runs,
   wrap,
   stamps,
+  anchorNone = false,
 }: {
+  readonly compact?: boolean;
+  readonly search?: LogSearch;
   readonly lines: ReadonlyArray<Line>;
   readonly holes: ReadonlyArray<Hole>;
   readonly runs: ReadonlyArray<Schemas["UnitRun"]>;
@@ -170,31 +186,29 @@ function Output({
   readonly follow: boolean;
   readonly onFollow: (follow: boolean) => void;
   readonly lastRun: { readonly latest: boolean; readonly onOpen: () => void } | null;
+  readonly anchorNone?: boolean;
 }) {
-  const viewportRef = useRef<HTMLDivElement>(null);
-  const pinnedAt = useRef<number | null>(null);
-  // Pin the log viewport (not the page) to the bottom and record scrollTop so delayed scroll events after new lines do not disable auto-follow.
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keeps the console viewport pinned to the latest line while following.
-  useLayoutEffect(() => {
-    const box = viewportRef.current;
-    if (!follow || box === null || lines.length + holes.length === 0) return;
-    box.scrollTop = box.scrollHeight;
-    pinnedAt.current = box.scrollTop;
-  }, [lines, holes, follow]);
+  const { viewportRef, onScroll, searching } = useLogViewport(follow, onFollow, search, anchorNone);
   return (
     <LogArea
+      compact={compact}
       wrap={wrap}
       label="Console output"
       viewportRef={viewportRef}
-      onScroll={(event) => {
-        const box = event.currentTarget;
-        if (follow && box.scrollTop === pinnedAt.current) return;
-        const bottom = atBottom(box);
-        if (bottom !== follow) onFollow(bottom);
-      }}
-      onLatest={follow || lines.length + holes.length === 0 ? null : () => onFollow(true)}
-      className="h-console bg-background"
+      onScroll={onScroll}
+      onLatest={
+        searching || follow || lines.length + holes.length === 0 ? null : () => onFollow(true)
+      }
+      className={compact ? "h-44 bg-background/50 sm:h-60" : "flex-1 bg-background"}
     >
+      {connecting && lines.length + holes.length === 0 ? (
+        <p
+          role="status"
+          className="animate-grace-in font-sans text-muted-foreground opacity-0 motion-reduce:opacity-100"
+        >
+          Connecting…
+        </p>
+      ) : null}
       {lines.length + holes.length === 0 && !connecting ? (
         <div className="flex flex-col items-start gap-2">
           <p className="text-muted-foreground">No output yet</p>
@@ -208,7 +222,14 @@ function Output({
       ) : null}
       {withRunMarks(rowsOf(lines, holes), runs).map((row) =>
         row.kind === "line" ? (
-          <ConsoleLineRow key={row.line.seq} line={row.line} wrap={wrap} stamps={stamps} />
+          <ConsoleLineRow
+            key={row.line.seq}
+            line={row.line}
+            matches={search?.byLine.get(row.line.seq)}
+            current={search?.current?.seq === row.line.seq ? search.current.from : undefined}
+            wrap={wrap}
+            stamps={stamps}
+          />
         ) : row.kind === "hole" ? (
           <HoleRow key={`hole-${row.hole.from}`} hole={row.hole} />
         ) : (
@@ -224,12 +245,6 @@ const RECALL_STEPS = new Map([
   ["ArrowDown", 1],
 ]);
 
-const recallFrom = (sent: ReadonlyArray<string>, recall: number | null, step: number) => {
-  if (recall === null && step > 0) return null;
-  const next = Math.min(Math.max((recall ?? sent.length) + step, 0), sent.length);
-  return { recall: next === sent.length ? null : next, command: sent[next] ?? "" };
-};
-
 const blockOf = (write: Capability, live: boolean, running: boolean) => {
   if (!write.allowed) return write.reason;
   if (!running) return "Start the server to send commands.";
@@ -238,7 +253,187 @@ const blockOf = (write: Capability, live: boolean, running: boolean) => {
 
 const placeholderOf = (write: Capability, running: boolean) => {
   if (!write.allowed) return "Read-only console";
-  return running ? "Type a command and press Enter" : "Server is stopped";
+  return running ? "Type a command" : "Server is stopped";
+};
+
+const keepFocus = (event: PointerEvent<HTMLElement>) => {
+  event.preventDefault();
+};
+
+const NO_CHIPS: ReadonlyArray<CommandChip> = [];
+
+function CommandShortcuts({
+  chips,
+  hasPrevious,
+  hasNext,
+  stepRecall,
+  fillChip,
+}: {
+  readonly chips: ReadonlyArray<CommandChip>;
+  readonly hasPrevious: boolean;
+  readonly hasNext: boolean;
+  readonly stepRecall: (step: number) => void;
+  readonly fillChip: (value: string) => void;
+}) {
+  return (
+    <div
+      role="toolbar"
+      aria-label="Command shortcuts"
+      className="flex items-center gap-1.5 border-t border-border bg-card px-2.5 py-1"
+    >
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className="size-9 shrink-0 text-foreground"
+        aria-label="Previous command"
+        disabled={!hasPrevious}
+        onPointerDown={keepFocus}
+        onClick={() => stepRecall(-1)}
+      >
+        <ArrowUp className="size-4" />
+      </Button>
+      <Button
+        type="button"
+        size="icon-sm"
+        variant="ghost"
+        className="size-9 shrink-0 text-foreground"
+        aria-label="Next command"
+        disabled={!hasNext}
+        onPointerDown={keepFocus}
+        onClick={() => stepRecall(1)}
+      >
+        <ArrowDown className="size-4" />
+      </Button>
+      {chips.length > 0 ? (
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          {chips.map((chip) => (
+            <Button
+              key={chip.label}
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="h-8 min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
+              onPointerDown={keepFocus}
+              onClick={() => fillChip(chip.insert)}
+            >
+              {chip.label}
+            </Button>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+const useCommandHistory = (
+  unit: string,
+  mobile: boolean,
+  inputRef: RefObject<HTMLInputElement | null>,
+) => {
+  const { draft: command, sent } = useComposerState(unit);
+  const [recall, setRecall] = useState<number | null>(null);
+  const [stashed, setStashed] = useState("");
+  const placeCaret = (length: number) => {
+    queueMicrotask(() => {
+      const input = inputRef.current;
+      if (input !== null && document.activeElement === input) {
+        input.setSelectionRange(length, length);
+      }
+    });
+  };
+
+  const stepRecall = (step: number) => {
+    const at = recallStep(sent, recall, command, stashed, step);
+    if (at === null) return;
+    setRecall(at.recall);
+    setStashed(at.stashed);
+    setComposerDraft(unit, at.command);
+    if (mobile) {
+      inputRef.current?.focus({ preventScroll: true });
+      placeCaret(at.command.length);
+    }
+  };
+
+  const fillChip = (insert: string) => {
+    setRecall(null);
+    setStashed("");
+    setComposerDraft(unit, insert);
+    inputRef.current?.focus({ preventScroll: true });
+    placeCaret(insert.length);
+  };
+
+  const browse = (event: KeyboardEvent<HTMLInputElement>) => {
+    const step = RECALL_STEPS.get(event.key);
+    if (step === undefined) return;
+    event.preventDefault();
+    stepRecall(step);
+  };
+
+  const clearRecall = () => {
+    setRecall(null);
+    setStashed("");
+  };
+  return { command, sent, recall, fillChip, stepRecall, browse, clearRecall };
+};
+
+const useCommand = ({
+  unit,
+  live,
+  running,
+  send,
+  onSent,
+  mobile,
+}: {
+  readonly unit: string;
+  readonly live: boolean;
+  readonly running: boolean;
+  readonly send: (line: string) => boolean;
+  readonly onSent: () => void;
+  readonly mobile: boolean;
+}) => {
+  const helpId = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
+  const write = useCapability({ action: "console.write", targets: { unit } });
+  const { command, sent, recall, fillChip, stepRecall, browse, clearRecall } = useCommandHistory(
+    unit,
+    mobile,
+    inputRef,
+  );
+  const block = blockOf(write, live, running);
+  const disabled = block !== null;
+  const canSend = !disabled && command.trim() !== "";
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const line = command.trim();
+    if (disabled || line === "" || !send(line)) return;
+    onSent();
+    recordComposerSent(unit, line);
+    clearRecall();
+    if (mobile) inputRef.current?.focus({ preventScroll: true });
+  };
+
+  const handleChange = (value: string) => {
+    clearRecall();
+    setComposerDraft(unit, value.replaceAll(/[\r\n]/gu, ""));
+  };
+
+  const field = {
+    ref: inputRef,
+    "aria-label": "Command",
+    "aria-describedby": block === null ? undefined : helpId,
+    placeholder: placeholderOf(write, running),
+    value: command,
+    disabled,
+    autoComplete: "off",
+    autoCorrect: "off",
+    autoCapitalize: "none",
+    spellCheck: false,
+    enterKeyHint: "send",
+    onKeyDown: browse,
+    onChange: (event: ChangeEvent<HTMLInputElement>) => handleChange(event.target.value),
+  } as const;
+  return { field, disabled, block, helpId, canSend, sent, recall, stepRecall, fillChip, submit };
 };
 
 function CommandBar({
@@ -247,154 +442,111 @@ function CommandBar({
   running,
   send,
   onSent,
+  mobile = false,
+  keyboardInset = 0,
+  showAccessory = false,
+  chips = NO_CHIPS,
+  onFocusChange,
+  onInteract,
 }: {
   readonly unit: string;
   readonly live: boolean;
   readonly running: boolean;
   readonly send: (line: string) => boolean;
   readonly onSent: () => void;
+  readonly mobile?: boolean;
+  readonly keyboardInset?: number;
+  readonly showAccessory?: boolean;
+  readonly chips?: ReadonlyArray<CommandChip>;
+  readonly onFocusChange?: (focused: boolean) => void;
+  readonly onInteract?: () => void;
 }) {
-  const helpId = useId();
-  const write = useCapability({ action: "console.write", targets: { unit } });
-  const [command, setCommand] = useState("");
-  const [sent, setSent] = useState<ReadonlyArray<string>>([]);
-  const [recall, setRecall] = useState<number | null>(null);
-  const block = blockOf(write, live, running);
-  const disabled = block !== null;
-  const browse = (event: KeyboardEvent<HTMLInputElement>) => {
-    const step = RECALL_STEPS.get(event.key);
-    if (step === undefined) return;
-    event.preventDefault();
-    const at = recallFrom(sent, recall, step);
-    if (at === null) return;
-    setRecall(at.recall);
-    setCommand(at.command);
-  };
+  const { field, disabled, block, helpId, canSend, sent, recall, stepRecall, fillChip, submit } =
+    useCommand({ unit, live, running, send, onSent, mobile });
+  const accessoryVisible = showAccessory && !disabled && (chips.length > 0 || sent.length > 0);
+
+  const help =
+    block === null ? null : (
+      <p id={helpId} className="px-1 text-xs text-muted-foreground">
+        {block}
+      </p>
+    );
+  if (mobile) {
+    return (
+      <div className="flex flex-col">
+        {accessoryVisible ? (
+          <CommandShortcuts
+            chips={chips}
+            hasPrevious={sent.length > 0 && recall !== 0}
+            hasNext={recall !== null}
+            stepRecall={stepRecall}
+            fillChip={fillChip}
+          />
+        ) : null}
+        <form
+          className={cn(
+            "flex flex-col gap-1.5 bg-background px-2.5",
+            accessoryVisible ? "pt-1" : "border-t border-border pt-2",
+            keyboardInset > 0 && "pb-2",
+          )}
+          style={
+            keyboardInset > 0
+              ? undefined
+              : { paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))" }
+          }
+          onSubmit={submit}
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              {...field}
+              className="h-11 flex-1 font-mono text-base"
+              onFocus={() => {
+                onInteract?.();
+                onFocusChange?.(true);
+              }}
+              onBlur={() => onFocusChange?.(false)}
+              onClick={() => onInteract?.()}
+            />
+            <Button
+              type="submit"
+              variant={canSend ? "brand" : "secondary"}
+              size="icon-lg"
+              aria-label="Send"
+              className="size-11 shrink-0"
+              disabled={!canSend}
+              onPointerDown={keepFocus}
+            >
+              <ArrowUp className="size-4.5" />
+            </Button>
+          </div>
+          {help}
+        </form>
+      </div>
+    );
+  }
+
   return (
-    <form
-      className="flex flex-col gap-1.5 border-t border-border p-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const line = command.trim();
-        if (line === "" || !send(line)) return;
-        onSent();
-        setSent([...sent.slice(-49), line]);
-        setRecall(null);
-        setCommand("");
-      }}
-    >
+    <form className="flex flex-col gap-1.5 border-t border-border p-2" onSubmit={submit}>
       <InputGroup className="h-9 font-mono pointer-coarse:h-12">
         <InputGroupAddon aria-hidden className="font-mono">
           &gt;
         </InputGroupAddon>
-        <InputGroupInput
-          aria-label="Command"
-          aria-describedby={block === null ? undefined : helpId}
-          className="font-mono"
-          placeholder={placeholderOf(write, running)}
-          value={command}
-          disabled={disabled}
-          onKeyDown={browse}
-          onChange={(event) => setCommand(event.target.value.replaceAll(/[\r\n]/gu, ""))}
-        />
+        <InputGroupInput {...field} className="font-mono" />
         <InputGroupAddon align="inline-end" className="pointer-coarse:py-0">
           <Button
             type="submit"
             variant="ghost"
             size="xs"
             className="font-sans text-muted-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:px-3"
-            disabled={disabled || command.trim() === ""}
+            disabled={!canSend}
           >
             Send
             <CornerDownLeft />
           </Button>
         </InputGroupAddon>
       </InputGroup>
-      {block === null ? null : (
-        <p id={helpId} className="px-1 text-xs text-muted-foreground">
-          {block}
-        </p>
-      )}
+      {help}
     </form>
-  );
-}
-
-function Header({
-  view,
-  notice,
-  pastRuns,
-  toggles,
-  follow,
-  onFollow,
-  onClear,
-}: {
-  readonly view: StatusView | null;
-  readonly notice: string | null;
-  readonly pastRuns: ReactNode;
-  readonly toggles: ReactNode;
-  readonly follow: boolean;
-  readonly onFollow: (follow: boolean) => void;
-  readonly onClear: () => void;
-}) {
-  return (
-    <div className="flex flex-col border-b border-border sm:min-h-13 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:py-2 sm:pr-2 sm:pl-4">
-      <div className="flex min-h-11 items-center justify-between gap-2 px-3 py-2 sm:min-h-0 sm:px-0 sm:py-0">
-        <span className="flex min-w-0 flex-wrap items-center gap-2 text-sm">
-          <h2 className="font-medium">Console</h2>
-          {view === null ? null : (
-            <Badge variant={BADGE[view.tone]} className="gap-1">
-              <StatusDot tone={view.tone} className="size-1.5" />
-              {view.label}
-            </Badge>
-          )}
-          {notice === null ? null : (
-            <span className="text-xs text-warning-foreground">{notice}</span>
-          )}
-        </span>
-        {pastRuns === null ? null : <div className="shrink-0 sm:hidden">{pastRuns}</div>}
-      </div>
-      <div className="flex items-center justify-between gap-2 border-t border-border/60 px-2 py-1.5 sm:justify-end sm:border-t-0 sm:p-0">
-        <div className="flex items-center gap-1">
-          {pastRuns === null ? null : (
-            <>
-              <div className="hidden sm:block">{pastRuns}</div>
-              <span aria-hidden className="mx-0.5 hidden h-4 w-px bg-border sm:block" />
-            </>
-          )}
-          {toggles}
-        </div>
-        <div className="flex items-center gap-1">
-          <FollowToggle follow={follow} onFollow={onFollow} />
-          <Button size="sm" variant="ghost" onClick={onClear}>
-            <Eraser aria-hidden />
-            Clear
-          </Button>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function PastRunSheet({
-  unit,
-  opened,
-  onClose,
-}: {
-  readonly unit: string;
-  readonly opened: Opened;
-  readonly onClose: () => void;
-}) {
-  if (opened === null) return null;
-  return (
-    <RunLogsSheet
-      unit={unit}
-      run={opened.run}
-      view={opened.view}
-      open={opened.open}
-      onOpenChange={(open) => {
-        if (!open) onClose();
-      }}
-    />
   );
 }
 
@@ -431,62 +583,61 @@ function Announcements({
   );
 }
 
-const viewOf = (status: ConsoleStatus, running: boolean): StatusView | null =>
-  status.kind === "live" && !running
-    ? { tone: "idle", label: "Connected (server stopped)" }
-    : statusAs(status.kind, status);
-
-type Opened = {
+interface Opened {
   readonly run: RunSummary;
   readonly view: RunDescription;
-  readonly open: boolean;
-} | null;
+}
 
-const useRunLogs = (history: ReturnType<typeof useRuns>, quiet: boolean) => {
+const useRunLogs = (history: ReturnType<typeof useRuns>) => {
   const { runs, loaded, hasMore, fetchingMore, fetchMore } = history;
-  const described = describedOf(runs);
-  const past = pastOf(runs);
-  const [opened, setOpened] = useState<Opened>(null);
-  // An Activity line about a crash links here naming its run: open that run's logs once they load.
+  const path = useRoutePath();
   const link: RunLink = { run: useSearchParam("run"), crashed: useSearchParam("crashed") };
-  const asked = link.run ?? link.crashed;
-  const [followed, setFollowed] = useState<string | null>(null);
   const linked = linkedRunOf(runs, link);
-  const found = described.find((each) => each.run.id === linked?.id);
   const searchingOlder =
-    asked !== followed && link.crashed !== null && found === undefined && loaded && hasMore;
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- advances TanStack Query pagination to locate an older crashed run named by `?crashed=`.
+    link.run === null && link.crashed !== null && linked === undefined && loaded && hasMore;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- page through older runs to resolve Activity links by crash time.
   useEffect(() => {
     if (searchingOlder && !fetchingMore) void fetchMore();
   }, [searchingOlder, fetchingMore, fetchMore]);
-  if (asked !== followed) {
-    if (asked === null) {
-      setFollowed(null);
-      setOpened(null);
-    } else if (found !== undefined) {
-      setFollowed(asked);
-      setOpened({ run: found.run, view: found.view, open: true });
-    } else if (loaded && link.run !== null) {
-      // Older runs beyond the newest page still resolve directly against the run-logs endpoint.
-      setFollowed(asked);
-      setOpened({
-        run: { id: link.run },
-        view: { label: "Past run", detail: null, tone: "neutral" },
-        open: true,
-      });
-    } else if (loaded && !hasMore) {
-      setFollowed(asked);
-    }
-  }
-  const offered = quiet ? past.find((each) => each.run.hasLogs) : undefined;
+  const found = describedOf(runs).find((each) => each.run.id === linked?.id);
+  // Runs outside the latest page still have a direct log endpoint.
+  const opened: Opened | null =
+    found ??
+    (link.run === null
+      ? null
+      : {
+          run: { id: link.run },
+          view: { label: "Past run", detail: null, tone: "neutral" },
+        });
   return {
-    past,
+    past: pastOf(runs),
     opened,
-    open: (target: PastRun) => setOpened({ run: target.run, view: target.view, open: true }),
-    close: () => setOpened(opened === null ? null : { ...opened, open: false }),
-    offered,
+    open: (target: PastRun) =>
+      navigate(`${path}?run=${encodeURIComponent(target.run.id)}`, { replace: true }),
+    close: () => navigate(path, { replace: true }),
+    missing: link.crashed !== null && opened === null && loaded && !searchingOlder,
   };
 };
+
+function RunDetail({ opened }: { readonly opened: Opened }) {
+  const { run, view } = opened;
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-2 text-xs text-muted-foreground">
+      <Badge tone={view.tone}>{view.label}</Badge>
+      {view.detail}
+      {run.startedAt === undefined ? null : (
+        <span>
+          Started <Time at={run.startedAt} />
+        </span>
+      )}
+      {run.exitedAt == null ? null : (
+        <span>
+          Ended <Time at={run.exitedAt} />
+        </span>
+      )}
+    </div>
+  );
+}
 
 interface Cleared {
   readonly stream: number;
@@ -503,6 +654,127 @@ export const afterCleared = <T,>(
     ? items
     : items.filter((item) => last(item) > cleared.seq);
 
+function PinToggle({ unit }: { readonly unit: Schemas["Unit"] }) {
+  const [pinned, toggle] = useConsolePin(unit);
+  return (
+    <ViewToggle
+      pressed={pinned}
+      label={pinned ? "Unpin from overview" : "Pin to overview"}
+      onToggle={toggle}
+    >
+      <Pin className={pinned ? "text-warning-foreground" : undefined} />
+    </ViewToggle>
+  );
+}
+
+/** Mount only when console.read is granted. The full tab owns past runs and scrollback. */
+export function ConsolePreview({
+  org,
+  unit,
+}: {
+  readonly org: string;
+  readonly unit: Schemas["Unit"];
+}) {
+  const { lines, holes, status, notice, send } = useConsole(unit.id);
+  const [follow, setFollow] = useState(true);
+  const [asked, setAsked] = useState<number | null>(null);
+  const look = useLogLook();
+  const canType = consoleOf(unit).canType;
+  const message = consoleNotice(status, notice);
+  const recent = lines.length > 100 ? lines.slice(-100) : lines;
+  const from = recent === lines ? undefined : recent[0]?.seq;
+  return (
+    <Card className="min-w-0 overflow-hidden">
+      <HeaderBar className="justify-between gap-1 pr-2 max-md:pr-2">
+        <h2 aria-label={consoleOf(unit).label} className="min-w-0 flex-1 text-sm font-medium">
+          <Link
+            to={paths.server(org, unit.id, "console")}
+            aria-label={consoleOf(unit).expand}
+            data-compact-control="toolbar"
+            className="group flex h-8 items-center gap-2 rounded-md focus-ring-inset hover:text-brand"
+          >
+            <SquareTerminal aria-hidden className="size-4 text-muted-foreground" />
+            {consoleOf(unit).label}
+            <Maximize2
+              aria-hidden
+              className="size-3.5 text-muted-foreground group-hover:text-current"
+            />
+          </Link>
+        </h2>
+        <div className="flex toolbar-icons">
+          <LogToggles look={look} />
+          <PinToggle unit={unit} />
+        </div>
+      </HeaderBar>
+      {message === null ? null : (
+        <div role="status" className="px-3 py-1 text-xs text-warning-foreground">
+          {message}
+        </div>
+      )}
+      <Output
+        compact
+        lines={recent}
+        holes={from === undefined ? holes : holes.filter((hole) => hole.to >= from)}
+        runs={NO_RUNS}
+        connecting={status.kind === "connecting"}
+        follow={follow}
+        onFollow={setFollow}
+        wrap={look.wrap}
+        stamps={look.stamps}
+        lastRun={null}
+      />
+      {canType ? (
+        <CommandBar
+          key={unit.id}
+          unit={unit.id}
+          live={status.kind === "live"}
+          running={isActive(unit.observedState)}
+          send={send}
+          onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
+        />
+      ) : null}
+      <Announcements lines={lines} asked={asked} status={status} />
+    </Card>
+  );
+}
+
+export const consoleNotice = (status: ConsoleStatus, notice: string | null, missing = false) => {
+  if (status.kind === "closed") return CLOSED[status.reason];
+  if (status.kind === "retrying") return `Reconnecting (attempt ${status.attempt})`;
+  if (notice !== null) return notice;
+  return missing ? "No saved logs found for that crash." : null;
+};
+
+const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean) => {
+  const isMobile = useIsMobile();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [composerFocused, setComposerFocused] = useState(false);
+  const activeComposerFocus = isMobile && canType && composerFocused && live;
+  const keyboard = useMobileKeyboard(isMobile, containerRef, activeComposerFocus);
+  const accessoryVisible = activeComposerFocus && !keyboard.dismissed;
+  const recipes = useQuery({
+    ...recipesQuery,
+    enabled: isMobile && canType && unit.kind === "game" && unit.recipeId !== null,
+    retry: false,
+  });
+  const chips = isMobile && canType ? chipsForRecipe(unit, recipes.data?.recipes) : NO_CHIPS;
+  const mobileStyle =
+    keyboard.inset > 0
+      ? { paddingBottom: `${keyboard.inset}px` }
+      : canType && !live
+        ? { paddingBottom: "env(safe-area-inset-bottom, 0px)" }
+        : undefined;
+  return {
+    isMobile,
+    containerRef,
+    setComposerFocused,
+    keyboard,
+    accessoryVisible,
+    chips,
+    mobileStyle,
+  };
+};
+
 export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const { lines, holes, stream, status, notice, send } = useConsole(unit.id);
   const [follow, setFollow] = useState(true);
@@ -513,49 +785,123 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const shownHoles = afterCleared(holes, (hole) => hole.to, stream, cleared);
   const connecting = status.kind === "connecting";
   const history = useRuns(unit.id);
-  const logs = useRunLogs(history, !running && shown.length === 0 && !connecting);
-  const offered = logs.offered;
+  const logs = useRunLogs(history);
+  const offered = running ? undefined : logs.past.find((each) => each.run.hasLogs);
   const look = useLogLook();
+  const search = useLogSearch(logs.opened === null ? shown : []);
+  const [pinned, togglePin] = useConsolePin(unit);
+  const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
+  const message = consoleNotice(status, notice, logs.missing);
+  const canType = consoleOf(unit).canType;
+  const {
+    isMobile,
+    containerRef,
+    setComposerFocused,
+    keyboard,
+    accessoryVisible,
+    chips,
+    mobileStyle,
+  } = useConsoleLayout(unit, canType, logs.opened === null);
+  const followLive = () => {
+    search.change(null);
+    setFollow(true);
+    logs.close();
+  };
+  const content = (
+    <>
+      {logs.opened !== null ? (
+        <SavedLogs
+          key={logs.opened.run.id}
+          unit={unit.id}
+          run={logs.opened.run.id}
+          detail={<RunDetail opened={logs.opened} />}
+        >
+          <Button size="toolbar" variant="outline" onClick={followLive}>
+            <Icon name="chevronLeft" /> {running ? "Live" : "Latest"}
+          </Button>
+          {picker}
+        </SavedLogs>
+      ) : (
+        <>
+          <LogTools
+            look={look}
+            lines={shown}
+            search={search}
+            live={{
+              follow,
+              onFollow: setFollow,
+              pinned,
+              togglePin,
+              onClear: () => {
+                const last = lines.at(-1)?.seq ?? holes.at(-1)?.to;
+                setCleared(last === undefined ? null : { stream, seq: last });
+                search.change(null);
+                setFollow(true);
+              },
+            }}
+          >
+            {picker}
+          </LogTools>
+          {message === null ? null : (
+            <p role="status" className="px-3 py-1 text-xs wrap-anywhere text-warning-foreground">
+              {message}
+            </p>
+          )}
+          <Output
+            key={stream}
+            search={search}
+            lines={shown}
+            holes={shownHoles}
+            connecting={connecting}
+            follow={follow}
+            onFollow={setFollow}
+            runs={history.runs}
+            wrap={look.wrap}
+            stamps={look.stamps}
+            anchorNone={isMobile}
+            lastRun={
+              offered === undefined
+                ? null
+                : { latest: offered === logs.past[0], onOpen: () => logs.open(offered) }
+            }
+          />
+          <Announcements lines={lines} asked={asked} status={status} />
+        </>
+      )}
+      {canType ? (
+        <div hidden={logs.opened !== null} className="shrink-0">
+          <CommandBar
+            key={unit.id}
+            unit={unit.id}
+            live={status.kind === "live"}
+            running={running}
+            send={send}
+            onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
+            mobile={isMobile}
+            keyboardInset={keyboard.inset}
+            showAccessory={accessoryVisible}
+            chips={chips}
+            onFocusChange={setComposerFocused}
+            onInteract={keyboard.clearDismissed}
+          />
+        </div>
+      ) : null}
+    </>
+  );
+  if (isMobile) {
+    return (
+      <div
+        ref={containerRef}
+        data-slot="console-mobile"
+        style={mobileStyle}
+        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+      >
+        {content}
+      </div>
+    );
+  }
   return (
-    <Card className="overflow-hidden">
-      <Header
-        view={viewOf(status, running)}
-        notice={notice}
-        pastRuns={
-          logs.past.length === 0 ? null : <PastRunsMenu runs={logs.past} onOpen={logs.open} />
-        }
-        toggles={<LogToggles look={look} />}
-        follow={follow}
-        onFollow={setFollow}
-        onClear={() => {
-          const last = lines.at(-1)?.seq ?? holes.at(-1)?.to;
-          setCleared(last === undefined ? null : { stream, seq: last });
-        }}
-      />
-      <Output
-        lines={shown}
-        holes={shownHoles}
-        connecting={connecting}
-        follow={follow}
-        onFollow={setFollow}
-        runs={history.runs}
-        wrap={look.wrap}
-        stamps={look.stamps}
-        lastRun={
-          offered === undefined
-            ? null
-            : { latest: offered === logs.past[0], onOpen: () => logs.open(offered) }
-        }
-      />
-      <CommandBar
-        unit={unit.id}
-        live={status.kind === "live"}
-        running={running}
-        send={send}
-        onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
-      />
-      <Announcements lines={lines} asked={asked} status={status} />
-      <PastRunSheet unit={unit.id} opened={logs.opened} onClose={logs.close} />
-    </Card>
+    // Use part of Page’s bottom padding for the log, retaining a small gutter.
+    <Card className="-mb-7 h-0 min-h-72 grow overflow-hidden">{content}</Card>
   );
 }

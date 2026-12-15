@@ -294,6 +294,12 @@ export const OperationStep = Schema.Struct({
   tag: Schema.String,
   state: StepState,
   attempts: Count,
+  hasLogs: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "Whether the caller can read a non-empty log for this attempt from the operation's /log endpoint.",
+    }),
+  ),
   startedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   finishedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }).annotate({ identifier: "OperationStep" });

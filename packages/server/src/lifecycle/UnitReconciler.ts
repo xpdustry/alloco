@@ -1148,7 +1148,9 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
 
   /** Runs `effect` with the unit's loop stopped (interrupting any pass), then resumes the loop. */
   const quiesced = <A, E, R>(unitId: Ids.UnitId, effect: Effect.Effect<A, E, R>) =>
-    Effect.andThen(FiberMap.remove(loops, unitId), effect).pipe(Effect.ensuring(wake(unitId)));
+    Effect.andThen(FiberMap.remove(loops, unitId), unitLocks.withKey(unitId, effect)).pipe(
+      Effect.ensuring(wake(unitId)),
+    );
 
   const runningContainer = (unitId: Ids.UnitId) =>
     Effect.map(inspect(unitId), (seen) =>
@@ -1334,21 +1336,18 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     // person's start.
     return yield* quiesced(
       unitId,
-      unitLocks.withKey(
-        unitId,
-        Effect.gen(function* () {
-          yield* starter.preflight(unitId);
-          const admitted = yield* authorizer.run(
-            principal,
-            "power.start",
-            { unit: unitId },
-            (proof) => admit(proof.targets.unit, { actor: actorOf(proof), operationId: null }),
-          );
-          yield* refreshView(unitId);
-          // A start leaves a running unit's run alone; otherwise it names the run it admitted.
-          return (yield* runningRun(unitId)) ?? admitted;
-        }),
-      ),
+      Effect.gen(function* () {
+        yield* starter.preflight(unitId);
+        const admitted = yield* authorizer.run(
+          principal,
+          "power.start",
+          { unit: unitId },
+          (proof) => admit(proof.targets.unit, { actor: actorOf(proof), operationId: null }),
+        );
+        yield* refreshView(unitId);
+        // A start leaves a running unit's run alone; otherwise it names the run it admitted.
+        return (yield* runningRun(unitId)) ?? admitted;
+      }),
     );
   });
 
@@ -1384,72 +1383,56 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const cancelWait: Shape["cancelWait"] = (principal, unitId) =>
     quiesced(
       unitId,
-      unitLocks.withKey(
-        unitId,
-        authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
-          startAnyway(proof.targets.unit, actorOf(proof)),
-        ),
+      authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
+        startAnyway(proof.targets.unit, actorOf(proof)),
       ),
     );
 
   const stop: Shape["stop"] = (principal, unitId) =>
     quiesced(
       unitId,
-      unitLocks.withKey(
-        unitId,
-        Effect.gen(function* () {
-          const containerId = yield* runningContainer(unitId);
-          yield* authorizer.run(principal, "power.stop", { unit: unitId }, (proof) =>
-            prepareStop(proof.targets.unit, {
-              reason: "Stopped.",
-              wanted: "stopped",
-              actor: actorOf(proof),
-              operationId: null,
-              containerId,
-            }),
-          );
-          yield* settleStop(unitId, containerId);
-        }),
-      ),
+      Effect.gen(function* () {
+        const containerId = yield* runningContainer(unitId);
+        yield* authorizer.run(principal, "power.stop", { unit: unitId }, (proof) =>
+          prepareStop(proof.targets.unit, {
+            reason: "Stopped.",
+            wanted: "stopped",
+            actor: actorOf(proof),
+            operationId: null,
+            containerId,
+          }),
+        );
+        yield* settleStop(unitId, containerId);
+      }),
     );
 
   const restart: Shape["restart"] = (principal, unitId) =>
     quiesced(
       unitId,
-      unitLocks.withKey(
-        unitId,
-        Effect.gen(function* () {
-          const containerId = yield* runningContainer(unitId);
-          const actor = yield* authorizer.run(
-            principal,
-            "power.restart",
-            { unit: unitId },
-            (proof) =>
-              // Record wanted `running` before stopping, so a crash between the stop and the start
-              // leaves the unit to be started again.
-              Effect.map(
-                prepareStop(proof.targets.unit, {
-                  reason: "Restarting.",
-                  wanted: "running",
-                  actor: actorOf(proof),
-                  operationId: null,
-                  containerId,
-                }),
-                (mutation) => ({ ...mutation, result: actorOf(proof) }),
-              ),
-          );
-          yield* settleStop(unitId, containerId);
-          const started = yield* startNow(unitId, { actor, operationId: null });
-          return started._tag === "started" ? started.runId : yield* runningRun(unitId);
-        }),
-      ),
+      Effect.gen(function* () {
+        const containerId = yield* runningContainer(unitId);
+        const actor = yield* authorizer.run(principal, "power.restart", { unit: unitId }, (proof) =>
+          // Record wanted `running` before stopping, so a crash between the stop and the start
+          // leaves the unit to be started again.
+          Effect.map(
+            prepareStop(proof.targets.unit, {
+              reason: "Restarting.",
+              wanted: "running",
+              actor: actorOf(proof),
+              operationId: null,
+              containerId,
+            }),
+            (mutation) => ({ ...mutation, result: actorOf(proof) }),
+          ),
+        );
+        yield* settleStop(unitId, containerId);
+        const started = yield* startNow(unitId, { actor, operationId: null });
+        return started._tag === "started" ? started.runId : yield* runningRun(unitId);
+      }),
     );
 
   const startFor: Shape["startFor"] = (unitId, by) =>
-    quiesced(
-      unitId,
-      unitLocks.withKey(unitId, startNow(unitId, { actor: SYSTEM, operationId: by.operationId })),
-    );
+    quiesced(unitId, startNow(unitId, { actor: SYSTEM, operationId: by.operationId }));
 
   const containerNow = (unitId: Ids.UnitId) =>
     inspectUnitContainer(engine, unitId).pipe(Effect.map(Option.getOrNull));
@@ -1530,22 +1513,19 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const stopFor: Shape["stopFor"] = (unitId, by) =>
     quiesced(
       unitId,
-      unitLocks.withKey(
-        unitId,
-        Effect.gen(function* () {
-          const containerId = yield* runningContainer(unitId);
-          yield* authorizer.runSystem("stop", "power.stop", { unit: unitId }, () =>
-            prepareStop(unitId, {
-              reason: by.reason,
-              wanted: by.wanted ?? null,
-              actor: SYSTEM,
-              operationId: by.operationId,
-              containerId,
-            }),
-          );
-          yield* settleStop(unitId, containerId);
-        }),
-      ),
+      Effect.gen(function* () {
+        const containerId = yield* runningContainer(unitId);
+        yield* authorizer.runSystem("stop", "power.stop", { unit: unitId }, () =>
+          prepareStop(unitId, {
+            reason: by.reason,
+            wanted: by.wanted ?? null,
+            actor: SYSTEM,
+            operationId: by.operationId,
+            containerId,
+          }),
+        );
+        yield* settleStop(unitId, containerId);
+      }),
     );
 
   const restartFor: Shape["restartFor"] = (unitId, by) =>

@@ -36,6 +36,9 @@ const Main = Layer.unwrap(
     const autoLogin = yield* Config.Boolean("ALLOCO_DEV_AUTO_LOGIN").pipe(
       Config.withDefault(false),
     );
+    const seed = yield* Config.Literals(["default", "showcase"], "ALLOCO_FAKE_SEED").pipe(
+      Config.withDefault("default" as const),
+    );
     const dataDir = yield* FakeNode.tempDataDir;
     const minimumLevel = yield* Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL");
     return FakeNode.layer({
@@ -45,6 +48,7 @@ const Main = Layer.unwrap(
       origins,
       slow: Option.getOrUndefined(slow),
       autoLogin,
+      seed,
     }).pipe(Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)));
   }),
 ).pipe(Layer.provide(NodeFileSystem.layer));

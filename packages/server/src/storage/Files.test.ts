@@ -5,7 +5,6 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
@@ -13,30 +12,22 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
-import * as AccessLayer from "#access/AccessLayer.ts";
-import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Tokens } from "#access/Tokens.ts";
-import * as Registries from "#catalog/Registries.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label, objectName } from "#engine/Labels.ts";
-import * as EventBus from "#events/EventBus.ts";
-import * as FakeHost from "#host/FakeHost.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { hostGid, hostUid } from "#host/Ownership.ts";
 import * as ProjectQuota from "#host/ProjectQuota.ts";
-import * as QuotaGuard from "#host/QuotaGuard.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Failpoints } from "#store/Failpoints.ts";
-import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
-import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
@@ -44,17 +35,12 @@ import * as TestWorker from "#worker/TestWorker.ts";
 import { reserveOf } from "./DiskRoom.ts";
 import * as Files from "./Files.ts";
 import { UPLOAD_CHUNK_BYTES } from "./files/UploadChunks.ts";
-import * as FileSteps from "./files/WorkerSteps.ts";
-import * as StorageLayer from "./StorageLayer.ts";
 import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
-import * as VolumeRows from "./VolumeRows.ts";
 import * as Volumes from "./Volumes.ts";
 
-const MiB = 1024 * 1024;
-const VOLUMES = "/srv/alloco/volumes";
-const WORKER = "alloco/alloco:1";
+const { MiB, VOLUMES, WORKER } = TestFiles;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -73,12 +59,22 @@ const mountOf = (volume: Ids.VolumeId, target = "/data") => ({
   target,
 });
 
-/** Every worker succeeds, saying so on its result line as the contained worker does. */
-const quiet: Behaviour = () => ({ exitCode: 0, logs: 'alloco-result {"status":"ok"}\n' });
+const quiet: Behaviour = () => TestFiles.QUIET;
 const noopHook: BeforeWorker = () => Effect.void;
 
-const scriptedWorkers = (behaviour: Ref.Ref<Behaviour>, beforeWorker: Ref.Ref<BeforeWorker>) =>
-  TestOps.scriptedWorkers((body) =>
+interface Scene extends TestFiles.Scene {
+  readonly behaviour: Ref.Ref<Behaviour>;
+  readonly beforeWorker: Ref.Ref<BeforeWorker>;
+}
+
+/** A node with one server mounting a prepared 64 MiB volume at `/data`, its workers scripted. */
+const onNode = Effect.fn("onNode")(function* <A, E, R>(
+  test: (scene: Scene) => Effect.Effect<A, E, R>,
+  options: { readonly softQuota?: boolean } = {},
+) {
+  const behaviour = yield* Ref.make(quiet);
+  const beforeWorker = yield* Ref.make(noopHook);
+  const workers = TestOps.scriptedWorkers((body) =>
     Effect.gen(function* () {
       const command = body.Cmd ?? [];
       const hook = yield* Ref.get(beforeWorker);
@@ -87,103 +83,71 @@ const scriptedWorkers = (behaviour: Ref.Ref<Behaviour>, beforeWorker: Ref.Ref<Be
       return decide(command);
     }),
   );
+  return yield* TestFiles.onNode((scene) => test({ ...scene, behaviour, beforeWorker }), {
+    ...options,
+    workers,
+  });
+});
 
-const zone = (
-  directory: string,
-  behaviour: Ref.Ref<Behaviour>,
-  beforeWorker: Ref.Ref<BeforeWorker>,
-) =>
-  Files.layer({ volumesDir: VOLUMES, workerImage: WORKER }).pipe(
-    Layer.provideMerge(
-      TestOps.operationRunner(
-        Effect.gen(function* () {
-          const provisioner = yield* VolumeProvisioner.VolumeProvisioner;
-          const helpers = yield* FileSteps.steps;
-          return { steps: { ...provisioner.steps, ...helpers } };
-        }),
-      ),
-    ),
-    // No NodeProbe here: the seccomp guard probe passed.
-    Layer.provideMerge(QuotaGuard.settled(true)),
-    Layer.provideMerge(StorageLayer.layer({ volumesDir: VOLUMES })),
-    Layer.provideMerge(Registries.layer),
-    Layer.provideMerge(QuotaGuard.layer),
-    Layer.provideMerge(AccessLayer.layer({ passwordHash: TestAccess.CHEAP_PASSWORD_HASH })),
-    Layer.provideMerge(Secrets.layer),
-    Layer.provideMerge(KeyRing.layer({ path: TestStore.keyFile(directory) })),
-    Layer.provideMerge(TestStore.database(directory)),
-    Layer.provideMerge(EventBus.layer()),
-    Layer.provideMerge(scriptedWorkers(behaviour, beforeWorker)),
-    Layer.provideMerge(FakeHost.layer),
-  );
-
-interface Scene {
-  readonly admin: Principal;
-  readonly org: Ids.OrgId;
-  readonly unit: Ids.UnitId;
-  readonly volume: VolumeRows.VolumeRecord;
-  readonly directory: string;
-  readonly behaviour: Ref.Ref<Behaviour>;
-  readonly beforeWorker: Ref.Ref<BeforeWorker>;
-}
-
-/** A node with one server mounting a prepared 64 MiB volume at `/data`. */
-const onNode = Effect.fn("onNode")(function* <A, E, R>(
-  test: (scene: Scene) => Effect.Effect<A, E, R>,
-  options: { readonly softQuota?: boolean } = {},
+/** `unit`'s server, running with `mounts` in the container alloco recorded for it. */
+const serverRunning = Effect.fn("serverRunning")(function* (
+  unit: Ids.UnitId,
+  mounts: ReadonlyArray<ReturnType<typeof mountOf>>,
 ) {
-  const directory = yield* TestStore.dataDir;
-  const behaviour = yield* Ref.make(quiet);
-  const beforeWorker = yield* Ref.make(noopHook);
-  return yield* Effect.gen(function* () {
-    const { admin, org } = yield* TestAccess.bootstrapped;
-    const project = yield* TestAccess.project(org, "games");
-    const unit = yield* TestAccess.unit(project, "paper");
-    const commits = yield* CommitCoordinator;
-    yield* commits.commit(
-      SqlClient.SqlClient.use((sql) =>
-        Effect.as(
-          sql`UPDATE organisation SET budget_disk_bytes = ${1024 * MiB} WHERE id = ${org}`,
-          {
-            result: undefined,
-          },
-        ),
+  const engine = yield* Engine;
+  const server = yield* engine.createContainer({
+    name: objectName("test", unit),
+    kind: "server",
+    labels: { [Label.unit]: unit },
+    image: WORKER,
+    user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+    resources: { cpuMillis: 1000, memoryBytes: 512 * MiB },
+    network: { mode: "none" },
+    mounts,
+  });
+  yield* engine.startContainer(server);
+  yield* TestStore.write(
+    SqlClient.SqlClient.use(
+      (sql) => sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`,
+    ),
+  );
+  return server;
+});
+
+/** Two 60-byte saves at once into a volume with room for one: how each ended, in order. */
+const twoSavesIntoRoomForOne = Effect.fn("twoSavesIntoRoomForOne")(function* ({
+  admin,
+  unit,
+  volume,
+  directory,
+}: Scene) {
+  const files = yield* TestFiles.settling;
+  const host = yield* FakeHostControl;
+  const used = volume.capBytes - 100;
+  yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
+  yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
+  // Each save lands what it measured only after yielding: unserialized, both would pass.
+  const landsAfterYielding = (path: string) =>
+    host.interceptOnce(
+      "writeFileAt",
+      `${directory}/${path}`,
+      Effect.andThen(
+        Effect.repeat(Effect.yieldNow, { times: 10 }),
+        host.setUsage(directory, { bytesUsed: used + 60, inodesUsed: 6 }),
       ),
     );
-    const control = yield* FakeEngineControl;
-    yield* control.addImage(WORKER);
-    const host = yield* FakeHostControl;
-    if (options.softQuota === true) yield* host.setQuotaUnavailable("no project quotas");
-    const volumes = yield* Volumes.Volumes;
-    const created = yield* volumes.create(admin, project, {
-      name: "world",
-      capBytes: 64 * MiB,
-      ownerUid: 1000,
-      ownerGid: 1000,
-    });
-    const operationRunner = yield* OperationRunner;
-    const prepared = yield* VolumeProvisioner.prepare(admin, created, {
-      workerImage: WORKER,
-    });
-    yield* operationRunner.awaitOperation(prepared);
-    yield* commits.commit(
-      Effect.map(
-        VolumeMounts.attachMount({
-          unitId: unit,
-          volumeId: created.id,
-          target: "/data",
-          readOnly: false,
-          user: { uid: 1000, gid: 1000 },
-          shareGroupGid: null,
-        }),
-        (result) => ({ result }),
-      ),
-    );
-    const readDb = yield* ReadDb;
-    const volume = yield* readDb.read(VolumeRows.fetchVolume(created.id));
-    const dir = volume.allocation?.directory ?? "";
-    return yield* test({ admin, org, unit, volume, directory: dir, behaviour, beforeWorker });
-  }).pipe(TestStore.boot(zone(directory, behaviour, beforeWorker)));
+  yield* landsAfterYielding("a.bin");
+  yield* landsAfterYielding("b.bin");
+  const results = yield* Effect.all(
+    Arr.map(["/data/a.bin", "/data/b.bin"], (path) =>
+      Effect.match(files.writeFile(admin, unit, path, new Uint8Array(60)), {
+        onFailure: (error) => error._tag,
+        onSuccess: () => "ok",
+      }),
+    ),
+    { concurrency: "unbounded" },
+  );
+  return Arr.sort(results, Str.Order);
 });
 
 /** The archive workers created so far, oldest first. */
@@ -968,25 +932,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
         const engine = yield* Engine;
-        const commits = yield* CommitCoordinator;
-        const server = yield* engine.createContainer({
-          name: objectName("test", unit),
-          kind: "server",
-          labels: { [Label.unit]: unit },
-          image: WORKER,
-          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-          resources: { cpuMillis: 1000, memoryBytes: 512 * MiB },
-          network: { mode: "none" },
-          mounts: [mountOf(volume.id)],
-        });
-        yield* engine.startContainer(server);
-        yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`, {
-              result: undefined,
-            }),
-          ),
-        );
+        const server = yield* serverRunning(unit, [mountOf(volume.id)]);
         const entered = yield* Deferred.make<void>();
         yield* Ref.set(beforeWorker, (command) =>
           command[0] === "extract"
@@ -1071,25 +1017,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
         const engine = yield* Engine;
-        const commits = yield* CommitCoordinator;
-        const server = yield* engine.createContainer({
-          name: objectName("test", unit),
-          kind: "server",
-          labels: { [Label.unit]: unit },
-          image: WORKER,
-          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-          resources: { cpuMillis: 1000, memoryBytes: 512 * MiB },
-          network: { mode: "none" },
-          mounts: [mountOf(volume.id)],
-        });
-        yield* engine.startContainer(server);
-        yield* commits.commit(
-          SqlClient.SqlClient.use((sql) =>
-            Effect.as(sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`, {
-              result: undefined,
-            }),
-          ),
-        );
+        const server = yield* serverRunning(unit, [mountOf(volume.id)]);
         const seen = yield* Ref.make<ReadonlyArray<string>>([]);
         yield* Ref.set(beforeWorker, (command) =>
           Effect.flatMap(engine.inspectContainer(server), (found) =>
@@ -1152,24 +1080,10 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
               (result) => ({ result }),
             ),
           );
-          const server = yield* engine.createContainer({
-            name: objectName("test", unit),
-            kind: "server",
-            labels: { [Label.unit]: unit },
-            image: WORKER,
-            user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
-            resources: { cpuMillis: 1000, memoryBytes: 512 * MiB },
-            network: { mode: "none" },
-            mounts: [mountOf(volume.id), mountOf(extra.id, "/extra")],
-          });
-          yield* engine.startContainer(server);
-          yield* commits.commit(
-            SqlClient.SqlClient.use((sql) =>
-              Effect.as(sql`UPDATE unit SET applied_container_id = ${server} WHERE id = ${unit}`, {
-                result: undefined,
-              }),
-            ),
-          );
+          const server = yield* serverRunning(unit, [
+            mountOf(volume.id),
+            mountOf(extra.id, "/extra"),
+          ]);
           const entered = yield* Deferred.make<void>();
           const release = yield* Deferred.make<void>();
           yield* Ref.set(beforeWorker, (command) =>
@@ -1526,71 +1440,21 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
 
   it.effect("lets one of two saves that fit alone but not together land without quotas", () =>
     onNode(
-      ({ admin, unit, volume, directory }) =>
-        Effect.gen(function* () {
-          const files = yield* TestFiles.settling;
-          const host = yield* FakeHostControl;
-          const used = volume.capBytes - 100;
-          yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
-          yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
-          // Each save lands what it measured only after yielding: unserialized, both would pass.
-          const landsAfterYielding = (path: string) =>
-            host.interceptOnce(
-              "writeFileAt",
-              `${directory}/${path}`,
-              Effect.andThen(
-                Effect.repeat(Effect.yieldNow, { times: 10 }),
-                host.setUsage(directory, { bytesUsed: used + 60, inodesUsed: 6 }),
-              ),
-            );
-          yield* landsAfterYielding("a.bin");
-          yield* landsAfterYielding("b.bin");
-          const results = yield* Effect.all(
-            Arr.map(["/data/a.bin", "/data/b.bin"], (path) =>
-              Effect.match(files.writeFile(admin, unit, path, new Uint8Array(60)), {
-                onFailure: (error) => error._tag,
-                onSuccess: () => "ok",
-              }),
-            ),
-            { concurrency: "unbounded" },
-          );
-          assert.deepStrictEqual(Arr.sort(results, Str.Order), ["FilesOverDiskLimit", "ok"]);
-        }),
+      (scene) =>
+        Effect.map(twoSavesIntoRoomForOne(scene), (results) =>
+          assert.deepStrictEqual(results, ["FilesOverDiskLimit", "ok"]),
+        ),
       { softQuota: true },
     ),
   );
 
   it.effect("serializes saves into a hard-quota volume too, so two cannot share its room", () =>
-    onNode(({ admin, unit, volume, directory }) =>
+    onNode((scene) =>
       Effect.gen(function* () {
-        const files = yield* TestFiles.settling;
-        const host = yield* FakeHostControl;
-        assert.strictEqual(volume.allocation?.preparation.quota, "hard");
-        const used = volume.capBytes - 100;
-        yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
-        yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
+        assert.strictEqual(scene.volume.allocation?.preparation.quota, "hard");
         // alloco writes as root, which the kernel's quota may let past the cap: the check holds.
-        const landsAfterYielding = (path: string) =>
-          host.interceptOnce(
-            "writeFileAt",
-            `${directory}/${path}`,
-            Effect.andThen(
-              Effect.repeat(Effect.yieldNow, { times: 10 }),
-              host.setUsage(directory, { bytesUsed: used + 60, inodesUsed: 6 }),
-            ),
-          );
-        yield* landsAfterYielding("a.bin");
-        yield* landsAfterYielding("b.bin");
-        const results = yield* Effect.all(
-          Arr.map(["/data/a.bin", "/data/b.bin"], (path) =>
-            Effect.match(files.writeFile(admin, unit, path, new Uint8Array(60)), {
-              onFailure: (error) => error._tag,
-              onSuccess: () => "ok",
-            }),
-          ),
-          { concurrency: "unbounded" },
-        );
-        assert.deepStrictEqual(Arr.sort(results, Str.Order), ["FilesOverDiskLimit", "ok"]);
+        const results = yield* twoSavesIntoRoomForOne(scene);
+        assert.deepStrictEqual(results, ["FilesOverDiskLimit", "ok"]);
       }),
     ),
   );

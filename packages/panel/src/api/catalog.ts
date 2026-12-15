@@ -1,30 +1,36 @@
-import { infiniteQueryOptions, queryOptions, useQuery } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useQuery,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
 import { toast } from "../ui/Toaster.tsx";
 import { useCapability } from "./capabilities.ts";
-import { api, dropListed, read, send, useAction, type Schemas } from "./client.ts";
+import { api, dropListed, read, readQuery, send, useAction, type Schemas } from "./client.ts";
+import { readsGone } from "./gone.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based, SeenRevision } from "./seen.ts";
 
-export const orgsQuery = queryOptions({
-  queryKey: keys.orgs,
-  queryFn: ({ signal }) => read(api.GET("/v1/orgs", { signal })),
-});
+export const linkQuery = (kind: Schemas["LinkKind"], code: string) =>
+  readQuery(keys.link(kind, code), (signal) =>
+    api.GET("/v1/links/{kind}/{code}", { params: { path: { kind, code } }, signal }),
+  );
+
+export const orgsQuery = readQuery(keys.orgs, (signal) => api.GET("/v1/orgs", { signal }));
 
 export const orgQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.org(org),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/orgs/{orgId}", { params: { path: { orgId: org } }, signal })),
-  });
+  readQuery(keys.org(org), (signal) =>
+    api.GET("/v1/orgs/{orgId}", { params: { path: { orgId: org } }, signal }),
+  );
 
 export const orgUsageQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.orgUsage(org),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/orgs/{orgId}/usage", { params: { path: { orgId: org } }, signal })),
-  });
+  readQuery(keys.orgUsage(org), (signal) =>
+    api.GET("/v1/orgs/{orgId}/usage", { params: { path: { orgId: org } }, signal }),
+  );
 
 /**
  * Reads `org`'s usage only for someone with Configuration read on all of it: a friend invited to
@@ -37,11 +43,9 @@ export const useOrgUsageIfReadable = (org: string) => {
 };
 
 export const projectsQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.projects(org),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/orgs/{orgId}/projects", { params: { path: { orgId: org } }, signal })),
-  });
+  readQuery(keys.projects(org), (signal) =>
+    api.GET("/v1/orgs/{orgId}/projects", { params: { path: { orgId: org } }, signal }),
+  );
 
 /** The organisation holding a project or server scope, read outside the cache, which signing in resets. */
 export const orgOfScope = async (scope: string): Promise<string | null> => {
@@ -61,13 +65,31 @@ export const orgOfScope = async (scope: string): Promise<string | null> => {
 };
 
 export const projectQuery = (project: string) =>
-  queryOptions({
-    queryKey: keys.project(project),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/projects/{projectId}", { params: { path: { projectId: project } }, signal }),
-      ),
+  readQuery(keys.project(project), (signal) =>
+    api.GET("/v1/projects/{projectId}", { params: { path: { projectId: project } }, signal }),
+  );
+
+/** What a list last said, unless an event or a failed refresh since has put it in doubt. */
+const trusted = <T>(client: QueryClient, queryKey: QueryKey) => {
+  const state = client.getQueryState<T>(queryKey);
+  return state === undefined || state.isInvalidated || state.status !== "success"
+    ? undefined
+    : state.data;
+};
+
+/** Shows the project as the organisation's list last had it until its own read answers. */
+export const useProject = (org: string, project: string) => {
+  const client = useQueryClient();
+  return useQuery({
+    ...projectQuery(project),
+    placeholderData: () => {
+      if (readsGone(client, keys.project(project))) return undefined;
+      const list = trusted<Schemas["ProjectList"]>(client, keys.projects(org));
+      const found = list?.projects.find((each) => each.id === project);
+      return list && found && { cursor: list.cursor, project: found };
+    },
   });
+};
 
 export const useCreateProject = (org: string) =>
   useAction(
@@ -102,23 +124,34 @@ export const useRenameProject = () =>
   );
 
 export const unitsQuery = (project: string) =>
-  queryOptions({
-    queryKey: keys.units(project),
-    queryFn: ({ signal }) =>
-      read(
-        api.GET("/v1/projects/{projectId}/units", {
-          params: { path: { projectId: project } },
-          signal,
-        }),
-      ),
-  });
+  readQuery(keys.units(project), (signal) =>
+    api.GET("/v1/projects/{projectId}/units", {
+      params: { path: { projectId: project } },
+      signal,
+    }),
+  );
 
 export const unitQuery = (unit: string) =>
-  queryOptions({
-    queryKey: keys.unit(unit),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/units/{unitId}", { params: { path: { unitId: unit } }, signal })),
+  readQuery(keys.unit(unit), (signal) =>
+    api.GET("/v1/units/{unitId}", { params: { path: { unitId: unit } }, signal }),
+  );
+
+/** Shows the server as its project's list last had it until its own read answers. */
+export const useUnit = (unit: string) => {
+  const client = useQueryClient();
+  return useQuery({
+    ...unitQuery(unit),
+    placeholderData: () => {
+      if (readsGone(client, keys.unit(unit))) return undefined;
+      for (const { queryKey } of client.getQueryCache().findAll({ queryKey: roots.unitLists })) {
+        const list = trusted<Schemas["UnitList"]>(client, queryKey);
+        const found = list?.units.find((each) => each.id === unit);
+        if (list && found) return { cursor: list.cursor, unit: found };
+      }
+      return undefined;
+    },
   });
+};
 
 export const useCreateUnit = (project: string) =>
   useAction(
@@ -172,17 +205,15 @@ export const useDeleteUnit = (unit: string, leave: () => void) =>
 
 export type RecipeVerb = "install" | "update" | "reinstall";
 
-const RECIPE_PATHS = {
-  install: "/v1/units/{unitId}/actions/install",
-  update: "/v1/units/{unitId}/actions/update",
-  reinstall: "/v1/units/{unitId}/actions/reinstall",
-} as const satisfies Readonly<Record<RecipeVerb, string>>;
-
 export const useRecipeRun = (unit: string, verb: RecipeVerb) =>
-  useAction(() => send(api.POST(RECIPE_PATHS[verb], { params: { path: { unitId: unit } } })), {
-    inline: true,
-    invalidates: () => [keys.unit(unit), roots.unitLists, roots.operations],
-  });
+  useAction(
+    () =>
+      send(api.POST(`/v1/units/{unitId}/actions/${verb}`, { params: { path: { unitId: unit } } })),
+    {
+      inline: true,
+      invalidates: () => [keys.unit(unit), roots.unitLists, roots.operations],
+    },
+  );
 
 /**
  * Asks the registry for the server's image tag again; the answer says whether the digest moved.
@@ -236,15 +267,8 @@ const POWER_DONE: Readonly<Record<PowerVerb, string>> = {
   "cancel-wait": "Dependency wait cancelled",
 };
 
-const POWER_PATHS = {
-  start: "/v1/units/{unitId}/actions/start",
-  stop: "/v1/units/{unitId}/actions/stop",
-  restart: "/v1/units/{unitId}/actions/restart",
-  "cancel-wait": "/v1/units/{unitId}/actions/cancel-wait",
-} as const satisfies Readonly<Record<PowerVerb, string>>;
-
 const power = (unit: string, verb: PowerVerb) =>
-  send(api.POST(POWER_PATHS[verb], { params: { path: { unitId: unit } } }));
+  send(api.POST(`/v1/units/{unitId}/actions/${verb}`, { params: { path: { unitId: unit } } }));
 
 export const stopUnit = (unit: string) => power(unit, "stop");
 
@@ -309,11 +333,9 @@ export const unitRunsQuery = (unit: string) =>
   });
 
 export const portsQuery = (unit: string) =>
-  queryOptions({
-    queryKey: keys.ports(unit),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/units/{unitId}/ports", { params: { path: { unitId: unit } }, signal })),
-  });
+  readQuery(keys.ports(unit), (signal) =>
+    api.GET("/v1/units/{unitId}/ports", { params: { path: { unitId: unit } }, signal }),
+  );
 
 export const useAddPort = (unit: string) =>
   useAction(
@@ -338,15 +360,10 @@ export const useRemovePort = (unit: string) =>
     { success: "Port removed", invalidates: () => [keys.ports(unit), keys.domains(unit)] },
   );
 
-export const recipesQuery = queryOptions({
-  queryKey: keys.recipes,
-  queryFn: ({ signal }) => read(api.GET("/v1/recipes", { signal })),
-});
+export const recipesQuery = readQuery(keys.recipes, (signal) => api.GET("/v1/recipes", { signal }));
 
 /** The recipes `org`'s new servers may run. */
 export const orgRecipesQuery = (org: string) =>
-  queryOptions({
-    queryKey: keys.orgRecipes(org),
-    queryFn: ({ signal }) =>
-      read(api.GET("/v1/recipes", { params: { query: { organisationId: org } }, signal })),
-  });
+  readQuery(keys.orgRecipes(org), (signal) =>
+    api.GET("/v1/recipes", { params: { query: { organisationId: org } }, signal }),
+  );

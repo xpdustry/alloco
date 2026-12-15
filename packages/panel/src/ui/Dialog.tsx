@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 
+import { BottomSheet, SheetBody, usePhoneSheet } from "./BottomSheet.tsx";
 import { ScrollArea } from "./ScrollArea.tsx";
 import {
   Dialog as Root,
@@ -49,7 +50,7 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
       className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
     >
       <SheetHeader className="border-b pr-12">
-        <SheetTitle className="break-words">{title}</SheetTitle>
+        <SheetTitle className="wrap-anywhere">{title}</SheetTitle>
         {description === undefined ? null : (
           <SheetDescription className="wrap-anywhere">{description}</SheetDescription>
         )}
@@ -58,7 +59,9 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <SheetFooter className="flex-row flex-wrap justify-end border-t">{footer}</SheetFooter>
+        <SheetFooter className="flex-row flex-wrap justify-end border-t pointer-coarse:[&_button]:min-h-10">
+          {footer}
+        </SheetFooter>
       )}
     </SheetContent>
   );
@@ -69,10 +72,10 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
     <DialogContent
       {...useInitialFocus()}
       showCloseButton={dismissible !== false}
-      className={`flex max-h-11/12 flex-col ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
+      className={`flex max-h-11/12 flex-col max-md:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
       <DialogHeader className="pr-8">
-        <DialogTitle className="leading-snug break-words">{title}</DialogTitle>
+        <DialogTitle className="leading-snug wrap-anywhere">{title}</DialogTitle>
         {description === undefined ? null : (
           <DialogDescription className="wrap-anywhere">{description}</DialogDescription>
         )}
@@ -81,7 +84,9 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <DialogFooter className="flex-wrap sm:items-center">{footer}</DialogFooter>
+        <DialogFooter className="flex-wrap sm:items-center pointer-coarse:[&_button]:min-h-10">
+          {footer}
+        </DialogFooter>
       )}
     </DialogContent>
   );
@@ -89,6 +94,21 @@ function Modal({ title, description, children, footer, dismissible, side }: Dial
 
 export function Dialog(props: DialogProps) {
   const { open, onClose, side = "center", dismissible = true } = props;
+  const { phone } = usePhoneSheet(open);
+  if (phone && side !== "right") {
+    return (
+      <BottomSheet open={open} title={props.title} onClose={onClose} dismissible={dismissible}>
+        <SheetBody description={props.description} footerless={props.footer == null}>
+          {props.children}
+        </SheetBody>
+        {props.footer == null ? null : (
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 pt-3 phone-sheet-bottom [&_button]:min-h-11">
+            {props.footer}
+          </div>
+        )}
+      </BottomSheet>
+    );
+  }
   const onOpenChange = (next: boolean) => {
     if (!next && dismissible) onClose();
   };

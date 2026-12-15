@@ -750,6 +750,377 @@
         }
       }
     },
+    "/v1/me/pairings/preview": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "auth.previewPairing",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "PairingPreview",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequestsEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingCode"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/me/pairings/approve": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "auth.approvePairing",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "AgentToken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentToken"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequestsEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingApproval"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/me/pairings/deny": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "auth.denyPairing",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequestsEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingCode"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/auth/bootstrap": {
       "post": {
         "tags": [
@@ -1189,6 +1560,234 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/InviteSignUp"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/auth/pairings": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "auth.startPairing",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "201": {
+            "description": "Show `code` to the person; keep `pollKey` private.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TooManyRequestsEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingStart"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/auth/pairings/claim": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "auth.claimPairing",
+        "parameters": [],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Anything but `pending` is answered once; the pairing is then gone.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PairingOutcome"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PairingClaim"
               }
             }
           },
@@ -8625,6 +9224,129 @@
         }
       }
     },
+    "/v1/links/{kind}/{code}": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "catalog.resolveLink",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/LinkKind"
+            },
+            "required": true
+          },
+          {
+            "name": "code",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/LinkCode"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LinkTarget"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/resources/{resourceId}/parent": {
       "get": {
         "tags": [
@@ -12784,6 +13506,22 @@
               "$ref": "#/components/schemas/Place"
             },
             "required": true
+          },
+          {
+            "name": "category",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/HistoryCategory"
+            },
+            "required": false
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/HistorySearch"
+            },
+            "required": false
           },
           {
             "name": "before",
@@ -26987,6 +27725,13 @@
             "items": {
               "$ref": "#/components/schemas/Domain"
             }
+          },
+          "routedPortIds": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PortId"
+            },
+            "description": "Ports of this unit targeted by HTTP path routes, including routes on domains owned by other units. Older nodes omit this field."
           }
         },
         "required": [
@@ -27703,6 +28448,26 @@
         "additionalProperties": false,
         "description": "Who `actor` names, as people read it: a person's username, or a token's name with its owner's username in `ownerName`."
       },
+      "HistorySearch": {
+        "type": "string",
+        "pattern": "\\S",
+        "maxLength": 128,
+        "description": "Match an actor, project, server, event or recorded detail before pagination."
+      },
+      "HistoryCategory": {
+        "type": "string",
+        "enum": [
+          "servers",
+          "failures",
+          "projects",
+          "domains",
+          "access",
+          "commands",
+          "storage",
+          "system"
+        ],
+        "description": "Filter events by type. Server events include failures and warnings."
+      },
       "Operation": {
         "type": "object",
         "properties": {
@@ -27810,6 +28575,10 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "hasLogs": {
+            "type": "boolean",
+            "description": "Whether the caller can read a non-empty log for this attempt from the operation's /log endpoint."
           },
           "startedAt": {
             "anyOf": [
@@ -29475,6 +30244,45 @@
         "type": "string",
         "pattern": "^rng_[0-7][0-9a-hjkmnp-tv-z]{25}$"
       },
+      "LinkTarget": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              {
+                "$ref": "#/components/schemas/UnitId"
+              }
+            ]
+          },
+          "organisationId": {
+            "$ref": "#/components/schemas/OrgId"
+          }
+        },
+        "required": [
+          "id",
+          "organisationId"
+        ],
+        "additionalProperties": false,
+        "description": "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404."
+      },
+      "LinkCode": {
+        "type": "string",
+        "pattern": "^[0-9a-hjkmnp-tv-z]{10}$"
+      },
+      "LinkKind": {
+        "type": "string",
+        "enum": [
+          "org",
+          "project",
+          "unit"
+        ]
+      },
       "RecipeId": {
         "type": "string",
         "pattern": "^rcp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
@@ -30666,6 +31474,10 @@
       "UnitRuntime": {
         "type": "object",
         "properties": {
+          "console": {
+            "type": "boolean",
+            "description": "Whether the running container was started with standard input open. Independent of pending edits and permission to send commands. Omitted when unknown."
+          },
           "cause": {
             "anyOf": [
               {
@@ -30849,7 +31661,7 @@
             "$ref": "#/components/schemas/VolumeId"
           },
           "volumeName": {
-            "$ref": "#/components/schemas/Name_1"
+            "$ref": "#/components/schemas/Name_2"
           },
           "target": {
             "type": "string",
@@ -30867,7 +31679,7 @@
         "additionalProperties": false,
         "description": "A volume of the server's own project, mounted at `target`."
       },
-      "Name_1": {
+      "Name_2": {
         "type": "string",
         "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
         "minLength": 1,
@@ -32112,6 +32924,14 @@
           "scope": {
             "$ref": "#/components/schemas/Scope"
           },
+          "additionalScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "maxItems": 19,
+            "description": "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none."
+          },
           "createdBy": {
             "$ref": "#/components/schemas/PersonId"
           },
@@ -32149,6 +32969,14 @@
           "scope": {
             "$ref": "#/components/schemas/Scope"
           },
+          "additionalScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "maxItems": 19,
+            "description": "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none."
+          },
           "roleId": {
             "$ref": "#/components/schemas/RoleId"
           }
@@ -32157,8 +32985,7 @@
           "scope",
           "roleId"
         ],
-        "additionalProperties": false,
-        "description": "On `node` the role is one of the node's: a built-in one or the node's own. Whoever creates the invite must hold every right the role carries, when it is created and still when it is taken."
+        "additionalProperties": false
       },
       "InviteList": {
         "type": "object",
@@ -32668,6 +33495,161 @@
         ],
         "additionalProperties": false
       },
+      "PairingOutcome": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "pending"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "denied"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string",
+                "enum": [
+                  "approved"
+                ]
+              },
+              "created": {
+                "$ref": "#/components/schemas/AgentTokenCreated"
+              }
+            },
+            "required": [
+              "status",
+              "created"
+            ],
+            "additionalProperties": false
+          }
+        ],
+        "description": "Anything but `pending` is answered once; the pairing is then gone."
+      },
+      "PairingClaim": {
+        "type": "object",
+        "properties": {
+          "pollKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The private key that collects the token. Never show it or put it in a URL."
+          }
+        },
+        "required": [
+          "pollKey"
+        ],
+        "additionalProperties": false
+      },
+      "TooManyRequestsEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "retryAfterSeconds": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991,
+            "description": "Also sent as the `Retry-After` header."
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://alloco.dev/problems/too-many-requests"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              429
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Too many failed attempts"
+            ]
+          }
+        },
+        "required": [
+          "retryAfterSeconds",
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "PairingStarted": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "The short code the CLI shows. Case, spaces and dashes do not matter."
+          },
+          "pollKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "The private key that collects the token. Never show it or put it in a URL."
+          },
+          "expiresAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "pollKey",
+          "expiresAt"
+        ],
+        "additionalProperties": false,
+        "description": "Show `code` to the person; keep `pollKey` private."
+      },
+      "PairingStart": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name_1"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      },
+      "Name_1": {
+        "type": "string",
+        "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+        "minLength": 1,
+        "maxLength": 64,
+        "description": "What asks for a token; suggested as the token's name."
+      },
       "InviteSignUp": {
         "type": "object",
         "properties": {
@@ -32722,6 +33704,28 @@
             ],
             "description": "The place's human path, such as `org / project / server`; `null` for the node, or once the place is gone."
           },
+          "additionalScopes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Scope"
+            },
+            "maxItems": 19,
+            "description": "The other projects and servers the invite joins, beside `scope`, with the same role; absent when there are none."
+          },
+          "additionalScopeNames": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "The human path of each of `additionalScopes`, in the same order."
+          },
           "expiresAt": {
             "type": "string"
           }
@@ -32735,46 +33739,6 @@
         ],
         "additionalProperties": false,
         "description": "What the holder of an invite link is about to join."
-      },
-      "TooManyRequestsEncoded": {
-        "type": "object",
-        "properties": {
-          "detail": {
-            "type": "string"
-          },
-          "instance": {
-            "type": "string"
-          },
-          "retryAfterSeconds": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991,
-            "description": "Also sent as the `Retry-After` header."
-          },
-          "type": {
-            "type": "string",
-            "enum": [
-              "https://alloco.dev/problems/too-many-requests"
-            ]
-          },
-          "status": {
-            "type": "number",
-            "enum": [
-              429
-            ]
-          },
-          "title": {
-            "type": "string",
-            "enum": [
-              "Too many failed attempts"
-            ]
-          }
-        },
-        "required": [
-          "retryAfterSeconds",
-          "type"
-        ],
-        "additionalProperties": false
       },
       "SignedIn": {
         "type": "object",
@@ -32867,6 +33831,73 @@
         ],
         "additionalProperties": false,
         "description": "Spends the node's one-use bootstrap code on its admin and first organisation."
+      },
+      "PairingCode": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "The short code the CLI shows. Case, spaces and dashes do not matter."
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "additionalProperties": false
+      },
+      "PairingApproval": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "description": "The short code the CLI shows. Case, spaces and dashes do not matter."
+          },
+          "token": {
+            "$ref": "#/components/schemas/TokenMint"
+          }
+        },
+        "required": [
+          "code",
+          "token"
+        ],
+        "additionalProperties": false,
+        "description": "Mints `token` for the CLI showing `code`. The secret goes to the CLI only."
+      },
+      "PairingPreview": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The IP address that asked."
+          },
+          "requestedAt": {
+            "type": "string"
+          },
+          "expiresAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "address",
+          "requestedAt",
+          "expiresAt"
+        ],
+        "additionalProperties": false
       },
       "InviteCode": {
         "type": "object",

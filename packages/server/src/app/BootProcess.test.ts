@@ -246,7 +246,7 @@ describe("the bundled node, run as the image runs it", () => {
       const last = rolling.output().trimEnd().split("\n").at(-1) ?? "";
       const refused = yield* decodeRefusal(last);
       assert.include(refused.annotations.reason, "update upd-boot is rolling back");
-      assert.include(refused.annotations.reason, "alloco update run");
+      assert.include(refused.annotations.reason, "alloco update resume");
       const kept = yield* fs.readFileString(`${rolling.dataDir}/log/alloco.log`);
       assert.include(kept, last, "the refusal is in the node's own log too");
     }).pipe(Effect.scoped, Effect.provide(platform)),

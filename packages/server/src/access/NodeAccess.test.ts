@@ -260,9 +260,10 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
             [watch.organisationId, watch.builtIn, watch.levels],
             [null, false, levels({ power: "read", network: "read", node: "read" })],
           );
-          assert.deepStrictEqual(TestAccess.since(before, after), [
+          assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
             `rights.changed:${watch.id}`,
             `rights.changed:${watch.id}`,
+            "history.appended",
           ]);
           assert.deepStrictEqual(
             beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
@@ -337,9 +338,10 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           [granted.scope, granted.roleId, granted.person.id],
           [NODE, Access.NODE_VIEWER_ROLE_ID, kim.id],
         );
-        assert.deepStrictEqual(TestAccess.since(before, afterGrant), [
+        assert.deepStrictEqual(TestAccess.accessChanges(before, afterGrant), [
           `rights.changed:${granted.id}`,
           `rights.changed:${granted.id}`,
+          "history.appended",
         ]);
         assert.strictEqual(twice, "Conflict already_exists", "one role per person on the node");
         assert.strictEqual(promotedBySam, "GrantCeilingExceeded");
@@ -705,8 +707,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
         assert.deepStrictEqual(replaced.grants, [
           { scope: orgScope, category: "config", level: "write" },
         ]);
-        assert.deepStrictEqual(TestAccess.since(before, after), [
+        assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
           `rights.changed:${minted.token.id}`,
+          "history.appended",
         ]);
         assert.strictEqual(widened, "GrantCeilingExceeded");
         assert.deepStrictEqual(nodeWide.token.grants, [

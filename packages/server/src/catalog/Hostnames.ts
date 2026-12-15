@@ -46,8 +46,7 @@ export const check = (input: string): Checked => {
   return { hostname, wildcard };
 };
 
-export const within = (hostname: string, zone: string): boolean =>
-  hostname === zone || Str.endsWith(`.${zone}`)(hostname);
+export const withoutWildcard = (hostname: string) => hostname.replace(/^\*\./u, "");
 
 /** `name`, then each name above it, down to its top-level domain. */
 export const ancestry = (name: string): ReadonlyArray<string> => {

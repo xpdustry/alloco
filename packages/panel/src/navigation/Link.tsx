@@ -1,5 +1,6 @@
 import type { ComponentProps, MouseEvent } from "react";
 
+import { panelHref } from "./links.ts";
 import { navigate } from "./router.ts";
 
 const opensElsewhere = (event: MouseEvent) =>
@@ -13,7 +14,7 @@ export function Link({
 }: Omit<ComponentProps<"a">, "href"> & { readonly to: string }) {
   return (
     <a
-      href={to}
+      href={panelHref(to)}
       onClick={(event) => {
         onClick?.(event);
         if (event.defaultPrevented || opensElsewhere(event)) return;

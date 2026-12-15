@@ -5,45 +5,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { typed } from "../test/dom.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { RenameServerDialog } from "./RenameServerDialog.tsx";
 
-const unit = (name: string, revision: number): Schemas["Unit"] => ({
-  id: "unt_1",
-  projectId: "prj_1",
-  name,
-  kind: "game",
-  recipeId: null,
-  bridgeIp: "10.42.1.2",
-  limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
-  wantedState: "running",
-  observedState: "running",
-  runtime: {
-    cause: null,
-    runId: null,
-    observedAt: null,
-    startedAt: null,
-    ready: false,
-    readyAt: null,
-    readinessProbe: null,
-  },
-  setup: null,
-  config: {
-    process: null,
-    pinnedRecipeRevisionId: null,
-    mounts: [],
-    pendingRestart: false,
-    pendingRestartReasons: [],
-    restartNotes: [],
-  },
-  startsAfter: [],
-  revision,
-  createdAt: "2026-11-23T00:00:00Z",
-});
-
-const typed = (input: HTMLInputElement, value: string) => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-};
+const unit = (name: string, revision: number): Schemas["Unit"] =>
+  testUnit({
+    name,
+    config: {},
+    revision,
+  });
 
 describe("RenameServerDialog", () => {
   afterEach(() => {
@@ -74,7 +45,7 @@ describe("RenameServerDialog", () => {
     const input = document.body.querySelector("input");
     const form = document.body.querySelector("form");
     if (input === null || form === null) throw new Error("the dialog has no name field");
-    await act(async () => typed(input, "mine"));
+    await typed(input, "mine");
     await act(async () => form.requestSubmit());
     expect(sent).toEqual([{ name: "mine", revision: 3 }]);
     await act(async () => root.unmount());

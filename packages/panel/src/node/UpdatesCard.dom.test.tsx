@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { answerChecks, json } from "../test/dom.ts";
 import { UpdatesCard } from "./UpdatesCard.tsx";
 
 type Status = Schemas["SystemUpdateStatus"];
@@ -28,20 +29,16 @@ const IDLE: Status = {
   available: null,
 };
 
-const json = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
-
 /** A node answering the update routes from `state`, which a test moves along. */
-const node = (state: { status: Status }) => {
+const node = (state: { status: Status; offline?: boolean }) => {
   const calls: Array<string> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     calls.push(`${request.method} ${path}`);
     if (path === "/v1/checks") {
-      const body: { readonly checks: ReadonlyArray<unknown> } = await request.json();
-      const allow = { status: "allow", reason: null, missing: [], extendUrl: null };
-      return json({ cursor: "c1", decisions: body.checks.map(() => allow) });
+      return answerChecks(request, () => true);
     }
+    if (state.offline && request.method === "GET") throw new Error("Offline");
     if (path === "/v1/readyz") {
       return json({ status: "ready", version: "1.0.0", buildId: "b", checks: [], observedAt: "" });
     }
@@ -155,6 +152,40 @@ describe("UpdatesCard", () => {
     await act(async () => root.unmount());
   });
 
+  it("keeps timeout guidance over a stale idle status until the node returns", async () => {
+    const state: { status: Status; offline: boolean } = {
+      status: { ...IDLE, available: RELEASE },
+      offline: false,
+    };
+    node(state);
+    const root = await mount();
+    await until(() => hasButton("Update to 1.1.0"));
+    await act(async () => button("Update to 1.1.0").click());
+    await until(() => shown().includes("Update alloco to 1.1.0?"));
+    state.offline = true;
+    await act(async () =>
+      [...document.querySelectorAll("button")]
+        .findLast((each) => each.textContent?.trim() === "Update to 1.1.0")
+        ?.click(),
+    );
+    await until(() => shown().includes("The panel reconnects"));
+    vi.setSystemTime(Date.now() + 181_000);
+    await until(() => shown().includes("more than 3 minutes"));
+    expect(shown()).toContain("docker start alloco-updater");
+    expect(hasButton("Update to 1.1.0")).toBe(false);
+    state.status = {
+      ...state.status,
+      inProgress: false,
+      version: RELEASE.version,
+      available: null,
+      record: state.status.record && { ...state.status.record, stage: "done" },
+    };
+    state.offline = false;
+    await until(() => !shown().includes("more than 3 minutes"), 330);
+    expect(shown()).toContain("Updated");
+    await act(async () => root.unmount());
+  });
+
   it("says why a node cannot update itself, and offers no update", async () => {
     const reason =
       "This node was not installed with install.sh (no launch.json), so it cannot update itself.";
@@ -184,9 +215,34 @@ describe("UpdatesCard", () => {
       },
     });
     const root = await mount();
-    await until(() => shown().includes("interrupted before it finished"));
-    expect(shown()).toContain("alloco update run");
+    await until(() => shown().includes("update was interrupted"));
+    expect(shown()).toContain("docker exec alloco alloco update status");
+    expect(shown()).toContain("alloco update resume");
+    expect(shown()).toContain("Changes made since the update began may be lost");
+    expect(shown()).toContain("Scheduled backups are paused");
+    expect(shown()).toContain("Interrupted");
+    expect(shown()).not.toContain("Updating1.1.0");
     expect(hasButton("Update to 1.1.0")).toBe(false);
+    await act(async () => root.unmount());
+  });
+
+  it("says resuming a rollback only finishes it", async () => {
+    node({
+      status: {
+        ...IDLE,
+        needsRecovery: true,
+        record: {
+          updateId: "u0",
+          stage: "awaiting_previous",
+          targetVersion: RELEASE.version,
+          failure: null,
+          updatedAt: "2026-12-07T11:55:00.000Z",
+        },
+      },
+    });
+    const root = await mount();
+    await until(() => shown().includes("finish restoring the previous release"));
+    expect(shown()).not.toContain("may be lost");
     await act(async () => root.unmount());
   });
 

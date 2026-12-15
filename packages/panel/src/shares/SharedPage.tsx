@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -8,7 +9,7 @@ import { orgSharesQuery } from "../api/shares.ts";
 import { OrgName } from "../org/ScopeName.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -31,7 +32,7 @@ function IncomingRow({
 }) {
   return (
     <li className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
-      <span className="min-w-0 flex-1 basis-56 truncate font-medium">{share.name}</span>
+      <span className="min-w-0 flex-1 basis-56 font-medium wrap-anywhere">{share.name}</span>
       <span className="inline-flex gap-1 text-xs text-muted-foreground">
         Shared <Time at={share.createdAt} />
       </span>
@@ -51,21 +52,28 @@ function Incoming({
   const groups = bySource(incoming);
   return (
     <Card>
-      <CardHeader title="Shared with this organisation" count={activeShares(incoming).length} />
+      <CardHeader
+        title={
+          <>
+            <ArrowDownLeft aria-hidden className="size-4 text-muted-foreground" />
+            Incoming
+          </>
+        }
+        count={activeShares(incoming).length}
+      />
       {groups.length === 0 ? (
-        <EmptyState icon="link" title="Nothing shared with this organisation">
-          <span className="flex flex-col items-center gap-2">
-            Other organisations can share servers from their Access tab using this
-            organisation&apos;s ID:
-            <CopyableId id={org} what="Organisation ID" />
-          </span>
-        </EmptyState>
+        <CardBody className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
+          <p>Give another organisation this ID so they can share a server with you.</p>
+          <CopyableId id={org} what="Organisation ID" />
+        </CardBody>
       ) : (
         <>
-          <GrantNote>Servers here can start after these. Nothing else of them is shown.</GrantNote>
+          <GrantNote>
+            Your servers can wait for these servers to start. Their settings remain private.
+          </GrantNote>
           {groups.map((group) => (
             <section key={group.name} className="border-b last:border-b-0">
-              <h3 className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-4 py-2 text-xs font-medium text-muted-foreground">
+              <h3 className="flex items-center gap-2 border-b border-border/60 bg-muted/30 px-4 py-2 text-xs font-medium wrap-anywhere text-muted-foreground">
                 From {group.name}
                 <Badge tone="neutral" className="tabular-nums">
                   {group.shares.length}
@@ -100,21 +108,30 @@ function Outgoing({
   return (
     <Card>
       <CardHeader
-        title="Shared by this organisation"
+        title={
+          <>
+            <ArrowUpRight aria-hidden className="size-4 text-muted-foreground" />
+            Outgoing
+          </>
+        }
         count={live.length}
-        stack
         actions={
-          <Button size="sm" variant="outline" onClick={() => setSharing(true)}>
+          <Button
+            size="sm"
+            className="pointer-coarse:min-h-10"
+            variant="outline"
+            onClick={() => setSharing(true)}
+          >
             <Icon name="plus" />
-            Share with organisation
+            Share server
           </Button>
         }
       />
       {live.length === 0 ? (
-        <EmptyState icon="link" title="Nothing shared yet">
-          Share a server here, or from its Access tab. Other organisations can then start their
-          servers after it, while its details remain private.
-        </EmptyState>
+        <CardBody className="text-sm text-muted-foreground">
+          No servers shared yet. A share lets another organisation wait for your server to start
+          without seeing its settings.
+        </CardBody>
       ) : (
         <>
           <GrantNote>
@@ -128,7 +145,7 @@ function Outgoing({
                 className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm"
               >
                 <span className="flex min-w-0 flex-1 basis-56 flex-wrap items-center gap-x-1.5">
-                  <span className="font-medium">{share.name}</span>
+                  <span className="font-medium wrap-anywhere">{share.name}</span>
                   <span className="text-muted-foreground">with</span>
                   <OrgName org={share.receivingOrganisationId} />
                 </span>
@@ -156,10 +173,7 @@ export function SharedPage({ org }: { readonly org: string }) {
   const gate = useCapability({ action: "share.list", targets: { org } });
   const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
   return (
-    <Page
-      title="Shared"
-      description={name === undefined ? undefined : `Servers shared with or by ${name}.`}
-    >
+    <Page title="Shared servers" eyebrow={name}>
       {gate.state === "denied" ? (
         <EmptyState icon="lock" title="Only members can view this organisation's shares" />
       ) : gate.state === "failed" ? (
@@ -171,10 +185,12 @@ export function SharedPage({ org }: { readonly org: string }) {
       ) : (
         <Loaded query={shares}>
           {(overview) => (
-            <>
-              <Incoming org={org} incoming={overview.incoming} />
-              <Outgoing org={org} outgoing={overview.outgoing} />
-            </>
+            <div className="@container">
+              <div className="grid gap-2 md:gap-5 @3xl:grid-cols-2">
+                <Incoming org={org} incoming={overview.incoming} />
+                <Outgoing org={org} outgoing={overview.outgoing} />
+              </div>
+            </div>
           )}
         </Loaded>
       )}

@@ -49,19 +49,8 @@ function AccordionTrigger({ className, children, ...props }: AccordionPrimitive.
 
 function AccordionContent({ className, children, ...props }: AccordionPrimitive.Panel.Props) {
   return (
-    <AccordionPrimitive.Panel
-      data-slot="accordion-content"
-      className="h-(--accordion-panel-height) overflow-hidden transition-[height] duration-200 ease-out data-ending-style:h-0 data-starting-style:h-0 motion-reduce:transition-none"
-      {...props}
-    >
-      <div
-        className={cn(
-          "transition-[opacity,translate] duration-200 in-data-ending-style:-translate-y-1 in-data-ending-style:opacity-0 in-data-starting-style:-translate-y-1 in-data-starting-style:opacity-0 motion-reduce:transition-none",
-          className,
-        )}
-      >
-        {children}
-      </div>
+    <AccordionPrimitive.Panel data-slot="accordion-content" {...props}>
+      <div className={cn(className)}>{children}</div>
     </AccordionPrimitive.Panel>
   );
 }

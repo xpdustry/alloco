@@ -21,8 +21,8 @@ import { glyphOf, type Glyph, type Shape } from "./glyphs.ts";
 
 const LOOKS: Readonly<Record<Glyph, { readonly icon: LucideIcon; readonly tone: string }>> = {
   root: { icon: HardDrive, tone: "text-muted-foreground" },
-  folder: { icon: Folder, tone: "text-muted-foreground" },
-  folderOpen: { icon: FolderOpen, tone: "text-muted-foreground" },
+  folder: { icon: Folder, tone: "fill-brand/15 text-chart-1" },
+  folderOpen: { icon: FolderOpen, tone: "fill-brand/15 text-chart-1" },
   link: { icon: FileSymlink, tone: "text-muted-foreground" },
   config: { icon: FileBraces, tone: "text-chart-1/80" },
   code: { icon: FileCode, tone: "text-chart-2/80" },
@@ -40,11 +40,13 @@ export function EntryGlyph({
   shape,
   name,
   open = false,
+  className,
 }: {
   readonly shape: Shape;
   readonly name: string;
   readonly open?: boolean;
+  readonly className?: string;
 }) {
   const look = LOOKS[glyphOf(shape, name, open)];
-  return <look.icon aria-hidden className={cn("size-4 shrink-0", look.tone)} />;
+  return <look.icon aria-hidden className={cn("size-4 shrink-0", look.tone, className)} />;
 }

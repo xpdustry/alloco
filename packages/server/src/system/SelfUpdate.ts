@@ -33,15 +33,13 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { UpdaterUnavailable } from "./Errors.ts";
 import * as Manifest from "./Manifest.ts";
 import * as Releases from "./Releases.ts";
+import { DATA_MOUNT, LAUNCH_FILE, updaterMounts } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
 export const UPDATER_NAME = "alloco-updater";
 /** Marks the sibling this node started, carrying its update ID, so a leftover is ours to remove. */
 export const UPDATER_LABEL = "alloco.updater";
 export const MANIFEST_FILE = "update-manifest.json";
-const LAUNCH_FILE = "launch.json";
-/** Where the sibling mounts the node's data directory, as `install.sh`'s printed command does. */
-const DATA_MOUNT = "/data";
 const VERSION_LABEL = "org.opencontainers.image.version";
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 const MAX_LAUNCH_BYTES = 1024 * 1024;
@@ -80,36 +78,19 @@ interface Checked extends Releases.Release {
 
 const decodeSettings = Schema.decodeUnknownEffect(UpdateRecord.LaunchSettingsJson);
 
-const targetOf = (bind: string) => bind.split(":")[1];
-const dirname = (path: string) => path.slice(0, path.lastIndexOf("/")) || "/";
-
-/**
- * What the sibling mounts from `launch.json`: its `/data` bind and the Docker socket directory's
- * bind, with the socket path the node itself uses. Returns why not when `launch.json` lacks either.
- */
-const mountsOf = (settings: UpdateRecord.LaunchSettings) => {
-  const socket = settings.env["ALLOCO_DOCKER_SOCKET"];
-  if (socket === undefined) return "launch.json names no ALLOCO_DOCKER_SOCKET";
-  const data = settings.binds.find((bind) => targetOf(bind) === DATA_MOUNT);
-  if (data === undefined) return `launch.json binds nothing at ${DATA_MOUNT}`;
-  const docker = settings.binds.find((bind) => targetOf(bind) === dirname(socket));
-  if (docker === undefined) return `launch.json binds nothing at ${dirname(socket)}`;
-  return { socket, binds: [data, docker] };
-};
-
 /** The sibling container that runs `alloco update run` from `image`, built solely from `launch.json`. */
 export const updaterSpec = (
   settings: UpdateRecord.LaunchSettings,
   image: SelfSpec["image"],
   updateId: string,
 ): SelfSpec | string => {
-  const mounts = mountsOf(settings);
+  const mounts = updaterMounts(settings);
   if (typeof mounts === "string") return mounts;
   return {
     name: UPDATER_NAME,
     image,
     env: { ALLOCO_DOCKER_SOCKET: mounts.socket },
-    binds: mounts.binds,
+    binds: [mounts.data, mounts.docker],
     networkMode: "host",
     ...(settings.usernsMode === undefined ? {} : { usernsMode: settings.usernsMode }),
     labels: { [UPDATER_LABEL]: updateId },
@@ -175,7 +156,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     if (Option.isNone(settings)) {
       return "launch.json is unreadable, so this node cannot update itself.";
     }
-    const mounts = mountsOf(settings.value);
+    const mounts = updaterMounts(settings.value);
     if (typeof mounts === "string") return `${mounts}, so this node cannot update itself.`;
     return settings.value;
   });
@@ -296,7 +277,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     const last = dataDir === undefined ? Option.none() : yield* record(dataDir);
     if (Option.exists(last, (update) => !UpdateRecord.isFinal(update.stage))) {
       return yield* conflict("update_in_progress")(
-        "An earlier update was interrupted before finishing. Run `alloco update run` on the host to finish or roll it back.",
+        "An earlier update was interrupted before it finished. Run `alloco update status` for the command that resumes it on the host.",
       );
     }
   });

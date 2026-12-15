@@ -1,0 +1,305 @@
+/**
+ * Shared Playwright test fixture and helpers against the worker's fake node.
+ * Signs in and resolves seeded resources once per worker; fails any flow on unexpected console,
+ * page, network, or 4xx/5xx errors unless recorded in `refusals`.
+ */
+import {
+  expect,
+  test as base,
+  type APIRequestContext,
+  type APIResponse,
+  type BrowserContextOptions,
+  type Locator,
+  type Page,
+} from "@playwright/test";
+
+import { nodeOf } from "./nodes.ts";
+
+export const ADMIN = { username: "admin", password: "alloco-fake-admin" };
+
+type SessionState = NonNullable<BrowserContextOptions["storageState"]>;
+
+/**
+ * A refusal or dropped reply a flow provokes on purpose: method, exact path, and HTTP status
+ * (`0` for a dropped network reply, matching `ProblemError` status `0`).
+ */
+interface Refusal {
+  readonly method: string;
+  readonly path: string;
+  readonly status: number;
+}
+
+export const pathOf = (url: string) => (URL.canParse(url) ? new URL(url).pathname : url);
+
+/** Signed out, the identity probe answers `401`: the only refusal a flow expects. */
+const isExpectedProbe = (url: string, status: number) => status === 401 && url.endsWith("/v1/me");
+
+const expectOk = async <T>(response: Promise<APIResponse>): Promise<T> => {
+  const answer = await response;
+  expect(answer.ok(), `${answer.status()} ${answer.url()} ${await answer.text()}`).toBe(true);
+  const type = answer.headers()["content-type"] ?? "";
+  return (type.includes("json") ? await answer.json() : await answer.text()) as T;
+};
+
+type Named = { readonly id: string; readonly name: string };
+
+const pick = <T extends { readonly id: string }>(
+  items: ReadonlyArray<T>,
+  match: (item: T) => boolean,
+  what: string,
+) => {
+  const found = items.find(match);
+  if (found === undefined) throw new Error(`Missing seeded ${what}`);
+  return found;
+};
+
+const buildNode = async (api: APIRequestContext, url: string, session: SessionState) => {
+  const call = <T = void>(method: string, path: string, data?: unknown) =>
+    expectOk<T>(api.fetch(path, { method, ...(data === undefined ? {} : { data }) }));
+  const status = async (method: string, path: string, data?: unknown) =>
+    (await api.fetch(path, { method, ...(data === undefined ? {} : { data }) })).status();
+
+  const { organisations } = await call<{ readonly organisations: ReadonlyArray<Named> }>(
+    "GET",
+    "/v1/orgs",
+  );
+  const org = pick(organisations, (each) => each.name === "Fake Games", "organisation");
+  const { projects } = await call<{ readonly projects: ReadonlyArray<Named> }>(
+    "GET",
+    `/v1/orgs/${org.id}/projects`,
+  );
+  const project = pick(projects, (each) => each.name === "survival", "project");
+  const [{ units }, { volumes }, { recipes }] = await Promise.all([
+    call<{ readonly units: ReadonlyArray<Named> }>("GET", `/v1/projects/${project.id}/units`),
+    call<{ readonly volumes: ReadonlyArray<Named> }>("GET", `/v1/projects/${project.id}/volumes`),
+    call<{ readonly recipes: ReadonlyArray<{ readonly id: string }> }>("GET", "/v1/recipes"),
+  ]);
+  const server = pick(units, () => true, "server");
+  const paper = pick(units, (each) => each.name === "paper", "paper server");
+  const map = pick(units, (each) => each.name === "map", "map server");
+  const world = pick(volumes, (each) => each.name === "world", "world volume");
+  const recipe = pick(recipes, () => true, "recipe");
+
+  const wait = async (operationId: string) => {
+    await expect
+      .poll(
+        async () =>
+          (await call<{ operation: { state: string } }>("GET", `/v1/operations/${operationId}`))
+            .operation.state,
+        { timeout: 20_000 },
+      )
+      .toBe("done");
+  };
+
+  const content = (path: string) =>
+    `/v1/units/${paper.id}/files/content?path=${encodeURIComponent(path)}`;
+  const orgPath = `/o/${org.id}`;
+
+  return {
+    url,
+    session,
+    org: org.id,
+    orgName: org.name,
+    orgPath,
+    project: project.id,
+    projectPath: `${orgPath}/projects/${project.id}`,
+    server: server.id,
+    serverPath: `${orgPath}/servers/${server.id}`,
+    paper: paper.id,
+    paperPath: `${orgPath}/servers/${paper.id}`,
+    map: map.id,
+    mapPath: `${orgPath}/servers/${map.id}`,
+    world: world.id,
+    recipe: recipe.id,
+    call,
+    status,
+    wait,
+    deleteUnit: async (id: string) => {
+      const { operationId } = await call<{ operationId: string }>("DELETE", `/v1/units/${id}`);
+      await wait(operationId);
+    },
+    read: (path: string) => expectOk<string>(api.get(content(path))),
+    write: (path: string, data: string | Buffer) =>
+      expectOk(
+        api.put(content(path), {
+          data,
+          headers: { "content-type": "application/octet-stream", "if-match": "*" },
+        }),
+      ),
+    remove: async (path: string) =>
+      wait(
+        (
+          await call<{ operationId: string }>("POST", `/v1/units/${paper.id}/files/delete`, {
+            path,
+          })
+        ).operationId,
+      ),
+    /** Uploads `data` in the chunks the node asks for, as large as the editor would refuse. */
+    upload: async (path: string, data: Buffer) => {
+      const made = await call<{ id: string; chunkBytes: number }>(
+        "POST",
+        `/v1/units/${paper.id}/uploads`,
+        { path, totalBytes: data.length, ifMatch: null },
+      );
+      for (let offset = 0; offset < data.length; offset += made.chunkBytes) {
+        await expectOk(
+          api.put(`/v1/uploads/${made.id}/chunks?offset=${offset}`, {
+            data: data.subarray(offset, offset + made.chunkBytes),
+            headers: { "content-type": "application/octet-stream" },
+          }),
+        );
+      }
+      const { operationId } = await call<{ operationId: string }>(
+        "POST",
+        `/v1/uploads/${made.id}/complete`,
+      );
+      await wait(operationId);
+    },
+    unit: async () =>
+      (
+        await call<{
+          unit: {
+            revision: number;
+            limits: { cpuMillis: number; memoryMiB: number; pidsLimit: number };
+          };
+        }>("GET", `/v1/units/${paper.id}`)
+      ).unit,
+    patch: (data: unknown) => call("PATCH", `/v1/units/${paper.id}`, data),
+  };
+};
+
+export type WorkerNode = Awaited<ReturnType<typeof buildNode>>;
+
+const watchProblems = (page: Page, refusals: ReadonlyArray<Refusal>, problems: Array<string>) => {
+  const meant = (method: string, url: string, status: number) =>
+    isExpectedProbe(url, status) ||
+    refusals.some(
+      (refusal) =>
+        refusal.method === method && refusal.path === pathOf(url) && refusal.status === status,
+    );
+  page.on("console", (message) => {
+    const url = message.location().url;
+    if (message.type() !== "error" || isExpectedProbe(url, 401)) return;
+    const logged = (refusal: Refusal) =>
+      refusal.path === pathOf(url) &&
+      (refusal.status === 0
+        ? message.text().includes("ERR_FAILED")
+        : message.text().includes(`status of ${refusal.status} `));
+    if (refusals.some(logged)) return;
+    problems.push(`console: ${message.text()} (${url})`);
+  });
+  page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
+  page.on("requestfailed", (request) => {
+    const reason = request.failure()?.errorText ?? "";
+    if (reason.includes("ERR_ABORTED")) return;
+    if (reason.includes("ERR_FAILED") && meant(request.method(), request.url(), 0)) return;
+    problems.push(`request: ${request.url()} ${reason}`);
+  });
+  page.on("response", (response) => {
+    const method = response.request().method();
+    if (response.status() >= 400 && !meant(method, response.url(), response.status())) {
+      problems.push(`response: ${response.status()} ${method} ${response.url()}`);
+    }
+  });
+};
+
+export const test = base.extend<
+  { refusals: Array<Refusal>; problems: Array<string> },
+  { node: WorkerNode }
+>({
+  node: [
+    async ({ playwright }, use, workerInfo) => {
+      const url = nodeOf(workerInfo.parallelIndex).url;
+      const api = await playwright.request.newContext({
+        baseURL: url,
+        extraHTTPHeaders: { origin: url },
+      });
+      try {
+        const answer = await api.post("/v1/auth/login", { data: ADMIN });
+        expect(answer.ok(), `${answer.status()} ${await answer.text()}`).toBe(true);
+        const session = await api.storageState();
+        await use(await buildNode(api, url, session));
+      } finally {
+        await api.dispose();
+      }
+    },
+    { scope: "worker" },
+  ],
+  baseURL: async ({ node }, use) => use(node.url),
+  storageState: async ({ node }, use) => use(node.session),
+  // oxlint-disable-next-line no-empty-pattern -- Playwright reads a fixture's dependencies from this destructuring; it has none.
+  refusals: async ({}, use) => use([]),
+  problems: [
+    async ({ page, refusals }, use) => {
+      const problems: Array<string> = [];
+      watchProblems(page, refusals, problems);
+      await use(problems);
+      expect(problems).toEqual([]);
+    },
+    { auto: true },
+  ],
+});
+
+export const isCompactViewport = (page: Page) => (page.viewportSize()?.width ?? 1440) < 768;
+
+export const boxOf = async (locator: Locator) => {
+  const box = await locator.boundingBox();
+  expect(box, "expected element to have a visible bounding box").not.toBeNull();
+  return box!;
+};
+
+/** Simulates a mobile soft keyboard shrinking `window.visualViewport.height`, or restores it when `null`. */
+export const setSimulatedKeyboardHeight = async (page: Page, height: number | null) => {
+  await page.evaluate((nextHeight) => {
+    const view = window.visualViewport;
+    if (view === null) return;
+    if (nextHeight === null) Reflect.deleteProperty(view, "height");
+    else Object.defineProperty(view, "height", { value: nextHeight, configurable: true });
+    view.dispatchEvent(new Event("resize"));
+  }, height);
+};
+
+/** Intercepts matching GET replies, mutates the parsed JSON payload in place, and fulfills. */
+export const patchJson = <T>(
+  page: Page,
+  url: Parameters<Page["route"]>[0],
+  mutate: (data: T) => void,
+  options?: Parameters<Page["route"]>[2],
+) =>
+  page.route(
+    url,
+    async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const data = (await response.json()) as T;
+      mutate(data);
+      await route.fulfill({ response, json: data });
+    },
+    options,
+  );
+
+/** Holds matching requests until the returned release callback is invoked. */
+export const holdRoute = async (
+  page: Page,
+  url: Parameters<Page["route"]>[0],
+  options?: Parameters<Page["route"]>[2],
+) => {
+  const held = Promise.withResolvers<void>();
+  await page.route(
+    url,
+    async (route) => {
+      await held.promise;
+      await route.continue();
+    },
+    options,
+  );
+  return () => held.resolve();
+};
+
+/** A card's heading, whose name also holds the card's count when it shows one. */
+export const cardHeading = (page: Page, title: string) =>
+  page.getByRole("heading", { name: new RegExp(`^${title}(?: \\d+)?$`, "u") });
+
+/** A card by its heading. */
+export const card = (page: Page, title: string) =>
+  page.locator('[data-slot="card"]').filter({ has: cardHeading(page, title) });

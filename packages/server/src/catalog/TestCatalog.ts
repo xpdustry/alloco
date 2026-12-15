@@ -1,15 +1,18 @@
-import type { Ids } from "@alloco/contract";
+import type { Gateway, Ids } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import { Authorizer } from "#access/Authorizer.ts";
+import { Organisations } from "#access/Organisations.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
-import { ALLOCO_PORT, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
+import { ALLOCO_PORT, BUDGET, CHEAP_PASSWORD_HASH, bootstrapped } from "#access/TestAccess.ts";
 import * as EventBus from "#events/EventBus.ts";
 import type * as CaddySync from "#gateway/CaddySync.ts";
 import * as FakeCaddy from "#gateway/FakeCaddy.ts";
@@ -22,18 +25,21 @@ import * as TestStore from "#store/TestStore.ts";
 
 import * as CatalogLayer from "./CatalogLayer.ts";
 import * as DnsCheck from "./DnsCheck.ts";
+import { Domains } from "./Domains.ts";
 import * as GatewayLayer from "./GatewayLayer.ts";
 import * as HostPorts from "./HostPorts.ts";
+import { Integrations } from "./Integrations.ts";
 import * as NodeIdentity from "./NodeIdentity.ts";
+import { Projects } from "./Projects.ts";
 import * as TestHostPorts from "./TestHostPorts.ts";
 import * as TestProjectNetworks from "./TestProjectNetworks.ts";
 import { fetchUnit } from "./UnitRows.ts";
-import { retireUnit } from "./Units.ts";
+import { retireUnit, Units } from "./Units.ts";
 
 export const NODE_IP = "203.0.113.7";
 export const NODE_NAME = "test-node";
 
-export type TxtRecords = Map<string, ReadonlyArray<ReadonlyArray<string>>>;
+type TxtRecords = Map<string, ReadonlyArray<ReadonlyArray<string>>>;
 
 const answer = <A>(hostname: string, found: ReadonlyArray<A>) =>
   found.length === 0
@@ -69,26 +75,13 @@ const resolverOf = (
   };
 };
 
-const isHttp = <D extends { readonly kind: "http" | "direct" }>(
-  domain: D,
-): domain is Extract<D, { readonly kind: "http" }> => domain.kind === "http";
+export const asHttp = (domain: Gateway.Domain) =>
+  domain.kind === "http" ? domain : assert.fail("Expected an HTTP domain");
 
-/** Narrows a domain a test claimed on an HTTP port. */
-export const asHttp = <D extends { readonly kind: "http" | "direct"; readonly hostname: string }>(
-  domain: D,
-): Extract<D, { readonly kind: "http" }> =>
-  isHttp(domain) ? domain : assert.fail(`${domain.hostname} is a direct domain`);
+export const asDirect = (domain: Gateway.Domain) =>
+  domain.kind === "direct" ? domain : assert.fail("Expected a direct domain");
 
-export const pointHere = (
-  dns: { readonly records: Map<string, ReadonlyArray<string>>; readonly txt: TxtRecords },
-  claimed:
-    | {
-        readonly kind: "http";
-        readonly hostname: string;
-        readonly verification: { readonly name: string; readonly value: string };
-      }
-    | { readonly kind: "direct"; readonly hostname: string },
-) => {
+export const pointHere = (dns: Dns, claimed: Gateway.Domain) => {
   const domain = asHttp(claimed);
   const probe = domain.hostname.startsWith("*.")
     ? `alloco-dns-check.${domain.hostname.slice(2)}`
@@ -171,23 +164,202 @@ export const zone = (
   );
 };
 
-const bare = Effect.fn("TestCatalog.bare")(function* <A, E, R>(
-  test: Effect.Effect<A, E, R>,
-  ring: EventBus.Options = {},
+type World = Effect.Success<typeof bootstrapped>;
+
+type Scenario<A, Eff extends Effect.Effect<unknown, unknown, unknown>> = (
+  scene: A,
+) => Generator<Eff, void, unknown>;
+
+export const world = Effect.fn("TestCatalog.world")(function* <A, E, R>(
+  test: (scene: World) => Effect.Effect<A, E, R>,
 ) {
   const directory = yield* TestStore.dataDir;
-  return yield* test.pipe(TestStore.boot(zone(directory, ring)));
+  return yield* Effect.flatMap(bootstrapped, test).pipe(TestStore.boot(zone(directory, {})));
 });
 
-export interface World {
-  readonly admin: Principal;
-  readonly org: Ids.OrgId;
+export const catalogTest =
+  <Eff extends Effect.Effect<unknown, unknown, unknown>>(test: Scenario<World, Eff>) =>
+  () =>
+    world(Effect.fnUntraced(test));
+
+interface Dns {
+  readonly records: Map<string, ReadonlyArray<string>>;
+  readonly txt: TxtRecords;
+  readonly failing: Set<string>;
+  readonly hanging: Set<string>;
+  readonly overlay: { current: Option.Option<string> | { readonly unreadable: string } };
 }
 
-export const world = <A, E, R>(
-  test: (world: World) => Effect.Effect<A, E, R>,
-  ring?: EventBus.Options,
-) => bare(Effect.flatMap(bootstrapped, test), ring);
+export type Scene = World & Dns;
+
+export const emptyDns = (): Dns => ({
+  records: new Map(),
+  txt: new Map(),
+  failing: new Set(),
+  hanging: new Set(),
+  overlay: { current: Option.none() },
+});
+
+type GatewayOptions = Pick<Parameters<typeof gateway>[0], "checkEvery" | "panelHostnames">;
+export const PANEL_PORT = 4100;
+
+export const stack = (
+  directory: string,
+  dns: Dns,
+  options: GatewayOptions & {
+    readonly caddy?: FakeCaddy.FakeCaddyOptions;
+    readonly cloudflare?: FakeCloudflareDns.FakeCloudflareDnsOptions;
+  } = {},
+) =>
+  gateway({
+    adminSocket: "/run/alloco/gateway/admin.sock",
+    panelPort: PANEL_PORT,
+    ...dns,
+    ...options,
+    readOverlay: Effect.suspend(() => {
+      const { current } = dns.overlay;
+      return "unreadable" in current
+        ? Effect.fail({ message: current.unreadable })
+        : Effect.succeed(Option.map(current, (text) => new TextEncoder().encode(text)));
+    }),
+  }).pipe(Layer.provideMerge(zone(directory, {}, options.cloudflare)));
+
+/** Fresh database and DNS per test, after Caddy has accepted the boot config. */
+export const gatewayTest =
+  (options: GatewayOptions = {}) =>
+  <Eff extends Effect.Effect<unknown, unknown, unknown>>(
+    test: Scenario<Scene, Eff>,
+    cloudflare: FakeCloudflareDns.FakeCloudflareDnsOptions = {},
+  ) =>
+    Effect.fnUntraced(function* () {
+      const directory = yield* TestStore.dataDir;
+      const dns = emptyDns();
+      yield* Effect.gen(function* () {
+        const world = yield* bootstrapped;
+        const boot = yield* (yield* FakeCaddy.FakeCaddyControl).nextAttempt;
+        assert.strictEqual(boot.outcome, "applied");
+        yield* test({ ...world, ...dns });
+      }).pipe(TestStore.boot(stack(directory, dns, { ...options, cloudflare })));
+    });
+
+/** A unit with one HTTP port, in `project` or a new project of `org`. */
+export const httpUnit = Effect.fn("TestCatalog.httpUnit")(function* (
+  principal: Principal,
+  org: Ids.OrgId,
+  name = "web",
+  project?: Ids.ProjectId,
+) {
+  const units = yield* Units;
+  const projectId =
+    project ?? (yield* (yield* Projects).create(principal, org, { name: `${name}-project` })).id;
+  const unit = yield* units.create(principal, projectId, { name, kind: "app" });
+  const port = yield* units.addPort(principal, unit.id, {
+    containerPort: 8080,
+    protocol: "tcp",
+    http: true,
+  });
+  return { unit, port };
+});
+
+/** A game unit whose TCP port is published on host port 30000; `web` adds an HTTP port. */
+export const gameUnit = Effect.fn("TestCatalog.gameUnit")(function* (
+  scene: Scene,
+  org: Ids.OrgId = scene.org,
+  web: boolean = false,
+) {
+  const units = yield* Units;
+  yield* (yield* Organisations).addPortRange(scene.admin, org, {
+    fromPort: 30_000,
+    toPort: 30_100,
+  });
+  const { id } = yield* (yield* Projects).create(scene.admin, org, { name: "game-project" });
+  const unit = yield* units.create(scene.admin, id, { name: "lobby", kind: "app" });
+  const port = yield* units.addPort(scene.admin, unit.id, {
+    containerPort: 25_565,
+    protocol: "tcp",
+    hostPort: 30_000,
+  });
+  const http = web
+    ? yield* units.addPort(scene.admin, unit.id, {
+        containerPort: 8080,
+        protocol: "tcp",
+        http: true,
+      })
+    : null;
+  return { unit, port, http };
+});
+
+export type Target = Effect.Success<ReturnType<typeof httpUnit>>;
+
+export const TOKEN = "cf-token-0123456789abcdef";
+export const OTHER_TOKEN = "cf-token-fedcba9876543210";
+
+export const cloudflare = (
+  scene: World,
+  org: Ids.OrgId = scene.org,
+  address = "example.com",
+  token = TOKEN,
+  name = "Cloudflare " + address,
+) =>
+  Effect.flatMap(Integrations, (integrations) =>
+    integrations.create(scene.admin, org, {
+      name,
+      kind: "cloudflare",
+      address,
+      credential: Redacted.make(token),
+    }),
+  );
+
+export const claim = Effect.fn("TestCatalog.claim")(function* (
+  scene: World,
+  target: Target,
+  hostname: string,
+  more: Gateway.DomainUpdate = {},
+) {
+  const { domain } = yield* (yield* Domains).claim(scene.admin, target.unit.id, {
+    portId: target.port.id,
+    hostname,
+    ...more,
+  });
+  return asHttp(domain);
+});
+
+/** Claims `hostname` on the unit's port and points its DNS here: `checkDns` then says its state. */
+export const claimAndPoint = Effect.fn("TestCatalog.claimAndPoint")(function* (
+  scene: Scene,
+  target: Target,
+  hostname: string,
+  dnsIntegrationId?: Ids.IntegrationId,
+) {
+  const domains = yield* Domains;
+  const domain = yield* claim(
+    scene,
+    target,
+    hostname,
+    dnsIntegrationId === undefined ? {} : { dnsIntegrationId },
+  );
+  pointHere(scene, domain);
+  return { domain, state: yield* domains.checkDns(domain.id) };
+});
+
+export const direct = Effect.fn("TestCatalog.direct")(function* (
+  scene: World,
+  game: Target,
+  hostname: string,
+  integration: Ids.IntegrationId,
+) {
+  const { domain } = yield* (yield* Domains).claim(scene.admin, game.unit.id, {
+    portId: game.port.id,
+    hostname,
+    dnsIntegrationId: integration,
+  });
+  return asDirect(domain);
+});
+
+export const otherOrg = (scene: World, name: string) =>
+  Effect.flatMap(Organisations, (organisations) =>
+    organisations.create(scene.admin, { name, budget: BUDGET }),
+  );
 
 export const lastAppliedCaddyConfig = Effect.flatMap(FakeCaddy.FakeCaddyControl, (control) =>
   Effect.map(control.applied, (all) => all.at(-1)),

@@ -19,6 +19,7 @@ import { volumeUsageQuery } from "../api/storage.ts";
 import { cn } from "../ui/cn.ts";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
+import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import type { Notable } from "./notable.ts";
@@ -69,7 +70,8 @@ const UsageReadable = createContext(false);
 
 function VolumeLabel({ mount }: { readonly mount: Mount }) {
   const readable = useContext(UsageReadable);
-  const usage = useQuery({ ...volumeUsageQuery(mount.volumeId), enabled: readable }).data?.usage;
+  const query = useQuery({ ...volumeUsageQuery(mount.volumeId), enabled: readable });
+  const usage = readable && !query.isError ? query.data?.usage : undefined;
   const unmeasured = usage?.unmeasured !== undefined;
   const part = usage === undefined ? 0 : unmeasured ? 1 : usage.bytesUsed / usage.capBytes;
   return (
@@ -78,10 +80,8 @@ function VolumeLabel({ mount }: { readonly mount: Mount }) {
         render={<span className="flex min-w-0 shrink items-center gap-1.5 text-muted-foreground" />}
       >
         {mount.readOnly ? <Lock aria-hidden className="size-3 shrink-0" /> : null}
-        <span className="min-w-0 truncate font-mono text-2xs max-sm:hidden">
-          {mount.volumeName}
-        </span>
-        <Ring part={part} />
+        <span className="min-w-0 truncate font-mono text-2xs">{mount.volumeName}</span>
+        {usage === undefined || unmeasured ? null : <Ring part={part} />}
       </TooltipTrigger>
       <TooltipContent className="flex flex-col items-start">
         <span>
@@ -126,11 +126,11 @@ function Chevron({
         event.stopPropagation();
         onToggle();
       }}
-      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground"
+      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground max-md:after:absolute max-md:after:-inset-2.5"
     >
       <ChevronRight
         className={cn(
-          "size-3.5 transition-transform",
+          "size-3.5 motion-safe:transition-transform",
           open && "rotate-90",
           busy && "animate-grace-out",
         )}
@@ -180,15 +180,6 @@ function Marks({ notable }: { readonly notable: Notable | undefined }) {
   );
 }
 
-function RowName({ row, open }: { readonly row: Row; readonly open: boolean }) {
-  return (
-    <>
-      <EntryGlyph shape={shapeOf(row)} name={row.name} open={open} />
-      <span className="truncate">{row.root === null ? row.name : row.path}</span>
-    </>
-  );
-}
-
 function EmptyCue({
   empty,
   onShowDotted,
@@ -219,25 +210,6 @@ function EmptyCue({
   );
 }
 
-function RowEnd({
-  row,
-  mount,
-  notable,
-  onShowDotted,
-}: {
-  readonly row: Row;
-  readonly mount: Mount | undefined;
-  readonly notable: Notable | undefined;
-  readonly onShowDotted: () => void;
-}) {
-  return (
-    <span className="ml-auto flex min-w-0 shrink items-center gap-2 pl-2">
-      {row.empty === null ? null : <EmptyCue empty={row.empty} onShowDotted={onShowDotted} />}
-      {mount === undefined ? <Marks notable={notable} /> : <VolumeLabel mount={mount} />}
-    </span>
-  );
-}
-
 const INTENT_MS = 80;
 
 const savesData = () => {
@@ -260,6 +232,9 @@ const useIntent = (fire: (() => void) | null) => {
   };
   return { start, cancel };
 };
+
+// Leave space for the name and the hidden-file count even in deeply nested folders.
+const indentOf = (level: number) => `min(${(level - 1) * 0.875 + 0.5}rem, 33%)`;
 
 function TreeRow({
   row,
@@ -306,16 +281,20 @@ function TreeRow({
       onPointerLeave={intent.cancel}
       onFocus={intent.start}
       onBlur={intent.cancel}
-      style={{ paddingLeft: `${(row.level - 1) * 0.875 + 0.5}rem` }}
+      style={{ paddingLeft: indentOf(row.level) }}
       className={cn(
-        "group/row relative flex h-8 cursor-pointer items-center gap-1.5 pr-3 text-sm focus-ring-inset hover:bg-muted/50",
+        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 max-md:h-11",
         selected &&
-          "bg-muted font-medium before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-foreground",
+          "bg-muted font-medium before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-brand hover:bg-muted",
       )}
     >
       <Chevron folder={row.folder} open={open} busy={busy} onToggle={onToggle} />
-      <RowName row={row} open={open} />
-      <RowEnd row={row} mount={mount} notable={notable} onShowDotted={onShowDotted} />
+      <EntryGlyph shape={shapeOf(row)} name={row.name} open={open} />
+      <span className="min-w-0 flex-auto">
+        <EntryName name={row.root === null ? row.name : row.path} file={!row.folder} />
+      </span>
+      {row.empty === null ? null : <EmptyCue empty={row.empty} onShowDotted={onShowDotted} />}
+      {mount === undefined ? <Marks notable={notable} /> : <VolumeLabel mount={mount} />}
     </div>
   );
 }
@@ -331,7 +310,7 @@ function StatusRow({
   readonly focusable: boolean;
   readonly onActivate: () => void;
 }) {
-  const indent = { paddingLeft: `${(row.level - 1) * 0.875 + 1.75}rem` };
+  const indent = { paddingLeft: `calc(${indentOf(row.level)} + 1.25rem)` };
   return (
     <div
       role="treeitem"

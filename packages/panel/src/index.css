@@ -2,6 +2,9 @@
 @import "tw-animate-css";
 @import "./styles/shadcn.css";
 @import "@fontsource-variable/figtree";
+@import "./styles/budget.css";
+@import "./styles/dock.css";
+@import "./styles/palettes.css";
 
 @font-face {
   font-family: "Paper Mono";
@@ -15,7 +18,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * The one theme, Warm Obsidian: study 9's layout of surfaces (shell, page, card, popover) on warm
+ * The default theme, Deep Obsidian: study 9's layout of surfaces (shell, page, card, popover) on warm
  * stone neutrals, with its ok / warn / bad, its chart inks and its tones per kind, mapped once onto
  * the variables the shadcn and ReUI components read. No component carries a colour of its own.
  */
@@ -44,6 +47,12 @@
   --ring: #c2703a;
   /* A card's top edge catches the light. */
   --card-highlight: rgb(255 244 230 / 0.045);
+
+  /* Leave room to grab a narrow thumb without widening the painted part. */
+  --scroll-target: 11px;
+  --scroll-thumb: color-mix(in oklab, var(--foreground) 13%, transparent);
+  --scroll-hover: color-mix(in oklab, var(--foreground) 36%, transparent);
+  --scroll-drag: color-mix(in oklab, var(--foreground) 52%, transparent);
 
   /* ReUI's status colours. */
   --success: #22c55e;
@@ -83,7 +92,7 @@
   --attention: #fb923c;
   --attention-foreground: #140d06;
 
-  /* The brand's own inks, for the mark and the active page's pip only. */
+  /* The brand's inks for the mark, the active page's pip and Home's primary action. */
   --brand: #fb923c;
   --brand-green: #4ade80;
 
@@ -140,6 +149,8 @@
   --color-muted-foreground: var(--muted-foreground);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
+  /* Use the brighter ink for every text variant, keeping fills and borders saturated. */
+  --text-color-destructive: var(--destructive-foreground);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
@@ -218,27 +229,102 @@
     -webkit-appearance: none;
     margin: 0;
   }
-  /* Native textarea scrollbars in the dark surface's tones: `scrollbar-color` for Firefox and
-     Chromium, the `::-webkit-scrollbar` parts for Safari, which ignores it. */
-  textarea {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in oklab, var(--foreground) 20%, transparent) transparent;
+  /* The editor, text fields, page and other native scrollers share the overlay thumb.
+     Leave touch and high-contrast scrollbars to the platform. */
+  @media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+    @supports selector(::-webkit-scrollbar) {
+      ::-webkit-scrollbar {
+        width: var(--scroll-target);
+        height: var(--scroll-target);
+        background: transparent;
+      }
+      ::-webkit-scrollbar-thumb {
+        border: 4px solid transparent;
+        border-radius: 9999px;
+        background: var(--scroll-thumb) padding-box;
+      }
+      ::-webkit-scrollbar-thumb:hover {
+        border-width: 3px;
+        background-color: var(--scroll-hover);
+      }
+      ::-webkit-scrollbar-thumb:active {
+        background-color: var(--scroll-drag);
+      }
+      ::-webkit-scrollbar-corner {
+        background: transparent;
+      }
+    }
+    @supports not selector(::-webkit-scrollbar) {
+      * {
+        scrollbar-width: thin;
+      }
+      html {
+        scrollbar-color: var(--scroll-thumb) transparent;
+      }
+    }
   }
-  textarea::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-    background: transparent;
-  }
-  textarea::-webkit-scrollbar-thumb {
-    border: 2px solid transparent;
+
+  [data-slot="scroll-area-thumb"] {
+    border: 4px solid transparent;
     border-radius: 9999px;
-    background: color-mix(in oklab, var(--foreground) 20%, transparent) padding-box;
+    background: var(--scroll-thumb) padding-box;
   }
-  textarea::-webkit-scrollbar-thumb:hover {
-    background-color: color-mix(in oklab, var(--foreground) 35%, transparent);
+  [data-slot="scroll-area-scrollbar"]:hover [data-slot="scroll-area-thumb"] {
+    border-width: 3px;
+    background-color: var(--scroll-hover);
   }
-  textarea::-webkit-scrollbar-corner {
-    background: transparent;
+  [data-slot="scroll-area-scrollbar"] [data-slot="scroll-area-thumb"]:active {
+    border-width: 3px;
+    background-color: var(--scroll-drag);
+  }
+  @media (forced-colors: active) {
+    [data-slot="scroll-area-thumb"] {
+      forced-color-adjust: none;
+      --scroll-thumb: CanvasText;
+      --scroll-hover: CanvasText;
+      --scroll-drag: CanvasText;
+    }
+  }
+}
+
+/* The system removes shadows and fills, including the only visible part of each server link. */
+@media (forced-colors: active) {
+  [data-slot="card"],
+  [data-usage-bar] {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  [data-health],
+  [data-usage-bar] > span {
+    forced-color-adjust: none;
+    background: CanvasText;
+  }
+  :where(a) [data-health] {
+    background: LinkText;
+  }
+  [data-health="idle"] {
+    background: Canvas;
+    border: 1px solid GrayText;
+  }
+  [data-health="warn"],
+  [data-health="danger"] {
+    background: Highlight;
+    border: 1px dashed HighlightText;
+  }
+  [data-sidebar="menu-button"] svg {
+    color: LinkText;
+  }
+  button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    color: SelectedItemText;
+    background: SelectedItem;
+    border-color: SelectedItem;
+  }
+  [data-slot="input-group"]:has(input:focus-visible),
+  :is(input, textarea, select):not([data-slot="input-group-control"]):focus-visible,
+  :is(a, button, [role="button"]):focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
   }
 }
 
@@ -248,6 +334,11 @@
 }
 @utility focus-ring-inset {
   @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:ring-inset;
+}
+/* Some phones select text on a single tap to look it up: a tap here copies instead. */
+@utility copy-value {
+  @apply pointer-coarse:select-none;
+  @apply cursor-copy focus-ring hover:bg-muted focus-visible:bg-muted motion-safe:transition-colors;
 }
 /* The active page's pip, on a sidebar entry's left edge (used as `before:pip`). */
 @utility pip {
@@ -265,30 +356,52 @@
   gap: inherit;
 }
 
-/* Home: project tiles of at least 15 rem, and the content beside a 20 rem rail. */
-@utility grid-tiles {
-  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+@utility pt-safe-3 {
+  padding-top: calc(0.75rem + env(safe-area-inset-top));
 }
-@utility grid-rail {
-  grid-template-columns: minmax(0, 1fr) 20rem;
+
+@utility grid-cols-roles {
+  grid-template-columns: minmax(0, 1fr) 11rem auto;
 }
-/* Server cards of at least 18 rem. */
-@utility grid-cards {
-  grid-template-columns: repeat(auto-fill, minmax(18rem, 1fr));
+@utility grid-cols-label-value {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+/* Keep each server reachable, even when a project needs several rows. */
+@utility grid-health {
+  grid-template-columns: repeat(auto-fit, minmax(1rem, 1fr));
 }
 /* Files: the tree, then the pane. */
 @utility grid-cols-files {
-  grid-template-columns: 18rem minmax(0, 1fr);
+  grid-template-columns: clamp(14rem, 26%, 17rem) minmax(0, 1fr);
 }
-/* The Files card from md up: the screen less the shell's frame and a server page's header, tabs and padding. */
-@utility h-files {
-  height: calc(100dvh - 17rem);
-}
-/* The console's output: the screen less the shell's frame, a server page's header, tabs and padding, and the console's own header and command bar, so the page around it does not scroll; a phone stacks that header, which takes more. */
-@utility h-console {
-  height: max(12rem, calc(100dvh - 28.5rem));
-  @variant md {
-    height: max(12rem, calc(100dvh - 25rem));
+/* In narrow tables the column headers double as a compact sort bar. */
+@utility compact-sort {
+  &,
+  & > tbody {
+    display: block;
+  }
+  & > thead {
+    @apply sticky top-0 z-10 block;
+  }
+  & > thead > tr {
+    /* Same height as an uncompacted header, rule included, so it lines up with a pane beside it. */
+    @apply flex h-9 items-center gap-1 border-b bg-card max-md:h-auto max-md:justify-between max-md:px-2 max-md:in-[[data-panel-page]]:bg-background;
+  }
+  & > thead > tr::before {
+    @apply pl-3 text-xs text-muted-foreground max-md:hidden;
+    content: "Sort by";
+  }
+  & th {
+    @apply flex h-full w-auto items-center px-2 after:hidden max-md:h-11;
+  }
+  & th button {
+    @apply h-8 min-h-0 flex-row rounded-md;
+  }
+  /* The sticky column header is the target. Keep the hover surface inset. */
+  & th button::after {
+    content: "";
+    position: absolute;
+    inset: 0;
   }
 }
 /* A rule under a scrolling strip, drawn inside its box: the strip clips at its padding edge, and what sits on the rule (a tab's indicator) must cover it there, which a border would not allow. */
@@ -311,9 +424,34 @@
     transparent
   );
 }
-/* A volume row: identity, usage, backup policy, menu; on a phone identity and menu, the rest under. */
+/* The same on a ScrollArea's viewport, which says how far it can scroll: the fade grows with it. */
+@utility fade-scroll {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black min(2rem, var(--scroll-area-overflow-y-start, 0px)),
+    black calc(100% - min(2rem, var(--scroll-area-overflow-y-end, 0px))),
+    transparent
+  );
+}
+/* Builds stack the Git ref under the repository until both fit side by side. */
+@utility grid-cols-build-details {
+  grid-template-columns: max-content minmax(0, 1fr);
+}
+@utility grid-cols-build {
+  grid-template-columns: 1.75rem minmax(0, 1fr) auto 1rem;
+}
+@utility grid-cols-build-medium {
+  grid-template-columns: 1.75rem minmax(0, 1fr) 6.5rem 5.5rem 5.5rem 1rem;
+}
+@utility grid-cols-build-wide {
+  grid-template-columns: 1.75rem minmax(0, 1.25fr) minmax(0, 1fr) 6.5rem 5.5rem 5.5rem 1rem;
+}
+/* Shared tracks for volume names, mounts, disk usage, backup policies and actions. */
 @utility grid-cols-volume {
-  grid-template-columns: minmax(0, 1fr) 10rem 14rem 2rem;
+  grid-template-columns:
+    minmax(0, 1fr) minmax(0, 1.15fr) minmax(10rem, 1.1fr)
+    minmax(9rem, 0.9fr) 1.75rem;
 }
 /* What stopped servers keep, as Strawhat draws what is set aside. */
 @utility bg-hatch {
@@ -322,11 +460,6 @@
     color-mix(in oklab, var(--muted-foreground) 45%, transparent) 0 1.5px,
     transparent 1.5px 5px
   );
-}
-
-/* Budget's By project rows: name, then CPU, memory and disk. */
-@utility grid-cols-holding {
-  grid-template-columns: minmax(0, 1.5fr) repeat(3, minmax(0, 1fr));
 }
 
 /* A port range: its ports, how full, how many used, release. */
@@ -346,13 +479,38 @@
   grid-template-rows: minmax(20rem, 1fr) minmax(0, auto);
 }
 
-/* A member row: person, role, place, since, remove; on a phone person and remove, the rest under. */
-@utility grid-cols-member {
-  grid-template-columns: minmax(0, 1fr) 11rem 15rem 7rem 2rem;
+@utility grid-cols-activity {
+  grid-template-columns: 1.75rem minmax(0, 1fr) 1rem;
 }
-/* A scoped Access tab row: person, role badge, place held on. */
+@utility grid-cols-activity-wide {
+  grid-template-columns: 1.75rem minmax(0, 1fr) clamp(7rem, 15cqw, 10.5rem) 2.5rem 1rem;
+}
+/* Fork once off the event rail. Connect dots on the first line of each step,
+   even when the previous label or status wraps. */
+@utility activity-branch {
+  @apply relative py-1.5 pl-5;
+  &:first-child::before {
+    content: "";
+    @apply absolute top-0 left-0 size-4 rounded-bl-xl border-b border-l border-input;
+  }
+  &:not(:last-child)::after {
+    content: "";
+    @apply absolute top-6 -bottom-2 left-6 w-px bg-input;
+  }
+}
+
+/* Each grant pairs a role with its scope. Keep its date on the same row. */
+@utility grid-cols-access-compact {
+  grid-template-columns: minmax(0, 2fr) minmax(11.25rem, 3fr);
+}
 @utility grid-cols-access {
-  grid-template-columns: minmax(0, 1fr) 10rem 15rem;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 6rem;
+}
+@utility grid-cols-new-port {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+}
+@utility grid-cols-volume-detail {
+  grid-template-columns: 6rem minmax(0, 1fr);
 }
 @utility grid-cols-volume-phone {
   grid-template-columns: minmax(0, 1fr) 2rem;
@@ -368,6 +526,10 @@
   right: 1rem;
   bottom: 1rem;
   width: min(22rem, calc(100vw - 2rem));
+  /* Keep the phone's navigation and command bar tappable. */
+  @media (width < 48rem) {
+    bottom: calc(5rem + env(safe-area-inset-bottom));
+  }
 }
 @utility toast-root {
   --gap: 0.625rem;
@@ -435,7 +597,12 @@
     transform: translateX(calc(var(--toast-swipe-movement-x) + 150%)) translateY(var(--offset-y));
   }
   @media (prefers-reduced-motion: reduce) {
-    transition: opacity 0.2s;
+    transition: opacity 0.15s;
+
+    &[data-starting-style],
+    &[data-ending-style]:not([data-swipe-direction]) {
+      transform: none;
+    }
   }
 }
 /* A toast behind the front one shows only its edge until the deck fans out. */
@@ -450,22 +617,54 @@
     pointer-events: auto;
     opacity: 1;
   }
+  @media (prefers-reduced-motion: reduce) {
+    transition: none;
+  }
 }
 
-/* A Base UI collapsible's panel, growing to its measured height and fading in. */
-@utility collapsible-panel {
+/* Base UI keeps the panel mounted during exit. Both disclosures and accordions
+   measure their contents, so an interrupted transition can reverse in place. */
+[data-slot="disclosure-panel"] {
   height: var(--collapsible-panel-height);
+}
+[data-slot="accordion-content"] {
+  height: var(--accordion-panel-height);
+}
+[data-slot="disclosure-panel"],
+[data-slot="accordion-content"] {
+  /* Contain child margins during measurement. Leave room beside form fields
+     for their focus and validation rings, including in WebKit. */
   overflow: hidden;
+  /* Match visible field components, never a select's offscreen form input. */
+  &:has(> :only-child :is([data-slot="input"], [data-slot="input-group"], [data-slot="textarea"])) {
+    margin-inline: -4px;
+    padding-inline: 4px;
+  }
   transition:
-    height 0.2s ease-out,
+    height 0.3s cubic-bezier(0.33, 1, 0.68, 1),
     opacity 0.2s ease-out;
   &[data-starting-style],
   &[data-ending-style] {
+    pointer-events: none;
     height: 0;
     opacity: 0;
   }
   @media (prefers-reduced-motion: reduce) {
     transition: none;
+  }
+}
+
+/* Rows a panel reveals settle one after another (`--follow`), leading the eye down the list. */
+@utility follow-in {
+  animation: follow-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--follow, 0) * 22ms) backwards;
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+}
+@keyframes follow-in {
+  from {
+    opacity: 0;
+    translate: 0 -0.625rem;
   }
 }
 
@@ -499,39 +698,24 @@
       overflow: visible;
       pointer-events: none;
     }
-    & [data-part="tail"] path {
+    & [data-part="tail"] {
       transform: translateX(calc(var(--dx) * 1px));
       opacity: 0;
       transition:
-        transform 220ms var(--ease-close) calc(var(--i) * 8ms),
-        opacity 90ms ease-in calc(var(--i) * 8ms + 130ms);
-    }
-    & [data-part="l1"] {
-      --i: 0;
-    }
-    & [data-part="l2"] {
-      --i: 1;
-    }
-    & [data-part="o1"] {
-      --i: 2;
-    }
-    & [data-part="c"] {
-      --i: 3;
-    }
-    & [data-part="o2"] {
-      --i: 4;
+        transform 220ms var(--ease-close),
+        opacity 90ms ease-in 130ms;
     }
   }
   [data-slot="alloco-logo"][data-open="true"] {
     width: calc(var(--logo-h) * 246 / 64);
     transition: width 380ms var(--ease-width);
 
-    & [data-part="tail"] path {
+    & [data-part="tail"] {
       transform: translateX(0);
       opacity: 1;
       transition:
-        transform 420ms var(--ease-open) calc((4 - var(--i)) * 10ms),
-        opacity 120ms ease-out calc((4 - var(--i)) * 10ms);
+        transform 420ms var(--ease-open),
+        opacity 120ms ease-out;
     }
   }
   /* Springs (the open one overshoots 4.6 %), where the browser can draw them. */
@@ -613,10 +797,174 @@
     [data-slot="alloco-logo"][data-open="true"] {
       transition: none;
 
-      & [data-part="tail"] path {
+      & [data-part="tail"] {
         transform: none;
         transition: opacity 140ms linear;
       }
     }
+  }
+}
+
+@utility phone-dialog {
+  top: calc(var(--visible-top, 0px) + var(--visible-height, 100dvh) / 2);
+  max-height: calc(var(--visible-height, 100dvh) - 1.5rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+/* Phone pages use one continuous surface. Keep framed cards in dialogs and sign-in. */
+@utility mobile-section {
+  --surface: var(--background);
+  @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
+}
+/* What an editor sits on: a card, unless an ancestor says otherwise. */
+@layer components {
+  [data-slot="dialog-content"],
+  [data-slot="sheet-content"] {
+    --surface: var(--popover);
+  }
+}
+/*
+ * Text scrolls under an editor's sticky line numbers, so its paper and gutter are both opaque.
+ * Mixed in sRGB, as the browser composites the translucent fields around it.
+ */
+@utility editor-paper {
+  --editor-paper: color-mix(
+    in srgb,
+    var(--input) var(--editor-tint, 30%),
+    var(--surface, var(--card))
+  );
+  --editor-gutter: color-mix(in srgb, var(--muted) 30%, var(--editor-paper));
+  background-color: var(--editor-paper);
+}
+/* The surface's own colour, for an editor that fills a card rather than standing in it as a field. */
+@utility editor-plain {
+  --editor-tint: 0%;
+}
+/* Reserve space in the layout for this transparent extension on touch screens. */
+@utility touch-target {
+  @media (width < 48rem), (any-pointer: coarse) {
+    position: relative;
+    &::before {
+      content: "";
+      position: absolute;
+      min-width: 2.75rem;
+      min-height: 2.75rem;
+      width: 100%;
+      height: 100%;
+      left: 50%;
+      top: 50%;
+      transform: translate(-50%, -50%);
+    }
+  }
+}
+/* Compact toolbar controls can keep a 32px paint box. Reserve the rest of the
+   44px target in the row, including 6px on either side of square icons. */
+@layer components {
+  @media (width < 48rem), (any-pointer: coarse) {
+    [data-compact-control="toolbar-icon"] {
+      margin: 0.375rem;
+    }
+    [data-compact-control="toolbar"] {
+      min-width: 2.75rem;
+      margin-block: 0.375rem;
+    }
+  }
+  [data-compact-control] {
+    @apply touch-target;
+  }
+  /* On 2-in-1 laptops, the header bar's own 6px block padding already clears the 44px touch
+     target, so compact controls inside it don't need extra vertical margin. */
+  @media (width >= 48rem) and (pointer: fine) and (any-pointer: coarse) {
+    .header-bar [data-compact-control="toolbar"],
+    .header-bar [data-compact-control="toolbar-icon"] {
+      margin-block: 0;
+    }
+  }
+}
+/* Only icon groups can rely on the space reserved around every control. */
+/*
+ * A card's header row: one height on every tab, so its divider holds still between them.
+ * Desktop stays 48px even with a touchscreen; phones use 56px to clear 44px controls.
+ */
+:root {
+  --header-bar: 3rem;
+  @media (width < 48rem) {
+    --header-bar: 3.5rem;
+  }
+}
+@utility header-bar {
+  min-height: var(--header-bar);
+  padding-block: 0.375rem;
+  @media (width < 48rem) {
+    padding-block: 0.3125rem;
+  }
+  @media (width >= 48rem) and (pointer: coarse) {
+    padding-block: 0.0625rem;
+  }
+}
+/* A page's groups, spaced by a gap its tabs can read. */
+@utility page-gap-* {
+  --page-gap: --spacing(--value(integer));
+  --page-tab-margin: calc(1rem - var(--page-gap));
+  gap: var(--page-gap);
+}
+/* The section tabs sit 16px from what is above and below them, whatever the page's gap. */
+@utility page-tabs {
+  @media (width >= 48rem) {
+    height: 2rem;
+    margin-block: var(--page-tab-margin, 0px);
+  }
+}
+@utility toolbar-icons {
+  align-items: center;
+  gap: 0.25rem;
+  @media (width < 48rem), (any-pointer: coarse) {
+    gap: 0;
+  }
+}
+@utility mobile-dock {
+  padding-top: 0.5625rem;
+  padding-bottom: max(0.625rem, env(safe-area-inset-bottom));
+}
+
+@utility wizard-footer {
+  @apply sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm max-md:mobile-dock md:px-3 md:py-2.5 md:@md/wizard:px-5;
+  & > button {
+    @apply touch-target;
+  }
+}
+
+@utility wizard-fields {
+  container: form / inline-size;
+  @apply relative min-w-0 p-4 md:p-3 md:@md/wizard:p-5 max-md:[&_:focus]:scroll-mb-28 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10 max-md:[&_textarea]:text-base;
+}
+
+/* The sheet ends at the visual viewport, including when a phone keyboard pans it. */
+@utility phone-sheet-viewport {
+  top: var(--visible-top, 0px);
+  height: var(--visible-height, 100dvh);
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+/* Both searches keep their field in place when results change or Jump hands off to Search. */
+@utility phone-sheet-search {
+  height: 85dvh;
+}
+@utility phone-sheet-bottom {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+}
+@utility phone-sheet {
+  transform: translateY(var(--drawer-swipe-movement-y, 0px));
+  @media (prefers-reduced-motion: no-preference) {
+    transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+    @starting-style {
+      transform: translateY(100%);
+    }
+    &[data-swiping] {
+      transition: none;
+    }
+  }
+  &[data-starting-style],
+  &[data-ending-style] {
+    transform: translateY(100%);
   }
 }

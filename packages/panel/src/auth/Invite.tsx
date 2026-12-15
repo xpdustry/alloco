@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { Box, Folder } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { inviteQuery, useAcceptInvite, useSignUp } from "../api/auth.ts";
@@ -6,9 +7,12 @@ import { orgOfScope } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { isNotFound } from "../api/problem.ts";
 import { homeOf, navigate } from "../navigation/router.ts";
+import { previewScopesOf } from "../org/invites.ts";
+import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Field, Input } from "../ui/Field.tsx";
+import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -26,29 +30,58 @@ const landed = async ({ scope }: Schemas["Membership"]) => {
   navigate(homeOf(scope, org), { replace: true });
 };
 
-const placeOf = (invite: Schemas["InvitePreview"]) => {
-  if (invite.scope === "node") return "every organisation and the node itself";
-  if (invite.scope.startsWith("org:")) return "the entire organisation";
-  if (invite.scopeName !== null) return invite.scopeName;
-  return invite.scope.startsWith("project:") ? "a project" : "a server";
-};
-
 function Preview({ invite }: { readonly invite: Schemas["InvitePreview"] }) {
+  const places = previewScopesOf(invite);
+  const first = places[0];
   return (
-    <div className="mb-4 rounded-lg border border-border bg-background/40 px-4 py-3 text-sm">
+    <div className="mb-4 border-b pb-4 text-sm wrap-anywhere">
       <p>
         Join <span className="font-medium">{invite.organisationName ?? "this node"}</span> as{" "}
         <span className="font-medium">{invite.roleName}</span>.
       </p>
-      <p className="mt-1 text-xs text-muted-foreground">
-        Access to <span className="font-medium text-foreground">{placeOf(invite)}</span>. Expires{" "}
-        <Time at={invite.expiresAt} />.
-      </p>
+      {places.length <= 1 && first !== undefined ? (
+        <p className="mt-1 text-xs text-muted-foreground">
+          Access to <span className="font-medium text-foreground">{first.label}</span>. Expires{" "}
+          <Time at={invite.expiresAt} />.
+        </p>
+      ) : (
+        <>
+          <p className="mt-1 text-xs text-muted-foreground">
+            Access to <span className="font-medium text-foreground">{places.length} scopes</span>.
+            Expires <Time at={invite.expiresAt} />.
+          </p>
+          <ul
+            aria-label="Invited scopes"
+            className="mt-2 flex max-h-36 flex-wrap gap-1.5 overflow-y-auto"
+          >
+            {places.map(({ scope, kind, label }) => {
+              const Glyph = kind === "unit" ? Box : Folder;
+              return (
+                <li key={scope} className="max-w-full">
+                  <Badge
+                    tone="outline"
+                    className="h-auto max-w-full gap-1.5 py-0.5 text-xs font-normal wrap-anywhere whitespace-normal"
+                  >
+                    <Glyph aria-hidden className="size-3 shrink-0 text-muted-foreground" />
+                    <span>{label}</span>
+                  </Badge>
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      )}
     </div>
   );
 }
 
-function WithInvite({ code, children }: { readonly code: string; readonly children: ReactNode }) {
+function WithInvite({
+  code,
+  children,
+}: {
+  readonly code: string;
+  readonly children: ReactNode | ((preview: Schemas["InvitePreview"]) => ReactNode);
+}) {
   const invite = useQuery({ ...inviteQuery(code), enabled: code !== "" });
   if (code === "") {
     return <ProblemBanner error="This invite link is missing a code. Ask for a new invite link." />;
@@ -68,7 +101,7 @@ function WithInvite({ code, children }: { readonly code: string; readonly childr
       {(preview) => (
         <>
           <Preview invite={preview} />
-          {children}
+          {typeof children === "function" ? children(preview) : children}
         </>
       )}
     </Loaded>
@@ -109,6 +142,9 @@ function SignUpForm({ code }: { readonly code: string }) {
           <Input
             id={id}
             autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            autoCorrect="off"
             required
             aria-describedby={describedBy}
             aria-invalid={shown(errors.username) !== null || undefined}
@@ -149,7 +185,7 @@ function SignUpForm({ code }: { readonly code: string }) {
         )}
       </Field>
       <ProblemBanner error={signUp.error} />
-      <Button type="submit" variant="default" size="lg" loading={signUp.isPending}>
+      <Button type="submit" variant="brand" size="lg" loading={signUp.isPending}>
         Create account and join
       </Button>
     </form>
@@ -167,7 +203,7 @@ export function InviteSignUp() {
           {existing ? "Don't have an account? " : "Already have an account? "}
           <button
             type="button"
-            className="text-foreground underline"
+            className="text-foreground underline focus-ring pointer-coarse:py-2"
             onClick={() => setExisting(!existing)}
           >
             {existing ? "Create an account" : "Sign in to accept"}
@@ -182,18 +218,32 @@ export function AcceptInvite() {
   const [code] = useState(codeOf);
   const accept = useAcceptInvite();
   return (
-    <div className="mx-auto w-full max-w-lg px-4 py-16">
-      <Card className="p-6">
-        <ScreenHeading className="mb-4 text-lg">You're invited</ScreenHeading>
+    <div className="mx-auto w-full max-w-lg md:py-16">
+      <Card className="p-4 max-md:mobile-section sm:p-6">
+        <Imprime className="-mx-4 -mt-4 mb-4 border-b sm:-mx-6 sm:-mt-6">
+          <ScreenHeading standalone className="flex min-h-20 items-center px-4 text-xl sm:px-6">
+            You're invited
+          </ScreenHeading>
+        </Imprime>
         <WithInvite code={code}>
-          <ProblemBanner className="mb-3" error={accept.error} />
-          <Button
-            variant="default"
-            loading={accept.isPending}
-            onClick={() => accept.mutate(code, { onSuccess: (made) => void landed(made) })}
-          >
-            Accept invite
-          </Button>
+          {(preview) => (
+            <>
+              <p className="mb-3 text-xs text-muted-foreground">
+                {previewScopesOf(preview).length > 1
+                  ? "If you already have a role on any of these scopes, accepting replaces it."
+                  : "If you already have a role at this scope, accepting replaces it."}
+              </p>
+              <ProblemBanner className="mb-3" error={accept.error} />
+              <Button
+                variant="brand"
+                className="self-end pointer-coarse:h-11"
+                loading={accept.isPending}
+                onClick={() => accept.mutate(code, { onSuccess: (made) => void landed(made) })}
+              >
+                Accept invite
+              </Button>
+            </>
+          )}
         </WithInvite>
       </Card>
     </div>

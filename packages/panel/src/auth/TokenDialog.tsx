@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 
 import { useMintToken, useUpdateToken } from "../api/auth.ts";
 import { type Capability, useCapabilities, useCapability } from "../api/capabilities.ts";
@@ -9,12 +9,12 @@ import { PermissionMatrix, useMatrixGates } from "../org/PermissionMatrix.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -29,6 +29,7 @@ import {
   grantedOn,
   grantsOfDrafts,
   holdsExactly,
+  MAX_TOKEN_NAME,
   NO_LEVELS,
   type ScopeDraft,
   startDrafts,
@@ -57,9 +58,15 @@ function ExpiryField({
   readonly onExpiry: (expiry: Expiry) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5">
+    <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:h-9">
       <span className="text-xs text-muted-foreground">Expires</span>
       <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
+      {expiry === "never" ? (
+        <p role="status" className="flex items-start gap-1.5 text-xs text-warning-foreground">
+          <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
+          This token stays active until you revoke it.
+        </p>
+      ) : null}
     </div>
   );
 }
@@ -96,8 +103,12 @@ function TokenBasics({
         {(id) => (
           <Input
             id={id}
+            // Minting starts at the name; an edit opens on what the token can do.
+            data-autofocus={token === null ? true : undefined}
             value={name}
-            placeholder="claude-sandbox"
+            maxLength={MAX_TOKEN_NAME}
+            placeholder="laptop"
+            className="pointer-coarse:h-10"
             autoComplete="off"
             disabled={pending}
             onChange={(event) => onName(event.target.value)}
@@ -113,12 +124,44 @@ function TokenBasics({
   );
 }
 
-/** `Config write, Data read`: what a scope holds, or a nudge when it holds nothing yet. */
+/** Show what Node read permits before an owner chooses it, never expand grants by default. */
+function NodeReadHint({
+  tokenId,
+  pending,
+  onAdd,
+}: {
+  readonly tokenId: string | null;
+  readonly pending: boolean;
+  readonly onAdd: () => void;
+}) {
+  const gate = useCapability(
+    checkOf(tokenId, [{ scope: NODE_SCOPE, category: "node", level: "read" }]),
+  );
+  return (
+    <div className="flex items-center gap-2 md:flex-col md:items-start md:border-t md:pt-3">
+      <p className="text-xs text-pretty text-muted-foreground">
+        Node read adds health, logs, activity and builds.
+      </p>
+      <Button
+        size="sm"
+        className="pointer-coarse:h-10"
+        disabled={pending || !gate.allowed}
+        onClick={onAdd}
+      >
+        <Icon name="plus" />
+        Add Node read
+      </Button>
+    </div>
+  );
+}
+
 const reachText = (draft: ScopeDraft) => {
   const held = grantedOn(draft);
-  return held.length === 0
-    ? "No permissions yet"
-    : held.map((category) => levelText({ category, level: draft.levels[category] })).join(", ");
+  if (held.length === 0) return "No permissions yet";
+  const first = held[0];
+  return first !== undefined && held.length === 1
+    ? levelText({ category: first, level: draft.levels[first] })
+    : `${held.length} permissions`;
 };
 
 function ScopeRow({
@@ -148,7 +191,7 @@ function ScopeRow({
         <button
           type="button"
           aria-pressed={selected}
-          className="flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md py-1.5 pr-8 pl-2.5 text-left focus-ring"
+          className="flex w-full min-w-0 flex-col items-start gap-0.5 rounded-md py-1.5 pr-8 pl-2.5 text-left focus-ring pointer-coarse:pr-13"
           onClick={onPick}
         >
           <span className="w-full truncate text-sm font-medium">{label}</span>
@@ -167,7 +210,7 @@ function ScopeRow({
         size="icon-xs"
         aria-label={`Remove ${label}`}
         disabled={pending}
-        className="absolute top-1.5 right-1.5 text-muted-foreground"
+        className="absolute top-1.5 right-1.5 text-muted-foreground pointer-coarse:size-10"
         onClick={onRemove}
       >
         <Icon name="close" />
@@ -269,7 +312,7 @@ function ScopeList({
       )}
       <Select
         aria-label="Add scope"
-        className="w-full"
+        className="w-full pointer-coarse:h-10"
         placeholder={free ? "Add a scope…" : "Every scope is added"}
         disabled={pending || !free}
         value=""
@@ -309,7 +352,7 @@ function RoleFill({
   return (
     <Select
       aria-label="Fill from role"
-      className="h-7 w-44 shrink-0"
+      className="h-7 w-40 shrink-0 max-sm:w-full pointer-coarse:h-10"
       placeholder="Fill from role…"
       value={matched}
       options={choices}
@@ -346,7 +389,7 @@ function ScopePane({
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 truncate text-xs text-muted-foreground">
+        <span className="min-w-0 text-xs wrap-anywhere text-muted-foreground">
           Permissions on <span className="font-medium text-foreground">{label}</span>
         </span>
         <RoleFill
@@ -427,13 +470,15 @@ const TONES: Readonly<Record<Status["tone"], string>> = {
 };
 
 function TokenFooter({
-  creating,
+  save,
+  cancel,
   pending,
   status,
   onClose,
   onSave,
 }: {
-  readonly creating: boolean;
+  readonly save: string;
+  readonly cancel: string;
   readonly pending: boolean;
   readonly status: Status;
   readonly onClose: () => void;
@@ -442,20 +487,20 @@ function TokenFooter({
   return (
     <>
       <div className="mr-auto flex min-w-0 flex-col gap-0.5 text-xs">
-        <span className="flex items-center gap-1.5 text-muted-foreground">
+        <span className="hidden items-center gap-1.5 text-muted-foreground sm:flex">
           <Icon name="shield" className="size-3.5 shrink-0" />
           Bounded by your own access.
         </span>
-        <span role="status" className={cn("truncate pl-5", TONES[status.tone])}>
+        <span role="status" className={cn("wrap-anywhere sm:pl-5", TONES[status.tone])}>
           {status.text}
         </span>
       </div>
-      <div className="ml-auto flex items-center gap-2">
+      <div className="ml-auto flex items-center gap-2 max-sm:w-full max-sm:[&_button]:flex-1 pointer-coarse:[&_button]:h-10">
         <Button variant="ghost" disabled={pending} onClick={onClose}>
-          Cancel
+          {cancel}
         </Button>
         <Button variant="default" loading={pending} disabled={!status.ready} onClick={onSave}>
-          {creating ? "Create token" : "Save changes"}
+          {save}
         </Button>
       </div>
     </>
@@ -469,8 +514,31 @@ const formCheckOf = (
 ): Schemas["Check"] =>
   tokenId !== null && !regranted ? checkOf(tokenId) : checkOf(tokenId, grants);
 
-function TokenForm({
+/** An agent's request the new token answers: what it says, and how to refuse it. */
+interface Asked {
+  readonly title: string;
+  readonly notice: ReactNode;
+  readonly onDeny: () => void;
+}
+
+const wordsOf = (token: Token | null, asked: Asked | undefined) => {
+  if (asked !== undefined) return { title: asked.title, save: "Approve", cancel: "Deny" };
+  return token === null
+    ? { title: "New token", save: "Create token", cancel: "Cancel" }
+    : { title: `Edit ${token.name}`, save: "Save changes", cancel: "Cancel" };
+};
+
+/** What a new token starts as: read-only on `org`, or on the node without one. */
+export const useNewToken = (org: string | null, name = "") => {
+  const directory = useGrantDirectory();
+  const onNode = useMe().node.node !== "none";
+  const drafts = startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode);
+  return { directory, start: { name, drafts, kept: [] } };
+};
+
+export function TokenForm({
   token,
+  asked,
   start,
   directory,
   pending,
@@ -480,6 +548,7 @@ function TokenForm({
 }: {
   /** The token being edited; `null` while minting a new one. */
   readonly token: Token | null;
+  readonly asked?: Asked;
   readonly start: Start;
   readonly directory: GrantDirectory;
   readonly pending: boolean;
@@ -493,6 +562,7 @@ function TokenForm({
   readonly onClose: () => void;
 }) {
   const now = useNow();
+  const words = wordsOf(token, asked);
   // The form starts from what the token held when it opened, however the directory loads after.
   const [origin] = useState(start);
   const [name, setName] = useState(origin.name);
@@ -506,25 +576,32 @@ function TokenForm({
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;
   const status = statusOf({ token, name: name.trim(), grants, regranted, whole });
+  const node = drafts.find((draft) => draft.scope === NODE_SCOPE);
+  const offerNode =
+    useMe().node.node !== "none" &&
+    (node === undefined || node.levels.node === "none") &&
+    !kept.some((grant) => grant.scope === NODE_SCOPE);
   const current = drafts.find((draft) => draft.scope === picked) ?? drafts[0];
   return (
     <Dialog
       open
       side="wide"
       onClose={onClose}
-      title={token === null ? "New token" : `Edit ${token.name}`}
+      title={words.title}
       dismissible={!pending}
       footer={
         <TokenFooter
-          creating={token === null}
+          save={words.save}
+          cancel={words.cancel}
           pending={pending}
           status={status}
-          onClose={onClose}
+          onClose={asked?.onDeny ?? onClose}
           onSave={() => onSubmit({ name: name.trim(), grants, expiresAt, regranted })}
         />
       }
     >
-      <div className="grid grid-cols-1 gap-4 pb-2">
+      <div className="grid grid-cols-1 gap-3 pb-2 md:gap-4">
+        {asked?.notice}
         <TokenBasics
           token={token}
           name={name}
@@ -534,7 +611,7 @@ function TokenForm({
           onExpiry={setExpiry}
         />
         <div className="flex flex-col gap-4 md:flex-row md:items-start">
-          <div className="flex min-w-0 flex-col gap-3 md:w-60 md:shrink-0">
+          <div className="flex min-w-0 flex-col gap-2 md:w-60 md:shrink-0 md:gap-3">
             <ScopeList
               directory={directory}
               drafts={drafts}
@@ -553,6 +630,25 @@ function TokenForm({
               pending={pending}
               onRemove={(index) => setKept((was) => was.filter((_, at) => at !== index))}
             />
+            {offerNode ? (
+              <NodeReadHint
+                tokenId={tokenId}
+                pending={pending}
+                onAdd={() => {
+                  const next = withScopeLevel(
+                    node ?? { scope: NODE_SCOPE, levels: NO_LEVELS },
+                    "node",
+                    "read",
+                  );
+                  setDrafts(
+                    node === undefined
+                      ? [...drafts, next]
+                      : drafts.map((draft) => (draft === node ? next : draft)),
+                  );
+                  setPicked(NODE_SCOPE);
+                }}
+              />
+            ) : null}
           </div>
           <ScopePane
             directory={directory}
@@ -564,7 +660,7 @@ function TokenForm({
           />
         </div>
         <ProblemBanner error={directory.failure?.error ?? null} />
-        <ProblemBanner error={error} />
+        <FormProblem error={error} />
       </div>
     </Dialog>
   );
@@ -591,12 +687,7 @@ function MintedDialog({
     >
       <div className="flex flex-col gap-2">
         <p className="text-sm">Copy it now. It is shown only once.</p>
-        <div className="flex items-center gap-2 rounded-md border border-border bg-background p-2">
-          <code className="min-w-0 flex-1 font-mono text-xs break-all select-all">{secret}</code>
-          <CopyButton text={secret} what="Token">
-            Copy
-          </CopyButton>
-        </div>
+        <CopyField text={secret} what="Token" />
       </div>
     </Dialog>
   );
@@ -611,17 +702,12 @@ function MintForm({
   readonly onMinted: (secret: string | null) => void;
   readonly onClose: () => void;
 }) {
-  const directory = useGrantDirectory();
+  const { directory, start } = useNewToken(org);
   const mint = useMintToken();
-  const onNode = useMe().node.node !== "none";
   return (
     <TokenForm
       token={null}
-      start={{
-        name: "",
-        drafts: startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode),
-        kept: [],
-      }}
+      start={start}
       directory={directory}
       pending={mint.isPending}
       error={mint.error}

@@ -15,10 +15,9 @@ import * as Order from "effect/Order";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
-import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { as, harness, Problem, type Request, seed, signIn } from "./TestHttp.ts";
+import { as, Problem, type Request, seed, signIn, withApi, withSeed } from "./TestHttp.ts";
 
 const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 
@@ -123,86 +122,80 @@ const valid = Effect.fn("valid")(function* (operation: Operation) {
 const isProblem = Schema.is(Problem);
 
 layer(TestStore.platform, { buildPerTest: true })("api/Undeclared", (it) => {
-  it.effect("refuses a query or a body an operation declares none of, on every operation", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send } = yield* harness;
-        const cookie = yield* signIn(send);
-        const { first } = yield* seed(send, cookie, org);
-        const all = operations();
-        const wrong: Array<string> = [];
-        const refusedFor = Effect.fn("refusedFor")(function* (
-          operation: Operation,
-          route: string,
-          request: Request,
-          issue: ReadonlyArray<string>,
-        ) {
-          const sent = yield* send(route, { ...request, method: operation.method, cookie });
-          const refused = decodeRefused(sent.json);
-          const named = Option.exists(refused, ({ errors }) =>
-            Arr.some(errors, (error) => Arr.join(error.path, ".") === Arr.join(issue, ".")),
-          );
-          if (!named) wrong.push(`${operation.key} ${Arr.join(issue, ".")}: ${sent.status}`);
-        });
-        for (const operation of all) {
-          const path = yield* pathOf(operation);
-          if (operation.query === undefined) {
-            yield* refusedFor(operation, `${path}?stray=1`, {}, ["query", "stray"]);
-          }
-          // A web `Request` cannot carry a GET body; the check does not look at the method.
-          if (!operation.body && operation.method !== "GET") {
-            yield* refusedFor(operation, path, { json: { stray: 1 } }, ["payload"]);
-          }
+  it.effect(
+    "refuses a query or a body an operation declares none of, on every operation",
+    withSeed(function* ({ send, cookie, first }, { org }) {
+      const all = operations();
+      const wrong: Array<string> = [];
+      const refusedFor = Effect.fn("refusedFor")(function* (
+        operation: Operation,
+        route: string,
+        request: Request,
+        issue: ReadonlyArray<string>,
+      ) {
+        const sent = yield* send(route, { ...request, method: operation.method, cookie });
+        const refused = decodeRefused(sent.json);
+        const named = Option.exists(refused, ({ errors }) =>
+          Arr.some(errors, (error) => Arr.join(error.path, ".") === Arr.join(issue, ".")),
+        );
+        if (!named) wrong.push(`${operation.key} ${Arr.join(issue, ".")}: ${sent.status}`);
+      });
+      for (const operation of all) {
+        const path = yield* pathOf(operation);
+        if (operation.query === undefined) {
+          yield* refusedFor(operation, `${path}?stray=1`, {}, ["query", "stray"]);
         }
-        const streams = yield* Effect.forEach(
-          [`/v1/events?scope=org:${org}&stray=1`, `/v1/units/${first.id}/console?stray=1`],
-          (path) => Effect.map(send(path, { cookie }), (sent) => sent.status),
-          { concurrency: 1 },
-        );
-        assert.isAbove(Arr.filter(all, (operation) => operation.query === undefined).length, 100);
-        assert.isAbove(
-          Arr.filter(all, (operation) => !operation.body && operation.method !== "GET").length,
-          30,
-        );
-        assert.deepStrictEqual({ wrong, streams }, { wrong: [], streams: [400, 400] });
-      }),
-    ),
+        // A web `Request` cannot carry a GET body; the check does not look at the method.
+        if (!operation.body && operation.method !== "GET") {
+          yield* refusedFor(operation, path, { json: { stray: 1 } }, ["payload"]);
+        }
+      }
+      const streams = yield* Effect.forEach(
+        [`/v1/events?scope=org:${org}&stray=1`, `/v1/units/${first.id}/console?stray=1`],
+        (path) => Effect.map(send.get(path, cookie), (sent) => sent.status),
+        { concurrency: 1 },
+      );
+      assert.isAbove(Arr.filter(all, (operation) => operation.query === undefined).length, 100);
+      assert.isAbove(
+        Arr.filter(all, (operation) => !operation.body && operation.method !== "GET").length,
+        30,
+      );
+      assert.deepStrictEqual({ wrong, streams }, { wrong: [], streams: [400, 400] });
+    }),
   );
 
-  it.effect("answers every request its schemas accept below 500, and refuses with a Problem", () =>
-    TestLifecycle.world(({ org }) =>
-      Effect.gen(function* () {
-        const { send } = yield* harness;
-        const session = { cookie: yield* signIn(send) };
-        const { project, first } = yield* seed(send, session.cookie, org);
-        const fixtures = { orgId: org, projectId: project.id, unitId: first.id };
-        const wrong: Array<string> = [];
-        const answered: Array<string> = [];
-        // Deletes go last, so the fixtures stand for every other operation.
-        const ordered = Arr.sortWith(operations(), (one) => one.method === "DELETE", Order.Boolean);
-        for (const operation of ordered) {
-          const path = yield* pathOf(operation, fixtures);
-          const { query, body } = yield* valid(operation);
-          const sent = yield* send(`${path}${query}`, {
-            ...body,
-            method: operation.method,
-            cookie: session.cookie,
-          });
-          const problem =
-            sent.headers["content-type"] === "application/problem+json" &&
-            isProblem(sent.json) &&
-            sent.json.status === sent.status;
-          if (sent.status < 300) answered.push(operation.key);
-          if (sent.status >= 500 || (sent.status >= 400 && !problem)) {
-            wrong.push(`${operation.key} ${operation.method} ${path}${query}: ${sent.status}`);
-          }
-          // Signing out, or changing the password, ends the session the walk goes on with.
-          if (sent.status === 401) session.cookie = yield* signIn(send);
+  it.effect(
+    "answers every request its schemas accept below 500, and refuses with a Problem",
+    withApi(function* ({ send }, { org }) {
+      const session = { cookie: yield* signIn(send) };
+      const { project, first } = yield* seed(send, session.cookie, org);
+      const fixtures = { orgId: org, projectId: project.id, unitId: first.id };
+      const wrong: Array<string> = [];
+      const answered: Array<string> = [];
+      // Deletes go last, so the fixtures stand for every other operation.
+      const ordered = Arr.sortWith(operations(), (one) => one.method === "DELETE", Order.Boolean);
+      for (const operation of ordered) {
+        const path = yield* pathOf(operation, fixtures);
+        const { query, body } = yield* valid(operation);
+        const sent = yield* send(`${path}${query}`, {
+          ...body,
+          method: operation.method,
+          cookie: session.cookie,
+        });
+        const problem =
+          sent.headers["content-type"] === "application/problem+json" &&
+          isProblem(sent.json) &&
+          sent.json.status === sent.status;
+        if (sent.status < 300) answered.push(operation.key);
+        if (sent.status >= 500 || (sent.status >= 400 && !problem)) {
+          wrong.push(`${operation.key} ${operation.method} ${path}${query}: ${sent.status}`);
         }
-        // Most operations reach their handler, not only a refusal before it.
-        assert.isAbove(answered.length, 40);
-        assert.deepStrictEqual(wrong, []);
-      }),
-    ),
+        // Signing out, or changing the password, ends the session the walk goes on with.
+        if (sent.status === 401) session.cookie = yield* signIn(send);
+      }
+      // Most operations reach their handler, not only a refusal before it.
+      assert.isAbove(answered.length, 40);
+      assert.deepStrictEqual(wrong, []);
+    }),
   );
 });

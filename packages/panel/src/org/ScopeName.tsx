@@ -45,10 +45,12 @@ export function ScopeName({
   org,
   scope,
   plain = false,
+  wrap = false,
 }: {
   readonly org: string;
   readonly scope: string;
   readonly plain?: boolean;
+  readonly wrap?: boolean;
 }) {
   const { kind, id } = partsOf(scope);
   if (scope === "node") return <span>{plain ? "the whole node" : "Whole node"}</span>;
@@ -60,13 +62,13 @@ export function ScopeName({
     );
   }
   return (
-    <span className="flex min-w-0 items-center gap-1.5">
+    <span className="flex min-w-0 items-center gap-1">
       {plain ? null : (
         <span className="shrink-0 text-muted-foreground">
           {kind === "project" ? "Project" : "Server"}
         </span>
       )}
-      <span className="truncate">
+      <span className={wrap ? "min-w-0 wrap-anywhere" : "truncate text-foreground/90"}>
         {kind === "project" ? <ProjectName org={org} project={id} /> : <UnitName unit={id} />}
       </span>
     </span>

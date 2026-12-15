@@ -1,0 +1,83 @@
+/* Narrow desktop containers (< 56rem / @4xl) keep the table scannable without horizontal scroll:
+   Server and Status sit on line 1, Address spans beneath them, and telemetry + console sit to the right. */
+@container (width < 56rem) {
+  [data-server-table],
+  [data-server-table] > thead,
+  [data-server-table] > tbody {
+    display: block;
+  }
+
+  [data-server-table] > thead > tr,
+  [data-server-table] > tbody > tr {
+    display: grid;
+    grid-template-columns: minmax(8.5rem, 1fr) 8.75rem minmax(3rem, 0.4fr) minmax(
+        3.25rem,
+        0.5fr
+      ) 4.75rem;
+    column-gap: 0.5rem;
+    padding-inline: 0.75rem;
+  }
+
+  [data-server-table][data-has-console] > thead > tr,
+  [data-server-table][data-has-console] > tbody > tr {
+    grid-template-columns: minmax(8.5rem, 1fr) 8.75rem minmax(3rem, 0.4fr) minmax(
+        3.25rem,
+        0.5fr
+      ) 4.75rem 2rem;
+  }
+
+  [data-server-table] > thead > tr {
+    align-items: center;
+  }
+
+  [data-server-table] > tbody > tr {
+    align-items: center;
+    row-gap: 0.25rem;
+    padding-block: 0.5rem;
+  }
+
+  [data-server-table] [data-cell="status"] {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  [data-server-table] [data-cell="address"] {
+    grid-column: 1 / span 2;
+    grid-row: 2;
+    padding-left: 2.375rem;
+  }
+
+  [data-server-table] [data-cell="cpu"] {
+    grid-column: 3;
+    grid-row: 1 / span 2;
+  }
+
+  [data-server-table] [data-cell="memory"] {
+    grid-column: 4;
+    grid-row: 1 / span 2;
+  }
+
+  [data-server-table] [data-cell="network"] {
+    grid-column: 5;
+    grid-row: 1 / span 2;
+  }
+
+  [data-server-table] [data-cell="note"] {
+    grid-column: 3 / span 3;
+    grid-row: 1 / span 2;
+  }
+
+  [data-server-table] [data-cell="console"] {
+    grid-column: 6;
+    grid-row: 1 / span 2;
+    justify-self: end;
+  }
+}
+
+/* Preserve whole-row keyboard focus visibility when the browser suppresses focus rings. */
+@media (forced-colors: active) {
+  [data-server-table] [data-server-row-link]:focus-visible::after {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

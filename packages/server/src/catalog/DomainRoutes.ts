@@ -22,6 +22,16 @@ export interface Routing {
 
 export const PROXIED: Routing = { redirect: null, routes: [] };
 
+/** A route can belong to a unit the viewer cannot read. Only return the local targets. */
+export const routedPortIds = (unit: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT p.id FROM unit_port p
+      WHERE p.unit_id = ${unit} AND EXISTS (SELECT 1 FROM domain_route r WHERE r.port_id = p.id)
+      ORDER BY p.id
+    `.pipe(Rows.all(Schema.Struct({ id: Ids.PortId })), Effect.map(Arr.map((row) => row.id))),
+  );
+
 /** The routing columns `rowsWhere` selects beside a claim. */
 export const RoutingColumns = {
   redirect_to: Schema.NullOr(Schema.String),

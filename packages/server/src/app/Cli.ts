@@ -14,18 +14,23 @@ import * as Client from "#cli/api/Client.ts";
 import * as Commands from "#cli/api/Commands.ts";
 import * as Credentials from "#cli/api/Credentials.ts";
 import * as Exit from "#cli/api/Exit.ts";
+import * as McpSetup from "#cli/api/McpSetup.ts";
 import * as Settings from "#cli/api/Settings.ts";
 import * as Offline from "#cli/recipe/Offline.ts";
 import * as RecipeCommand from "#cli/recipe/RecipeCommand.ts";
 import { installCommand } from "#cli/system/InstallCommand.ts";
 import { recoverCommand } from "#cli/system/RecoverCommand.ts";
+import { selfUpdateCommand } from "#cli/system/SelfUpdateCommand.ts";
 import { updateCommand } from "#cli/system/UpdateCommand.ts";
+import * as UpdateNotice from "#cli/system/UpdateNotice.ts";
 import * as McpServer from "#mcp/Server.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
 
 const MINT_A_TOKEN = [
-  "Mint a token scoped to what the agent should manage, and give it to the MCP server:",
+  "Connect this agent in the panel with a one-time code.",
+  "  alloco mcp setup --url <panel-url>",
+  "Or mint a token with explicit grants.",
   "  alloco token mint --name agent --grant project:<prj_...>=operator",
   "  ALLOCO_TOKEN=<secret> alloco mcp",
 ];
@@ -88,7 +93,10 @@ const mcp = Command.make(
       Effect.asVoid,
       Effect.provideService(Logger.LogToStderr, true),
     ),
-).pipe(Command.withDescription("Serve alloco MCP tools over stdio using the CLI's agent token"));
+).pipe(
+  Command.withDescription("Serve alloco MCP tools over stdio using the CLI's agent token"),
+  Command.withSubcommands([McpSetup.setup]),
+);
 
 const recipeTest = RecipeCommand.testCommand((args) =>
   Effect.flatMap(Offline.test(args), (code) =>
@@ -97,14 +105,22 @@ const recipeTest = RecipeCommand.testCommand((args) =>
 );
 
 export const command = Commands.root(
-  [mcp, installCommand(), updateCommand(Settings.Json), recoverCommand(Settings.Json)],
+  [
+    mcp,
+    installCommand(),
+    updateCommand(Settings.Json),
+    recoverCommand(Settings.Json),
+    selfUpdateCommand(Settings.Json),
+  ],
   [recipeTest],
 );
 
 export const run = (argv: ReadonlyArray<string>) => Exit.run(command, argv);
 
 if (import.meta.main) {
-  const main = run(process.argv.slice(2)).pipe(
+  const argv = process.argv.slice(2);
+  const main = run(argv).pipe(
+    Effect.tap(() => UpdateNotice.after(argv)),
     Effect.provideService(Logger.LogToStderr, true),
     Effect.provide([NodeServices.layer, NodeHttpClient.layerNodeHttp]),
   );

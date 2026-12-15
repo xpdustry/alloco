@@ -19,11 +19,6 @@ import { MiB, onNode } from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 import * as Volumes from "./Volumes.ts";
 
-const write = <A, E>(statement: Effect.Effect<A, E, SqlClient.SqlClient>) =>
-  Effect.flatMap(CommitCoordinator, (commits) =>
-    commits.commit(Effect.as(statement, { result: undefined })),
-  );
-
 /** The tag a change ends with, or `ok`. */
 const outcomeOf = <A, E extends { readonly _tag: string }, R>(change: Effect.Effect<A, E, R>) =>
   Effect.match(change, { onFailure: (error) => error._tag, onSuccess: () => "ok" });
@@ -96,7 +91,7 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
     const spare = yield* volumes.create(admin, project, { name: "spare", capBytes: 8 * MiB });
     const sized = state === "done" || state === "missing";
     const id = yield* Ids.make("bak");
-    yield* write(
+    yield* TestStore.write(
       SqlClient.SqlClient.use(
         (sql) => sql`
             INSERT INTO backup (id, project_id, volume_id, volume_name, destination_json, kind,
@@ -131,7 +126,7 @@ layer(TestStore.platform, { buildPerTest: true })("Volume rules", (it) => {
           name: "spare",
           capBytes: 8 * MiB,
         });
-        yield* write(
+        yield* TestStore.write(
           SqlClient.SqlClient.use((sql) =>
             Effect.andThen(
               sql`INSERT INTO operation (id, kind, actor, state, scope, created_at)

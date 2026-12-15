@@ -1,16 +1,25 @@
-import { Access, Api, CurrentPrincipal, Errors, SESSION_COOKIE } from "@alloco/contract";
+import {
+  Access,
+  Api,
+  CurrentPrincipal,
+  Errors,
+  type Principal,
+  SESSION_COOKIE,
+} from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpEffect, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
 import { Memberships } from "#access/Memberships.ts";
+import { Tokens } from "#access/Tokens.ts";
 import * as Users from "#access/Users.ts";
 import { Domains } from "#catalog/Domains.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
@@ -18,8 +27,12 @@ import * as GatewayConfig from "#gateway/Config.ts";
 import { NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import { LoginThrottle } from "#system/LoginThrottle.ts";
+import { Pairings } from "#system/Pairings.ts";
 
-import { problems, problemsThrottled } from "./ProblemMap.ts";
+import { call, snapshot } from "./Callers.ts";
+import { type Known, problems, problemsThrottled } from "./ProblemMap.ts";
+
+const isTooManyRequests = Schema.is(Errors.TooManyRequests);
 
 const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
 const PROXY_TOKEN = Str.toLowerCase(GatewayConfig.PROXY_TOKEN_HEADER);
@@ -47,6 +60,35 @@ const clientAddress = (
   return peer;
 };
 
+/** Sends a throttled answer's wait as `Retry-After` too. */
+const sayingWhen = <A, E extends { readonly _tag: string }, R>(
+  answer: Effect.Effect<A, E | Errors.TooManyRequests, R>,
+) =>
+  Effect.tapError(answer, (problem) =>
+    isTooManyRequests(problem)
+      ? HttpEffect.appendPreResponseHandler((_request, response) =>
+          Effect.succeed(
+            HttpServerResponse.setHeader(
+              response,
+              "retry-after",
+              String(problem.retryAfterSeconds),
+            ),
+          ),
+        )
+      : Effect.void,
+  );
+
+type Person = Extract<Principal, { readonly kind: "session" }>;
+const isPerson = (principal: Principal): principal is Person => principal.kind === "session";
+
+/** Only a person pairs a CLI: a token would hand its own reach to whoever shows a code. */
+const asPerson = Effect.filterOrElse(CurrentPrincipal, isPerson, () =>
+  Errors.Forbidden.make({
+    detail: "Only a signed-in person connects an agent.",
+    missing: [{ kind: "person" }],
+  }),
+);
+
 const cookieOptions = (secure: boolean) =>
   ({ httpOnly: true, secure, sameSite: "lax", path: "/" }) as const;
 
@@ -61,6 +103,8 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
     Effect.fn("Auth.handlers")(function* (handlers) {
       const authenticator = yield* Authenticator;
       const memberships = yield* Memberships;
+      const pairings = yield* Pairings;
+      const tokens = yield* Tokens;
       const authorizer = yield* Authorizer;
       const gateway = yield* CaddySync;
       const domains = yield* Domains;
@@ -68,6 +112,23 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
       const cookieNow = Effect.map(domains.panelHostname, (panel) =>
         cookieOptions(options.secureCookies || panel !== null),
       );
+
+      /** Counts wrong codes like wrong passwords, in windows of their own. */
+      const withCode = Effect.fn("Auth.withCode")(function* <A, E extends Known, R>(
+        principal: Person,
+        attempt: Effect.Effect<A, E, R>,
+      ) {
+        const request = yield* HttpServerRequest.HttpServerRequest;
+        const address = clientAddress(request, gateway.verifyProxy);
+        return yield* throttle
+          .guard(
+            `pairing:${address}`,
+            `pairing:${principal.id}`,
+            attempt,
+            (error) => error._tag === "PairingInvalid",
+          )
+          .pipe(problemsThrottled, sayingWhen);
+      });
 
       return handlers
         .handle("bootstrap", ({ payload }) =>
@@ -95,21 +156,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
                 }),
                 (error) => error._tag === "InvalidCredentials",
               ),
-            ).pipe(
-              Effect.tapError((problem) =>
-                problem._tag === "TooManyRequests"
-                  ? HttpEffect.appendPreResponseHandler((_request, response) =>
-                      Effect.succeed(
-                        HttpServerResponse.setHeader(
-                          response,
-                          "retry-after",
-                          String(problem.retryAfterSeconds),
-                        ),
-                      ),
-                    )
-                  : Effect.void,
-              ),
-            );
+            ).pipe(sayingWhen);
             const expires = DateTime.toDateUtc(session.expiresAt);
             const cookie = yield* cookieNow;
             yield* HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -177,17 +224,9 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
             return me;
           }),
         )
-        .handle("listSessions", () =>
-          Effect.flatMap(CurrentPrincipal, (principal) =>
-            problems(authenticator.listSessions(principal)).pipe(
-              Effect.map(({ cursor, value }) => ({ cursor, sessions: value })),
-            ),
-          ),
-        )
+        .handle("listSessions", () => snapshot("sessions", authenticator.listSessions))
         .handle("revokeSession", ({ params }) =>
-          Effect.flatMap(CurrentPrincipal, (principal) =>
-            problems(authenticator.revokeSession(principal, params.sessionId)),
-          ),
+          call(authenticator.revokeSession, params.sessionId),
         )
         .handle("acceptInvite", ({ payload }) =>
           Effect.flatMap(CurrentPrincipal, (principal) =>
@@ -198,6 +237,32 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               }),
             ),
           ),
+        )
+        .handle("startPairing", ({ payload }) =>
+          Effect.gen(function* () {
+            const request = yield* HttpServerRequest.HttpServerRequest;
+            const address = clientAddress(request, gateway.verifyProxy);
+            return yield* pairings.start(payload.name, address).pipe(problemsThrottled, sayingWhen);
+          }),
+        )
+        .handle("claimPairing", ({ payload }) =>
+          problems(pairings.claim(Redacted.make(payload.pollKey))),
+        )
+        .handle("previewPairing", ({ payload }) =>
+          Effect.flatMap(asPerson, (principal) =>
+            withCode(principal, pairings.preview(payload.code)),
+          ),
+        )
+        .handle("approvePairing", ({ payload }) =>
+          Effect.flatMap(asPerson, (principal) =>
+            withCode(
+              principal,
+              pairings.approve(payload.code, tokens.mint(principal, payload.token)),
+            ),
+          ),
+        )
+        .handle("denyPairing", ({ payload }) =>
+          Effect.flatMap(asPerson, (principal) => withCode(principal, pairings.deny(payload.code))),
         )
         .handle("previewInvite", ({ query }) =>
           problems(memberships.previewInvite(Redacted.make(query.code))),

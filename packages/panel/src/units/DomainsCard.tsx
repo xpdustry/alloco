@@ -1,39 +1,26 @@
-import { DnsWarnings } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
 import { type Capability, deniedBecause } from "../api/capabilities.ts";
 import { portsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import {
-  domainsQuery,
-  useClaimDomain,
-  useReleaseDomain,
-  useRetryDomain,
-  useUpdateDomain,
-} from "../api/network.ts";
-import { Badge } from "../ui/Badge.tsx";
+import { domainsQuery, useClaimDomain, useUpdateDomain } from "../api/network.ts";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
-import { Table, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
+import { Card } from "../ui/Card.tsx";
+import { Table } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Time } from "../ui/Time.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
-import { DomainChip } from "./Addresses.tsx";
 import { ApprovalHint } from "./ApprovalHint.tsx";
 import {
   addressRecords,
   claimOf,
   claimProblem,
   type DomainDraft,
-  domainRecords,
   domainUpdateOf,
   draftOfDomain,
   isWildcard,
@@ -50,25 +37,22 @@ import {
   useCloudflare,
 } from "./DnsFields.tsx";
 import { DnsRecordList, useNodeAddresses } from "./DnsRecordList.tsx";
-import { DomainDiagnostics } from "./DomainDiagnostics.tsx";
 import { DomainRoutingFields } from "./DomainRouting.tsx";
+import { DomainRow } from "./DomainRow.tsx";
 import {
   directAddress,
   directProblem,
-  type DomainFacts,
-  factsOf,
-  hasDetail,
   introOf,
   type Keeper,
   keeperOf,
   type Target,
   targetsOf,
 } from "./domains.ts";
+import { NetworkHeader } from "./NetworkHeader.tsx";
 import { routingDraftOf, routingProblem, routingUpdateOf } from "./routing.ts";
 
 type Unit = Schemas["Unit"];
 type Domain = Schemas["Domain"];
-type UnitPort = Schemas["UnitPort"];
 
 const BLANK: DomainDraft = {
   integration: "",
@@ -466,7 +450,7 @@ function EditHttpDomain({
         />
       }
     >
-      <div className="grid gap-4">
+      <div className="grid grid-cols-1 gap-4">
         <DomainSettings
           hostname={domain.hostname}
           draft={draft}
@@ -538,205 +522,6 @@ function EditDirectDomain({
   );
 }
 
-function DomainActions({
-  unit,
-  domain,
-  check,
-  write,
-  editable,
-  onEdit,
-  onReleased,
-}: {
-  readonly unit: Unit;
-  readonly domain: Domain;
-  readonly check: DomainFacts["check"];
-  readonly write: Capability;
-  readonly editable: boolean;
-  readonly onEdit: () => void;
-  readonly onReleased: () => void;
-}) {
-  const release = useReleaseDomain(unit.id);
-  const retry = useRetryDomain(unit.id);
-  const busy = release.isPending || retry.isPending;
-  return (
-    <div className="flex justify-end gap-1">
-      {check === null ? null : (
-        <GatedButton
-          gate={write}
-          size="sm"
-          loading={retry.isPending}
-          disabled={busy}
-          onClick={() => retry.mutate(domain.id)}
-        >
-          {check}
-        </GatedButton>
-      )}
-      {editable ? (
-        <GatedButton
-          gate={write}
-          size="icon-sm"
-          variant="ghost"
-          aria-label={`Edit ${domain.hostname}`}
-          disabled={busy}
-          onClick={onEdit}
-        >
-          <Icon name="edit" />
-        </GatedButton>
-      ) : null}
-      <GatedButton
-        gate={write}
-        size="icon-sm"
-        variant="ghost"
-        aria-label={`Release ${domain.hostname}`}
-        loading={release.isPending}
-        disabled={busy}
-        onClick={() => void release.mutateAsync(domain.id).then(onReleased, () => undefined)}
-      >
-        <Icon name="trash" />
-      </GatedButton>
-    </div>
-  );
-}
-
-function RecordsCell({ facts }: { readonly facts: DomainFacts }) {
-  if (facts.records === null) {
-    return <span className="text-xs text-muted-foreground">Manual</span>;
-  }
-  return (
-    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
-      <Badge tone={facts.records.tone}>{facts.records.label}</Badge>
-      {facts.proxied ? <span className="text-xs text-muted-foreground">Proxied</span> : null}
-    </span>
-  );
-}
-
-function CertificateCell({ facts }: { readonly facts: DomainFacts }) {
-  return typeof facts.certificate === "string" ? (
-    <span className="text-xs whitespace-nowrap text-muted-foreground">{facts.certificate}</span>
-  ) : (
-    <Badge tone={facts.certificate.tone}>{facts.certificate.label}</Badge>
-  );
-}
-
-function DomainDetail({ domain, facts }: { readonly domain: Domain; readonly facts: DomainFacts }) {
-  const { node, addresses } = useNodeAddresses();
-  return (
-    <div className="flex flex-col gap-2">
-      {facts.problem === null ? null : (
-        <p className="text-xs break-words text-destructive-foreground">{facts.problem}</p>
-      )}
-      {facts.warning === null ? null : (
-        <p className="text-xs break-words text-warning">
-          Since <Time at={facts.warning.since} />: {facts.warning.detail}
-          {facts.warning.detail === DnsWarnings.NOT_POINTING
-            ? null
-            : " The site stays up meanwhile."}
-        </p>
-      )}
-      {facts.manual && domain.kind === "http" ? (
-        <>
-          <p className="text-xs text-muted-foreground">
-            Add these records at your DNS provider. The TXT record proves the domain is yours: until
-            it resolves, someone else can claim it.
-          </p>
-          <DnsRecordList records={domainRecords(domain, addresses)} node={node} />
-        </>
-      ) : null}
-    </div>
-  );
-}
-
-const SHOWN_PATHS = 2;
-
-/** What the domain does besides proxying every path to its own port. */
-function RoutingNote({ domain }: { readonly domain: Schemas["HttpDomain"] }) {
-  const paths = domain.routes.map((route) => route.path);
-  const hidden = paths.length - SHOWN_PATHS;
-  const said =
-    domain.redirect !== null
-      ? `Redirects (${domain.redirect.status}) to ${domain.redirect.to}`
-      : paths.length > 0
-        ? `${paths.length} path ${paths.length === 1 ? "route" : "routes"}: ${paths.slice(0, SHOWN_PATHS).join(", ")}${hidden > 0 ? ` +${hidden} more` : ""}`
-        : null;
-  return said === null ? null : (
-    <Tooltip
-      content={domain.redirect === null ? paths.join(", ") : domain.redirect.to}
-      className="mt-1.5 mb-1.5 flex max-w-72 items-center gap-1 text-xs text-muted-foreground sm:max-w-96"
-    >
-      <Icon name="link" className="size-3 shrink-0" />
-      <span className="min-w-0 truncate">{said}</span>
-    </Tooltip>
-  );
-}
-
-function DomainRow({
-  unit,
-  org,
-  domain,
-  ports,
-  write,
-  editable,
-  onEdit,
-  onReleased,
-}: {
-  readonly unit: Unit;
-  readonly org: string | undefined;
-  readonly domain: Domain;
-  readonly ports: ReadonlyArray<UnitPort>;
-  readonly write: Capability;
-  readonly editable: boolean;
-  readonly onEdit: () => void;
-  readonly onReleased: () => void;
-}) {
-  const facts = factsOf(domain, ports);
-  const http = domain.kind === "http" ? domain : null;
-  const detail = hasDetail(facts) || http !== null;
-  return (
-    <>
-      <Tr className={detail ? "border-b-0" : undefined}>
-        <Td className="min-w-60">
-          <DomainChip hostname={domain.hostname} />
-          {http === null ? null : <RoutingNote domain={http} />}
-        </Td>
-        <Td>
-          <CertificateCell facts={facts} />
-        </Td>
-        <Td>
-          <RecordsCell facts={facts} />
-        </Td>
-        <Td className="text-xs whitespace-nowrap text-muted-foreground">{facts.access}</Td>
-        <Td>
-          <DomainActions
-            unit={unit}
-            domain={domain}
-            check={http === null ? facts.check : null}
-            write={write}
-            editable={editable}
-            onEdit={onEdit}
-            onReleased={onReleased}
-          />
-        </Td>
-      </Tr>
-      {detail ? (
-        <TableDetail columns={5} className="pb-3">
-          <div className="flex flex-col gap-3">
-            {hasDetail(facts) ? <DomainDetail domain={domain} facts={facts} /> : null}
-            {http === null ? null : (
-              <DomainDiagnostics
-                unit={unit.id}
-                org={org}
-                domain={http}
-                manual={facts.manual}
-                write={write}
-              />
-            )}
-          </div>
-        </TableDetail>
-      ) : null}
-    </>
-  );
-}
-
 /** A direct domain only takes another integration, so editing one needs a second to pick. */
 const editableBy = (cloudflare: Cloudflare) => (domain: Domain) =>
   domain.kind === "http" ||
@@ -784,37 +569,41 @@ export function DomainsCard({
   const editable = editableBy(cloudflare);
   const edited = domains.data?.domains.find((domain) => domain.id === editing);
   return (
-    <Card>
-      <CardHeader
+    <Card className="@container min-w-0">
+      <NetworkHeader
         title="Domains"
-        description={ports.data === undefined ? undefined : intro.description}
+        count={domains.data?.domains.length}
+        empty={ports.data === undefined ? "Loading ports…" : intro.empty}
         actions={
           <GatedButton
             id={claimId}
             gate={canClaim}
-            size="sm"
+            size="toolbar"
             disabled={targets.length === 0}
             onClick={() => setClaiming(true)}
           >
-            <Icon name="globe" />
+            <Icon name="plus" />
             Claim domain
           </GatedButton>
         }
       />
       <Loaded query={domains} className="m-4">
         {({ domains: claimed }) =>
-          claimed.length === 0 ? (
-            <EmptyState icon="globe" title="No domains yet">
-              {ports.data === undefined ? undefined : intro.empty}
-            </EmptyState>
-          ) : (
+          claimed.length === 0 ? null : (
             <Table
+              className="table-fixed text-xs @max-4xl:block @max-4xl:[&>tbody]:block @max-4xl:[&>thead]:hidden"
               columns={[
-                "Hostname",
-                claimed.some((domain) => domain.kind === "direct") ? "Connection" : "Certificate",
-                "DNS records",
-                "Access",
-                { label: "Actions", hidden: true },
+                { label: "Hostname", className: "w-1/4" },
+                "Destination",
+                {
+                  label: claimed.some((domain) => domain.kind === "direct")
+                    ? "Connection"
+                    : "Certificate",
+                  className: "w-36",
+                },
+                { label: "DNS", className: "w-24" },
+                { label: "Access", className: "w-28" },
+                { label: "Actions", hidden: true, className: "w-24 pointer-coarse:w-30" },
               ]}
             >
               {claimed.map((domain) => (
@@ -823,7 +612,7 @@ export function DomainsCard({
                   unit={unit}
                   org={org}
                   domain={domain}
-                  ports={list}
+                  ports={ports.data?.ports}
                   write={write}
                   editable={editable(domain)}
                   onEdit={() => setEditing(domain.id)}

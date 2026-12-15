@@ -10,7 +10,6 @@ import { paths } from "../navigation/router.ts";
 import { OrgName } from "../org/ScopeName.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -58,7 +57,13 @@ export function RevokeButton({
 }) {
   const gate = useCapability({ action: "share.revoke", targets: { resource: share.id } });
   return (
-    <GatedButton gate={gate} size="sm" variant="ghost" onClick={onRevoke}>
+    <GatedButton
+      gate={gate}
+      size="sm"
+      className="pointer-coarse:min-h-10"
+      variant="outline"
+      onClick={onRevoke}
+    >
       Revoke
     </GatedButton>
   );
@@ -95,7 +100,14 @@ function SharesCard({
   return (
     <Card>
       <CardHeader
-        title="Shared with other organisations"
+        title={
+          <>
+            <Icon name="link" className="text-muted-foreground" />
+            Startup sharing
+          </>
+        }
+        description="Other organisations can start their servers after this one. Server details stay private."
+        className={covering.length === 0 ? "border-b-0" : undefined}
         count={covering.length}
         stack
         actions={
@@ -108,28 +120,18 @@ function SharesCard({
             </Link>
             <GatedButton gate={create} size="sm" variant="outline" onClick={() => setSharing(true)}>
               <Icon name="plus" />
-              Share with organisation
+              Share
             </GatedButton>
           </>
         }
       />
-      {covering.length === 0 ? (
-        <EmptyState icon="link" title="Not shared with any other organisations">
-          Other organisations can start their servers after this one. Server details remain private.
-        </EmptyState>
-      ) : (
-        <>
-          <GrantNote>
-            Other organisations can start their servers after this one. Server details remain
-            private.
-          </GrantNote>
-          <ul aria-label="Shared with other organisations" className="divide-y divide-border/60">
-            {covering.map((share) => (
-              <ShareRow key={share.id} share={share} onRevoke={() => setRevoking(share)} />
-            ))}
-          </ul>
-        </>
-      )}
+      {covering.length > 0 ? (
+        <ul aria-label="Shared with other organisations" className="divide-y divide-border/60">
+          {covering.map((share) => (
+            <ShareRow key={share.id} share={share} onRevoke={() => setRevoking(share)} />
+          ))}
+        </ul>
+      ) : null}
       {sharing ? (
         <ShareDialog
           org={org}
@@ -147,7 +149,10 @@ function SharesCard({
 
 export function SharesSection({ org, scope }: { readonly org: string; readonly scope: string }) {
   const gate = useCapability({ action: "share.list", targets: { org } });
-  const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
+  const shares = useQuery({
+    ...orgSharesQuery(org),
+    enabled: gate.allowed && serverOf(scope) !== null,
+  });
   const alone = useQuery(orgsQuery).data?.organisations.length === 1;
   if (!gate.allowed || serverOf(scope) === null) return null;
   return (

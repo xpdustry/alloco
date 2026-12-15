@@ -7,10 +7,10 @@ export type Resource = "cpu" | "memory" | "disk";
 export const RESOURCES: ReadonlyArray<Resource> = ["cpu", "memory", "disk"];
 
 export type BudgetHold = Schemas["BudgetHold"];
-export type WorkerUser = Extract<Schemas["HoldUser"], { readonly kind: "worker" }>;
+type WorkerUser = Extract<Schemas["HoldUser"], { readonly kind: "worker" }>;
 export type OrgUsage = Schemas["OrganisationUsage"];
 
-export interface Fig {
+interface Fig {
   readonly used: number | null;
   readonly active: number;
   readonly allocated: number;
@@ -261,34 +261,6 @@ export const specialHoldsOf = (
       },
     ];
   });
-
-export const serverHoldMeta = (holds: ReadonlyArray<BudgetHold>) => ({
-  workers: workersOf(holds),
-  heldByOperation: holds.some((hold) => hold.ownerOperationId !== null) && !hasRuntimeUser(holds),
-});
-
-export type SortKey = "memory" | "cpu" | "disk" | "kept" | "name";
-
-export const SORTS: ReadonlyArray<{ readonly value: SortKey; readonly label: string }> = [
-  { value: "memory", label: "Memory active" },
-  { value: "cpu", label: "CPU active" },
-  { value: "disk", label: "Disk" },
-  { value: "kept", label: "Stopped allocation" },
-  { value: "name", label: "Name" },
-];
-
-const weightOf = (key: Exclude<SortKey, "name">, figs: Figs) =>
-  key === "kept" ? figs.memory.allocated - figs.memory.active : figs[key].active;
-
-export const sortRows = <T extends { readonly name: string; readonly figs: Figs }>(
-  rows: ReadonlyArray<T>,
-  key: SortKey,
-): ReadonlyArray<T> =>
-  rows.toSorted(
-    (a, b) =>
-      (key === "name" ? 0 : weightOf(key, b.figs) - weightOf(key, a.figs)) ||
-      a.name.localeCompare(b.name),
-  );
 
 export const amountOf = (resource: Resource, value: number) =>
   resource === "cpu" ? `${Number(value.toFixed(1))}` : Bytes.format(value);

@@ -15,6 +15,7 @@ export function LoadMore({
       <Button
         size="sm"
         variant="ghost"
+        className="pointer-coarse:min-h-10"
         loading={query.isFetchingNextPage}
         onClick={() => void query.fetchNextPage()}
       >

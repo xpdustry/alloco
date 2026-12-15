@@ -1,4 +1,3 @@
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -11,22 +10,27 @@ import {
   useReconcileGateway,
   useRecheckHealth,
 } from "../api/node.ts";
-import { systemStatusQuery } from "../api/system.ts";
-import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { systemStatusQuery, systemUpdateQuery } from "../api/system.ts";
+import { Link } from "../navigation/Link.tsx";
+import { useHoldsOnNode } from "../navigation/me.ts";
+import { paths } from "../navigation/router.ts";
+import { Card, CardBody, CardHeader, Detail, HeaderBar } from "../ui/Card.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { Capacity } from "./Capacity.tsx";
 import { DnsResolvers } from "./DnsResolvers.tsx";
 import { PanelHostname } from "./PanelHostname.tsx";
 
 type Check = Schemas["NodeHealthCheck"];
 
 const STATUS = {
-  degraded: { icon: "alert", className: "text-warning", word: "Using fallback" },
+  degraded: { icon: "alert", className: "text-warning-foreground", word: "Using fallback" },
   report: { icon: "info", className: "text-info-foreground", word: "Needs attention" },
   pass: { icon: "check", className: "text-success", word: "Passed" },
   unknown: { icon: "history", className: "text-muted-foreground", word: "Needs recheck" },
@@ -49,37 +53,86 @@ function StatusIcon({ status }: { readonly status: Schemas["HealthStatus"] }) {
 function Fix({ fix }: { readonly fix: string | null }) {
   if (fix === null) return null;
   return (
-    <Collapsible.Root className="mt-1">
-      <Collapsible.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground">
+    <Disclosure.Root className="mt-1">
+      <Disclosure.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-10">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform duration-200 group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
         />
         How to fix
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="collapsible-panel">
-        <p className="mt-1.5 rounded-md border border-border/60 bg-muted/40 px-3 py-2.5 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
+        <p className="mt-1.5 border-l-2 border-border pl-3 text-xs leading-relaxed whitespace-pre-wrap text-muted-foreground">
           {fix}
         </p>
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 
 function Observed({ check }: { readonly check: Check }) {
   return (
     <span className="text-xs font-normal text-muted-foreground">
-      Observed <Time at={observedAt(check)} />
+      <span className="sr-only">Checked </span>
+      <Time at={observedAt(check)} />
     </span>
+  );
+}
+
+const UPDATE_LABELS: Readonly<Record<Schemas["SystemUpdateStage"], string>> = {
+  running: "Updating to",
+  rolling_back: "Rolling back the update to",
+  awaiting_previous: "Restoring the release before",
+  rolled_back: "Rolled back the update to",
+  done: "Updated to",
+};
+
+/** The health report is a snapshot. An update may have finished, or stopped, since then. */
+function UpdateCheck({ check }: { readonly check: Check }) {
+  const update = useQuery(systemUpdateQuery);
+  const status = update.data;
+  if (!status || update.isError || !status.record) return <Problem check={check} />;
+  const record = status.record;
+  const settled = record.stage === "done" || record.stage === "rolled_back";
+  const label = status.needsRecovery ? "Interrupted update to" : UPDATE_LABELS[record.stage];
+  return (
+    <li className="flex items-start gap-3 px-4 py-3">
+      {status.needsRecovery ? (
+        <Icon name="alert" className="mt-0.5 text-warning-foreground" />
+      ) : (
+        <StatusIcon status={record.stage === "done" ? "pass" : "report"} />
+      )}
+      <div className="min-w-0 flex-1 space-y-1 text-sm wrap-anywhere">
+        <p className="flex flex-wrap items-baseline gap-x-2 font-medium">
+          <span>
+            {label} {record.targetVersion}
+          </span>
+          <Time at={record.updatedAt} className="text-xs font-normal text-muted-foreground" />
+        </p>
+        {settled ? null : (
+          <p className="text-muted-foreground">
+            Scheduled backups resume once the update finishes or rolls back.
+          </p>
+        )}
+        {record.failure ? <p className="text-destructive-foreground">{record.failure}</p> : null}
+        <Link
+          to={paths.node("system")}
+          className="inline-flex min-h-7 items-center gap-1 rounded text-xs font-medium focus-ring hover:underline pointer-coarse:min-h-10"
+        >
+          {status.needsRecovery ? "View recovery steps" : "View updates"}{" "}
+          <Icon name="chevronRight" className="size-3.5" />
+        </Link>
+      </div>
+    </li>
   );
 }
 
 function Problem({ check }: { readonly check: Check }) {
   return (
-    <li className="flex gap-3 px-4 py-3.5">
+    <li className="flex gap-3 px-4 py-3 wrap-anywhere">
       <StatusIcon status={check.status} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
-        <p className="flex flex-wrap items-baseline gap-x-2 text-sm font-medium">
+        <p className="flex flex-wrap items-baseline justify-between gap-x-2 text-sm font-medium">
           {check.title}
           <Observed check={check} />
         </p>
@@ -98,55 +151,68 @@ const passedWords = (passed: number, problems: number) => {
   return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
 };
 
-function Passed({
-  passed,
-  problems,
+function CheckGroup({
+  checks,
+  label,
+  unknown = false,
 }: {
-  readonly passed: ReadonlyArray<Check>;
-  readonly problems: number;
+  readonly checks: ReadonlyArray<Check>;
+  readonly label: string;
+  readonly unknown?: boolean;
 }) {
-  if (passed.length === 0) return null;
+  if (checks.length === 0) return null;
   return (
     <li>
-      <Collapsible.Root>
-        <Collapsible.Trigger className="group/ok flex w-full items-center gap-3 px-4 py-3 text-left text-sm focus-ring-inset transition-colors hover:bg-accent/40 focus-visible:bg-accent/40">
-          <Icon name="check" className="text-success-foreground" />
-          <span className="mr-auto tabular-nums">{passedWords(passed.length, problems)}</span>
+      <Disclosure.Root>
+        <Disclosure.Trigger className="group/ok flex w-full items-center gap-3 px-4 py-3 text-left text-sm focus-ring-inset transition-colors hover:bg-accent/40 focus-visible:bg-accent/40">
+          <StatusIcon status={unknown ? "unknown" : "pass"} />
+          <span className="mr-auto tabular-nums">{label}</span>
           <Icon
             name="chevronDown"
             className="text-muted-foreground transition-transform duration-200 group-data-panel-open/ok:rotate-180 motion-reduce:transition-none"
           />
-        </Collapsible.Trigger>
-        <Collapsible.Panel
+        </Disclosure.Trigger>
+        <Disclosure.Panel
           render={<ul />}
-          className="collapsible-panel divide-y divide-border/60 border-t border-border/60"
+          className="divide-y divide-border/60 border-t border-border/60"
         >
-          {passed.map((check) => (
+          {checks.map((check) => (
             <li
               key={check.id}
-              className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 py-2.5 pr-4 pl-11 text-sm"
+              className="grid grid-cols-label-value items-baseline gap-x-3 gap-y-0.5 py-2.5 pr-4 pl-11 text-xs wrap-anywhere lg:grid-cols-6"
             >
-              <span className="w-40 shrink-0">{check.title}</span>
-              <span className="min-w-0 flex-1 text-muted-foreground">{check.found}</span>
+              <span className="font-medium lg:col-span-2">{check.title}</span>
+              <span className="min-w-0 text-muted-foreground max-lg:col-span-2 max-lg:row-start-2 lg:col-span-3">
+                {check.found}
+              </span>
               <Observed check={check} />
+              {unknown && check.fix ? (
+                <div className="col-span-full">
+                  <Fix fix={check.fix} />
+                </div>
+              ) : null}
             </li>
           ))}
-        </Collapsible.Panel>
-      </Collapsible.Root>
+        </Disclosure.Panel>
+      </Disclosure.Root>
     </li>
   );
 }
 
 function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
   const recheck = useRecheckHealth();
-  const problems = report.checks.filter((check) => check.status !== "pass");
+  const gate = useCapability({ action: "node.settings.update", targets: {} });
+  const problems = report.checks.filter(
+    (check) => check.status === "report" || check.status === "degraded",
+  );
+  const unknown = report.checks.filter((check) => check.status === "unknown");
   const passed = report.checks.filter((check) => check.status === "pass");
   const ranAt = report.checks.map(observedAt).sort().at(0);
   return (
-    <Card>
-      <div className="flex min-h-14 flex-wrap items-center gap-2 border-b px-4 py-3">
-        <h2 className="mr-auto text-sm font-medium">Health</h2>
-        <span className="text-xs text-muted-foreground">
+    <>
+      <HeaderBar className="flex-wrap px-4">
+        <h2 className="mr-auto text-sm font-medium">Health checks</h2>
+        <span className="text-xs text-muted-foreground max-sm:hidden">
           {ranAt === undefined ? (
             "Not checked yet"
           ) : (
@@ -155,23 +221,40 @@ function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
             </>
           )}
         </span>
-        <Button
-          size="xs"
+        <GatedButton
+          gate={gate}
+          size="toolbar"
           variant="outline"
           loading={recheck.isPending}
           onClick={() => recheck.mutate()}
         >
           <Icon name="restart" />
           Run checks
-        </Button>
-      </div>
+        </GatedButton>
+      </HeaderBar>
       <ul className="divide-y divide-border/60">
-        {problems.map((check) => (
-          <Problem key={check.id} check={check} />
-        ))}
-        <Passed passed={passed} problems={problems.length} />
+        {problems.map((check) =>
+          check.id === "last-update" ? (
+            <UpdateCheck key={check.id} check={check} />
+          ) : (
+            <Problem key={check.id} check={check} />
+          ),
+        )}
+        <CheckGroup
+          checks={unknown}
+          label={
+            unknown.length === 1
+              ? "1 check needs refreshing"
+              : `${unknown.length} checks need refreshing`
+          }
+          unknown
+        />
+        <CheckGroup
+          checks={passed}
+          label={passedWords(passed.length, problems.length + unknown.length)}
+        />
       </ul>
-    </Card>
+    </>
   );
 }
 
@@ -205,7 +288,7 @@ function Facts({
 }) {
   const sync = syncOf(gateway, detached);
   return (
-    <dl className="grid gap-4 sm:grid-cols-4">
+    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
       <Detail label="State">
         <span className="inline-flex items-center gap-1.5">
           <StatusDot tone={sync.tone} />
@@ -263,7 +346,7 @@ function LastError({ error }: { readonly error: Schemas["GatewayStatus"]["lastEr
 
 function Detached() {
   return (
-    <p className="flex gap-2 rounded-md border border-border/60 bg-muted/40 px-3 py-2.5 text-xs leading-relaxed text-muted-foreground">
+    <p className="flex gap-2 border-l-2 border-border pl-3 text-xs leading-relaxed text-muted-foreground">
       <Icon name="info" className="mt-0.5 shrink-0" />
       <span>
         This node does not manage a Caddy container, and no external Caddy instance responded on the
@@ -277,17 +360,16 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const reconcile = useReconcileGateway();
   const gate = useCapability({ action: "gateway.reconcile", targets: {} });
   const container = useQuery(systemStatusQuery).data?.gateway.container;
+  const manage = useHoldsOnNode("node", "full");
   const detached = detachedOf(gateway, container);
   return (
     <Card>
       <CardHeader
         title="Gateway"
-        description="Caddy continues serving its last valid configuration while an update is pending or fails."
-        stack
         actions={
           <GatedButton
             gate={gate}
-            size="sm"
+            size="toolbar"
             loading={reconcile.isPending}
             onClick={() => reconcile.mutate()}
           >
@@ -300,48 +382,58 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
         <Facts gateway={gateway} detached={detached} />
         {detached ? <Detached /> : <LastError error={gateway.lastError} />}
       </CardBody>
-      <PanelHostname
-        key={`${gateway.panelHostname ?? ""} ${gateway.panelDnsIntegrationId ?? ""} ${gateway.panelOriginLock}`}
-        gateway={gateway}
-      />
+      {manage ? (
+        <PanelHostname
+          key={`${gateway.panelHostname ?? ""} ${gateway.panelDnsIntegrationId ?? ""} ${gateway.panelOriginLock}`}
+          gateway={gateway}
+        />
+      ) : null}
     </Card>
   );
 }
 
-function Identity({ node }: { readonly node: Schemas["NodeIdentity"] }) {
+function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
   return (
-    <Card>
-      <CardHeader
-        title="Identity"
-        description="Configured via the node's environment variables (ALLOCO_NODE_NAME and ALLOCO_NODE_ADDRESSES)."
-      />
-      <CardBody>
-        <dl className="grid gap-4 sm:grid-cols-2">
-          <Detail label="Node name" mono>
-            {node.name}
-          </Detail>
-          <Detail label="Public addresses" mono={node.addresses.length > 0}>
-            {node.addresses.length === 0 ? (
-              <span className="text-muted-foreground">None configured</span>
-            ) : (
-              <span className="break-all whitespace-normal">{node.addresses.join(", ")}</span>
-            )}
-          </Detail>
-        </dl>
-      </CardBody>
-    </Card>
+    <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t px-4 py-2 text-xs">
+      <Tooltip content="Configured with ALLOCO_NODE_ADDRESSES">
+        <span className="inline-flex min-h-6 items-center text-muted-foreground pointer-coarse:min-h-10">
+          Public addresses
+        </span>
+      </Tooltip>
+      <div className="flex min-w-0 flex-1 flex-wrap gap-x-3">
+        {node.addresses.length === 0
+          ? "None configured"
+          : node.addresses.map((address) => (
+              <CopyableValue
+                key={address}
+                text={address}
+                what="Public address"
+                className="pointer-coarse:min-h-10"
+              />
+            ))}
+      </div>
+    </div>
   );
 }
 
 export function HealthTab() {
   const health = useQuery(nodeHealthQuery);
   const identity = useQuery(nodeIdentityQuery);
-  const gateway = useQuery(gatewayQuery);
+  const manage = useHoldsOnNode("node", "full");
+  const gateway = useQuery({ ...gatewayQuery, enabled: manage });
+  const system = useQuery(systemStatusQuery);
   return (
     <>
-      <Loaded query={health}>{({ report }) => <Health report={report} />}</Loaded>
-      <Loaded query={identity}>{({ node }) => <Identity node={node} />}</Loaded>
-      <Loaded query={gateway}>{(status) => <Gateway gateway={status} />}</Loaded>
+      <Card>
+        <Capacity />
+        <Loaded query={health}>{({ report }) => <Health report={report} />}</Loaded>
+        <Loaded query={identity}>{({ node }) => <Addresses node={node} />}</Loaded>
+      </Card>
+      {manage ? (
+        <Loaded query={gateway}>{(status) => <Gateway gateway={status} />}</Loaded>
+      ) : (
+        <Loaded query={system}>{(status) => <Gateway gateway={status.gateway.config} />}</Loaded>
+      )}
       <DnsResolvers />
     </>
   );

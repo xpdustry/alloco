@@ -55,7 +55,8 @@ export function ScrollArea({
         tabIndex={tabIndex}
         onScroll={onScroll}
         className={cn(
-          "min-h-0 w-full flex-1 focus-ring-inset",
+          // Keep sticky headers below the draggable thumbs, including at the top of a long list.
+          "isolate min-h-0 w-full flex-1 focus-ring-inset",
           VIEWPORT_OVERFLOW[axis],
           viewportClassName,
         )}

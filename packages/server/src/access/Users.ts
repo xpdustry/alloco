@@ -1,4 +1,4 @@
-import { type Events, Ids, type System, type Access } from "@alloco/contract";
+import { Ids, type System, type Access } from "@alloco/contract";
 import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -12,6 +12,7 @@ import { SqlClient } from "effect/sql";
 import { NotFound, Conflict, type Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
+import { append } from "./AccessHistory.ts";
 import {
   Authorizer,
   type ReadFailure,
@@ -107,12 +108,6 @@ const PersonListRow = Schema.Struct({
   sessions: Schema.Int,
 });
 
-const encodeDetail = Schema.encodeEffect(
-  Schema.fromJsonString(
-    Schema.Record(Schema.String, Schema.Union([Schema.String, Schema.Boolean])),
-  ),
-);
-
 const personOf = (row: typeof PersonListRow.Type): System.Person => ({
   ...summaryOf(row),
   nodeMembership:
@@ -147,30 +142,12 @@ const onePerson = (now: number, person: Ids.PersonId) =>
     Rows.firstOr(() => NotFound.make({ resource: person })),
   );
 
-/** Appends a node-scoped history entry without an organisation ID. */
-export const appendNodeHistory = Effect.fn("Users.appendNodeHistory")(function* (entry: {
+export const appendNodeHistory = (entry: {
   readonly actor: PrincipalLoader.Actor;
   readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | boolean>>;
   readonly at: number;
-}) {
-  const sql = yield* SqlClient.SqlClient;
-  const id = yield* Ids.make("aud");
-  const detail = yield* Effect.orDie(encodeDetail(entry.detail));
-  yield* sql`
-    INSERT INTO history_entry (id, at, actor, verb, detail_json)
-    VALUES (${id}, ${entry.at}, ${PrincipalLoader.actorKey(entry.actor)}, ${entry.verb}, ${detail})
-  `;
-  const appended: Events.EventDraft = {
-    type: "history.appended",
-    at: DateTime.makeUnsafe(entry.at),
-    scope: "node",
-    resourceId: id,
-    revision: null,
-    data: { entryId: id },
-  };
-  return appended;
-});
+}) => append({ ...entry, home: "node", actor: PrincipalLoader.actorKey(entry.actor) });
 
 const appendHistory = (entry: {
   readonly actor: PrincipalLoader.Actor;

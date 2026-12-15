@@ -2,13 +2,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { typed } from "../test/dom.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
 import * as Toaster from "./Toaster.tsx";
-
-const typed = (input: HTMLInputElement, value: string) => {
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-};
 
 const open = async () => {
   const confirmed = vi.fn();
@@ -51,10 +47,12 @@ describe("ConfirmDialog", () => {
     const dialog = await open();
     const chip = dialog.button("Copy pvp-test");
     expect(chip?.textContent).toBe("pvp-test");
-    chip?.focus();
+    await act(async () => chip?.focus());
     await act(async () => chip?.click());
     expect(writeText).toHaveBeenCalledWith("pvp-test");
-    expect(chip?.textContent).toContain("Copied");
+    expect(chip?.textContent).toBe("pvp-test");
+    expect(chip?.querySelector('[data-slot="copy-icon"]')).toBeNull();
+    expect(chip?.hasAttribute("data-copied")).toBe(true);
     await act(async () => dialog.root.unmount());
   });
 
@@ -78,11 +76,11 @@ describe("ConfirmDialog", () => {
     const dialog = await open();
     const go = dialog.button("Delete pvp-test");
     expect(go?.disabled).toBe(true);
-    await act(async () => typed(dialog.input, "pvp-tes"));
+    await typed(dialog.input, "pvp-tes");
     expect(go?.disabled).toBe(true);
-    await act(async () => typed(dialog.input, "  pvp-test  "));
+    await typed(dialog.input, "  pvp-test  ");
     expect(go?.disabled).toBe(true);
-    await act(async () => typed(dialog.input, "pvp-test"));
+    await typed(dialog.input, "pvp-test");
     expect(go?.disabled).toBe(false);
     await act(async () => go?.click());
     expect(dialog.confirmed).toHaveBeenCalledOnce();

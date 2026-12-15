@@ -15,8 +15,7 @@ export const MAX_FILES = 8;
 /** Character cap (~2 MiB in UTF-16) to stay within the 5 MB sessionStorage budget. */
 export const MAX_TEXT = 1024 * 1024;
 
-export const keyOf = (person: string, unit: string, path: string) =>
-  JSON.stringify([person, unit, path]);
+export const keyOf = (person: string, unit: string, path: string) => `${person}_${unit}_${path}`;
 
 const isTextFile = (value: unknown): value is TextFile =>
   isObject(value) &&
@@ -46,10 +45,5 @@ const keptDrafts = sessionDrafts(keptFamily);
 export const forgetKept = () => keptDrafts.clear();
 
 export const useKeptDraft = (person: string | undefined, unit: string, path: string) => {
-  const [draft, setDraft] = useSessionDraft(
-    keptDrafts,
-    person === undefined ? null : keyOf(person, unit, path),
-    null,
-  );
-  return [draft, setDraft] as const;
+  return useSessionDraft(keptDrafts, person === undefined ? null : keyOf(person, unit, path), null);
 };

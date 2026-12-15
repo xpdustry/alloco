@@ -764,7 +764,7 @@ describe("recover doctor", () => {
         ["update-unfinished", "key-mode"],
       );
       assert.include(report.problems[0]?.what, "upd-stuck stopped while running");
-      assert.include(report.problems[0]?.fix, "alloco update run");
+      assert.include(report.problems[0]?.fix, "alloco update resume");
       assert.include(report.problems[1]?.what, "has mode 0640");
       assert.strictEqual(report.problems[1]?.fix, `chmod 0600 ${dataDir}/master.key`);
     }).pipe(Effect.scoped, Effect.provide(platform)),

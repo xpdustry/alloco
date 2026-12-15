@@ -1,12 +1,7 @@
-import { queryOptions } from "@tanstack/react-query";
-
-import { api, read, send, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 
-export const peopleQuery = queryOptions({
-  queryKey: keys.people,
-  queryFn: ({ signal }) => read(api.GET("/v1/people", { signal })),
-});
+export const peopleQuery = readQuery(keys.people, (signal) => api.GET("/v1/people", { signal }));
 
 export const useCreatePerson = () =>
   useAction((person: Schemas["PersonCreate"]) => read(api.POST("/v1/people", { body: person })), {

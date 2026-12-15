@@ -25,48 +25,15 @@ import { Secrets } from "#store/Secrets.ts";
 import * as GitUrls from "./GitUrls.ts";
 import * as Hostnames from "./Hostnames.ts";
 import { canonicalRegistry } from "./Registries.ts";
+import * as Zones from "./Zones.ts";
 
-const IntegrationKind = Gateway.IntegrationKind;
-type IntegrationKind = Gateway.IntegrationKind;
-
-interface Integration {
-  readonly id: Ids.IntegrationId;
-  readonly organisationId: Ids.OrgId;
-  readonly name: string;
-  readonly kind: IntegrationKind;
-  /**
-   * Scope of the integration: DNS zone for `cloudflare`, canonical `https://host[:port][/prefix]`
-   * for `git`, bare `http(s)://` origin for `s3`, or canonical `host[:port]` for `registry`.
-   */
-  readonly address: string;
-  /** S3 access key ID; `null` for other kinds. */
-  readonly accessKeyId: string | null;
-  /** Registry username; `null` for other kinds. */
-  readonly username: string | null;
-  readonly hasCredential: boolean;
-  readonly revision: number;
-  readonly createdAt: DateTime.Utc;
-  readonly updatedAt: DateTime.Utc;
-}
-
-interface IntegrationCreate {
-  readonly name: string;
-  readonly kind: IntegrationKind;
-  readonly address: string;
-  readonly accessKeyId?: string;
-  readonly username?: string;
+type IntegrationCreate = Omit<Gateway.IntegrationCreate, "credential"> & {
   readonly credential: Redacted.Redacted<string>;
-}
+};
 
-interface IntegrationUpdate {
-  readonly revision: number;
-  readonly name?: string;
-  readonly address?: string;
-  readonly accessKeyId?: string;
-  readonly username?: string;
-  /** Seals a new `scv_` secret version; the previous version is purged once unreferenced. */
+type IntegrationUpdate = Omit<Gateway.IntegrationUpdate, "credential"> & {
   readonly credential?: Redacted.Redacted<string>;
-}
+};
 
 type WriteFailure = Conflict | NotFound | Invalid;
 
@@ -74,7 +41,7 @@ interface Shape {
   readonly list: (
     principal: Principal,
     org: Ids.OrgId,
-  ) => Effect.Effect<Seen<ReadonlyArray<Integration>>, ReadFailure<Forbidden | NotFound>>;
+  ) => Effect.Effect<Seen<ReadonlyArray<Gateway.Integration>>, ReadFailure<Forbidden | NotFound>>;
   /**
    * Creates an integration with a write-only credential sealed inside the commit transaction. A
    * `cloudflare` token is first checked against its zone at Cloudflare.
@@ -83,13 +50,13 @@ interface Shape {
     principal: Principal,
     org: Ids.OrgId,
     input: IntegrationCreate,
-  ) => Effect.Effect<Integration, RunFailure<WriteFailure>>;
+  ) => Effect.Effect<Gateway.Integration, RunFailure<WriteFailure>>;
   readonly update: (
     principal: Principal,
     org: Ids.OrgId,
     id: Ids.IntegrationId,
     input: IntegrationUpdate,
-  ) => Effect.Effect<Integration, RunFailure<WriteFailure>>;
+  ) => Effect.Effect<Gateway.Integration, RunFailure<WriteFailure>>;
   readonly delete: (
     principal: Principal,
     org: Ids.OrgId,
@@ -110,7 +77,7 @@ const IntegrationRow = Schema.Struct({
   id: Ids.IntegrationId,
   organisation_id: Ids.OrgId,
   name: Schema.String,
-  kind: IntegrationKind,
+  kind: Gateway.IntegrationKind,
   address: Schema.String,
   access_key_id: Schema.NullOr(Schema.String),
   username: Schema.NullOr(Schema.String),
@@ -120,7 +87,7 @@ const IntegrationRow = Schema.Struct({
   updated_at: Schema.Int,
 });
 
-const integrationOf = (row: typeof IntegrationRow.Type): Integration => ({
+const integrationOf = (row: typeof IntegrationRow.Type): Gateway.Integration => ({
   id: row.id,
   organisationId: row.organisation_id,
   name: row.name,
@@ -151,26 +118,6 @@ export const fetchIntegration = (org: Ids.OrgId, id: Ids.IntegrationId) =>
     Rows.firstOr(() => NotFound.make({ resource: id })),
   );
 
-/**
- * Requires `id` to be a Cloudflare integration of `org` holding a token, whose zone holds `name`;
- * `needs` words the refusal when it is not one.
- */
-export const requireCloudflareZone = Effect.fn("Integrations.requireCloudflareZone")(function* (
-  org: Ids.OrgId,
-  id: Ids.IntegrationId,
-  name: string,
-  refuse: (detail: string) => Invalid,
-  needs: string,
-) {
-  const integration = yield* fetchIntegration(org, id);
-  if (integration.kind !== "cloudflare" || !integration.hasCredential) {
-    return yield* refuse(needs);
-  }
-  if (!Hostnames.within(name, integration.address)) {
-    return yield* refuse(`The integration only edits the ${integration.address} zone.`);
-  }
-});
-
 const orgIn = (scope: Access.TenantScope) => {
   const place = Access.parseScope(scope);
   return place.kind === "org"
@@ -178,7 +125,7 @@ const orgIn = (scope: Access.TenantScope) => {
     : Effect.fail(NotFound.make({ resource: scope }));
 };
 
-const checkRevision = (current: Integration, revision: number) =>
+const checkRevision = (current: Gateway.Integration, revision: number) =>
   current.revision === revision
     ? Effect.void
     : Effect.fail(
@@ -191,38 +138,30 @@ const checkRevision = (current: Integration, revision: number) =>
 const uses = (count: number, one: string, many: string, rest: string) =>
   count === 0 ? [] : [`${count} ${count === 1 ? one : many} ${rest}`];
 
+const invalid = (detail: string) =>
+  Effect.fail(Invalid.make({ code: "invalid_integration", detail }));
+
 const checkName = (name: string) => {
   const trimmed = Str.trim(name);
   return trimmed === "" || trimmed.length > MAX_NAME
-    ? Effect.fail(
-        Invalid.make({
-          code: "invalid_integration",
-          detail: `Use 1–${MAX_NAME} characters for the name.`,
-        }),
-      )
+    ? invalid(`Use 1–${MAX_NAME} characters for the name.`)
     : Effect.succeed(trimmed);
 };
 
 const checkZone = (address: string) => {
   const checked = Hostnames.check(address);
   if ("problem" in checked) {
-    return Effect.fail(
-      Invalid.make({ code: "invalid_integration", detail: `Zone: ${checked.problem}` }),
-    );
+    return invalid(`Zone: ${checked.problem}`);
   }
   return checked.wildcard
-    ? Effect.fail(
-        Invalid.make({ code: "invalid_integration", detail: "The zone cannot be a wildcard." }),
-      )
+    ? invalid("The zone cannot be a wildcard.")
     : Effect.succeed(checked.hostname);
 };
 
 const checkGitAddress = (address: string) => {
   const checked = GitUrls.canonical(address);
   return "problem" in checked
-    ? Effect.fail(
-        Invalid.make({ code: "invalid_integration", detail: `Address: ${checked.problem}` }),
-      )
+    ? invalid(`Address: ${checked.problem}`)
     : Effect.succeed(checked.url);
 };
 
@@ -238,12 +177,8 @@ const checkS3Address = (address: string) => {
     url.pathname !== "/" ||
     /[?#]/u.test(trimmed);
   return bad
-    ? Effect.fail(
-        Invalid.make({
-          code: "invalid_integration",
-          detail:
-            "Use an HTTP or HTTPS address such as https://s3.example.com:9000. Omit paths, credentials, queries and fragments.",
-        }),
+    ? invalid(
+        "Use an HTTP or HTTPS address such as https://s3.example.com:9000. Omit paths, credentials, queries and fragments.",
       )
     : Effect.succeed(url.origin);
 };
@@ -256,16 +191,12 @@ const checkRegistryAddress = (address: string) => {
   const valid = /^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?$/iu.test(trimmed);
   return valid
     ? Effect.succeed(canonicalRegistry(trimmed))
-    : Effect.fail(
-        Invalid.make({
-          code: "invalid_integration",
-          detail:
-            "Use the registry's host as image names spell it, such as ghcr.io, registry.example.com:5000 or docker.io. Omit paths and credentials.",
-        }),
+    : invalid(
+        "Use the registry's host as image names spell it, such as ghcr.io, registry.example.com:5000 or docker.io. Omit paths and credentials.",
       );
 };
 
-const checkAddress = (kind: IntegrationKind, address: string) => {
+const checkAddress = (kind: Gateway.IntegrationKind, address: string) => {
   switch (kind) {
     case "cloudflare":
       return checkZone(address);
@@ -281,63 +212,36 @@ const checkAddress = (kind: IntegrationKind, address: string) => {
 const checkCredential = (credential: Redacted.Redacted<string>) => {
   const value = Redacted.value(credential);
   return value === "" || value.length > MAX_CREDENTIAL || /\s/u.test(value)
-    ? Effect.fail(
-        Invalid.make({
-          code: "invalid_integration",
-          detail: `The credential must be 1–${MAX_CREDENTIAL} characters with no spaces.`,
-        }),
-      )
+    ? invalid(`The credential must be 1–${MAX_CREDENTIAL} characters with no spaces.`)
     : Effect.succeed(credential);
 };
 
-const checkAccessKeyId = (kind: IntegrationKind, accessKeyId: string | undefined) => {
-  if (kind !== "s3") {
-    return accessKeyId === undefined
-      ? Effect.succeed(null)
-      : Effect.fail(
-          Invalid.make({
-            code: "invalid_integration",
-            detail: "Only S3 integrations accept an access key ID.",
-          }),
-        );
+const checkAccount = (
+  kind: Gateway.IntegrationKind,
+  field: "accessKeyId" | "username",
+  value: string | undefined,
+) => {
+  const s3 = field === "accessKeyId";
+  if (kind !== (s3 ? "s3" : "registry")) {
+    if (value === undefined) return Effect.succeed(null);
+    return invalid(
+      s3
+        ? "Only S3 integrations accept an access key ID."
+        : "Only registry integrations accept a username.",
+    );
   }
-  const trimmed = Str.trim(accessKeyId ?? "");
-  return trimmed === "" || trimmed.length > MAX_ACCESS_KEY_ID || /\s/u.test(trimmed)
-    ? Effect.fail(
-        Invalid.make({
-          code: "invalid_integration",
-          detail: `The access key ID must be 1–${MAX_ACCESS_KEY_ID} characters with no spaces.`,
-        }),
-      )
-    : Effect.succeed(trimmed);
-};
-
-const checkUsername = (kind: IntegrationKind, username: string | undefined) => {
-  if (kind !== "registry") {
-    return username === undefined
-      ? Effect.succeed(null)
-      : Effect.fail(
-          Invalid.make({
-            code: "invalid_integration",
-            detail: "Only registry integrations accept a username.",
-          }),
-        );
-  }
-  const trimmed = Str.trim(username ?? "");
-  return trimmed === "" || trimmed.length > MAX_USERNAME || /\s/u.test(trimmed)
-    ? Effect.fail(
-        Invalid.make({
-          code: "invalid_integration",
-          detail: `The username must be 1–${MAX_USERNAME} characters with no spaces.`,
-        }),
-      )
+  const trimmed = Str.trim(value ?? "");
+  const max = s3 ? MAX_ACCESS_KEY_ID : MAX_USERNAME;
+  const label = s3 ? "access key ID" : "username";
+  return trimmed === "" || trimmed.length > max || /\s/u.test(trimmed)
+    ? invalid(`The ${label} must be 1–${max} characters with no spaces.`)
     : Effect.succeed(trimmed);
 };
 
 /** One set of credentials per registry and organisation, so a pull never has to choose. */
 const refuseTakenRegistry = (
   org: Ids.OrgId,
-  kind: IntegrationKind,
+  kind: Gateway.IntegrationKind,
   address: string,
   except: Ids.IntegrationId | null,
 ) =>
@@ -408,10 +312,7 @@ const checkAttached = Effect.fn("Integrations.checkAttached")(function* (
   `.pipe(Rows.all(HostnameRow));
   const panel = yield* panelUsing(id);
   const attached = panel === null ? claimed : [...claimed, { hostname: panel }];
-  const outside = Arr.findFirst(
-    attached,
-    (row) => !Hostnames.within(Str.replace(/^\*\./u, "")(row.hostname), zone),
-  );
+  const outside = Arr.findFirst(attached, (row) => !Zones.covers(zone, row.hostname));
   if (outside._tag === "Some") {
     return yield* Invalid.make({
       code: "invalid_integration",
@@ -495,7 +396,7 @@ const make = Effect.gen(function* () {
     return observed;
   });
 
-  const changed = (org: Ids.OrgId, integration: Integration, now: number) =>
+  const changed = (org: Ids.OrgId, integration: Gateway.Integration, now: number) =>
     resourceChanged({
       scope: Access.orgScope(org),
       resourceId: integration.id,
@@ -514,7 +415,7 @@ const make = Effect.gen(function* () {
   /** Updates address/credentials and returns true if Caddy must be woken (Cloudflare zone or token changed). */
   const writeRendered = Effect.fn("Integrations.writeRendered")(function* (
     org: Ids.OrgId,
-    current: Integration,
+    current: Gateway.Integration,
     input: IntegrationUpdate,
   ) {
     const sql = yield* SqlClient.SqlClient;
@@ -537,11 +438,11 @@ const make = Effect.gen(function* () {
       yield* sql`UPDATE integration SET address = ${address} WHERE id = ${current.id}`;
     }
     if (input.accessKeyId !== undefined) {
-      const accessKeyId = yield* checkAccessKeyId(current.kind, input.accessKeyId);
+      const accessKeyId = yield* checkAccount(current.kind, "accessKeyId", input.accessKeyId);
       yield* sql`UPDATE integration SET access_key_id = ${accessKeyId} WHERE id = ${current.id}`;
     }
     if (input.username !== undefined) {
-      const username = yield* checkUsername(current.kind, input.username);
+      const username = yield* checkAccount(current.kind, "username", input.username);
       yield* sql`UPDATE integration SET username = ${username} WHERE id = ${current.id}`;
     }
     if (input.credential !== undefined) {
@@ -590,8 +491,8 @@ const make = Effect.gen(function* () {
         const name = yield* checkName(input.name);
         yield* refuseTakenName(target, name, null);
         const address = yield* checkAddress(input.kind, input.address);
-        const accessKeyId = yield* checkAccessKeyId(input.kind, input.accessKeyId);
-        const username = yield* checkUsername(input.kind, input.username);
+        const accessKeyId = yield* checkAccount(input.kind, "accessKeyId", input.accessKeyId);
+        const username = yield* checkAccount(input.kind, "username", input.username);
         yield* refuseTakenRegistry(target, input.kind, address, null);
         const credential = yield* checkCredential(input.credential);
         const id = yield* Ids.make("int");

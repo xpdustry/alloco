@@ -400,8 +400,8 @@ const settingsSet = Command.make(
       }
       const api = yield* Client.connect;
       const current = yield* Calls.call(api.system.getBuildSettings());
-      const saved = yield* Calls.sendOn(api, (client) =>
-        client.system.updateBuildSettings({
+      const saved = yield* Calls.call(
+        api.system.updateBuildSettings({
           payload: {
             cpuMillis: Option.getOrElse(changed.cpuMillis, () => current.cpuMillis),
             memoryBytes: Option.getOrElse(changed.memoryBytes, () => current.memoryBytes),

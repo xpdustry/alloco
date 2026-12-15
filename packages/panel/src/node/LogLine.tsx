@@ -1,15 +1,15 @@
-/**
- * One line of alloco's own log: a severity rail, its time, and what it says on one row. A request
- * line reads as `GET /path 200 14ms`; any other shows its message, its cause's first line and its
- * annotations. Opening it shows every annotation, the whole cause and the raw line.
- */
-import { Collapsible } from "@base-ui/react/collapsible";
 import { useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import type { LogLevel } from "../api/system.ts";
 import { cn } from "../ui/cn.ts";
 import { CopyButton } from "../ui/CopyButton.tsx";
+/**
+ * One line of alloco's own log: a severity rail, its time, and what it says on one row. A request
+ * line reads as `GET /path 200 14ms`; any other shows its message, its cause's first line and its
+ * annotations. Opening it shows every annotation, the whole cause and the raw line.
+ */
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Clock, Time } from "../ui/Time.tsx";
 
 type Entry = Schemas["SystemLogEntry"];
@@ -133,7 +133,7 @@ function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean
       {annotations.length === 0 ? null : (
         <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">
           {annotations.map(([key, value]) => (
-            <div key={key} className="flex flex-col sm:flex-row sm:gap-4">
+            <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
               <dt className="shrink-0 text-muted-foreground sm:w-32 sm:truncate">{key}</dt>
               <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
             </div>
@@ -204,7 +204,7 @@ function Aside({
   return (
     <span
       className={cn(
-        "min-w-0 font-mono text-2xs text-muted-foreground sm:flex-1",
+        "min-w-0 font-mono text-2xs text-muted-foreground max-md:line-clamp-2 sm:flex-1",
         className,
         !onPhones && "max-sm:hidden",
       )}
@@ -274,7 +274,7 @@ export function LogLine({
 }) {
   const [open, setOpen] = useState(false);
   return (
-    <Collapsible.Root
+    <Disclosure.Root
       open={open}
       onOpenChange={setOpen}
       className={cn(
@@ -283,16 +283,16 @@ export function LogLine({
         open && "bg-muted/30",
       )}
     >
-      <Collapsible.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 sm:gap-3 sm:pr-3">
+      <Disclosure.Trigger className="flex w-full cursor-pointer items-baseline gap-2 py-1.5 pr-2.5 pl-3 text-left focus-ring-inset hover:bg-muted/50 focus-visible:bg-muted/50 sm:gap-3 sm:pr-3 pointer-coarse:min-h-11">
         <span className="w-13 shrink-0 font-mono text-2xs text-muted-foreground">
           {entry.timestamp === null ? "–" : <Clock at={entry.timestamp} precision="seconds" />}
         </span>
         <Summary entry={entry} needle={needle} wrap={wrap} />
         <Outcome entry={entry} />
-      </Collapsible.Trigger>
-      <Collapsible.Panel className="collapsible-panel">
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
         <Detail entry={entry} wrap={wrap} />
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }

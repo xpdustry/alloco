@@ -1,37 +1,41 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Pin, Plus } from "lucide-react";
+import { ChevronLeft, Pin, Plus } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
-import { projectQuery, unitsQuery } from "../api/catalog.ts";
+import { orgQuery, unitsQuery, useProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { useSampleHistories } from "../api/events.ts";
 import { operationsQuery } from "../api/operations.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
+import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
+import { MobileSectionList, useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { togglePin, usePins } from "../pins/pins.ts";
 import { GatedPane } from "../ui/GatedPane.tsx";
+import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded, Remote } from "../ui/Loaded.tsx";
-import { Page, Section } from "../ui/Page.tsx";
+import { ScreenHeading } from "../ui/Page.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { Tabs } from "../ui/Tabs.tsx";
-import { ServerCard } from "../units/ServerCard.tsx";
-import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
+import { PageTabs } from "../ui/Tabs.tsx";
+import { isRunning } from "../units/UnitState.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
-import { IconPicker } from "./IconPicker.tsx";
-import { lookOf, useLooks } from "./look.ts";
+import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
+import { Fleet } from "./Fleet.tsx";
+import { lookOf, useLooks, type Look } from "./look.ts";
+import { MobileAddresses } from "./MobileAddresses.tsx";
+import { LABELS, SECONDARY, secondary } from "./ProjectDock.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { ProjectMenu } from "./ProjectMenu.tsx";
-import { PulseStrip } from "./ProjectPulse.tsx";
 import { useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
 import { Volumes } from "./Volumes.tsx";
 
@@ -41,16 +45,36 @@ type Unit = Schemas["Unit"];
 function NewServerButton({
   org,
   project,
-  variant = "default",
+  iconOnly = false,
 }: {
   readonly org: string;
   readonly project: Project;
-  readonly variant?: "default" | "outline";
+  readonly iconOnly?: boolean;
 }) {
   const create = useCapability({ action: "unit.create", targets: { project: project.id } });
+  if (create.state === "checking" && iconOnly)
+    return <span aria-hidden className="size-11 shrink-0" />;
   if (!create.allowed) return null;
+  if (iconOnly) {
+    return (
+      <Button
+        aria-label="New server"
+        variant="ghost"
+        size="icon-sm"
+        className={GLASS}
+        onClick={() => navigate(paths.newServer(org, project.id))}
+      >
+        <Plus />
+      </Button>
+    );
+  }
   return (
-    <Button variant={variant} onClick={() => navigate(paths.newServer(org, project.id))}>
+    <Button
+      aria-label="New server"
+      variant="outline"
+      className="border-white/20 bg-sidebar text-foreground hover:bg-card dark:border-white/20 dark:bg-sidebar dark:hover:bg-card"
+      onClick={() => navigate(paths.newServer(org, project.id))}
+    >
       <Plus />
       New server
     </Button>
@@ -58,10 +82,25 @@ function NewServerButton({
 }
 
 const useUnfinished = (scope: string) => {
-  const running = useInfiniteQuery(operationsQuery(scope, "running")).data?.pages[0]?.operations;
-  const stuck = useInfiniteQuery(operationsQuery(scope, "needs_attention")).data?.pages[0]
-    ?.operations;
-  return [...(running ?? []), ...(stuck ?? [])];
+  const running = useInfiniteQuery(operationsQuery(scope, "running")).data?.pages[0];
+  const stuck = useInfiniteQuery(operationsQuery(scope, "needs_attention")).data?.pages[0];
+  if (stuck?.operations.length)
+    return (
+      <span className="text-warning-foreground">
+        {stuck.operations.length}
+        {stuck.nextBefore === null ? "" : "+"}{" "}
+        {stuck.operations.length === 1 ? "operation needs" : "operations need"} attention
+      </span>
+    );
+  if (running?.operations.length)
+    return (
+      <span className="text-muted-foreground">
+        {running.operations.length}
+        {running.nextBefore === null ? "" : "+"}{" "}
+        {running.operations.length === 1 ? "operation" : "operations"} running
+      </span>
+    );
+  return undefined;
 };
 
 function Servers({
@@ -75,7 +114,7 @@ function Servers({
 }) {
   if (units.length === 0) {
     return (
-      <Empty className="py-10">
+      <Empty className="px-4 py-10">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <Plus />
@@ -83,27 +122,12 @@ function Servers({
           <EmptyTitle className="wrap-anywhere">No servers in {project.name}</EmptyTitle>
         </EmptyHeader>
         <EmptyContent>
-          <NewServerButton org={org} project={project} variant="outline" />
+          <NewServerButton org={org} project={project} />
         </EmptyContent>
       </Empty>
     );
   }
-  return <Fleet org={org} units={units} />;
-}
-
-function Fleet({ org, units }: { readonly org: string; readonly units: ReadonlyArray<Unit> }) {
-  const histories = useSampleHistories();
-  const [sort, setSort] = useState<SortKey | null>(null);
-  return (
-    <div className="flex flex-col gap-4">
-      <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={setSort} />
-      <div className="grid grid-cards gap-3">
-        {sortedBy(units, histories, sort).map((unit) => (
-          <ServerCard key={unit.id} org={org} unit={unit} />
-        ))}
-      </div>
-    </div>
-  );
+  return <Fleet org={org} project={project.id} units={units} />;
 }
 
 function History({
@@ -116,34 +140,133 @@ function History({
   readonly units: ReadonlyArray<Unit>;
 }) {
   const scope = `project:${project.id}`;
-  const unfinished = useUnfinished(scope).length;
+  const notice = useUnfinished(scope);
   return (
-    <>
-      {unfinished > 0 ? (
-        <Section title="Operations">
-          <OperationList scope={scope} />
-        </Section>
-      ) : null}
-      <HistoryList
-        scope={scope}
-        units={new Map(units.map((unit) => [unit.id, { name: unit.name, org }]))}
-      />
-    </>
+    <HistoryList
+      scope={scope}
+      extra={{ label: "Operations", content: <OperationList scope={scope} />, notice }}
+      units={new Map(units.map((unit) => [unit.id, { name: unit.name, org }]))}
+    />
   );
 }
 
-const LABELS: Readonly<Record<ProjectTab, string>> = {
-  servers: "Servers",
-  builds: "Builds",
-  volumes: "Volumes",
-  variables: "Variables",
-  network: "Network",
-  access: "Access",
-  history: "Activity",
-};
+function Count({ children }: { readonly children: number | undefined }) {
+  return (
+    <span className="min-w-4 text-center text-xs text-muted-foreground tabular-nums">
+      {children}
+    </span>
+  );
+}
 
-function Count({ children }: { readonly children: ReactNode }) {
-  return <span className="text-xs text-muted-foreground tabular-nums">{children}</span>;
+function OrgName({ org }: { readonly org: string }) {
+  return useQuery(orgQuery(org)).data?.organisation.name ?? "Fleet";
+}
+
+const GLASS =
+  "inline-flex size-11 shrink-0 items-center justify-center rounded-full border border-white/20 bg-sidebar/85 text-foreground shadow-sm backdrop-blur-xl focus-ring-inset hover:bg-sidebar";
+
+function ProjectHeader({
+  org,
+  project,
+  look,
+  pinned,
+  count,
+  running,
+  customize,
+  menu,
+  mobile,
+}: {
+  readonly org: string;
+  readonly project: Project;
+  readonly look: Look;
+  readonly pinned: boolean;
+  readonly count: number | undefined;
+  readonly running: number | undefined;
+  readonly customize: () => void;
+  readonly menu: ReactNode;
+  readonly mobile: boolean;
+}) {
+  return (
+    <Imprime
+      project={{ id: project.id, look }}
+      className="shrink-0 border-b md:rounded-xl md:border-0 md:ring-1 md:ring-foreground/10"
+    >
+      <header className="flex min-h-20 items-center gap-2 px-3 py-3 max-md:pt-safe-3 md:gap-3 md:px-5">
+        {mobile ? (
+          <Link to={paths.home(org)} aria-label="Back to Fleet" className={GLASS}>
+            <ChevronLeft aria-hidden className="size-5" />
+          </Link>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <button
+                  type="button"
+                  aria-label={`Customize ${project.name}`}
+                  onClick={customize}
+                  className="shrink-0 cursor-pointer rounded-xl focus-ring hover:ring-1 hover:ring-border"
+                />
+              }
+            >
+              <ProjectIcon
+                look={look}
+                className="size-11 rounded-xl ring-1 ring-current/15 ring-inset [&_svg]:size-5"
+              />
+            </TooltipTrigger>
+            <TooltipContent>Customize project</TooltipContent>
+          </Tooltip>
+        )}
+        <div className="mr-auto min-w-0 md:max-w-1/2">
+          <ScreenHeading className="flex min-w-0 items-center gap-1.5 text-xl leading-tight min-[23rem]:text-2xl md:text-3xl">
+            <span className="wrap-anywhere">{project.name}</span>
+            {pinned ? <Pin role="img" aria-label="Pinned" className="size-3.5 shrink-0" /> : null}
+          </ScreenHeading>
+          <div className="mt-1 flex min-h-4 items-center gap-2 text-xs text-foreground/85 tabular-nums md:min-h-5 md:text-sm">
+            {mobile ? (
+              <span className="truncate">
+                <OrgName org={org} />
+              </span>
+            ) : null}
+            {count === undefined ? null : (
+              <span className="shrink-0">
+                {running} of {count} running
+              </span>
+            )}
+          </div>
+        </div>
+        <NewServerButton org={org} project={project} iconOnly={mobile} />
+        {menu}
+      </header>
+    </Imprime>
+  );
+}
+
+function ProjectSections({
+  tab,
+  mobile,
+  visible,
+  counts,
+  navigation,
+}: {
+  readonly tab: ProjectTab;
+  readonly mobile: boolean;
+  readonly visible: ReadonlyArray<ProjectTab>;
+  readonly counts: Partial<Record<ProjectTab, number | undefined>>;
+  readonly navigation: ReturnType<typeof useSectionNavigation<ProjectTab>>;
+}) {
+  if (mobile) return null;
+  const { select } = navigation;
+  const tabItems = visible.map((id) => ({
+    id,
+    label: (
+      <>
+        {LABELS[id]}
+        {id in counts ? <Count>{counts[id]}</Count> : null}
+      </>
+    ),
+  }));
+
+  return <PageTabs label="Project sections" items={tabItems} value={tab} onChange={select} />;
 }
 
 function ProjectView({
@@ -155,114 +278,122 @@ function ProjectView({
   readonly project: Project;
   readonly tab: ProjectTab;
 }) {
+  const mobile = useIsMobile();
+
   const person = useMe().person.id;
   const pins = usePins(person);
   const looks = useLooks();
-  const look = lookOf(looks, project.id);
+  const look = lookOf(looks, project.id, project.name);
   const pinned = pins.includes(project.id);
-  const [picking, setPicking] = useState(false);
+  const [customizing, setCustomizing] = useState(false);
   const gates = useProjectTabGates(project.id);
   const units = useQuery(unitsQuery(project.id));
   const volumes = useQuery({ ...volumesQuery(project.id), enabled: gates.volumes.allowed }).data
     ?.volumes.length;
   const read = remoteOf(units, (data) => data.units);
   const list = dataOf(read);
-  const running = list?.filter((unit) => unit.observedState === "running").length;
+  const running = list?.filter(isRunning).length;
   const counts: Partial<Record<ProjectTab, number | undefined>> = {
     servers: list?.length,
     volumes,
   };
   const withUnits = (pane: (units: ReadonlyArray<Schemas["Unit"]>) => ReactNode) => () => (
-    <Remote data={read} retrying={units.isFetching}>
+    <Remote data={read} retrying={units.isFetching} className={mobile ? "m-4" : undefined}>
       {pane}
     </Remote>
   );
   const panes: Readonly<Record<ProjectTab, () => ReactNode>> = {
     servers: withUnits((each) => <Servers org={org} project={project} units={each} />),
-    builds: () => <BuildsTab org={org} project={project.id} />,
+    builds: () => <BuildsTab key={project.id} org={org} project={project.id} />,
     volumes: () => <Volumes org={org} project={project.id} />,
-    variables: () => <VariablesPanel owner={{ kind: "project", id: project.id }} />,
-    network: withUnits((each) => <AddressesGrid org={org} units={each} />),
+    variables: () => (
+      <VariablesPanel key={project.id} owner={{ kind: "project", id: project.id }} />
+    ),
+    network: withUnits((each) =>
+      mobile ? (
+        <MobileAddresses org={org} units={each} />
+      ) : (
+        <AddressesGrid org={org} units={each} />
+      ),
+    ),
     access: () => <AccessTab org={org} scope={`project:${project.id}`} />,
     history: withUnits((each) => <History org={org} project={project} units={each} />),
   };
-  return (
-    <Page
-      icon={
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <button
-                type="button"
-                aria-label={`Change icon for ${project.name}`}
-                onClick={() => setPicking(true)}
-                className="cursor-pointer rounded-lg focus-ring transition hover:ring-1 hover:ring-border"
-              />
-            }
-          >
-            <ProjectIcon look={look} className="size-10 rounded-lg [&_svg]:size-5" />
-          </TooltipTrigger>
-          <TooltipContent>Change icon</TooltipContent>
-        </Tooltip>
-      }
-      title={project.name}
-      description={
-        list === undefined ? undefined : (
-          <>
-            <span>
-              {running} of {list.length} running
-            </span>
-            {pinned ? (
-              <span className="inline-flex items-center gap-1 text-xs">
-                <Pin aria-hidden className="size-3" />
-                Pinned
-              </span>
-            ) : null}
-          </>
-        )
-      }
-      actions={
-        <>
-          <NewServerButton org={org} project={project} />
-          <ProjectMenu
-            org={org}
-            project={project}
-            look={look}
-            pinned={pinned}
-            onTogglePin={() => togglePin(person, project.id)}
-            onPickIcon={() => setPicking(true)}
-            includeNewServer={false}
-            trigger={
-              <Button variant="ghost" size="icon" aria-label={`Actions for ${project.name}`} />
-            }
-          />
-        </>
-      }
-    >
-      <Tabs
-        label="Project sections"
-        items={visibleProjectTabs(gates).map((id) => ({
-          id,
-          label: (
-            <>
-              {LABELS[id]}
-              {counts[id] === undefined ? null : <Count>{counts[id]}</Count>}
-            </>
-          ),
-        }))}
-        value={tab}
-        onChange={(next) => navigate(paths.project(org, project.id, next))}
-      />
-      <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
-      {picking ? (
-        <IconPicker
-          project={project.id}
-          name={project.name}
-          look={look}
-          onClose={() => setPicking(false)}
+  const visible = visibleProjectTabs(gates);
+  const navigation = useSectionNavigation(tab, mobile, (id) => paths.project(org, project.id, id));
+  const { moreOpen, select } = navigation;
+  const other = visible
+    .filter(secondary)
+    .map((id) => ({ id, label: LABELS[id], icon: SECONDARY[id] }));
+  const customization = customizing ? (
+    <CustomizeProjectDialog project={project} onClose={() => setCustomizing(false)} />
+  ) : null;
+  const menu = (
+    <ProjectMenu
+      org={org}
+      project={project}
+      pinned={pinned}
+      onTogglePin={() => togglePin(person, project.id)}
+      onCustomize={() => setCustomizing(true)}
+      includeNewServer={false}
+      trigger={
+        <Button
+          variant="ghost"
+          size={mobile ? "icon-sm" : "icon"}
+          className={
+            mobile
+              ? GLASS
+              : "size-9 rounded-full border border-white/20 bg-sidebar/85 text-foreground hover:bg-sidebar"
+          }
+          aria-label={`Actions for ${project.name}`}
         />
-      ) : null}
-    </Page>
+      }
+    />
+  );
+  return (
+    <div
+      data-panel-page=""
+      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col md:page-gap-3 md:px-6 md:pt-4 md:pb-12"
+    >
+      <ProjectHeader
+        org={org}
+        project={project}
+        look={look}
+        pinned={pinned}
+        count={list?.length}
+        running={running}
+        customize={() => setCustomizing(true)}
+        menu={menu}
+        mobile={mobile}
+      />
+      <ProjectSections
+        tab={tab}
+        mobile={mobile}
+        visible={visible}
+        counts={counts}
+        navigation={navigation}
+      />
+      <div
+        key={moreOpen ? "more" : tab}
+        className={
+          mobile
+            ? "flex min-w-0 flex-1 animate-in flex-col gap-2 duration-200 fade-in motion-reduce:animate-none"
+            : "contents"
+        }
+      >
+        {moreOpen ? (
+          <MobileSectionList
+            label="More project sections"
+            items={other}
+            value={tab}
+            onChange={select}
+          />
+        ) : (
+          <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
+        )}
+      </div>
+      {customization}
+    </div>
   );
 }
 
@@ -275,7 +406,7 @@ export function ProjectPage({
   readonly project: string;
   readonly tab: ProjectTab;
 }) {
-  const snapshot = useQuery(projectQuery(project));
+  const snapshot = useProject(org, project);
   return (
     <Loaded query={snapshot} className="m-8">
       {({ project: loaded }) => <ProjectView org={org} project={loaded} tab={tab} />}

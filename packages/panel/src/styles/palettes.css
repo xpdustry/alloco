@@ -1,0 +1,59 @@
+/* Opt in at the document root so Base UI portals inherit the same palette.
+   Project colours, state, attention and chart tokens belong to the panel. */
+[data-imprime="obsidian"] {
+  --card: #121110;
+  --brand: #fb923c;
+}
+:is(:root, span)[data-imprime="bissap"] {
+  --background: #130f15;
+  --card: #1e171f;
+  --sidebar: #20131e;
+  --brand: #ffa0bd;
+  --print-ink: #251123;
+  --print-light: #ffca87;
+  --print-mid: #ff85a1;
+  --print-deep: #b64580;
+  --print-shade: #552b6b;
+}
+:is(:root, span)[data-imprime="braise"] {
+  --background: #100f0e;
+  --card: #191715;
+  --sidebar: #1b140f;
+  --brand: #ffb26b;
+}
+:is(:root, span)[data-imprime="lagune"] {
+  --background: #0c1116;
+  --card: #131c23;
+  --sidebar: #0e1920;
+  --brand: #70ded0;
+  --print-ink: #091823;
+  --print-light: #ffe7a7;
+  --print-mid: #59d9c1;
+  --print-deep: #2588ae;
+  --print-shade: #244a83;
+}
+
+:root[data-imprime] {
+  --ring: var(--brand);
+  --destructive-foreground: #ff8989;
+  --sidebar-ring: var(--ring);
+  --border: color-mix(in srgb, var(--card) 90%, white);
+  --input: color-mix(in srgb, var(--card) 82%, white);
+  --sidebar-border: var(--border);
+  --popover: color-mix(in srgb, var(--card) 94%, white);
+  --muted: color-mix(in srgb, var(--card) 89%, white);
+  --muted-foreground: color-mix(in srgb, var(--card) 34%, white);
+  --accent: color-mix(in srgb, var(--card) 88%, white);
+  --secondary: var(--muted);
+  --sidebar-accent: color-mix(in srgb, var(--sidebar) 90%, var(--brand));
+}
+
+/* SVG fills on the wordmark need an explicit system colour in high contrast. */
+@media (forced-colors: active) {
+  :root,
+  :root[data-imprime] {
+    --foreground: CanvasText;
+    --brand: CanvasText;
+    --brand-green: CanvasText;
+  }
+}

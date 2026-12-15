@@ -3,8 +3,10 @@ import { useSyncExternalStore } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import { usePower, type PowerVerb } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
+import { RestartChanges } from "./RestartNeeded.tsx";
 import { isActive } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -41,7 +43,7 @@ export const useUnitPower = (unit: string, verb: PowerVerb) => {
   return { run, pending: running === verb, locked: running !== undefined };
 };
 
-const ACTIONS: Readonly<
+export const POWER_ACTIONS: Readonly<
   Record<
     PowerVerb,
     { readonly label: string; readonly icon: IconName; readonly action: Schemas["Action"] }
@@ -50,8 +52,10 @@ const ACTIONS: Readonly<
   start: { label: "Start", icon: "play", action: "power.start" },
   stop: { label: "Stop", icon: "stop", action: "power.stop" },
   restart: { label: "Restart", icon: "restart", action: "power.restart" },
-  "cancel-wait": { label: "Stop waiting", icon: "chevronRight", action: "power.start" },
+  "cancel-wait": { label: "Start now", icon: "play", action: "power.start" },
 };
+
+export const isDestructivePower = (verb: PowerVerb) => verb === "stop" || verb === "restart";
 
 const VARIANTS: Readonly<Record<PowerVerb, "default" | "outline">> = {
   start: "default",
@@ -60,19 +64,28 @@ const VARIANTS: Readonly<Record<PowerVerb, "default" | "outline">> = {
   "cancel-wait": "outline",
 };
 
-function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: PowerVerb }) {
-  const { label, icon, action } = ACTIONS[verb];
+function PowerButton({
+  unit,
+  verb,
+  onReview,
+}: {
+  readonly unit: Unit;
+  readonly verb: PowerVerb;
+  readonly onReview: () => void;
+}) {
+  const review = verb === "restart" && unit.config?.pendingRestart;
+  const { label, icon, action } = POWER_ACTIONS[verb];
   const gate = useCapability({ action, targets: { unit: unit.id } });
   const power = useUnitPower(unit.id, verb);
   return (
     <GatedButton
       gate={gate}
-      size="sm"
+      size="toolbar"
       variant={VARIANTS[verb]}
-      className="pointer-coarse:h-11 pointer-coarse:px-3"
       loading={power.pending}
       disabled={power.locked}
-      onClick={power.run}
+      aria-haspopup={review ? "dialog" : undefined}
+      onClick={review ? onReview : power.run}
     >
       <Icon name={icon} />
       {label}
@@ -80,18 +93,55 @@ function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: Power
   );
 }
 
-const verbsFor = (unit: Unit): ReadonlyArray<PowerVerb> => {
+export function RestartReview({
+  unit,
+  onClose,
+}: {
+  readonly unit: Unit;
+  readonly onClose: () => void;
+}) {
+  const gate = useCapability({ action: "power.restart", targets: { unit: unit.id } });
+  const power = useUnitPower(unit.id, "restart");
+  const config = unit.config;
+  const pending = config?.pendingRestart && verbsFor(unit).includes("restart");
+  return (
+    <ConfirmDialog
+      title={`Restart ${unit.name}?`}
+      confirmLabel="Restart server"
+      pending={power.pending}
+      confirmDisabled={!pending || !gate.allowed || power.locked}
+      onClose={onClose}
+      onConfirm={() => {
+        power.run();
+        onClose();
+      }}
+    >
+      {config?.pendingRestart ? (
+        <RestartChanges reasons={config.pendingRestartReasons} />
+      ) : (
+        <p>No changes are waiting for a restart.</p>
+      )}
+      {pending ? (
+        <p>{gate.allowed ? "Restarting interrupts active connections." : gate.reason}</p>
+      ) : null}
+    </ConfirmDialog>
+  );
+}
+
+export const verbsFor = (unit: Unit): ReadonlyArray<PowerVerb> => {
   if (unit.observedState === "waiting") return ["cancel-wait", "stop"];
   if (unit.observedState === "running") return ["restart", "stop"];
   return isActive(unit.observedState) ? ["stop"] : ["start"];
 };
 
-export function PowerControls({ unit }: { readonly unit: Unit }) {
-  return (
-    <div className="flex items-center gap-1.5 pointer-coarse:gap-2">
-      {verbsFor(unit).map((verb) => (
-        <PowerButton key={verb} unit={unit} verb={verb} />
-      ))}
-    </div>
-  );
+export function PowerControls({
+  unit,
+  onReview,
+}: {
+  readonly unit: Unit;
+  readonly onReview: () => void;
+}) {
+  return verbsFor(unit).map((verb) => (
+    <PowerButton key={verb} unit={unit} verb={verb} onReview={onReview} />
+  ));
 }
