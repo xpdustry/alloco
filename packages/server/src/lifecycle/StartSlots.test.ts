@@ -13,6 +13,7 @@ import * as TestStore from "#store/TestStore.ts";
 
 import type * as ContainerSpec from "./ContainerSpec.ts";
 import { QUEUED_CAUSE, WAITING_CAUSE } from "./reconciler/Causes.ts";
+import { expectValue } from "./TestLifecycle.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import {
   automatic,
@@ -51,43 +52,39 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     () => {
       const { probe } = doors();
       return onNode(
-        (scene) =>
-          Effect.gen(function* () {
-            yield* limitStarts(1);
-            const first = yield* server(scene, "first");
-            yield* desire(first.id, LISTENS);
-            const second = yield* server(scene, "second");
-            yield* wantRunning([first.id, second.id]);
-            yield* automatic;
-            yield* check(statesOf([first.id, second.id]), (actual) =>
-              assert.deepStrictEqual(actual, ["running", `waiting: ${QUEUED_CAUSE}`]),
-            );
+        function* (scene) {
+          yield* limitStarts(1);
+          const first = yield* server(scene, "first");
+          yield* desire(first.id, LISTENS);
+          const second = yield* server(scene, "second");
+          yield* wantRunning([first.id, second.id]);
+          yield* automatic;
+          yield* expectValue(statesOf([first.id, second.id]), [
+            "running",
+            `waiting: ${QUEUED_CAUSE}`,
+          ]);
 
-            // Every later look at the unready start's container fails.
-            yield* Ref.set(
-              scene.hooks.inspect,
-              Option.some({
-                id: yield* containerOf(first.id),
-                result: Effect.fail(
-                  EngineOffline.make({ operation: "inspect container", cause: "no answer" }),
-                ),
-              }),
-            );
-            yield* TestClock.adjust(WAIT_MS - PROBE_EVERY_MS);
-            yield* recorded;
-            yield* check(statesOf([second.id]), (actual) =>
-              assert.deepStrictEqual(actual, [`waiting: ${QUEUED_CAUSE}`]),
-            );
-            yield* TestClock.adjust(2 * PROBE_EVERY_MS);
-            yield* recorded;
-            yield* check(statesOf([second.id]), (actual) =>
-              assert.deepStrictEqual(
-                actual,
-                ["running"],
-                "the turn was given back by its deadline",
+          // Every later look at the unready start's container fails.
+          yield* Ref.set(
+            scene.hooks.inspect,
+            Option.some({
+              id: yield* containerOf(first.id),
+              result: Effect.fail(
+                EngineOffline.make({ operation: "inspect container", cause: "no answer" }),
               ),
-            );
-          }),
+            }),
+          );
+          yield* TestClock.adjust(WAIT_MS - PROBE_EVERY_MS);
+          yield* recorded;
+          yield* expectValue(statesOf([second.id]), [`waiting: ${QUEUED_CAUSE}`]);
+          yield* TestClock.adjust(2 * PROBE_EVERY_MS);
+          yield* recorded;
+          yield* expectValue(
+            statesOf([second.id]),
+            ["running"],
+            "the turn was given back by its deadline",
+          );
+        },
         { probe },
       );
     },
@@ -96,29 +93,28 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
   it.effect("gives the turn back at its deadline while the launch it was for still hangs", () => {
     const { probe } = doors();
     return onNode(
-      (scene) =>
-        Effect.gen(function* () {
-          const reconciler = yield* UnitReconciler;
-          yield* limitStarts(1);
-          const first = yield* server(scene, "first");
-          yield* desire(first.id, {
-            ...SPEC,
-            readiness: { type: "tcp", port: PORT, timeoutSeconds: 5 },
-          });
-          const second = yield* server(scene, "second");
-          // `docker start` never returns: alloco gives it a minute, the turn was for five seconds.
-          const held = yield* Deferred.make<void>();
-          yield* Ref.set(scene.hooks.start, Option.some(held));
-          yield* wantRunning([first.id]);
-          yield* reconciler.sweep;
-          yield* unitIs(first.id, (unit) => unit.starting);
-          yield* wantRunning([second.id]);
-          yield* reconciler.wake(second.id);
-          yield* unitIs(second.id, (unit) => unit.cause === QUEUED_CAUSE);
-          yield* TestClock.adjust(5000);
-          yield* unitIs(second.id, (unit) => unit.run !== null);
-          yield* check(runtimeOf(first.id), (actual) => assert.isNull(actual.run));
-        }),
+      function* (scene) {
+        const reconciler = yield* UnitReconciler;
+        yield* limitStarts(1);
+        const first = yield* server(scene, "first");
+        yield* desire(first.id, {
+          ...SPEC,
+          readiness: { type: "tcp", port: PORT, timeoutSeconds: 5 },
+        });
+        const second = yield* server(scene, "second");
+        // `docker start` never returns: alloco gives it a minute, the turn was for five seconds.
+        const held = yield* Deferred.make<void>();
+        yield* Ref.set(scene.hooks.start, Option.some(held));
+        yield* wantRunning([first.id]);
+        yield* reconciler.sweep;
+        yield* unitIs(first.id, (unit) => unit.starting);
+        yield* wantRunning([second.id]);
+        yield* reconciler.wake(second.id);
+        yield* unitIs(second.id, (unit) => unit.cause === QUEUED_CAUSE);
+        yield* TestClock.adjust(5000);
+        yield* unitIs(second.id, (unit) => unit.run !== null);
+        yield* check(runtimeOf(first.id), (actual) => assert.isNull(actual.run));
+      },
       { probe },
     );
   });
@@ -126,31 +122,31 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
   it.effect("queues the crash restart of a server somebody started while it already ran", () => {
     const { probe } = doors();
     return onNode(
-      (scene) =>
-        Effect.gen(function* () {
-          const reconciler = yield* UnitReconciler;
-          const activity = yield* reconciler.activity;
-          const control = yield* FakeEngineControl;
-          yield* limitStarts(1);
-          const holder = yield* server(scene, "holder");
-          yield* desire(holder.id, LISTENS);
-          yield* wantRunning([holder.id]);
-          yield* automatic;
-          const paper = yield* server(scene, "paper");
-          yield* startNow(paper.id);
-          // Asked again while it runs: nothing to start, so nothing to remember.
-          yield* reconciler.start(scene.admin, paper.id);
-          yield* recorded;
+      function* (scene) {
+        const reconciler = yield* UnitReconciler;
+        const activity = yield* reconciler.activity;
+        const control = yield* FakeEngineControl;
+        yield* limitStarts(1);
+        const holder = yield* server(scene, "holder");
+        yield* desire(holder.id, LISTENS);
+        yield* wantRunning([holder.id]);
+        yield* automatic;
+        const paper = yield* server(scene, "paper");
+        yield* startNow(paper.id);
+        // Asked again while it runs: nothing to start, so nothing to remember.
+        yield* reconciler.start(scene.admin, paper.id);
+        yield* recorded;
 
-          const container = yield* containerOf(paper.id);
-          yield* control.exit(container, { exitCode: 1 });
-          yield* awaitActivity(activity, (entry) => entry._tag === "restartScheduled");
-          yield* TestClock.adjust(1000);
-          yield* recorded;
-          yield* check(statesOf([holder.id, paper.id]), (actual) =>
-            assert.deepStrictEqual(actual, ["running", `waiting: ${QUEUED_CAUSE}`]),
-          );
-        }),
+        const container = yield* containerOf(paper.id);
+        yield* control.exit(container, { exitCode: 1 });
+        yield* awaitActivity(activity, (entry) => entry._tag === "restartScheduled");
+        yield* TestClock.adjust(1000);
+        yield* recorded;
+        yield* expectValue(statesOf([holder.id, paper.id]), [
+          "running",
+          `waiting: ${QUEUED_CAUSE}`,
+        ]);
+      },
       { probe },
     );
   });
@@ -160,39 +156,38 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     () => {
       const { probe } = doors();
       return onNode(
-        (scene) =>
-          Effect.gen(function* () {
-            const reconciler = yield* UnitReconciler;
-            yield* limitStarts(1);
-            const first = yield* server(scene, "first");
-            yield* desire(first.id, LISTENS);
-            const second = yield* server(scene, "second");
-            yield* desire(second.id, LISTENS);
-            const third = yield* server(scene, "third");
+        function* (scene) {
+          const reconciler = yield* UnitReconciler;
+          yield* limitStarts(1);
+          const first = yield* server(scene, "first");
+          yield* desire(first.id, LISTENS);
+          const second = yield* server(scene, "second");
+          yield* desire(second.id, LISTENS);
+          const third = yield* server(scene, "third");
 
-            // The node's start of `first` has its turn and hangs in `docker start`.
-            const held = yield* Deferred.make<void>();
-            yield* Ref.set(scene.hooks.start, Option.some(held));
-            yield* wantRunning([first.id]);
-            yield* reconciler.sweep;
-            yield* unitIs(first.id, (unit) => unit.starting);
-            yield* wantRunning([second.id, third.id]);
-            yield* Ref.set(scene.hooks.start, Option.none());
-            yield* reconciler.start(scene.admin, first.id);
-            yield* unitIs(first.id, (unit) => unit.run !== null);
-            yield* recorded;
-            yield* check(statesOf([first.id, second.id, third.id]), (actual) =>
-              assert.deepStrictEqual(actual, ["running", "running", `waiting: ${QUEUED_CAUSE}`]),
-            );
+          // The node's start of `first` has its turn and hangs in `docker start`.
+          const held = yield* Deferred.make<void>();
+          yield* Ref.set(scene.hooks.start, Option.some(held));
+          yield* wantRunning([first.id]);
+          yield* reconciler.sweep;
+          yield* unitIs(first.id, (unit) => unit.starting);
+          yield* wantRunning([second.id, third.id]);
+          yield* Ref.set(scene.hooks.start, Option.none());
+          yield* reconciler.start(scene.admin, first.id);
+          yield* unitIs(first.id, (unit) => unit.run !== null);
+          yield* recorded;
+          yield* expectValue(statesOf([first.id, second.id, third.id]), [
+            "running",
+            "running",
+            `waiting: ${QUEUED_CAUSE}`,
+          ]);
 
-            // `second` runs unready on the turn `first` gave back: asking for it frees that too.
-            yield* reconciler.start(scene.admin, second.id);
-            yield* recorded;
-            yield* check(statesOf([third.id]), (actual) =>
-              assert.deepStrictEqual(actual, ["running"]),
-            );
-            yield* check(runtimeOf(second.id), (actual) => assert.isNull(actual.readyAt));
-          }),
+          // `second` runs unready on the turn `first` gave back: asking for it frees that too.
+          yield* reconciler.start(scene.admin, second.id);
+          yield* recorded;
+          yield* expectValue(statesOf([third.id]), ["running"]);
+          yield* check(runtimeOf(second.id), (actual) => assert.isNull(actual.readyAt));
+        },
         { probe },
       );
     },
@@ -226,14 +221,10 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           const reconciler = yield* UnitReconciler;
           yield* reconciler.boot;
           yield* recorded;
-          yield* check(statesOf([db, web]), (actual) =>
-            assert.deepStrictEqual(actual, ["running", `waiting: ${WAITING_CAUSE}`]),
-          );
+          yield* expectValue(statesOf([db, web]), ["running", `waiting: ${WAITING_CAUSE}`]);
           yield* TestClock.adjust(WAIT_MS - before + PROBE_EVERY_MS);
           yield* recorded;
-          yield* check(statesOf([web]), (actual) =>
-            assert.deepStrictEqual(actual, ["running"], "the 30 s left, not five minutes more"),
-          );
+          yield* expectValue(statesOf([web]), ["running"], "the 30 s left, not five minutes more");
           yield* check(historyOf(web), (actual) =>
             assert.include(actual, "unit.start.waitTimedOut"),
           );
@@ -244,25 +235,24 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
   it.effect("does not move a deadline when the node's wait is changed under it", () => {
     const { probe } = doors();
     return onNode(
-      (scene) =>
-        Effect.gen(function* () {
-          const reconciler = yield* UnitReconciler;
-          const db = yield* server(scene, "db");
-          yield* desire(db.id, LISTENS);
-          const web = yield* server(scene, "web", { startsAfter: [db.id] });
-          yield* startNow(db.id);
-          yield* reconciler.start(scene.admin, web.id);
-          yield* unitIs(web.id, (unit) => unit.state === "waiting");
-          yield* TestClock.adjust(100_000);
-          yield* readyWithin(3600);
-          yield* reconciler.dispatch;
-          yield* recorded;
+      function* (scene) {
+        const reconciler = yield* UnitReconciler;
+        const db = yield* server(scene, "db");
+        yield* desire(db.id, LISTENS);
+        const web = yield* server(scene, "web", { startsAfter: [db.id] });
+        yield* startNow(db.id);
+        yield* reconciler.start(scene.admin, web.id);
+        yield* unitIs(web.id, (unit) => unit.state === "waiting");
+        yield* TestClock.adjust(100_000);
+        yield* readyWithin(3600);
+        yield* reconciler.dispatch;
+        yield* recorded;
 
-          yield* TestClock.adjust(WAIT_MS - 100_000 + PROBE_EVERY_MS);
-          yield* recorded;
-          yield* check(statesOf([web.id]), (actual) => assert.deepStrictEqual(actual, ["running"]));
-          yield* check(historyOf(db.id), (actual) => assert.include(actual, "unit.ready.timedOut"));
-        }),
+        yield* TestClock.adjust(WAIT_MS - 100_000 + PROBE_EVERY_MS);
+        yield* recorded;
+        yield* expectValue(statesOf([web.id]), ["running"]);
+        yield* check(historyOf(db.id), (actual) => assert.include(actual, "unit.ready.timedOut"));
+      },
       { probe },
     );
   });
@@ -272,40 +262,37 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     () => {
       const { open, probe } = doors();
       return onNode(
-        (scene) =>
-          Effect.gen(function* () {
-            const reconciler = yield* UnitReconciler;
-            yield* limitStarts(1);
-            const holder = yield* server(scene, "holder");
-            yield* desire(holder.id, {
-              ...SPEC,
-              readiness: { type: "tcp", port: PORT, timeoutSeconds: 3600 },
-            });
-            yield* wantRunning([holder.id]);
-            yield* automatic;
-            const db = yield* server(scene, "db");
-            const web = yield* server(scene, "web", { startsAfter: [db.id] });
-            yield* wantRunning([db.id, web.id]);
-            yield* automatic;
-            yield* check(statesOf([db.id, web.id]), (actual) =>
-              assert.deepStrictEqual(actual, [
-                `waiting: ${QUEUED_CAUSE}`,
-                `waiting: ${WAITING_CAUSE}`,
-              ]),
-            );
+        function* (scene) {
+          const reconciler = yield* UnitReconciler;
+          yield* limitStarts(1);
+          const holder = yield* server(scene, "holder");
+          yield* desire(holder.id, {
+            ...SPEC,
+            readiness: { type: "tcp", port: PORT, timeoutSeconds: 3600 },
+          });
+          yield* wantRunning([holder.id]);
+          yield* automatic;
+          const db = yield* server(scene, "db");
+          const web = yield* server(scene, "web", { startsAfter: [db.id] });
+          yield* wantRunning([db.id, web.id]);
+          yield* automatic;
+          yield* expectValue(statesOf([db.id, web.id]), [
+            `waiting: ${QUEUED_CAUSE}`,
+            `waiting: ${WAITING_CAUSE}`,
+          ]);
 
-            yield* reconciler.stop(scene.admin, db.id);
-            // The turn is free for whoever is next, and nothing but the stop wakes `web`.
-            open.add(holder.bridgeIp);
-            yield* TestClock.adjust(PROBE_EVERY_MS);
-            yield* unitIs(holder.id, (unit) => unit.readyAt !== null);
-            // Five minutes from the stop, not from whenever `web` would next have looked.
-            yield* TestClock.adjust(WAIT_MS - PROBE_EVERY_MS + 1000);
-            yield* unitIs(web.id, (unit) => unit.run !== null);
-            yield* check(historyOf(web.id), (actual) =>
-              assert.include(actual, "unit.start.waitTimedOut"),
-            );
-          }),
+          yield* reconciler.stop(scene.admin, db.id);
+          // The turn is free for whoever is next, and nothing but the stop wakes `web`.
+          open.add(holder.bridgeIp);
+          yield* TestClock.adjust(PROBE_EVERY_MS);
+          yield* unitIs(holder.id, (unit) => unit.readyAt !== null);
+          // Five minutes from the stop, not from whenever `web` would next have looked.
+          yield* TestClock.adjust(WAIT_MS - PROBE_EVERY_MS + 1000);
+          yield* unitIs(web.id, (unit) => unit.run !== null);
+          yield* check(historyOf(web.id), (actual) =>
+            assert.include(actual, "unit.start.waitTimedOut"),
+          );
+        },
         { probe },
       );
     },
@@ -314,31 +301,28 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
   it.effect("looks again, at the next sweep, at a start whose order was edited away", () => {
     const { probe } = doors();
     return onNode(
-      (scene) =>
-        Effect.gen(function* () {
-          const reconciler = yield* UnitReconciler;
-          yield* limitStarts(1);
-          const holder = yield* server(scene, "holder");
-          yield* desire(holder.id, LISTENS);
-          yield* wantRunning([holder.id]);
-          yield* automatic;
-          const db = yield* server(scene, "db");
-          const web = yield* server(scene, "web", { startsAfter: [db.id] });
-          yield* wantRunning([db.id, web.id]);
-          yield* automatic;
-          yield* check(statesOf([web.id]), (actual) =>
-            assert.deepStrictEqual(actual, [`waiting: ${WAITING_CAUSE}`]),
-          );
+      function* (scene) {
+        const reconciler = yield* UnitReconciler;
+        yield* limitStarts(1);
+        const holder = yield* server(scene, "holder");
+        yield* desire(holder.id, LISTENS);
+        yield* wantRunning([holder.id]);
+        yield* automatic;
+        const db = yield* server(scene, "db");
+        const web = yield* server(scene, "web", { startsAfter: [db.id] });
+        yield* wantRunning([db.id, web.id]);
+        yield* automatic;
+        yield* expectValue(statesOf([web.id]), [`waiting: ${WAITING_CAUSE}`]);
 
-          // Saved without an operation, as an edit of only the start order is: nothing wakes `web`.
-          yield* write(
-            SqlClient.SqlClient.use(
-              (sql) => sql`DELETE FROM unit_dependency WHERE unit_id = ${web.id}`,
-            ),
-          );
-          yield* reconciler.sweep;
-          yield* unitIs(web.id, (unit) => unit.cause === QUEUED_CAUSE);
-        }),
+        // Saved without an operation, as an edit of only the start order is: nothing wakes `web`.
+        yield* write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`DELETE FROM unit_dependency WHERE unit_id = ${web.id}`,
+          ),
+        );
+        yield* reconciler.sweep;
+        yield* unitIs(web.id, (unit) => unit.cause === QUEUED_CAUSE);
+      },
       { probe },
     );
   });
@@ -352,9 +336,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
         const made = yield* Effect.gen(function* () {
           const scene = yield* arrive;
           const reconciler = yield* UnitReconciler;
-          yield* check(reconciler.startsPending, (actual) =>
-            assert.isFalse(actual, "a boot that owes no start"),
-          );
+          yield* expectValue(reconciler.startsPending, false, "a boot that owes no start");
           const db = yield* server(scene, "db");
           yield* desire(db.id, LISTENS);
           const web = yield* server(scene, "web");
@@ -368,9 +350,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           const reconciler = yield* UnitReconciler;
           const control = yield* FakeEngineControl;
           const { scene, db, web, off } = made;
-          yield* check(reconciler.startsPending, (actual) =>
-            assert.isTrue(actual, "nothing was read yet"),
-          );
+          yield* expectValue(reconciler.startsPending, true, "nothing was read yet");
           // Docker does not answer as alloco boots: every first pass fails.
           yield* control.disconnect;
           yield* reconciler.boot;
@@ -382,19 +362,13 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
               times: 10_000,
             }),
           );
-          yield* check(reconciler.startsPending, (actual) =>
-            assert.isTrue(actual, "a pass that failed started nothing"),
-          );
+          yield* expectValue(reconciler.startsPending, true, "a pass that failed started nothing");
 
           yield* control.reconnect;
           yield* reconciler.boot;
           yield* recorded;
-          yield* check(statesOf([db.id, web.id]), (actual) =>
-            assert.deepStrictEqual(actual, ["running", "running"]),
-          );
-          yield* check(reconciler.startsPending, (actual) =>
-            assert.isTrue(actual, "`db` is up, and not ready yet"),
-          );
+          yield* expectValue(statesOf([db.id, web.id]), ["running", "running"]);
+          yield* expectValue(reconciler.startsPending, true, "`db` is up, and not ready yet");
 
           // Somebody's start of a server the boot owed nothing, waiting on one that is off.
           const extra = yield* server(scene, "extra", { startsAfter: [off.id] });
@@ -404,14 +378,12 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           yield* TestClock.adjust(PROBE_EVERY_MS);
           yield* unitIs(db.id, (unit) => unit.readyAt !== null);
           yield* recorded;
-          yield* check(reconciler.startsPending, (actual) =>
-            assert.isFalse(actual, "the boot's own starts are through"),
-          );
+          yield* expectValue(reconciler.startsPending, false, "the boot's own starts are through");
           // Later starts are not the boot's.
           const container = yield* containerOf(web.id);
           yield* control.exit(container, { exitCode: 1 });
           yield* unitIs(web.id, (unit) => unit.run === null);
-          yield* check(reconciler.startsPending, (actual) => assert.isFalse(actual));
+          yield* expectValue(reconciler.startsPending, false);
         }).pipe(TestStore.boot(zone(copy, hooks, logged, { probe }, outside)));
       }),
   );
