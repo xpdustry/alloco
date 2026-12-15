@@ -8,7 +8,7 @@
  * Until then it waits as an unverified `http` claim does: it keeps no other claim off its
  * hostname, and goes once another project's claim of an overlapping name is verified or held.
  */
-import { Ids } from "@alloco/contract";
+import { Gateway, Ids } from "@alloco/contract";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -16,7 +16,6 @@ import { SqlClient } from "effect/sql";
 
 import * as Rows from "#store/Rows.ts";
 
-import type { DnsState } from "./DnsRecords.ts";
 import type { CloudflareZone } from "./DomainProof.ts";
 
 const ClaimRow = Schema.Struct({
@@ -26,7 +25,7 @@ const ClaimRow = Schema.Struct({
   organisation_id: Ids.OrgId,
   hostname: Schema.String,
   held_at: Schema.NullOr(Schema.Int),
-  dns_state: Schema.Literals(["pending", "synced", "conflict", "failed"]),
+  dns_state: Gateway.DnsState,
   dns_detail: Schema.NullOr(Schema.String),
   integration_id: Ids.IntegrationId,
   integration_name: Schema.String,
@@ -35,12 +34,6 @@ const ClaimRow = Schema.Struct({
   credential: Schema.NullOr(Ids.SecretVersionId),
 });
 
-/** Where a waiting claim's records stand, and why. */
-export interface Standing {
-  readonly state: DnsState;
-  readonly detail: string | null;
-}
-
 export interface Claim {
   readonly id: Ids.DomainClaimId;
   readonly unit: Ids.UnitId;
@@ -48,7 +41,7 @@ export interface Claim {
   readonly org: Ids.OrgId;
   readonly hostname: string;
   readonly held: boolean;
-  readonly dns: Standing;
+  readonly dns: Gateway.DnsProvisioning;
   /** The zone the claim's integration names. */
   readonly zone: string;
   /** Its integration as it stood when read; `null` while it holds no token to ask Cloudflare with. */
@@ -118,7 +111,7 @@ export const hold = (id: Ids.DomainClaimId, now: number) =>
   );
 
 /** Says why a waiting claim still waits. */
-export const wait = (id: Ids.DomainClaimId, standing: Standing, now: number) =>
+export const wait = (id: Ids.DomainClaimId, standing: Gateway.DnsProvisioning, now: number) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
       UPDATE domain_claim

@@ -22,7 +22,6 @@ import * as Crypto from "#crypto/Crypto.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import { GatewayCertificates, type Observed } from "#gateway/Certificates.ts";
 import { CloudflareDns } from "#gateway/CloudflareDns.ts";
-import type { AcmeState } from "#gateway/Config.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
 import type { CommitFailure } from "#store/Commit.ts";
@@ -33,91 +32,17 @@ import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import { type AddressAnswer, DnsCheck, type Session, type TxtAnswer } from "./DnsCheck.ts";
-import { DnsRecords, type DnsState, verificationOf } from "./DnsRecords.ts";
+import { DnsRecords, verificationOf } from "./DnsRecords.ts";
 import * as Diagnostics from "./DomainDiagnostics.ts";
 import * as DomainDirect from "./DomainDirect.ts";
 import * as DomainProof from "./DomainProof.ts";
 import * as DomainRoutes from "./DomainRoutes.ts";
 import * as DomainSettings from "./DomainSettings.ts";
 import * as Hostnames from "./Hostnames.ts";
-import { requireCloudflareZone } from "./Integrations.ts";
+import { fetchIntegration } from "./Integrations.ts";
 import { NodeIdentity } from "./NodeIdentity.ts";
 import { fetchUnit, selectPorts, unitIn } from "./UnitRows.ts";
 import * as Zones from "./Zones.ts";
-
-type DnsProvisioning = { readonly state: DnsState; readonly detail: string | null };
-
-interface HttpDomain {
-  readonly id: Ids.DomainClaimId;
-  readonly unitId: Ids.UnitId;
-  readonly portId: Ids.PortId;
-  readonly hostname: string;
-  readonly kind: "http";
-  readonly acmeState: AcmeState;
-  readonly dnsIntegrationId: Ids.IntegrationId | null;
-  readonly originLock: boolean;
-  readonly provisionDns: boolean;
-  readonly proxied: boolean;
-  readonly dns: DnsProvisioning | null;
-  readonly routeRevision: number;
-  readonly redirect: Gateway.DomainRedirect | null;
-  readonly routes: ReadonlyArray<Gateway.DomainRoute>;
-  readonly verification: Verification;
-  readonly certificate: Gateway.DomainCertificate;
-  /** Set while an active claim's DNS no longer points here. */
-  readonly dnsWarning: { readonly since: DateTime.Utc; readonly detail: string } | null;
-  /** What the latest DNS check looked at and found; `null` before the first. */
-  readonly lastCheck: Gateway.DomainLastCheck | null;
-  readonly createdAt: DateTime.Utc;
-  readonly updatedAt: DateTime.Utc;
-}
-
-/** A published TCP or UDP port's hostname: only its DNS-only A/AAAA records, kept at Cloudflare. */
-interface DirectDomain {
-  readonly id: Ids.DomainClaimId;
-  readonly unitId: Ids.UnitId;
-  readonly portId: Ids.PortId;
-  readonly hostname: string;
-  readonly kind: "direct";
-  readonly dnsIntegrationId: Ids.IntegrationId;
-  readonly dns: DnsProvisioning;
-  readonly createdAt: DateTime.Utc;
-  readonly updatedAt: DateTime.Utc;
-}
-
-type Domain = HttpDomain | DirectDomain;
-
-/**
- * How a claim is shown to be its owner's: by its own TXT record (`name`, `value`), or by one of
- * the other `method`s. Unverified claims do not block other projects from claiming the same
- * hostname; the first project verified wins and drops competing unverified claims.
- */
-type Verification = Gateway.DomainVerification;
-
-interface DomainClaim {
-  readonly portId: Ids.PortId;
-  readonly hostname: string;
-  /** Organisation Cloudflare integration used for DNS-01 issuance (required for wildcards). */
-  readonly dnsIntegrationId?: Ids.IntegrationId | null;
-  readonly originLock?: boolean;
-  /** Has alloco keep the name's A/AAAA and verification TXT records through the integration. */
-  readonly provisionDns?: boolean;
-  /** Serves the provisioned address records through Cloudflare's edge. */
-  readonly proxied?: boolean;
-  readonly redirect?: Gateway.DomainRedirect | null;
-  readonly routes?: ReadonlyArray<Gateway.DomainPathRoute>;
-}
-
-interface DomainUpdate {
-  readonly dnsIntegrationId?: Ids.IntegrationId | null;
-  readonly originLock?: boolean;
-  readonly provisionDns?: boolean;
-  readonly proxied?: boolean;
-  /** `null` turns a redirect back into proxying. */
-  readonly redirect?: Gateway.DomainRedirect | null;
-  /** Replaces every path route. */
-  readonly routes?: ReadonlyArray<Gateway.DomainPathRoute>;
-}
 
 /** Tracks changes to a unit's primary domain (`ALLOCO_DOMAIN` / `ALLOCO_URL`), which require a restart. */
 interface PrimaryChange {
@@ -133,7 +58,7 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
   ) => Effect.Effect<
-    Seen<ReadonlyArray<Domain>> & { readonly routedPortIds: ReadonlyArray<Ids.PortId> },
+    Seen<ReadonlyArray<Gateway.Domain>> & { readonly routedPortIds: ReadonlyArray<Ids.PortId> },
     ReadFailure<Forbidden | NotFound>
   >;
   /**
@@ -147,17 +72,17 @@ interface Shape {
   readonly claim: (
     principal: Principal,
     unit: Ids.UnitId,
-    input: DomainClaim,
+    input: Gateway.DomainClaim,
   ) => Effect.Effect<
-    { readonly domain: Domain; readonly primary: PrimaryChange },
+    { readonly domain: Gateway.Domain; readonly primary: PrimaryChange },
     RunFailure<ClaimFailure>
   >;
   readonly update: (
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
-    input: DomainUpdate,
-  ) => Effect.Effect<Domain, RunFailure<ClaimFailure>>;
+    input: Gateway.DomainUpdate,
+  ) => Effect.Effect<Gateway.Domain, RunFailure<ClaimFailure>>;
   readonly release: (
     principal: Principal,
     unit: Ids.UnitId,
@@ -173,7 +98,7 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
-  ) => Effect.Effect<Domain, RunFailure<NotFound>>;
+  ) => Effect.Effect<Gateway.Domain, RunFailure<NotFound>>;
   /**
    * Checks DNS and ownership for `id` and records what it found as `lastCheck`. Activates waiting
    * claims (deleting competing unverified claims); updates `dnsWarning` on active claims without
@@ -181,7 +106,7 @@ interface Shape {
    */
   readonly checkDns: (
     id: Ids.DomainClaimId,
-  ) => Effect.Effect<AcmeState, NotFound | StoreFailure | CommitFailure>;
+  ) => Effect.Effect<Gateway.AcmeState, NotFound | StoreFailure | CommitFailure>;
   /**
    * Checks all `waiting_for_dns` claims, and every `direct` claim waiting for its zone, and returns
    * how many `http` claims transitioned to `active`.
@@ -208,7 +133,7 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
-  ) => Effect.Effect<Domain, RunFailure<ClaimFailure>>;
+  ) => Effect.Effect<Gateway.Domain, RunFailure<ClaimFailure>>;
   readonly orgVerification: (
     principal: Principal,
     org: Ids.OrgId,
@@ -286,15 +211,20 @@ const LastCheckJson = Schema.fromJsonString(Gateway.DomainLastCheck);
 const encodeLastCheck = Schema.encodeEffect(LastCheckJson);
 const EPOCH = DateTime.makeUnsafe(0);
 
-const DnsStateRow = Schema.Literals(["pending", "synced", "conflict", "failed"]);
-
-const HttpRow = Schema.Struct({
+const domainColumns = {
   id: Ids.DomainClaimId,
   unit_id: Ids.UnitId,
-  project_id: Ids.ProjectId,
-  organisation_id: Ids.OrgId,
   port_id: Ids.PortId,
   hostname: Schema.String,
+  dns_detail: Schema.NullOr(Schema.String),
+  created_at: Schema.Int,
+  updated_at: Schema.Int,
+};
+
+const HttpRow = Schema.Struct({
+  ...domainColumns,
+  project_id: Ids.ProjectId,
+  organisation_id: Ids.OrgId,
   kind: Schema.Literal("http"),
   verification_token: Schema.String,
   verified_at: Schema.NullOr(Schema.Int),
@@ -302,7 +232,7 @@ const HttpRow = Schema.Struct({
   verification_zone: Schema.NullOr(Schema.String),
   verification_by: Schema.NullOr(Access.Actor),
   last_check: Schema.NullOr(LastCheckJson),
-  acme_state: Schema.Literals(["waiting_for_dns", "active"]),
+  acme_state: Gateway.AcmeState,
   dns_integration_id: Schema.NullOr(Ids.IntegrationId),
   origin_lock: Schema.Literals([0, 1]),
   route_revision: Schema.Int,
@@ -310,24 +240,15 @@ const HttpRow = Schema.Struct({
   dns_lost_detail: Schema.NullOr(Schema.String),
   dns_provision: Schema.Literals([0, 1]),
   dns_proxied: Schema.Literals([0, 1]),
-  dns_state: Schema.NullOr(DnsStateRow),
-  dns_detail: Schema.NullOr(Schema.String),
+  dns_state: Schema.NullOr(Gateway.DnsState),
   ...DomainRoutes.RoutingColumns,
-  created_at: Schema.Int,
-  updated_at: Schema.Int,
 });
 type HttpRow = typeof HttpRow.Type;
 const DirectRow = Schema.Struct({
-  id: Ids.DomainClaimId,
-  unit_id: Ids.UnitId,
-  port_id: Ids.PortId,
-  hostname: Schema.String,
+  ...domainColumns,
   kind: Schema.Literal("direct"),
   dns_integration_id: Ids.IntegrationId,
-  dns_state: DnsStateRow,
-  dns_detail: Schema.NullOr(Schema.String),
-  created_at: Schema.Int,
-  updated_at: Schema.Int,
+  dns_state: Gateway.DnsState,
 });
 type DirectRow = typeof DirectRow.Type;
 const DomainRow = Schema.Union([HttpRow, DirectRow]);
@@ -362,12 +283,12 @@ const OverlapRow = Schema.Struct({
   created_at: Schema.Int,
 });
 
-const withoutWildcard = (hostname: string) => Str.replace(/^\*\./u, "")(hostname);
-
 const verificationName = (hostname: string) => verificationOf(hostname, "").name;
 
 const probeName = (hostname: string) =>
-  Str.startsWith("*.")(hostname) ? `${WILDCARD_PROBE}.${withoutWildcard(hostname)}` : hostname;
+  Str.startsWith("*.")(hostname)
+    ? `${WILDCARD_PROBE}.${Hostnames.withoutWildcard(hostname)}`
+    : hostname;
 
 /** The organisation's own TXT record at the apex of the hostname's zone; `null` on a public suffix. */
 const zoneRecordOf = (hostname: string, token: string) => {
@@ -375,7 +296,7 @@ const zoneRecordOf = (hostname: string, token: string) => {
   return zone === null ? null : verificationOf(zone, token);
 };
 
-const verificationOfRow = (row: HttpRow, zoneToken: string): Verification => ({
+const verificationOfRow = (row: HttpRow, zoneToken: string): Gateway.DomainVerification => ({
   ...verificationOf(row.hostname, row.verification_token),
   verifiedAt: row.verified_at === null ? null : DateTime.makeUnsafe(row.verified_at),
   method: row.verification_method,
@@ -425,7 +346,10 @@ const storedCheckOf = (row: HttpRow, checkedAt: number | undefined) =>
     ? row.last_check
     : { ...row.last_check, checkedAt: DateTime.makeUnsafe(checkedAt) };
 
-const httpDomainOf = (row: HttpRow, { observed, zoneToken, checkedAt }: Beside): HttpDomain => ({
+const httpDomainOf = (
+  row: HttpRow,
+  { observed, zoneToken, checkedAt }: Beside,
+): Gateway.HttpDomain => ({
   id: row.id,
   unitId: row.unit_id,
   portId: row.port_id,
@@ -450,7 +374,7 @@ const httpDomainOf = (row: HttpRow, { observed, zoneToken, checkedAt }: Beside):
   updatedAt: DateTime.makeUnsafe(row.updated_at),
 });
 
-const directDomainOf = (row: DirectRow): DirectDomain => ({
+const directDomainOf = (row: DirectRow): Gateway.DirectDomain => ({
   id: row.id,
   unitId: row.unit_id,
   portId: row.port_id,
@@ -467,7 +391,7 @@ interface Where {
   readonly id?: Ids.DomainClaimId;
 }
 
-const rowsWhere = (where: Where & { readonly kind?: Domain["kind"] }) =>
+const rowsWhere = (where: Where & { readonly kind?: Gateway.Domain["kind"] }) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
       SELECT d.id, p.unit_id, u.project_id, j.organisation_id, d.port_id, d.hostname, d.kind,
@@ -511,7 +435,7 @@ const primaryChange = (before: string | null, after: string | null): PrimaryChan
   changed: before !== after,
 });
 
-const domainChanged = (domain: Domain, now: number): Events.EventDraft =>
+const domainChanged = (domain: Gateway.Domain, now: number): Events.EventDraft =>
   domain.kind === "direct"
     ? resourceChanged({
         scope: Access.unitScope(domain.unitId),
@@ -533,7 +457,7 @@ const invalid = (hostname: string, detail: string) =>
   Invalid.make({ code: "invalid_domain", detail: `${hostname}: ${detail}` });
 
 const coversOne = (pattern: string, hostname: string) => {
-  const suffix = `.${withoutWildcard(pattern)}`;
+  const suffix = `.${Hostnames.withoutWildcard(pattern)}`;
   if (!Str.endsWith(suffix)(hostname)) return false;
   const label = Str.slice(0, hostname.length - suffix.length)(hostname);
   return label !== "" && !Str.includes(".")(label);
@@ -546,26 +470,28 @@ const findPort = Effect.fn("Domains.findPort")(function* (unit: Ids.UnitId, port
   return found.value;
 });
 
-const requireDnsIntegration = (org: Ids.OrgId, id: Ids.IntegrationId, hostname: string) =>
-  requireCloudflareZone(
-    org,
-    id,
-    withoutWildcard(hostname),
-    (detail) => invalid(hostname, detail),
-    "DNS-01 needs a Cloudflare integration with a token.",
-  );
-
-const requireDirectIntegration = (org: Ids.OrgId, id: Ids.IntegrationId, hostname: string) =>
-  requireCloudflareZone(
-    org,
-    id,
-    hostname,
-    (detail) => invalid(hostname, detail),
-    "A TCP or UDP port's A/AAAA records are kept through a Cloudflare integration with a token.",
-  );
+const requireDnsIntegration = Effect.fn("Domains.requireDnsIntegration")(function* (
+  org: Ids.OrgId,
+  id: Ids.IntegrationId,
+  hostname: string,
+  kind: Gateway.Domain["kind"] = "http",
+) {
+  const integration = yield* fetchIntegration(org, id);
+  if (integration.kind !== "cloudflare" || !integration.hasCredential) {
+    return yield* invalid(
+      hostname,
+      kind === "http"
+        ? "DNS-01 needs a Cloudflare integration with a token."
+        : "A TCP or UDP port's A/AAAA records are kept through a Cloudflare integration with a token.",
+    );
+  }
+  if (!Zones.covers(integration.address, hostname)) {
+    return yield* invalid(hostname, `The integration only edits the ${integration.address} zone.`);
+  }
+});
 
 /** Refuses settings only the gateway's HTTP serving has on a `direct` domain. */
-const refuseHttpOnly = (hostname: string, input: DomainUpdate) => {
+const refuseHttpOnly = (hostname: string, input: Gateway.DomainUpdate) => {
   if (DomainRoutes.asksRouting(input)) {
     return Effect.fail(
       invalid(
@@ -595,9 +521,12 @@ const refuseHttpOnly = (hostname: string, input: DomainUpdate) => {
   return Effect.void;
 };
 
-type Flags = Pick<HttpDomain, "dnsIntegrationId" | "originLock" | "provisionDns" | "proxied">;
+type Flags = Pick<
+  Gateway.HttpDomain,
+  "dnsIntegrationId" | "originLock" | "provisionDns" | "proxied"
+>;
 
-const flagsAfter = (current: HttpDomain, input: DomainUpdate): Flags => ({
+const flagsAfter = (current: Gateway.HttpDomain, input: Gateway.DomainUpdate): Flags => ({
   dnsIntegrationId:
     input.dnsIntegrationId === undefined ? current.dnsIntegrationId : input.dnsIntegrationId,
   originLock: input.originLock ?? current.originLock,
@@ -615,7 +544,7 @@ const provisioningMoved = (current: Flags, next: Flags) =>
 
 /** Stores `next` when it moves anything, `route_revision` bumped when routing moved. */
 const writeFlags = Effect.fn("Domains.writeFlags")(function* (
-  current: HttpDomain,
+  current: Gateway.HttpDomain,
   next: Flags,
   rerouted: boolean,
   now: number,
@@ -662,7 +591,7 @@ const checkProvisioning = (hostname: string, flags: Flags) => {
 
 const checkIntegrationChange = Effect.fn("Domains.checkIntegrationChange")(function* (
   org: Ids.OrgId,
-  current: HttpDomain,
+  current: Gateway.HttpDomain,
   integration: Ids.IntegrationId | null,
 ) {
   if (integration !== null) {
@@ -724,7 +653,7 @@ const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: s
 const overlapping = (hostname: string, project: Ids.ProjectId, held: boolean) =>
   SqlClient.SqlClient.use((sql) => {
     const wildcard = Str.startsWith("*.")(hostname);
-    const name = withoutWildcard(hostname);
+    const name = Hostnames.withoutWildcard(hostname);
     const coveringWildcards = Arr.map(Hostnames.ancestry(name), (zone) => `*.${zone}`);
     return sql`
       SELECT d.id, p.unit_id, d.kind, d.hostname, d.created_at FROM domain_claim d
@@ -749,7 +678,7 @@ const overlapping = (hostname: string, project: Ids.ProjectId, held: boolean) =>
 const fencedOverlap = (hostname: string) =>
   SqlClient.SqlClient.use((sql) => {
     const wildcard = Str.startsWith("*.")(hostname);
-    const name = withoutWildcard(hostname);
+    const name = Hostnames.withoutWildcard(hostname);
     const coveringWildcards = Arr.map(Hostnames.ancestry(name), (zone) => `*.${zone}`);
     return sql`
       SELECT value AS hostname FROM gateway_fence
@@ -827,7 +756,7 @@ const NO_TOKEN: Diagnostics.CloudflareSeen = {
   absent: false,
 };
 
-const sameStanding = (one: DomainDirect.Standing, other: DomainDirect.Standing) =>
+const sameStanding = (one: Gateway.DnsProvisioning, other: Gateway.DnsProvisioning) =>
   one.state === other.state && one.detail === other.detail;
 
 const sameZone = (
@@ -847,10 +776,7 @@ const directStanding = Effect.fn("Domains.directStanding")(function* (
   claim: DomainDirect.Claim,
   seen: Diagnostics.CloudflareSeen,
 ) {
-  const unheld = (
-    state: DomainDirect.Standing["state"],
-    detail: string,
-  ): DomainDirect.Standing => ({
+  const unheld = (state: Gateway.DnsState, detail: string): Gateway.DnsProvisioning => ({
     state,
     detail,
   });
@@ -1044,8 +970,6 @@ const approveAtClaim = Effect.fn("Domains.approveAtClaim")(function* (
   return [...dropped, ...(yield* approvedHistory(row, proof, actor, now))];
 });
 
-const WAITING = Schema.Struct({ id: Ids.DomainClaimId });
-
 /** Waiting `http` claims, of one organisation or of all. */
 const waitingClaims = (org?: Ids.OrgId) =>
   SqlClient.SqlClient.use((sql) =>
@@ -1057,7 +981,7 @@ const waitingClaims = (org?: Ids.OrgId) =>
       WHERE d.kind = 'http' AND d.acme_state = 'waiting_for_dns'
         ${org === undefined ? sql`` : sql`AND j.organisation_id = ${org}`}
       ORDER BY d.id
-    `.pipe(Rows.all(WAITING)),
+    `.pipe(Rows.all(ClaimIdRow)),
   );
 
 export interface Options {
@@ -1102,7 +1026,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       (observed, zoneToken) =>
         httpDomainOf(row, { observed, zoneToken, checkedAt: checkedAt.get(row.id) }),
     );
-  const toDomain = (row: DomainRow): Effect.Effect<Domain> =>
+  const toDomain = (row: DomainRow): Effect.Effect<Gateway.Domain> =>
     row.kind === "direct" ? Effect.succeed(directDomainOf(row)) : toHttp(row);
   const selectDomains = (where: Where) =>
     Effect.flatMap(selectRows(where), (rows) => Effect.forEach(rows, toDomain, { concurrency: 1 }));
@@ -1132,7 +1056,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
 
   const checkHttpClaim = Effect.fn("Domains.checkHttpClaim")(function* (
     located: { readonly organisationId: Ids.OrgId; readonly projectId: Ids.ProjectId },
-    input: DomainClaim,
+    input: Gateway.DomainClaim,
   ) {
     const checked = Hostnames.check(input.hostname);
     if ("problem" in checked) return yield* invalid(input.hostname, checked.problem);
@@ -1173,7 +1097,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const checkDirectClaim = Effect.fn("Domains.checkDirectClaim")(function* (
     located: { readonly organisationId: Ids.OrgId; readonly projectId: Ids.ProjectId },
     port: Catalog.UnitPort,
-    input: DomainClaim,
+    input: Gateway.DomainClaim,
   ) {
     const checked = Hostnames.check(input.hostname);
     if ("problem" in checked) return yield* invalid(input.hostname, checked.problem);
@@ -1192,7 +1116,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         "alloco keeps a TCP or UDP port's A/AAAA records through a Cloudflare integration. Attach one.",
       );
     }
-    yield* requireDirectIntegration(located.organisationId, integration, hostname);
+    yield* requireDnsIntegration(located.organisationId, integration, hostname, "direct");
     yield* refuseReserved(hostname, false, configured);
     yield* refuseTaken(hostname, located.projectId);
     const proven = yield* provenElsewhere(located.organisationId, hostname, integration);
@@ -1207,7 +1131,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   /** Records who changed where a domain's requests go, as routing reaches other units. */
   const routingHistory = (
     actor: Access.Actor,
-    domain: HttpDomain,
+    domain: Gateway.HttpDomain,
     routing: DomainRoutes.Routing,
     now: number,
   ) =>
@@ -1222,7 +1146,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const claimed = (
     principal: Principal,
     unit: Ids.UnitId,
-    input: DomainClaim,
+    input: Gateway.DomainClaim,
     additionalChecks: ReadonlyArray<Policy.Check>,
   ) =>
     authorizer.run(
@@ -1297,7 +1221,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const claim: Shape["claim"] = Effect.fn("Domains.claim")(function* (
     principal: Principal,
     unit: Ids.UnitId,
-    input: DomainClaim,
+    input: Gateway.DomainClaim,
   ) {
     const checks = yield* routeChecks(input);
     const made = yield* claimed(principal, unit, input, checks);
@@ -1318,7 +1242,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     principal: Principal,
     unit: Ids.UnitId,
     id: Ids.DomainClaimId,
-    input: DomainUpdate,
+    input: Gateway.DomainUpdate,
     additionalChecks: ReadonlyArray<Policy.Check>,
   ) =>
     authorizer.run(
@@ -1391,8 +1315,8 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   /** A `direct` domain takes only another Cloudflare integration whose zone holds its hostname. */
   const updateDirect = Effect.fn("Domains.updateDirect")(function* (
     org: Ids.OrgId,
-    current: DirectDomain,
-    input: DomainUpdate,
+    current: Gateway.DirectDomain,
+    input: Gateway.DomainUpdate,
   ) {
     const sql = yield* SqlClient.SqlClient;
     yield* refuseHttpOnly(current.hostname, input);
@@ -1405,7 +1329,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     const now = yield* Clock.currentTimeMillis;
     const integration = input.dnsIntegrationId;
     if (integration !== undefined && integration !== current.dnsIntegrationId) {
-      yield* requireDirectIntegration(org, integration, current.hostname);
+      yield* requireDnsIntegration(org, integration, current.hostname, "direct");
       yield* sql`
         UPDATE domain_claim
         SET dns_integration_id = ${integration}, dns_state = 'pending', dns_detail = NULL,
@@ -1847,7 +1771,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
   const retryDirect = (
     proof: Parameters<Parameters<typeof authorizer.record>[1]>[0],
     target: Ids.UnitId,
-    current: DirectDomain,
+    current: Gateway.DirectDomain,
   ) =>
     authorizer.record(
       proof,
@@ -2064,7 +1988,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       }),
     );
 
-  const checkAllIn = Effect.fn("Domains.checkAllIn")(function* (state: AcmeState) {
+  const checkAllIn = Effect.fn("Domains.checkAllIn")(function* (state: Gateway.AcmeState) {
     const ids = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
         sql`
@@ -2082,14 +2006,13 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
 
   const checkServed: Shape["checkServed"] = Effect.gen(function* () {
     yield* checkAllIn("active");
-    const warned = yield* readDb.read(
+    return yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
-        sql`
-          SELECT id FROM domain_claim WHERE kind = 'http' AND dns_lost_at IS NOT NULL
-        `.pipe(Rows.ids),
+        Rows.count(sql`
+          SELECT count(*) AS count FROM domain_claim WHERE kind = 'http' AND dns_lost_at IS NOT NULL
+        `),
       ),
     );
-    return warned.length;
   });
 
   const checkWaiting: Shape["checkWaiting"] = Effect.gen(function* () {
