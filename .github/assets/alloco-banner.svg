@@ -1,7 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 960 240">
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1104 240">
   <title>Alloco</title>
   <defs>
-    <clipPath id="frame"><rect width="960" height="240" rx="24"/></clipPath>
+    <clipPath id="frame"><rect width="1104" height="240" rx="24"/></clipPath>
     <g id="cut">
       <path d="M0 0H220A220 220 0 0 1 0 220Z"/>
       <path fill="none" stroke="#21130e" stroke-width="5.2"
@@ -17,14 +17,19 @@
            M200 0A200 200 0 0 1 0 200"/>
     </g>
     <linearGradient id="fade">
-      <stop offset="0.4" stop-color="#0c0b0a" stop-opacity="1"/>
-      <stop offset="0.56" stop-color="#0c0b0a" stop-opacity="0.9"/>
-      <stop offset="0.79" stop-color="#0c0b0a" stop-opacity="0"/>
+      <stop offset="0" stop-color="#0c0b0a" stop-opacity="0"/>
+      <stop offset="0.09" stop-color="#0c0b0a" stop-opacity="0.08"/>
+      <stop offset="0.244" stop-color="#0c0b0a" stop-opacity="0.94"/>
+      <stop offset="0.288" stop-color="#0c0b0a" stop-opacity="1"/>
+      <stop offset="0.712" stop-color="#0c0b0a" stop-opacity="1"/>
+      <stop offset="0.756" stop-color="#0c0b0a" stop-opacity="0.94"/>
+      <stop offset="0.91" stop-color="#0c0b0a" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#0c0b0a" stop-opacity="0"/>
     </linearGradient>
   </defs>
   <g clip-path="url(#frame)">
-    <rect width="960" height="240" fill="#0c0b0a"/>
-    <g transform="translate(795 155) rotate(-5)">
+    <rect width="1104" height="240" fill="#0c0b0a"/>
+    <g id="print" transform="translate(947 155) rotate(-5)">
       <use xlink:href="#cut" transform="translate(-80 88) rotate(180) scale(1.55)" fill="#933619"/>
       <use xlink:href="#cut" x="-221" y="-221" fill="#ffaf45"/>
       <use xlink:href="#cut" transform="translate(-221 -1) rotate(-90)" fill="#ffdf94"/>
@@ -35,10 +40,11 @@
       <use xlink:href="#cut" transform="rotate(180) scale(.5)" fill="#ee5921"/>
       <use xlink:href="#cut" transform="rotate(-90) scale(.5)" fill="#ffdf94"/>
     </g>
-    <rect width="960" height="240" fill="url(#fade)"/>
+    <use xlink:href="#print" transform="rotate(180 552 120)"/>
+    <rect width="1104" height="240" fill="url(#fade)"/>
   </g>
-  <rect x="1" y="1" width="958" height="238" rx="23" stroke="#faf8f5" stroke-opacity=".12" stroke-width="2" fill="none"/>
-  <g transform="translate(286 120) scale(1.72) translate(-123 -32)" fill="#faf8f5">
+  <rect x="1" y="1" width="1102" height="238" rx="23" stroke="#faf8f5" stroke-opacity=".12" stroke-width="2" fill="none"/>
+  <g transform="translate(552 120) scale(1.72) translate(-123 -32)" fill="#faf8f5">
     <path d="M24.11 6.99Q25.25 4 28.45 4L35.55 4Q38.75 4 39.89 6.99L58.94 57.2Q60 60 57 60L47.1 60Q45.5 60 44.93 58.5L32.99 27.04Q32 24.42 31.01 27.04L19.07 58.5Q18.5 60 16.9 60L7 60Q4 60 5.06 57.2Z"/>
     <path fill="#fb923c" d="M29.02 41.87Q29.73 40 31.73 40L32.27 40Q34.27 40 34.98 41.87L36.6 46.13Q37.31 48 35.31 48L28.69 48Q26.69 48 27.4 46.13Z"/>
     <path fill="#4ade80" d="M24.36 54.15Q25.17 52 27.47 52L36.53 52Q38.83 52 39.64 54.15L41.37 58.69Q41.86 60 40.46 60L23.54 60Q22.14 60 22.63 58.69Z"/>

@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="Alloco" src=".github/assets/alloco-banner.svg" width="480" />
+  <img alt="Alloco" src=".github/assets/alloco-banner.svg" width="552" />
 </p>
 
 <p align="center">A simple PaaS for your web apps and game servers. Because deploying software should be sweet and tasteful.</p>
