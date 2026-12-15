@@ -959,3 +959,15 @@
 @utility jump-height {
   min-height: 85dvh;
 }
+
+@utility wizard-footer {
+  @apply sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm max-md:mobile-dock md:px-3 md:py-2.5 md:@md/wizard:px-5;
+  & > button {
+    @apply touch-target;
+  }
+}
+
+@utility wizard-fields {
+  container: form / inline-size;
+  @apply relative min-w-0 p-4 md:p-3 md:@md/wizard:p-5 max-md:[&_:focus]:scroll-mb-28 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10 max-md:[&_textarea]:text-base;
+}

@@ -2841,11 +2841,10 @@ test("reviews a PostgreSQL preset and resets the new server form @mobile", async
   const filter = main.getByLabel("Find a source");
   await filter.fill("not-a-source");
   await expect(main.getByText("No matching sources")).toBeVisible();
-  await expect(next).toBeDisabled();
+  await expect(next).toHaveCount(0);
   await filter.fill("postgres:18");
-  await expect(next).toBeDisabled();
-  await main.getByRole("radio", { name: /^PostgreSQL/u }).click();
-  await next.click();
+  await main.getByRole("button", { name: /^PostgreSQL/u }).press("Enter");
+  await expect(main.getByRole("heading", { name: "Basics", level: 2 })).toBeFocused();
   await expect(main.getByLabel("Name", { exact: true })).toHaveValue("postgres");
   await next.click();
   await expect(main.getByLabel("Volume name", { exact: true })).toHaveValue("postgres_data");
@@ -2870,8 +2869,10 @@ test("reviews a PostgreSQL preset and resets the new server form @mobile", async
   await expect(password).toHaveValue(generated);
   await reset.click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Reset form" }).click();
-  await expect(main.getByRole("radio", { name: "Custom image" })).toBeChecked();
   await expect(reset).toHaveCount(0);
+  await main.getByRole("button", { name: "Custom image" }).click();
+  await expect(main.getByLabel("Image", { exact: true })).toHaveValue("");
+  await expect(main.getByText("Enter a container image.")).toBeVisible();
 });
 
 test(
@@ -2930,14 +2931,13 @@ test(
           { times: 1 },
         );
         await page.goto(path);
-        const choice = page.getByRole("radio", { name: new RegExp(`Quick ${stamp}`, "u") });
+        const choice = page.getByRole("button", { name: new RegExp(`Quick ${stamp}`, "u") });
         try {
           await expect(choice).toBeDisabled();
         } finally {
           ports.resolve();
         }
         await choice.click();
-        await next.click();
       } else {
         const ready = Promise.withResolvers<void>();
         await page.route(
@@ -3310,9 +3310,9 @@ test("runs only the recipes a node admin allows an organisation", async ({ page,
     await page.goto(`/o/${org.id}/projects/${project.id}/new`);
     await expect(page.getByRole("heading", { name: "New server", level: 1 })).toBeVisible();
     await expect(page.getByText("This organisation only runs recipes")).toBeVisible();
-    await expect(page.getByRole("radio", { name: new RegExp(`^${allowed}`, "u") })).toBeVisible();
-    await expect(page.getByRole("radio", { name: /^Paper/u })).toHaveCount(0);
-    await expect(page.getByRole("radio", { name: /^Custom image/u })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: new RegExp(`^${allowed}`, "u") })).toBeVisible();
+    await expect(page.getByRole("button", { name: /^Paper/u })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Custom image/u })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Apps and services" })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Git builds" })).toHaveCount(0);
   } finally {
@@ -3353,12 +3353,11 @@ test("lets a friend invited as Host run a recipe server, and offers them nothing
     await page.getByRole("button", { name: "New server", exact: true }).first().click();
     await expect(page.getByRole("heading", { name: "New server", level: 1 })).toBeVisible();
     await expect(page.getByText("From a recipe", { exact: true })).toBeVisible();
-    await page.getByRole("radio", { name: /^Paper/u }).click();
-    await expect(page.getByRole("radio", { name: /^Custom image/u })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /^Custom image/u })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Apps and services" })).toHaveCount(0);
     await expect(page.getByRole("group", { name: "Git builds" })).toHaveCount(0);
     const next = page.getByRole("button", { name: "Next", exact: true });
-    await next.click();
+    await page.getByRole("button", { name: /^Paper/u }).click();
     await page.getByLabel("Name", { exact: true }).fill(name);
     await next.click();
     await page.getByRole("button", { name: "Create server", exact: true }).click();
@@ -3756,11 +3755,10 @@ test("selects startup dependencies without leaving the network step @mobile", as
   await openHome(page);
   await page.goto(`/o/${node.org}/projects/${node.project}/new`);
   await page
-    .getByRole("radio", { name: /^Nginx/iu })
+    .getByRole("button", { name: /^Nginx/iu })
     .first()
     .click();
   const next = page.getByRole("button", { name: "Next", exact: true });
-  await next.click();
   await page.getByLabel("Name", { exact: true }).fill("startup-test");
   await next.click();
   await next.click();
@@ -3993,6 +3991,75 @@ const runningBuild = (projectId: string): components["schemas"]["Build"] => ({
   finishedAt: null,
 });
 
+test("selects a Git repository and uses only its finished build in the wizard @mobile", async ({
+  page,
+  request,
+}) => {
+  const node = await other(request);
+  const build = {
+    ...runningBuild(node.project),
+    ref: "develop",
+    context: "service",
+    dockerfile: "app.Dockerfile",
+  };
+  const old = {
+    ...build,
+    id: "bld_01j0qp00000000000000000002",
+    state: "failed",
+    error: "Build failed",
+  };
+  let submitted = false;
+  await page.route(`**/v1/projects/${node.project}/builds`, (route) => {
+    if (route.request().method() === "POST") {
+      expect(route.request().postDataJSON()).toMatchObject({
+        repository: build.repository,
+        ref: "develop",
+        context: "service",
+        dockerfile: "app.Dockerfile",
+      });
+      submitted = true;
+      return route.fulfill({
+        status: 202,
+        json: { buildId: build.id, operationId: build.operationId },
+      });
+    }
+    return route.fulfill({ json: { cursor: "1:1", builds: submitted ? [build, old] : [old] } });
+  });
+  await openHome(page);
+  await page.goto(`/o/${node.org}/projects/${node.project}/new`);
+  const main = page.getByRole("main");
+  const action = (name: string) => main.getByRole("button", { name, exact: true });
+  await action("Git repository").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(
+    main.getByRole("navigation", { name: "Steps" }).locator('[aria-current="step"]'),
+  ).toContainText("Git");
+  await expect(action("Start build")).toBeDisabled();
+  await action("Recent repositories").click();
+  await page.getByRole("menuitem", { name: /acme\/demo/u }).click();
+  await expect(main.getByLabel("Public repository", { exact: true })).toHaveValue(build.repository);
+  await expect(main.getByLabel("Branch, tag, or commit")).toHaveValue("develop");
+  await action("Back").click();
+  await action("Git repository").click();
+  await expect(main.getByLabel("Public repository", { exact: true })).toHaveValue(build.repository);
+  await action("Start build").click();
+  await expect(main.getByText("Building", { exact: true })).toBeVisible();
+  await expect(action("Use build")).toHaveCount(0);
+  await expect(action("Edit build")).toBeEnabled();
+  Object.assign(build, {
+    state: "succeeded",
+    imageAvailable: true,
+    finishedAt: new Date().toISOString(),
+  });
+  await action("Use build").click();
+  await expect(main.getByRole("heading", { level: 2, name: "Basics" })).toBeFocused();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
+  await expect(main.getByLabel("Image", { exact: true })).toHaveCount(0);
+  await action("Back").click();
+  await action("Edit build").click();
+  await expect(main.getByLabel("Branch, tag, or commit")).toHaveValue("develop");
+});
+
 test("rechecks a saved Git build before opening the new server form", async ({ page, request }) => {
   const node = await other(request);
   const build: components["schemas"]["Build"] = {
@@ -4007,8 +4074,7 @@ test("rechecks a saved Git build before opening the new server form", async ({ p
   await openHome(page);
   await page.goto(`/o/${node.org}/projects/${node.project}/new`);
   const main = page.getByRole("main");
-  await main.getByRole("radio", { name: /acme\/demo/u }).click();
-  await main.getByRole("button", { name: "Next", exact: true }).click();
+  await main.getByRole("button", { name: /acme\/demo/u }).click();
   const name = main.getByLabel("Name", { exact: true });
   await expect(name).toHaveValue("demo");
   const ready = Promise.withResolvers<void>();
@@ -4022,9 +4088,8 @@ test("rechecks a saved Git build before opening the new server form", async ({ p
   await expect(gone).toHaveCount(0);
   ready.resolve();
   await expect(gone).toBeVisible();
-  await main.getByRole("radio", { name: /^PostgreSQL/u }).click();
-  await expect(main.getByText("Step 1 of 5")).toBeVisible();
-  await main.getByRole("button", { name: "Next", exact: true }).click();
+  await main.getByRole("button", { name: /^PostgreSQL/u }).click();
+  await expect(main.getByText("Step 2 of 5")).toBeVisible();
   await expect(name).toHaveValue("postgres");
 });
 

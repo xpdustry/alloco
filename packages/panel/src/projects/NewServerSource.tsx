@@ -1,8 +1,8 @@
-import { Box, Database, GitBranch, Globe, Layers, Plus } from "lucide-react";
+import { Box, Database, GitBranch, Globe, Layers } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { isActive, isDeployable } from "../api/builds.ts";
-import { useCapability, type Capability } from "../api/capabilities.ts";
+import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { dataOf, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -22,7 +22,6 @@ import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { APP_PRESETS, type AppPreset } from "./AppPresets.ts";
 import { BUILD_STATES, sourceName, shortCommit } from "./buildView.ts";
-import { NewBuildDialog } from "./NewBuildDialog.tsx";
 import type { Draft } from "./newServerDraft.ts";
 
 type Tone = AppPreset["tone"] | "build";
@@ -65,21 +64,16 @@ function Choice({
         </span>
       }
     >
-      <label
+      <button
+        type="button"
+        disabled={disabled}
+        aria-current={picked ? "true" : undefined}
+        onClick={onPick}
         className={cn(
-          "relative flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-2 text-left transition-colors has-focus-visible:ring-2 has-focus-visible:ring-ring pointer-coarse:min-h-11",
-          picked ? "bg-brand/10" : "hover:bg-muted/60",
-          disabled && "cursor-not-allowed opacity-60 hover:bg-transparent",
+          "flex w-full min-w-0 items-center gap-2.5 rounded-lg px-2 py-2 text-left focus-ring transition-colors disabled:cursor-not-allowed disabled:opacity-60 pointer-coarse:min-h-11",
+          picked ? "bg-brand/10" : "enabled:hover:bg-muted/60 enabled:active:bg-muted/60",
         )}
       >
-        <input
-          type="radio"
-          name="new-server-source"
-          checked={picked}
-          disabled={disabled}
-          onChange={onPick}
-          className="absolute inset-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-        />
         {recipe ? (
           <RecipeIcon recipe={recipe} />
         ) : (
@@ -107,7 +101,7 @@ function Choice({
           </span>
         </span>
         {picked && !compact ? <Icon name="check" className="size-4 shrink-0 text-brand" /> : null}
-      </label>
+      </button>
     </Tooltip>
   );
 }
@@ -148,25 +142,6 @@ const matches = (query: string, ...texts: ReadonlyArray<string>) => {
   const needle = query.trim().toLowerCase();
   return needle === "" || texts.some((text) => text.toLowerCase().includes(needle));
 };
-
-function BuildButton({ org, project }: { readonly org: string; readonly project: string }) {
-  const create = useCapability({ action: "build.create", targets: { project } });
-  const [creating, setCreating] = useState(false);
-  if (!create.allowed) return null;
-  return (
-    <>
-      <Button
-        className="touch-target max-md:h-10 @max-xl/form:grow"
-        onClick={() => setCreating(true)}
-      >
-        <Plus /> New build
-      </Button>
-      {creating ? (
-        <NewBuildDialog org={org} project={project} onClose={() => setCreating(false)} />
-      ) : null}
-    </>
-  );
-}
 
 function NoRecipes({ org, admin }: { readonly org: string; readonly admin: boolean }) {
   return (
@@ -254,6 +229,7 @@ interface Reads {
   readonly recipes: RemoteData<ReadonlyArray<Schemas["Recipe"]>>;
   readonly builds: RemoteData<ReadonlyArray<Schemas["Build"]>>;
   readonly buildList: Capability;
+  readonly createBuild: Capability;
   /** Whether this person may run an image or a build in this project (`unit.custom`). */
   readonly custom: Capability;
 }
@@ -289,11 +265,13 @@ function SourceErrors({ custom, recipes, builds, buildList }: Reads) {
   );
 }
 
-const optionsOf = ({ recipes, custom, builds, buildList }: Reads, query: string) => {
+const optionsOf = ({ recipes, custom, builds, buildList, createBuild }: Reads, query: string) => {
   const presets = custom.allowed
     ? APP_PRESETS.filter((preset) => matches(query, preset.title, preset.description, preset.image))
     : [];
   const image = custom.allowed && matches(query, "Custom image", "Docker", "Container registry");
+  const git =
+    custom.allowed && createBuild.allowed && matches(query, "Git repository", "New build");
   const games = (dataOf(recipes) ?? []).filter((recipe) => matchesRecipe(recipe, query));
   const images =
     custom.allowed && buildList.allowed
@@ -310,41 +288,24 @@ const optionsOf = ({ recipes, custom, builds, buildList }: Reads, query: string)
     (custom.allowed &&
       (buildList.state === "checking" || (buildList.allowed && builds.state === "loading")));
   const noMatches =
-    searching && !loading && !image && !presets.length && !games.length && !images.length;
+    searching && !loading && !git && !image && !presets.length && !games.length && !images.length;
 
-  return { image, presets, games, images, searching, loading, noMatches };
+  return { image, git, presets, games, images, searching, loading, noMatches };
 };
 
-const includesDraft = (options: ReturnType<typeof optionsOf>, draft: Draft) => {
-  switch (draft.source) {
-    case "image":
-      return options.image;
-    case "recipe":
-      return options.games.some((game) => game.latestRevision.id === draft.recipe);
-    case "preset":
-      return options.presets.some((preset) => preset.id === draft.preset);
-    case "build":
-      return options.images.some((build) => build.id === draft.build);
-  }
-};
-
-/** A search that hides the selected source must not silently advance with it. */
-export const useSourceFilter = (reads: Reads, draft: Draft) => {
+export const useSourceFilter = (reads: Reads) => {
   const [query, setQuery] = useState("");
   const options = optionsOf(reads, query);
-  const hidden = options.searching && !includesDraft(options, draft);
-  return { ...options, query, setQuery, reads, hidden };
+  return { ...options, query, setQuery, reads };
 };
 
 function SourceToolbar({
-  org,
-  project,
+  onGit,
   filter,
   picked,
   onImage,
 }: {
-  readonly org: string;
-  readonly project: string;
+  readonly onGit: () => void;
   readonly filter: ReturnType<typeof useSourceFilter>;
   readonly picked: boolean;
   readonly onImage: () => void;
@@ -353,7 +314,6 @@ function SourceToolbar({
     query,
     setQuery,
     image,
-    searching,
     reads: { custom },
   } = filter;
   return (
@@ -364,54 +324,57 @@ function SourceToolbar({
         onChange={setQuery}
         className="basis-full @xl/form:mr-auto @xl/form:max-w-80 @xl/form:flex-1"
       />
-      {image ? (
-        <label
-          className={cn(
-            "touch-target relative flex h-8 items-center justify-center gap-2 rounded-lg border px-2.5 text-sm font-medium whitespace-nowrap has-focus-visible:ring-2 has-focus-visible:ring-ring max-md:h-10 @max-xl/form:grow",
-            picked ? "border-brand/60 bg-brand/5" : "hover:bg-muted/50",
-          )}
-        >
-          <input
-            type="radio"
-            name="new-server-source"
-            className="absolute inset-0 size-full cursor-pointer opacity-0"
-            checked={picked}
-            onChange={onImage}
-          />
-          {picked ? (
-            <Icon name="check" className="size-4 text-brand" />
-          ) : (
-            <Box className="size-4" />
-          )}
-          Custom image
-        </label>
+      {image || filter.git ? (
+        // Equal columns, so the pair lines up however long either label is.
+        <div className="grid auto-cols-fr grid-flow-col gap-2 @max-xl/form:grow">
+          {image ? (
+            <Button
+              aria-current={picked ? "true" : undefined}
+              className={cn(
+                "touch-target max-md:h-10",
+                picked && "border-brand/60 bg-brand/5 dark:border-brand/60 dark:bg-brand/5",
+              )}
+              onClick={onImage}
+            >
+              {picked ? <Icon name="check" className="text-brand" /> : <Box />}
+              Custom image
+            </Button>
+          ) : null}
+          {filter.git ? (
+            <Button className="touch-target max-md:h-10" onClick={onGit}>
+              <GitBranch /> Git repository
+            </Button>
+          ) : null}
+        </div>
       ) : null}
-      {custom.allowed && !searching ? <BuildButton org={org} project={project} /> : null}
     </div>
   );
 }
 
 export function SourceStep({
   org,
-  project,
   filter,
   portsReady,
   recipesOnly,
   admin,
   draft,
+  decided,
   onRecipe,
   onPreset,
   onImage,
   onBuild,
+  onGit,
 }: {
+  readonly onGit: () => void;
   readonly filter: ReturnType<typeof useSourceFilter>;
   readonly org: string;
-  readonly project: string;
   readonly portsReady: boolean;
   /** The organisation's policy only runs recipes. */
   readonly recipesOnly: boolean;
   readonly admin: boolean;
   readonly draft: Draft;
+  /** Whether the draft holds a source someone chose; the empty one only defaults to an image. */
+  readonly decided: boolean;
   readonly onRecipe: (recipe: Schemas["Recipe"]) => void;
   readonly onPreset: (preset: AppPreset) => void;
   readonly onImage: () => void;
@@ -424,10 +387,9 @@ export function SourceStep({
   return (
     <div className="flex flex-col gap-5">
       <SourceToolbar
-        org={org}
-        project={project}
+        onGit={onGit}
         filter={filter}
-        picked={draft.source === "image"}
+        picked={decided && draft.source === "image"}
         onImage={onImage}
       />
       <SourceErrors {...filter.reads} />

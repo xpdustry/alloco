@@ -4,10 +4,12 @@ import { useId, useState } from "react";
 
 import { useCreateBuild } from "../api/builds.ts";
 import { useCapability } from "../api/capabilities.ts";
+import type { Schemas } from "../api/client.ts";
 import { integrationsQuery } from "../api/orgAdmin.ts";
 import { Button } from "../ui/Button.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
+import { Menu } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Advanced } from "./Advanced.tsx";
 import { BuildArgsEditor } from "./BuildArgsEditor.tsx";
@@ -16,15 +18,18 @@ import {
   buildFormProblems,
   EMPTY_BUILD,
   isBuildable,
+  repoLabel,
   type BuildForm,
   type BuildProblems,
 } from "./buildView.ts";
 
 const PUBLIC = "";
 
-const useGitIntegrations = (org: string) => {
-  const gate = useCapability({ action: "network.read", targets: { scope: `org:${org}` } });
-  const list = useQuery({ ...integrationsQuery(org), enabled: gate.allowed });
+const useGitIntegrations = (org: string, enabled: boolean) => {
+  const gate = useCapability(
+    enabled ? { action: "network.read", targets: { scope: `org:${org}` } } : null,
+  );
+  const list = useQuery({ ...integrationsQuery(org), enabled: enabled && gate.allowed });
   return {
     // oxlint-disable-next-line alloco/no-empty-query-fallback -- public builds work without integrations. Show a failed read separately.
     available: (list.data?.integrations ?? []).filter((integration) => integration.kind === "git"),
@@ -103,20 +108,10 @@ function Paths({
   );
 }
 
-export function NewBuildDialog({
-  org,
-  project,
-  onClose,
-  onStarted,
-}: {
-  readonly org: string;
-  readonly project: string;
-  readonly onClose: () => void;
-  readonly onStarted?: (id: string) => void;
-}) {
+export const useBuildForm = (org: string, project: string, inlineStep?: boolean) => {
   const formId = useId();
-  const create = useCreateBuild(project, { inline: true });
-  const { available: integrations, failed } = useGitIntegrations(org);
+  const create = useCreateBuild(project, { inline: true, quiet: inlineStep !== undefined });
+  const { available: integrations, failed } = useGitIntegrations(org, inlineStep ?? true);
   const [form, setForm] = useState<BuildForm>(EMPTY_BUILD);
   const set = (key: TextField, value: string) => setForm({ ...form, [key]: value });
   const setArgs = (args: BuildForm["args"]) => setForm({ ...form, args });
@@ -127,51 +122,91 @@ export function NewBuildDialog({
   const buildable = isBuildable(problems) && !missing;
   // An untouched repository is not yet wrong: the disabled Start build already says it is needed.
   const repositoryError = form.repository.trim() === "" ? null : problems.repository;
+  return {
+    formId,
+    selectRepository: (build: Schemas["Build"]) => {
+      // Only carry over source settings. A new build never inherits another repository's secrets.
+      setForm({
+        ...EMPTY_BUILD,
+        repository: build.repository,
+        ref: build.ref,
+        context: build.context,
+        dockerfile: build.dockerfile,
+        integration: build.integrationId ?? PUBLIC,
+      });
+    },
+    reset: () => {
+      setForm(EMPTY_BUILD);
+      create.reset();
+    },
+    create,
+    form,
+    set,
+    setArgs,
+    problems,
+    missing,
+    showAccess,
+    buildable,
+    repositoryError,
+    integrations,
+    failed,
+  };
+};
+
+export function BuildFields({
+  editor,
+  onStarted,
+  repositories = [],
+}: {
+  readonly editor: ReturnType<typeof useBuildForm>;
+  readonly onStarted?: (id: string | undefined) => void;
+  readonly repositories?: ReadonlyArray<Schemas["Build"]>;
+}) {
+  const {
+    formId,
+    create,
+    form,
+    set,
+    setArgs,
+    problems,
+    missing,
+    showAccess,
+    buildable,
+    repositoryError,
+    integrations,
+    failed,
+  } = editor;
   return (
-    <Dialog
-      open
-      onClose={onClose}
-      title="New build"
-      dismissible={!create.isPending}
-      footer={
-        <>
-          <Button
-            variant="ghost"
-            className="pointer-coarse:h-11"
-            disabled={create.isPending}
-            onClick={onClose}
-          >
-            Cancel
-          </Button>
-          <Button
-            variant="default"
-            className="pointer-coarse:h-11"
-            type="submit"
-            form={formId}
-            loading={create.isPending}
-            disabled={!buildable}
-          >
-            Start build
-          </Button>
-        </>
-      }
+    <form
+      id={formId}
+      autoCapitalize="none"
+      autoCorrect="off"
+      className="grid gap-4 sm:grid-cols-2 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!buildable || create.isPending) return;
+        create.mutate(buildCreateOf(form), {
+          onSuccess: (accepted) => {
+            onStarted?.(accepted?.buildId);
+          },
+        });
+      }}
     >
-      <form
-        id={formId}
-        autoCapitalize="none"
-        autoCorrect="off"
-        className="grid gap-4 sm:grid-cols-2 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!buildable) return;
-          create.mutate(buildCreateOf(form), {
-            onSuccess: (accepted) => {
-              onClose();
-              if (accepted) onStarted?.(accepted.buildId);
-            },
-          });
-        }}
-      >
+      <fieldset disabled={create.isPending} className="contents">
+        {repositories.length > 0 ? (
+          <Menu
+            toolbar
+            className="justify-self-start sm:col-span-2"
+            label="Recent repositories"
+            trigger="Recent repositories"
+            entries={repositories.map((build) => ({
+              key: build.repository,
+              label: repoLabel(build.repository),
+              current: build.repository === form.repository,
+              onSelect: () => editor.selectRepository(build),
+            }))}
+          />
+        ) : null}
         <Field
           label={showAccess ? "Repository" : "Public repository"}
           className="sm:col-span-2"
@@ -239,8 +274,61 @@ export function NewBuildDialog({
           </p>
         ) : null}
         <Paths form={form} problems={problems} set={set} setArgs={setArgs} />
-        <ProblemBanner error={create.error} className="sm:col-span-2" />
-      </form>
+      </fieldset>
+      <ProblemBanner error={create.error} className="sm:col-span-2" />
+    </form>
+  );
+}
+
+export function NewBuildDialog({
+  org,
+  project,
+  onClose,
+  onStarted,
+}: {
+  readonly org: string;
+  readonly project: string;
+  readonly onClose: () => void;
+  readonly onStarted?: (id: string) => void;
+}) {
+  const editor = useBuildForm(org, project);
+  const { formId, create, buildable } = editor;
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      title="New build"
+      dismissible={!create.isPending}
+      footer={
+        <>
+          <Button
+            variant="ghost"
+            className="pointer-coarse:h-11"
+            disabled={create.isPending}
+            onClick={onClose}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="default"
+            className="pointer-coarse:h-11"
+            type="submit"
+            form={formId}
+            loading={create.isPending}
+            disabled={!buildable}
+          >
+            Start build
+          </Button>
+        </>
+      }
+    >
+      <BuildFields
+        editor={editor}
+        onStarted={(id) => {
+          onClose();
+          if (id) onStarted?.(id);
+        }}
+      />
     </Dialog>
   );
 }

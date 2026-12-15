@@ -34,6 +34,9 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { presetOf } from "./AppPresets.ts";
 import { buildLabel, sourceName } from "./buildView.ts";
+import { GitStep } from "./GitStep.tsx";
+import { MobileStepBar } from "./MobileStepBar.tsx";
+import { useBuildForm } from "./NewBuildDialog.tsx";
 import { BasicsStep, type Change } from "./NewServerBasics.tsx";
 import {
   createOf,
@@ -79,39 +82,21 @@ const ownerFor = (draft: Draft, recipe: Recipe | undefined): Owner | null => {
 const factsOf = (recipe: Recipe | undefined) =>
   recipe === undefined ? undefined : recipeFactsOf(recipe.latestRevision.yaml);
 
+const GIT_STEPS = [STEPS[0], { id: "git", title: "Git" }, ...STEPS.slice(1)] as const;
+
 function StepBar({
   steps,
   current,
   reachable,
   onPick,
 }: {
-  readonly steps: ReadonlyArray<Step>;
+  readonly steps: ReadonlyArray<Step | { readonly id: "git"; readonly title: "Git" }>;
   readonly current: number;
   readonly reachable: number;
   readonly onPick: (step: number) => void;
 }) {
   if (useIsMobile()) {
-    return (
-      <nav aria-label="Steps" className="flex items-center border-b px-2">
-        {steps.map((step, index) => (
-          <button
-            key={step.id}
-            type="button"
-            disabled={index > reachable || index === current}
-            aria-current={index === current ? "step" : undefined}
-            onClick={() => onPick(index)}
-            className={cn(
-              "relative min-h-11 min-w-0 flex-auto px-1 text-xs font-medium wrap-anywhere focus-ring-inset @sm/wizard:text-sm",
-              index === current
-                ? "text-foreground after:absolute after:inset-x-1 after:-bottom-px after:h-0.5 after:bg-brand"
-                : "text-muted-foreground enabled:active:bg-accent disabled:opacity-60",
-            )}
-          >
-            {step.title}
-          </button>
-        ))}
-      </nav>
-    );
+    return <MobileStepBar steps={steps} current={current} reachable={reachable} onPick={onPick} />;
   }
   return (
     <nav
@@ -207,6 +192,7 @@ const useServerDraft = (project: string) => {
 const listOf = <T,>(list: ReadonlyArray<T> | undefined): ReadonlyArray<T> => list ?? [];
 
 const useCatalog = (org: string, project: string) => {
+  const createBuild = useCapability({ action: "build.create", targets: { project } });
   const buildList = useCapability({ action: "build.list", targets: { project } });
   const recipesRead = remoteOf(useQuery(orgRecipesQuery(org)), (data) => data.recipes);
   const volumes = useQuery(volumesQuery(project)).data;
@@ -219,6 +205,7 @@ const useCatalog = (org: string, project: string) => {
     recipes: listOf(dataOf(recipesRead)),
     volumes: listOf(volumes?.volumes),
     buildList,
+    createBuild,
     buildsRead,
     builds: buildList.allowed ? listOf(dataOf(buildsRead)) : [],
   };
@@ -235,6 +222,8 @@ const namesOf = (
       listOf(units).map((unit) => [unit.id, project.name + " / " + unit.name] as const),
     ),
   ]);
+
+const BASICS = STEPS.findIndex((each) => each.id === "basics");
 
 const blockerOf = (step: StepId, problem: string | null, body: unknown) => {
   if (problem !== null || step !== "summary") return problem;
@@ -261,8 +250,10 @@ function Footer({
   readonly onCreate: () => void;
 }) {
   const blocker = problem ?? (last ? denialOf(gate) : null);
+  // Picking a source is the way forward from the first step, so it only says what holds it back.
+  if (step === 0 && blocker === null) return null;
   return (
-    <div className="sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm max-md:mobile-dock md:px-3 md:py-2.5 md:@md/wizard:px-5">
+    <div className="wizard-footer">
       {step === 0 ? null : (
         <Button
           variant="ghost"
@@ -283,17 +274,23 @@ function Footer({
           {blocker}
         </span>
       ) : null}
-      <Button
-        className="ml-auto max-md:min-h-11 max-md:flex-1 pointer-coarse:h-10"
-        variant={last ? "brand" : "default"}
-        disabled={blocker !== null}
-        loading={last && creating}
-        onClick={last ? onCreate : onNext}
-      >
-        {last && !creating ? <Icon name="check" /> : null}
-        {last ? "Create server" : "Next"}
-        {last ? null : <Icon name="chevronRight" />}
-      </Button>
+      {step === 0 ? null : (
+        <Button
+          className="ml-auto max-md:min-h-11 max-md:flex-1 pointer-coarse:h-10"
+          variant={last ? "brand" : "default"}
+          disabled={blocker !== null}
+          loading={last && creating}
+          onClick={(event) => {
+            if (!last) onNext();
+            // Create takes Next's place: the second click of a double click on Next is not a yes.
+            else if (event.detail <= 1) onCreate();
+          }}
+        >
+          {last && !creating ? <Icon name="check" /> : null}
+          {last ? "Create server" : "Next"}
+          {last ? null : <Icon name="chevronRight" />}
+        </Button>
+      )}
     </div>
   );
 }
@@ -314,22 +311,15 @@ const sourceState = (draft: Draft, catalog: ReturnType<typeof useCatalog>, custo
   return { issue, loading };
 };
 
-const useWizard = (org: string, project: string, custom: Capability) => {
-  const catalog = useCatalog(org, project);
-  const ports = useOrgPorts(org);
-  const { draft, change, set } = useServerDraft(project);
+const useLinkedRecipe = (
+  org: string,
+  project: string,
+  catalog: ReturnType<typeof useCatalog>,
+  ports: ReturnType<typeof useOrgPorts>,
+  change: ReturnType<typeof useServerDraft>["change"],
+) => {
   const wantedRecipe = useSearchParam("recipe");
-  const [chosen, setStep] = useState<number | null>(null);
-  const filter = useSourceFilter(
-    {
-      recipes: catalog.recipesRead,
-      builds: catalog.buildsRead,
-      buildList: catalog.buildList,
-      custom,
-    },
-    draft,
-  );
-  const picked = catalog.recipes.find(
+  const linked = catalog.recipes.find(
     (each) => each.latestRevision.id === wantedRecipe || each.id === wantedRecipe,
   );
   const appliedRecipe = useRef<string | null>(null);
@@ -338,19 +328,44 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     if (
       wantedRecipe === null ||
       appliedRecipe.current === wantedRecipe ||
-      picked === undefined ||
+      linked === undefined ||
       !ports.ready
     )
       return;
     appliedRecipe.current = wantedRecipe;
     change(() =>
-      withRecipe(EMPTY, picked.latestRevision.id, recipeFactsOf(picked.latestRevision.yaml), {
+      withRecipe(EMPTY, linked.latestRevision.id, recipeFactsOf(linked.latestRevision.yaml), {
         ranges: listOf(ports.ranges),
         claims: ports.claims,
       }),
     );
     navigate(paths.newServer(org, project), { replace: true });
-  }, [wantedRecipe, picked, ports.ready, ports.ranges, ports.claims, change, org, project]);
+  }, [wantedRecipe, linked, ports.ready, ports.ranges, ports.claims, change, org, project]);
+  return {
+    requested: wantedRecipe !== null,
+    missing:
+      wantedRecipe !== null && linked === undefined && catalog.recipesRead.state !== "loading",
+  };
+};
+
+const useWizard = (org: string, project: string, custom: Capability) => {
+  const catalog = useCatalog(org, project);
+  const ports = useOrgPorts(org);
+  const { draft, change, set } = useServerDraft(project);
+  const [chosen, setStep] = useState<number | null>(null);
+  const [choosingGit, setChoosingGit] = useState(false);
+  const git = choosingGit && custom.allowed && catalog.createBuild.allowed;
+  // The empty draft defaults to an image. Only a pick or an edit makes it a choice.
+  const [picked, setPicked] = useState(false);
+  const decided = picked || isModified(draft);
+  const filter = useSourceFilter({
+    recipes: catalog.recipesRead,
+    builds: catalog.buildsRead,
+    createBuild: catalog.createBuild,
+    buildList: catalog.buildList,
+    custom,
+  });
+  const link = useLinkedRecipe(org, project, catalog, ports, change);
   const recipe = catalog.recipes.find((each) => each.latestRevision.id === draft.recipe);
   const facts = factsOf(recipe);
   const context: DraftContext = {
@@ -363,10 +378,10 @@ const useWizard = (org: string, project: string, custom: Capability) => {
       ?.filter(isDeployable)
       .map((each) => each.id),
   };
-  const steps = stepsOf(draft);
+  const steps = git ? STEPS : stepsOf(draft);
   const start = draft.source === "build" || draft.source === "recipe" ? 1 : 0;
   const { issue, loading } = sourceState(draft, catalog, custom);
-  const reachable = issue || filter.hidden ? 0 : reachableStep(draft, context);
+  const reachable = git ? BASICS : issue || !decided ? 0 : reachableStep(draft, context);
 
   return {
     steps,
@@ -379,12 +394,15 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     facts,
     context,
     reachable,
-    step: Math.min(chosen ?? start, reachable),
-    issue: issue ?? (filter.hidden ? "Choose a matching source or clear the filter." : null),
+    decided,
+    setPicked,
+    git,
+    setChoosingGit,
+    step: git ? BASICS : Math.min(chosen ?? start, reachable),
+    issue,
     filter,
-    loading: wantedRecipe !== null || loading,
-    missing:
-      wantedRecipe !== null && picked === undefined && catalog.recipesRead.state !== "loading",
+    loading: link.requested || loading,
+    missing: link.missing,
     setStep,
     build: catalog.builds.find((each) => each.id === draft.build),
   };
@@ -432,21 +450,28 @@ function StepBody({
   const { draft, change, set, recipe, facts, build } = wizard;
   const recipesOnly = useQuery(orgQuery(org)).data?.organisation.recipePolicy.recipesOnly ?? false;
   const admin = useHoldsOnNode("node", "write");
-  // A removed source can force the wizard back here while a later step is selected.
+  // A pick, even of the source already chosen, moves straight on to Basics. Should a gate still
+  // hold the source back, the step stays clamped here and the footer says why.
   const select = (next: (previous: Draft) => Draft) => {
-    wizard.setStep(0);
+    wizard.filter.setQuery("");
+    wizard.setPicked(true);
     change(next);
+    wizard.setStep(BASICS);
   };
   const steps: Readonly<Record<StepId, () => ReactNode>> = {
     source: () => (
       <SourceStep
         org={org}
-        project={project}
+        onGit={() => {
+          wizard.filter.setQuery("");
+          wizard.setChoosingGit(true);
+        }}
         filter={wizard.filter}
         portsReady={wizard.ports.ready}
         recipesOnly={recipesOnly}
         admin={admin}
         draft={draft}
+        decided={wizard.decided}
         onRecipe={(picked) =>
           select((previous) =>
             withRecipe(
@@ -664,6 +689,70 @@ const useServerCreation = (
   return { create, made, setMade, submit };
 };
 
+const problemFor = (wizard: Wizard, step: StepId, body: unknown) => {
+  if (step === "source" && !wizard.decided) return null;
+  return wizard.issue ?? blockerOf(step, stepProblem(step, wizard.draft, wizard.context), body);
+};
+
+// Building from a repository adds one step. A ready image picked from history skips it.
+const navigationOf = (wizard: Wizard, started: string | undefined) => {
+  const builtHere =
+    wizard.draft.source === "build" &&
+    wizard.draft.build === started &&
+    wizard.catalog.createBuild.allowed;
+  const extra = wizard.git || builtHere;
+  const offset = extra && !wizard.git && wizard.step > 0 ? 1 : 0;
+  const go = (index: number) => {
+    wizard.filter.setQuery("");
+    const git = extra && index === 1;
+    wizard.setChoosingGit(git);
+    if (!git) wizard.setStep(extra && index > 1 ? index - 1 : index);
+  };
+  return {
+    steps: extra ? GIT_STEPS : wizard.steps,
+    current: wizard.step + offset,
+    reachable:
+      extra && !wizard.git && wizard.reachable > 0 ? wizard.reachable + 1 : wizard.reachable,
+    onPick: go,
+  };
+};
+
+function WizardProgress({
+  wizard,
+  navigation,
+  resettable,
+  onReset,
+}: {
+  readonly wizard: Wizard;
+  readonly resettable: boolean;
+  readonly navigation: ReturnType<typeof navigationOf>;
+  readonly onReset: () => void;
+}) {
+  return (
+    <>
+      <span className="text-xs text-muted-foreground tabular-nums max-md:last:pr-2">
+        Step {navigation.current + 1} of {navigation.steps.length}
+      </span>
+      {!wizard.git && isModified(wizard.draft) && resettable ? (
+        <ResetForm onReset={onReset} />
+      ) : null}
+    </>
+  );
+}
+
+const useStepHeading = (stage: StepId | "git") => {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const headed = useRef(stage);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- moves focus to the new step's heading, so keyboard and screen reader users start reading there.
+  useEffect(() => {
+    if (headed.current === stage) return;
+    headed.current = stage;
+    heading.current?.focus({ preventScroll: true });
+    heading.current?.scrollIntoView({ block: "start" });
+  }, [stage]);
+  return heading;
+};
+
 export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
   const mobile = useIsMobile();
   const gate = useCapability({ action: "unit.create", targets: { project } });
@@ -674,46 +763,39 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
   const { draft, change, context, step, setStep, steps } = wizard;
   const body = createOf(draft, context);
   const { create, made, setMade, submit } = useServerCreation(org, project, body, gate);
+  // Build arguments can contain secrets. Keep them in memory only, even when going Back.
+  const editor = useBuildForm(org, project, wizard.git);
   const current = steps[step] ?? STEPS[0];
-  const heading = useRef<HTMLHeadingElement>(null);
-  const headed = useRef(current.id);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- moves focus to the new step's heading, so keyboard and screen reader users start reading there.
-  useEffect(() => {
-    if (headed.current === current.id) return;
-    headed.current = current.id;
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView({ block: "start" });
-  }, [current.id]);
+  const navigation = navigationOf(wizard, editor.create.data?.buildId);
+  const heading = useStepHeading(wizard.git ? "git" : current.id);
   const customize = () => {
     change((previous) => ({ ...previous, customize: true }));
     setStep(STEPS.findIndex((each) => each.id === "resources"));
   };
   if (wizard.loading) return <LoadingSource wizard={wizard} org={org} project={project} />;
-  const source = sourceOf(wizard, custom);
+  const source = wizard.git ? "Git repository" : sourceOf(wizard, custom);
   const names = namesOf(wizard.catalog, orgUnits.rows);
   const actions = (
-    <>
-      <span className="text-xs text-muted-foreground tabular-nums max-md:last:pr-2">
-        Step {step + 1} of {steps.length}
-      </span>
-      {isModified(draft) && !create.isPending ? (
-        <ResetForm
-          onReset={() => {
-            if (step === 0) heading.current?.focus();
-            wizard.filter.setQuery("");
-            change(() => EMPTY);
-            setStep(0);
-          }}
-        />
-      ) : null}
-    </>
+    <WizardProgress
+      wizard={wizard}
+      navigation={navigation}
+      resettable={!create.isPending}
+      onReset={() => {
+        if (step === 0) heading.current?.focus();
+        wizard.filter.setQuery("");
+        change(() => EMPTY);
+        editor.reset();
+        wizard.setPicked(false);
+        setStep(0);
+      }}
+    />
   );
   return (
     <Page
       eyebrow={<ProjectCrumb org={org} project={project} />}
       title="New server"
       headerClassName="flex-row flex-wrap items-center justify-between gap-2"
-      description={step === 1 && draft.source === "build" ? undefined : source}
+      description={!wizard.git && step === 1 && draft.source === "build" ? undefined : source}
       actions={actions}
       compactHeader={
         mobile && (
@@ -723,47 +805,57 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
     >
       <Card className="@container/wizard relative max-md:grow">
         <StepBar
-          steps={steps}
-          current={step}
-          reachable={create.isPending ? -1 : wizard.reachable}
-          onPick={(index) => {
-            wizard.filter.setQuery("");
-            setStep(index);
-          }}
+          {...navigation}
+          reachable={create.isPending || editor.create.isPending ? -1 : navigation.reachable}
         />
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="@container/form relative min-w-0 p-4 md:p-3 md:@md/wizard:p-5 max-md:[&_:focus]:scroll-mb-28 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10 max-md:[&_textarea]:text-base">
-            <h2 ref={heading} tabIndex={-1} className="sr-only scroll-mt-48 outline-none">
-              {current.title}
-            </h2>
-            <StepBody
+          <h2 ref={heading} tabIndex={-1} className="sr-only scroll-mt-48 outline-none">
+            {wizard.git ? "Git repository" : current.title}
+          </h2>
+          {wizard.git ? (
+            <GitStep
               org={org}
               project={project}
-              id={current.id}
-              wizard={wizard}
-              usage={usage}
-              orgUnits={orgUnits}
-              names={names}
-              body={body}
-              created={create.error}
-              onCustomize={customize}
+              builds={wizard.catalog.builds}
+              editor={editor}
+              onBack={() => navigation.onPick(0)}
+              onPick={(build) => {
+                change((previous) => withBuild(previous, build));
+                wizard.setChoosingGit(false);
+                setStep(BASICS);
+              }}
             />
-          </div>
-          <Footer
-            step={step}
-            last={step === steps.length - 1}
-            problem={
-              wizard.issue ?? blockerOf(current.id, stepProblem(current.id, draft, context), body)
-            }
-            gate={gate}
-            creating={create.isPending}
-            onBack={() => setStep(step - 1)}
-            onNext={() => {
-              wizard.filter.setQuery("");
-              setStep(step + 1);
-            }}
-            onCreate={submit}
-          />
+          ) : (
+            <>
+              <div className="wizard-fields">
+                <StepBody
+                  org={org}
+                  project={project}
+                  id={current.id}
+                  wizard={wizard}
+                  usage={usage}
+                  orgUnits={orgUnits}
+                  names={names}
+                  body={body}
+                  created={create.error}
+                  onCustomize={customize}
+                />
+              </div>
+              <Footer
+                step={step}
+                last={step === steps.length - 1}
+                problem={problemFor(wizard, current.id, body)}
+                gate={gate}
+                creating={create.isPending}
+                onBack={() => navigation.onPick(navigation.current - 1)}
+                onNext={() => {
+                  wizard.filter.setQuery("");
+                  setStep(step + 1);
+                }}
+                onCreate={submit}
+              />
+            </>
+          )}
         </div>
       </Card>
       {made === null ? null : (

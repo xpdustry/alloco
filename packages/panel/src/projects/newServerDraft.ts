@@ -400,20 +400,17 @@ const recipeValuesProblem = (draft: Draft, context: DraftContext) => {
   return null;
 };
 
-const processProblem = (draft: Draft) =>
-  kindOf(draft) === "game"
-    ? null
-    : (firstFailure([
-        [draft.source !== "build" && draft.image.trim() === "", "Enter a container image."],
-      ]) ?? processTextProblem(draft));
-
 /** Why the `/dev/shm` typed on Basics does not fit the memory picked on Resources. */
 export const shmFitProblem = (draft: Draft) =>
   kindOf(draft) === "game" ? null : shmProblem(shmBytesIn(draft.shmMiB), limitsOf(draft).memoryMiB);
 
 const basicsProblem = (draft: Draft, context: DraftContext) =>
-  firstFailure([[draft.name.trim() === "", "Enter a server name."]]) ??
-  processProblem(draft) ??
+  firstFailure([
+    [draft.source === "image" && draft.image.trim() === "", "Enter a container image."],
+    [draft.name.trim() === "", "Enter a server name."],
+    [draft.source === "preset" && draft.image.trim() === "", "Enter a container image."],
+  ]) ??
+  (kindOf(draft) === "game" ? null : processTextProblem(draft)) ??
   recipeValuesProblem(draft, context);
 
 const resourcesProblem = (draft: Draft) => {

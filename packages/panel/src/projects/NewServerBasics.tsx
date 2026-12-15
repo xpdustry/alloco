@@ -104,6 +104,29 @@ function RecipeValues({
   );
 }
 
+function ImageField({ draft, set }: { readonly draft: Draft; readonly set: Change }) {
+  return (
+    <Field
+      label="Image"
+      className={
+        draft.source === "image" ? "sm:col-span-3" : "sm:col-span-3 sm:@xl/form:col-span-2"
+      }
+    >
+      {(id) => (
+        <Input
+          autoCapitalize="none"
+          autoCorrect="off"
+          id={id}
+          className="font-mono"
+          placeholder="ghcr.io/acme/web:1"
+          value={draft.image}
+          onChange={(event) => set("image", event.target.value)}
+        />
+      )}
+    </Field>
+  );
+}
+
 function Process({
   draft,
   build,
@@ -130,21 +153,9 @@ function Process({
             ) : null}
           </div>
         </div>
-      ) : (
-        <Field label="Image" className="sm:col-span-3 sm:@xl/form:col-span-2">
-          {(id) => (
-            <Input
-              autoCapitalize="none"
-              autoCorrect="off"
-              id={id}
-              className="font-mono"
-              placeholder="ghcr.io/acme/web:1"
-              value={draft.image}
-              onChange={(event) => set("image", event.target.value)}
-            />
-          )}
-        </Field>
-      )}
+      ) : draft.source === "preset" ? (
+        <ImageField draft={draft} set={set} />
+      ) : null}
       <TextArgs label="Command" value={draft.command} onChange={(value) => set("command", value)} />
       <ProcessAdvanced text={draft} patch={patch} />
     </>
@@ -207,7 +218,13 @@ export function BasicsStep({
   const game = kindOf(draft) === "game";
   return (
     <div className="grid gap-4 sm:grid-cols-3">
-      <Field label="Name" className={game ? "sm:col-span-3" : "@max-xl/form:sm:col-span-3"}>
+      {draft.source === "image" ? <ImageField draft={draft} set={set} /> : null}
+      <Field
+        label="Name"
+        className={
+          game || draft.source === "image" ? "sm:col-span-3" : "@max-xl/form:sm:col-span-3"
+        }
+      >
         {(id) => (
           <Input
             autoCapitalize="none"

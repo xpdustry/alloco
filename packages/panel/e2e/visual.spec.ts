@@ -133,12 +133,47 @@ test("keeps local filters steady and the clear target separate from typing @mobi
   }
 });
 
+test("opens a game from the whole source row and keeps edits on reselect @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  const { projectPath } = await seededPlaces(page);
+  if (isMobile) await page.setViewportSize({ width: 320, height: 710 });
+  await page.goto(`${projectPath}/new`);
+  const main = page.getByRole("main");
+  const custom = main.getByRole("button", { name: "Custom image" });
+  const build = main.getByRole("button", { name: "Git repository", exact: true });
+  await expect(build).toBeVisible();
+  await waitUntilSettled(page);
+  const a = await boxOf(custom);
+  const b = await boxOf(build);
+  expect(Math.abs(a.width - b.width)).toBeLessThanOrEqual(1);
+  expect([a.y, a.height]).toEqual([b.y, b.height]);
+  expect(b.x - a.x - a.width).toBeGreaterThanOrEqual(4);
+  const game = main
+    .getByRole("group", { name: "Game servers" })
+    .getByRole("button", { name: /^Paper/u });
+  await expect(game).toBeEnabled();
+  const box = await boxOf(game);
+  const edge = { x: box.width - 8, y: box.height / 2 };
+  if (isMobile) await game.tap({ position: edge });
+  else await game.click({ position: edge });
+  const basics = main.getByRole("heading", { level: 2, name: "Basics" });
+  await expect(basics).toBeFocused();
+  const name = main.getByLabel("Name", { exact: true });
+  await name.fill("skyblock");
+  await main.getByRole("button", { name: "Back", exact: true }).click();
+  await game.press("Space");
+  await expect(basics).toBeFocused();
+  await expect(name).toHaveValue("skyblock");
+});
+
 test("opens Advanced across the full width of the build dialog @mobile", async ({
   page,
   isMobile,
 }) => {
   const { projectPath } = await seededPlaces(page);
-  await page.goto(`${projectPath}/new`);
+  await page.goto(`${projectPath}/builds`);
   await page.getByRole("button", { name: "New build", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New build" });
   const repo = dialog.getByRole("textbox", { name: "Public repository" });
@@ -685,6 +720,41 @@ const touchOn =
       type,
       touchPoints: type === "touchEnd" ? [] : [{ x, y }],
     });
+
+test("keeps the active step and its neighbours in view @mobile", async ({ page }) => {
+  test.skip(!isCompactViewport(page), "phone stepper");
+  const { projectPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto(projectPath + "/new");
+  const main = page.getByRole("main");
+  const steps = main.getByRole("navigation", { name: "Steps" });
+  const visible = () =>
+    steps.evaluate((nav) => {
+      const r = nav.getBoundingClientRect();
+      return [...nav.querySelectorAll("button")]
+        .filter((button) => {
+          const b = button.getBoundingClientRect();
+          return b.right > r.left + 10 && b.left < r.right - 10;
+        })
+        .map((button) => button.textContent);
+    });
+  await main.getByRole("button", { name: "Git repository" }).click();
+  await expect.poll(visible).toEqual(["Source", "Git", "Basics"]);
+  await main.getByRole("button", { name: "Back", exact: true }).click();
+  await main.getByRole("button", { name: "Custom image" }).click();
+  await main.getByLabel("Image", { exact: true }).fill("ghcr.io/acme/app:1");
+  await main.getByLabel("Name", { exact: true }).fill("demo");
+  const next = main.getByRole("button", { name: "Next", exact: true });
+  await next.click();
+  await expect.poll(visible).toEqual(["Basics", "Resources", "Network"]);
+  await next.click();
+  await expect.poll(visible).toEqual(["Resources", "Network", "Review"]);
+  await next.click();
+  await expect(steps.locator('[aria-current="step"]')).toContainText("Review");
+  await expect.poll(visible).toEqual(["Resources", "Network", "Review"]);
+  await steps.getByRole("button", { name: "Resources" }).click();
+  await expect.poll(visible).toEqual(["Basics", "Resources", "Network"]);
+});
 
 test("scrolling over the CPU slider preserves the budget @mobile", async ({ page }) => {
   test.skip(!isCompactViewport(page), "requires touch input");
