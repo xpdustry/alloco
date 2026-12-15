@@ -22,10 +22,14 @@ jobs:
     name: Prepare
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
       sha: ${{ steps.version.outputs.sha }}
+      previous: ${{ steps.triage.outputs.previous }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,6 +91,43 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Releasing $tag at $sha"
 
+      - name: Check pull request labels
+        id: triage
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # HEAD is the selected release commit, including for a tag push or a manual backfill.
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          previous=""
+          while IFS= read -r tag; do
+            if [[ -n $tag ]] && git merge-base --is-ancestor "refs/tags/$tag" HEAD; then
+              previous=$tag
+              break
+            fi
+          done <<< "$releases"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+
+          pending=$(gh api graphql --paginate -F owner='{owner}' -F name='{repo}' -f query='
+            query($owner: String!, $name: String!, $endCursor: String) {
+              repository(owner: $owner, name: $name) {
+                pullRequests(states: MERGED, labels: ["needs-triage"], first: 100, after: $endCursor) {
+                  nodes { number mergeCommit { oid } }
+                  pageInfo { hasNextPage endCursor }
+                }
+              }
+            }' --jq '.data.repository.pullRequests.nodes[] | [.mergeCommit.oid, .number] | @tsv')
+          [[ -n $pending ]] || exit 0
+          commits=$(git rev-list "${previous:+refs/tags/$previous..}HEAD")
+          status=0
+          while read -r sha number; do
+            if [[ -n $sha ]] && grep -Fxq "$sha" <<< "$commits"; then
+              echo "::error::Classify PR #$number and remove needs-triage before releasing."
+              status=1
+            fi
+          done <<< "$pending"
+          exit "$status"
+
   # Full CI verification on the exact released commit (check, deep, panel build, root, browser smoke,
   # image builds, and Docker labs).
   verify:
@@ -130,6 +171,7 @@ jobs:
       VERSION: ${{ needs.prepare.outputs.version }}
       TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
+      PREVIOUS_TAG: ${{ needs.prepare.outputs.previous }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -259,6 +301,7 @@ jobs:
         run: |
           extra=()
           [[ $VERSION == *-* ]] && extra+=(--prerelease)
+          [[ -n $PREVIOUS_TAG ]] && extra+=(--notes-start-tag "$PREVIOUS_TAG")
           gh release create "$TAG" \
             --target "$RELEASE_SHA" \
             --title "$TAG" \
