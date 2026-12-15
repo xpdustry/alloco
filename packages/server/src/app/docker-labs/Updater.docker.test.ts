@@ -459,13 +459,26 @@ layer(platform, { excludeTestServices: true })("Lab 4: updater and recovery", (i
         yield* fenced;
         const left = yield* recorded;
         assert.strictEqual(left.stage, "running");
-        const finished = yield* Updater.run({
-          dataDir: data,
-          settingsFile,
-          deadlineSeconds: 30,
-          settleSeconds: SETTLE_SECONDS,
-          container: FIRE_NAME,
-        });
+        // The interrupted update recorded /data/launch.json inside the updater.
+        // Resume from a fresh process with those same mounts, as the recovery command does.
+        yield* Lab.docker([
+          "run",
+          "--rm",
+          "--network",
+          "host",
+          "--volumes-from",
+          updater,
+          "--entrypoint",
+          "node",
+          v2,
+          "/app/packages/server/src/cli/system/main.ts",
+          "update",
+          "resume",
+          "--data-dir",
+          "/data",
+        ]);
+        const finished = yield* recorded;
+        assert.strictEqual(finished.updateId, left.updateId);
         assert.strictEqual(finished.stage, "done", finished.failure ?? "");
         yield* ready("0.0.2");
         yield* fenced;
