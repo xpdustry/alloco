@@ -18,7 +18,7 @@ import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
 import { shortDigest } from "./ImageCard.tsx";
 import { Maintenance } from "./Maintenance.tsx";
-import { RestartAlert, RestartNotes } from "./RestartNeeded.tsx";
+import { RestartNotes } from "./RestartNeeded.tsx";
 import { EditSetting, Setting, SettingsCard, SettingTitle } from "./Setting.tsx";
 import { StartOrderCard } from "./StartOrderCard.tsx";
 
@@ -316,7 +316,6 @@ export function SettingsTab({ org, unit }: { readonly org: string; readonly unit
   const process = unit.config?.process;
   return (
     <div className="@container flex min-w-0 flex-col gap-3 max-md:gap-0">
-      <RestartAlert unit={unit} />
       <RestartNotes unit={unit} />
       <Resources org={org} unit={unit} />
       <div className="grid min-w-0 items-start gap-3 max-md:gap-0 @2xl:grid-cols-2 @4xl:grid-cols-5">

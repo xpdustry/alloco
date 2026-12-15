@@ -29,9 +29,10 @@ import { useServerJump } from "../navigation/ServerJump.tsx";
 import { cn } from "../ui/cn.ts";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
-import { MobilePowerSheet } from "./MobilePowerSheet.tsx";
 import { usePowerLock } from "./PowerControls.tsx";
 import { RenameServerDialog } from "./RenameServerDialog.tsx";
+import { restartLabel } from "./restart.ts";
+import { RestartNotice } from "./RestartNeeded.tsx";
 import { StatePill } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -70,7 +71,7 @@ export function MobileServerHeader({
   tab,
   moreOpen,
   gates,
-  composer,
+  onPower,
   onSelectPrimary,
 }: {
   readonly org: string;
@@ -78,7 +79,7 @@ export function MobileServerHeader({
   readonly tab: ServerTab;
   readonly moreOpen: boolean;
   readonly gates: Readonly<Record<ServerTab, Capability>>;
-  readonly composer: boolean;
+  readonly onPower: (() => void) | undefined;
   readonly onSelectPrimary: (next: PrimaryMobileTab) => void;
 }) {
   const jump = useServerJump();
@@ -124,7 +125,7 @@ export function MobileServerHeader({
           </button>
         </ScreenHeading>
         <StatePill unit={unit} />
-        {composer ? <MobilePowerButton unit={unit} header /> : null}
+        {onPower ? <MobilePowerButton unit={unit} header onOpen={onPower} /> : null}
       </div>
       <MobileSections
         label="Server sections"
@@ -197,33 +198,36 @@ export function MobileMorePane({
 function MobilePowerButton({
   unit,
   header = false,
+  onOpen,
 }: {
   readonly unit: Unit;
   readonly header?: boolean;
+  readonly onOpen: () => void;
 }) {
-  const [powerOpen, setPowerOpen] = useState(false);
   const busy = usePowerLock(unit.id) !== undefined;
+  const config = unit.config;
+  const notice =
+    header && config?.pendingRestart ? restartLabel(config.pendingRestartReasons) : null;
+  const label = header ? `Power actions, ${unit.name}` : "Power actions";
   return (
-    <>
-      <button
-        type="button"
-        onClick={() => setPowerOpen(true)}
-        data-compact-control={header ? "power" : undefined}
-        aria-label={header ? `Power actions, ${unit.name}` : "Power actions"}
-        aria-haspopup="dialog"
-        className={cn(
-          "inline-flex shrink-0 items-center justify-center bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent",
-          header ? "ml-2 size-8 rounded-full" : "size-11 rounded-xl",
-        )}
-      >
-        {busy ? (
-          <Spinner className="size-4.5" />
-        ) : (
-          <Power className={header ? "size-4" : "size-5"} aria-hidden />
-        )}
-      </button>
-      <MobilePowerSheet unit={unit} open={powerOpen} onOpenChange={setPowerOpen} />
-    </>
+    <button
+      type="button"
+      onClick={onOpen}
+      data-compact-control={header ? "power" : undefined}
+      aria-label={notice ? `${label}, ${notice}` : label}
+      aria-haspopup="dialog"
+      className={cn(
+        "inline-flex shrink-0 items-center justify-center bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent",
+        header ? "ml-2 size-8 rounded-full" : "size-11 rounded-xl",
+        notice && "bg-warning/10 text-warning-foreground hover:bg-warning/15 active:bg-warning/20",
+      )}
+    >
+      {busy ? (
+        <Spinner className="size-4.5" />
+      ) : (
+        <Power className={header ? "size-4" : "size-5"} aria-hidden />
+      )}
+    </button>
   );
 }
 
@@ -231,27 +235,30 @@ export function MobileServerDock({
   unit,
   consoleAllowed,
   onConsole,
+  onPower,
 }: {
   readonly unit: Unit;
   readonly consoleAllowed: boolean;
   readonly onConsole: () => void;
+  readonly onPower: () => void;
 }) {
   const jump = useServerJump();
 
   const consoleLabel = consoleOf(unit).label;
 
   return (
-    <>
+    <div className="sticky bottom-0 z-20 shrink-0 bg-background">
+      <RestartNotice unit={unit} mobile onReview={onPower} />
       <div
         role="region"
         aria-label="Server actions"
-        className="sticky bottom-0 z-20 flex shrink-0 items-center gap-2 border-t border-border bg-card/95 px-3 mobile-dock backdrop-blur"
+        className="flex items-center gap-2 border-t border-border bg-card/95 px-3 mobile-dock backdrop-blur"
       >
         <button
           type="button"
           onClick={jump}
           aria-haspopup="dialog"
-          className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-secondary px-4 text-sm font-medium text-foreground focus-ring hover:bg-accent active:bg-accent"
+          className="flex h-11 min-w-0 flex-1 items-center justify-center gap-2 rounded-xl bg-secondary px-2 text-sm font-medium text-foreground focus-ring hover:bg-accent active:bg-accent"
         >
           <ArrowLeftRight className="size-4.5 shrink-0" aria-hidden />
           <span>Switch</span>
@@ -266,8 +273,8 @@ export function MobileServerDock({
             <Terminal className="size-5" aria-hidden />
           </button>
         ) : null}
-        <MobilePowerButton unit={unit} />
+        <MobilePowerButton unit={unit} onOpen={onPower} />
       </div>
-    </>
+    </div>
   );
 }

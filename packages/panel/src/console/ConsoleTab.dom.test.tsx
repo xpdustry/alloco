@@ -9,7 +9,7 @@ import { keys } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { recordComposerSent } from "./composerState.ts";
-import { ConsolePreview, ConsoleTab } from "./ConsoleTab.tsx";
+import { consoleNotice, ConsolePreview, ConsoleTab } from "./ConsoleTab.tsx";
 
 type Unit = Schemas["Unit"];
 
@@ -532,4 +532,14 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     expect(viewport.scrollTop).toBe(120);
     expect(host.textContent).toContain("Jump to latest");
   });
+});
+
+it("prioritises lost connections over a previous command error in previews and the full console", () => {
+  expect(consoleNotice({ kind: "live" }, null)).toBeNull();
+  expect(consoleNotice({ kind: "retrying", attempt: 2 }, "Write failed")).toBe(
+    "Reconnecting (attempt 2)",
+  );
+  expect(consoleNotice({ kind: "closed", reason: "forbidden" }, "Write failed")).toContain(
+    "no longer have access",
+  );
 });

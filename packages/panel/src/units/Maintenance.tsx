@@ -16,6 +16,7 @@ import { volumesQuery } from "../api/storage.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { BudgetPreview } from "../org/BudgetPreview.tsx";
+import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -28,18 +29,6 @@ import { deleteWords, recipeRunWords } from "./consequences.ts";
 import { SettingTitle } from "./Setting.tsx";
 
 type Unit = Schemas["Unit"];
-
-function Sentences({ lines }: { readonly lines: ReadonlyArray<string> }) {
-  return (
-    <ul className="flex list-disc flex-col gap-1.5 pl-4 text-left text-sm text-foreground">
-      {lines.map((line) => (
-        <li key={line} className="wrap-anywhere">
-          {line}
-        </li>
-      ))}
-    </ul>
-  );
-}
 
 const RECIPE_RUNS: Readonly<
   Record<RecipeVerb, { readonly title: string; readonly label: string; readonly started: string }>
@@ -94,7 +83,7 @@ export function RecipeRunDialog({
       {accepted === undefined ? (
         <div className="flex flex-col gap-4">
           <Remote data={volumes} retrying={query.isFetching}>
-            {(list) => <Sentences lines={recipeRunWords(verb, unit, list)} />}
+            {(list) => <BulletList lines={recipeRunWords(verb, unit, list)} />}
           </Remote>
           <ProblemBanner error={run.error} />
         </div>
@@ -134,7 +123,7 @@ export function DeleteServerDialog({
       onClose={onClose}
       onConfirm={() => remove.mutate(undefined)}
     >
-      <Sentences lines={deleteWords(unit)} />
+      <BulletList lines={deleteWords(unit)} />
       {freed === null ? null : <BudgetPreview org={org} delta={freed} className="mt-1" />}
       <p className="font-medium text-foreground">This cannot be undone.</p>
     </ConfirmDialog>

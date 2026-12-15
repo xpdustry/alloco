@@ -1,10 +1,11 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { keys } from "../api/keys.ts";
+import { historyQuery } from "../api/operations.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { panelHref } from "../navigation/links.ts";
 import { paths, type ServerTab } from "../navigation/router.ts";
@@ -86,6 +87,8 @@ const mountServer = async ({
   tab = "overview",
   mobile = true,
   allow = () => true,
+  currentRun = false,
+  entries = [],
   ports = [],
   domains = [],
 }: {
@@ -93,9 +96,13 @@ const mountServer = async ({
   readonly tab?: ServerTab;
   readonly mobile?: boolean;
   readonly allow?: (action: string) => boolean;
+  readonly currentRun?: boolean;
+  readonly entries?: ReadonlyArray<Schemas["HistoryEntry"]>;
   readonly ports?: ReadonlyArray<Schemas["UnitPort"]>;
   readonly domains?: ReadonlyArray<Schemas["Domain"]>;
 } = {}) => {
+  const history = { entries: [...entries], nextBefore: null, cursor: "c1" };
+  const metrics = { metrics: { samples: [], rollups: [] } };
   stubMatchMedia(mobile);
   vi.stubGlobal("WebSocket", SilentSocket);
   const powerCalls: Array<string> = [];
@@ -134,10 +141,10 @@ const mountServer = async ({
       return new Response(JSON.stringify({ backups: [] }), { headers });
     }
     if (url.includes(`/v1/units/${unit.id}/metrics`)) {
-      return new Response(JSON.stringify({ metrics: { samples: [], rollups: [] } }), { headers });
+      return new Response(JSON.stringify(metrics), { headers });
     }
     if (url.includes("/v1/history")) {
-      return new Response(JSON.stringify({ entries: [], nextCursor: null }), { headers });
+      return new Response(JSON.stringify(history), { headers });
     }
     if (url.includes(`/v1/units/${unit.id}/runs`)) {
       return new Response(JSON.stringify({ runs: [], nextCursor: null }), { headers });
@@ -159,12 +166,29 @@ const mountServer = async ({
 
   const client = createQueryClient({ retryDelay: 0 });
   client.setQueryData(keys.unit(unit.id), { unit });
+  client.setQueryData(historyQuery(`unit:${unit.id}`).queryKey, {
+    pages: [history],
+    pageParams: [""],
+  });
+  client.setQueryData(keys.metrics(unit.id), metrics);
   client.setQueryData(keys.unitRuns(unit.id), {
     pages: [
       {
         cursor: "c1",
         nextBefore: null,
         runs: [
+          ...(currentRun
+            ? [
+                {
+                  id: "run_1",
+                  startedAt: "2026-12-10T06:00:00Z",
+                  exitedAt: null,
+                  cause: null,
+                  exitCode: null,
+                  hasLogs: false,
+                },
+              ]
+            : []),
           {
             id: "run_old",
             startedAt: "2026-12-01T09:00:00Z",
@@ -192,6 +216,7 @@ const mountServer = async ({
   const root = createRoot(host);
   onTestFinished(async () => {
     await act(async () => root.unmount());
+    host.remove();
   });
   const route = { page: "server" as const, org: ORG, unit: unit.id, tab };
   const tree: ReactNode = (
@@ -204,7 +229,11 @@ const mountServer = async ({
     </QueryClientProvider>
   );
   await act(async () => root.render(tree));
-  await act(() => vi.waitFor(() => expect(client.isFetching()).toBe(0)));
+  await act(async () => {
+    await vi.waitFor(() => expect(client.isFetching()).toBe(0));
+    // The last permission response can be cached before its observers update the tabs.
+    await new Promise<void>((resolve) => notifyManager.schedule(resolve));
+  });
   return { host, powerCalls };
 };
 
@@ -266,7 +295,6 @@ describe("ServerPage mobile Switchboard", () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
-    document.body.innerHTML = "";
   });
 
   it("renders compact mobile header, top tabs, flat overview, and bottom dock", async () => {
@@ -290,6 +318,75 @@ describe("ServerPage mobile Switchboard", () => {
     expect(quick?.textContent).toContain("Backups");
     expect(quick?.textContent).toContain("Activity");
     expect(quick?.textContent).toContain("Settings");
+  });
+
+  it.each([true, false])(
+    "shows a single status while waiting for metrics (mobile %s)",
+    async (mobile) => {
+      const { host } = await mountServer({ mobile });
+      const usage = host.querySelector('section[aria-label="Usage"]');
+      expect(usage?.querySelectorAll('[role="status"]')).toHaveLength(1);
+      expect(usage?.textContent).toContain("Waiting for live readings");
+      expect(usage?.querySelector("button")).toBeNull();
+    },
+  );
+
+  it.each([true, false])(
+    "links to saved output on a stopped server (mobile %s)",
+    async (mobile) => {
+      const { host } = await mountServer({
+        mobile,
+        unit: makeUnit({ observedState: "stopped", wantedState: "stopped" }),
+      });
+      const link = host.querySelector('a[href*="?run="]');
+      expect(link?.getAttribute("href")).toBe(
+        panelHref(paths.server(ORG, UNIT, "console")) + "?run=run_old",
+      );
+      expect(link?.textContent).toContain("Open saved logs");
+      expect(host.querySelector('[role="log"]')).toBeNull();
+    },
+  );
+
+  it("does not offer an older run while the current exit is still pending", async () => {
+    const { host } = await mountServer({
+      currentRun: true,
+      unit: makeUnit({ observedState: "stopped", wantedState: "stopped" }),
+    });
+    expect(host.querySelector('a[href*="?run="]')).toBeNull();
+  });
+
+  it.each(["power.read", "console.read"])("hides cached saved logs without %s", async (denied) => {
+    const { host } = await mountServer({
+      allow: (action) => action !== denied,
+      unit: makeUnit({ observedState: "halted" }),
+    });
+    expect(host.querySelector('a[href*="?run="]')).toBeNull();
+  });
+
+  it("keeps event text in Activity and shows only the latest time in its shortcut", async () => {
+    const { host } = await mountServer({
+      entries: [
+        {
+          id: "start",
+          at: "2026-12-10T10:00:00Z",
+          organisationId: ORG,
+          projectId: PROJECT,
+          unitId: UNIT,
+          actor: "person:alice",
+          actorName: { name: "alice", ownerName: null },
+          verb: "unit.start",
+          detail: {},
+          operationId: null,
+        },
+      ],
+    });
+    const quick = host.querySelector('nav[aria-label="Quick sections"]');
+    const activity = quick?.querySelector(
+      `a[href="${panelHref(paths.server(ORG, UNIT, "history"))}"]`,
+    );
+    expect(activity?.querySelector("time")?.dateTime).toBe("2026-12-10T10:00:00Z");
+    expect(activity?.textContent).toBe(`Activity${activity?.querySelector("time")?.textContent}`);
+    expect(host.querySelector('[aria-label="Changes to apply"]')).toBeNull();
   });
 
   it("opens live output even when logs from an earlier run are cached", async () => {
@@ -321,7 +418,41 @@ describe("ServerPage mobile Switchboard", () => {
     expect(host.querySelector('header button[aria-label^="Power actions"]')).toBeNull();
   });
 
-  it("requires explicit confirmation before running destructive Stop or Restart in Power sheet", async () => {
+  it.each([true, false])(
+    "reviews saved changes without restarting or needing power rights (mobile=%s)",
+    async (mobile) => {
+      const { config } = makeUnit();
+      assert(config);
+      const { host, powerCalls } = await mountServer({
+        unit: makeUnit({
+          config: {
+            ...config,
+            pendingRestart: true,
+            pendingRestartReasons: ["variables", "ports"],
+          },
+        }),
+        mobile,
+        allow: (action) => action !== "power.restart",
+      });
+      const trigger = [...host.querySelectorAll("button")].find((button) =>
+        button.textContent?.includes("Restart needed"),
+      );
+      expect(trigger?.textContent).toContain("Review");
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => trigger?.click());
+      const dialog = document.querySelector(mobile ? '[role="dialog"]' : '[role="alertdialog"]');
+      const areas = dialog?.querySelectorAll('ul[aria-label="Changes on restart"] > li');
+      expect(Array.from(areas ?? [], (item) => item.textContent)).toEqual(["Variables", "Ports"]);
+      const restart = [...(dialog?.querySelectorAll("button") ?? [])].find((button) =>
+        button.textContent?.startsWith("Restart"),
+      );
+      expect(restart?.disabled).toBe(true);
+      await act(async () => restart?.click());
+      expect(powerCalls).toEqual([]);
+    },
+  );
+
+  it("requires explicit confirmation before running destructive Stop in Power sheet", async () => {
     const { host, powerCalls } = await mountServer({ mobile: true, tab: "overview" });
     const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="Power actions"]');
     expect(trigger).not.toBeNull();

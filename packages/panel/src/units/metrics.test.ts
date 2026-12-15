@@ -13,6 +13,7 @@ import {
   rates,
   readingsOf,
   statsOf,
+  usageNoticeOf,
   windowOf,
 } from "./metrics.ts";
 
@@ -252,5 +253,46 @@ describe("what the cards say now", () => {
     const samples = [sample(-2, 0), sample(0, 4096)];
     expect(currentOf(samples, null)).toBeUndefined();
     expect(currentOf(samples, "run_2")).toBeUndefined();
+  });
+});
+
+describe("the usage notice", () => {
+  const base = {
+    loaded: true,
+    failed: false,
+    active: true,
+    latest: "2026-11-23T12:00:00.000Z",
+    fresh: true,
+    plotted: true,
+  };
+
+  it("says nothing while a running server's readings are fresh", () => {
+    expect(usageNoticeOf(base)).toBeNull();
+  });
+
+  it("leaves a failed load to the error banner", () => {
+    expect(usageNoticeOf({ ...base, loaded: false, failed: true })).toBeNull();
+    expect(usageNoticeOf({ ...base, fresh: false, failed: true })).toBeNull();
+  });
+
+  it("is loading before the first response", () => {
+    expect(usageNoticeOf({ ...base, loaded: false })).toEqual({ kind: "loading" });
+  });
+
+  it("waits for a run's first sample, even over an older run's history", () => {
+    expect(usageNoticeOf({ ...base, latest: undefined })).toEqual({ kind: "waiting" });
+  });
+
+  it("names when the last reading arrived once it goes stale", () => {
+    expect(usageNoticeOf({ ...base, fresh: false })).toEqual({
+      kind: "stale",
+      at: base.latest,
+    });
+  });
+
+  it("is quiet for a stopped server with history and empty without", () => {
+    const stopped = { ...base, active: false, latest: undefined, fresh: false };
+    expect(usageNoticeOf(stopped)).toBeNull();
+    expect(usageNoticeOf({ ...stopped, plotted: false })).toEqual({ kind: "empty" });
   });
 });

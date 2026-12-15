@@ -18,16 +18,14 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { imageActionKind, RedeployDialog } from "./ImageCard.tsx";
 import { RecipeRunDialog } from "./Maintenance.tsx";
 import { isDestructivePower, POWER_ACTIONS, useUnitPower, verbsFor } from "./PowerControls.tsx";
+import { RestartChanges } from "./RestartNeeded.tsx";
 import { unitView } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
-const CONFIRM_TEXT: Readonly<Record<"stop" | "restart", (unit: Unit) => string>> = {
-  stop: () => "Running processes and active connections on this server will stop.",
-  restart: (unit) =>
-    unit.config?.pendingRestart === true
-      ? "Active connections will be interrupted and your saved changes will take effect."
-      : "Active connections will be interrupted while the server restarts.",
+const CONFIRM_TEXT: Readonly<Record<"stop" | "restart", string>> = {
+  stop: "Running processes and active connections on this server will stop.",
+  restart: "Active connections will be interrupted while the server restarts.",
 };
 
 function PowerActionRow({
@@ -131,7 +129,7 @@ function ConfirmPowerStep({
         <SheetTitle className="wrap-anywhere">
           {label} {unit.name}?
         </SheetTitle>
-        <SheetDescription>{CONFIRM_TEXT[verb](unit)}</SheetDescription>
+        <SheetDescription>{CONFIRM_TEXT[verb]}</SheetDescription>
         {gate.allowed ? null : <p className="text-xs text-destructive-foreground">{gate.reason}</p>}
       </SheetHeader>
       <div className="flex gap-2 border-t px-4 py-3">
@@ -203,14 +201,12 @@ export function MobilePowerSheet({
             <>
               <SheetHeader className="shrink-0 gap-1 pr-12 pb-3">
                 <SheetTitle className="wrap-anywhere">{unit.name}</SheetTitle>
-                <SheetDescription className="flex flex-col gap-0.5">
-                  <span>{view.label}</span>
-                  {unit.config?.pendingRestart === true ? (
-                    <span className="text-warning-foreground">
-                      Restart needed to apply saved changes
-                    </span>
-                  ) : null}
-                </SheetDescription>
+                <SheetDescription>{view.label}</SheetDescription>
+                {unit.config?.pendingRestart === true ? (
+                  <div className="mt-2 text-sm text-muted-foreground">
+                    <RestartChanges reasons={unit.config.pendingRestartReasons} />
+                  </div>
+                ) : null}
               </SheetHeader>
               <div className="divide-y border-t">
                 {verbs.map((verb) => (

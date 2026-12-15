@@ -3,8 +3,10 @@ import { useSyncExternalStore } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import { usePower, type PowerVerb } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
+import { RestartChanges } from "./RestartNeeded.tsx";
 import { isActive } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -62,7 +64,16 @@ const VARIANTS: Readonly<Record<PowerVerb, "default" | "outline">> = {
   "cancel-wait": "outline",
 };
 
-function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: PowerVerb }) {
+function PowerButton({
+  unit,
+  verb,
+  onReview,
+}: {
+  readonly unit: Unit;
+  readonly verb: PowerVerb;
+  readonly onReview: () => void;
+}) {
+  const review = verb === "restart" && unit.config?.pendingRestart;
   const { label, icon, action } = POWER_ACTIONS[verb];
   const gate = useCapability({ action, targets: { unit: unit.id } });
   const power = useUnitPower(unit.id, verb);
@@ -73,11 +84,47 @@ function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: Power
       variant={VARIANTS[verb]}
       loading={power.pending}
       disabled={power.locked}
-      onClick={power.run}
+      aria-haspopup={review ? "dialog" : undefined}
+      onClick={review ? onReview : power.run}
     >
       <Icon name={icon} />
       {label}
     </GatedButton>
+  );
+}
+
+export function RestartReview({
+  unit,
+  onClose,
+}: {
+  readonly unit: Unit;
+  readonly onClose: () => void;
+}) {
+  const gate = useCapability({ action: "power.restart", targets: { unit: unit.id } });
+  const power = useUnitPower(unit.id, "restart");
+  const config = unit.config;
+  const pending = config?.pendingRestart && verbsFor(unit).includes("restart");
+  return (
+    <ConfirmDialog
+      title={`Restart ${unit.name}?`}
+      confirmLabel="Restart server"
+      pending={power.pending}
+      confirmDisabled={!pending || !gate.allowed || power.locked}
+      onClose={onClose}
+      onConfirm={() => {
+        power.run();
+        onClose();
+      }}
+    >
+      {config?.pendingRestart ? (
+        <RestartChanges reasons={config.pendingRestartReasons} />
+      ) : (
+        <p>No changes are waiting for a restart.</p>
+      )}
+      {pending ? (
+        <p>{gate.allowed ? "Restarting interrupts active connections." : gate.reason}</p>
+      ) : null}
+    </ConfirmDialog>
   );
 }
 
@@ -87,6 +134,14 @@ export const verbsFor = (unit: Unit): ReadonlyArray<PowerVerb> => {
   return isActive(unit.observedState) ? ["stop"] : ["start"];
 };
 
-export function PowerControls({ unit }: { readonly unit: Unit }) {
-  return verbsFor(unit).map((verb) => <PowerButton key={verb} unit={unit} verb={verb} />);
+export function PowerControls({
+  unit,
+  onReview,
+}: {
+  readonly unit: Unit;
+  readonly onReview: () => void;
+}) {
+  return verbsFor(unit).map((verb) => (
+    <PowerButton key={verb} unit={unit} verb={verb} onReview={onReview} />
+  ));
 }

@@ -53,12 +53,13 @@ import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressLine, addressStatus, primaryAddress, useAddressRead } from "./Addresses.tsx";
 import { ImageAction } from "./ImageCard.tsx";
 import { RANGES, type Range } from "./metrics.ts";
+import { MobilePowerSheet } from "./MobilePowerSheet.tsx";
 import { MobileMorePane, MobileServerDock, MobileServerHeader } from "./MobileServerChrome.tsx";
 import { NetworkTab } from "./NetworkTab.tsx";
 import { Overview } from "./Overview.tsx";
-import { PowerControls } from "./PowerControls.tsx";
+import { PowerControls, RestartReview } from "./PowerControls.tsx";
 import { RenameServerDialog } from "./RenameServerDialog.tsx";
-import { RestartBadge } from "./RestartNeeded.tsx";
+import { RestartNotice } from "./RestartNeeded.tsx";
 import { RunsCard } from "./RunsCard.tsx";
 import { RunsWhat } from "./RunsWhat.tsx";
 import { SettingsTab } from "./SettingsTab.tsx";
@@ -414,6 +415,8 @@ function ServerView({
     paths.server(org, unit.id, id),
   );
   const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
+  const [powerPanel, setPowerPanel] = useState<"sheet" | "review" | null>(null);
+  const openPower = () => setPowerPanel(mobile ? "sheet" : "review");
   const composer = consoleOpen && consoleOf(unit).canType;
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
     (id) => ({ id, label: id === "console" ? consoleOf(unit).label : LABELS[id] }),
@@ -428,7 +431,7 @@ function ServerView({
             tab={tab}
             moreOpen={moreOpen}
             gates={gates}
-            composer={composer}
+            onPower={composer ? openPower : undefined}
             onSelectPrimary={select}
           />
         ) : null
@@ -440,7 +443,6 @@ function ServerView({
           {unit.name}
           <StateBadge unit={unit} tooltip />
           <Age unit={unit} />
-          <RestartBadge unit={unit} />
         </span>
       }
       description={<Subtitle unit={unit} network={gates.network.allowed} />}
@@ -448,20 +450,23 @@ function ServerView({
         <div role="group" aria-label="Server actions">
           <Toolbar className="gap-2">
             <ImageAction unit={unit} />
-            <PowerControls unit={unit} />
+            <PowerControls unit={unit} onReview={openPower} />
             <MoreMenu unit={unit} />
           </Toolbar>
         </div>
       }
     >
       {!mobile ? (
-        <PageTabs
-          label="Server sections"
-          items={items}
-          value={tab}
-          onChange={(next) => navigate(paths.server(org, unit.id, next))}
-          aside={tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
-        />
+        <>
+          <PageTabs
+            label="Server sections"
+            items={items}
+            value={tab}
+            onChange={(next) => navigate(paths.server(org, unit.id, next))}
+            aside={tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
+          />
+          <RestartNotice unit={unit} mobile={false} onReview={openPower} />
+        </>
       ) : null}
       <ServerPane
         key={moreOpen ? "more" : tab}
@@ -480,7 +485,18 @@ function ServerView({
           unit={unit}
           consoleAllowed={!consoleOpen && shown(gates.console)}
           onConsole={() => select("console")}
+          onPower={openPower}
         />
+      ) : null}
+      {mobile || powerPanel === "sheet" ? (
+        <MobilePowerSheet
+          unit={unit}
+          open={powerPanel === "sheet"}
+          onOpenChange={(open) => setPowerPanel(open ? "sheet" : null)}
+        />
+      ) : null}
+      {powerPanel === "review" ? (
+        <RestartReview unit={unit} onClose={() => setPowerPanel(null)} />
       ) : null}
     </Page>
   );

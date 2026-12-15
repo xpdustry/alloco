@@ -879,13 +879,14 @@
 /* A page's groups, spaced by a gap its tabs can read. */
 @utility page-gap-* {
   --page-gap: --spacing(--value(integer));
+  --page-tab-margin: calc(1rem - var(--page-gap));
   gap: var(--page-gap);
 }
 /* The section tabs sit 16px from what is above and below them, whatever the page's gap. */
 @utility page-tabs {
   @media (width >= 48rem) {
     height: 2rem;
-    margin-block: calc(1rem - var(--page-gap, 1rem));
+    margin-block: var(--page-tab-margin, 0px);
   }
 }
 @utility toolbar-icons {

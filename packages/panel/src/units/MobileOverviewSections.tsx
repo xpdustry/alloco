@@ -1,43 +1,30 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { Activity, Archive, ArrowUpRight, ChevronRight, Settings } from "lucide-react";
+import {
+  Activity,
+  Archive,
+  ArrowUpRight,
+  ChevronRight,
+  Settings,
+  type LucideIcon,
+} from "lucide-react";
 
-import { useCapability } from "../api/capabilities.ts";
-import { unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole } from "../api/console.ts";
 import { historyQuery } from "../api/operations.ts";
 import { backupsQuery } from "../api/storage.ts";
 import { isRestorePoint } from "../backups/BackupFilter.tsx";
 import { ConsoleLineRow, HoleRow } from "../console/ConsoleLine.tsx";
+import { consoleNotice } from "../console/ConsoleTab.tsx";
 import { consoleOf } from "../console/interactive.ts";
 import { useLogLook } from "../console/LogView.tsx";
-import { summarize } from "../history/timeline.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
 import { Time } from "../ui/Time.tsx";
-import { isActive } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
 
-const CLOSED_REASON: Readonly<Record<"expired" | "forbidden", string>> = {
-  expired: "Session expired. Sign in again.",
-  forbidden: "You no longer have access to this console.",
-};
-
 const PREVIEW_LINES = 6;
-
-const useLatestSavedRun = (unit: string, enabled: boolean) => {
-  const reads = useCapability({ action: "power.read", targets: { unit } });
-  const runs = useInfiniteQuery({
-    ...unitRunsQuery(unit),
-    enabled: enabled && reads.allowed,
-    retry: false,
-  });
-  const first = runs.data?.pages[0];
-  if (!enabled || !reads.allowed || first === undefined) return undefined;
-  return first.runs.find((run) => run.exitedAt !== null && run.hasLogs);
-};
 
 /**
  * Compact flat console/logs preview for mobile Overview. Mount it only when console.read is granted
@@ -52,24 +39,20 @@ export function MobileConsolePreview({
   readonly unit: Unit;
   readonly pending: boolean;
 }) {
-  const active = isActive(unit.observedState);
-  const title = active ? consoleOf(unit).label : "Last run";
-  const saved = useLatestSavedRun(unit.id, !active && !pending);
-  if (!active && !saved) return null;
-  const path = paths.server(org, unit.id, "console");
+  const title = consoleOf(unit).label;
   return (
     <section aria-label={title} className="min-w-0 border-b border-border">
-      <div className="flex min-h-11 items-center justify-between gap-2 px-4 pt-2 pb-1">
+      <Link
+        to={paths.server(org, unit.id, "console")}
+        className="flex min-h-11 items-center justify-between gap-2 px-4 focus-ring-inset active:bg-accent"
+      >
         <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        <Link
-          to={saved ? `${path}?run=${encodeURIComponent(saved.id)}` : path}
-          className="inline-flex min-h-9 items-center gap-1 rounded-sm px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
-        >
+        <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
           Open
           <ArrowUpRight className="size-3.5" aria-hidden />
-        </Link>
-      </div>
-      {!active ? null : pending ? (
+        </span>
+      </Link>
+      {pending ? (
         <div className={cn(PREVIEW, "text-muted-foreground")}>Connecting…</div>
       ) : (
         <LivePreview unit={unit.id} />
@@ -84,12 +67,13 @@ const PREVIEW = "h-33.5 px-4 pb-3.5 text-xs";
 function LivePreview({ unit }: { readonly unit: string }) {
   const { lines, holes, status, notice } = useConsole(unit);
   const { wrap, stamps } = useLogLook();
+  const message = consoleNotice(status, notice);
   const rows = rowsOf(lines, holes).slice(-PREVIEW_LINES);
   return (
     <div className={cn(PREVIEW, "flex flex-col gap-1 font-mono leading-relaxed")}>
-      {status.kind === "closed" ? (
+      {status.kind === "closed" || (rows.length === 0 && message !== null) ? (
         <p role="status" className="font-sans text-xs text-warning-foreground">
-          {CLOSED_REASON[status.reason]}
+          {message}
         </p>
       ) : rows.length === 0 ? (
         <div className="flex flex-col items-start gap-1.5 font-sans text-xs text-muted-foreground">
@@ -106,9 +90,9 @@ function LivePreview({ unit }: { readonly unit: string }) {
           )}
         </div>
       )}
-      {notice === null || status.kind === "closed" ? null : (
+      {rows.length === 0 || message === null || status.kind === "closed" ? null : (
         <p role="status" className="font-sans text-xs text-warning-foreground">
-          {notice}
+          {message}
         </p>
       )}
     </div>
@@ -131,46 +115,26 @@ const latestBackupAt = (unit: Unit, backups: ReadonlyArray<Schemas["Backup"]>): 
   return newest;
 };
 
-function MobileBackupsRow({
-  org,
-  unit,
-  allowed,
+function QuickSection({
+  to,
+  icon: Icon,
+  label,
+  at,
 }: {
-  readonly org: string;
-  readonly unit: Unit;
-  readonly allowed: boolean;
+  readonly to: string;
+  readonly icon: LucideIcon;
+  readonly label: string;
+  readonly at?: string | null;
 }) {
-  const backups = useQuery({ ...backupsQuery(unit.projectId), enabled: allowed, retry: false });
-  const latest =
-    !allowed || backups.data === undefined ? null : latestBackupAt(unit, backups.data.backups);
   return (
     <Link
-      to={paths.server(org, unit.id, "backups")}
+      to={to}
       className="flex min-h-12 items-center gap-3 px-4 py-2.5 text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
     >
-      <Archive className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="min-w-0 flex-1 truncate">Backups</span>
-      {latest === null ? null : (
-        <Time at={latest} className="text-xs font-normal text-muted-foreground no-underline" />
-      )}
-      <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-    </Link>
-  );
-}
-
-function MobileActivityRow({ org, unit }: { readonly org: string; readonly unit: Unit }) {
-  const history = useInfiniteQuery(historyQuery(`unit:${unit.id}`));
-  const first = history.data?.pages[0];
-  const latest = first === undefined ? undefined : summarize(first.entries)[0];
-  return (
-    <Link
-      to={paths.server(org, unit.id, "history")}
-      className="flex min-h-12 items-center gap-3 px-4 py-2.5 text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
-    >
-      <Activity className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="min-w-0 flex-1 truncate">Activity</span>
-      {latest === undefined ? null : (
-        <Time at={latest.at} className="text-xs font-normal text-muted-foreground no-underline" />
+      <Icon className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {at == null ? null : (
+        <Time at={at} className="text-xs font-normal text-muted-foreground no-underline" />
       )}
       <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
     </Link>
@@ -191,19 +155,36 @@ export function MobileOverviewLinks({
   readonly backupsAllowed: boolean;
   readonly settingsShown: boolean;
 }) {
+  const history = useInfiniteQuery(historyQuery(`unit:${unit.id}`));
+  const backups = useQuery({
+    ...backupsQuery(unit.projectId),
+    enabled: backupsShown && backupsAllowed,
+    retry: false,
+  });
+  const latestBackup =
+    backupsAllowed && backups.data ? latestBackupAt(unit, backups.data.backups) : null;
   return (
     <nav aria-label="Quick sections" className="divide-y divide-border border-b border-border">
-      {backupsShown ? <MobileBackupsRow org={org} unit={unit} allowed={backupsAllowed} /> : null}
-      <MobileActivityRow org={org} unit={unit} />
+      {backupsShown ? (
+        <QuickSection
+          to={paths.server(org, unit.id, "backups")}
+          icon={Archive}
+          label="Backups"
+          at={latestBackup}
+        />
+      ) : null}
+      <QuickSection
+        to={paths.server(org, unit.id, "history")}
+        icon={Activity}
+        label="Activity"
+        at={history.data?.pages[0]?.entries[0]?.at ?? null}
+      />
       {settingsShown ? (
-        <Link
+        <QuickSection
           to={paths.server(org, unit.id, "settings")}
-          className="flex min-h-12 items-center gap-3 px-4 py-2.5 text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
-        >
-          <Settings className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="min-w-0 flex-1 truncate">Settings</span>
-          <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
-        </Link>
+          icon={Settings}
+          label="Settings"
+        />
       ) : null}
     </nav>
   );

@@ -733,7 +733,7 @@ test("saves a server's mount directly and restarts it to apply", async ({ page }
   await openHome(page);
   await openPaper(page);
   await tab(page, "Volumes");
-  const needed = page.getByRole("main").getByText("Restart needed").first();
+  const needed = page.getByRole("button", { name: "Restart needed Review", exact: true });
   const readOnly = page.getByRole("list", { name: "Volumes" }).getByText("Read-only");
   const flip = async (item: string, save: string) => {
     await page.getByRole("button", { name: "Actions for world", exact: true }).click();
@@ -746,7 +746,15 @@ test("saves a server's mount directly and restarts it to apply", async ({ page }
   await flip("Make read-only…", "Save");
   await expect(readOnly).toBeVisible();
   await expect(needed).toBeVisible();
+  await needed.click();
+  const review = page.getByRole("alertdialog", { name: "Restart paper?" });
+  await expect(review.getByRole("listitem")).toHaveText("Volume mounts");
+  await review.getByRole("button", { name: "Cancel" }).click();
+  await expect(needed).toBeFocused();
+  // The toolbar must not bypass review while saved changes are pending.
   await page.getByRole("button", { name: "Restart", exact: true }).click();
+  await expect(review.getByRole("listitem")).toHaveText("Volume mounts");
+  await review.getByRole("button", { name: "Restart server" }).click();
   await expect(needed).toBeHidden({ timeout: 20_000 });
   // Save & restart puts it back in one go, leaving nothing to restart.
   await flip("Make writable…", "Save & restart");
@@ -906,6 +914,45 @@ test("keeps Fleet creation controls aligned and independently tappable @mobile",
   }
 });
 
+test("keeps Overview shortcuts level when Activity has a timestamp @mobile", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openHome(page);
+  await openPaper(page);
+  const links = page.getByRole("navigation", { name: "Quick sections" }).getByRole("link");
+  await expect(links).toHaveCount(3);
+  await expect(links.filter({ hasText: "Activity" }).locator("time")).toBeVisible();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await atRest(page);
+    expect(
+      await links.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height)),
+    ).toEqual([48, 48, 48]);
+  }
+});
+
+test("keeps the active Overview height steady as readings arrive @mobile", async ({ page }) => {
+  const held = Promise.withResolvers<void>();
+  await openHome(page);
+  await page.route("**/v1/units/*/metrics", async (route) => {
+    await held.promise;
+    await route.continue();
+  });
+  const usage = page.getByRole("region", { name: "Usage" });
+  const height = () => usage.evaluate((element) => element.getBoundingClientRect().height);
+  try {
+    await openPaper(page);
+    await expect(usage).toBeVisible();
+    const before = await height();
+    held.resolve();
+    await expect(usage.getByRole("img", { name: /CPU usage/u })).toBeVisible({ timeout: 15000 });
+    await atRest(page);
+    expect(await height()).toBe(before);
+  } finally {
+    held.resolve();
+    await page.unrouteAll({ behavior: "wait" });
+  }
+});
+
 test(
   "changes the overview time range and inspects network traffic",
   { tag: "@mobile" },
@@ -955,33 +1002,64 @@ test("opens the console and sends it a command", { tag: "@mobile" }, async ({ pa
   await expect(command).toHaveValue("");
 });
 
+const withSavedRun = async (page: Page, halted = false) => {
+  const id = "run_01j0qp00000000000000000000";
+  const at = "2026-10-12T10:15:10Z";
+  await page.route("**/v1/units/*/runs?*", async (route) => {
+    const response = await route.fetch();
+    const data: components["schemas"]["UnitRunList"] = await response.json();
+    if (halted) data.runs = [];
+    data.runs.push({
+      id,
+      startedAt: "2026-10-12T10:11:10Z",
+      exitedAt: at,
+      cause: "oom",
+      exitCode: 137,
+      hasLogs: true,
+    });
+    await route.fulfill({ response, json: data });
+  });
+  await page.route(`**/v1/units/*/runs/${id}/logs`, async (route) => {
+    const logs: components["schemas"]["RunLogs"] = {
+      lines: [{ seq: 1, stream: "stderr", at, text: "Out of \u001b[31mmemory\u001b[0m" }],
+      available: true,
+      truncated: false,
+    };
+    await route.fulfill({ json: logs });
+  });
+  return id;
+};
+
+test("opens saved logs from a halted server without a live command field @mobile", async ({
+  page,
+  request,
+}) => {
+  const id = await withSavedRun(page, true);
+  await page.route("**/v1/units/*", async (route) => {
+    const response = await route.fetch();
+    const data: components["schemas"]["UnitSnapshot"] = await response.json();
+    data.unit.observedState = "halted";
+    data.unit.runtime.cause = "Failed to start";
+    await route.fulfill({ response, json: data });
+  });
+  await openHome(page);
+  const node = await other(request);
+  await page.goto(`/o/${node.org}/servers/${node.paper}`);
+  const link = page.getByRole("link", { name: /Open saved logs/u });
+  await expect(link).toBeVisible();
+  await link.click();
+  await expect(page).toHaveURL(new RegExp(`[?]run=${id}$`, "u"));
+  await expect(page.getByRole("log", { name: "Run output" })).toContainText("Out of memory");
+  await expect(page.getByRole("textbox", { name: "Command", exact: true })).toHaveCount(0);
+  await page.goBack();
+  await expect(link).toBeVisible();
+});
+
 test(
   "finds live output and visits a saved run without sending the draft",
   { tag: "@mobile" },
   async ({ page }) => {
-    const id = "run_01j0qp00000000000000000000";
-    const at = "2026-10-12T10:15:10Z";
-    await page.route("**/v1/units/*/runs?*", async (route) => {
-      const response = await route.fetch();
-      const data: components["schemas"]["UnitRunList"] = await response.json();
-      data.runs.push({
-        id,
-        startedAt: "2026-10-12T10:11:10Z",
-        exitedAt: at,
-        cause: "oom",
-        exitCode: 137,
-        hasLogs: true,
-      });
-      await route.fulfill({ response, json: data });
-    });
-    await page.route(`**/v1/units/*/runs/${id}/logs`, async (route) => {
-      const logs: components["schemas"]["RunLogs"] = {
-        lines: [{ seq: 1, stream: "stderr", at, text: "Out of \u001b[31mmemory\u001b[0m" }],
-        available: true,
-        truncated: false,
-      };
-      await route.fulfill({ json: logs });
-    });
+    const id = await withSavedRun(page);
     await openHome(page);
     await openPaper(page);
     await tab(page, "Console");

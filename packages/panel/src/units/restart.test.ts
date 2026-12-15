@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
 
-import { restartChips, restartNoteText, restartTitle } from "./restart.ts";
+import { restartLabel, restartNoteText, restartSummary } from "./restart.ts";
 
-describe("restartChips", () => {
-  it("names each kind of change once", () => {
-    expect(
-      restartChips(["image", "variables", "limits_live_failed", "startup_memory_flags"]),
-    ).toEqual(["Image", "Variables", "Resources", "Memory start settings"]);
+describe("restartSummary", () => {
+  it("lists affected areas without claiming an edit count", () => {
+    expect(restartSummary(["variables", "variables"])).toBe(
+      "The next restart applies changes to variables.",
+    );
+    expect(restartSummary(["mounts", "ports", "files"])).toBe(
+      "The next restart applies changes to volume mounts, ports, and managed files.",
+    );
+    expect(restartSummary([])).toBe("The next restart applies saved changes.");
   });
 
-  it("counts the changes in the title", () => {
-    expect(restartTitle(["variables"])).toBe("Restart to apply 1 change");
-    expect(restartTitle(["mounts", "ports", "files"])).toBe("Restart to apply 3 changes");
+  it("distinguishes limits that can be retried live", () => {
+    expect(restartLabel(["limits_live_failed"])).toBe("Limits pending");
+    expect(restartLabel(["limits_live_failed", "ports"])).toBe("Restart needed");
+    expect(restartSummary(["limits_live_failed"])).toContain("retry");
+    expect(restartSummary(["startup_memory_flags"])).not.toContain("retry");
   });
 });
 

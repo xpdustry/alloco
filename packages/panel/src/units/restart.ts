@@ -4,25 +4,38 @@ import type { Schemas } from "../api/client.ts";
 
 type Reason = Schemas["PendingRestartReason"];
 
-const CHIPS: Readonly<Record<Reason, string>> = {
-  image: "Image",
-  process: "Process",
-  variables: "Variables",
-  limits_live_failed: "Resources",
-  mounts: "Mounts",
-  ports: "Ports",
-  files: "Files",
-  startup_memory_flags: "Memory start settings",
+const AREAS: Readonly<Record<Reason, string>> = {
+  image: "image",
+  process: "server settings",
+  variables: "variables",
+  limits_live_failed: "resource limits",
+  mounts: "volume mounts",
+  ports: "ports",
+  files: "managed files",
+  startup_memory_flags: "startup memory settings",
 };
 
-/** One chip per kind of change a restart applies, in the order the server reports them. */
-export const restartChips = (reasons: ReadonlyArray<Reason>): ReadonlyArray<string> => [
-  ...new Set(reasons.map((reason) => CHIPS[reason])),
+export const restartLabel = (reasons: ReadonlyArray<Reason>) =>
+  reasons.length === 1 && reasons[0] === "limits_live_failed" ? "Limits pending" : "Restart needed";
+
+const conjunction = new Intl.ListFormat("en", { type: "conjunction" });
+
+/** The API identifies affected areas, not individual edits. */
+export const restartAreas = (reasons: ReadonlyArray<Reason>) => [
+  ...new Set(reasons.map((reason) => AREAS[reason])),
 ];
 
-export const restartTitle = (reasons: ReadonlyArray<Reason>) => {
-  const count = restartChips(reasons).length;
-  return `Restart to apply ${count} change${count === 1 ? "" : "s"}`;
+export const restartHint = (reasons: ReadonlyArray<Reason>) =>
+  reasons.includes("limits_live_failed")
+    ? "You can also retry the failed limit update in Settings."
+    : null;
+
+export const restartSummary = (reasons: ReadonlyArray<Reason>) => {
+  const areas = restartAreas(reasons);
+  const changes = areas.length === 0 ? "saved changes" : `changes to ${conjunction.format(areas)}`;
+  const summary = `The next restart applies ${changes}.`;
+  const hint = restartHint(reasons);
+  return hint === null ? summary : `${summary} ${hint}`;
 };
 
 const listed = (paths: ReadonlyArray<string>) =>

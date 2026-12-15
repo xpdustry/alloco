@@ -372,3 +372,35 @@ export const currentOf = (
     },
   };
 };
+
+/** Why the usage cards show no live reading, said once for all of them; `null` when they do. */
+export type UsageNotice =
+  | { readonly kind: "loading" }
+  | { readonly kind: "waiting" }
+  | { readonly kind: "stale"; readonly at: string }
+  | { readonly kind: "empty" };
+
+export const usageNoticeOf = ({
+  loaded,
+  failed,
+  active,
+  latest,
+  fresh,
+  plotted,
+}: {
+  readonly loaded: boolean;
+  /** The error banner explains a failed load; this would only repeat or contradict it. */
+  readonly failed: boolean;
+  readonly active: boolean;
+  /** When this run's newest sample was taken. */
+  readonly latest: string | undefined;
+  readonly fresh: boolean;
+  /** Whether any chart has something to draw. */
+  readonly plotted: boolean;
+}): UsageNotice | null => {
+  if (failed) return null;
+  if (!loaded) return { kind: "loading" };
+  if (!active) return plotted ? null : { kind: "empty" };
+  if (latest === undefined) return { kind: "waiting" };
+  return fresh ? null : { kind: "stale", at: latest };
+};

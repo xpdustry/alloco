@@ -42,7 +42,7 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Input } from "../ui/shadcn/input.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
+import { StatusDot } from "../ui/StatusDot.tsx";
 import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
 import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
@@ -156,26 +156,10 @@ function RunPicker({
   );
 }
 
-interface StatusView {
-  readonly tone: DotTone;
-  readonly label: string;
-}
-
-type StatusOf = { readonly [S in ConsoleStatus as S["kind"]]: S };
-
 const CLOSED: Readonly<Record<"expired" | "forbidden", string>> = {
   expired: "Session expired. Sign in again.",
   forbidden: "You no longer have access to this console.",
 };
-
-const STATUSES: { readonly [K in keyof StatusOf]: (status: StatusOf[K]) => StatusView | null } = {
-  connecting: () => ({ tone: "busy", label: "Connecting" }),
-  live: () => null,
-  retrying: (status) => ({ tone: "warn", label: `Reconnecting (attempt ${status.attempt})` }),
-  closed: (status) => ({ tone: "danger", label: CLOSED[status.reason] }),
-};
-
-const statusAs = <K extends keyof StatusOf>(kind: K, status: StatusOf[K]) => STATUSES[kind](status);
 
 function Output({
   compact = false,
@@ -217,7 +201,7 @@ function Output({
       }
       className={compact ? "h-44 bg-background/50 sm:h-60" : "flex-1 bg-background"}
     >
-      {connecting && !compact && lines.length + holes.length === 0 ? (
+      {connecting && lines.length + holes.length === 0 ? (
         <p
           role="status"
           className="animate-grace-in font-sans text-muted-foreground opacity-0 motion-reduce:opacity-100"
@@ -696,41 +680,35 @@ export function ConsolePreview({
   const [asked, setAsked] = useState<number | null>(null);
   const look = useLogLook();
   const canType = consoleOf(unit).canType;
-  const view = statusAs(status.kind, status);
+  const message = consoleNotice(status, notice);
   const recent = lines.length > 100 ? lines.slice(-100) : lines;
   const from = recent === lines ? undefined : recent[0]?.seq;
   return (
     <Card className="min-w-0 overflow-hidden">
       <HeaderBar className="justify-between gap-1 pr-2 max-md:pr-2">
-        <h2 className="flex items-center gap-2 text-sm font-medium">
-          <SquareTerminal className="size-4 text-muted-foreground" />
-          {consoleOf(unit).label}
+        <h2 aria-label={consoleOf(unit).label} className="min-w-0 flex-1 text-sm font-medium">
+          <Link
+            to={paths.server(org, unit.id, "console")}
+            aria-label={consoleOf(unit).expand}
+            data-compact-control="toolbar"
+            className="group flex h-8 items-center gap-2 rounded-md focus-ring-inset hover:text-brand"
+          >
+            <SquareTerminal aria-hidden className="size-4 text-muted-foreground" />
+            {consoleOf(unit).label}
+            <Maximize2
+              aria-hidden
+              className="size-3.5 text-muted-foreground group-hover:text-current"
+            />
+          </Link>
         </h2>
         <div className="flex toolbar-icons">
           <LogToggles look={look} />
           <PinToggle unit={unit} />
-          <Link
-            to={paths.server(org, unit.id, "console")}
-            data-compact-control="toolbar-icon"
-            className="grid size-8 place-items-center rounded-md focus-ring hover:bg-muted"
-            aria-label={consoleOf(unit).expand}
-          >
-            <Maximize2 className="size-4" />
-          </Link>
         </div>
       </HeaderBar>
-      {view === null && notice === null ? null : (
-        <div
-          role="status"
-          className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
-        >
-          {view === null ? null : (
-            <>
-              <StatusDot tone={view.tone} />
-              {view.label}
-            </>
-          )}
-          {notice}
+      {message === null ? null : (
+        <div role="status" className="px-3 py-1 text-xs text-warning-foreground">
+          {message}
         </div>
       )}
       <Output
@@ -760,7 +738,7 @@ export function ConsolePreview({
   );
 }
 
-const consoleNotice = (status: ConsoleStatus, notice: string | null, missing: boolean) => {
+export const consoleNotice = (status: ConsoleStatus, notice: string | null, missing = false) => {
   if (status.kind === "closed") return CLOSED[status.reason];
   if (status.kind === "retrying") return `Reconnecting (attempt ${status.attempt})`;
   if (notice !== null) return notice;

@@ -748,30 +748,109 @@ test("server actions keep toolbar sizing with mouse or touch @mobile", async ({ 
   }
 });
 
-test("server tabs hold their place and header height @mobile", async ({ page }) => {
+// Paper is running and has a mounted volume. The first server alphabetically is stopped.
+const paperPath = async (page: Page) => {
   const { orgPath, projectPath } = await seededPlaces(page);
-  const compact = isCompactViewport(page);
-  const original = page.viewportSize();
-  // A server with a volume, so that Files has something to browse.
   const answer = await page.request.get(`/v1/projects/${projectPath.split("/").at(-1)}/units`);
   const { units } = (await answer.json()) as {
-    readonly units: ReadonlyArray<{
-      readonly id: string;
-      readonly config: { readonly mounts: ReadonlyArray<unknown> };
-    }>;
+    readonly units: ReadonlyArray<{ readonly id: string; readonly name: string }>;
   };
-  const mounted = units.find((unit) => unit.config.mounts.length > 0);
-  expect(mounted, "expected a seeded server with a mounted volume").toBeDefined();
-  if (mounted === undefined) return;
+  const paper = units.find((unit) => unit.name === "paper");
+  if (paper === undefined) throw new Error("Missing seeded paper server");
+  return `${orgPath}/servers/${paper.id}`;
+};
+
+test("pending settings keep one review row and stable server controls @mobile", async ({
+  page,
+}) => {
+  const serverPath = await paperPath(page);
+  const mobile = isCompactViewport(page);
+  await page.setViewportSize(mobile ? { width: 320, height: 710 } : { width: 930, height: 840 });
+  const usage = page.getByRole("region", { name: "Usage" });
+  const review = page.getByRole("button", { name: "Restart needed Review", exact: true });
+  const actions = page.getByRole(mobile ? "region" : "group", { name: "Server actions" });
+  let requests = 0;
+  page.on("request", (request) => {
+    if (request.url().endsWith("/actions/restart")) requests++;
+  });
+  const reasons = [
+    "variables",
+    "image",
+    "ports",
+    "mounts",
+    "files",
+    "process",
+    "limits_live_failed",
+    "startup_memory_flags",
+  ];
+  let count = 0;
+  await page.route("**/v1/units/*", async (route) => {
+    const response = await route.fetch();
+    const data = (await response.json()) as { unit: { config: Record<string, unknown> } };
+    Object.assign(data.unit.config, {
+      pendingRestart: count > 0,
+      pendingRestartReasons: reasons.slice(0, count),
+    });
+    await route.fulfill({ response, json: data });
+  });
+  let controls: Awaited<ReturnType<typeof boxOf>>[] | undefined;
+  let top: number | undefined;
+  for (count of [0, 1, reasons.length]) {
+    await page.goto(serverPath);
+    await expect(usage).toBeVisible();
+    await waitUntilSettled(page);
+    const positions = await Promise.all((await actions.getByRole("button").all()).map(boxOf));
+    expect(positions.length).toBeGreaterThan(1);
+    controls ??= positions;
+    expect(positions).toEqual(controls);
+    const y = (await boxOf(usage)).y;
+    if (count === 0) {
+      await expect(review).toHaveCount(0);
+      if (mobile) top = y;
+      continue;
+    }
+    top ??= y;
+    expect(y).toBe(top);
+    await expect(review).toBeInViewport({ ratio: 1 });
+    const row = await boxOf(review);
+    expect(row.height).toBe(mobile ? 44 : 42);
+    if (mobile) expect(row.y + row.height).toBeCloseTo((await boxOf(actions)).y);
+    else {
+      const tabs = await boxOf(page.locator('main [data-slot="page-tabs"]'));
+      expect(row.y - tabs.y - tabs.height).toBeCloseTo(16);
+      expect(y - row.y - row.height).toBeCloseTo(16);
+    }
+    await assertCleanLayout(page, "pending restart");
+    await review.click();
+    const dialog = page.getByRole(mobile ? "dialog" : "alertdialog");
+    const list = dialog.getByRole("list", { name: "Changes on restart" });
+    await expect(list.getByRole("listitem")).toHaveCount(count);
+    await expect(list.getByRole("listitem").first()).toHaveText("Variables");
+    if (count > 1) {
+      await expect(list).toContainText("Resource limits");
+      await expect(dialog).toContainText("retry the failed limit update");
+    }
+    if (mobile) await dialog.getByRole("button", { name: "Restart", exact: true }).click();
+    await expect(dialog.getByRole("button", { name: "Restart server" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    expect(requests).toBe(0);
+  }
+});
+
+test("server tabs hold their place and header height @mobile", async ({ page }) => {
+  const serverPath = await paperPath(page);
+  const compact = isCompactViewport(page);
+  const original = page.viewportSize();
   for (const tab of SERVER_TABS) {
-    const { headers } = await checkSection(page, `${orgPath}/servers/${mounted.id}/${tab}`);
+    const { headers } = await checkSection(page, `${serverPath}/${tab}`);
     expect.soft(headers, `${tab}: no card header to compare`).not.toHaveLength(0);
   }
   if (compact && original) {
     // Also check real phone width (56 px single-row headers) after desktop touch checks.
     await page.setViewportSize(original);
     for (const tab of ["console", "files", "backups"] as const) {
-      await page.goto(`${orgPath}/servers/${mounted.id}/${tab}`);
+      await page.goto(`${serverPath}/${tab}`);
       await waitUntilSettled(page);
       const headers = await page
         .locator(

@@ -12,7 +12,6 @@ import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { argsCount } from "../projects/buildView.ts";
 import { RebuildButton } from "../projects/RebuildButton.tsx";
 import { announce } from "../ui/Announcer.tsx";
-import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
@@ -38,7 +37,7 @@ export const shortDigest = (digest: string, prefix = 12) => {
 function Row({ label, children }: { readonly label: string; readonly children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-0.5 @max-sm/image:flex-row @max-sm/image:items-center @max-sm/image:gap-2">
-      <dt className="text-xs text-muted-foreground @max-sm/image:w-19 @max-sm/image:shrink-0">
+      <dt className="text-xs text-muted-foreground @max-sm/image:w-21 @max-sm/image:shrink-0">
         {label}
       </dt>
       <dd className="flex min-w-0 items-center gap-1 text-sm">{children}</dd>
@@ -266,20 +265,14 @@ function Image({
   const staged = unit.config?.pendingRestartReasons.includes("image") === true;
   const heading = (
     <>
-      <h2 className="flex items-center gap-2 text-sm font-medium">
-        Image
-        {staged ? (
-          <Badge tone="info" className="whitespace-nowrap">
-            New image staged
-          </Badge>
-        ) : null}
-      </h2>
+      <h2 className="text-sm font-medium">{staged ? "Next image" : "Image"}</h2>
       {unit.kind === "game" && unit.recipeId !== null ? null : build !== undefined ? (
         <RebuildButton org={org} build={build} linked />
       ) : (
         <Link
           to={paths.server(org, unit.id, "settings")}
-          className="flex min-h-8 items-center rounded-sm text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
+          data-compact-control="toolbar"
+          className="flex h-8 items-center rounded-sm text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
         >
           Change image
         </Link>
@@ -316,7 +309,7 @@ function Image({
   if (flat) {
     return (
       <section aria-label="Image" className="min-w-0">
-        <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 px-4 pt-2 pb-1">
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 px-4">
           {heading}
         </div>
         <div className="@container/image px-4 pt-1 pb-4">{details}</div>

@@ -1,20 +1,77 @@
-import { Info, RotateCcw } from "lucide-react";
+import { ChevronRight, Info, Power, RotateCcw } from "lucide-react";
 
-import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { Badge as Chip } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
+import { BulletList } from "../ui/BulletList.tsx";
 import { cn } from "../ui/cn.ts";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
+import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import { Badge } from "../ui/reui/badge.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { useUnitPower } from "./PowerControls.tsx";
-import { restartChips, restartNoteText, restartTitle } from "./restart.ts";
+import {
+  restartAreas,
+  restartHint,
+  restartLabel,
+  restartNoteText,
+  restartSummary,
+} from "./restart.ts";
 
 type Unit = Pick<Schemas["Unit"], "id" | "name" | "config">;
 
 const reasonsOf = (unit: Unit) =>
   unit.config?.pendingRestart === true ? unit.config.pendingRestartReasons : null;
+
+export function RestartNotice({
+  unit,
+  mobile,
+  onReview,
+}: {
+  readonly unit: Unit;
+  readonly mobile: boolean;
+  readonly onReview: () => void;
+}) {
+  const reasons = reasonsOf(unit);
+  if (reasons === null) return null;
+  const Glyph = mobile ? Power : RotateCcw;
+  return (
+    <button
+      type="button"
+      aria-haspopup="dialog"
+      onClick={onReview}
+      className={cn(
+        "flex w-full shrink-0 items-center bg-warning/10 font-medium text-warning-foreground focus-ring-inset hover:bg-warning/15 active:bg-warning/20",
+        mobile
+          ? "min-h-11 gap-2 border-t px-4 text-sm"
+          : "mb-(--page-tab-margin) min-h-10.5 gap-1 rounded-lg border border-warning/25 px-3 text-sm pointer-coarse:min-h-11",
+      )}
+    >
+      <Glyph aria-hidden className={mobile ? "size-4" : "size-3.5"} />
+      {restartLabel(reasons)}
+      <span className="ml-auto inline-flex items-center gap-1 text-xs text-foreground">
+        Review
+        <ChevronRight className="size-4 text-muted-foreground" aria-hidden />
+      </span>
+    </button>
+  );
+}
+
+export function RestartChanges({
+  reasons,
+}: {
+  readonly reasons: ReadonlyArray<Schemas["PendingRestartReason"]>;
+}) {
+  const areas = restartAreas(reasons);
+  if (areas.length === 0) return <p>The next restart applies saved changes.</p>;
+  const hint = restartHint(reasons);
+  return (
+    <div className="flex flex-col gap-2">
+      <p>Changes on restart</p>
+      <BulletList
+        label="Changes on restart"
+        lines={areas.map((area) => area.charAt(0).toUpperCase() + area.slice(1))}
+      />
+      {hint === null ? null : <p>{hint}</p>}
+    </div>
+  );
+}
 
 export function RestartBadge({
   unit,
@@ -26,48 +83,12 @@ export function RestartBadge({
   const reasons = reasonsOf(unit);
   if (reasons === null) return null;
   return (
-    <Tooltip content={`${restartTitle(reasons)}: ${restartChips(reasons).join(", ")}.`}>
+    <Tooltip content={restartSummary(reasons)}>
       <Badge variant="warning-light" className={cn("gap-1", className)}>
         <RotateCcw aria-hidden className="size-3" />
-        Restart needed
+        {restartLabel(reasons)}
       </Badge>
     </Tooltip>
-  );
-}
-
-function RestartNow({ unit }: { readonly unit: Unit }) {
-  const gate = useCapability({ action: "power.restart", targets: { unit: unit.id } });
-  const power = useUnitPower(unit.id, "restart");
-  if (!gate.allowed) return null;
-  return (
-    <AlertAction>
-      <Button size="sm" loading={power.pending} disabled={power.locked} onClick={power.run}>
-        <RotateCcw />
-        Restart now
-      </Button>
-    </AlertAction>
-  );
-}
-
-export function RestartAlert({ unit }: { readonly unit: Unit }) {
-  const reasons = reasonsOf(unit);
-  if (reasons === null) return null;
-  return (
-    <Alert variant="warning">
-      <RotateCcw />
-      <AlertTitle>{restartTitle(reasons)}</AlertTitle>
-      <AlertDescription>
-        <ul aria-label="Changes to apply" className="flex flex-wrap gap-1.5">
-          {restartChips(reasons).map((chip) => (
-            <li key={chip}>
-              <Chip tone="outline">{chip}</Chip>
-            </li>
-          ))}
-        </ul>
-        <p className="text-xs">Saved, not running yet. Automatic restarts apply them too.</p>
-      </AlertDescription>
-      <RestartNow unit={unit} />
-    </Alert>
   );
 }
 
