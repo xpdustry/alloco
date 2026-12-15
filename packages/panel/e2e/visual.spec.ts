@@ -1037,3 +1037,48 @@ test("node settings keep the section and current resource in view @phone", async
   expect((await boxOf(memory)).y).toBeLessThan(top);
   expect((await boxOf(disk)).y).toBeCloseTo(field.y, 0);
 });
+
+test("the sidebar follows horizontal swipes and lets its list scroll vertically @phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 375, height: 600 });
+  await page.goto("/");
+  const trigger = page.locator('[data-slot="sidebar-trigger"]').first();
+  await expect(trigger).toBeVisible();
+  const sidebar = page.getByRole("dialog", { name: "Sidebar" });
+  const session = await page.context().newCDPSession(page);
+  const touch = touchOn(session);
+  try {
+    await touch("touchStart", 5, 300);
+    for (const x of [25, 50, 80, 110]) await touch("touchMove", x, 300);
+    const opening = await boxOf(sidebar);
+    expect(opening.x).toBeLessThan(0);
+    expect(opening.x + opening.width).toBeGreaterThan(50);
+    for (const x of [150, 190, 230, 260]) await touch("touchMove", x, 300);
+    await touch("touchEnd");
+    await expect.poll(async () => (await boxOf(sidebar)).x).toBe(0);
+    await touch("touchStart", 240, 300);
+    for (const x of [220, 200, 180, 160]) await touch("touchMove", x, 300);
+    await expect.poll(async () => (await boxOf(sidebar)).x).toBeLessThan(-20);
+    for (const x of [120, 80, 40, 10]) await touch("touchMove", x, 300);
+    await touch("touchEnd");
+    await expect(sidebar).toBeHidden();
+    await trigger.tap();
+    const list = sidebar.locator('[data-sidebar="content"]');
+    await touch("touchStart", 140, 400);
+    for (const y of [370, 340, 310, 280, 250]) await touch("touchMove", 140, y);
+    await touch("touchEnd");
+    await expect.poll(() => list.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    const close = sidebar.getByRole("button", { name: "Close sidebar" });
+    const button = await boxOf(close);
+    expect(button.x + button.width).toBeLessThanOrEqual((await boxOf(sidebar)).width);
+    expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+    await close.tap();
+    await expect(sidebar).toBeHidden();
+    await trigger.tap();
+    await page.touchscreen.tap(350, 300);
+    await expect(sidebar).toBeHidden();
+  } finally {
+    await session.detach();
+  }
+});

@@ -1,5 +1,6 @@
 "use client";
 
+import { Drawer } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
@@ -9,7 +10,6 @@ import * as React from "react";
 import { cn } from "../cn.ts";
 import { useFlag } from "../useFlag.ts";
 import { Button } from "./button.tsx";
-import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "./sheet.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip.tsx";
 
 const SIDEBAR_WIDTH = "16rem";
@@ -132,23 +132,32 @@ function Sidebar({
 
   if (isMobile) {
     return (
-      <Sheet open={openMobile} onOpenChange={setOpenMobile} {...props}>
-        <SheetContent
-          dir={dir}
-          data-sidebar="sidebar"
-          data-slot="sidebar"
-          data-mobile="true"
-          className="w-(--sidebar-width) bg-sidebar p-0 text-sidebar-foreground [&>button]:hidden"
-          style={MOBILE_STYLE}
-          side={side}
-        >
-          <SheetHeader className="sr-only">
-            <SheetTitle>Sidebar</SheetTitle>
-            <SheetDescription>Displays the mobile sidebar.</SheetDescription>
-          </SheetHeader>
-          <div className="flex h-full w-full flex-col">{children}</div>
-        </SheetContent>
-      </Sheet>
+      <Drawer.Root open={openMobile} onOpenChange={setOpenMobile} swipeDirection={side}>
+        <Drawer.SwipeArea
+          className={cn("fixed inset-y-14 z-30 w-3", side === "left" ? "left-0" : "right-0")}
+        />
+        <Drawer.Portal>
+          <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 opacity-[calc(1-var(--drawer-swipe-progress,0))] backdrop-blur-xs transition-opacity duration-200 data-ending-style:opacity-0 data-starting-style:opacity-0 data-[swiping]:transition-none motion-reduce:transition-none" />
+          <Drawer.Viewport className="fixed inset-0 z-50 flex">
+            <Drawer.Popup
+              {...props}
+              dir={dir}
+              data-sidebar="sidebar"
+              data-slot="sidebar"
+              data-mobile="true"
+              data-side={side}
+              className={cn(
+                "flex h-full w-(--sidebar-width) max-w-[calc(100%-2.75rem)] phone-sidebar flex-col bg-sidebar text-sm text-sidebar-foreground shadow-lg outline-none",
+                side === "left" ? "border-r" : "ml-auto border-l",
+              )}
+              style={MOBILE_STYLE}
+            >
+              <Drawer.Title className="sr-only">Sidebar</Drawer.Title>
+              {children}
+            </Drawer.Popup>
+          </Drawer.Viewport>
+        </Drawer.Portal>
+      </Drawer.Root>
     );
   }
 

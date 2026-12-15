@@ -19,6 +19,7 @@ import {
   ShieldCheck,
   Users,
   Wallet,
+  X,
   type LucideIcon,
 } from "lucide-react";
 import { useState, type ReactNode } from "react";
@@ -44,6 +45,7 @@ import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
+import { Button } from "../ui/shadcn/button.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -597,15 +599,26 @@ export function Sidebar({
   readonly org: string | null;
   readonly route: Route;
 }) {
-  const { isMobile, state } = useSidebar();
+  const { isMobile, state, setOpenMobile } = useSidebar();
   return (
     <Frame variant="inset" collapsible="icon">
       {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
       <SidebarHeader>
         {isMobile ? (
-          <ThemeMenu>
-            <AllocoLogo open className="[&_svg]:size-full!" />
-          </ThemeMenu>
+          <div className="grid grid-cols-label-value items-center gap-1">
+            <ThemeMenu>
+              <AllocoLogo open className="[&_svg]:size-full!" />
+            </ThemeMenu>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-11 shrink-0"
+              aria-label="Close sidebar"
+              onClick={() => setOpenMobile(false)}
+            >
+              <X />
+            </Button>
+          </div>
         ) : (
           <div className="flex h-8 items-center pl-1">
             <AllocoLogo open={state === "expanded"} />
