@@ -5,8 +5,11 @@ import { createRoot } from "react-dom/client";
 
 import { createQueryClient } from "./api/queryClient.ts";
 import { App } from "./App.tsx";
+import { syncPalette } from "./ui/theme.ts";
 
 import "./panel.css";
+
+syncPalette();
 
 const root = document.querySelector("#root");
 if (root === null) {

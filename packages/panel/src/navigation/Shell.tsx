@@ -64,6 +64,7 @@ import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./rout
 import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
+import { ThemeMenu } from "./ThemeMenu.tsx";
 
 const Account = lazy(() =>
   import("../auth/Account.tsx").then((module) => ({ default: module.Account })),
@@ -476,6 +477,7 @@ function TopBar({
         Search…
         <Kbd className="ml-4">{/Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</Kbd>
       </Button>
+      <ThemeMenu />
       {org === null ? null : <AlertsBell org={org} />}
       {pending ? PENDING_LINE : null}
     </header>

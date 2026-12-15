@@ -1,4 +1,4 @@
-/* Warm Obsidian and Braise share the same print inks. A header can be
+/* Deep Obsidian and Braise share the same print inks. A header can be
    mounted without opting the rest of the document into a palette. */
 :root {
   --print-ink: #21130e;

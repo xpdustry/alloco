@@ -16,7 +16,8 @@ independent interactions until one of those choices changes. Check touch, safe a
 software keyboard on a mobile browser too.
 
 The playground is a separate Vite entry. Keep the product entry on [panel.css](src/panel.css)
-so Tailwind skips playground-only utilities. The panel and playground default to Bissap.
+so Tailwind skips playground-only utilities. The panel and playground default to Deep Obsidian.
+The panel remembers the theme in this browser. The playground keeps its selection separate.
 Use the shared project icons, unit symbols and dock styles in both.
 
 ## Start with the task
@@ -46,7 +47,8 @@ their existing layers. The playground should import the same component as the pr
 
 - **Palette.** [The opt-in tokens](src/styles/palettes.css) cover surfaces, focus, brand accents and
   print inks. Set `data-imprime` to `bissap`, `braise` or `lagune` on the document root so portalled
-  dialogs inherit the palette. Select Warm Obsidian in the playground to compare the original colours. The [artwork](src/ui/imprime.css) keeps its own
+  dialogs inherit the palette. Deep Obsidian uses the root defaults.
+  The [artwork](src/ui/imprime.css) keeps its own
   fallback inks. Project colours, state, attention and chart colours stay independent. Check
   warnings in every palette.
 - **Pattern.** [Imprime](src/ui/Imprime.tsx) uses four compositions of curved plantain cuts and

@@ -75,6 +75,7 @@ import { Link } from "./Link.tsx";
 import { holdsOnNode } from "./me.ts";
 import { OrgMark } from "./OrgMark.tsx";
 import { navigate, paths, type OrgTab, type Route } from "./router.ts";
+import { ThemeMenu } from "./ThemeMenu.tsx";
 
 const useClose = () => {
   const { setOpenMobile } = useSidebar();
@@ -533,9 +534,15 @@ export function Sidebar({
     <Frame variant="inset" collapsible="icon">
       {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
       <SidebarHeader>
-        <div className="flex h-8 items-center pl-1">
-          <AllocoLogo open={isMobile || state === "expanded"} />
-        </div>
+        {isMobile ? (
+          <ThemeMenu>
+            <AllocoLogo open className="[&_svg]:size-full!" />
+          </ThemeMenu>
+        ) : (
+          <div className="flex h-8 items-center pl-1">
+            <AllocoLogo open={state === "expanded"} />
+          </div>
+        )}
       </SidebarHeader>
       <NavScroll>
         <SidebarGroup>

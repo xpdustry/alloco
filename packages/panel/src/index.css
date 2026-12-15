@@ -18,7 +18,7 @@
 @custom-variant dark (&:is(.dark *));
 
 /*
- * The one theme, Warm Obsidian: study 9's layout of surfaces (shell, page, card, popover) on warm
+ * The default theme, Deep Obsidian: study 9's layout of surfaces (shell, page, card, popover) on warm
  * stone neutrals, with its ok / warn / bad, its chart inks and its tones per kind, mapped once onto
  * the variables the shadcn and ReUI components read. No component carries a colour of its own.
  */

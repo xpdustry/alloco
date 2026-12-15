@@ -41,8 +41,8 @@ describe("Design playground", () => {
     try {
       const current = () => page.host.querySelector("[data-pressed]")?.textContent;
       expect(current()).toBe("Braise");
-      await page.choose("Warm Obsidian");
-      expect(current()).toBe("Warm Obsidian");
+      await page.choose("Deep Obsidian");
+      expect(current()).toBe("Deep Obsidian");
       expect(document.documentElement.hasAttribute("data-imprime")).toBe(false);
       await page.choose("Bissap");
       expect(document.documentElement.dataset["imprime"]).toBe("bissap");

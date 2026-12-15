@@ -9,18 +9,13 @@ import { Menu } from "../ui/Menu.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tabs } from "../ui/Tabs.tsx";
+import { applyPalette, palettes, usePalette } from "../ui/theme.ts";
 import { Toaster } from "../ui/Toaster.tsx";
 import { Controls, Feedback, Foundations } from "./Examples.tsx";
 import { MobilePreview } from "./MobilePreview.tsx";
 import { Preview } from "./Preview.tsx";
 import { mindustry, projects } from "./samples.ts";
 
-const palettes = [
-  { value: "bissap", label: "Bissap" },
-  { value: "braise", label: "Braise" },
-  { value: "lagune", label: "Lagune" },
-  { value: "obsidian", label: "Warm Obsidian" },
-] as const;
 const pages = [
   { id: "preview", label: "Preview" },
   { id: "foundations", label: "Foundations" },
@@ -49,10 +44,6 @@ function PhonePreview({ src }: { readonly src: string }) {
 
 const initial = new URLSearchParams(window.location.search);
 const embedded = initial.has("phone");
-const applyPalette = (value: string) => {
-  if (value === "obsidian") document.documentElement.removeAttribute("data-imprime");
-  else document.documentElement.dataset["imprime"] = value;
-};
 const requested = palettes.find((p) => p.value === initial.get("palette"));
 if (embedded && requested) applyPalette(requested.value);
 
@@ -65,13 +56,7 @@ export function Playground() {
     () => pages.find((p) => p.id === initial.get("page"))?.id ?? "preview",
   );
   const mobile = useIsMobile();
-  const [palette, setPalette] = useState(
-    () => document.documentElement.dataset["imprime"] ?? "obsidian",
-  );
-  const changePalette = (next: string) => {
-    applyPalette(next);
-    setPalette(next);
-  };
+  const palette = usePalette();
   const showPhone = compare && !mobile;
   const src =
     "?" + new URLSearchParams({ phone: "1", page, project: project?.id ?? "", palette }).toString();
@@ -104,7 +89,7 @@ export function Playground() {
             label,
             group: "palette",
             current: palette === value,
-            onSelect: () => changePalette(value),
+            onSelect: () => applyPalette(value),
           })),
         ]}
       />
@@ -152,7 +137,7 @@ export function Playground() {
           <AllocoLogo open />
           <div className="flex items-center gap-4">
             {" "}
-            <Pills label="Palette" choices={palettes} value={palette} onChange={changePalette} />
+            <Pills label="Palette" choices={palettes} value={palette} onChange={applyPalette} />
             {embedded ? null : (
               <Button
                 onClick={() => setCompare(!compare)}

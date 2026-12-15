@@ -1,6 +1,10 @@
 /* Opt in at the document root so Base UI portals inherit the same palette.
    Project colours, state, attention and chart tokens belong to the panel. */
-:root[data-imprime="bissap"] {
+[data-imprime="obsidian"] {
+  --card: #121110;
+  --brand: #fb923c;
+}
+:is(:root, span)[data-imprime="bissap"] {
   --background: #130f15;
   --card: #1e171f;
   --sidebar: #20131e;
@@ -11,13 +15,13 @@
   --print-deep: #b64580;
   --print-shade: #552b6b;
 }
-:root[data-imprime="braise"] {
+:is(:root, span)[data-imprime="braise"] {
   --background: #100f0e;
   --card: #191715;
   --sidebar: #1b140f;
   --brand: #ffb26b;
 }
-:root[data-imprime="lagune"] {
+:is(:root, span)[data-imprime="lagune"] {
   --background: #0c1116;
   --card: #131c23;
   --sidebar: #0e1920;

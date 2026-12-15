@@ -139,10 +139,14 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
     .poll(() => measurePath(page), { message: "930" })
     .toMatchObject({ directory: true, name: false, stacked: false });
   await page.locator(".cm-scroller").evaluate((scroller) => scroller.scrollTo({ left: 300 }));
-  for (const palette of ["bissap", "braise", "lagune", null]) {
-    const gutter = await page.evaluate((imprime) => {
-      if (imprime === null) document.documentElement.removeAttribute("data-imprime");
-      else document.documentElement.setAttribute("data-imprime", imprime);
+  const html = page.locator("html");
+  await expect(html).not.toHaveAttribute("data-imprime");
+  for (const palette of ["Bissap", "Braise", "Deep Obsidian", "Lagune"]) {
+    await page.getByRole("button", { name: "Theme", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: palette }).click();
+    if (palette === "Deep Obsidian") await expect(html).not.toHaveAttribute("data-imprime");
+    else await expect(html).toHaveAttribute("data-imprime", palette.toLowerCase());
+    const gutter = await page.evaluate(() => {
       const numbers = document.querySelector(".cm-gutters");
       const paper = numbers?.closest(".editor-paper");
       if (!numbers || !paper) throw new Error("Missing editor");
@@ -153,7 +157,7 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
         covers: line !== undefined && line.left < box.left,
         onTop: numbers.contains(document.elementFromPoint(box.left + box.width / 2, box.top + 16)),
       };
-    }, palette);
+    });
     const label = `930 ${palette}`;
     expect(gutter, label).toMatchObject({ covers: true, onTop: true });
     for (const color of gutter.colors) expect(color, label).not.toMatch(/rgba|\/|transparent/u);
@@ -168,6 +172,7 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
   await waitUntilSettled(page);
 
   await exerciseEditor(page, 930, { checkReload: true, checkKeyboard: false });
+  await expect(html).toHaveAttribute("data-imprime", "lagune");
 });
 
 test("stacks the file path, clears the keyboard for Find, wraps, and discards @phone", async ({
