@@ -154,8 +154,14 @@ the command bar in the footer and a separate Power button beside the header stat
    Compare each control at rest, pressed and keyboard-focused. Tap outside the painted edge on
    each side and confirm that the intended button receives the tap. The
    [compact target check](e2e/compact.ts) exercises this in Chromium.
-5. Keep a regression test for the interaction. Include screenshots of the affected states
-   and a short recording when motion matters. Run the existing panel checks from the root.
+5. Cover state and validation in unit tests and interaction logic in DOM tests. Use Playwright
+   for real layout, touch, browser APIs and flows that cross the panel and node. Prefer a shared
+   check or an assertion on an existing journey. Untagged tests run on desktop, `@phone` on
+   phones and `@mobile` on both. Use both when the interaction differs between them.
+6. Include screenshots of the affected states and a short recording when motion matters.
+   Run the panel checks below from the root. To debug a single flow with a trace, run
+   `pnpm --filter @alloco/panel exec playwright test -g "part of the name" --trace on`.
+   CI retains traces on failure.
 
 ```sh
 pnpm --filter @alloco/panel gen:api

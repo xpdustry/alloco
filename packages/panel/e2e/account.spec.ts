@@ -5,61 +5,28 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import {
-  assertCleanLayout,
-  boxOf,
-  isCompactViewport,
-  checkTaskSurface,
-  seededPlaces,
-  test,
-} from "./visualHelpers.ts";
+import { expectCompactTarget } from "./compact.ts";
+import { boxOf, card, cardHeading, isCompactViewport } from "./harness.ts";
+import { assertCleanLayout, checkTaskSurface, test, waitUntilSettled } from "./visualHelpers.ts";
 
 const PHONE = [
   { width: 390, height: 844 },
   { width: 320, height: 640 },
 ];
 
-/** Each phone width on the phone project; the desktop as it is. */
-const widths = (page: Page) => (isCompactViewport(page) ? PHONE : [page.viewportSize()]);
-
 const touch = (page: Page) =>
   page.evaluate(() => matchMedia("(width < 48rem), (any-pointer: coarse)").matches);
 
-/** A card's heading, whose name also holds the card's count when it shows one. */
-const headingOf = (page: Page, title: string) =>
-  page.getByRole("heading", { name: new RegExp(`^${title}(?: \\d+)?$`, "u") });
-
-/** A card by its heading. */
-const card = (page: Page, title: string) =>
-  page.locator('[data-slot="card"]').filter({ has: headingOf(page, title) });
-
-const oneLine = async (heading: Locator) =>
+const oneLine = (heading: Locator) =>
   heading.evaluate((element) => {
     const range = document.createRange();
     range.selectNodeContents(element.firstChild ?? element);
     return range.getClientRects().length;
   });
 
-test("keeps the Agent tokens title whole beside its actions @mobile", async ({ page }) => {
-  for (const size of widths(page)) {
-    if (size !== null) await page.setViewportSize(size);
-    await page.goto("/account");
-    const tokens = card(page, "Agent tokens");
-    const heading = headingOf(page, "Agent tokens");
-    await expect(tokens.getByRole("button", { name: "New token" })).toBeVisible();
-    const label = `${size?.width ?? "desktop"}`;
-    expect(await oneLine(heading), `${label}: title lines`).toBe(1);
-    if (await touch(page)) {
-      for (const name of ["Connect agent", "New token"]) {
-        const { height } = await boxOf(tokens.getByRole("button", { name }));
-        expect(height, `${label}: ${name}`).toBeGreaterThanOrEqual(40);
-      }
-    }
-    await assertCleanLayout(page, `account ${label}`);
-  }
-});
-
-test("starts a new token at its name, capped where the server stops @mobile", async ({ page }) => {
+test("keeps the Agent tokens title whole and starts a new token at its capped name @mobile", async ({
+  page,
+}) => {
   await page.goto("/account");
   await page.getByRole("button", { name: "New token" }).click();
   const dialog = page.getByRole("dialog", { name: "New token" });
@@ -71,31 +38,40 @@ test("starts a new token at its name, capped where the server stops @mobile", as
   await expect(dialog.getByRole("button", { name: "Create token" })).toBeEnabled();
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toBeHidden();
+
+  const tokens = card(page, "Agent tokens");
+  const heading = cardHeading(page, "Agent tokens");
+  const sizes = isCompactViewport(page) ? PHONE : [page.viewportSize()];
+  for (const size of sizes) {
+    if (size !== null) await page.setViewportSize(size);
+    await waitUntilSettled(page);
+    await expect(tokens.getByRole("button", { name: "New token" })).toBeVisible();
+    const label = `${size?.width ?? "desktop"}`;
+    expect(await oneLine(heading), `${label}: title lines`).toBe(1);
+    if (await touch(page)) {
+      for (const action of ["Connect agent", "New token"]) {
+        const { height } = await boxOf(tokens.getByRole("button", { name: action }));
+        expect(height, `${label}: ${action}`).toBeGreaterThanOrEqual(40);
+      }
+    }
+    await assertCleanLayout(page, `account ${label}`);
+  }
 });
 
-test("saves an integration edit only once something changed @mobile", async ({ page }) => {
-  const { orgId, orgPath } = await seededPlaces(page);
+test("saves an integration edit only once something changed", async ({ page, node }) => {
   const name = `Repos ${Date.now().toString(36)}`;
-  const id = await page.evaluate(
-    async ({ org, name }) => {
-      const answer = await fetch(`/v1/orgs/${org}/integrations`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          name,
-          kind: "git",
-          address: "https://github.com/acme",
-          credential: "ghp_account_spec",
-        }),
-      });
-      if (!answer.ok) throw new Error(await answer.text());
-      const created: { readonly id: string } = await answer.json();
-      return created.id;
+  const { id } = await node.call<{ readonly id: string }>(
+    "POST",
+    `/v1/orgs/${node.org}/integrations`,
+    {
+      name,
+      kind: "git",
+      address: "https://github.com/acme",
+      credential: "ghp_account_spec",
     },
-    { org: orgId, name },
   );
   try {
-    await page.goto(`${orgPath}/integrations`);
+    await page.goto(`${node.orgPath}/integrations`);
     await page.getByRole("button", { name: `Actions for ${name}` }).click();
     await page.getByRole("menuitem", { name: "Edit" }).click();
     const dialog = page.getByRole("dialog", { name: `Edit ${name}` });
@@ -113,20 +89,14 @@ test("saves an integration edit only once something changed @mobile", async ({ p
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
   } finally {
-    await page.evaluate(
-      async ({ org, id }) => {
-        await fetch(`/v1/orgs/${org}/integrations/${id}`, { method: "DELETE" });
-      },
-      { org: orgId, id },
-    );
+    await node.call("DELETE", `/v1/orgs/${node.org}/integrations/${id}`);
   }
 });
 
 test("adds, edits and removes the Docker Hub account with touch-sized actions @mobile", async ({
   page,
 }) => {
-  const size = widths(page).at(-1);
-  if (size !== null && size !== undefined) await page.setViewportSize(size);
+  if (isCompactViewport(page)) await page.setViewportSize(PHONE.at(-1)!);
   await page.goto("/node/system");
   const hub = card(page, "Docker Hub");
   // Start anonymous whatever an earlier run left behind.
@@ -136,7 +106,7 @@ test("adds, edits and removes the Docker Hub account with touch-sized actions @m
   }
   const add = hub.getByRole("button", { name: "Add account" });
   await expect(add).toBeVisible();
-  if (await touch(page)) expect((await boxOf(add)).height).toBeGreaterThanOrEqual(40);
+  await expectCompactTarget(add);
   await add.click();
   const adding = page.getByRole("dialog", { name: "Add Docker Hub account" });
   await checkTaskSurface(adding);
@@ -147,11 +117,8 @@ test("adds, edits and removes the Docker Hub account with touch-sized actions @m
   await expect(hub).toContainText("alloco-bot");
 
   const edit = hub.getByRole("button", { name: "Edit", exact: true });
-  if (await touch(page)) {
-    for (const button of [edit, hub.getByRole("button", { name: "Remove", exact: true })]) {
-      expect((await boxOf(button)).height).toBeGreaterThanOrEqual(40);
-    }
-  }
+  await expectCompactTarget(edit);
+  await expectCompactTarget(hub.getByRole("button", { name: "Remove", exact: true }));
   await edit.click();
   const editing = page.getByRole("dialog", { name: "Edit Docker Hub account" });
   await checkTaskSurface(editing);
