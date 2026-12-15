@@ -3,7 +3,6 @@
  * neither says: its revision, and the limits a `--cpu` or `--memory` leaves as they are.
  */
 import { assert, describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { EXIT } from "./Exit.ts";
@@ -22,13 +21,7 @@ const server = () =>
 
 const run = (argv: ReadonlyArray<string>, stdin?: string) => {
   const fake = server();
-  return Effect.map(
-    alloco(["unit", "edit", UNIT, ...argv], fake, stdin === undefined ? {} : { stdin }),
-    (ran) => ({
-      ...ran,
-      calls: Arr.map(fake.sent, ({ method, path, body }) => ({ method, path, body })),
-    }),
-  );
+  return alloco(["unit", "edit", UNIT, ...argv], fake, stdin === undefined ? {} : { stdin });
 };
 
 describe("cli/api unit edit", () => {
@@ -36,7 +29,7 @@ describe("cli/api unit edit", () => {
     Effect.gen(function* () {
       const ran = yield* run(["--image", "nginx:1.29"]);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.deepStrictEqual(ran.calls, [
+      assert.deepStrictEqual(ran.sent, [
         READ,
         patch({ revision: 4, process: { image: "nginx:1.29" } }),
       ]);
@@ -46,25 +39,25 @@ describe("cli/api unit edit", () => {
   it.effect("sends the revision given, without reading", () =>
     Effect.gen(function* () {
       const ran = yield* run(["--image", "nginx:1.29", "--revision", "2"]);
-      assert.deepStrictEqual(ran.calls, [patch({ revision: 2, process: { image: "nginx:1.29" } })]);
+      assert.deepStrictEqual(ran.sent, [patch({ revision: 2, process: { image: "nginx:1.29" } })]);
     }),
   );
 
   it.effect("keeps the limits a size flag does not name", () =>
     Effect.gen(function* () {
       const memory = yield* run(["--memory", "2GiB"]);
-      assert.deepStrictEqual(memory.calls, [
+      assert.deepStrictEqual(memory.sent, [
         READ,
         patch({ revision: 4, limits: { cpuMillis: 1000, memoryMiB: 2048, pidsLimit: 512 } }),
       ]);
       const both = yield* run(["--cpu", "1.5", "--memory", "512m", "--revision", "3"]);
-      assert.deepStrictEqual(both.calls, [
+      assert.deepStrictEqual(both.sent, [
         READ,
         patch({ revision: 3, limits: { cpuMillis: 1500, memoryMiB: 512, pidsLimit: 512 } }),
       ]);
       const millis = yield* run(["--cpu", "250m"]);
       assert.deepStrictEqual(
-        millis.calls[1],
+        millis.sent[1],
         patch({ revision: 4, limits: { cpuMillis: 250, memoryMiB: 1024, pidsLimit: 512 } }),
       );
     }),
@@ -78,7 +71,7 @@ describe("cli/api unit edit", () => {
         "process": { "buildId": "bld_01m83gn9e8ef7bz15dxksj99sv", "cmd": ["serve"] }
       }`;
       const ran = yield* run(["-", "--image", "nginx:1.29"], file);
-      assert.deepStrictEqual(ran.calls, [
+      assert.deepStrictEqual(ran.sent, [
         patch({ revision: 3, name: "front", process: { cmd: ["serve"], image: "nginx:1.29" } }),
       ]);
     }),
@@ -98,7 +91,7 @@ describe("cli/api unit edit", () => {
           const ran = yield* run(argv, stdin);
           assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
           assert.isEmpty(
-            ran.calls.filter((one) => one.method === "PATCH"),
+            ran.sent.filter((one) => one.method === "PATCH"),
             argv.join(" "),
           );
         }

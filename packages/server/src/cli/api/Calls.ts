@@ -143,18 +143,12 @@ export const call = <A, E, R>(request: Effect.Effect<A, E, R>, hints: Hints = {}
 export const read = <A, E, R, R2>(
   request: (api: Client.V1) => Effect.Effect<A, E, R>,
   show: (answer: A) => Effect.Effect<void, never, R2>,
+  hints?: Hints,
 ) =>
   Client.connect.pipe(
-    Effect.flatMap((api) => call(request(api))),
+    Effect.flatMap((api) => call(request(api), hints)),
     Effect.flatMap(show),
   );
-
-/** Sends `request` over `api`, reporting a refusal and exiting with its code. */
-export const sendOn = <A, E, R>(
-  api: Client.V1,
-  request: (api: Client.V1) => Effect.Effect<A, E, R>,
-  hints: Hints = {},
-) => call(request(api), hints);
 
 const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
 const DONE: ReadonlySet<string> = new Set(["done"]);
@@ -403,13 +397,13 @@ const followed = Effect.fn("Calls.followed")(function* <A, E, R>(
   return follow.reread === undefined ? answer : yield* call(follow.reread(api, answer, operation));
 });
 
-/** {@link sendOn} on a fresh connection; with `--wait`, follows the operation it answers with. */
+/** Sends a request on a fresh connection and follows its operation with `--wait`. */
 export const send = <A, E, R, E2 = never, R2 = never>(
   request: (api: Client.V1) => Effect.Effect<A, E, R>,
   follow: Follow<A, E2, R2> = {},
 ) =>
   Effect.flatMap(Client.connect, (api) =>
-    Effect.flatMap(sendOn(api, request), (answer) => followed(api, answer, follow)),
+    Effect.flatMap(call(request(api)), (answer) => followed(api, answer, follow)),
   );
 
 /**

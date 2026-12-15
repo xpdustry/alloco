@@ -65,6 +65,34 @@ export const operationAt = (
   },
 });
 
+export const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
+export const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
+export const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
+export const REPOSITORY = "https://github.com/acme/app";
+
+/** A build as `/v1` sends it. */
+export const buildJson = (overrides: Readonly<Record<string, unknown>> = {}) => ({
+  id: BUILD,
+  projectId: PROJECT,
+  repository: REPOSITORY,
+  ref: "main",
+  context: ".",
+  dockerfile: "Dockerfile",
+  integrationId: null,
+  args: {},
+  commit: null,
+  imageId: null,
+  imageBytes: null,
+  imageAvailable: false,
+  state: "running",
+  error: null,
+  operationId: OPERATION,
+  actor: "system",
+  createdAt: "2026-11-23T10:00:00.000Z",
+  finishedAt: null,
+  ...overrides,
+});
+
 export const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 
 /** A stopped app with no process, as `GET /v1/units/:unitId` reads it. */
@@ -167,7 +195,7 @@ export type Node = ReturnType<typeof node>;
 
 export interface Options {
   /** What stdin holds. */
-  readonly stdin?: string;
+  readonly stdin?: string | Stream.Stream<Uint8Array>;
   /** Where the run prints, for one the test interrupts. */
   readonly printed?: ReturnType<typeof capturing>;
   /** Environment variables besides the node's URL and an agent token. */
@@ -195,7 +223,9 @@ export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options
         args: Effect.succeed([]),
         stderr: into(stderr),
         stdin:
-          options.stdin === undefined ? Stream.empty : Stream.make(encoder.encode(options.stdin)),
+          typeof options.stdin === "string"
+            ? Stream.make(encoder.encode(options.stdin))
+            : (options.stdin ?? Stream.empty),
         stdout: into(stdout),
       }),
     ),
@@ -215,6 +245,7 @@ export const alloco = (argv: ReadonlyArray<string>, fake: Node, options: Options
     Effect.exit,
     Effect.map((exit) => ({
       code: exitCode(exit),
+      sent: fake.sent,
       out: printed.out,
       err: printed.err,
       stdout,

@@ -561,30 +561,27 @@ const withoutSecrets = (variables: ReadonlyArray<Catalog.Variable>) =>
     variable.kind === "secret" ? { ...variable, value: null } : variable,
   );
 
-type Scope =
-  | { readonly projectId: Ids.ProjectId; readonly unitId?: undefined }
-  | { readonly unitId: Ids.UnitId; readonly projectId?: undefined };
+type Scope = { readonly projectId: Ids.ProjectId } | { readonly unitId: Ids.UnitId };
 
-const scopeOf = (scope: {
-  readonly projectId?: Ids.ProjectId | undefined;
-  readonly unitId?: Ids.UnitId | undefined;
-}): Effect.Effect<Scope, Refused> =>
-  scope.projectId !== undefined && scope.unitId === undefined
-    ? Effect.succeed({ projectId: scope.projectId })
-    : scope.unitId !== undefined && scope.projectId === undefined
-      ? Effect.succeed({ unitId: scope.unitId })
-      : Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
+const scopeOf = ({
+  projectId,
+  unitId,
+}: Params<"alloco_variables_list">): Effect.Effect<Scope, Refused> => {
+  if (projectId !== undefined && unitId === undefined) return Effect.succeed({ projectId });
+  if (unitId !== undefined && projectId === undefined) return Effect.succeed({ unitId });
+  return Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
+};
 
-const listVariables = (api: V1, scope: Scope) =>
-  scope.projectId === undefined
-    ? api.catalog.listUnitVariables({ params: { unitId: scope.unitId } })
-    : api.catalog.listProjectVariables({ params: { projectId: scope.projectId } });
+const listVariables = (api: V1, params: Scope) =>
+  "projectId" in params
+    ? api.catalog.listProjectVariables({ params })
+    : api.catalog.listUnitVariables({ params });
 
-const editVariables = (api: V1, scope: Scope, payload: Catalog.VariableEdits) =>
+const editVariables = (api: V1, params: Scope, payload: Catalog.VariableEdits) =>
   Effect.map(
-    scope.projectId === undefined
-      ? api.catalog.editUnitVariables({ params: { unitId: scope.unitId }, payload })
-      : api.catalog.editProjectVariables({ params: { projectId: scope.projectId }, payload }),
+    "projectId" in params
+      ? api.catalog.editProjectVariables({ params, payload })
+      : api.catalog.editUnitVariables({ params, payload }),
     withoutSecrets,
   );
 
@@ -965,10 +962,8 @@ export const layer = (api: V1, origin: string) =>
           })),
         ),
       ),
-    alloco_variables_edit: ({ projectId, unitId, edits }) =>
-      Effect.flatMap(scopeOf({ projectId, unitId }), (resolved) =>
-        change(editVariables(api, resolved, { edits })),
-      ),
+    alloco_variables_edit: ({ edits, ...scope }) =>
+      Effect.flatMap(scopeOf(scope), (resolved) => change(editVariables(api, resolved, { edits }))),
     alloco_ports_edit: ({ unitId, edit }) => change(portsEdit(api, unitId, edit)),
     alloco_domains_edit: ({ unitId, edit }) => domainChange(domainsEdit(api, unitId, edit)),
     alloco_domain_verification_get: ({ orgId }) =>

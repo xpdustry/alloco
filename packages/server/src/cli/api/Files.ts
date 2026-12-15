@@ -14,7 +14,6 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
-import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 import * as Transfers from "./Transfers.ts";
@@ -116,13 +115,11 @@ const fileDownload = Command.make(
           responseMode: "response-only",
         }),
       );
-      if (response.status < 200 || response.status >= 300) {
-        yield* Calls.call(decodeDownload(response));
-        return yield* stop(EXIT.failed, `error: node answered HTTP ${response.status}`);
-      }
-      const bytes = yield* Transfers.save(response, out, at);
-      if (out === Input.STDIN) return;
-      yield* Render.done(`wrote ${Bytes.format(bytes)} to ${out}`, { path: at, out, bytes });
+      yield* Transfers.save(response, out, {
+        decode: decodeDownload,
+        what: at,
+        details: { path: at, out },
+      });
     }),
 ).pipe(Command.withDescription("Download a file of any size from a unit's volumes, streamed"));
 
@@ -182,7 +179,7 @@ const settled = <E, R>(
   request: (api: Client.V1) => Effect.Effect<Backups.OperationAccepted, E, R>,
 ) =>
   Effect.flatMap(Client.connect, (api) =>
-    Effect.flatMap(Calls.sendOn(api, request), (accepted) =>
+    Effect.flatMap(Calls.call(request(api)), (accepted) =>
       Calls.awaitOperation(api, accepted.operationId),
     ),
   );
@@ -305,8 +302,8 @@ const upload = Effect.fn("Files.upload")(function* (
   if (info.type !== "File") return yield* usage(`${local} is not a regular file`);
   const totalBytes = Number(info.size);
   const api = yield* Client.connect;
-  const started = yield* Calls.sendOn(api, (client) =>
-    client.files.createUpload({
+  const started = yield* Calls.call(
+    api.files.createUpload({
       params: { unitId: unit },
       payload: { path: at, totalBytes, ifMatch: base === NEW ? null : base },
     }),
@@ -320,12 +317,12 @@ const upload = Effect.fn("Files.upload")(function* (
         offset,
         Math.min(started.chunkBytes, totalBytes - offset),
       );
-      const progressed = yield* Calls.sendOn(api, (client) =>
-        client.files.appendUploadChunk({ params, query: { offset }, payload: chunk }),
+      const progressed = yield* Calls.call(
+        api.files.appendUploadChunk({ params, query: { offset }, payload: chunk }),
       );
       offset = progressed.offset;
     }
-    return yield* Calls.sendOn(api, (client) => client.files.completeUpload({ params }));
+    return yield* Calls.call(api.files.completeUpload({ params }));
   });
   const abort = Effect.ignore(api.files.abortUpload({ params }));
   const accepted = yield* send.pipe(Effect.onError(() => abort));

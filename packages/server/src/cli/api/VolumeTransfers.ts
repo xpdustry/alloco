@@ -1,6 +1,5 @@
 /** `alloco volume export` and `alloco volume import`: a volume's data as one `.tar.zst`. */
 import { Api, Ids } from "@alloco/contract";
-import { Bytes } from "@alloco/contract/pure";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -12,9 +11,7 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
-import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
-import * as Render from "./Render.ts";
 import * as Transfers from "./Transfers.ts";
 
 const decodeDownload = HttpApiClient.decodeResponse(Api, {
@@ -33,25 +30,18 @@ const exportTo = Effect.fn("VolumeTransfers.exportTo")(function* (
   out: string,
 ) {
   const api = yield* Client.connect;
-  const { operationId, backupId } = yield* Calls.sendOn(api, (client) =>
-    client.backups.backUpVolume({ params: { volumeId: volume }, query: { kind: "export" } }),
+  const { operationId, backupId } = yield* Calls.call(
+    api.backups.backUpVolume({ params: { volumeId: volume }, query: { kind: "export" } }),
   );
   yield* Calls.awaitOperation(api, operationId);
   const response = yield* Calls.call(
     api.backups.downloadBackup({ params: { backupId }, responseMode: "response-only" }),
   );
-  if (response.status < 200 || response.status >= 300) {
-    yield* Calls.call(decodeDownload(response));
-    return yield* stop(EXIT.failed, `error: node answered HTTP ${response.status}`);
-  }
-  const bytes = yield* Transfers.save(response, out, volume, "downloading");
-  if (out === Input.STDIN) return;
-  yield* Render.done(`wrote ${Bytes.format(bytes)} to ${out}`, {
-    volumeId: volume,
-    operationId,
-    backupId,
-    path: out,
-    bytes,
+  yield* Transfers.save(response, out, {
+    decode: decodeDownload,
+    what: volume,
+    shown: "downloading",
+    details: { volumeId: volume, operationId, backupId, path: out },
   });
 });
 
@@ -111,13 +101,11 @@ const importFrom = Effect.fn("VolumeTransfers.importFrom")(function* (
   const api = yield* Client.connect;
   const again = `alloco backup restore ${uploaded.id}${input.keepStopped ? " --keep-stopped" : ""}`;
   const retry = `the archive is kept as ${uploaded.id}; import it again with \`${again}\``;
-  const accepted = yield* Calls.sendOn(
-    api,
-    (v1) =>
-      v1.backups.restoreBackup({
-        params: { backupId: uploaded.id },
-        payload: { keepStopped: input.keepStopped },
-      }),
+  const accepted = yield* Calls.call(
+    api.backups.restoreBackup({
+      params: { backupId: uploaded.id },
+      payload: { keepStopped: input.keepStopped },
+    }),
     { 403: retry, 409: retry, 422: retry, 503: retry },
   );
   if (yield* Calls.waiting) yield* Calls.awaitOperation(api, accepted.operationId, retry);

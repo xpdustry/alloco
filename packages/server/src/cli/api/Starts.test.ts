@@ -1,6 +1,5 @@
 /** `system starts` shows and sets how the node paces its own starts, on the revision it read. */
 import { assert, describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
 import { EXIT } from "./Exit.ts";
@@ -13,10 +12,7 @@ const run = (argv: ReadonlyArray<string>, saved = { ...SETTINGS, revision: 3 }) 
   const fake = node(({ method }) =>
     method === "GET" ? { status: 200, json: SETTINGS } : { status: 200, json: saved },
   );
-  return Effect.map(alloco(["system", "starts", ...argv], fake), (ran) => ({
-    ...ran,
-    calls: Arr.map(fake.sent, ({ method, path, body }) => ({ method, path, body })),
-  }));
+  return alloco(["system", "starts", ...argv], fake);
 };
 
 const READ = { method: "GET", path: PATH, body: undefined };
@@ -39,7 +35,7 @@ describe("cli/api system starts", () => {
     Effect.gen(function* () {
       const slots = yield* run(["set", "--max-concurrent-starts", "8"]);
       assert.strictEqual(slots.code, EXIT.ok);
-      assert.deepStrictEqual(slots.calls, [
+      assert.deepStrictEqual(slots.sent, [
         READ,
         put({ maxConcurrentStarts: 8, readyTimeoutSeconds: 300, revision: 2 }),
       ]);
@@ -53,7 +49,7 @@ describe("cli/api system starts", () => {
         "2",
       ]);
       assert.deepStrictEqual(
-        both.calls[1],
+        both.sent[1],
         put({
           maxConcurrentStarts: 1,
           readyTimeoutSeconds: 3600,
@@ -76,7 +72,7 @@ describe("cli/api system starts", () => {
         const ran = yield* run(argv);
         assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
         assert.isEmpty(
-          ran.calls.filter((one) => one.method === "PUT"),
+          ran.sent.filter((one) => one.method === "PUT"),
           argv.join(" "),
         );
       }

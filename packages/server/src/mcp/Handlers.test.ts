@@ -170,14 +170,10 @@ const over = (
     const results = yield* Stream.runCollect(stream);
     return Arr.map(results, (result) => result.encodedResult);
   });
-  return { sent, handle };
+  const refused = <N extends keyof Tools>(name: N, params: Tool.ParametersEncoded<Tools[N]>) =>
+    handle(name, params).pipe(Effect.flip, Effect.flatMap(refusal));
+  return { sent, handle, refused };
 };
-
-/** One tool call, kept in a table and run against a node later. */
-const calling = <N extends keyof Tools>(name: N, params: Tool.ParametersEncoded<Tools[N]>) => ({
-  name,
-  run: (node: ReturnType<typeof over>) => node.handle(name, params),
-});
 
 const decodeWaited = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -364,9 +360,7 @@ describe("mcp/Handlers", () => {
             detail: "Another build is running on this node. Try again once it finishes.",
           },
         ]);
-        const busy = yield* node
-          .handle("alloco_build_create", { projectId: PROJECT, ...SOURCE })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const busy = yield* node.refused("alloco_build_create", { projectId: PROJECT, ...SOURCE });
         assert.strictEqual(busy.status, 409);
         assert.deepInclude(busy.problem, { code: "build_busy" });
 
@@ -403,9 +397,7 @@ describe("mcp/Handlers", () => {
         assert.deepStrictEqual(read, [BUILT]);
         const page = yield* node.handle("alloco_build_log", { buildId: BUILD, after: 3 });
         assert.deepStrictEqual(page, [log]);
-        const hidden = yield* node
-          .handle("alloco_build_log", { buildId: BUILD })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const hidden = yield* node.refused("alloco_build_log", { buildId: BUILD });
         assert.strictEqual(hidden.status, 404);
         assert.include(hidden.hint, "alloco_overview");
         assert.isFalse(Exit.isSuccess(takes.log({ buildId: BUILD, after: -1 })));
@@ -473,9 +465,11 @@ describe("mcp/Handlers", () => {
             },
           ],
         });
-        const stale = yield* node
-          .handle("alloco_unit_edit", { unitId: UNIT, revision: 3, name: "web" })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const stale = yield* node.refused("alloco_unit_edit", {
+          unitId: UNIT,
+          revision: 3,
+          name: "web",
+        });
         assert.strictEqual(stale.status, 409);
         assert.include(stale.hint, "Read it again");
         assert.include(stale.hint, "review your change before retrying");
@@ -512,9 +506,7 @@ describe("mcp/Handlers", () => {
     it.effect("tells a caller refused the full report that the status stays readable", () =>
       Effect.gen(function* () {
         const node = over({ "GET /v1/node/health": [403, forbidden([NODE_READ], EXTEND_URL)] });
-        const refused = yield* node
-          .handle("alloco_node_health", {})
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const refused = yield* node.refused("alloco_node_health", {});
         assert.strictEqual(refused.status, 403);
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
         assert.include(refused.hint, "alloco_node_status");
@@ -524,9 +516,7 @@ describe("mcp/Handlers", () => {
     it.effect("keeps other refusals of the report as they were", () =>
       Effect.gen(function* () {
         const node = over({});
-        const refused = yield* node
-          .handle("alloco_node_health", {})
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const refused = yield* node.refused("alloco_node_health", {});
         assert.strictEqual(refused.status, 404);
         assert.notInclude(refused.hint, "alloco_node_status");
       }),
@@ -539,9 +529,10 @@ describe("mcp/Handlers", () => {
         const node = over({
           [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden([POWER_WRITE], EXTEND_URL)],
         });
-        const refused = yield* node
-          .handle("alloco_unit_power", { unitId: UNIT, action: "restart" })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const refused = yield* node.refused("alloco_unit_power", {
+          unitId: UNIT,
+          action: "restart",
+        });
         assert.strictEqual(refused.status, 403);
         assert.deepStrictEqual(refused.missing, [POWER_WRITE]);
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
@@ -556,18 +547,17 @@ describe("mcp/Handlers", () => {
 
     it.effect("says no link can help when there is none to hand on", () =>
       Effect.gen(function* () {
-        const ownerLacks = yield* over({ "POST /v1/orgs": [403, forbidden([NODE_WRITE])] })
-          .handle("alloco_org_create", { name: "friends", budget: UNLIMITED })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const ownerLacks = yield* over({ "POST /v1/orgs": [403, forbidden([NODE_WRITE])] }).refused(
+          "alloco_org_create",
+          { name: "friends", budget: UNLIMITED },
+        );
         assert.deepStrictEqual(ownerLacks.missing, [NODE_WRITE]);
         assert.isUndefined(ownerLacks.extendUrl);
         assert.include(ownerLacks.hint, "node:write on node");
         assert.include(ownerLacks.hint, "no link can help");
         const personOnly = yield* over({
           [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],
-        })
-          .handle("alloco_project_create", { orgId: ORG, name: "survival" })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        }).refused("alloco_project_create", { orgId: ORG, name: "survival" });
         assert.include(personOnly.hint, "Only a person signed in");
         assert.include(personOnly.hint, "no link can help");
       }),
@@ -683,9 +673,9 @@ describe("mcp/Handlers", () => {
       Effect.gen(function* () {
         for (const bad of ["console:admin", `node:read:${UNIT}`, "power:write:srv_1", "data"]) {
           const node = over({ "GET /v1/me": [200, ME(TOKEN)] });
-          const refused = yield* node
-            .handle("alloco_token_extend_url", { add: ["console:read", bad] })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
+          const refused = yield* node.refused("alloco_token_extend_url", {
+            add: ["console:read", bad],
+          });
           assert.strictEqual(refused.status, 400, bad);
           assert.include(refused.title, bad);
           assert.deepStrictEqual(node.sent, [], bad);
@@ -699,9 +689,10 @@ describe("mcp/Handlers", () => {
 
     it.effect("asks for a tokenId when it serves on a person's session", () =>
       Effect.gen(function* () {
-        const refused = yield* over({ "GET /v1/me": [200, ME(null)] })
-          .handle("alloco_token_extend_url", { add: ["console:read"] })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const refused = yield* over({ "GET /v1/me": [200, ME(null)] }).refused(
+          "alloco_token_extend_url",
+          { add: ["console:read"] },
+        );
         assert.strictEqual(refused.status, 400);
         assert.include(refused.title, "person's session");
         const problem = yield* encodeJson(refused.problem);
@@ -731,9 +722,7 @@ describe("mcp/Handlers", () => {
           [`GET /v1/units/${UNIT}/variables`, `POST /v1/projects/${PROJECT}/variables`],
         );
         for (const scope of [{}, { unitId: UNIT, projectId: PROJECT }]) {
-          const unscoped = yield* node
-            .handle("alloco_variables_list", scope)
-            .pipe(Effect.flip, Effect.flatMap(refusal));
+          const unscoped = yield* node.refused("alloco_variables_list", scope);
           assert.strictEqual(unscoped.status, 400);
         }
         assert.strictEqual(node.sent.length, 2, "an unscoped call sends nothing");
@@ -765,19 +754,19 @@ describe("mcp/Handlers", () => {
             },
           ],
         });
-        const custom = yield* node
-          .handle("alloco_unit_create", {
-            projectId: PROJECT,
-            name: "web",
-            kind: "app",
-            process: { image: "nginx:1" },
-          })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const custom = yield* node.refused("alloco_unit_create", {
+          projectId: PROJECT,
+          name: "web",
+          kind: "app",
+          process: { image: "nginx:1" },
+        });
         assert.include(custom.hint, "only runs recipe servers");
         assert.include(custom.hint, "alloco_recipes_list");
-        const unallowed = yield* node
-          .handle("alloco_unit_edit", { unitId: UNIT, revision: 3, recipeRevisionId: REVISION })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const unallowed = yield* node.refused("alloco_unit_edit", {
+          unitId: UNIT,
+          revision: 3,
+          recipeRevisionId: REVISION,
+        });
         assert.include(unallowed.hint, "alloco_recipes_list");
         assert.include(unallowed.hint, "Node write");
       }),
@@ -803,16 +792,15 @@ describe("mcp/Handlers", () => {
             { version: '"v3"' },
           ],
         });
-        const unreadable = yield* node
-          .handle("alloco_variables_list", { unitId: UNIT })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const unreadable = yield* node.refused("alloco_variables_list", { unitId: UNIT });
         assert.strictEqual(unreadable.status, 502);
         const detail = yield* encodeJson(unreadable.problem);
         assert.isAtMost(detail.length, 600);
 
-        const huge = yield* node
-          .handle("alloco_files_read", { unitId: UNIT, path: "/data/world.dat" })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const huge = yield* node.refused("alloco_files_read", {
+          unitId: UNIT,
+          path: "/data/world.dat",
+        });
         assert.strictEqual(huge.status, 413);
         const [read] = yield* node.handle("alloco_files_read", {
           unitId: UNIT,
@@ -866,9 +854,28 @@ describe("mcp/Handlers", () => {
       }),
     );
 
+    const policy = { recipesOnly: true, allowedRecipeIds: [RECIPE] };
+    const org = {
+      id: ORG,
+      name: "friends",
+      budget: UNLIMITED,
+      recipePolicy: policy,
+      portRanges: [],
+      revision: 2,
+      createdAt: AT,
+    };
+    const none = { cursor: "boot1:7", operations: [], nextBefore: null };
+    const overview = (integrations: Answer) =>
+      over({
+        "GET /v1/orgs": [200, { cursor: "boot1:7", organisations: [org] }],
+        [`GET /v1/orgs/${ORG}/projects`]: [200, { cursor: "boot1:7", projects: [] }],
+        [`GET /v1/orgs/${ORG}/integrations`]: integrations,
+        "GET /v1/operations?state=needs_attention": [200, none],
+        "GET /v1/operations?state=running": [200, none],
+      });
+
     it.effect("shows each organisation's recipe policy and Cloudflare zones", () =>
       Effect.gen(function* () {
-        const policy = { recipesOnly: true, allowedRecipeIds: [RECIPE] };
         const integration = (id: string, kind: string, address: string) => ({
           id,
           organisationId: ORG,
@@ -882,39 +889,16 @@ describe("mcp/Handlers", () => {
           createdAt: AT,
           updatedAt: AT,
         });
-        const none = { cursor: "boot1:7", operations: [], nextBefore: null };
-        const node = over({
-          "GET /v1/orgs": [
-            200,
-            {
-              cursor: "boot1:7",
-              organisations: [
-                {
-                  id: ORG,
-                  name: "friends",
-                  budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
-                  recipePolicy: policy,
-                  portRanges: [],
-                  revision: 2,
-                  createdAt: AT,
-                },
-              ],
-            },
-          ],
-          [`GET /v1/orgs/${ORG}/projects`]: [200, { cursor: "boot1:7", projects: [] }],
-          [`GET /v1/orgs/${ORG}/integrations`]: [
-            200,
-            {
-              cursor: "boot1:7",
-              integrations: [
-                integration(INTEGRATION, "cloudflare", "example.com"),
-                integration("int_01m83gn9e8ef7bz15dxksj99sw", "git", "https://github.com/acme"),
-              ],
-            },
-          ],
-          "GET /v1/operations?state=needs_attention": [200, none],
-          "GET /v1/operations?state=running": [200, none],
-        });
+        const node = overview([
+          200,
+          {
+            cursor: "boot1:7",
+            integrations: [
+              integration(INTEGRATION, "cloudflare", "example.com"),
+              integration("int_01m83gn9e8ef7bz15dxksj99sw", "git", "https://github.com/acme"),
+            ],
+          },
+        ]);
         const [answered] = yield* node.handle("alloco_overview", {});
         assert.deepNestedInclude(answered, {
           "organisations[0].revision": 2,
@@ -928,41 +912,10 @@ describe("mcp/Handlers", () => {
 
     it.effect("fails when a read errors, and leaves out only what the caller may not read", () =>
       Effect.gen(function* () {
-        const orgs = {
-          cursor: "boot1:7",
-          organisations: [
-            {
-              id: ORG,
-              name: "friends",
-              budget: { cpuMillis: null, memoryMiB: null, diskMiB: null },
-              recipePolicy: { recipesOnly: false, allowedRecipeIds: null },
-              portRanges: [],
-              revision: 2,
-              createdAt: AT,
-            },
-          ],
-        };
-        const none = { cursor: "boot1:7", operations: [], nextBefore: null };
-        const answering = (integrations: Answer) =>
-          over({
-            "GET /v1/orgs": [200, orgs],
-            [`GET /v1/orgs/${ORG}/projects`]: [200, { cursor: "boot1:7", projects: [] }],
-            [`GET /v1/orgs/${ORG}/integrations`]: integrations,
-            "GET /v1/operations?state=needs_attention": [200, none],
-            "GET /v1/operations?state=running": [200, none],
-          });
-        const denied = answering([
-          403,
-          {
-            type: "https://alloco.dev/problems/forbidden",
-            title: "Permission denied",
-            status: 403,
-            missing: [],
-          },
-        ]);
+        const denied = overview([403, forbidden([])]);
         const [answered] = yield* denied.handle("alloco_overview", {});
         assert.deepNestedInclude(answered, { "organisations[0].dnsIntegrations": null });
-        const broken = answering([
+        const broken = overview([
           503,
           {
             type: "https://alloco.dev/problems/unavailable",
@@ -970,9 +923,7 @@ describe("mcp/Handlers", () => {
             status: 503,
           },
         ]);
-        const failed = yield* broken
-          .handle("alloco_overview", {})
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const failed = yield* broken.refused("alloco_overview", {});
         assert.isAtLeast(failed.status, 500);
       }),
     );
@@ -990,15 +941,7 @@ describe("mcp/Handlers", () => {
             200,
             {
               cursor: "boot1:7",
-              organisation: {
-                id: ORG,
-                name: "friends",
-                budget: UNLIMITED,
-                recipePolicy: { recipesOnly: false, allowedRecipeIds: null },
-                portRanges: [range],
-                revision: 5,
-                createdAt: AT,
-              },
+              organisation: { ...org, portRanges: [range], revision: 5 },
             },
           ],
         });
@@ -1010,138 +953,88 @@ describe("mcp/Handlers", () => {
     it.effect("sends each edit's op as its own endpoint and body", () =>
       Effect.gen(function* () {
         const node = over({});
-        const edits = [
-          calling("alloco_project_create", { orgId: ORG, name: "survival" }),
-          calling("alloco_volume_edit", {
-            edit: { op: "create", projectId: PROJECT, name: "world", capBytes: 1024 },
-          }),
-          calling("alloco_volume_edit", {
-            edit: { op: "cap", volumeId: VOLUME, capBytes: 2048, revision: 4 },
-          }),
-          calling("alloco_volume_edit", {
-            edit: { op: "delete", volumeId: VOLUME, deleteBackups: true },
-          }),
-          calling("alloco_ports_edit", {
-            unitId: UNIT,
-            edit: { op: "add", containerPort: 25565, protocol: "tcp" },
-          }),
-          calling("alloco_ports_edit", {
-            unitId: UNIT,
-            edit: { op: "update", portId: PORT, hostPort: null },
-          }),
-          calling("alloco_domains_edit", {
-            unitId: UNIT,
-            edit: { op: "claim", portId: PORT, hostname: "play.example.com" },
-          }),
-          calling("alloco_domains_edit", {
-            unitId: UNIT,
-            edit: { op: "release", domainId: DOMAIN },
-          }),
-          calling("alloco_domains_edit", {
-            unitId: UNIT,
-            edit: {
-              op: "update",
-              domainId: DOMAIN,
-              dnsIntegrationId: INTEGRATION,
-              provisionDns: true,
-              proxied: true,
-            },
-          }),
-          calling("alloco_domains_edit", {
-            unitId: UNIT,
-            edit: {
-              op: "claim",
-              portId: PORT,
-              hostname: "mc.example.com",
-              dnsIntegrationId: INTEGRATION,
-            },
-          }),
-          calling("alloco_files_edit", {
-            unitId: UNIT,
-            edit: { op: "rename", from: "/data/a", to: "/data/b" },
-          }),
-          calling("alloco_files_edit", {
-            unitId: UNIT,
-            edit: {
-              op: "compress",
-              source: "/data/world",
-              archive: "/data/world.tar.gz",
-              replace: false,
-            },
-          }),
-          calling("alloco_backup_delete", { backupId: BACKUP }),
-          calling("alloco_build_cancel", { buildId: BUILD }),
-          calling("alloco_org_create", { name: "friends", budget: UNLIMITED }),
-          calling("alloco_org_budget", {
-            orgId: ORG,
-            ...UNLIMITED,
-            memoryMiB: 2048,
-            revision: 2,
-          }),
-          calling("alloco_port_ranges_set", {
-            orgId: ORG,
-            ranges: [{ fromPort: 25565, toPort: 25570 }],
-            revision: 2,
-          }),
-          calling("alloco_integrations_edit", {
-            orgId: ORG,
-            edit: {
-              op: "create",
-              name: "dns",
-              kind: "cloudflare",
-              address: "example.com",
-              credential: "token",
-            },
-          }),
-          calling("alloco_integrations_edit", {
-            orgId: ORG,
-            edit: { op: "update", integrationId: INTEGRATION, revision: 1, name: "zone" },
-          }),
-          calling("alloco_integrations_edit", {
-            orgId: ORG,
-            edit: { op: "delete", integrationId: INTEGRATION },
-          }),
-          calling("alloco_system_builds_set", BUILD_SETTINGS),
-        ];
-        for (const edit of edits) yield* Effect.flip(edit.run(node));
+        const volumes = "alloco_volume_edit";
+        const ports = "alloco_ports_edit";
+        const domains = "alloco_domains_edit";
+        const files = "alloco_files_edit";
+        const integrations = "alloco_integrations_edit";
+        const org = `/v1/orgs/${ORG}`;
+        const unit = `/v1/units/${UNIT}`;
+        const project = { name: "survival" };
+        const volume = { name: "world", capBytes: 1024 };
+        const cap = { capBytes: 2048, revision: 4 };
+        const port = { containerPort: 25565, protocol: "tcp" } as const;
+        const claim = { portId: PORT, hostname: "play.example.com" };
+        const dns = { dnsIntegrationId: INTEGRATION, provisionDns: true, proxied: true };
+        const rename = { from: "/data/a", to: "/data/b" };
+        const compress = { source: "/data/world", archive: "/data/world.tar.gz", replace: false };
+        const create = { name: "friends", budget: UNLIMITED };
+        const budget = { ...UNLIMITED, memoryMiB: 2048, revision: 2 };
+        const ranges = { ranges: [{ fromPort: 25565, toPort: 25570 }], revision: 2 };
+        const integration = {
+          name: "dns",
+          kind: "cloudflare",
+          address: "example.com",
+          credential: "token",
+        } as const;
+        const update = { revision: 1, name: "zone" };
+
+        yield* node.refused("alloco_project_create", { orgId: ORG, ...project });
+        yield* node.refused(volumes, { edit: { op: "create", projectId: PROJECT, ...volume } });
+        yield* node.refused(volumes, { edit: { op: "cap", volumeId: VOLUME, ...cap } });
+        yield* node.refused(volumes, {
+          edit: { op: "delete", volumeId: VOLUME, deleteBackups: true },
+        });
+        yield* node.refused(ports, { unitId: UNIT, edit: { op: "add", ...port } });
+        yield* node.refused(ports, {
+          unitId: UNIT,
+          edit: { op: "update", portId: PORT, hostPort: null },
+        });
+        yield* node.refused(domains, { unitId: UNIT, edit: { op: "claim", ...claim } });
+        yield* node.refused(domains, { unitId: UNIT, edit: { op: "release", domainId: DOMAIN } });
+        yield* node.refused(domains, {
+          unitId: UNIT,
+          edit: { op: "update", domainId: DOMAIN, ...dns },
+        });
+        yield* node.refused(files, { unitId: UNIT, edit: { op: "rename", ...rename } });
+        yield* node.refused(files, { unitId: UNIT, edit: { op: "compress", ...compress } });
+        yield* node.refused("alloco_backup_delete", { backupId: BACKUP });
+        yield* node.refused("alloco_build_cancel", { buildId: BUILD });
+        yield* node.refused("alloco_org_create", create);
+        yield* node.refused("alloco_org_budget", { orgId: ORG, ...budget });
+        yield* node.refused("alloco_port_ranges_set", { orgId: ORG, ...ranges });
+        yield* node.refused(integrations, { orgId: ORG, edit: { op: "create", ...integration } });
+        yield* node.refused(integrations, {
+          orgId: ORG,
+          edit: { op: "update", integrationId: INTEGRATION, ...update },
+        });
+        yield* node.refused(integrations, {
+          orgId: ORG,
+          edit: { op: "delete", integrationId: INTEGRATION },
+        });
+        yield* node.refused("alloco_system_builds_set", BUILD_SETTINGS);
         assert.deepStrictEqual(
           Arr.map(node.sent, ({ route, body }) => [route, body]),
           [
-            [`POST /v1/orgs/${ORG}/projects`, { name: "survival" }],
-            [`POST /v1/projects/${PROJECT}/volumes`, { name: "world", capBytes: 1024 }],
-            [`PATCH /v1/volumes/${VOLUME}/cap`, { capBytes: 2048, revision: 4 }],
+            [`POST ${org}/projects`, project],
+            [`POST /v1/projects/${PROJECT}/volumes`, volume],
+            [`PATCH /v1/volumes/${VOLUME}/cap`, cap],
             [`DELETE /v1/volumes/${VOLUME}?deleteBackups=true`, undefined],
-            [`POST /v1/units/${UNIT}/ports`, { containerPort: 25565, protocol: "tcp" }],
-            [`PATCH /v1/units/${UNIT}/ports/${PORT}`, { hostPort: null }],
-            [`POST /v1/units/${UNIT}/domains`, { portId: PORT, hostname: "play.example.com" }],
-            [`DELETE /v1/units/${UNIT}/domains/${DOMAIN}`, undefined],
-            [
-              `PATCH /v1/units/${UNIT}/domains/${DOMAIN}`,
-              { dnsIntegrationId: INTEGRATION, provisionDns: true, proxied: true },
-            ],
-            [
-              `POST /v1/units/${UNIT}/domains`,
-              { portId: PORT, hostname: "mc.example.com", dnsIntegrationId: INTEGRATION },
-            ],
-            [`POST /v1/units/${UNIT}/files/rename`, { from: "/data/a", to: "/data/b" }],
-            [
-              `POST /v1/units/${UNIT}/files/compress`,
-              { source: "/data/world", archive: "/data/world.tar.gz", replace: false },
-            ],
+            [`POST ${unit}/ports`, port],
+            [`PATCH ${unit}/ports/${PORT}`, { hostPort: null }],
+            [`POST ${unit}/domains`, claim],
+            [`DELETE ${unit}/domains/${DOMAIN}`, undefined],
+            [`PATCH ${unit}/domains/${DOMAIN}`, dns],
+            [`POST ${unit}/files/rename`, rename],
+            [`POST ${unit}/files/compress`, compress],
             [`DELETE /v1/backups/${BACKUP}`, undefined],
             [`POST /v1/builds/${BUILD}/cancel`, undefined],
-            ["POST /v1/orgs", { name: "friends", budget: UNLIMITED }],
-            [`PUT /v1/orgs/${ORG}/budget`, { ...UNLIMITED, memoryMiB: 2048, revision: 2 }],
-            [
-              `PUT /v1/orgs/${ORG}/port-ranges`,
-              { ranges: [{ fromPort: 25565, toPort: 25570 }], revision: 2 },
-            ],
-            [
-              `POST /v1/orgs/${ORG}/integrations`,
-              { name: "dns", kind: "cloudflare", address: "example.com", credential: "token" },
-            ],
-            [`PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`, { revision: 1, name: "zone" }],
-            [`DELETE /v1/orgs/${ORG}/integrations/${INTEGRATION}`, undefined],
+            ["POST /v1/orgs", create],
+            [`PUT ${org}/budget`, budget],
+            [`PUT ${org}/port-ranges`, ranges],
+            [`POST ${org}/integrations`, integration],
+            [`PATCH ${org}/integrations/${INTEGRATION}`, update],
+            [`DELETE ${org}/integrations/${INTEGRATION}`, undefined],
             ["PUT /v1/system/builds", BUILD_SETTINGS],
           ],
         );
@@ -1173,6 +1066,12 @@ describe("mcp/Handlers", () => {
           },
         });
         assert.deepStrictEqual(added, [{ result: direct }]);
+        assert.deepStrictEqual(named.sent, [
+          {
+            route: `POST ${unit}/domains`,
+            body: { portId: PORT, hostname: "mc.example.com", dnsIntegrationId: INTEGRATION },
+          },
+        ]);
       }),
     );
   });
@@ -1610,9 +1509,10 @@ describe("mcp/Handlers", () => {
           Arr.map(node.sent, ({ route }) => route),
           [`POST /v1/alerts/${ALERT}/acknowledge`, `POST /v1/alerts/${ALERT}/resolve`],
         );
-        const missing = yield* over({})
-          .handle("alloco_alert_update", { alertId: ALERT, action: "resolve" })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const missing = yield* over({}).refused("alloco_alert_update", {
+          alertId: ALERT,
+          action: "resolve",
+        });
         assert.strictEqual(missing.status, 404);
         assert.include(tools.tools.alloco_alert_update.description, "Power write");
       }),
@@ -1642,15 +1542,7 @@ describe("mcp/Handlers", () => {
           {},
         );
         assert.deepNestedInclude(many, { "openAlerts.more": true });
-        const [hidden] = yield* answering([
-          403,
-          {
-            type: "https://alloco.dev/problems/forbidden",
-            title: "Permission denied",
-            status: 403,
-            missing: [],
-          },
-        ]).handle("alloco_overview", {});
+        const [hidden] = yield* answering([403, forbidden([])]).handle("alloco_overview", {});
         assert.deepNestedInclude(hidden, { openAlerts: null });
       }),
     );
@@ -1734,271 +1626,153 @@ describe("mcp/Handlers", () => {
   });
 
   describe("managed files", () => {
-    const managedFile = (
-      overrides: Readonly<Record<string, unknown>> = {},
-    ): Record<string, unknown> => {
-      const content =
-        typeof overrides["content"] === "string"
-          ? overrides["content"]
-          : "rcon.password={{RCON_PASSWORD}}\n";
-      const bytes =
-        typeof overrides["bytes"] === "number"
-          ? overrides["bytes"]
-          : new TextEncoder().encode(content).length;
-      return {
-        id: MANAGED_FILE,
-        unitId: UNIT,
-        target: "/data/server.properties",
-        executable: false,
-        templated: true,
-        content,
-        bytes,
-        large: bytes > 1024 * 1024,
-        revision: 2,
-        createdAt: AT,
-        ...overrides,
-      };
+    const path = `/v1/units/${UNIT}/managed-files`;
+    const create = {
+      target: "/data/server.properties",
+      content: "rcon.password={{RCON_PASSWORD}}\n",
+      templated: true,
     };
-
-    const summaryOf = (file: Record<string, unknown>) => {
-      const { content: _content, ...summary } = file;
-      return summary;
+    const small = {
+      id: MANAGED_FILE,
+      unitId: UNIT,
+      ...create,
+      executable: false,
+      bytes: new TextEncoder().encode(create.content).length,
+      large: false,
+      revision: 2,
+      createdAt: AT,
     };
+    const huge = {
+      ...small,
+      id: OTHER_MANAGED_FILE,
+      target: "/data/huge.conf",
+      templated: false,
+      content: "x".repeat(MAX_TEXT_CHARS + 1),
+      bytes: MAX_TEXT_CHARS + 1,
+    };
+    const summaryOf = ({ content: _content, ...summary }: typeof small) => summary;
 
     it.effect("lists managed files without content, and reads one bounded to MAX_TEXT_CHARS", () =>
       Effect.gen(function* () {
-        const small = managedFile();
-        const hugeContent = "x".repeat(MAX_TEXT_CHARS + 1);
-        const huge = managedFile({
-          id: OTHER_MANAGED_FILE,
-          target: "/data/huge.conf",
-          templated: false,
-          content: hugeContent,
-          bytes: hugeContent.length,
-        });
-        const node = over({
-          [`GET /v1/units/${UNIT}/managed-files`]: [
-            200,
-            { cursor: "boot1:7", files: [small, huge] },
-          ],
-        });
-
+        const node = over({ [`GET ${path}`]: [200, { cursor: "boot1:7", files: [small, huge] }] });
         const [listed] = yield* node.handle("alloco_managed_files_list", { unitId: UNIT });
         assert.deepStrictEqual(listed, { files: [summaryOf(small), summaryOf(huge)] });
-        const listedText = yield* encodeJson(listed);
-        assert.notInclude(listedText, "RCON_PASSWORD");
-        assert.notInclude(listedText, "xxxx");
 
         const [got] = yield* node.handle("alloco_managed_file_get", {
           unitId: UNIT,
           fileId: MANAGED_FILE,
         });
         assert.deepStrictEqual(got, small);
-
-        const tooLarge = yield* node
-          .handle("alloco_managed_file_get", { unitId: UNIT, fileId: OTHER_MANAGED_FILE })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const tooLarge = yield* node.refused("alloco_managed_file_get", {
+          unitId: UNIT,
+          fileId: OTHER_MANAGED_FILE,
+        });
         assert.strictEqual(tooLarge.status, 413);
         assert.include(String(tooLarge.problem["detail"]), String(MAX_TEXT_CHARS));
 
-        const missing = yield* node
-          .handle("alloco_managed_file_get", {
-            unitId: UNIT,
-            fileId: "mfl_01m83gn9e8ef7bz15dxksj99sz",
-          })
-          .pipe(Effect.flip, Effect.flatMap(refusal));
+        const fileId = "mfl_01m83gn9e8ef7bz15dxksj99sz";
+        const missing = yield* node.refused("alloco_managed_file_get", { unitId: UNIT, fileId });
         assert.strictEqual(missing.status, 404);
-        assert.strictEqual(missing.problem["id"], "mfl_01m83gn9e8ef7bz15dxksj99sz");
+        assert.strictEqual(missing.problem["id"], fileId);
       }),
     );
+
+    const managed = "alloco_managed_files_edit";
+    const file = { fileId: MANAGED_FILE, revision: 2 };
+    const post = `POST ${path}`;
+    const patch = `PATCH ${path}/${MANAGED_FILE}`;
+    const remove = `DELETE ${path}/${MANAGED_FILE}?revision=2`;
 
     it.effect(
       "creates, updates, and deletes managed files with deliberate revisions and bounded output",
       () =>
         Effect.gen(function* () {
-          const created = managedFile({ revision: 1 });
-          const hugeContent = "a".repeat(MAX_TEXT_CHARS + 50);
-          const updated = managedFile({
-            executable: true,
-            content: hugeContent,
-            bytes: hugeContent.length,
-            revision: 2,
-          });
+          const created = { ...small, revision: 1 };
+          const updated = { ...small, executable: true, content: huge.content, bytes: huge.bytes };
           const node = over({
-            [`POST /v1/units/${UNIT}/managed-files`]: [201, created],
-            [`PATCH /v1/units/${UNIT}/managed-files/${MANAGED_FILE}`]: [200, updated],
-            [`DELETE /v1/units/${UNIT}/managed-files/${MANAGED_FILE}?revision=2`]: [204, null],
+            [post]: [201, created],
+            [patch]: [200, updated],
+            [remove]: [204, null],
           });
-
-          const added = yield* node.handle("alloco_managed_files_edit", {
+          const added = yield* node.handle(managed, {
             unitId: UNIT,
-            edit: {
-              op: "create",
-              target: "/data/server.properties",
-              content: "rcon.password={{RCON_PASSWORD}}\n",
-              templated: true,
-            },
+            edit: { op: "create", ...create },
           });
           assert.deepStrictEqual(added, [{ result: summaryOf(created) }]);
-
-          const edited = yield* node.handle("alloco_managed_files_edit", {
+          const edited = yield* node.handle(managed, {
             unitId: UNIT,
             edit: { op: "update", fileId: MANAGED_FILE, executable: true, revision: 1 },
           });
           assert.deepStrictEqual(edited, [{ result: summaryOf(updated) }]);
-          const editedText = yield* encodeJson(edited);
-          assert.notInclude(editedText, "aaaa");
 
-          const noop = yield* node
-            .handle("alloco_managed_files_edit", {
-              unitId: UNIT,
-              edit: { op: "update", fileId: MANAGED_FILE, revision: 2 },
-            })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
-          assert.strictEqual(noop.status, 400);
-          assert.strictEqual(node.sent.length, 2, "a no-op update sends nothing");
-
-          const removed = yield* node.handle("alloco_managed_files_edit", {
+          const noop = yield* node.refused(managed, {
             unitId: UNIT,
-            edit: { op: "delete", fileId: MANAGED_FILE, revision: 2 },
+            edit: { op: "update", ...file },
+          });
+          assert.strictEqual(noop.status, 400);
+          const removed = yield* node.handle(managed, {
+            unitId: UNIT,
+            edit: { op: "delete", ...file },
           });
           assert.deepStrictEqual(removed, [{ result: null }]);
-
-          assert.deepStrictEqual(
-            Arr.map(node.sent, ({ route, body }) => [route, body]),
-            [
-              [
-                `POST /v1/units/${UNIT}/managed-files`,
-                {
-                  target: "/data/server.properties",
-                  content: "rcon.password={{RCON_PASSWORD}}\n",
-                  templated: true,
-                },
-              ],
-              [
-                `PATCH /v1/units/${UNIT}/managed-files/${MANAGED_FILE}`,
-                { executable: true, revision: 1 },
-              ],
-              [`DELETE /v1/units/${UNIT}/managed-files/${MANAGED_FILE}?revision=2`, undefined],
-            ],
-          );
-
-          const decodeEdit = Schema.decodeUnknownExit(
-            tools.tools.alloco_managed_files_edit.parametersSchema,
-          );
-          const decodeGet = Schema.decodeUnknownExit(
-            tools.tools.alloco_managed_file_get.parametersSchema,
-          );
-          assert.isTrue(
-            Exit.isFailure(
-              decodeEdit({
-                unitId: UNIT,
-                edit: { op: "update", fileId: MANAGED_FILE, content: "x" },
-              }),
-            ),
-          );
-          assert.isTrue(
-            Exit.isFailure(
-              decodeEdit({ unitId: UNIT, edit: { op: "delete", fileId: MANAGED_FILE } }),
-            ),
-          );
-          assert.isTrue(
-            Exit.isFailure(
-              decodeEdit({
-                unitId: UNIT,
-                edit: { op: "delete", fileId: MANAGED_FILE, revision: 0 },
-              }),
-            ),
-          );
-          assert.isTrue(
-            Exit.isFailure(
-              decodeEdit({
-                unitId: UNIT,
-                edit: { op: "create", target: "", content: "x" },
-              }),
-            ),
-          );
-          assert.isTrue(Exit.isFailure(decodeGet({ unitId: UNIT, fileId: VOLUME })));
+          assert.deepStrictEqual(node.sent, [
+            { route: post, body: create },
+            { route: patch, body: { executable: true, revision: 1 } },
+            { route: remove, body: undefined },
+          ]);
         }),
     );
 
+    it("rejects missing or invalid revisions, empty targets and invalid file IDs", () => {
+      const decode = Schema.decodeUnknownExit(tools.tools[managed].parametersSchema);
+      for (const edit of [
+        { op: "update", fileId: MANAGED_FILE, content: "x" },
+        { op: "delete", fileId: MANAGED_FILE },
+        { op: "delete", fileId: MANAGED_FILE, revision: 0 },
+        { op: "create", target: "", content: "x" },
+      ])
+        assert.isTrue(Exit.isFailure(decode({ unitId: UNIT, edit })));
+      const get = Schema.decodeUnknownExit(tools.tools.alloco_managed_file_get.parametersSchema);
+      assert.isTrue(Exit.isFailure(get({ unitId: UNIT, fileId: VOLUME })));
+    });
+
     it.effect(
-      "guides stale revision conflicts to re-read, and preserves target, template, and permission refusals",
+      "preserves stale revisions, target conflicts, template errors and permission refusals",
       () =>
         Effect.gen(function* () {
-          const configWrite = {
-            kind: "level",
-            category: "config",
-            level: "write",
-            scope: `unit:${UNIT}`,
-          } as const;
-          const configExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=config%3Awrite%3A${UNIT}`;
+          const conflict = (code: string): Answer => [
+            409,
+            {
+              type: "https://alloco.dev/problems/conflict",
+              title: "Request conflicts with the current state",
+              status: 409,
+              code,
+              detail: "The file changed.",
+            },
+          ];
+          const stale = conflict("stale_revision");
           const node = over({
-            [`PATCH /v1/units/${UNIT}/managed-files/${MANAGED_FILE}`]: [
-              409,
-              {
-                type: "https://alloco.dev/problems/conflict",
-                title: "Request conflicts with the current state",
-                status: 409,
-                code: "stale_revision",
-                detail:
-                  "/data/server.properties: The file changed (revision 3, requested 2). Reload and retry.",
-              },
-            ],
-            [`DELETE /v1/units/${UNIT}/managed-files/${MANAGED_FILE}?revision=2`]: [
-              409,
-              {
-                type: "https://alloco.dev/problems/conflict",
-                title: "Request conflicts with the current state",
-                status: 409,
-                code: "stale_revision",
-                detail:
-                  "/data/server.properties: The file changed (revision 3, requested 2). Reload and retry.",
-              },
-            ],
-            [`POST /v1/units/${UNIT}/managed-files`]: [
-              409,
-              {
-                type: "https://alloco.dev/problems/conflict",
-                title: "Request conflicts with the current state",
-                status: 409,
-                code: "managed_file_conflict",
-                detail: "/data/server.properties: Another managed file has this target.",
-              },
-            ],
+            [patch]: stale,
+            [remove]: stale,
+            [post]: conflict("managed_file_conflict"),
           });
-
-          const staleUpdate = yield* node
-            .handle("alloco_managed_files_edit", {
-              unitId: UNIT,
-              edit: { op: "update", fileId: MANAGED_FILE, content: "next", revision: 2 },
-            })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
-          assert.strictEqual(staleUpdate.status, 409);
-          assert.include(staleUpdate.hint, "Read it again");
-          assert.include(staleUpdate.hint, "review your change before retrying");
-
-          const staleDelete = yield* node
-            .handle("alloco_managed_files_edit", {
-              unitId: UNIT,
-              edit: { op: "delete", fileId: MANAGED_FILE, revision: 2 },
-            })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
-          assert.strictEqual(staleDelete.status, 409);
-          assert.include(staleDelete.hint, "Read it again");
-
-          const clash = yield* node
-            .handle("alloco_managed_files_edit", {
-              unitId: UNIT,
-              edit: { op: "create", target: "/data/server.properties", content: "x" },
-            })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
+          for (const edit of [
+            { op: "update", ...file, content: "next" },
+            { op: "delete", ...file },
+          ] as const) {
+            const failed = yield* node.refused(managed, { unitId: UNIT, edit });
+            assert.strictEqual(failed.status, 409);
+            assert.include(failed.hint, "Read it again");
+            assert.include(failed.hint, "review your change before retrying");
+          }
+          const adding = { unitId: UNIT, edit: { op: "create", ...create } } as const;
+          const clash = yield* node.refused(managed, adding);
           assert.strictEqual(clash.status, 409);
           assert.notInclude(clash.hint, "changed since you read it");
           assert.strictEqual(node.sent.length, 3, "no edit is retried automatically");
 
           const badTemplate = yield* over({
-            [`POST /v1/units/${UNIT}/managed-files`]: [
+            [post]: [
               422,
               {
                 type: "https://alloco.dev/problems/validation",
@@ -2008,28 +1782,14 @@ describe("mcp/Handlers", () => {
                 detail: "A {{ is never closed; write {{{{ for a literal {{.",
               },
             ],
-          })
-            .handle("alloco_managed_files_edit", {
-              unitId: UNIT,
-              edit: {
-                op: "create",
-                target: "/data/bad.conf",
-                content: "a={{UNCLOSED",
-                templated: true,
-              },
-            })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
+          }).refused(managed, { unitId: UNIT, edit: { ...adding.edit, content: "a={{UNCLOSED" } });
           assert.strictEqual(badTemplate.status, 422);
           assert.strictEqual(badTemplate.problem["code"], "template_error");
-
+          const configWrite = { ...POWER_WRITE, category: "config" } as const;
+          const configExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=config%3Awrite%3A${UNIT}`;
           const denied = yield* over({
-            [`POST /v1/units/${UNIT}/managed-files`]: [403, forbidden([configWrite], configExtend)],
-          })
-            .handle("alloco_managed_files_edit", {
-              unitId: UNIT,
-              edit: { op: "create", target: "/etc/motd", content: "hi" },
-            })
-            .pipe(Effect.flip, Effect.flatMap(refusal));
+            [post]: [403, forbidden([configWrite], configExtend)],
+          }).refused(managed, adding);
           assert.strictEqual(denied.status, 403);
           assert.deepStrictEqual(denied.missing, [configWrite]);
           assert.strictEqual(denied.extendUrl, configExtend);

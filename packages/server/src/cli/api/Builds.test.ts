@@ -1,55 +1,31 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import { HttpClient, HttpClientResponse } from "effect/http";
-import * as Layer from "effect/Layer";
-import * as Schema from "effect/Schema";
-import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
 import { PollInterval } from "./Calls.ts";
-import * as Commands from "./Commands.ts";
-import { EXIT, run } from "./Exit.ts";
+import { EXIT } from "./Exit.ts";
 import * as Render from "./Render.ts";
-import { capturing, exitCode } from "./TestOutput.ts";
+import {
+  alloco,
+  node,
+  parsed,
+  CURSOR,
+  type Node,
+  buildJson,
+  BUILD,
+  OPERATION,
+  PROJECT,
+  REPOSITORY,
+} from "./TestNode.ts";
+import { capturing } from "./TestOutput.ts";
 
-const ORIGIN = "http://127.0.0.1:4180";
-const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
-const BUILD = "bld_01m83gn9e8ef7bz15dxksj99sv";
-const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
 const INTEGRATION = "int_01m83gn9e8ef7bz15dxksj99sv";
-const REPOSITORY = "https://github.com/acme/app";
-const CURSOR = "boot1:7";
-
-/** A build as `/v1` sends it. */
-const wire = (overrides: Readonly<Record<string, unknown>> = {}) => ({
-  id: BUILD,
-  projectId: PROJECT,
-  repository: REPOSITORY,
-  ref: "main",
-  context: ".",
-  dockerfile: "Dockerfile",
-  integrationId: null,
-  args: {},
-  commit: null,
-  imageId: null,
-  imageBytes: null,
-  imageAvailable: false,
-  state: "running",
-  error: null,
-  operationId: OPERATION,
-  actor: "system",
-  createdAt: "2026-11-23T10:00:00.000Z",
-  finishedAt: null,
-  ...overrides,
-});
-
-const SUCCEEDED = wire({
+const SUCCEEDED = buildJson({
   args: { VERSION: { value: "1", secret: false }, NPM_TOKEN: { value: null, secret: true } },
   commit: "a".repeat(40),
   imageId: `sha256:${"b".repeat(64)}`,
@@ -59,98 +35,12 @@ const SUCCEEDED = wire({
   finishedAt: "2026-11-23T10:05:00.000Z",
 });
 
-interface Sent {
-  readonly method: string;
-  readonly path: string;
-  readonly body: unknown;
-}
-
-interface Answer {
-  readonly status: number;
-  readonly json?: unknown;
-}
-
-const NOT_FOUND: Answer = {
-  status: 404,
-  json: { type: "https://alloco.dev/problems/not-found", title: "Resource not found", status: 404 },
-};
-
-const decoder = new TextDecoder();
-const Json = Schema.fromJsonString(Schema.Unknown);
-const decodeJson = Schema.decodeUnknownEffect(Json);
-const encodeJson = Schema.encodeEffect(Json);
-/** One JSON document a run printed. */
-const parsed = (text: string | undefined) => Effect.orDie(decodeJson(text ?? "null"));
-
-/** A node answering each request from `script`, 404 for anything it leaves out; what was sent. */
-const node = (script: (sent: Sent) => Answer | undefined) => {
-  const sent: Array<Sent> = [];
-  const client = HttpClient.make(
-    Effect.fnUntraced(function* (request, url) {
-      const body = request.body._tag === "Uint8Array" ? decoder.decode(request.body.body) : "";
-      const one: Sent = {
-        method: request.method,
-        path: `${url.pathname}${url.search}`,
-        body: body === "" ? undefined : yield* parsed(body),
-      };
-      sent.push(one);
-      const answer = script(one) ?? NOT_FOUND;
-      const text = answer.json === undefined ? null : yield* Effect.orDie(encodeJson(answer.json));
-      return HttpClientResponse.fromWeb(
-        request,
-        new Response(text, {
-          status: answer.status,
-          headers: { "content-type": "application/json" },
-        }),
-      );
-    }),
+const accepting = () =>
+  node(({ method, path }) =>
+    method === "POST" && path === `/v1/projects/${PROJECT}/builds`
+      ? { status: 202, json: { operationId: OPERATION, buildId: BUILD } }
+      : undefined,
   );
-  return { sent, layer: Layer.succeed(HttpClient.HttpClient, client) };
-};
-
-type Node = ReturnType<typeof node>;
-
-interface Shell {
-  readonly env?: Readonly<Record<string, string>>;
-  readonly interactive?: boolean;
-  readonly stdin?: Stream.Stream<Uint8Array>;
-}
-
-/** `alloco argv` against `fake` as an agent token, printing into `printed`. */
-const running = (
-  argv: ReadonlyArray<string>,
-  fake: Node,
-  printed: ReturnType<typeof capturing>,
-  shell: Shell = {},
-) =>
-  run(Commands.root([]), argv).pipe(
-    Effect.provideService(Console.Console, printed.console),
-    Effect.provideService(Render.Interactive, shell.interactive ?? false),
-    Effect.provide([
-      ConfigProvider.layer(
-        ConfigProvider.fromEnvRecord({
-          HOME: "/nonexistent",
-          ALLOCO_CONFIG_DIR: "/nonexistent/alloco",
-          ALLOCO_URL: ORIGIN,
-          ALLOCO_TOKEN: "agent-secret",
-          ...shell.env,
-        }),
-      ),
-      NodeServices.layer,
-      // After NodeServices, whose own Stdio would otherwise win.
-      Stdio.layerTest(shell.stdin === undefined ? {} : { stdin: shell.stdin }),
-      fake.layer,
-    ]),
-  );
-
-/** One `alloco` run to its end: its exit code and what it printed. */
-const alloco = (argv: ReadonlyArray<string>, fake: Node, shell: Shell = {}) => {
-  const printed = capturing();
-  return running(argv, fake, printed, shell).pipe(
-    Effect.exit,
-    Effect.map((exit) => ({ code: exitCode(exit), out: printed.out, err: printed.err })),
-  );
-};
 
 const CREATE = ["build", "create", "--project", PROJECT, "--repository", REPOSITORY];
 
@@ -159,7 +49,7 @@ describe("cli/api/Builds", () => {
     Effect.gen(function* () {
       const fake = node(({ method, path }) => {
         if (method === "GET" && path === `/v1/projects/${PROJECT}/builds`) {
-          return { status: 200, json: { cursor: CURSOR, builds: [SUCCEEDED, wire()] } };
+          return { status: 200, json: { cursor: CURSOR, builds: [SUCCEEDED, buildJson()] } };
         }
         if (method === "GET" && path === `/v1/builds/${BUILD}`) {
           return { status: 200, json: { cursor: CURSOR, build: SUCCEEDED } };
@@ -188,12 +78,7 @@ describe("cli/api/Builds", () => {
 
   it.effect("starts a build and names the build it runs", () =>
     Effect.gen(function* () {
-      const fake = node(({ method, path }) => {
-        if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
-          return { status: 202, json: { operationId: OPERATION, buildId: BUILD } };
-        }
-        return undefined;
-      });
+      const fake = accepting();
       const started = yield* alloco(
         [
           ...CREATE,
@@ -259,11 +144,7 @@ describe("cli/api/Builds", () => {
 
   it.effect("reads argument values from the environment and from files", () =>
     Effect.gen(function* () {
-      const fake = node(({ method, path }) =>
-        method === "POST" && path === `/v1/projects/${PROJECT}/builds`
-          ? { status: 202, json: { operationId: OPERATION, buildId: BUILD } }
-          : undefined,
-      );
+      const fake = accepting();
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped();
       yield* fs.writeFileString(`${dir}/token`, "from-a-file\n");
@@ -282,8 +163,8 @@ describe("cli/api/Builds", () => {
           `KEY=@${dir}/token`,
         ],
         fake,
-        { env, interactive: true },
-      );
+        { env },
+      ).pipe(Effect.provideService(Render.Interactive, true));
       assert.strictEqual(read.code, EXIT.ok);
       assert.notInclude(read.err.join("\n"), "warning");
       assert.deepStrictEqual(fake.sent.at(-1)?.body, {
@@ -297,13 +178,17 @@ describe("cli/api/Builds", () => {
       });
 
       const inline = [...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN=typed"];
-      const onTerminal = yield* alloco(inline, fake, { interactive: true });
+      const onTerminal = yield* alloco(inline, fake).pipe(
+        Effect.provideService(Render.Interactive, true),
+      );
       assert.strictEqual(onTerminal.code, EXIT.ok);
       assert.include(
         onTerminal.err.join("\n"),
         "warning: --secret-arg NPM_TOKEN=VALUE stays in your shell history",
       );
-      const piped = yield* alloco(inline, fake);
+      const piped = yield* alloco(inline, fake).pipe(
+        Effect.provideService(Render.Interactive, false),
+      );
       assert.deepStrictEqual(piped.err, []);
 
       const sent = fake.sent.length;
@@ -321,11 +206,7 @@ describe("cli/api/Builds", () => {
 
   it.effect("reads at most one byte past the largest value from a file or stdin", () =>
     Effect.gen(function* () {
-      const fake = node(({ method, path }) =>
-        method === "POST" && path === `/v1/projects/${PROJECT}/builds`
-          ? { status: 202, json: { operationId: OPERATION, buildId: BUILD } }
-          : undefined,
-      );
+      const fake = accepting();
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped();
       const largest = "x".repeat(4096);
@@ -360,7 +241,7 @@ describe("cli/api/Builds", () => {
     Effect.gen(function* () {
       const fake = node(({ method, path }) => {
         if (method === "POST" && path === `/v1/builds/${BUILD}/cancel`) {
-          return { status: 200, json: wire() };
+          return { status: 200, json: buildJson() };
         }
         if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
           return {
@@ -382,7 +263,7 @@ describe("cli/api/Builds", () => {
       assert.deepInclude(fake.sent[0], { method: "POST", path: `/v1/builds/${BUILD}/cancel` });
       const json = yield* alloco(["build", "cancel", BUILD, "--json"], fake);
       const printedJson = yield* parsed(json.out.join("\n"));
-      assert.deepStrictEqual(printedJson, wire());
+      assert.deepStrictEqual(printedJson, buildJson());
 
       const busy = yield* alloco([...CREATE, "--ref", "main"], fake);
       assert.strictEqual(busy.code, EXIT.conflict);
@@ -544,7 +425,7 @@ describe("cli/api/Builds", () => {
           get: (target, key) => (key === "log" ? log : Reflect.get(target, key, target)),
         });
         following = yield* Effect.forkChild(
-          running(["build", "log", BUILD, "--follow"], fake, { ...printed, console }),
+          alloco(["build", "log", BUILD, "--follow"], fake, { printed: { ...printed, console } }),
         );
         yield* Fiber.await(following);
         assert.deepStrictEqual(printed.out, [LINES[0]]);

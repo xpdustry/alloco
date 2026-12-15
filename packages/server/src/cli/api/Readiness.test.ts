@@ -3,7 +3,6 @@
  * its run is ready.
  */
 import { assert, describe, it } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -57,9 +56,6 @@ const unitWith = (
     },
   };
 };
-
-const calls = (fake: ReturnType<typeof node>) =>
-  Arr.map(fake.sent, ({ method, path, body }) => ({ method, path, body }));
 
 /** A node holding `unit`: it answers reads with it and writes with the unit one revision on. */
 const holding = (unit: unknown) =>
@@ -142,10 +138,7 @@ describe("cli/api unit create --ready", () => {
       status: 201,
       json: { unit: unitJson(1), operationId: null },
     }));
-    return Effect.map(
-      alloco(["unit", "create", "--project", PROJECT, "-", ...argv], fake, { stdin: file }),
-      (ran) => ({ ...ran, calls: calls(fake) }),
-    );
+    return alloco(["unit", "create", "--project", PROJECT, "-", ...argv], fake, { stdin: file });
   };
   const FILE = `{ "name": "web", "kind": "app", "process": { "image": "nginx:1.29" } }`;
   const body = (process: unknown) => ({
@@ -158,14 +151,14 @@ describe("cli/api unit create --ready", () => {
     Effect.gen(function* () {
       const plain = yield* create(["--ready", "http:8080/health=204"], FILE);
       assert.strictEqual(plain.code, EXIT.ok);
-      assert.deepStrictEqual(plain.calls, [
+      assert.deepStrictEqual(plain.sent, [
         body({
           image: "nginx:1.29",
           readiness: { type: "http", port: 8080, path: "/health", expectedStatus: 204 },
         }),
       ]);
       const timed = yield* create(["--ready", "tcp:8080", "--ready-timeout", "10m"], FILE);
-      assert.deepStrictEqual(timed.calls, [
+      assert.deepStrictEqual(timed.sent, [
         body({
           image: "nginx:1.29",
           readiness: { type: "tcp", port: 8080, timeoutSeconds: 600 },
@@ -179,18 +172,18 @@ describe("cli/api unit create --ready", () => {
       const file = `{ "name": "web", "kind": "app", "process": { "image": "nginx:1.29",
         "readiness": { "type": "tcp", "port": 80, "intervalSeconds": 5 } } }`;
       const timeout = yield* create(["--ready-timeout", "90s"], file);
-      assert.deepStrictEqual(timeout.calls, [
+      assert.deepStrictEqual(timeout.sent, [
         body({
           image: "nginx:1.29",
           readiness: { type: "tcp", port: 80, intervalSeconds: 5, timeoutSeconds: 90 },
         }),
       ]);
       const replaced = yield* create(["--ready", "docker"], file);
-      assert.deepStrictEqual(replaced.calls, [
+      assert.deepStrictEqual(replaced.sent, [
         body({ image: "nginx:1.29", readiness: { type: "docker" } }),
       ]);
       const untouched = yield* create([], file);
-      assert.deepStrictEqual(untouched.calls, [
+      assert.deepStrictEqual(untouched.sent, [
         body({
           image: "nginx:1.29",
           readiness: { type: "tcp", port: 80, intervalSeconds: 5 },
@@ -212,7 +205,7 @@ describe("cli/api unit create --ready", () => {
       ]) {
         const ran = yield* create(argv, FILE);
         assert.strictEqual(ran.code, EXIT.invalid, argv.join(" "));
-        assert.isEmpty(ran.calls, argv.join(" "));
+        assert.isEmpty(ran.sent, argv.join(" "));
       }
     }),
   );
@@ -221,10 +214,7 @@ describe("cli/api unit create --ready", () => {
 describe("cli/api unit edit --ready", () => {
   const edit = (unit: unknown, argv: ReadonlyArray<string>, stdin?: string) => {
     const fake = holding(unit);
-    return Effect.map(
-      alloco(["unit", "edit", UNIT, ...argv], fake, stdin === undefined ? {} : { stdin }),
-      (ran) => ({ ...ran, calls: calls(fake) }),
-    );
+    return alloco(["unit", "edit", UNIT, ...argv], fake, stdin === undefined ? {} : { stdin });
   };
   const READ = { method: "GET", path: PATH, body: undefined };
   const patch = (body: unknown) => ({ method: "PATCH", path: PATH, body });
@@ -237,7 +227,7 @@ describe("cli/api unit edit --ready", () => {
     Effect.gen(function* () {
       const ran = yield* edit(saved, ["--ready", "tcp:25565"]);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.deepStrictEqual(ran.calls, [
+      assert.deepStrictEqual(ran.sent, [
         READ,
         patch({ revision: 4, process: { readiness: { type: "tcp", port: 25_565 } } }),
       ]);
@@ -247,7 +237,7 @@ describe("cli/api unit edit --ready", () => {
   it.effect("changes only the timeout of the check the server has", () =>
     Effect.gen(function* () {
       const ran = yield* edit(saved, ["--ready-timeout", "5m"]);
-      assert.deepStrictEqual(ran.calls, [
+      assert.deepStrictEqual(ran.sent, [
         READ,
         patch({
           revision: 4,
@@ -261,7 +251,7 @@ describe("cli/api unit edit --ready", () => {
         "5m",
       ]);
       assert.strictEqual(none.code, EXIT.invalid);
-      assert.deepStrictEqual(none.calls, [READ]);
+      assert.deepStrictEqual(none.sent, [READ]);
     }),
   );
 
@@ -272,7 +262,7 @@ describe("cli/api unit edit --ready", () => {
         ["-", "--ready", "docker", "--revision", "3"],
         `{ "process": { "cmd": ["serve"] } }`,
       );
-      assert.deepStrictEqual(both.calls, [
+      assert.deepStrictEqual(both.sent, [
         patch({ revision: 3, process: { cmd: ["serve"], readiness: { type: "docker" } } }),
       ]);
       const reset = yield* edit(
@@ -280,7 +270,7 @@ describe("cli/api unit edit --ready", () => {
         ["-", "--revision", "3"],
         `{ "process": { "readiness": null } }`,
       );
-      assert.deepStrictEqual(reset.calls, [patch({ revision: 3, process: { readiness: null } })]);
+      assert.deepStrictEqual(reset.sent, [patch({ revision: 3, process: { readiness: null } })]);
     }),
   );
 
