@@ -1082,3 +1082,20 @@ test("the sidebar follows horizontal swipes and lets its list scroll vertically 
     await session.detach();
   }
 });
+
+test("the panel offers a standalone install from a deep link @phone", async ({ page }) => {
+  await page.goto("/node/system");
+  const session = await page.context().newCDPSession(page);
+  try {
+    const { errors, data } = await session.send("Page.getAppManifest");
+    expect(errors).toEqual([]);
+    expect(JSON.parse(data ?? "{}")).toMatchObject({
+      display: "standalone",
+      start_url: "/",
+      scope: "/",
+    });
+    expect((await session.send("Page.getInstallabilityErrors")).installabilityErrors).toEqual([]);
+  } finally {
+    await session.detach();
+  }
+});
