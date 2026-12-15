@@ -734,7 +734,10 @@ test("saves a server's mount directly and restarts it to apply", async ({ page }
   await openPaper(page);
   await tab(page, "Volumes");
   const needed = page.getByRole("button", { name: "Restart needed Review", exact: true });
-  const readOnly = page.getByRole("list", { name: "Volumes" }).getByText("Read-only");
+  const readOnly = page
+    .getByRole("list", { name: "Volumes" })
+    .getByText("Read-only")
+    .filter({ visible: true });
   const flip = async (item: string, save: string) => {
     await page.getByRole("button", { name: "Actions for world", exact: true }).click();
     await page.getByRole("menuitem", { name: item }).click();
@@ -775,9 +778,18 @@ test(
       await page.getByRole("menuitem", { name: /^Include managed files in backups/u }).click();
     };
     const confirm = page.getByRole("alertdialog", { name: "Include managed files in backups?" });
-    await expect(
-      page.getByRole("button", { name: "Actions for world", exact: true }),
-    ).toBeVisible();
+    // Narrow rows tuck the note behind their details: open them so hidden means off.
+    const reveal = async () => {
+      await expect(
+        page.getByRole("button", { name: "Actions for world", exact: true }),
+      ).toBeVisible();
+      if (!compact(page)) return;
+      const details = page.getByRole("button", { name: "Details for world", exact: true });
+      if ((await details.getAttribute("aria-expanded")) !== "true") await details.click();
+      await expect(details).toHaveAttribute("aria-expanded", "true");
+      await expect(page.getByRole("combobox", { name: "Backup policy for world" })).toBeVisible();
+    };
+    await reveal();
     // Each width runs on the same node: start from off, which asks nothing.
     if (await badge.isVisible()) {
       await setting();
@@ -801,6 +813,7 @@ test(
     await expect(marked).toHaveCount(before + 1, { timeout: 20_000 });
     // Turning it off asks nothing and leaves the backups it took marked.
     await tab(page, "Volumes");
+    await reveal();
     await page.route(
       "**/v1/volumes/*/backup-policy",
       async (route) => {

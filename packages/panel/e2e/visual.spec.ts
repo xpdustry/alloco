@@ -193,20 +193,56 @@ test("opens Advanced across the full width of the build dialog @mobile", async (
   await expect(dialog).toHaveCount(0);
 });
 
-test("keeps disk usage separate from the backup picker on narrow volume rows @mobile", async ({
+/** The seeded `world` volume's row in a project's volume list, and its compact disclosure. */
+const worldRow = (page: Page, name = "world") => {
+  const row = page
+    .getByRole("list", { name: "Volumes" })
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name: `Actions for ${name}`, exact: true }) });
+  return { row, details: row.getByRole("button", { name: `Details for ${name}`, exact: true }) };
+};
+
+test("gives storage, mount and backup policy their own lines on narrow volumes @mobile", async ({
   page,
   isMobile,
 }) => {
   const { projectPath } = await seededPlaces(page);
   await page.setViewportSize({ width: isMobile ? 320 : 820, height: 840 });
   await page.goto(`${projectPath}/volumes`);
-  const row = page
-    .getByRole("list", { name: "Volumes" })
-    .getByRole("listitem")
-    .filter({ has: page.getByRole("meter", { name: "Disk used by world" }) });
+  const { row, details } = worldRow(page);
   const meter = row.getByRole("meter");
   const policy = row.getByRole("combobox", { name: "Backup policy for world" });
+  const mount = row.getByRole("button", { name: "Copy mount path" });
   const actions = row.getByRole("button", { name: "Actions for world" });
+  // Collapsed: the title, reading and actions stay; the policy, its note and the mount wait.
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(meter).toBeVisible();
+  await expect(actions).toBeVisible();
+  await expect(policy).toBeHidden();
+  await expect(mount).toBeHidden();
+  await waitUntilSettled(page);
+  const collapsed = await boxOf(row);
+  const title = await boxOf(details);
+  expect(title.y + title.height).toBeLessThanOrEqual((await boxOf(meter)).y);
+  // Copying is still available without opening the details.
+  await actions.click();
+  await expect(page.getByRole("menuitem", { name: "Copy volume name" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(actions).toBeFocused();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  // Clicking anywhere on the reading opens the same disclosure, even at the edges.
+  const disk = await boxOf(meter);
+  await page.mouse.click(disk.x + disk.width / 2, disk.y + disk.height / 2);
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await waitUntilSettled(page);
+  const expanded = await boxOf(row);
+  await page.mouse.click(expanded.x + 3, expanded.y + expanded.height - 4);
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await waitUntilSettled(page);
+  // The name itself opens the details.
+  await details.getByText("world", { exact: true }).click();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await expect(mount).toBeVisible();
   await expect(policy).toBeEnabled();
   await waitUntilSettled(page);
   const bar = await boxOf(meter);
@@ -220,6 +256,205 @@ test("keeps disk usage separate from the backup picker on narrow volume rows @mo
   await expect(page.getByRole("menuitem", { name: "Change disk limit…" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(actions).toBeFocused();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+
+  const original = await boxOf(row);
+  const server = "minecraft-survival-production";
+  const path = "/data/servers/minecraft/overworld";
+  await page.route("**/v1/projects/*/volumes", async (route) => {
+    const response = await route.fetch();
+    const data = (await response.json()) as Schemas["VolumeList"];
+    const volume = data.volumes.find((v) => v.name === "world");
+    if (!volume) throw new Error("Missing world volume");
+    volume.name = "mine-survival-production-data";
+    volume.mounters = volume.mounters.map((m) => ({ ...m, unitName: server, target: path }));
+    await route.fulfill({ response, json: data });
+  });
+  await page.reload();
+  const long = worldRow(page, "mine-survival-production-data");
+  const longRow = long.row;
+  await expect(long.details).toHaveAttribute("aria-expanded", "false");
+  await waitUntilSettled(page);
+  // A long name stays on one line, collapsed or not.
+  expect((await boxOf(longRow)).height).toBeCloseTo(collapsed.height, 0);
+  await long.details.click();
+  await expect(long.details).toHaveAttribute("aria-expanded", "true");
+  const copyServer = longRow.getByRole("button", { name: "Copy server name" });
+  const copyPath = longRow.getByRole("button", { name: "Copy mount path" });
+  await expect(copyServer.getByText("Mounted on", { exact: true })).toBeVisible();
+  await expect(copyPath.getByText("Mount path", { exact: true })).toBeVisible();
+  await waitUntilSettled(page);
+  expect((await boxOf(longRow)).height).toBeCloseTo(original.height, 0);
+  expect(await longRow.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  const nameBox = await boxOf(long.details);
+  const serverBox = await boxOf(copyServer);
+  const pathBox = await boxOf(copyPath);
+  const meterBox = await boxOf(longRow.getByRole("meter"));
+  const policyBox = await boxOf(longRow.getByRole("combobox"));
+  expect(nameBox.y + nameBox.height).toBeLessThanOrEqual(meterBox.y);
+  expect(serverBox.y).toBeGreaterThanOrEqual(meterBox.y + meterBox.height);
+  expect(serverBox.y + serverBox.height).toBeLessThanOrEqual(pathBox.y);
+  expect(pathBox.y + pathBox.height).toBeLessThanOrEqual(policyBox.y);
+  for (const box of [serverBox, pathBox]) {
+    expect(box.width).toBeGreaterThanOrEqual(meterBox.width);
+    if (isMobile) expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+  await copyServer.click({ position: { x: serverBox.width - 3, y: serverBox.height / 2 } });
+  await expect.poll(clipboard).toBe(server);
+  await copyPath.getByText(path, { exact: true }).click();
+  await expect.poll(clipboard).toBe(path);
+  await expect(page.getByRole("dialog", { name: /^Mounts for/u })).toHaveCount(0);
+  await expect(page.getByRole("tooltip")).toHaveCount(0);
+  await expect(long.details).toHaveAttribute("aria-expanded", "true");
+});
+
+test("toggles a compact volume's details by keyboard and shows the wide grid once it fits @mobile", async ({
+  page,
+  isMobile,
+}) => {
+  const { projectPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: isMobile ? 320 : 820, height: 840 });
+  await page.goto(`${projectPath}/volumes`);
+  const { row, details } = worldRow(page);
+  const policy = row.getByRole("combobox", { name: "Backup policy for world" });
+  const mount = row.getByRole("button", { name: "Copy mount path" });
+  const scheduled = row.getByRole("img", { name: "Backups scheduled" });
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(scheduled).toBeVisible();
+  await expect(details).toHaveAccessibleDescription("Backups scheduled");
+  await details.focus();
+  await page.keyboard.press("Enter");
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  await expect(details).toBeFocused();
+  await expect(policy).toBeVisible();
+  await expect(mount).toBeVisible();
+  await page.keyboard.press("Space");
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(details).toBeFocused();
+  await expect(policy).toBeHidden();
+  await expect(mount).toBeHidden();
+
+  // The wide grid shows every column without a disclosure, collapsed or not.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(details).toBeHidden();
+  await expect(scheduled).toBeHidden();
+  await expect(policy).toBeVisible();
+  await expect(row.getByRole("link", { name: "paper" })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Copy mount path" })).toBeVisible();
+  await expect(row.getByRole("button", { name: "Copy volume name" })).toBeVisible();
+  await row.getByRole("button", { name: "Actions for world" }).click();
+  await expect(page.getByRole("menuitem", { name: "Change disk limit…" })).toBeVisible();
+  await page.keyboard.press("Escape");
+
+  // Without a policy, the compact title has no schedule mark.
+  await page.route("**/v1/projects/*/volumes", async (route) => {
+    const response = await route.fetch();
+    const data = (await response.json()) as Schemas["VolumeList"];
+    for (const volume of data.volumes) volume.backupPolicyId = null;
+    await route.fulfill({ response, json: data });
+  });
+  await page.setViewportSize({ width: isMobile ? 320 : 820, height: 840 });
+  await page.reload();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(row.getByRole("meter")).toBeVisible();
+  await expect(scheduled).toHaveCount(0);
+});
+
+test.describe("Volume policy on touch screens", () => {
+  test.use({ hasTouch: true });
+  test("aligns the managed policy without stealing taps from the mount @mobile", async ({
+    page,
+    isMobile,
+  }) => {
+    const { projectPath } = await seededPlaces(page);
+    await page.setViewportSize({ width: isMobile ? 320 : 820, height: 840 });
+    await page.route("**/v1/projects/*/volumes", async (route) => {
+      const response = await route.fetch();
+      const data = (await response.json()) as Schemas["VolumeList"];
+      for (const volume of data.volumes) volume.includeManagedFiles = true;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto(projectPath + "/volumes");
+    const { row, details } = worldRow(page);
+    const picker = row.getByRole("combobox", { name: "Backup policy for world" });
+    const label = row.getByText("Backup policy", { exact: true });
+    const note = row.getByText("Managed files in backups");
+    await expect(details).toHaveAttribute("aria-expanded", "false");
+    await expect(note).toBeHidden();
+    const meter = await boxOf(row.getByRole("meter"));
+    await page.touchscreen.tap(meter.x + 4, meter.y + meter.height / 2);
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(picker).toBeEnabled();
+    await expect(note).toBeVisible();
+    await waitUntilSettled(page);
+    const field = await boxOf(picker);
+    const caption = await boxOf(label);
+    expect.soft(caption.y + caption.height / 2).toBeCloseTo(field.y + field.height / 2, 0);
+    expect.soft((await boxOf(note)).x).toBeCloseTo(field.x, 0);
+    await expect.soft(picker).toHaveCSS("font-size", "14px");
+    const mount = row.getByRole("button", { name: "Copy mount path" });
+    const bounds = await boxOf(mount);
+    await page.context().grantPermissions(["clipboard-write"]);
+    const x = field.x + field.width / 2;
+    await page.touchscreen.tap(x, bounds.y + bounds.height - 1);
+    await expect(mount).toHaveAttribute("data-copied", "");
+    await expect(page.getByRole("dialog", { name: /^Mounts for/u })).toHaveCount(0);
+    await page.touchscreen.tap(x, field.y + field.height / 2 - 21);
+    await expect(page.getByRole("listbox")).toBeVisible();
+  });
+});
+
+test("retrying a partial scan keeps the volume controls in place @mobile", async ({ page }) => {
+  const { projectPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 320, height: 640 });
+  let partial = true;
+  await page.route("**/v1/volumes/*/usage", async (route) => {
+    const response = await route.fetch();
+    const data = (await response.json()) as Schemas["VolumeUsageSnapshot"];
+    if (partial) data.usage.unmeasured = { reason: "time", path: "region" };
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto(projectPath + "/volumes");
+  const { row, details } = worldRow(page);
+  const retry = row.getByRole("button", { name: "Retry disk usage for world" });
+  const picker = row.getByRole("combobox", { name: "Backup policy for world" });
+  const actions = row.getByRole("button", { name: "Actions for world", exact: true });
+  // Collapsed, the retry still shows and answers without opening the details.
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(retry).toBeVisible();
+  await expect(picker).toBeHidden();
+  await waitUntilSettled(page);
+  const target = await boxOf(retry);
+  expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44);
+  await expect.soft(retry).toHaveCSS("text-align", "right");
+  const menu = await boxOf(actions);
+  const retried = page.waitForResponse((r) => r.url().endsWith("/usage"));
+  await retry.click();
+  await retried;
+  await expect(retry).toBeEnabled();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  expect(await boxOf(actions)).toEqual(menu);
+  await actions.click();
+  await page.getByRole("menuitem", { name: "Change disk limit…" }).click();
+  const dialog = page.getByRole("dialog", { name: "Disk limit for world" });
+  const inDialog = dialog.getByRole("button", { name: "Retry disk usage for world" });
+  await expect(inDialog).toBeVisible();
+  const box = await boxOf(inDialog);
+  expect.soft(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toBeHidden();
+  await details.click();
+  await expect(picker).toBeVisible();
+  await waitUntilSettled(page);
+  const before = await boxOf(picker);
+  partial = false;
+  await retry.click({ position: { x: target.width - 3, y: target.height - 3 } });
+  await expect(retry).toBeHidden();
+  await expect(row.getByRole("meter", { name: "Disk used by world" })).toBeVisible();
+  await expect(details).toHaveAttribute("aria-expanded", "true");
+  expect((await boxOf(picker)).y).toBeCloseTo(before.y, 0);
 });
 
 test("collapsed navigation links reach both sides of the rail @mobile", async ({ page }) => {

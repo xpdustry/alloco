@@ -153,7 +153,7 @@ export function CopyField({
   );
 }
 
-/** Display a short label when needed, but always copy the entire value. `hint` is its tooltip's. */
+/** Display a short label when needed, but always copy the entire value. Pass `hint={false}` to skip the tooltip. */
 export function CopyableValue({
   text,
   what,
@@ -177,13 +177,10 @@ export function CopyableValue({
     window.getSelection()?.selectAllChildren(value.current);
   });
   const valueId = useId();
+  const tip = hint ?? (truncate && text.length <= 256 ? text : `Copy ${inSentence(what)}`);
   return (
     <Tooltip
-      content={
-        copied
-          ? "Copied"
-          : (hint ?? (truncate && text.length <= 256 ? text : `Copy ${inSentence(what)}`))
-      }
+      content={hint === false ? null : copied ? "Copied" : tip}
       className="max-w-full min-w-0"
     >
       <button

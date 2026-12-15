@@ -529,6 +529,9 @@
 @utility grid-cols-new-port {
   grid-template-columns: auto minmax(0, 1fr) auto;
 }
+@utility grid-cols-volume-detail {
+  grid-template-columns: 6rem minmax(0, 1fr);
+}
 @utility grid-cols-volume-phone {
   grid-template-columns: minmax(0, 1fr) 2rem;
 }

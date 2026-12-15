@@ -1,5 +1,7 @@
+import { Collapsible } from "@base-ui/react/collapsible";
 import { useQuery } from "@tanstack/react-query";
-import { useState, type ReactNode } from "react";
+import { CalendarClock } from "lucide-react";
+import { useId, useRef, useState, type ReactNode } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -13,12 +15,15 @@ import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { copy, CopyableValue } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { followGrowth } from "../ui/followGrowth.ts";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
+import { useDisplayed } from "../ui/useDisplayed.ts";
 import { volumeRows } from "./mounts.ts";
 import { VolumeMount } from "./VolumeMount.tsx";
 import { VolumeUsage } from "./VolumeUsage.tsx";
@@ -151,17 +156,18 @@ const listEntries = (
 
 function VolumeActions({
   org,
+  compact,
   unitUpdate,
   onResize,
   ...props
-}: RowProps & { readonly org: string }) {
+}: RowProps & { readonly org: string; readonly compact: boolean }) {
   const { volume } = props;
   const gates = useRowGates(volume, props.server);
   const backUp = useBackUpVolume();
   const replace = allOf([unitUpdate, gates.update]);
   const managedFiles = useManagedFilesSetting(volume);
   const transfers = useVolumeTransfers(volume);
-  const entries: ReadonlyArray<MenuEntry> = [
+  const entries: MenuEntry[] = [
     backUpEntry(gates.backUp, backUp.isPending, () => backUp.mutate(volume.id)),
     ...transfers.entries,
     { ...managedFiles.entry, group: "settings" },
@@ -175,69 +181,127 @@ function VolumeActions({
     },
     ...listEntries(org, props, { ...gates, replace }),
   ];
+  if (compact) {
+    entries.unshift({
+      key: "copy-name",
+      label: "Copy volume name",
+      icon: "copy",
+      onSelect: () => void copy(volume.name, "Volume name", () => undefined),
+    });
+  }
   return (
     <span className="flex items-center gap-1">
       <span role="status" className="sr-only">
         {backUp.isPending ? `Starting backup of ${volume.name}` : ""}
         {transfers.exporting ? `Exporting ${volume.name}` : ""}
       </span>
-      <Menu toolbar label={`Actions for ${volume.name}`} align="end" entries={entries} />
+      <Menu
+        toolbar
+        className="@max-2xl:relative @max-2xl:z-2"
+        label={`Actions for ${volume.name}`}
+        align="end"
+        entries={entries}
+      />
       {managedFiles.dialog}
       {transfers.dialog}
     </span>
   );
 }
 
+function VolumeTrigger({ volume }: { readonly volume: Volume }) {
+  const schedule = useId();
+  const scheduled = volume.backupPolicyId !== null;
+  return (
+    <Collapsible.Trigger
+      aria-label={`Details for ${volume.name}`}
+      aria-describedby={scheduled ? schedule : undefined}
+      className="group flex min-h-12 min-w-0 cursor-pointer items-center gap-2 text-left outline-none after:absolute after:inset-0 after:z-1 hover:after:bg-foreground/4 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+    >
+      <Icon name="disk" className="text-muted-foreground" />
+      <span className="relative z-2 truncate font-mono text-sm font-semibold">{volume.name}</span>
+      {scheduled ? (
+        <Tooltip content="Backups scheduled" className="relative z-2">
+          <span id={schedule} role="img" aria-label="Backups scheduled">
+            <CalendarClock aria-hidden className="size-4 text-brand" />
+          </span>
+        </Tooltip>
+      ) : null}
+      <Icon
+        name="chevronDown"
+        className="ml-auto text-muted-foreground transition-transform duration-200 group-data-[panel-open]:rotate-180 motion-reduce:transition-none"
+      />
+    </Collapsible.Trigger>
+  );
+}
+
 function VolumeRow({
   org,
   mounter,
+  compact,
   ...props
 }: RowProps & {
   readonly org: string;
   readonly mounter: Schemas["VolumeMounter"] | undefined;
+  readonly compact: boolean;
 }) {
   const { volume, server } = props;
+  const row = useRef<HTMLLIElement>(null);
   const usage = useQuery(volumeUsageQuery(volume.id));
+  const mount = (
+    <VolumeMount
+      compact={compact}
+      org={org}
+      volume={volume}
+      mount={mounter}
+      showServer={server === undefined}
+    />
+  );
+  const policy = (
+    <div className="grid min-w-0 grid-cols-1 items-center gap-x-3 gap-y-1 @max-2xl:grid-cols-volume-detail">
+      {compact ? <span className="text-sm text-muted-foreground">Backup policy</span> : null}
+      <PolicyPicker org={org} volume={volume} />
+      {volume.includeManagedFiles ? (
+        <span className="truncate text-2xs text-warning-foreground @max-2xl:col-start-2">
+          Managed files in backups
+        </span>
+      ) : null}
+    </div>
+  );
+  // Keep the action dialogs mounted when a resize switches the list between layouts.
   return (
-    <li className="grid grid-cols-volume-phone items-center gap-x-3 px-3 py-2 text-xs transition-colors hover:bg-accent/30 max-md:px-4 max-md:pt-0 max-md:pb-3 @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @4xl:gap-x-5">
-      <div className="flex min-h-11 min-w-0 flex-wrap items-center gap-x-4 @2xl:contents @max-2xl:any-pointer-coarse:gap-y-1">
-        <div className="max-w-full min-w-0 @max-2xl:mr-auto">
-          <div className="flex min-w-0 items-center gap-2">
-            <Icon
-              name="disk"
-              className="size-3.5 shrink-0 text-muted-foreground max-md:size-4 @2xl:hidden"
-            />
-            <CopyableValue
-              className="max-md:min-h-10 max-md:font-semibold @max-2xl:any-pointer-coarse:min-h-11"
-              what="Volume name"
-              text={volume.name}
-              truncate
-            />
-          </div>
-          {volume.includeManagedFiles ? (
-            <span className="block text-2xs text-warning-foreground">Managed files in backups</span>
-          ) : null}
-        </div>
-        <div className="max-w-full min-w-0">
-          <VolumeMount
-            org={org}
-            volume={volume}
-            mount={mounter}
-            showServer={server === undefined}
-          />
-        </div>
-      </div>
-      <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:mt-1">
+    <Collapsible.Root
+      render={<li ref={row} />}
+      className="grid min-w-0 grid-cols-volume-phone items-center gap-x-3 px-3 pt-1 pb-3 text-xs max-md:px-4 @max-2xl:relative @max-2xl:isolate @max-2xl:select-none @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @2xl:transition-colors @2xl:hover:bg-accent/30 @4xl:gap-x-5"
+      onOpenChange={(open) => {
+        if (open && row.current) followGrowth(row.current);
+      }}
+    >
+      {compact ? (
+        <VolumeTrigger volume={volume} />
+      ) : (
+        <CopyableValue what="Volume name" text={volume.name} truncate />
+      )}
+      {/* The trigger spans the compact row. Only independent controls sit above it. */}
+      <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:grid @max-2xl:min-h-11 @max-2xl:items-center @2xl:col-start-3 @2xl:row-start-1 @max-2xl:[&_.cursor-help]:no-underline @max-2xl:[&_button]:relative @max-2xl:[&_button]:z-2">
         <VolumeUsage volume={volume} query={usage} />
       </div>
-      <div className="flex min-w-0 items-center gap-3 @max-2xl:col-span-2 @max-2xl:mt-3">
-        <span className="shrink-0 text-muted-foreground @2xl:hidden">Backup policy</span>
-        <PolicyPicker org={org} volume={volume} />
+      {compact ? (
+        <Collapsible.Panel className="pointer-events-none z-2 col-span-2 -mx-3 collapsible-panel min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
+          <div className="grid gap-2 px-3 pt-2 pb-1">
+            <div className="-mx-2 min-w-0">{mount}</div>
+            {policy}
+          </div>
+        </Collapsible.Panel>
+      ) : (
+        <>
+          <div className="min-w-0">{mount}</div>
+          {policy}
+        </>
+      )}
+      <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:-mr-2">
+        <VolumeActions org={org} compact={compact} {...props} />
       </div>
-      <div className="flex justify-end @max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:-mr-2 @max-2xl:self-start">
-        <VolumeActions org={org} {...props} />
-      </div>
-    </li>
+    </Collapsible.Root>
   );
 }
 
@@ -294,6 +358,7 @@ export function VolumesList({
   readonly onDelete?: (volume: Volume) => void;
 }) {
   const [search, setSearch] = useState("");
+  const columns = useDisplayed();
   const result = remoteOf(query, ({ volumes }) =>
     volumeRows(
       volumes,
@@ -345,15 +410,20 @@ export function VolumesList({
             </p>
           ) : (
             <>
-              <div className="hidden grid-cols-volume gap-x-3 border-b px-3 py-2 text-xs text-muted-foreground @2xl:grid @4xl:gap-x-5">
+              <div
+                ref={columns.ref}
+                className="hidden grid-cols-volume gap-x-3 border-b px-3 py-2 text-xs text-muted-foreground @2xl:grid @4xl:gap-x-5"
+              >
                 <span>Name</span>
                 <span>{server === undefined ? "Mounted on" : "Mount path"}</span>
                 <span>Disk usage</span>
                 <span>Backup policy</span>
               </div>
-              <ul className="divide-y divide-border/60" aria-label="Volumes">
+              {/* Names the list's width, so a reading inside its own container can still follow the row. */}
+              <ul className="@container/volumes divide-y divide-border/60" aria-label="Volumes">
                 {rows.map(({ volume, mounter, mount }) => (
                   <VolumeRow
+                    compact={!columns.displayed}
                     key={volume.id}
                     org={org}
                     volume={volume}
