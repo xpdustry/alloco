@@ -64,12 +64,38 @@ describe("LadderEditor retention range", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
-  it("picks the tapped stop on touch", () => {
-    // happy-dom has no layout, so every tap lands at the track's end.
+  it("ignores a tap on the track", () => {
     const { range, onChange } = render({ daily: 7 });
     touch(range, "pointerdown", 0, 0);
     nativeInput(range, 8);
     touch(range, "pointerup", 0, 2);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("leaves a diagonal scroll alone even if it later moves sideways", () => {
+    const { range, onChange } = render({ daily: 7 });
+    touch(range, "pointerdown", 0, 0);
+    touch(range, "pointermove", 15, 12);
+    touch(range, "pointermove", 60, 16);
+    touch(range, "pointerup", 60, 16);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("discards the preview when scrolling takes over a drag", () => {
+    const { range, onChange } = render({ daily: 7 });
+    touch(range, "pointerdown", 0, 0);
+    touch(range, "pointermove", 16, 2);
+    touch(range, "pointercancel", 16, 40);
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("commits a sideways drag only on release", () => {
+    // happy-dom has no layout, so every drag lands at the track's end.
+    const { range, onChange } = render({ daily: 7 });
+    touch(range, "pointerdown", 0, 0);
+    touch(range, "pointermove", 40, 4);
+    expect(onChange).not.toHaveBeenCalled();
+    touch(range, "pointerup", 40, 4);
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ daily: 30 });
   });
 

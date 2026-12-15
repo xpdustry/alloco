@@ -164,11 +164,6 @@
     height: 2.75rem;
     font-size: 1rem;
   }
-  /* Let a tap on a label land on the rail, which already picks the nearest stop. */
-  [data-budget-row] input[type="range"] {
-    bottom: -0.875rem;
-    height: auto;
-  }
 }
 @media (forced-colors: active) {
   [data-budget-row] [data-slot="resource-rail"],

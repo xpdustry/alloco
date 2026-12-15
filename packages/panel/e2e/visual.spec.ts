@@ -676,13 +676,25 @@ test("aligns budget controls, centres ticks, preserves Unlimited precision, and 
       const sx = box.x + box.width * 0.25;
       const sy = box.y + box.height / 2;
       await touch("touchStart", sx, sy);
-      for (const up of [10, 25, 40, 55, 70]) await touch("touchMove", sx, sy - up);
+      // A scrolling thumb can drift sideways before the browser takes over.
+      if (value === "Unlimited") await touch("touchMove", sx + 12, sy - 1);
+      else await touch("touchMove", sx + 10, sy - 8);
+      for (const up of [25, 40, 55, 70]) await touch("touchMove", sx + 12, sy - up);
       await touch("touchEnd");
       await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
       if (value === "Unlimited") await expect(toggle).toBeChecked();
       else await expect(cpu).toHaveValue(value);
     }
     await slider.tap({ position: { x: 8, y: 16 } });
+    await expect(toggle).toBeChecked();
+    const rail = await boxOf(slider);
+    const y = rail.y + rail.height / 2;
+    await touch("touchStart", rail.x + rail.width / 2, y);
+    for (const left of [0.4, 0.3, 0.2, 0.1, 0]) {
+      await touch("touchMove", rail.x + 8 + (rail.width - 16) * left, y + 3);
+    }
+    await expect(toggle).toBeChecked();
+    await touch("touchEnd");
     await expect(toggle).not.toBeChecked();
     await expect(cpu).toHaveValue("0.25");
   } finally {

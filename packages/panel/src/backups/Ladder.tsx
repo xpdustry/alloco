@@ -225,7 +225,8 @@ function Track({
 }) {
   const { stops } = view;
   const span = Math.max(1, stops.length - 1);
-  const at = trackShare(view.tier, keep);
+  const [preview, setPreview] = useState<number | null>(null);
+  const at = trackShare(view.tier, preview ?? keep);
   return (
     <div className="mx-2 min-w-0">
       <div className="relative h-5 any-pointer-coarse:h-8">
@@ -253,6 +254,7 @@ function Track({
           disabled={disabled}
           label={`${view.label} backups kept`}
           valueText={`${keep}, ${reachWords(view.tier, keep)}`}
+          onPreview={setPreview}
           onPickIndex={(index) => {
             const stop = stops[index];
             if (stop !== undefined && stop !== keep) onKeep(stop);

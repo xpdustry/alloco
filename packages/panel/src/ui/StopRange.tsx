@@ -29,7 +29,18 @@ const adjacentStop = (key: string, stops: ReadonlyArray<number>, amount: number 
   }
 };
 
-const DRAG_THRESHOLD = 8;
+// Firefox can send a second native range input after pointerup. Cancel that
+// default on release, leaving touchstart and touchmove free for page scrolling.
+const suppressNativeTouchEnd = (input: HTMLInputElement | null) => {
+  if (!input) return;
+  const suppress = (event: TouchEvent) => {
+    if (event.cancelable) event.preventDefault();
+  };
+  input.addEventListener("touchend", suppress, { passive: false });
+  return () => input.removeEventListener("touchend", suppress);
+};
+
+const DRAG_THRESHOLD = 12;
 
 const stopAt = (event: PointerEvent<HTMLInputElement>, span: number) => {
   const track = (event.currentTarget.parentElement ?? event.currentTarget).getBoundingClientRect();
@@ -47,6 +58,7 @@ export function StopRange({
   amount,
   disabled,
   uncapped,
+  onPreview,
   onPickIndex,
 }: {
   readonly label: string;
@@ -58,6 +70,7 @@ export function StopRange({
   readonly amount: number | null;
   readonly disabled: boolean;
   readonly uncapped?: boolean;
+  readonly onPreview: (stop: number | null) => void;
   readonly onPickIndex: (index: number) => void;
 }) {
   const span = Math.max(1, stops.length - 1);
@@ -68,10 +81,16 @@ export function StopRange({
     if (needsSnap || next !== index) onPickIndex(next);
   };
   // A native range can emit input on touch-down, before the browser decides
-  // whether to scroll. Only a tap or a horizontal drag may change the limit.
-  const touch = useRef<{ id: number; x: number; y: number; dragging: boolean } | null>(null);
+  // whether to scroll. Lock the first clear direction for the whole gesture.
+  const touch = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    axis: "pending" | "scroll" | "drag";
+  } | null>(null);
   return (
     <input
+      ref={suppressNativeTouchEnd}
       type="range"
       min={0}
       max={span}
@@ -87,33 +106,38 @@ export function StopRange({
       onPointerDown={(event) => {
         if (disabled || event.button !== 0 || !event.isPrimary) return;
         if (event.pointerType === "touch") {
+          event.preventDefault();
           touch.current = {
             id: event.pointerId,
             x: event.clientX,
             y: event.clientY,
-            dragging: false,
+            axis: "pending",
           };
         } else if (needsSnap) pickAt(event);
       }}
       onPointerMove={(event) => {
         const start = touch.current;
         if (disabled || start?.id !== event.pointerId) return;
-        if (!start.dragging) {
+        if (start.axis === "pending") {
           const dx = Math.abs(event.clientX - start.x);
-          if (dx < DRAG_THRESHOLD || dx <= Math.abs(event.clientY - start.y)) return;
-          start.dragging = true;
+          const dy = Math.abs(event.clientY - start.y);
+          if (Math.max(dx, dy) < DRAG_THRESHOLD) return;
+          start.axis = dx >= 2 * dy ? "drag" : "scroll";
         }
-        pickAt(event);
+        // The browser may still take over for scrolling. Only commit on release.
+        if (start.axis === "drag") onPreview(stops[stopAt(event, span)] ?? null);
       }}
       onPointerUp={(event) => {
         const start = touch.current;
         if (start?.id !== event.pointerId) return;
         touch.current = null;
-        if (!disabled && (start.dragging || Math.abs(event.clientY - start.y) < DRAG_THRESHOLD))
-          pickAt(event);
+        onPreview(null);
+        if (!disabled && start.axis === "drag") pickAt(event);
       }}
       onPointerCancel={(event) => {
-        if (touch.current?.id === event.pointerId) touch.current = null;
+        if (touch.current?.id !== event.pointerId) return;
+        touch.current = null;
+        onPreview(null);
       }}
       onKeyDown={(event) => {
         if (disabled || !needsSnap) return;
