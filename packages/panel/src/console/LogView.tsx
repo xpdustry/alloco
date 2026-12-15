@@ -3,7 +3,7 @@
  * the scroll area and the monospace line.
  */
 import { Clock as ClockIcon } from "lucide-react";
-import { useSyncExternalStore, type ReactNode, type RefObject, type UIEventHandler } from "react";
+import type { ReactNode, RefObject, UIEventHandler } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { Button } from "../ui/Button.tsx";
@@ -12,64 +12,16 @@ import { Icon } from "../ui/Icons.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { Clock } from "../ui/Time.tsx";
-import { TOOLBAR_ICON } from "../ui/toolbar.ts";
-import { interactive } from "./interactive.ts";
+import { useFlag } from "../ui/useFlag.ts";
+import { consoleOf } from "./interactive.ts";
 
 const KEYS = {
   wrap: "alloco:console:wrap",
   stamps: "alloco:console:timestamps",
 } as const;
 
-/** This session's toggles: they hold even when the browser refuses to save them. */
-const unsaved = new Map<string, boolean>();
-
-const stored = (key: string, fallback: boolean) => {
-  const session = unsaved.get(key);
-  if (session !== undefined) return session;
-  try {
-    const value = globalThis.localStorage.getItem(key);
-    return value === null ? fallback : value === "on";
-  } catch {
-    return fallback;
-  }
-};
-
-const listeners = new Set<() => void>();
-
-const subscribe = (change: () => void) => {
-  // Another tab saved a toggle: what it saved wins over this session's copy.
-  const synced = (event: StorageEvent) => {
-    if (event.key === null) unsaved.clear();
-    else unsaved.delete(event.key);
-    change();
-  };
-  listeners.add(change);
-  globalThis.addEventListener("storage", synced);
-  return () => {
-    listeners.delete(change);
-    globalThis.removeEventListener("storage", synced);
-  };
-};
-
-const store = (key: string, on: boolean) => {
-  unsaved.set(key, on);
-  try {
-    globalThis.localStorage.setItem(key, on ? "on" : "off");
-  } catch {}
-  for (const change of listeners) change();
-};
-
-const useFlag = (key: string, fallback: boolean) => {
-  const on = useSyncExternalStore(
-    subscribe,
-    () => stored(key, fallback),
-    () => fallback,
-  );
-  return [on, () => store(key, !on)] as const;
-};
-
 export const useConsolePin = (unit: Schemas["Unit"]) =>
-  useFlag(`alloco:console:overview:${unit.id}`, interactive(unit));
+  useFlag(`alloco:console:overview:${unit.id}`, consoleOf(unit).canType);
 
 export interface LogLook {
   readonly wrap: boolean;
@@ -101,8 +53,7 @@ export function ViewToggle({
       <TooltipTrigger
         render={
           <Button
-            size="icon-sm"
-            className={TOOLBAR_ICON}
+            size="toolbar-icon"
             variant={pressed ? "secondary" : "ghost"}
             aria-label={label}
             aria-pressed={pressed}

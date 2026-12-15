@@ -10,6 +10,7 @@ import {
   type Page,
 } from "@playwright/test";
 
+import { checkCompactControls } from "./compact.ts";
 import { nodeOf } from "./nodes.ts";
 
 const ADMIN = { username: "admin", password: "alloco-fake-admin" };
@@ -200,6 +201,7 @@ export const assertCleanLayout = async (page: Page, label: string) => {
 
 /** Checks desktop elevated card surfaces vs portrait continuous flat surfaces and idle touch scrollbars. */
 export const assertSurfaceConsistency = async (page: Page, label: string) => {
+  await checkCompactControls(page);
   const surface = await page.evaluate(() => {
     const mobile = window.matchMedia("(max-width: 767px)").matches;
     const coarse = window.matchMedia("(pointer: coarse)").matches;
@@ -271,4 +273,78 @@ export const setSimulatedKeyboardHeight = async (page: Page, height: number | nu
     }
     view.dispatchEvent(new Event("resize"));
   }, height);
+};
+
+/** Where a section starts around its page tabs, and how tall each one-row card header in it is. */
+const measureSection = async (page: Page) =>
+  page.locator('main [data-slot="page-tabs"]').evaluate((tabs) => {
+    // A pane or tab strip may sit inside a `display: contents` wrapper, which has no box of its own.
+    const topOf = (element: Element): number =>
+      getComputedStyle(element).display === "contents"
+        ? Math.min(...[...element.children].map(topOf))
+        : element.getClientRects().length === 0
+          ? Number.POSITIVE_INFINITY
+          : element.getBoundingClientRect().top;
+    const bottomOf = (element: Element): number =>
+      getComputedStyle(element).display === "contents"
+        ? Math.max(...[...element.children].map(bottomOf))
+        : element.getClientRects().length === 0
+          ? Number.NEGATIVE_INFINITY
+          : element.getBoundingClientRect().bottom;
+    let anchor: Element = tabs;
+    while (anchor.parentElement && getComputedStyle(anchor.parentElement).display === "contents") {
+      anchor = anchor.parentElement;
+    }
+    const before: Array<Element> = [];
+    for (
+      let prev = anchor.previousElementSibling;
+      prev !== null;
+      prev = prev.previousElementSibling
+    ) {
+      before.push(prev);
+    }
+    const after: Array<Element> = [];
+    for (let next = anchor.nextElementSibling; next !== null; next = next.nextElementSibling) {
+      after.push(next);
+    }
+    const row = tabs.getBoundingClientRect();
+    const asideOverflow = Math.max(
+      0,
+      ...[...tabs.children]
+        .filter((child) => child.getClientRects().length > 0)
+        .map((child) => {
+          const rect = child.getBoundingClientRect();
+          return Math.max(0, row.top - rect.top, rect.bottom - row.bottom);
+        }),
+    );
+    const headers = document.querySelectorAll(
+      'main [data-slot="header-bar"], main [data-slot="card-header"]:not(:has([data-slot="card-description"]))',
+    );
+    return {
+      tabs: row.height,
+      gapBefore: row.top - Math.max(...before.map(bottomOf)),
+      gap: Math.min(...after.map(topOf)) - row.bottom,
+      asideOverflow,
+      headers: [...headers]
+        .filter((header) => header.getClientRects().length > 0)
+        .map((header) => header.getBoundingClientRect().height),
+    };
+  });
+
+/**
+ * Opens a section at wide desktop width (where wide `aside` pills render too) and checks that it
+ * starts where every other one does, under a 48 px header on both mouse and touch screens.
+ */
+export const checkSection = async (page: Page, path: string) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(path);
+  await expect(page.locator('main [data-slot="page-tabs"]')).toBeVisible();
+  await waitUntilSettled(page);
+  const section = await measureSection(page);
+  expect.soft(section.tabs, `${path}: tabs row`).toBe(32);
+  expect.soft(section.gapBefore, `${path}: space above the tabs`).toBeCloseTo(16, 1);
+  expect.soft(section.gap, `${path}: space under the tabs`).toBeCloseTo(16, 1);
+  expect.soft(section.asideOverflow, `${path}: tabs aside overflow`).toBeLessThanOrEqual(1);
+  expect.soft(section.headers, `${path}: card headers`).toEqual(section.headers.map(() => 48));
+  return section;
 };

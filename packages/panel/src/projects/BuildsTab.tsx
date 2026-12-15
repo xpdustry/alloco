@@ -27,7 +27,6 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { STATUS_HIGHLIGHT } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { BuildDuration } from "./BuildDuration.tsx";
 import { BuildLogSheet } from "./BuildLogSheet.tsx";
@@ -220,12 +219,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
         actions={
           <div className="flex min-w-0 items-center gap-2">
             {filter}
-            <GatedButton
-              gate={create}
-              size="sm"
-              className={TOOLBAR_ACTION}
-              onClick={() => setCreating(true)}
-            >
+            <GatedButton gate={create} size="toolbar" onClick={() => setCreating(true)}>
               <Icon name="plus" />
               New build
             </GatedButton>

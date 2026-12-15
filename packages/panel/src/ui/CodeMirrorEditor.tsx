@@ -32,7 +32,7 @@ import {
   lineNumbers,
   type ViewUpdate,
 } from "@codemirror/view";
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 import { CodeFindBar, NO_FIND, type Find } from "./CodeFindBar.tsx";
 import { languageOf } from "./codeLanguages.ts";
@@ -46,6 +46,12 @@ import {
 import { adoptEditorStyles, codeTheme } from "./codeTheme.ts";
 import { echoed, emit } from "./echoes.ts";
 
+/** What a toolbar outside the editor can ask of it. */
+export interface CodeHandle {
+  readonly find: () => void;
+  readonly focus: () => void;
+}
+
 interface Props {
   readonly id?: string | undefined;
   readonly describedBy?: string | undefined;
@@ -53,6 +59,8 @@ interface Props {
   readonly text: string;
   readonly readOnly: boolean;
   readonly templated: boolean;
+  readonly wrap: boolean;
+  readonly ref?: Ref<CodeHandle> | undefined;
   readonly filename?: string | undefined;
   readonly onChange: (text: string) => void;
 }
@@ -67,6 +75,7 @@ interface Hooks {
 const language = new Compartment();
 const templates = new Compartment();
 const access = new Compartment();
+const wrapping = new Compartment();
 const attributes = new Compartment();
 
 const variable = Decoration.mark({ class: "cm-templateVariable" });
@@ -109,6 +118,14 @@ const queryOf = (find: Find) =>
     caseSensitive: find.caseSensitive,
     regexp: find.regexp,
   });
+
+const statusOf = (state: EditorState | null, find: Find) => {
+  if (state === null || find.search === "") return null;
+  const query = queryOf(find);
+  return query.valid
+    ? { text: formatMatches(countMatches(state, query)), invalid: false }
+    : { text: "Invalid", invalid: true };
+};
 
 const reveal = (from: number, to = from) =>
   EditorView.scrollIntoView(EditorSelection.range(from, to), { yMargin: 64 });
@@ -156,12 +173,13 @@ const stateOf = (props: Props, hooks: Hooks, parent: HTMLElement) =>
       language.of(languageOf(props.filename)?.support ?? []),
       templates.of(props.templated ? templateVariables : []),
       access.of(accessOf(props.readOnly)),
+      wrapping.of(props.wrap ? EditorView.lineWrapping : []),
       attributes.of(attributesOf(props)),
     ],
   });
 
 export function CodeMirrorEditor(props: Props) {
-  const { text, readOnly, label, id, describedBy, filename, templated, onChange } = props;
+  const { text, readOnly, label, id, describedBy, filename, templated, wrap, onChange } = props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const emitted = useRef<ReadonlyArray<string>>([]);
@@ -191,6 +209,11 @@ export function CodeMirrorEditor(props: Props) {
     showQuery(editor, next);
     setSnapshot(editor.state);
   };
+
+  useImperativeHandle(props.ref, () => ({
+    find: () => openFind(false),
+    focus: () => view.current?.focus(),
+  }));
 
   const closeFind = () => {
     setOpen(false);
@@ -342,25 +365,19 @@ export function CodeMirrorEditor(props: Props) {
       effects: [
         templates.reconfigure(templated ? templateVariables : []),
         access.reconfigure(accessOf(readOnly)),
+        wrapping.reconfigure(wrap ? EditorView.lineWrapping : []),
         attributes.reconfigure(attributesOf({ label, id, describedBy })),
       ],
     });
-  }, [readOnly, label, id, describedBy, templated]);
+  }, [readOnly, label, id, describedBy, templated, wrap]);
 
-  const query = queryOf(find);
-  const status =
-    snapshot === null || find.search === ""
-      ? null
-      : query.valid
-        ? { text: formatMatches(countMatches(snapshot, query)), invalid: false }
-        : { text: "Invalid", invalid: true };
   return (
     <>
-      <div ref={host} className="min-h-0 flex-1" />
+      <div ref={host} className="min-h-24 flex-1 overflow-hidden" />
       {open ? (
         <CodeFindBar
           find={find}
-          status={status}
+          status={statusOf(snapshot, find)}
           readOnly={readOnly}
           focusKey={focusKey}
           onFind={changeFind}

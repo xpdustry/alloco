@@ -116,30 +116,12 @@
   margin-right: -0.25rem;
   color: var(--muted-foreground);
 }
-[data-phone-readings] {
-  display: grid;
-  grid-template-columns: repeat(2, 3.125rem);
-  font-size: 0.75rem;
-  font-variant-numeric: tabular-nums;
-  text-align: right;
-  font-weight: 600;
-}
-[data-phone-readings] small {
-  display: block;
-  font-size: 0.625rem;
-  letter-spacing: 0.04em;
-  font-weight: 450;
-  color: var(--muted-foreground);
-}
 @media (width < 23rem) {
   [data-phone-tools] {
     padding-inline: 0.75rem 0.375rem;
   }
   [data-phone-tools] button[aria-haspopup="menu"] {
     padding-inline: 0.5rem;
-  }
-  [data-phone-readings] {
-    grid-template-columns: repeat(2, 2.5rem);
   }
   [data-phone-row] {
     gap: 0.375rem;

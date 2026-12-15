@@ -2,7 +2,6 @@ import { useState } from "react";
 
 import { announce } from "./Announcer.tsx";
 import { cn } from "./cn.ts";
-import { CopyMark } from "./CopyButton.tsx";
 import { toast } from "./Toaster.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -39,14 +38,14 @@ export function CopyChip({
       <button
         type="button"
         aria-label={`Copy ${text}`}
+        data-copied={copied ? "" : undefined}
         className={cn(
-          "inline-flex max-w-full copy-value items-center gap-1 rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground",
-          copied && "border-success/40 text-success-foreground",
+          "inline-flex max-w-full copy-value items-center rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground",
+          "data-copied:border-success/40 data-copied:text-success-foreground forced-colors:data-copied:underline forced-colors:data-copied:outline-2 forced-colors:data-copied:outline-ring",
         )}
         onClick={onClick}
       >
         <span className="wrap-anywhere">{text}</span>
-        <CopyMark copied={copied} className="size-3" />
       </button>
     </Tooltip>
   );

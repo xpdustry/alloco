@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import {
+  formatMemory,
   formatPair,
   formatRate,
   formatUptime,
@@ -77,6 +78,15 @@ describe("liveRate", () => {
 });
 
 describe("formatting", () => {
+  it("rounds memory to whole MiB without losing smaller readings or fractions of GiB", () => {
+    expect(formatPair(formatMemory(1009.8 * Bytes.MiB), formatMemory(3.3 * Bytes.GiB))).toBe(
+      "1010 MiB / 3.3 GiB",
+    );
+    expect(formatMemory(Bytes.GiB - 1)).toBe("1 GiB");
+    expect(formatMemory(Bytes.MiB / 2)).toBe("512 KiB");
+    expect(formatMemory(0)).toBe("0 B");
+  });
+
   it("formats rates in binary units per second", () => {
     expect(formatRate(0)).toBe("0 B/s");
     expect(formatRate(512)).toBe("512 B/s");

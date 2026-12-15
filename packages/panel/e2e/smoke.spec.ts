@@ -9,11 +9,11 @@ import {
   test as base,
   type APIRequestContext,
   type BrowserContextOptions,
-  type Locator,
   type Page,
 } from "@playwright/test";
 
 import type { components } from "../src/api/schema.d.ts";
+import { expectCompactTarget } from "./compact.ts";
 import { nodeOf } from "./nodes.ts";
 
 const ADMIN = { username: "admin", password: "alloco-fake-admin" };
@@ -389,7 +389,7 @@ test("switches server views without losing the filter or sort", async ({ page })
 });
 
 test(
-  "shows the copy hint on hover, keyboard focus and touch without moving the address",
+  "copies an address on click, keyboard and touch without showing a copy icon or shifting layout",
   { tag: "@mobile" },
   async ({ page }, testInfo) => {
     await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
@@ -399,28 +399,25 @@ test(
     if (testInfo.project.use.hasTouch)
       await main.getByRole("button", { name: "Details for paper" }).tap();
     const address = main.getByRole("button", { name: "Copy paper:25565, private to project" });
-    const icon = address.locator('[data-slot="copy-icon"]');
     await expect(address).toBeVisible();
+    await expect(address.locator('[data-slot="copy-icon"]')).toHaveCount(0);
+    await expect(address.locator('[data-slot="copy-check"]')).toHaveCount(0);
     await page.evaluate(() => document.fonts.ready);
     const before = await address.boundingBox();
     if (testInfo.project.use.hasTouch) {
-      await expect(icon).toHaveCSS("opacity", "1");
       await address.tap();
     } else {
-      await page.mouse.move(0, 0);
-      await expect(icon).toHaveCSS("opacity", "0");
       await address.hover();
-      await expect(icon).toHaveCSS("opacity", "1");
+      await expect(address.locator('[data-slot="copy-icon"]')).toHaveCount(0);
       expect(await address.boundingBox()).toEqual(before);
-      await page.mouse.move(0, 0);
-      await expect(icon).toHaveCSS("opacity", "0");
-      await page.keyboard.press("Tab");
       await address.focus();
-      await expect(icon).toHaveCSS("opacity", "1");
+      await expect(address.locator('[data-slot="copy-icon"]')).toHaveCount(0);
       await address.press("Enter");
       await page.keyboard.press("Tab");
     }
-    await expect(address.locator('[data-slot="copy-check"]')).toHaveCSS("opacity", "1");
+    await expect(address).toHaveAttribute("data-copied", "");
+    await expect(address.locator('[data-slot="copy-icon"]')).toHaveCount(0);
+    await expect(address.locator('[data-slot="copy-check"]')).toHaveCount(0);
     expect(await address.boundingBox()).toEqual(before);
     if (testInfo.project.use.hasTouch) {
       // A phone's own tap-to-look-up would select it. No engine here does that: check the cause.
@@ -429,7 +426,7 @@ test(
         .toBe("paper:25565");
       await expect(address.locator("span").first()).toHaveCSS("user-select", "none");
     }
-    await expect(icon).toHaveCSS("opacity", testInfo.project.use.hasTouch ? "1" : "0");
+    await expect(address).not.toHaveAttribute("data-copied");
   },
 );
 
@@ -891,20 +888,6 @@ test(
   },
 );
 
-/** Probe actual hit testing beyond the painted edge, including the side facing a sibling. */
-const expectCompactTarget = async (control: Locator) => {
-  await expect(control).toBeVisible();
-  const hits = await control.evaluate((element) => {
-    const rect = element.getBoundingClientRect();
-    const x = rect.x + rect.width / 2;
-    const y = rect.y + rect.height / 2;
-    const hit = (dx: number, dy: number) =>
-      element.contains(document.elementFromPoint(x + dx, y + dy));
-    return { height: rect.height, edges: [-21, 21].every((d) => hit(d, 0) && hit(0, d)) };
-  });
-  expect(hits).toEqual({ height: 32, edges: true });
-};
-
 test("keeps Fleet creation controls aligned and independently tappable @mobile", async ({
   page,
   isMobile,
@@ -1016,6 +999,11 @@ test(
     const find = page.getByRole("textbox", { name: "Find in logs" });
     await find.fill(word.toUpperCase());
     await expect(live.locator("mark")).toHaveCount(2);
+    for (const name of ["Previous match", "Next match"]) {
+      const match = page.getByRole("button", { name, exact: true });
+      await expect(match).toBeEnabled();
+      await expectCompactTarget(match);
+    }
     await expect(live.locator("mark").last()).toHaveAttribute("aria-current", "true");
     await find.press("Shift+Enter");
     await expect(live.locator("mark").first()).toHaveAttribute("aria-current", "true");
@@ -1222,6 +1210,78 @@ test("shows logs without an input for a service", { tag: "@mobile" }, async ({ p
     );
   }
   await expect(page.getByRole("textbox", { name: "Command", exact: true })).toHaveCount(0);
+});
+
+test("explains file modes without opening the file @mobile", async ({ page }) => {
+  await openHome(page);
+  await openPaper(page);
+  await tab(page, "Files");
+  const toggle = page.getByRole("button", { name: "Show permissions" });
+  await expectCompactTarget(toggle);
+  await toggle.click();
+  const mode = page.getByRole("button", {
+    name: "Permissions for server.properties, Others can read",
+  });
+  if (compact(page)) {
+    const clearance = await mode.evaluate((button) => {
+      const file = button.closest("tr")?.querySelector("button");
+      if (!file) throw new Error("Missing file name");
+      return (
+        button.getBoundingClientRect().top +
+        Number.parseFloat(getComputedStyle(button, "::after").top) -
+        file.getBoundingClientRect().bottom
+      );
+    });
+    expect(clearance).toBeGreaterThanOrEqual(0);
+  }
+  await mode.click();
+  const details = page.locator('[data-slot="popover-content"]');
+  await expect(details).toContainText("0644");
+  await expect(details).toContainText("rw-r--r--");
+  await page.keyboard.press("Escape");
+  await expect(mode).toBeFocused();
+  await toggle.click();
+  await expect(mode).toHaveCount(0);
+});
+
+test("discloses sidebar project actions for pointer, keyboard and touch @mobile", async ({
+  page,
+}) => {
+  await openHome(page);
+  const mobile = compact(page);
+  if (mobile) await page.locator('[data-slot="sidebar-trigger"]').first().click();
+  const row = page.locator("[data-sidebar-project]").filter({ hasText: "survival" }).first();
+  const link = row.getByRole("link");
+  const edit = row.getByRole("button", { name: "Customize survival" });
+  if (mobile) {
+    await row.getByRole("button", { name: "Actions for survival" }).click();
+    await page.getByRole("menuitem", { name: "Customize…" }).click();
+  } else {
+    const shortcuts = row.locator("[data-project-shortcuts]");
+    await expect(shortcuts).toHaveCSS("opacity", "0");
+    await link.hover();
+    await expect(shortcuts).toHaveCSS("opacity", "1");
+    await link.evaluate(async (el) =>
+      Promise.all(el.getAnimations().map((animation) => animation.finished)).then(() => undefined),
+    );
+    const highlight = await link.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await edit.hover();
+    await expect(link).toHaveCSS("background-color", highlight);
+    await page.mouse.move(0, 0);
+    await expect(shortcuts).toHaveCSS("opacity", "0");
+    await link.focus();
+    await page.keyboard.press("Tab");
+    await expect(row.getByRole("button", { name: "Pin survival to sidebar" })).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(edit).toBeFocused();
+    await page.keyboard.press("Enter");
+  }
+  const dialog = page.getByRole("dialog", { name: "Customize survival" });
+  await expect(dialog.getByRole("textbox", { name: "Name", exact: true })).toHaveValue("survival");
+  await expect(dialog.getByRole("radiogroup", { name: "Icon" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  if (!mobile) await expect(edit).toBeFocused();
 });
 
 test("opens a file, edits it and saves it", { tag: "@mobile" }, async ({ page }) => {
@@ -1514,12 +1574,20 @@ test(
       page.on("request", (req) => {
         if (pathOf(req.url()) === `/v1/units/${node.paper}/files/content`) reads.push(req.url());
       });
-      const remove = page.getByRole("button", { name: "Delete managed file" });
-      await remove.click();
+      // A phone header has no room for Delete: it is in the file's menu.
+      const remove = async () => {
+        if (!compact(page)) {
+          await page.getByRole("button", { name: "Delete managed file" }).click();
+          return;
+        }
+        await page.getByRole("button", { name: "More file actions" }).click();
+        await page.getByRole("menuitem", { name: "Delete managed file…" }).click();
+      };
+      await remove();
       const confirmation = page.getByRole("alertdialog", { name: "Delete managed file?" });
       await confirmation.getByRole("button", { name: "Cancel" }).click();
       await expect(preview).toBeVisible();
-      await remove.click();
+      await remove();
       await confirmation.getByRole("button", { name: "Delete file" }).click();
       await expect(page.getByRole("button", { name: "Close file" })).toBeHidden();
       await expect(page).not.toHaveURL(/[?&]file=/u);
@@ -1555,7 +1623,15 @@ test(
       await page.goto(`/o/${node.org}/servers/${node.paper}/files`);
       const table = page.getByRole("table");
       const size = table.getByRole("button", { name: "Size" });
-      await size.click();
+      if (compact(page)) {
+        const path = page.getByRole("button", { name: "Copy folder path" });
+        await expect(path).toHaveCSS("padding-inline-end", "8px");
+        await expect(path).toHaveCSS("height", "32px");
+        await expect(size).toHaveCSS("height", "32px");
+        const box = await size.boundingBox();
+        if (!box) throw new Error("Missing file sort control");
+        await page.touchscreen.tap(box.x + box.width / 2, box.y - 4);
+      } else await size.click();
       await size.click();
       await expect(table.getByRole("columnheader", { name: "Size" })).toHaveAttribute(
         "aria-sort",
@@ -3369,9 +3445,42 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare @mobile", asy
     await expect(row.getByRole("button", { name: /Copy map:8080,/u })).toBeVisible();
     const details = row.getByRole("button", { name: `Details for ${hostname}` });
     const copy = row.getByRole("button", { name: `Copy ${hostname}, public domain` });
-    const right = await copy.evaluate((element) => element.getBoundingClientRect().right);
-    const left = await details.evaluate((element) => element.getBoundingClientRect().left);
-    expect(right).toBeLessThan(left);
+    const actions = row.getByRole("button", { name: `Actions for ${hostname}` });
+    await expectCompactTarget(actions);
+    const gap =
+      (await actions.evaluate((el) => el.getBoundingClientRect().left)) -
+      (await details.evaluate((el) => el.getBoundingClientRect().right));
+    expect(gap).toBeGreaterThanOrEqual(4);
+    const copyBox = await copy.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { right: rect.right, bottom: rect.bottom };
+    });
+    const detailsBox = await details.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { left: rect.left, top: rect.top };
+    });
+    expect(
+      Math.max(detailsBox.left - copyBox.right, detailsBox.top - copyBox.bottom),
+    ).toBeGreaterThan(0);
+    if (compact(page)) {
+      const original = page.viewportSize();
+      if (!original) throw new Error("Missing viewport");
+      for (const width of [768, 930]) {
+        await page.setViewportSize({ width, height: 900 });
+        await expect
+          .poll(() =>
+            actions.evaluate((button) => {
+              const destination = button.closest("tr")?.cells[1]?.firstElementChild;
+              if (!destination) throw new Error("Missing domain destination");
+              const target = button.getBoundingClientRect();
+              const box = destination.getBoundingClientRect();
+              return Math.max(target.left - box.right, target.top - box.bottom);
+            }),
+          )
+          .toBeGreaterThanOrEqual(4);
+      }
+      await page.setViewportSize(original);
+    }
     await details.scrollIntoViewIfNeeded();
     await expect(details).toBeInViewport();
     await expect(details).toHaveAttribute("aria-expanded", "false");

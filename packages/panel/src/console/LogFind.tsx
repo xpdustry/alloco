@@ -7,8 +7,9 @@ import { findKeyAction, formatMatches } from "../ui/codeSearch.ts";
 import { observeScrollArea } from "../ui/scrollEdges.ts";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
-import { TOOLBAR_ICON } from "../ui/toolbar.ts";
+import { Tooltip as Hint, TooltipTrigger, TooltipContent } from "../ui/shadcn/tooltip.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { useDisplayed } from "../ui/useDisplayed.ts";
 import { findLogs, indexOfMatch, type LogEntry, type Match } from "./logSearch.ts";
 import { atBottom } from "./LogView.tsx";
 
@@ -105,6 +106,7 @@ export const useLogViewport = (
 };
 
 export function LogFind({ search }: { readonly search: LogSearch }) {
+  const caption = useDisplayed();
   const button = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const open = search.query !== null;
@@ -155,36 +157,43 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
   }, []);
   return (
     <>
-      <Button
-        ref={button}
-        aria-label="Find in logs"
-        aria-keyshortcuts="/ Control+f Meta+f"
-        variant="ghost"
-        size="icon-sm"
-        className={cn(
-          "text-muted-foreground @md/log:w-44 @md/log:justify-start @md/log:border-border @md/log:bg-background/50 @md/log:px-2 @md/log:text-xs @md/log:[&>span]:w-full @md/log:[&>span]:gap-2",
-          TOOLBAR_ICON,
-          open && "hidden",
-        )}
-        onClick={() => search.change("")}
-      >
-        <Tooltip content="Find in logs">
+      <Hint disabled={open || caption.displayed}>
+        <TooltipTrigger
+          render={
+            <Button
+              ref={button}
+              aria-label="Find in logs"
+              aria-keyshortcuts="/ Control+f Meta+f"
+              variant="ghost"
+              size="toolbar-icon"
+              className={cn(
+                "text-muted-foreground @md/log:mx-0 @md/log:w-44 @md/log:justify-start @md/log:border-border @md/log:bg-background/50 @md/log:px-2 @md/log:text-xs @md/log:[&>span]:w-full @md/log:[&>span]:gap-2",
+                open && "hidden",
+              )}
+              onClick={() => search.change("")}
+            />
+          }
+        >
           <Search className="size-3.5" />
-        </Tooltip>
-        <span className="mr-auto hidden @md/log:inline">Find in logs</span>
-        <Kbd className="hidden @md/log:inline-flex">/</Kbd>
-      </Button>
+          <span ref={caption.ref} className="mr-auto hidden @md/log:inline">
+            Find in logs
+          </span>
+          <Kbd className="hidden @md/log:inline-flex">/</Kbd>
+        </TooltipTrigger>
+        <TooltipContent>Find in logs</TooltipContent>
+      </Hint>
       {open ? (
         <div
-          className="flex min-w-0 flex-1 items-center gap-0.5 @2xl/log:max-w-96"
+          className="flex min-w-0 flex-1 items-center gap-0.5 max-md:gap-0 @2xl/log:max-w-96 pointer-coarse:gap-0"
           role="search"
           aria-label="Log search"
         >
-          <InputGroup className="h-7 min-w-0 flex-1 pointer-coarse:h-10">
+          <InputGroup className="h-8 min-w-0 flex-1">
             <InputGroupAddon className="max-sm:hidden">
               <Search />
             </InputGroupAddon>
             <InputGroupInput
+              className="max-md:h-11 pointer-coarse:h-11"
               ref={input}
               autoFocus
               value={search.query ?? ""}
@@ -214,8 +223,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
                 content={delta < 0 ? "Previous match (Shift+Enter)" : "Next match (Enter)"}
               >
                 <Button
-                  size="icon-sm"
-                  className={TOOLBAR_ICON}
+                  size="toolbar-icon"
                   variant="ghost"
                   aria-label={label}
                   disabled={!search.current}
@@ -227,14 +235,8 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
               </Tooltip>
             );
           })}
-          <Tooltip content="Close search (Esc)" className="ml-0.5">
-            <Button
-              size="icon-sm"
-              className={TOOLBAR_ICON}
-              variant="ghost"
-              aria-label="Close search"
-              onClick={close}
-            >
+          <Tooltip content="Close search (Esc)" className="ml-0.5 max-md:ml-0 pointer-coarse:ml-0">
+            <Button size="toolbar-icon" variant="ghost" aria-label="Close search" onClick={close}>
               <X />
             </Button>
           </Tooltip>

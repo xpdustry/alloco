@@ -120,8 +120,8 @@ export function Page({
     <div
       data-panel-page
       className={cn(
-        "mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col",
-        !compactHeader && "gap-2 pb-6 md:gap-6 md:px-6 md:pt-6 md:pb-12",
+        "@container/page mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col",
+        !compactHeader && "gap-2 pb-6 md:page-gap-6 md:px-6 md:pt-6 md:pb-12",
       )}
     >
       {compactHeader || (

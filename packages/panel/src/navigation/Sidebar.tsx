@@ -1,3 +1,4 @@
+import "./sidebarProjects.css";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
@@ -164,7 +165,7 @@ function ProjectItem({
 }) {
   const close = useClose();
   return (
-    <SidebarMenuItem>
+    <SidebarMenuItem data-sidebar-project="">
       <SidebarMenuButton
         render={
           <Link
@@ -190,6 +191,7 @@ function ProjectItem({
         {units === undefined ? null : (
           <span
             aria-hidden
+            data-project-count=""
             className="shrink-0 text-xs tabular-nums group-data-[collapsible=icon]:hidden"
           >
             {units}
@@ -199,19 +201,13 @@ function ProjectItem({
       <ProjectMenu
         org={org}
         project={project}
-        look={look}
         pinned={pinned}
         onTogglePin={onTogglePin}
+        sidebar
         side="right"
         align="start"
         onNavigate={close}
-        trigger={
-          <SidebarMenuAction
-            showOnHover
-            className="md:group-focus-within/menu-item:opacity-100! md:group-hover/menu-item:opacity-100! md:aria-expanded:opacity-100!"
-            aria-label={`Actions for ${project.name}`}
-          />
-        }
+        trigger={<SidebarMenuAction aria-label={`Actions for ${project.name}`} />}
       />
     </SidebarMenuItem>
   );

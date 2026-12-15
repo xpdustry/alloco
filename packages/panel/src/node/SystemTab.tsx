@@ -13,7 +13,7 @@ import {
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId, CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyableId, CopyableValue, CopyButton } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -143,19 +143,13 @@ function BackupRow({
             {kind.label}
           </Badge>
         </div>
-        <div className="mt-1 flex flex-wrap gap-x-3 lg:hidden">
-          <CopyableValue
-            text={backup.id}
-            shown="ID"
-            what="Backup ID"
-            className="text-muted-foreground pointer-coarse:min-h-9"
-          />
-          <CopyableValue
-            text={backup.sha256}
-            shown="SHA-256"
-            what="SHA-256"
-            className="text-muted-foreground pointer-coarse:min-h-9"
-          />
+        <div className="mt-1.5 flex flex-wrap gap-2 lg:hidden">
+          <CopyButton text={backup.id} what="Backup ID">
+            ID
+          </CopyButton>
+          <CopyButton text={backup.sha256} what="SHA-256">
+            SHA-256
+          </CopyButton>
         </div>
       </Td>
       <Td className="max-lg:hidden">

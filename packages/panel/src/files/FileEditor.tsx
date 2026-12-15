@@ -28,12 +28,14 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { holdPower, usePowerLock } from "../units/PowerControls.tsx";
 import { SaveAsDialog } from "./BrowserDialogs.tsx";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 import { downloadAs, nameOf } from "./download.ts";
 import { FileCode } from "./FileCode.tsx";
+import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
 import { TextDiff } from "./TextDiff.tsx";
 import { parentOf } from "./workspace.ts";
@@ -245,6 +247,7 @@ function EditorActions({
   canRestart,
   action,
   powerLocked,
+  onDiscard,
   onSave,
   onSaveAndRestart,
 }: {
@@ -254,44 +257,53 @@ function EditorActions({
   readonly canRestart: Capability;
   readonly action: SaveAction | null;
   readonly powerLocked: boolean;
+  readonly onDiscard: () => void;
   readonly onSave: () => void;
   readonly onSaveAndRestart: () => void;
 }) {
   const saving = savingOf(action);
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center justify-end gap-1.5 border-t px-2 py-2 max-md:[&_button]:h-10 max-md:[&_button]:px-3">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 border-t px-2">
       {dirty ? (
-        <span
-          role="status"
-          className="mr-auto flex items-center gap-1.5 pl-1 text-xs text-warning-foreground"
-        >
-          <span aria-hidden className="size-1.5 rounded-full bg-current" />
-          <span>
-            Unsaved<span className="@max-sm:sr-only"> changes</span>
+        <div className="flex items-center gap-1">
+          <span
+            role="status"
+            className="flex items-center gap-1.5 pl-1 text-xs text-warning-foreground"
+          >
+            <span aria-hidden className="size-1.5 rounded-full bg-current" />
+            <span>
+              Unsaved<span className="@max-md:sr-only"> changes</span>
+            </span>
           </span>
-        </span>
+          <Button size="toolbar" variant="ghost" disabled={saving.busy} onClick={onDiscard}>
+            Discard
+          </Button>
+        </div>
       ) : null}
-      <GatedButton
-        gate={canRestart}
-        size="sm"
-        disabled={!dirty || saving.busy || powerLocked}
-        loading={saving.saveAndRestart}
-        onClick={onSaveAndRestart}
-      >
-        <Icon name="restart" />
-        {RESTART_LABELS[mode]}
-      </GatedButton>
-      <GatedButton
-        gate={canWrite}
-        size="sm"
-        variant="default"
-        aria-keyshortcuts={mode === "save" ? "Control+s Meta+s" : undefined}
-        disabled={!dirty || saving.busy}
-        loading={saving.save}
-        onClick={onSave}
-      >
-        {SAVE_LABELS[mode]}
-      </GatedButton>
+      {/* Moves to a row of its own, as a pair, when both groups do not fit. */}
+      <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-1.5">
+        <GatedButton
+          gate={canRestart}
+          size="toolbar"
+          disabled={!dirty || saving.busy || powerLocked}
+          loading={saving.saveAndRestart}
+          onClick={onSaveAndRestart}
+        >
+          <Icon name="restart" />
+          {RESTART_LABELS[mode]}
+        </GatedButton>
+        <GatedButton
+          gate={canWrite}
+          size="toolbar"
+          variant="default"
+          aria-keyshortcuts={mode === "save" ? "Control+s Meta+s" : undefined}
+          disabled={!dirty || saving.busy}
+          loading={saving.save}
+          onClick={onSave}
+        >
+          {SAVE_LABELS[mode]}
+        </GatedButton>
+      </div>
     </div>
   );
 }
@@ -351,7 +363,12 @@ const useSave = ({
     setAction(next);
     void running.catch(() => undefined).finally(() => setAction(null));
   };
-  return { action, save, error: isSaveConflict(write.error) ? null : write.error };
+  return {
+    action,
+    save,
+    reset: write.reset,
+    error: isSaveConflict(write.error) ? null : write.error,
+  };
 };
 
 function Notices({
@@ -415,10 +432,13 @@ function EditorDialogs({
   view,
   comparing,
   savingAs,
+  discarding,
   leave,
   clearDraft,
   onCompared,
   onSavedAs,
+  onKeepDiscard,
+  onConfirmDiscard,
   onOpen,
 }: {
   readonly unit: string;
@@ -427,10 +447,13 @@ function EditorDialogs({
   readonly view: ReturnType<typeof editorView>;
   readonly comparing: boolean;
   readonly savingAs: boolean;
+  readonly discarding: boolean;
   readonly leave: ReturnType<typeof useLeaveGuard>;
   readonly clearDraft: () => void;
   readonly onCompared: () => void;
   readonly onSavedAs: () => void;
+  readonly onKeepDiscard: () => void;
+  readonly onConfirmDiscard: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
   return (
@@ -460,6 +483,8 @@ function EditorDialogs({
             leave.discard();
           }}
         />
+      ) : discarding ? (
+        <DiscardDialog path={path} onKeep={onKeepDiscard} onDiscard={onConfirmDiscard} />
       ) : null}
     </>
   );
@@ -472,6 +497,9 @@ function Editor({
   unshown: read,
   draft,
   recheck,
+  code,
+  savingAs,
+  onSaveAs,
   onDraft,
   clearDraft,
   onClose,
@@ -483,13 +511,16 @@ function Editor({
   readonly unshown: NonTextVersion | null;
   readonly draft: EditorDraft | null;
   readonly recheck: { readonly error: unknown; readonly retry: () => void } | null;
+  readonly code: CodeView;
+  readonly savingAs: boolean;
+  readonly onSaveAs: (asking: boolean) => void;
   readonly clearDraft: () => void;
   readonly onDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
   const [comparing, setComparing] = useState(false);
-  const [savingAs, setSavingAs] = useState(false);
+  const [discarding, setDiscarding] = useState(false);
   const power = usePowerLock(unit);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
   const canRestart = useCapability({ action: "files.saveAndRestart", targets: { unit } });
@@ -500,12 +531,22 @@ function Editor({
     setDraft((current) =>
       read === null ? editDraft(latest, current, next) : { base: latest, text: next },
     );
-  const { action, save, error } = useSave({ unit, path, latest, gone, unshown, view, setDraft });
+  const { action, save, reset, error } = useSave({
+    unit,
+    path,
+    latest,
+    gone,
+    unshown,
+    view,
+    setDraft,
+  });
   return (
     <div
-      className="@container flex min-h-0 flex-1 flex-col [&>[role=alert]]:m-2"
+      className="@container flex min-h-0 flex-1 flex-col max-md:overflow-y-auto [&>[role=alert]]:m-2"
       onKeyDown={(event) => {
         if (!isSaveShortcut(event)) return;
+        // Ignore Ctrl+S bubbling from portalled dialogs (Save as, Discard, Compare).
+        if (!(event.target instanceof Node) || !event.currentTarget.contains(event.target)) return;
         event.preventDefault();
         // Require an explicit button click (never Ctrl+S) to overwrite a remote conflict.
         if (canWrite.allowed && mode === "save") save("save");
@@ -520,11 +561,19 @@ function Editor({
         onClose={() => guarded(onClose)}
         onCompare={() => setComparing(true)}
         onCopy={() => void copy(view.text, "Text", () => undefined)}
-        onSaveAs={() => setSavingAs(true)}
+        onSaveAs={() => onSaveAs(true)}
         onDownload={() => downloadAs(unit, path, nameOf(path))}
-        onReload={() => setDraft(() => null)}
+        onReload={() => {
+          reset();
+          setDraft(() => null);
+        }}
       />
-      <FileCode path={path} text={view.text} onChange={canWrite.allowed ? changeText : undefined} />
+      <FileCode
+        path={path}
+        text={view.text}
+        view={code}
+        onChange={canWrite.allowed ? changeText : undefined}
+      />
       {isDiskFull(error) ? (
         <ProblemBanner
           error={error}
@@ -541,6 +590,7 @@ function Editor({
         canRestart={canRestart}
         action={action}
         powerLocked={power !== undefined && action !== "saveAndRestart"}
+        onDiscard={() => setDiscarding(true)}
         onSave={() => save("save")}
         onSaveAndRestart={() => save("saveAndRestart")}
       />
@@ -551,10 +601,19 @@ function Editor({
         view={view}
         comparing={comparing}
         savingAs={savingAs}
+        discarding={discarding}
         leave={leave}
         clearDraft={clearDraft}
         onCompared={() => setComparing(false)}
-        onSavedAs={() => setSavingAs(false)}
+        onSavedAs={() => onSaveAs(false)}
+        onKeepDiscard={() => setDiscarding(false)}
+        onConfirmDiscard={() => {
+          clearDraft();
+          reset();
+          setDiscarding(false);
+          // Discard unmounts its trigger button; return focus into the editor rather than <body>.
+          requestAnimationFrame(() => code.ref.current?.focus());
+        }}
         onOpen={onOpen}
       />
     </div>
@@ -588,11 +647,86 @@ function DownloadInstead({
   );
 }
 
+/** Why there is no text to edit: too large, still loading or failed, or not text at all. */
+function NoText({
+  unit,
+  path,
+  editable,
+  content,
+  fallback,
+}: {
+  readonly unit: string;
+  readonly path: string;
+  readonly editable: boolean;
+  readonly content: FileRead["content"] | undefined;
+  readonly fallback: ReactNode;
+}) {
+  if (!editable) {
+    return (
+      <DownloadInstead
+        unit={unit}
+        path={path}
+        title="Too large to edit in browser"
+        reason={`The editor supports files up to ${Bytes.format(EDITABLE_BYTES)}.`}
+      />
+    );
+  }
+  if (content === undefined) return fallback;
+  return (
+    <DownloadInstead
+      unit={unit}
+      path={path}
+      title="Cannot edit in browser"
+      reason={content.kind === "opaque" ? content.reason : ""}
+    />
+  );
+}
+
+/** Download needs the file on disk; the other entries need its text on screen. */
+const fileEntries = ({
+  text,
+  gone,
+  write,
+  onDownload,
+  onSaveAs,
+}: {
+  readonly text: CodeView | null;
+  readonly gone: boolean;
+  readonly write: Capability;
+  readonly onDownload: () => void;
+  readonly onSaveAs: () => void;
+}): ReadonlyArray<MenuEntry> => {
+  const download: MenuEntry = {
+    key: "download",
+    label: "Download",
+    icon: "download",
+    group: "file",
+    disabled: gone,
+    reason: "This file was deleted or moved.",
+    onSelect: onDownload,
+  };
+  if (text === null) return [download];
+  return [
+    ...text.entries,
+    download,
+    {
+      key: "saveAs",
+      label: "Save as…",
+      icon: "copy",
+      group: "file",
+      disabled: !write.allowed,
+      reason: write.reason,
+      onSelect: onSaveAs,
+    },
+  ];
+};
+
 export function FileEditor({
   unit,
   path,
   size,
-  actions,
+  pin,
+  entries = [],
   back,
   onClose,
   onOpen,
@@ -600,7 +734,9 @@ export function FileEditor({
   readonly unit: string;
   readonly path: string;
   readonly size: number;
-  readonly actions?: ReactNode;
+  readonly pin?: ReactNode;
+  /** What the pane around the editor adds to the file's menu. */
+  readonly entries?: ReadonlyArray<MenuEntry>;
   readonly back?: ReactNode;
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
@@ -611,32 +747,41 @@ export function FileEditor({
   const person = useQuery(meQuery).data?.person.id;
   const [draft, setDraft, clearDraft] = useKeptDraft(person, unit, path);
   const loaded = content.data;
-  const kept = loaded === undefined ? null : keptOf(loaded, draft);
+  const kept = !editable || loaded === undefined ? null : keptOf(loaded, draft);
+  const code = useCodeView();
+  const [savingAs, setSavingAs] = useState(false);
+  const canWrite = useCapability({ action: "files.write", targets: { unit } });
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
         <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
           <DataSize bytes={size} />
         </span>
-        {actions}
-      </FileHeader>
-      {!editable ? (
-        <DownloadInstead
-          unit={unit}
-          path={path}
-          title="Too large to edit in browser"
-          reason={`The editor supports files up to ${Bytes.format(EDITABLE_BYTES)}.`}
+        {pin}
+        <FileMenu
+          entries={[
+            ...fileEntries({
+              text: kept === null ? null : code,
+              gone: isNotFound(content.error),
+              write: canWrite,
+              onDownload: () => downloadAs(unit, path, nameOf(path)),
+              onSaveAs: () => setSavingAs(true),
+            }),
+            ...entries,
+          ]}
         />
-      ) : loaded === undefined ? (
-        <Loaded query={content} className="m-3">
-          {() => null}
-        </Loaded>
-      ) : kept === null ? (
-        <DownloadInstead
+      </FileHeader>
+      {kept === null ? (
+        <NoText
           unit={unit}
           path={path}
-          title="Cannot edit in browser"
-          reason={loaded.content.kind === "opaque" ? loaded.content.reason : ""}
+          editable={editable}
+          content={loaded?.content}
+          fallback={
+            <Loaded query={content} className="m-3">
+              {() => null}
+            </Loaded>
+          }
         />
       ) : (
         <Editor
@@ -648,6 +793,9 @@ export function FileEditor({
           recheck={
             content.isError ? { error: content.error, retry: () => void content.refetch() } : null
           }
+          code={code}
+          savingAs={savingAs}
+          onSaveAs={setSavingAs}
           onDraft={setDraft}
           clearDraft={clearDraft}
           onClose={onClose}

@@ -6,10 +6,13 @@
 import { expect, type CDPSession, type Page } from "@playwright/test";
 
 import { panelHref } from "../src/navigation/links.ts";
+import { NODE_TABS, ORG_TABS, PROJECT_TABS, SERVER_TABS } from "../src/navigation/router.ts";
+import { checkCompactControls, expectCompactTarget } from "./compact.ts";
 import {
   assertCleanLayout,
   assertSurfaceConsistency,
   boxOf,
+  checkSection,
   isCompactViewport,
   seededPlaces,
   setSimulatedKeyboardHeight,
@@ -141,6 +144,57 @@ test(
     await expect(dialog).toBeHidden();
   },
 );
+
+test("the dock blurs detail while letting the underlying colour through @mobile", async ({
+  page,
+}) => {
+  test.skip(!isCompactViewport(page), "the dock is mobile only");
+  await page.goto("/");
+  const pill = page.locator("[data-phone-dock] [data-destinations]");
+  await expect(pill).toBeVisible();
+  await waitUntilSettled(page);
+  // Paint a sharp pattern behind the dock. A computed blur alone can still be hidden by an opaque fill.
+  await pill.evaluate((element) => {
+    const layer = document.createElement("div");
+    layer.id = "dock-underlay";
+    layer.style.cssText = "position:fixed;inset:0;pointer-events:none;z-index:9";
+    element.parentElement?.before(layer);
+  });
+  const sample = async (background: string) => {
+    await page.locator("#dock-underlay").evaluate((el, fill) => {
+      el.style.background = fill;
+    }, background);
+    const png = await pill.screenshot({ scale: "css", animations: "disabled" });
+    return page.evaluate(async (bytes) => {
+      const image = await createImageBitmap(
+        new Blob([new Uint8Array(bytes)], { type: "image/png" }),
+      );
+      const context = document.createElement("canvas").getContext("2d");
+      if (!context) throw new Error("Missing canvas context");
+      context.drawImage(image, 0, 0);
+      // Sample clear glass between the selected tab and the Activity icon.
+      const strip = context.getImageData(
+        Math.floor(image.width * 0.58),
+        Math.floor(image.height / 2),
+        12,
+        1,
+      );
+      const red = Array.from(strip.data).filter((_, i) => i % 4 === 0);
+      return { min: Math.min(...red), max: Math.max(...red) };
+    }, Array.from(png));
+  };
+  const dark = await sample("black");
+  const bright = await sample("white");
+  const stripes = await sample("repeating-linear-gradient(90deg, black 0 2px, white 2px 4px)");
+  expect(bright.min - dark.max).toBeGreaterThan(35);
+  expect(stripes.max - stripes.min).toBeLessThan(10);
+  expect(stripes.min).toBeGreaterThan(dark.max + 10);
+  expect(stripes.max).toBeLessThan(bright.min - 10);
+  await page.emulateMedia({ contrast: "more" });
+  await expect(pill).toHaveCSS("backdrop-filter", "none");
+  await page.emulateMedia({ contrast: "no-preference", forcedColors: "active" });
+  await expect(pill).toHaveCSS("backdrop-filter", "none");
+});
 
 test("distinguishes dock focus from the selected page in forced colours @mobile", async ({
   page,
@@ -633,3 +687,123 @@ test(
     await expect(dialogContent).toBeHidden();
   },
 );
+
+test("keeps project actions and console tools independently tappable @mobile", async ({ page }) => {
+  const { projectPath, serverPath } = await seededPlaces(page);
+  for (const path of [
+    projectPath + "/variables",
+    projectPath + "/volumes",
+    projectPath + "/builds",
+    serverPath + "/console",
+  ]) {
+    await page.goto(path);
+    await waitUntilSettled(page);
+    await expect(page.locator("main [data-compact-control]:visible").first()).toBeVisible();
+    await checkCompactControls(page);
+  }
+  await page.getByRole("button", { name: "Find in logs" }).click();
+  await checkCompactControls(page);
+});
+
+test("keeps Find accessible as the console toolbar widens @mobile", async ({ page, isMobile }) => {
+  const { serverPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${serverPath}/console`);
+  const find = page.getByRole("button", { name: "Find in logs" });
+  await expect(find).toBeVisible();
+  await waitUntilSettled(page);
+  if (!isMobile) {
+    await find.hover();
+    await expect(page.locator('[data-slot="tooltip-content"]')).toHaveText("Find in logs");
+  }
+  await page.setViewportSize({ width: 700, height: 500 });
+  await expect(find.getByText("Find in logs")).toBeVisible();
+  await expect(page.locator('[data-slot="tooltip-content"]')).toHaveCount(0);
+  await expect(find).toHaveCSS("margin-inline-start", "0px");
+  await find.click();
+  const previous = await boxOf(page.getByRole("button", { name: "Previous match" }));
+  const next = await boxOf(page.getByRole("button", { name: "Next match" }));
+  const wrap = await boxOf(page.getByRole("button", { name: "Wrap long lines" }));
+  const stamps = await boxOf(page.getByRole("button", { name: "Show timestamps" }));
+  expect(next.x - previous.x).toBe(44);
+  expect(stamps.x - wrap.x).toBe(44);
+  await checkCompactControls(page);
+});
+
+test("server actions keep toolbar sizing with mouse or touch @mobile", async ({ page }) => {
+  const { serverPath } = await seededPlaces(page);
+  await page.setViewportSize({ width: 930, height: 840 });
+  await page.goto(serverPath);
+  const group = page.getByRole("group", { name: "Server actions" });
+  await expect(group.getByRole("button", { name: "More actions" })).toBeVisible();
+  await waitUntilSettled(page);
+  const actions = group.getByRole("button");
+  expect(await actions.count()).toBeGreaterThan(1);
+  let previousRight: number | undefined;
+  for (const action of await actions.all()) {
+    await expectCompactTarget(action);
+    const box = await boxOf(action);
+    if (previousRight !== undefined) expect(box.x - previousRight).toBeCloseTo(8);
+    previousRight = box.x + box.width;
+  }
+});
+
+test("server tabs hold their place and header height @mobile", async ({ page }) => {
+  const { orgPath, projectPath } = await seededPlaces(page);
+  const compact = isCompactViewport(page);
+  const original = page.viewportSize();
+  // A server with a volume, so that Files has something to browse.
+  const answer = await page.request.get(`/v1/projects/${projectPath.split("/").at(-1)}/units`);
+  const { units } = (await answer.json()) as {
+    readonly units: ReadonlyArray<{
+      readonly id: string;
+      readonly config: { readonly mounts: ReadonlyArray<unknown> };
+    }>;
+  };
+  const mounted = units.find((unit) => unit.config.mounts.length > 0);
+  expect(mounted, "expected a seeded server with a mounted volume").toBeDefined();
+  if (mounted === undefined) return;
+  for (const tab of SERVER_TABS) {
+    const { headers } = await checkSection(page, `${orgPath}/servers/${mounted.id}/${tab}`);
+    expect.soft(headers, `${tab}: no card header to compare`).not.toHaveLength(0);
+  }
+  if (compact && original) {
+    // Also check real phone width (56 px single-row headers) after desktop touch checks.
+    await page.setViewportSize(original);
+    for (const tab of ["console", "files", "backups"] as const) {
+      await page.goto(`${orgPath}/servers/${mounted.id}/${tab}`);
+      await waitUntilSettled(page);
+      const headers = await page
+        .locator(
+          'main [data-slot="header-bar"], main [data-slot="card-header"]:not(:has([data-slot="card-description"]))',
+        )
+        .evaluateAll((nodes) =>
+          nodes
+            .filter((node) => node.getClientRects().length > 0)
+            .map((node) => node.getBoundingClientRect().height),
+        );
+      expect.soft(headers, `phone ${tab}: card headers`).toEqual(headers.map(() => 56));
+    }
+  }
+});
+
+test("project, organisation, node and recipe tabs hold their place too @mobile", async ({
+  page,
+}) => {
+  const { orgPath, projectPath } = await seededPlaces(page);
+  const recipesAnswer = await page.request.get("/v1/recipes");
+  const { recipes } = (await recipesAnswer.json()) as {
+    readonly recipes: ReadonlyArray<{ readonly id: string }>;
+  };
+  const recipe = recipes[0];
+  expect(recipe, "expected a seeded recipe").toBeDefined();
+  if (recipe === undefined) return;
+  for (const path of [
+    ...PROJECT_TABS.map((tab) => `${projectPath}/${tab}`),
+    ...ORG_TABS.map((tab) => `${orgPath}/${tab}`),
+    ...NODE_TABS.map((tab) => `/node/${tab}`),
+    `/node/recipes/${recipe.id}`,
+    `/node/recipes/${recipe.id}?tab=yaml`,
+  ])
+    await checkSection(page, path);
+});

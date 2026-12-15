@@ -46,7 +46,7 @@ export const useCopy = (text: string, what: string, fallback?: () => void) => {
   return { copied: copied === text, onClick };
 };
 
-/** Only the idle icon fades on a clickable value. A successful copy stays visible after pointer exit. */
+/** Icon for dedicated copy buttons; swaps to a check briefly after copying. */
 export function CopyMark({
   copied,
   className,
@@ -60,7 +60,7 @@ export function CopyMark({
       aria-hidden
       data-slot={copied ? "copy-check" : "copy-icon"}
       className={cn(
-        "size-3.5 shrink-0 motion-safe:transition-opacity",
+        "size-3.5 shrink-0",
         copied ? "text-success-foreground" : "text-muted-foreground",
         className,
       )}
@@ -190,10 +190,12 @@ export function CopyableValue({
         type="button"
         aria-label={`Copy ${inSentence(what)}`}
         aria-describedby={valueId}
+        data-copied={copied ? "" : undefined}
         onClick={onClick}
         className={cn(
-          "inline-flex min-h-6 max-w-full min-w-0 copy-value items-center gap-1.5 rounded-md text-left font-mono text-xs",
+          "inline-flex min-h-6 max-w-full min-w-0 copy-value items-center rounded-md text-left font-mono text-xs",
           className,
+          "data-copied:text-success-foreground",
         )}
       >
         <span
@@ -214,7 +216,6 @@ export function CopyableValue({
         >
           {shown}
         </span>
-        <CopyMark copied={copied} />
       </button>
     </Tooltip>
   );

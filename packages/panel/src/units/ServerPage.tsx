@@ -14,7 +14,7 @@ import type { Schemas } from "../api/client.ts";
 import { deleted } from "../api/gone.ts";
 import { ServerBackups } from "../backups/ServerBackups.tsx";
 import { ConsoleTab } from "../console/ConsoleTab.tsx";
-import { interactive } from "../console/interactive.ts";
+import { consoleOf } from "../console/interactive.ts";
 import { FilesTab } from "../files/FilesTab.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Gone } from "../navigation/Gone.tsx";
@@ -46,16 +46,11 @@ import {
   SelectValue,
 } from "../ui/shadcn/select.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { Tabs, type TabItem } from "../ui/Tabs.tsx";
-import { Duration, Time } from "../ui/Time.tsx";
+import { PageTabs, type TabItem } from "../ui/Tabs.tsx";
+import { Time } from "../ui/Time.tsx";
+import { Toolbar } from "../ui/Toolbar.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
-import {
-  ADDRESS_WORD,
-  AddressLine,
-  primaryAddress,
-  useAddressRead,
-  type Address,
-} from "./Addresses.tsx";
+import { AddressLine, addressStatus, primaryAddress, useAddressRead } from "./Addresses.tsx";
 import { ImageAction } from "./ImageCard.tsx";
 import { RANGES, type Range } from "./metrics.ts";
 import { MobileMorePane, MobileServerDock, MobileServerHeader } from "./MobileServerChrome.tsx";
@@ -152,15 +147,6 @@ const TABS: Readonly<Record<Exclude<ServerTab, "overview">, (props: TabProps) =>
   ),
 };
 
-const reachOf = (address: Address) => {
-  if (address.certificate === "failed") return "Certificate failed";
-  if (address.certificate === "waiting_for_dns") return "Waiting for DNS";
-  if (address.certificate === "pending") return "Certificate pending";
-  if (address.kind === "domain") return address.redirects ? "Redirect (HTTPS)" : "Public (HTTPS)";
-  if (address.kind === "port") return `Public (${(address.protocol ?? "tcp").toUpperCase()})`;
-  return ADDRESS_WORD.inside;
-};
-
 function AddressesMenu({
   addresses,
   failure,
@@ -185,12 +171,22 @@ function AddressesMenu({
           />
         )}
         <ul className="divide-y overflow-y-auto">
-          {addresses.map((each) => (
-            <li key={each.text} className="flex flex-col px-3 py-2">
-              <AddressLine address={each} />
-              <span className="pl-5 text-xs text-muted-foreground">{reachOf(each)}</span>
-            </li>
-          ))}
+          {addresses.map((each) => {
+            const status = addressStatus(each);
+            return (
+              <li key={`${each.kind}:${each.text}`} className="flex flex-col px-3 py-2">
+                <AddressLine address={each} />
+                {status === null ? null : (
+                  <span
+                    data-touch-status=""
+                    className="hidden pl-5 text-xs text-muted-foreground [@media(hover:none)]:block"
+                  >
+                    {status}
+                  </span>
+                )}
+              </li>
+            );
+          })}
         </ul>
       </PopoverContent>
     </Popover>
@@ -209,8 +205,6 @@ function Subtitle({ unit, network }: { readonly unit: Unit; readonly network: bo
           {address === undefined ? null : <AddressLine address={address} />}
           {address?.certificate === "failed" ? (
             <span className="shrink-0 text-destructive-foreground">TLS failed</span>
-          ) : address?.certificate === "pending" || address?.certificate === "waiting_for_dns" ? (
-            <span className="text-warning-foreground">Pending</span>
           ) : null}
           <AddressesMenu addresses={addresses} failure={failure} />
         </div>
@@ -228,22 +222,13 @@ function Subtitle({ unit, network }: { readonly unit: Unit; readonly network: bo
 }
 
 function Age({ unit }: { readonly unit: Unit }) {
-  const running = isRunning(unit);
-  const at = running ? unit.runtime.startedAt : unit.runtime.observedAt;
+  if (isRunning(unit)) return null;
+  const at = unit.runtime.observedAt;
   if (at === null) return null;
   return (
     <span className="flex items-center gap-1 text-xs font-normal tracking-normal text-muted-foreground">
       <Clock3 className="size-3.5" />
-      {running ? (
-        <>
-          <span className="sr-only">Uptime</span>
-          <Duration since={at} />
-        </>
-      ) : (
-        <>
-          Last seen <Time at={at} />
-        </>
-      )}
+      Last seen <Time at={at} />
     </span>
   );
 }
@@ -287,9 +272,10 @@ function RangeSelect({
     >
       <SelectTrigger
         aria-label="Time range"
+        data-compact-control={compact ? "range" : undefined}
         className={
           compact
-            ? "tap-target h-8 w-auto shrink-0 border-0 bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent"
+            ? "h-8 w-auto shrink-0 border-0 bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent"
             : "w-17 text-xs md:text-xs"
         }
       >
@@ -317,8 +303,8 @@ function MoreMenu({ unit }: { readonly unit: Unit }) {
           render={
             <Button
               variant="outline"
-              size="icon-sm"
-              className="max-sm:size-11 pointer-coarse:size-11"
+              size="toolbar-icon"
+              className="mx-0"
               aria-label="More actions"
             />
           }
@@ -366,7 +352,7 @@ function ServerPane({
         className={
           mobile
             ? "@container flex min-w-0 flex-1 animate-in flex-col duration-200 fade-in motion-reduce:animate-none"
-            : "@container -mt-2 flex min-w-0 flex-col gap-3"
+            : "@container flex min-w-0 flex-col gap-3"
         }
       >
         {mobile ? (
@@ -428,9 +414,9 @@ function ServerView({
     paths.server(org, unit.id, id),
   );
   const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
-  const composer = consoleOpen && interactive(unit);
+  const composer = consoleOpen && consoleOf(unit).canType;
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
-    (id) => ({ id, label: id === "console" && !interactive(unit) ? "Logs" : LABELS[id] }),
+    (id) => ({ id, label: id === "console" ? consoleOf(unit).label : LABELS[id] }),
   );
   return (
     <Page
@@ -447,43 +433,35 @@ function ServerView({
           />
         ) : null
       }
-      headerClassName="gap-2.5 sm:max-lg:flex-col sm:max-lg:items-start"
+      headerClassName="gap-2.5 @max-[48rem]/page:flex-col @max-[48rem]/page:items-start"
       icon={<KindTile unit={unit} size="lg" />}
       title={
         <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
           {unit.name}
-          <StateBadge unit={unit} />
+          <StateBadge unit={unit} tooltip />
           <Age unit={unit} />
           <RestartBadge unit={unit} />
         </span>
       }
       description={<Subtitle unit={unit} network={gates.network.allowed} />}
       actions={
-        <div
-          role="group"
-          aria-label="Server actions"
-          className="flex min-w-0 items-center gap-2 max-sm:@container/actions max-sm:w-full max-sm:max-w-md max-sm:gap-1.5"
-        >
-          <div className="grid grow grid-flow-col gap-1.5 sm:gap-2 @max-xs/actions:[&_button]:text-xs @max-xs/actions:[&_svg]:size-3.5">
+        <div role="group" aria-label="Server actions">
+          <Toolbar className="gap-2">
             <ImageAction unit={unit} />
             <PowerControls unit={unit} />
-          </div>
-          <MoreMenu unit={unit} />
+            <MoreMenu unit={unit} />
+          </Toolbar>
         </div>
       }
     >
       {!mobile ? (
-        <div className="@container -mt-2 flex items-center gap-2">
-          <div className="min-w-0 flex-1">
-            <Tabs
-              label="Server sections"
-              items={items}
-              value={tab}
-              onChange={(next) => navigate(paths.server(org, unit.id, next))}
-            />
-          </div>
-          {tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
-        </div>
+        <PageTabs
+          label="Server sections"
+          items={items}
+          value={tab}
+          onChange={(next) => navigate(paths.server(org, unit.id, next))}
+          aside={tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
+        />
       ) : null}
       <ServerPane
         key={moreOpen ? "more" : tab}

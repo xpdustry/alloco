@@ -245,7 +245,7 @@ describe("Sidebar (7C)", () => {
     await sidebar.unmount();
   });
 
-  it("shows a pin hint on pinned projects and offers Rename without a redundant Servers entry", async () => {
+  it("offers the same project shortcuts as the touch menu and reflects pins", async () => {
     const project: Schemas["Project"] = {
       id: PROJECT,
       organisationId: ORG,
@@ -261,9 +261,15 @@ describe("Sidebar (7C)", () => {
     expect(sidebar.host.querySelector('[aria-label="Pinned"]')).toBeNull();
     const trigger = sidebar.host.querySelector('[aria-label="Actions for survival"]');
     if (trigger === null) throw new Error("project menu missing");
+    const actions = sidebar.host.querySelector("[data-project-shortcuts]");
+    await until(() =>
+      expect(actions?.querySelector('[aria-label="New server in survival"]')).not.toBeNull(),
+    );
+    expect(actions?.querySelector('[aria-label="Pin survival to sidebar"]')).not.toBeNull();
+    expect(actions?.querySelector('[aria-label="Customize survival"]')).not.toBeNull();
     await press(trigger);
-    await until(() => expect(sidebar.items()).toContain("Rename"));
-    expect(sidebar.items()).toEqual(["Pin to sidebar", "New server", "Rename", "Change icon…"]);
+    await until(() => expect(sidebar.items()).toContain("Customize…"));
+    expect(sidebar.items()).toEqual(["Pin to sidebar", "New server", "Customize…"]);
     const pin = sidebar.item("Pin to sidebar");
     if (pin === undefined) throw new Error("pin item missing");
     await press(pin);

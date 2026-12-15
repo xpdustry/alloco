@@ -39,7 +39,7 @@ import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { Tabs } from "../ui/Tabs.tsx";
+import { PageTabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { CreateRecipeDialog } from "./CreateRecipe.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
@@ -255,7 +255,8 @@ function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
         )}
         <ProblemBanner error={update.error} />
         <CodeArea
-          className="h-80 rounded-none border-0 max-md:grow md:h-136 dark:bg-transparent"
+          flush
+          className="h-80 editor-plain max-md:grow md:h-136"
           label={`YAML of ${recipe.name}`}
           filename="recipe.yaml"
           text={yaml}
@@ -863,7 +864,7 @@ function RecipeTabs({
   readonly onChange: (tab: Tab) => void;
 }) {
   return (
-    <Tabs<Tab>
+    <PageTabs<Tab>
       label="Recipe"
       items={[
         { id: "overview", label: "Overview" },
@@ -969,7 +970,7 @@ function RecipeDetail({
     );
   return (
     <Page
-      headerClassName="flex-row flex-wrap items-center justify-between gap-2 -mb-3 max-sm:[&>div:first-child]:gap-2 max-sm:[&>div:last-child]:gap-0 max-sm:[&>div:last-child]:max-w-full"
+      headerClassName="flex-row flex-wrap items-center justify-between gap-2 max-sm:[&>div:first-child]:gap-2 max-sm:[&>div:last-child]:gap-0 max-sm:[&>div:last-child]:max-w-full"
       title={recipe.name}
       icon={<RecipeIcon recipe={recipe} large />}
       description={

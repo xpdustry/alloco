@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 
 import { Badge } from "../ui/Badge.tsx";
+import { HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
 
@@ -17,8 +18,8 @@ export function NetworkHeader({
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
-    <div className={cn("px-3 py-2 max-md:bg-card/60 max-md:px-4", count !== 0 && "border-b")}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="max-md:bg-card/60">
+      <HeaderBar className={cn("flex-wrap justify-between", count === 0 && "border-b-0")}>
         <h2 className="flex items-center gap-2 text-sm font-medium">
           {count === 0 ? (
             <button
@@ -36,9 +37,9 @@ export function NetworkHeader({
           {count === undefined ? null : <Badge size="sm">{count}</Badge>}
         </h2>
         {actions}
-      </div>
+      </HeaderBar>
       {count === 0 && expanded ? (
-        <p className="mt-1 mb-1 text-xs text-muted-foreground">
+        <p className="px-3 pb-3 text-xs text-muted-foreground max-md:px-4">
           <span>No {title.toLowerCase()} yet</span>. {empty}
         </p>
       ) : null}

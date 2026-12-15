@@ -25,17 +25,14 @@ const scrollIntoReach = (node: HTMLElement | null) => {
 const CUE =
   "pointer-events-none absolute top-0 bottom-px z-10 flex w-10 items-center from-background from-60% to-transparent text-muted-foreground";
 
-export function Tabs<Id extends string>({
-  items,
-  value,
-  onChange,
-  label,
-}: {
+interface TabsProps<Id extends string> {
   readonly items: ReadonlyArray<TabItem<Id>>;
   readonly value: Id;
   readonly onChange: (id: Id) => void;
   readonly label: string;
-}) {
+}
+
+export function Tabs<Id extends string>({ items, value, onChange, label }: TabsProps<Id>) {
   const strip = useScrollEdges("x");
   return (
     <Root
@@ -76,5 +73,23 @@ export function Tabs<Id extends string>({
         </span>
       ) : null}
     </Root>
+  );
+}
+
+/**
+ * A page's sections. Every section starts at the same place under them, so leave its spacing to
+ * this rather than pulling one up. A control in `aside` never makes the row taller.
+ */
+export function PageTabs<Id extends string>({
+  aside,
+  ...tabs
+}: TabsProps<Id> & { readonly aside?: ReactNode }) {
+  return (
+    <div data-slot="page-tabs" className="@container page-tabs flex shrink-0 items-center gap-2">
+      <div className="min-w-0 flex-1">
+        <Tabs {...tabs} />
+      </div>
+      {aside}
+    </div>
   );
 }

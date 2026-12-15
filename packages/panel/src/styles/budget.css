@@ -11,9 +11,13 @@
 [data-budget-row] + [data-budget-row] {
   border-top: 1px solid var(--border);
 }
-[data-budget-row] > label {
+[data-budget-row] > label,
+[data-budget="label"] {
   grid-area: label;
   justify-self: start;
+}
+[data-budget-row] > label,
+[data-budget="label"] label {
   color: var(--foreground);
   font-size: 0.875rem;
   font-weight: 600;

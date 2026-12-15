@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -42,6 +42,7 @@ export function ManageMenu({
       label={folder === null ? "Add managed file or keys" : "Manage in this folder"}
       icon={folder === null ? "plus" : "more"}
       align="end"
+      toolbar
       entries={managedEntries(folder, config, onAsk)}
     />
   );
@@ -135,11 +136,11 @@ export function OffVolume({
 }) {
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2">
+      <HeaderBar className="gap-1 px-2 max-md:gap-0 max-md:px-1">
         {back}
         <FilePath path={path} />
         <ManageMenu folder={path} config={config} onAsk={onAsk} />
-      </div>
+      </HeaderBar>
       {browsable ? (
         <EmptyState icon="folder" title="Not on a volume">
           Only files managed by alloco appear here.

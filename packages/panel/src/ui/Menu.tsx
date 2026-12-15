@@ -19,15 +19,23 @@ export interface MenuEntry {
   readonly onSelect: () => void;
   readonly danger?: boolean;
   readonly current?: boolean;
+  /** Makes the entry a toggle that says whether it is on. */
+  readonly checked?: boolean;
   readonly disabled?: boolean;
   readonly reason?: string | null;
   /** Entries whose group differs from the one before them start after a separator. */
   readonly group?: string;
 }
 
-const triggerOf = (trigger: ReactNode, className: string | undefined) =>
+const triggerOf = (trigger: ReactNode, className: string | undefined, toolbar: boolean) =>
   trigger === undefined ? (
-    <Button variant="ghost" size="icon-sm" className={cn("pointer-coarse:size-10", className)} />
+    <Button
+      variant="ghost"
+      size={toolbar ? "toolbar-icon" : "icon-sm"}
+      className={cn(!toolbar && "pointer-coarse:size-10", className)}
+    />
+  ) : toolbar ? (
+    <Button size="toolbar" className={className} />
   ) : (
     <button type="button" className={cn("focus-ring", className)} />
   );
@@ -41,6 +49,9 @@ function Entry({ entry }: { readonly entry: MenuEntry }) {
       aria-description={blocked ?? undefined}
       variant={entry.danger === true ? "destructive" : "default"}
       onClick={entry.onSelect}
+      {...(entry.checked === undefined
+        ? {}
+        : { role: "menuitemcheckbox", "aria-checked": entry.checked })}
     >
       {entry.icon === undefined ? null : <Icon name={entry.icon} />}
       <span className="min-w-0 flex-1">
@@ -51,7 +62,9 @@ function Entry({ entry }: { readonly entry: MenuEntry }) {
           </span>
         )}
       </span>
-      {entry.current === true ? <Icon name="check" className="opacity-70" /> : null}
+      {entry.current === true || entry.checked === true ? (
+        <Icon name="check" className="opacity-70" />
+      ) : null}
     </DropdownMenuItem>
   );
   if (blocked === null) return item;
@@ -72,18 +85,20 @@ export function Menu({
   trigger,
   entries,
   align = "start",
+  toolbar = false,
   className,
 }: {
   readonly label: string;
   readonly icon?: IconName;
   readonly trigger?: ReactNode;
   readonly entries: ReadonlyArray<MenuEntry>;
+  readonly toolbar?: boolean;
   readonly align?: "start" | "end";
   readonly className?: string | undefined;
 }) {
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger aria-label={label} render={triggerOf(trigger, className)}>
+      <DropdownMenuTrigger aria-label={label} render={triggerOf(trigger, className, toolbar)}>
         {trigger ?? <Icon name={icon} />}
       </DropdownMenuTrigger>
       <DropdownMenuContent align={align} className="w-auto min-w-44">

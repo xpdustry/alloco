@@ -82,7 +82,9 @@ describe("Design playground", () => {
       );
     try {
       expect(row("testing")?.className).not.toContain(STATUS_HIGHLIGHT.warn);
-      expect(row("survival")?.querySelector('[data-slot="badge"]')?.textContent).toBe("Running");
+      const survivalBadge = row("survival")?.querySelector('[data-slot="badge"]')?.textContent;
+      expect(survivalBadge).toContain("Running");
+      expect(survivalBadge).toContain("9d");
       await page.choose("observability");
       expect(row("grafana")?.className).toContain(STATUS_HIGHLIGHT.danger);
       expect(row("collector")?.className).toContain(STATUS_HIGHLIGHT.warn);

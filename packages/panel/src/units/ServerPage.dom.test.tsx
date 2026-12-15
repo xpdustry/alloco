@@ -86,11 +86,15 @@ const mountServer = async ({
   tab = "overview",
   mobile = true,
   allow = () => true,
+  ports = [],
+  domains = [],
 }: {
   readonly unit?: Unit;
   readonly tab?: ServerTab;
   readonly mobile?: boolean;
   readonly allow?: (action: string) => boolean;
+  readonly ports?: ReadonlyArray<Schemas["UnitPort"]>;
+  readonly domains?: ReadonlyArray<Schemas["Domain"]>;
 } = {}) => {
   stubMatchMedia(mobile);
   vi.stubGlobal("WebSocket", SilentSocket);
@@ -139,10 +143,10 @@ const mountServer = async ({
       return new Response(JSON.stringify({ runs: [], nextCursor: null }), { headers });
     }
     if (url.includes(`/v1/units/${unit.id}/ports`)) {
-      return new Response(JSON.stringify({ ports: [] }), { headers });
+      return new Response(JSON.stringify({ ports }), { headers });
     }
     if (url.includes(`/v1/units/${unit.id}/domains`)) {
-      return new Response(JSON.stringify({ domains: [] }), { headers });
+      return new Response(JSON.stringify({ domains }), { headers });
     }
     if (url.endsWith("/v1/node")) {
       return new Response(
@@ -203,6 +207,55 @@ const mountServer = async ({
   await act(() => vi.waitFor(() => expect(client.isFetching()).toBe(0)));
   return { host, powerCalls };
 };
+
+const until = async <T,>(seen: () => T): Promise<T | undefined> => {
+  let result: T | undefined;
+  await act(async () => {
+    result = await vi.waitFor(seen);
+  });
+  return result;
+};
+
+const makeDomain = (
+  hostname: string,
+  over: Partial<Schemas["HttpDomain"]> = {},
+): Schemas["HttpDomain"] => ({
+  id: `dom_${hostname}`,
+  unitId: UNIT,
+  portId: "prt_1",
+  kind: "http",
+  hostname,
+  acmeState: "active",
+  dnsIntegrationId: null,
+  originLock: false,
+  provisionDns: false,
+  proxied: false,
+  dns: null,
+  routeRevision: 1,
+  redirect: null,
+  routes: [],
+  verification: {
+    name: `_alloco-verify.${hostname}`,
+    value: "tok",
+    verifiedAt: "2026-11-23T00:00:00Z",
+    method: "txt",
+    zone: null,
+    by: null,
+    zoneRecord: null,
+  },
+  certificate: {
+    state: "active",
+    reason: null,
+    notAfter: null,
+    issuer: null,
+    checkedAt: null,
+  },
+  dnsWarning: null,
+  lastCheck: null,
+  createdAt: "2026-11-23T00:00:00Z",
+  updatedAt: "2026-11-23T00:00:00Z",
+  ...over,
+});
 
 describe("ServerPage mobile Switchboard", () => {
   beforeEach(() => {
@@ -330,5 +383,160 @@ describe("ServerPage mobile Switchboard", () => {
     expect(host.querySelector('a[aria-label="Back to fleet"]')).toBeNull();
     expect(host.querySelector('[role="region"][aria-label="Server actions"]')).toBeNull();
     expect(host.querySelector('[role="group"][aria-label="Server actions"]')).not.toBeNull();
+    const badge = host.querySelector<HTMLElement>('[data-slot="badge"]');
+    const trigger = badge?.closest<HTMLElement>('[data-slot="tooltip-trigger"]');
+    expect(trigger?.tabIndex).toBe(0);
+    expect(badge?.textContent).toContain("Running");
+    expect(badge?.textContent).toContain("6h");
+    expect(badge?.textContent).toContain(" for 6 h");
+    expect(host.textContent).not.toContain("Last seen");
+  });
+
+  it("dims pending domain globes without inline Pending labels or desktop popover subtexts", async () => {
+    const pendingDomain = makeDomain("auth.xpdustry.com", {
+      certificate: {
+        state: "pending",
+        reason: null,
+        notAfter: null,
+        issuer: null,
+        checkedAt: null,
+      },
+    });
+    const port: Schemas["UnitPort"] = {
+      id: "prt_1",
+      unitId: UNIT,
+      containerPort: 8080,
+      hostPort: null,
+      protocol: "tcp",
+      http: true,
+      createdAt: "2026-11-23T00:00:00Z",
+    };
+    const { host } = await mountServer({
+      mobile: false,
+      tab: "overview",
+      ports: [port],
+      domains: [pendingDomain],
+    });
+    const copyButton = await until(() => {
+      const found = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy auth.xpdustry.com, public domain"]',
+      );
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(copyButton?.getAttribute("aria-description")).toBe("Certificate pending");
+    const globe = copyButton?.querySelector('[data-certificate="pending"]');
+    expect(globe?.className).toContain("text-muted-foreground/65");
+    expect(globe?.className).not.toContain("text-addr-domain");
+    expect(host.querySelector("header")?.textContent).not.toContain("Pending");
+
+    const more = host.querySelector<HTMLButtonElement>('button[aria-label="All addresses"]');
+    expect(more).not.toBeNull();
+    await act(async () => {
+      more?.click();
+    });
+    const popover = document.querySelector('[data-slot="popover-content"]');
+    expect(popover?.textContent).toContain("auth.xpdustry.com");
+    expect(popover?.textContent).toContain("survival:8080");
+    expect(popover?.textContent).not.toContain("Private to project");
+    const touchStatus = popover?.querySelector("[data-touch-status]");
+    expect(touchStatus?.textContent).toBe("Certificate pending");
+    expect(touchStatus?.className).toContain("hidden");
+    expect(touchStatus?.className).toContain("[@media(hover:none)]:block");
+
+    await act(async () => {
+      more?.click();
+    });
+  });
+
+  it("distinguishes waiting_for_dns, failed, redirect, and active domain states", async () => {
+    const waiting = makeDomain("wait.xpdustry.com", { acmeState: "waiting_for_dns" });
+    const failed = makeDomain("bad.xpdustry.com", {
+      certificate: {
+        state: "failed",
+        reason: "Rate limited",
+        notAfter: null,
+        issuer: null,
+        checkedAt: null,
+      },
+    });
+    const redirect = makeDomain("old.xpdustry.com", {
+      redirect: { to: "https://new.xpdustry.com", status: 301, preservePath: true },
+    });
+    const { host } = await mountServer({
+      mobile: false,
+      tab: "overview",
+      domains: [failed, waiting, redirect],
+    });
+    const failedBtn = await until(() => {
+      const found = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy bad.xpdustry.com, public domain"]',
+      );
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(failedBtn?.getAttribute("aria-description")).toBe("Certificate failed");
+    expect(failedBtn?.querySelector('[data-certificate="failed"]')?.className).toContain(
+      "text-destructive-foreground",
+    );
+    expect(host.textContent).toContain("TLS failed");
+
+    const more = host.querySelector<HTMLButtonElement>('button[aria-label="All addresses"]');
+    await act(async () => {
+      more?.click();
+    });
+    const popover = document.querySelector('[data-slot="popover-content"]');
+    const waitBtn = popover?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy wait.xpdustry.com, public domain"]',
+    );
+    expect(waitBtn?.getAttribute("aria-description")).toBe("Waiting for DNS");
+    expect(waitBtn?.querySelector('[data-certificate="waiting_for_dns"]')?.className).toContain(
+      "text-muted-foreground/65",
+    );
+    const redirectBtn = popover?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy old.xpdustry.com, public domain"]',
+    );
+    expect(redirectBtn?.getAttribute("aria-description")).toBe("HTTPS redirect");
+    expect(redirectBtn?.querySelector('[data-certificate="active"]')?.className).toContain(
+      "text-addr-domain",
+    );
+    await act(async () => {
+      more?.click();
+    });
+  });
+
+  it("lights up active domain globes and shows Last seen only when stopped", async () => {
+    const activeDomain = makeDomain("play.xpdustry.com");
+    const { host } = await mountServer({
+      mobile: false,
+      tab: "overview",
+      unit: makeUnit({
+        observedState: "stopped",
+        wantedState: "stopped",
+        runtime: {
+          cause: null,
+          runId: null,
+          observedAt: "2026-12-10T11:00:00Z",
+          startedAt: null,
+          ready: false,
+          readyAt: null,
+          readinessProbe: null,
+        },
+      }),
+      domains: [activeDomain],
+    });
+    const copyButton = await until(() => {
+      const found = host.querySelector<HTMLButtonElement>(
+        'button[aria-label="Copy play.xpdustry.com, public domain"]',
+      );
+      expect(found).not.toBeNull();
+      return found;
+    });
+    expect(copyButton?.getAttribute("aria-description")).toBeNull();
+    const globe = copyButton?.querySelector('[data-certificate="active"]');
+    expect(globe?.className).toContain("text-addr-domain");
+    const badge = host.querySelector('[data-slot="badge"]');
+    expect(badge?.textContent).toBe("Stopped");
+    expect(host.textContent).toContain("Last seen");
   });
 });

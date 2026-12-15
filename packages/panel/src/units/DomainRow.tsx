@@ -5,16 +5,17 @@ import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useReleaseDomain } from "../api/network.ts";
 import { Badge } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Td, Tr } from "../ui/DataTable.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
+import { Toolbar } from "../ui/Toolbar.tsx";
 import { AddressLine } from "./Addresses.tsx";
 import { DomainDetails } from "./DomainDetails.tsx";
 import {
+  certificateState,
   directAddress,
   domainNotice,
   factsOf,
@@ -53,7 +54,7 @@ function DomainActions({ unit, domain, write, editable, onEdit, onReleased }: Ro
   });
   return (
     <>
-      <Menu label={`Actions for ${domain.hostname}`} entries={entries} align="end" />
+      <Menu toolbar label={`Actions for ${domain.hostname}`} entries={entries} align="end" />
       {confirm ? (
         <ConfirmDialog
           title={`Release ${domain.hostname}?`}
@@ -78,7 +79,12 @@ function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" |
       <div className="flex items-center gap-2">
         <CornerUpRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <Badge tone="outline">{domain.redirect.status}</Badge>
-        <CopyableValue what="Redirect URL" text={domain.redirect.to} truncate />
+        <CopyableValue
+          className="relative z-10"
+          what="Redirect URL"
+          text={domain.redirect.to}
+          truncate
+        />
       </div>
     );
   }
@@ -190,48 +196,59 @@ export function DomainRow(props: RowProps) {
     <>
       <Tr
         className={cn(
-          "relative @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 max-md:@max-4xl:gap-y-1 max-md:@max-4xl:px-4 max-md:@max-4xl:py-1.5 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
+          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 max-md:@max-4xl:gap-y-1 max-md:@max-4xl:px-4 max-md:@max-4xl:py-1.5 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
           details && "border-b-0",
         )}
       >
-        <Td className="h-11 @max-4xl:min-w-0 @max-xl:w-full @xl:@max-4xl:w-2/5">
+        <Td className="h-11 @max-4xl:min-w-0 @max-xl:min-h-10 @max-xl:w-full @xl:@max-4xl:w-2/5">
           <AddressLine
-            className="@max-xl:me-16 max-md:@max-xl:me-20"
             address={
               hostPort === null || hostPort === undefined
-                ? { kind: "domain", text: domain.hostname }
+                ? {
+                    kind: "domain",
+                    text: domain.hostname,
+                    certificate: domain.kind === "http" ? certificateState(domain) : null,
+                    redirects: domain.kind === "http" && domain.redirect !== null,
+                  }
                 : { kind: "port", text: directAddress(domain.hostname, hostPort) }
             }
           />
         </Td>
-        <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:w-1/2">
-          <div className="max-md:@xl:me-16 @xl:@max-4xl:me-6">
-            <Destination unit={unit} domain={domain} ports={ports} />
-          </div>
+        <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:flex-1">
+          <Destination unit={unit} domain={domain} ports={ports} />
         </Td>
         <DomainStatus
           facts={facts}
           waiting={domain.kind === "http" && domain.acmeState === "waiting_for_dns"}
         />
-        <Td className="@max-4xl:absolute @max-4xl:top-1.5 @max-4xl:right-2">
-          <div className="flex justify-end">
-            <Button
-              size="icon-sm"
-              className="max-md:size-10"
-              variant="ghost"
+        <Td className="@max-4xl:ml-auto">
+          <div className="flex min-h-11 items-center justify-end gap-1">
+            <button
+              type="button"
               aria-expanded={open}
               aria-label={`Details for ${domain.hostname}`}
-              onClick={() => setOpen(!open)}
+              className="inline-flex size-8 shrink-0 cursor-pointer items-center justify-center text-muted-foreground outline-none group-hover/row:text-foreground after:absolute after:inset-0 after:z-1 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+              onClick={() => setOpen((current) => !current)}
             >
-              <Icon name="chevronDown" className={cn(open && "rotate-180")} />
-            </Button>
-            <DomainActions {...props} />
+              <Icon
+                name="chevronDown"
+                className={cn(
+                  "size-4 transition-transform duration-200 motion-reduce:transition-none",
+                  open && "rotate-180",
+                )}
+              />
+            </button>
+            <div className="relative z-10">
+              <Toolbar>
+                <DomainActions {...props} />
+              </Toolbar>
+            </div>
           </div>
         </Td>
       </Tr>
       {details ? (
         <Tr className="hover:bg-transparent @max-4xl:block">
-          <Td colSpan={6} className="h-auto pb-2 max-md:px-4 @max-4xl:block">
+          <Td colSpan={6} className="h-auto pb-3 max-md:px-4 @max-4xl:block @4xl:pt-2">
             {notice === null ? null : (
               <button
                 type="button"

@@ -22,12 +22,12 @@ function ZoneRecord({ value }: { readonly value: string }) {
       <dl className="flex flex-col gap-1 text-xs">
         <div className="flex min-w-0 items-center gap-3">
           <dt className="w-12 shrink-0 text-muted-foreground">Name</dt>
-          <dd className="min-w-0 font-mono break-all">_alloco-verify.&lt;zone&gt;</dd>
+          <dd className="min-w-0 flex-1 truncate font-mono">_alloco-verify.&lt;zone&gt;</dd>
         </div>
         <div className="flex min-w-0 items-center gap-3">
           <dt className="w-12 shrink-0 text-muted-foreground">Value</dt>
-          <dd className="flex min-w-0 items-center gap-1">
-            <CopyableValue text={value} what="TXT value" />
+          <dd className="flex min-w-0 flex-1 items-center gap-1">
+            <CopyableValue text={value} what="TXT value" truncate />
           </dd>
         </div>
       </dl>

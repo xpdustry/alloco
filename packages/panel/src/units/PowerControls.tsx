@@ -69,9 +69,8 @@ function PowerButton({ unit, verb }: { readonly unit: Unit; readonly verb: Power
   return (
     <GatedButton
       gate={gate}
-      size="sm"
+      size="toolbar"
       variant={VARIANTS[verb]}
-      className="max-sm:h-11 max-sm:w-full max-sm:px-1 pointer-coarse:h-11 sm:pointer-coarse:px-3"
       loading={power.pending}
       disabled={power.locked}
       onClick={power.run}

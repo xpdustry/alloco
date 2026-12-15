@@ -25,7 +25,7 @@ import { Stream } from "../navigation/Stream.tsx";
 import { RolesTab } from "../org/RolesTab.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { Tabs } from "../ui/Tabs.tsx";
+import { PageTabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { HealthTab } from "./HealthTab.tsx";
@@ -113,17 +113,12 @@ export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeT
     </header>
   ) : null;
   return (
-    <Page
-      title="Node"
-      headerClassName="-mb-3"
-      compactHeader={compact}
-      description={<Facts node={node} />}
-    >
+    <Page title="Node" compactHeader={compact} description={<Facts node={node} />}>
       {health.data === undefined || !node ? null : (
         <Stream key="node" scope="node" cursor={health.data.cursor} />
       )}
       {mobile ? null : (
-        <Tabs
+        <PageTabs
           label="Node sections"
           items={tabs.map((id) => ({ id, label: NODE_TAB_LABELS[id] }))}
           value={shown}

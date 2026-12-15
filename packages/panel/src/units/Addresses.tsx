@@ -7,7 +7,7 @@ import { domainsQuery } from "../api/network.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, failureOf, remoteOf } from "../api/remote.ts";
 import { cn } from "../ui/cn.ts";
-import { CopyMark, useCopy } from "../ui/CopyButton.tsx";
+import { useCopy } from "../ui/CopyButton.tsx";
 import { Tooltip as Root, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { formatHostPort } from "./addressFormat.ts";
 import { certificateState, directAddress, directNameOf } from "./domains.ts";
@@ -135,10 +135,16 @@ const addressesOf = (
   ]);
 };
 
-export const ADDRESS_WORD: Readonly<Record<AddressKind, string>> = {
+const ADDRESS_WORD: Readonly<Record<AddressKind, string>> = {
   domain: "Public domain",
   port: "Public port",
   inside: "Private to project",
+};
+
+type AddressSummary = Pick<Address, "kind" | "text"> & {
+  readonly certificate?: Address["certificate"] | undefined;
+  readonly redirects?: Address["redirects"] | undefined;
+  readonly protocol?: Address["protocol"] | undefined;
 };
 
 const ADDRESS_TONE: Readonly<Record<AddressKind, string>> = {
@@ -147,10 +153,53 @@ const ADDRESS_TONE: Readonly<Record<AddressKind, string>> = {
   inside: "text-muted-foreground",
 };
 
-function AddressIcon({ kind }: { readonly kind: AddressKind }) {
+const addressIconTone = (kind: AddressKind, certificate?: Address["certificate"]): string => {
+  if (kind === "domain") {
+    if (certificate === "failed") return "text-destructive-foreground";
+    if (certificate === "pending" || certificate === "waiting_for_dns") {
+      return "text-muted-foreground/65";
+    }
+    return "text-addr-domain";
+  }
+  return ADDRESS_TONE[kind];
+};
+
+export const addressStatus = (
+  address: Pick<AddressSummary, "kind" | "certificate" | "redirects">,
+): string | null => {
+  if (address.kind !== "domain") return null;
+  if (address.certificate === "failed") return "Certificate failed";
+  if (address.certificate === "waiting_for_dns") return "Waiting for DNS";
+  if (address.certificate === "pending") return "Certificate pending";
+  if (address.redirects) return "HTTPS redirect";
+  return null;
+};
+
+const lowerLead = (text: string) =>
+  /^[A-Z]{2,}\b/u.test(text) ? text : text.charAt(0).toLowerCase() + text.slice(1);
+
+const addressDetail = (address: AddressSummary): string => {
+  const status = addressStatus(address);
+  if (status !== null) return lowerLead(status);
+  if (address.kind === "port" && address.protocol !== null && address.protocol !== undefined) {
+    return `public ${address.protocol.toUpperCase()} port`;
+  }
+  return ADDRESS_WORD[address.kind].toLowerCase();
+};
+
+function AddressIcon({
+  kind,
+  certificate,
+}: {
+  readonly kind: AddressKind;
+  readonly certificate?: Address["certificate"] | undefined;
+}) {
   const Glyph = kind === "inside" ? Lock : Globe;
   return (
-    <span className={cn("inline-flex shrink-0 [&_svg]:size-3.5", ADDRESS_TONE[kind])}>
+    <span
+      data-certificate={certificate ?? undefined}
+      className={cn("inline-flex shrink-0 [&_svg]:size-3.5", addressIconTone(kind, certificate))}
+    >
       <Glyph aria-hidden />
     </span>
   );
@@ -160,11 +209,12 @@ export function AddressLine({
   address,
   className,
 }: {
-  readonly address: Pick<Address, "kind" | "text">;
+  readonly address: AddressSummary;
   readonly className?: string;
 }) {
   const { copied: done, onClick } = useCopy(address.text, "Address");
   const port = address.kind !== "domain" ? /:[0-9]+$/u.exec(address.text)?.[0] : undefined;
+  const status = addressStatus(address);
   return (
     <span className={cn("flex min-w-0", className)}>
       <Root>
@@ -173,7 +223,12 @@ export function AddressLine({
             <button
               type="button"
               aria-label={`Copy ${address.text}, ${ADDRESS_WORD[address.kind].toLowerCase()}`}
-              className="relative z-10 -my-1 -ml-1 flex min-h-7 min-w-0 copy-value items-center gap-1.5 rounded-md px-1"
+              aria-description={status ?? undefined}
+              data-copied={done ? "" : undefined}
+              className={cn(
+                "relative z-10 -my-1 -ml-1 flex min-h-7 min-w-0 copy-value items-center gap-1.5 rounded-md px-1",
+                done && "text-success-foreground",
+              )}
               onClick={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
@@ -182,11 +237,11 @@ export function AddressLine({
             />
           }
         >
-          <AddressIcon kind={address.kind} />
+          <AddressIcon kind={address.kind} certificate={address.certificate} />
           <span
             className={cn(
               "truncate font-mono text-xs tracking-tight",
-              address.kind === "inside" && "text-muted-foreground",
+              address.kind === "inside" && !done && "text-muted-foreground",
               port !== undefined && "flex min-w-0",
             )}
           >
@@ -199,10 +254,9 @@ export function AddressLine({
               </>
             )}
           </span>
-          <CopyMark copied={done} />
         </TooltipTrigger>
         <TooltipContent>
-          {done ? "Copied" : `Copy ${address.text} (${ADDRESS_WORD[address.kind].toLowerCase()})`}
+          {done ? "Copied" : `Copy ${address.text} (${addressDetail(address)})`}
         </TooltipContent>
       </Root>
     </span>

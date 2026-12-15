@@ -24,23 +24,27 @@ export const NO_FIND: Find = {
   replacing: false,
 };
 
-const FIELD = "h-6 px-2 font-mono text-xs md:text-xs";
+// 16px on phones: iOS zooms the page into a smaller field.
+const FIELD = "h-8 px-2 font-mono text-base max-md:h-10 md:text-xs";
 
 function BarButton({
   label,
   hint,
   pressed,
+  className,
   onClick,
   children,
 }: {
   readonly label: string;
   readonly hint?: string;
   readonly pressed?: boolean;
+  readonly className?: string;
   readonly onClick: () => void;
   readonly children: ReactNode;
 }) {
   return (
     <Tooltip
+      className={className}
       content={
         <span className="flex items-center gap-1.5">
           {label}
@@ -50,7 +54,7 @@ function BarButton({
     >
       <Button
         variant="ghost"
-        size="icon-xs"
+        size="toolbar-icon"
         aria-label={label}
         aria-pressed={pressed}
         className="text-muted-foreground hover:text-foreground aria-pressed:border-ring/60 aria-pressed:bg-accent aria-pressed:text-foreground"
@@ -92,21 +96,11 @@ export function CodeFindBar({
     <div
       role="search"
       aria-label="Find in text"
-      className="absolute top-1.5 right-3 left-1.5 z-10 flex flex-col gap-1 rounded-lg border border-input/80 bg-popover p-1 font-sans text-popover-foreground shadow-lg @lg:left-auto @lg:w-md"
+      // Always sits above the editor's first lines so it never hides a selected match.
+      className="order-first flex shrink-0 flex-col gap-1 border-b bg-popover p-1.5 font-sans text-popover-foreground"
     >
-      <div className="flex items-center gap-0.5">
-        {readOnly ? null : (
-          <BarButton
-            label={replacing ? "Hide replace" : "Show replace"}
-            hint="Ctrl+H"
-            onClick={() => onAction("toggleReplace")}
-          >
-            <ChevronRight
-              className={cn("motion-safe:transition-transform", replacing && "rotate-90")}
-            />
-          </BarButton>
-        )}
-        <div className="relative min-w-0 flex-1">
+      <div className="flex flex-wrap items-center gap-1 max-md:gap-x-0">
+        <div className="relative min-w-0 flex-1 @max-md:basis-full">
           <Input
             key={focusKey}
             autoFocus
@@ -132,34 +126,52 @@ export function CodeFindBar({
             </span>
           )}
         </div>
-        <BarButton
-          label="Match case"
-          hint="Alt+C"
-          pressed={find.caseSensitive}
-          onClick={() => onAction("toggleCase")}
-        >
-          <CaseSensitive />
-        </BarButton>
-        <BarButton
-          label="Regular expression"
-          hint="Alt+R"
-          pressed={find.regexp}
-          onClick={() => onAction("toggleRegexp")}
-        >
-          <Regex />
-        </BarButton>
-        <BarButton label="Previous match" hint="Shift+Enter" onClick={() => onAction("previous")}>
-          <ChevronUp />
-        </BarButton>
-        <BarButton label="Next match" hint="Enter" onClick={() => onAction("next")}>
-          <ChevronDown />
-        </BarButton>
-        <BarButton label="Close" hint="Esc" onClick={() => onAction("close")}>
-          <X />
-        </BarButton>
+        <div className="flex shrink-0 toolbar-icons items-center @max-md:w-full">
+          {readOnly ? null : (
+            <BarButton
+              label={replacing ? "Hide replace" : "Show replace"}
+              hint="Ctrl+H"
+              onClick={() => onAction("toggleReplace")}
+            >
+              <ChevronRight
+                className={cn("motion-safe:transition-transform", replacing && "rotate-90")}
+              />
+            </BarButton>
+          )}
+          <BarButton
+            label="Match case"
+            hint="Alt+C"
+            pressed={find.caseSensitive}
+            onClick={() => onAction("toggleCase")}
+          >
+            <CaseSensitive />
+          </BarButton>
+          <BarButton
+            label="Regular expression"
+            hint="Alt+R"
+            pressed={find.regexp}
+            onClick={() => onAction("toggleRegexp")}
+          >
+            <Regex />
+          </BarButton>
+          <BarButton
+            label="Previous match"
+            hint="Shift+Enter"
+            className="@max-md:ml-auto"
+            onClick={() => onAction("previous")}
+          >
+            <ChevronUp />
+          </BarButton>
+          <BarButton label="Next match" hint="Enter" onClick={() => onAction("next")}>
+            <ChevronDown />
+          </BarButton>
+          <BarButton label="Close" hint="Esc" onClick={() => onAction("close")}>
+            <X />
+          </BarButton>
+        </div>
       </div>
       {replacing ? (
-        <div className="flex items-center gap-0.5 pl-6.5">
+        <div className="flex items-center gap-1">
           <Input
             aria-label="Replace"
             placeholder="Replace"
@@ -170,10 +182,10 @@ export function CodeFindBar({
             onChange={(event) => onFind({ ...find, replace: event.target.value })}
             onKeyDown={keyDown("replace")}
           />
-          <Button variant="ghost" size="xs" onClick={() => onAction("replace")}>
+          <Button variant="ghost" size="toolbar" onClick={() => onAction("replace")}>
             Replace
           </Button>
-          <Button variant="ghost" size="xs" onClick={() => onAction("replaceAll")}>
+          <Button variant="ghost" size="toolbar" onClick={() => onAction("replaceAll")}>
             All
           </Button>
         </div>

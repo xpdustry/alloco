@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import { Button } from "../ui/Button.tsx";
+import { HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
@@ -24,22 +25,29 @@ export function EntryName({ name, file }: { readonly name: string; readonly file
   );
 }
 
+// Reserve the full touch hit area in the header without inflating the visible path surface.
+const PATH_CONTROL =
+  "relative min-h-8 min-w-11 px-2 py-1 before:absolute before:hidden max-md:before:block [@media(any-pointer:coarse)]:before:block before:inset-x-0 before:top-1/2 before:min-h-11 before:-translate-y-1/2";
+
 /** Leave the filename visible on small screens. Copy always includes its directory. */
 export function FilePath({ path }: { readonly path: string }) {
   const name = nameOf(path) || path;
   return (
-    <div className="@container min-w-0 flex-1">
+    <div className="min-w-0 flex-1">
       <CopyableValue
         text={path}
         what="File path"
-        className="max-md:min-h-10"
+        className={PATH_CONTROL}
         truncate
         shown={
+          // Only the directory shrinks, until the name alone is wider than the header.
           <span className="flex min-w-0 max-md:flex-col">
-            <span className="truncate text-muted-foreground max-md:text-2xs md:hidden md:max-w-1/2 md:@xs:block">
+            <span className="min-w-0 truncate text-muted-foreground max-md:text-2xs">
               {path.slice(0, -name.length)}
             </span>
-            <EntryName name={name} file />
+            <span data-slot="file-name" className="max-w-full shrink-0">
+              <EntryName name={name} file />
+            </span>
           </span>
         }
       />
@@ -60,17 +68,19 @@ export function FileHeader({
 }) {
   const mobile = useIsMobile();
   const close = (
-    <Button size="icon-sm" variant="ghost" aria-label="Close file" onClick={onClose}>
+    <Button size="toolbar-icon" variant="ghost" aria-label="Close file" onClick={onClose}>
       <Icon name={mobile ? "chevronLeft" : "close"} />
     </Button>
   );
   return (
-    <div className="@container flex min-h-11 shrink-0 items-center gap-1 border-b px-2 max-md:min-h-13 max-md:gap-0 max-md:px-1 max-md:[&_button:not(.copy-value)]:size-10 max-md:[&_button:not(.copy-value)]:px-0">
+    <HeaderBar className="@container gap-1 px-2 max-md:gap-0 max-md:px-1">
       {mobile ? close : back}
       <FilePath path={path} />
-      {children}
-      {mobile ? back : close}
-    </div>
+      <div className="flex shrink-0 toolbar-icons">
+        {children}
+        {mobile ? back : close}
+      </div>
+    </HeaderBar>
   );
 }
 
@@ -93,11 +103,10 @@ export function FolderPath({
   const parents = [rootLink, ...steps.slice(0, -1)];
   if (mobile && current) {
     return (
-      <nav aria-label="Folder path" className="flex min-w-0 flex-1 items-center gap-1">
+      <nav aria-label="Folder path" className="flex min-w-0 flex-1 items-center">
         <Button
-          size="icon-sm"
+          size="toolbar-icon"
           variant="ghost"
-          className="size-10"
           aria-label={`Back to ${parent.to}`}
           onClick={() => onOpen(parent.to)}
         >
@@ -107,7 +116,7 @@ export function FolderPath({
           <CopyableValue
             text={path}
             what="Folder path"
-            className="min-h-10"
+            className={PATH_CONTROL}
             truncate
             shown={
               <span className="flex min-w-0 flex-col">
@@ -123,7 +132,7 @@ export function FolderPath({
   return (
     <nav
       aria-label="Folder path"
-      className="flex min-w-0 flex-1 items-center gap-1 font-mono text-xs max-md:pl-3"
+      className="flex min-w-0 flex-1 items-center gap-1 font-mono text-xs max-md:pl-1"
     >
       {back}
       {current === undefined ? null : (
@@ -131,6 +140,7 @@ export function FolderPath({
           {parents.length > 1 ? (
             <Menu
               label="Parent folders"
+              toolbar
               entries={parents.toReversed().map(({ to, part }) => ({
                 key: to,
                 label: <span className="block max-w-48 truncate">{part}</span>,
@@ -163,8 +173,9 @@ export function FolderPath({
       <CopyableValue
         text={path}
         shown={current?.part ?? root}
+        hint={current ? path : "Copy folder path"}
         what="Folder path"
-        className="max-md:min-h-10"
+        className={PATH_CONTROL}
         truncate
       />
     </nav>

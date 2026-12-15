@@ -13,7 +13,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it("copies the full digest from its short text or icon", async () => {
+it("copies the full digest from its short text without a copy icon hint", async () => {
   vi.useFakeTimers();
   const writeText = vi.fn(async (_text: string) => undefined);
   vi.stubGlobal("navigator", { clipboard: { writeText } });
@@ -24,28 +24,38 @@ it("copies the full digest from its short text or icon", async () => {
     await act(async () =>
       root.render(
         <TooltipProvider>
-          <CopyableValue text={digest} what="Image digest" shown="sha256:aaa…" truncate />
+          <CopyableValue
+            text={digest}
+            what="Image digest"
+            shown="sha256:aaa…"
+            className="text-muted-foreground"
+            truncate
+          />
         </TooltipProvider>,
       ),
     );
     const button = host.querySelector("button");
     if (!button) throw new Error("Missing digest button");
     expect(button.textContent).toBe("sha256:aaa…");
+    expect(button.className).toContain("data-copied:text-success-foreground");
+    expect(button.querySelector('[data-slot="copy-icon"]')).toBeNull();
+    expect(button.hasAttribute("data-copied")).toBe(false);
     await act(async () => button.querySelector("span")?.click());
-    expect(button.querySelector('[data-slot="copy-check"]')).not.toBeNull();
+    expect(button.hasAttribute("data-copied")).toBe(true);
+    expect(button.querySelector('[data-slot="copy-check"]')).toBeNull();
     vi.advanceTimersByTime(900);
     await act(async () => {
-      button.querySelector("svg")?.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      button.click();
     });
     expect(writeText.mock.calls).toEqual([[digest], [digest]]);
     await act(async () => {
       vi.advanceTimersByTime(500);
     });
-    expect(button.querySelector('[data-slot="copy-check"]')).not.toBeNull();
+    expect(button.hasAttribute("data-copied")).toBe(true);
     await act(async () => {
       vi.advanceTimersByTime(800);
     });
-    expect(button.querySelector('[data-slot="copy-icon"]')).not.toBeNull();
+    expect(button.hasAttribute("data-copied")).toBe(false);
     expect(button.textContent).toBe("sha256:aaa…");
   } finally {
     await act(async () => root.unmount());
@@ -67,17 +77,17 @@ it("keeps copy feedback on the mount path that was actually copied", async () =>
         </TooltipProvider>,
       ),
     );
-  const check = () => host.querySelector('[data-slot="copy-check"]');
+  const copied = () => host.querySelector("button")?.hasAttribute("data-copied") ?? false;
   try {
     await show("/plugins");
     await act(async () => host.querySelector("button")?.click());
     await show("/opt/server/plugins");
     await act(async () => pending.resolve());
-    expect(check()).toBeNull();
+    expect(copied()).toBe(false);
     await act(async () => host.querySelector("button")?.click());
-    expect(check()).not.toBeNull();
+    expect(copied()).toBe(true);
     await show("/data/plugins");
-    expect(check()).toBeNull();
+    expect(copied()).toBe(false);
   } finally {
     await act(async () => root.unmount());
   }

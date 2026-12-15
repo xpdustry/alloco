@@ -9,7 +9,7 @@ import { historyQuery } from "../api/operations.ts";
 import { backupsQuery } from "../api/storage.ts";
 import { isRestorePoint } from "../backups/BackupFilter.tsx";
 import { ConsoleLineRow, HoleRow } from "../console/ConsoleLine.tsx";
-import { interactive } from "../console/interactive.ts";
+import { consoleOf } from "../console/interactive.ts";
 import { useLogLook } from "../console/LogView.tsx";
 import { summarize } from "../history/timeline.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -53,7 +53,7 @@ export function MobileConsolePreview({
   readonly pending: boolean;
 }) {
   const active = isActive(unit.observedState);
-  const title = active ? (interactive(unit) ? "Console" : "Logs") : "Last run";
+  const title = active ? consoleOf(unit).label : "Last run";
   const saved = useLatestSavedRun(unit.id, !active && !pending);
   if (!active && !saved) return null;
   const path = paths.server(org, unit.id, "console");

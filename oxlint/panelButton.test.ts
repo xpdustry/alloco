@@ -1,0 +1,40 @@
+import { describe } from "vitest";
+
+import { panelButton } from "./panelButton.ts";
+import { ruleHarness } from "./ruleHarness.ts";
+
+const rule = ruleHarness(panelButton, { filename: "fixture.tsx" });
+describe("alloco/panel-button", () => {
+  rule.invalid("rejects unlabeled icon buttons", '<Button size="icon-sm"><Plus /></Button>');
+  rule.invalid("checks gated actions too", '<GatedButton size="toolbar-icon" gate={gate} />');
+  rule.invalid(
+    "catches touch-only sizing drift",
+    '<Button size="toolbar" className="pointer-coarse:h-10" />',
+  );
+  rule.invalid(
+    "checks conditional classes",
+    '<Button size="toolbar" className={cn("px-2", touch && "h-10")} />',
+  );
+  rule.valid(
+    "allows a responsive width and named icon",
+    '<Button aria-label={name} size="toolbar-icon" className="@md/log:w-44" />',
+  );
+  rule.valid("allows descendant sizing", '<Button size="toolbar" className="[&_svg]:size-4" />');
+  rule.valid("accepts a referenced label", '<Button size="icon" aria-labelledby="name" />');
+  rule.valid("leaves unrelated components alone", '<Thumbnail size="icon" />');
+});
+
+describe("toolbar expressions", () => {
+  rule.invalid(
+    "checks conditional sizes and templates",
+    '<Button size={compact ? "toolbar" : "default"} className={`h-10 ${color}`} />',
+  );
+  rule.invalid(
+    "checks fallback classes",
+    '<Button size={"toolbar"} className={"size-9" || other} />',
+  );
+  rule.valid(
+    "allows child variants",
+    '<Button size="toolbar" className="*:size-4 sm:**:h-5 [>svg]:size-4" />',
+  );
+});

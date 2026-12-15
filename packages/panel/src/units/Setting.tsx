@@ -2,7 +2,7 @@ import type { LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 
@@ -60,10 +60,10 @@ export function SettingsCard({
 }) {
   return (
     <Card className="@container/settings min-w-0">
-      <div className="flex min-h-11 items-center justify-between gap-2 border-b px-3 py-1 max-md:min-h-13 max-md:bg-card/60 max-md:px-4">
+      <HeaderBar className="justify-between max-md:bg-card/60">
         <SettingTitle icon={icon}>{title}</SettingTitle>
         {actions}
-      </div>
+      </HeaderBar>
       {children}
     </Card>
   );

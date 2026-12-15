@@ -12,6 +12,7 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -296,7 +297,7 @@ export function VolumesList({
   const shown = dataOf(result);
   return (
     <>
-      <div className="flex flex-wrap items-center gap-2 border-b px-3 py-2 max-md:px-4">
+      <HeaderBar className="flex-wrap">
         <h2 className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-sm font-medium">
           Volumes
           {shown !== undefined && shown.count > 0 ? (
@@ -311,13 +312,13 @@ export function VolumesList({
           <QuickFilter
             label="Search volumes"
             placeholder={server === undefined ? "Name, server or path" : "Name or path"}
-            className="h-7 min-w-0 max-md:h-10 @max-xl:order-last @max-xl:basis-full @xl:w-56"
+            className="h-7 min-w-0 max-md:h-10 @max-xl:order-last @max-xl:mb-1 @max-xl:basis-full @xl:w-56"
             value={search}
             onChange={setSearch}
           />
         ) : null}
         {shown?.count === 0 ? null : headerAction}
-      </div>
+      </HeaderBar>
       {notice ? (
         <p className="border-b px-3 py-2 text-xs text-muted-foreground max-md:px-4">{notice}</p>
       ) : null}

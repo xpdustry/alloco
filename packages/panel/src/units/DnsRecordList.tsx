@@ -20,11 +20,11 @@ function RecordLine({ record }: { readonly record: DnsRecord }) {
       <span className="flex min-w-0 flex-1 flex-col gap-x-3 sm:flex-row">
         <span className="min-w-0 sm:flex-1">
           <span className="sr-only">Name: </span>
-          <CopyableValue text={record.name} what={`${what} name`} />
+          <CopyableValue text={record.name} what={`${what} name`} truncate />
         </span>
         <span className="min-w-0 sm:flex-1">
           <span className="sr-only">Value: </span>
-          <CopyableValue text={record.value} what={`${what} value`} />
+          <CopyableValue text={record.value} what={`${what} value`} truncate />
         </span>
       </span>
     </li>

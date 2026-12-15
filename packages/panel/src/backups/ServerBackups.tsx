@@ -19,7 +19,7 @@ import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -37,7 +37,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
-import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { BackupFilter, filterBackups, type BackupSelection } from "./BackupFilter.tsx";
 import { BackupTable } from "./BackupTable.tsx";
 import { destinationOf } from "./Policies.tsx";
@@ -477,7 +476,7 @@ function Backups({
   const close = () => setPending(null);
   return (
     <Card className="@container min-w-0">
-      <div className="flex items-center gap-2 border-b px-3 py-2 max-md:px-4">
+      <HeaderBar>
         <h2 className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm font-medium">
           {ids === null ? "Project backups" : "Backups"}
           {rows.length > 0 ? (
@@ -490,7 +489,7 @@ function Backups({
         </h2>
         {rows.length > 0 ? <BackupFilter filter={filter} onChange={setSelection} /> : null}
         <BackUpNow project={project} volumes={volumes} />
-      </div>
+      </HeaderBar>
       {filtered ? (
         <div className="border-b px-3 py-1 max-md:px-4 @md:hidden">
           <button
@@ -565,8 +564,7 @@ function BackUpNow({
     return (
       <GatedButton
         gate={create}
-        size="sm"
-        className={TOOLBAR_ACTION}
+        size="toolbar"
         loading={backUp.isPending}
         onClick={() => backUp.mutate(only.id)}
       >
@@ -576,9 +574,7 @@ function BackUpNow({
     );
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger
-        render={<Button size="sm" className={TOOLBAR_ACTION} loading={backUp.isPending} />}
-      >
+      <DropdownMenuTrigger render={<Button size="toolbar" loading={backUp.isPending} />}>
         <Icon name="archive" className="@max-sm:hidden" />
         Back up now
         <Icon name="chevronDown" />

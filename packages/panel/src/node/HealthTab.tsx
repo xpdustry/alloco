@@ -15,7 +15,7 @@ import { systemStatusQuery, systemUpdateQuery } from "../api/system.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { Card, CardBody, CardHeader, Detail, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
@@ -210,7 +210,7 @@ function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
   const ranAt = report.checks.map(observedAt).sort().at(0);
   return (
     <>
-      <div className="flex min-h-14 flex-wrap items-center gap-2 border-b px-4 py-2">
+      <HeaderBar className="flex-wrap px-4">
         <h2 className="mr-auto text-sm font-medium">Health checks</h2>
         <span className="text-xs text-muted-foreground max-sm:hidden">
           {ranAt === undefined ? (
@@ -232,7 +232,7 @@ function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
           <Icon name="restart" />
           Run checks
         </GatedButton>
-      </div>
+      </HeaderBar>
       <ul className="divide-y divide-border/60">
         {problems.map((check) =>
           check.id === "last-update" ? (

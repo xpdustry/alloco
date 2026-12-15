@@ -10,13 +10,12 @@ import { variablesQuery, type VariableOwner } from "../api/variables.ts";
 import { recipeFactsOf, type RecipeVariable } from "../projects/recipeFacts.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { type Pending, VariableDialogs } from "./VariableDialogs.tsx";
 import { type Filter, matchesFilter, VariableFilter } from "./VariableFilter.tsx";
 import { VariableTable, type VariableRow } from "./VariableTable.tsx";
@@ -134,7 +133,7 @@ export function VariablesPanel({
   const { failure, loading } = inherited;
   return (
     <Card className="@container min-w-0">
-      <div className="flex items-center gap-2 border-b px-3 py-2 max-md:px-4 @max-xl:flex-wrap">
+      <HeaderBar className="@max-xl:flex-wrap">
         <h2 className="flex flex-1 items-center gap-2 text-sm font-medium">
           Variables
           {!loading && rows.length > 0 && variables.data !== undefined ? (
@@ -152,16 +151,11 @@ export function VariablesPanel({
             onFilter={setFilter}
           />
         ) : null}
-        <GatedButton
-          gate={write}
-          size="sm"
-          className={TOOLBAR_ACTION}
-          onClick={() => setPending({ kind: "add" })}
-        >
+        <GatedButton gate={write} size="toolbar" onClick={() => setPending({ kind: "add" })}>
           <Icon name="plus" />
           Add variable
         </GatedButton>
-      </div>
+      </HeaderBar>
       {failure === null ? null : (
         <ProblemBanner
           className="m-4 mb-0"

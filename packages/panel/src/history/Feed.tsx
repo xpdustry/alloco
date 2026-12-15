@@ -36,7 +36,14 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.ts
 import { dayHeading, Time, useNow } from "../ui/Time.tsx";
 import { actorDisplay, type ActorView } from "./actor.ts";
 import { readingOf, type EventRow as Entry } from "./timeline.ts";
-import { namesServer, runSearchOf, serverTabOf, type Glyph, type Tone } from "./verbs.ts";
+import {
+  localSentence,
+  namesServer,
+  runSearchOf,
+  serverTabOf,
+  type Glyph,
+  type Tone,
+} from "./verbs.ts";
 
 export type UnitNames = ReadonlyMap<
   string,
@@ -81,11 +88,11 @@ const fallbackName = (id: string) => `server …${id.slice(-6)}`;
 function ServerName({
   unitId,
   units,
-  here,
+  linked,
 }: {
   readonly unitId: string;
   readonly units: UnitNames;
-  readonly here: string | undefined;
+  readonly linked: boolean;
 }) {
   const unit = units.get(unitId);
   if (unit === undefined)
@@ -112,7 +119,7 @@ function ServerName({
       {unit.name}
     </>
   );
-  if (unitId === here) return <span className="font-medium">{label}</span>;
+  if (!linked) return <span className="font-medium">{label}</span>;
   return (
     <Link to={paths.server(unit.org, unitId)} className="relative z-2 font-medium hover:underline">
       {label}
@@ -124,26 +131,30 @@ function Sentence({
   entry,
   units,
   here,
+  linked = true,
 }: {
   readonly entry: Entry;
   readonly units: UnitNames;
   readonly here: string | undefined;
+  readonly linked?: boolean;
 }) {
   const reading = readingOf(entry);
+  if (entry.unitId !== null && entry.unitId === here) return localSentence(reading);
   if (entry.unitId === null || (!namesServer(entry.verb) && !units.has(entry.unitId)))
     return reading.before;
   return (
     <>
       {reading.before}
       {namesServer(entry.verb) ? " " : " on "}
-      <ServerName unitId={entry.unitId} units={units} here={here} />
+      <ServerName unitId={entry.unitId} units={units} linked={linked} />
       {reading.after === "" ? null : ` ${reading.after}`}
     </>
   );
 }
 
-const sentenceText = (entry: Entry, units: UnitNames) => {
+const sentenceText = (entry: Entry, units: UnitNames, here?: string) => {
   const reading = readingOf(entry);
+  if (entry.unitId !== null && entry.unitId === here) return localSentence(reading);
   if (entry.unitId === null || (!namesServer(entry.verb) && !units.has(entry.unitId)))
     return reading.before;
   const unit = units.get(entry.unitId);
@@ -234,11 +245,13 @@ function Line({
   entry,
   units,
   here,
+  linked = true,
   cue,
 }: {
   readonly entry: Entry;
   readonly units: UnitNames;
   readonly here: string | undefined;
+  readonly linked?: boolean;
   readonly cue: "open" | "closed" | "go" | null;
 }) {
   const reading = readingOf(entry);
@@ -255,7 +268,7 @@ function Line({
       </span>
       <div className="min-w-0 @xl:pt-1">
         <p className="text-sm leading-5 wrap-anywhere text-foreground max-md:text-pretty">
-          <Sentence entry={entry} units={units} here={here} />
+          <Sentence entry={entry} units={units} here={here} linked={linked} />
         </p>
         {reading.note === null ? null : (
           <p className="text-xs wrap-anywhere text-muted-foreground">{reading.note}</p>
@@ -307,7 +320,7 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
         <Line {...props} cue={open ? "open" : "closed"} />
         <Collapsible.Trigger
           data-row
-          aria-label={`${sentenceText(props.entry, props.units)}, details`}
+          aria-label={`${sentenceText(props.entry, props.units, props.here)}, details`}
           className="absolute inset-0 z-1 cursor-pointer rounded-lg outline-none"
         />
       </div>
@@ -328,10 +341,10 @@ function LinkRow({ to, ...props }: RowProps & { readonly to: string }) {
         "group/row transition-colors hover:bg-muted/50 has-focus-visible:ring-3 has-focus-visible:ring-ring/35",
       )}
     >
-      <Line {...props} here={props.entry.unitId ?? props.here} cue="go" />
+      <Line {...props} linked={false} cue="go" />
       <Link
         to={to}
-        aria-label={sentenceText(props.entry, props.units)}
+        aria-label={sentenceText(props.entry, props.units, props.here)}
         className="absolute inset-0 z-1 rounded-lg outline-none"
       />
     </div>
@@ -404,7 +417,7 @@ export function RecentActivity({
             {to === null ? null : (
               <Link
                 to={to}
-                aria-label={sentenceText(entry, units)}
+                aria-label={sentenceText(entry, units, unit.id)}
                 className="absolute inset-0 rounded-md focus-ring hover:bg-muted/20"
               />
             )}

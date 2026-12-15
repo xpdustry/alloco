@@ -55,7 +55,8 @@ describe("ConfirmDialog", () => {
     await act(async () => chip?.click());
     expect(writeText).toHaveBeenCalledWith("pvp-test");
     expect(chip?.textContent).toBe("pvp-test");
-    expect(chip?.querySelector('[data-slot="copy-check"]')).not.toBeNull();
+    expect(chip?.querySelector('[data-slot="copy-icon"]')).toBeNull();
+    expect(chip?.hasAttribute("data-copied")).toBe(true);
     await act(async () => dialog.root.unmount());
   });
 

@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
-import { lookOf, useLooks } from "../projects/look.ts";
+import { lookOf, saveLook, useLooks } from "../projects/look.ts";
 import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Home } from "./Home.tsx";
@@ -98,7 +98,9 @@ function Tile({
 }
 
 const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
+  const rename = vi.fn((_body: unknown) => json({ project, cursor: "c2" }));
   vi.stubGlobal("fetch", async (request: Request) => {
+    if (request.method === "PATCH") return rename(await request.json());
     const body: { readonly checks: ReadonlyArray<Schemas["Check"]> } = await request.json();
     return json({
       cursor: "c1",
@@ -126,6 +128,7 @@ const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
   return {
     host,
     toggled,
+    rename,
     items,
     item,
     openMenu: () => press(host.querySelector('[aria-label="Actions for mindustry-hub"]')),
@@ -136,6 +139,7 @@ const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
 describe("ProjectTile", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    saveLook(PROJECT, null);
     globalThis.localStorage.clear();
     document.body.innerHTML = "";
   });
@@ -154,28 +158,27 @@ describe("ProjectTile", () => {
     await tile.unmount();
   });
 
-  it("puts Pin and Change icon in its menu, without New server or Rename when not allowed", async () => {
+  it("puts Pin and Customize in its menu even without project write access", async () => {
     const tile = await mount();
     await tile.openMenu();
     await vi.waitFor(() => expect(tile.items().length).toBeGreaterThan(0));
     expect(tile.items().map((each) => each.textContent?.trim())).toEqual([
       "Pin to sidebar",
-      "Change icon…",
+      "Customize…",
     ]);
     await press(tile.item("Pin to sidebar"));
     expect(tile.toggled).toHaveBeenCalledOnce();
     await tile.unmount();
   });
 
-  it("offers New server and Rename when allowed, without a redundant Servers entry", async () => {
+  it("offers one Customize action for both name and icon when allowed", async () => {
     const tile = await mount(false, ["unit.create", "project.update"]);
     await tile.openMenu();
-    await vi.waitFor(() => expect(tile.items().length).toBe(4));
+    await vi.waitFor(() => expect(tile.items().length).toBe(3));
     expect(tile.items().map((each) => each.textContent?.trim())).toEqual([
       "Pin to sidebar",
       "New server",
-      "Rename",
-      "Change icon…",
+      "Customize…",
     ]);
     await tile.unmount();
   });
@@ -191,8 +194,9 @@ describe("ProjectTile", () => {
   it("picks an icon and a colour, and keeps them for this browser", async () => {
     const tile = await mount();
     await tile.openMenu();
-    await vi.waitFor(() => expect(tile.item("Change icon…")).toBeDefined());
-    await press(tile.item("Change icon…"));
+    await vi.waitFor(() => expect(tile.item("Customize…")).toBeDefined());
+    await press(tile.item("Customize…"));
+    await vi.waitFor(() => expect(document.body.querySelector("form input")).toBeNull());
     const search = document.body.querySelector<HTMLInputElement>(
       'input[aria-label="Search icons"]',
     );
@@ -202,27 +206,55 @@ describe("ProjectTile", () => {
     await typed(search, "redis");
     await press(document.body.querySelector('input[aria-label="layers"]'));
     await press(document.body.querySelector('input[aria-label="Violet"]'));
-    const done = [...document.body.querySelectorAll("button")].find(
-      (each) => each.textContent?.trim() === "Done",
+    const save = [...document.body.querySelectorAll("button")].find(
+      (each) => each.textContent?.trim() === "Save",
     );
-    await press(done);
+    await press(save);
     expect(JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}")).toEqual({
       [PROJECT]: { icon: "layers", color: "violet" },
     });
     await tile.unmount();
   });
 
+  it("saves local appearance only after rename succeeds, retaining the draft on error", async () => {
+    const tile = await mount(false, ["project.update"]);
+    await tile.openMenu();
+    await vi.waitFor(() => expect(tile.item("Customize…")).toBeDefined());
+    await press(tile.item("Customize…"));
+    const field = document.body.querySelector<HTMLInputElement>("form input");
+    if (field === null) throw new Error("Missing project name");
+    await vi.waitFor(() => expect(field.disabled).toBe(false));
+    await typed(field, "  campfire  ");
+    await press(document.body.querySelector('input[aria-label="Neutral"]'));
+    const save = document.body.querySelector('button[type="submit"]');
+    tile.rename.mockReturnValueOnce(new Response(null, { status: 409 }));
+    await press(save);
+    await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')).not.toBeNull());
+    expect(tile.rename).toHaveBeenCalledWith({ name: "campfire", revision: project.revision });
+    expect(globalThis.localStorage.getItem("alloco:project-looks")).toBeNull();
+    expect(field.value.trim()).toBe("campfire");
+    await press(save);
+    await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull());
+    expect(
+      JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}"),
+    ).toMatchObject({
+      [PROJECT]: { color: "neutral" },
+    });
+    await tile.unmount();
+  });
+
   it("returns to the suggested icon on reset", async () => {
+    saveLook(PROJECT, { icon: "layers", color: "violet" });
     const tile = await mount();
     await tile.openMenu();
-    await vi.waitFor(() => expect(tile.item("Change icon…")).toBeDefined());
-    await press(tile.item("Change icon…"));
+    await vi.waitFor(() => expect(tile.item("Customize…")).toBeDefined());
+    await press(tile.item("Customize…"));
     const button = (name: string) =>
       [...document.body.querySelectorAll("button")].find(
         (each) => each.textContent?.trim() === name,
       );
-    await press(button("Reset"));
-    await press(button("Done"));
+    await press(button("Reset look"));
+    await press(button("Save"));
     expect(lookOf(new Map(), PROJECT, project.name).icon).toBe("gamepad");
     expect(JSON.parse(globalThis.localStorage.getItem("alloco:project-looks") ?? "{}")).toEqual({});
     await tile.unmount();

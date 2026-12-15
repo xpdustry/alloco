@@ -5,7 +5,10 @@
 import { Bytes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
+import { formatUptime } from "../ui/Time.tsx";
 import { isActive } from "./UnitState.tsx";
+
+export { formatUptime };
 
 type Sample = Schemas["MetricSample"];
 type Unit = Pick<Schemas["Unit"], "id" | "observedState" | "limits" | "runtime">;
@@ -32,24 +35,17 @@ export const totalRate = (rate: Rate) => rate.rxBytesPerSec + rate.txBytesPerSec
 
 export const formatRate = (bytesPerSec: number) => `${Bytes.format(bytesPerSec)}/s`;
 
+/** Whole MiB for live memory counters. Round before formatting so 1023.9 MiB becomes 1 GiB. */
+export const formatMemory = (bytes: number) =>
+  Bytes.format(
+    bytes >= Bytes.MiB && bytes < Bytes.GiB ? Math.round(bytes / Bytes.MiB) * Bytes.MiB : bytes,
+  );
+
 /** `1.2 / 2 GiB` when both sides share a unit, `983 MiB / 2 GiB` otherwise. */
 export const formatPair = (used: string, cap: string) => {
   if (used === "0 B") return `0 / ${cap}`;
   const unit = cap.slice(cap.lastIndexOf(" "));
   return used.endsWith(unit) ? `${used.slice(0, -unit.length)} / ${cap}` : `${used} / ${cap}`;
-};
-
-const MINUTE = 60_000;
-const HOUR = 60 * MINUTE;
-const DAY = 24 * HOUR;
-
-export const formatUptime = (startedAt: string, now: number) => {
-  const up = Math.max(0, now - Date.parse(startedAt));
-  if (!Number.isFinite(up)) return "–";
-  if (up < MINUTE) return "<1m";
-  if (up < HOUR) return `${Math.floor(up / MINUTE)}m`;
-  if (up < 2 * DAY) return `${Math.floor(up / HOUR)}h`;
-  return `${Math.floor(up / DAY)}d`;
 };
 
 export const cpuCap = (unit: Unit) => unit.limits.cpuMillis / 1000;

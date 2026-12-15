@@ -11,7 +11,7 @@ import { holdsOnNode } from "../navigation/me.ts";
 import { setPalette } from "../navigation/palette.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -122,7 +122,7 @@ function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArra
   const [first] = shown;
   return (
     <Card className="@container">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 pointer-coarse:[&_button]:min-h-9">
+      <HeaderBar className="flex-wrap justify-between px-4 pointer-coarse:[&_button]:min-h-9">
         <QuickFilter
           label="Search recipes"
           placeholder="Find a recipe"
@@ -145,7 +145,7 @@ function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArra
           {shown.length === list.length ? list.length : `${shown.length} of ${list.length}`}{" "}
           {list.length === 1 ? "recipe" : "recipes"}
         </span>
-      </div>
+      </HeaderBar>
       {shown.length === 0 ? (
         <EmptyState
           icon="search"

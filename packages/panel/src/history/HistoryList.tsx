@@ -5,7 +5,7 @@ import { useEffect, useId, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox, Select } from "../ui/Field.tsx";
@@ -263,8 +263,8 @@ function ActivityToolbar({
     Boolean,
   ).length;
   return (
-    <div className="grid gap-3 border-b p-3 max-md:px-4 max-md:py-2 @sm:px-4">
-      <div className="flex items-center gap-2">
+    <>
+      <HeaderBar className="@sm:px-4">
         {showExtra ? null : (
           <>
             <QuickFilter
@@ -292,11 +292,11 @@ function ActivityToolbar({
         {extra === undefined ? null : (
           <ExtraButton label={extra.label} active={showExtra} onClick={onExtra} />
         )}
-      </div>
+      </HeaderBar>
       {scope === "node" || !open || showExtra ? null : (
         <div
           id={controls}
-          className="flex flex-col gap-2 @2xl:flex-row @2xl:items-center @2xl:gap-4"
+          className="flex flex-col gap-2 border-b p-3 max-md:px-4 max-md:py-2 @sm:px-4 @2xl:flex-row @2xl:items-center @2xl:gap-4"
         >
           <div
             className={cn(
@@ -326,7 +326,7 @@ function ActivityToolbar({
           </div>
         </div>
       )}
-    </div>
+    </>
   );
 }
 

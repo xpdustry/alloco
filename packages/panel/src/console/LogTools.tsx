@@ -13,6 +13,7 @@ import {
 import type { ReactNode } from "react";
 
 import { Button } from "../ui/Button.tsx";
+import { HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { copy } from "../ui/CopyButton.tsx";
 import {
@@ -22,7 +23,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
-import { TOOLBAR_ICON } from "../ui/toolbar.ts";
+import { Toolbar } from "../ui/Toolbar.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
 import { LogFind, type LogSearch } from "./LogFind.tsx";
@@ -59,8 +60,7 @@ function Options({
       <Tooltip content="Copy logs">
         <Button
           variant="ghost"
-          size="icon-sm"
-          className={TOOLBAR_ICON}
+          size="toolbar-icon"
           aria-label="Copy logs"
           disabled={lines.length === 0}
           onClick={copyLogs}
@@ -73,14 +73,7 @@ function Options({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        render={
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            className={TOOLBAR_ICON}
-            aria-label="Log options"
-          />
-        }
+        render={<Button size="toolbar-icon" variant="ghost" aria-label="Log options" />}
       >
         <Ellipsis />
       </DropdownMenuTrigger>
@@ -153,11 +146,11 @@ export function LogTools({
   const toggles = useDisplayed();
   const hide = search.query !== null && "@max-2xl/log:hidden";
   return (
-    <div className="@container/log shrink-0 border-b">
-      <div className="flex min-h-11 items-center gap-1 px-2 py-1.5">
+    <HeaderBar className="@container/log px-2 max-md:px-2">
+      <Toolbar className="min-h-0 min-w-0 flex-1">
         <div className={cn("mr-auto flex min-w-0 items-center gap-1", hide)}>{children}</div>
         <LogFind search={search} />
-        <div className={cn("flex items-center gap-1", hide)}>
+        <div className={cn("flex toolbar-icons", hide)}>
           {live === undefined || search.query !== null ? null : (
             <ViewToggle
               pressed={!live.follow}
@@ -167,7 +160,7 @@ export function LogTools({
               {live.follow ? <Pause /> : <ArrowDownToLine />}
             </ViewToggle>
           )}
-          <div ref={toggles.ref} className="hidden items-center gap-1 @2xl/log:flex">
+          <div ref={toggles.ref} className="hidden toolbar-icons @2xl/log:flex">
             <span className="mx-1 h-4 w-px bg-border" />
             <LogToggles look={look} stamps={stamps} />
           </div>
@@ -179,7 +172,7 @@ export function LogTools({
             live={live && "onClear" in live ? live : undefined}
           />
         </div>
-      </div>
-    </div>
+      </Toolbar>
+    </HeaderBar>
   );
 }

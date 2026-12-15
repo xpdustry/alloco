@@ -138,9 +138,14 @@ export function DomainDetails({
       ) : (
         <>
           {domain.redirect !== null ? (
-            <div className="flex flex-wrap items-center gap-x-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
               Redirect {domain.redirect.status}
-              <CopyableValue what="Redirect URL" text={domain.redirect.to} />
+              <CopyableValue
+                what="Redirect URL"
+                text={domain.redirect.to}
+                hint={domain.redirect.to}
+                truncate
+              />
               <span className="text-muted-foreground">
                 {domain.redirect.preservePath
                   ? "Keeps the original path"

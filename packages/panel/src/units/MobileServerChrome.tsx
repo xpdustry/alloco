@@ -21,7 +21,7 @@ import { useState } from "react";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { useProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { interactive } from "../console/interactive.ts";
+import { consoleOf } from "../console/interactive.ts";
 import { Link } from "../navigation/Link.tsx";
 import { MobileSections, MobileSectionList } from "../navigation/MobileSections.tsx";
 import { paths, type ServerTab } from "../navigation/router.ts";
@@ -85,7 +85,7 @@ export function MobileServerHeader({
   const projectName = useProjectName(org, unit.projectId);
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
   const hasMore = rename.allowed || SECONDARY_ITEMS.some((item) => shown(gates[item.id]));
-  const consoleLabel = interactive(unit) ? "Console" : "Logs";
+  const consoleLabel = consoleOf(unit).label;
   const tabs: ReadonlyArray<{ readonly id: PrimaryMobileTab; readonly label: string }> = [
     { id: "overview", label: "Overview" },
     ...(shown(gates.console) ? [{ id: "console" as const, label: consoleLabel }] : []),
@@ -208,11 +208,12 @@ function MobilePowerButton({
       <button
         type="button"
         onClick={() => setPowerOpen(true)}
+        data-compact-control={header ? "power" : undefined}
         aria-label={header ? `Power actions, ${unit.name}` : "Power actions"}
         aria-haspopup="dialog"
         className={cn(
           "inline-flex shrink-0 items-center justify-center bg-secondary text-foreground focus-ring hover:bg-accent active:bg-accent",
-          header ? "tap-target ml-2 size-8 rounded-full" : "size-11 rounded-xl",
+          header ? "ml-2 size-8 rounded-full" : "size-11 rounded-xl",
         )}
       >
         {busy ? (
@@ -237,7 +238,7 @@ export function MobileServerDock({
 }) {
   const jump = useServerJump();
 
-  const consoleLabel = interactive(unit) ? "Console" : "Logs";
+  const consoleLabel = consoleOf(unit).label;
 
   return (
     <>

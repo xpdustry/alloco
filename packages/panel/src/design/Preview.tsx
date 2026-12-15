@@ -1,8 +1,11 @@
 import { useRef, useState } from "react";
 
+import { consoleOf } from "../console/interactive.ts";
+import { useLogLook } from "../console/LogView.tsx";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -43,12 +46,16 @@ export function Inspect({
 }) {
   const { unit, cpu, memory } = sample;
   const mobile = useIsMobile();
+  const { wrap } = useLogLook();
+  const mode = consoleOf(unit);
   return (
     <Dialog
       open
       onClose={close}
       title={unit.name}
-      description={consoleOpen ? "Simulated console output" : "Simulated server details"}
+      description={
+        consoleOpen ? `Simulated ${mode.label.toLowerCase()}` : "Simulated server details"
+      }
       footer={
         <Button data-autofocus="" onClick={close}>
           Done
@@ -68,11 +75,16 @@ export function Inspect({
           <CopyableId id={unit.id} />
         </div>
         {consoleOpen ? (
-          <pre className="rounded-lg bg-background p-3 text-xs wrap-anywhere whitespace-pre-wrap">
+          <pre
+            className={cn(
+              "min-w-0 overflow-x-auto rounded-lg bg-background p-3 text-xs",
+              wrap && "wrap-anywhere whitespace-pre-wrap",
+            )}
+          >
             {unit.runtime.cause ??
               (isRunning(unit)
                 ? "Process started.\nListening for connections."
-                : "No console output for this server.")}
+                : "No output for this server.")}
           </pre>
         ) : isRunning(unit) ? (
           <>

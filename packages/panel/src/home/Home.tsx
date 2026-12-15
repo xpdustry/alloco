@@ -14,7 +14,6 @@ import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { Card } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -31,7 +30,6 @@ import {
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
-import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { unitView } from "../units/UnitState.tsx";
 import { type ShownProject, type StateFilter, narrow } from "./fleetFilter.ts";
@@ -113,13 +111,17 @@ const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArra
 };
 
 /** With no project yet, New server starts by naming one, so a first server is one click away. */
-function FirstServer({ org }: { readonly org: string }) {
+function FirstServer({ org, compact }: { readonly org: string; readonly compact: boolean }) {
   const gate = useCapability({ action: "project.create", targets: { org } });
   const [naming, setNaming] = useState(false);
   if (!gate.allowed) return null;
   return (
     <>
-      <Button variant="brand" onClick={() => setNaming(true)}>
+      <Button
+        variant="brand"
+        size={compact ? "toolbar" : "default"}
+        onClick={() => setNaming(true)}
+      >
         <Plus />
         New server
       </Button>
@@ -143,13 +145,13 @@ function NewServer({
 }) {
   const looks = useLooks();
   const [only] = allowed;
-  if (first) return <FirstServer org={org} />;
+  if (first) return <FirstServer org={org} compact={compact} />;
   if (only === undefined) return null;
   const triggerProps = compact
     ? ({
         variant: "ghost",
-        size: "sm",
-        className: cn(TOOLBAR_ACTION, "text-muted-foreground hover:text-foreground"),
+        size: "toolbar",
+        className: "text-muted-foreground hover:text-foreground",
       } as const)
     : ({ variant: "brand" } as const);
   if (allowed.length === 1) {

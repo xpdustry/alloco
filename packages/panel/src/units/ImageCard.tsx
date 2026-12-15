@@ -14,7 +14,7 @@ import { RebuildButton } from "../projects/RebuildButton.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody } from "../ui/Card.tsx";
+import { Card, CardBody, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -79,12 +79,7 @@ function Update({ unit }: { readonly unit: Unit }) {
   const [asking, setAsking] = useState(false);
   return (
     <>
-      <GatedButton
-        gate={gate}
-        size="sm"
-        className="max-sm:h-11 max-sm:w-full max-sm:px-1 pointer-coarse:h-11"
-        onClick={() => setAsking(true)}
-      >
+      <GatedButton gate={gate} size="toolbar" onClick={() => setAsking(true)}>
         <Icon name="refresh" />
         Update
       </GatedButton>
@@ -189,13 +184,7 @@ function Redeploy({ unit }: { readonly unit: Unit }) {
   const [asking, setAsking] = useState(false);
   return (
     <>
-      <GatedButton
-        gate={gate}
-        size="sm"
-        variant="outline"
-        className="max-sm:h-11 max-sm:w-full max-sm:px-1 pointer-coarse:h-11"
-        onClick={() => setAsking(true)}
-      >
+      <GatedButton gate={gate} size="toolbar" variant="outline" onClick={() => setAsking(true)}>
         <Icon name="refresh" />
         Redeploy
       </GatedButton>
@@ -275,14 +264,8 @@ function Image({
 }) {
   const build = useBuild(unit, process);
   const staged = unit.config?.pendingRestartReasons.includes("image") === true;
-  const header = (
-    <div
-      className={
-        flat
-          ? "flex min-h-11 flex-wrap items-center justify-between gap-1 px-4 pt-2 pb-1"
-          : "flex min-h-11 flex-wrap items-center justify-between gap-1 border-b px-3 py-1"
-      }
-    >
+  const heading = (
+    <>
       <h2 className="flex items-center gap-2 text-sm font-medium">
         Image
         {staged ? (
@@ -301,7 +284,7 @@ function Image({
           Change image
         </Link>
       )}
-    </div>
+    </>
   );
   const details = (
     <dl className="grid gap-x-3 gap-y-1 @sm/image:grid-cols-2 @sm/image:gap-y-2">
@@ -333,14 +316,16 @@ function Image({
   if (flat) {
     return (
       <section aria-label="Image" className="min-w-0">
-        {header}
+        <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 px-4 pt-2 pb-1">
+          {heading}
+        </div>
         <div className="@container/image px-4 pt-1 pb-4">{details}</div>
       </section>
     );
   }
   return (
     <Card className="min-w-0">
-      {header}
+      <HeaderBar className="flex-wrap justify-between gap-1">{heading}</HeaderBar>
       <CardBody className="@container/image px-3 py-2">{details}</CardBody>
     </Card>
   );

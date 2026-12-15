@@ -1,4 +1,3 @@
-import { Bytes } from "@alloco/contract/pure";
 import { Pin } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
@@ -16,7 +15,13 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import type { DotTone } from "../ui/StatusDot.tsx";
 import { cpuFigure, cores, Total, usageValueTone } from "../ui/Usage.tsx";
-import { formatPair, pulseOf, shareOf, type ProjectPulse } from "../units/telemetry.ts";
+import {
+  formatMemory,
+  formatPair,
+  pulseOf,
+  shareOf,
+  type ProjectPulse,
+} from "../units/telemetry.ts";
 import { isRunning, needsAttention, unitView } from "../units/UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -153,7 +158,7 @@ function TileBody({
             label="Memory"
             used={memory.used}
             held={memory.held}
-            detail={formatPair(Bytes.format(memory.used), Bytes.format(memory.held))}
+            detail={formatPair(formatMemory(memory.used), formatMemory(memory.held))}
           />
         </div>
       )}
@@ -259,7 +264,6 @@ export function ProjectTile({
         <ProjectMenu
           org={org}
           project={project}
-          look={look}
           pinned={pinned}
           onTogglePin={onTogglePin}
           align="end"
@@ -375,7 +379,6 @@ export function ProjectRow({
         <ProjectMenu
           org={org}
           project={project}
-          look={look}
           pinned={pinned}
           onTogglePin={onTogglePin}
           align="end"

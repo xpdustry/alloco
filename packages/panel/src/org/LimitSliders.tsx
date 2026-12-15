@@ -55,7 +55,7 @@ export function LimitSliders({
         available={null}
         value={draft.processes}
         error={draft.processes === "" ? null : processesProblem(draft.processes)}
-        hint="Includes threads"
+        info="Includes threads"
         onChange={(processes) => onChange({ ...draft, processes })}
       />
     </div>

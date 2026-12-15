@@ -2,53 +2,23 @@ import { Collapsible } from "@base-ui/react/collapsible";
 import { ArrowDownUp, ChevronDown, RotateCcw, SquareTerminal } from "lucide-react";
 import { useRef } from "react";
 
-import { useCapabilities, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistory } from "../api/events.ts";
-import { interactive } from "../console/interactive.ts";
+import { useConsoleShortcuts, type ConsoleShortcut } from "../console/useConsoleShortcuts.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
 import { followGrowth } from "../ui/followGrowth.ts";
 import { formatDuration, useNow } from "../ui/Time.tsx";
-import { usageValueTone } from "../ui/Usage.tsx";
 import { cardOf } from "../units/card.ts";
+import { MobileReadings } from "../units/MobileReadings.tsx";
 import { RestartBadge } from "../units/RestartNeeded.tsx";
 import { RunsWhat } from "../units/RunsWhat.tsx";
 import { NetworkRate, ServerAddress, ServerNote } from "../units/ServerCard.tsx";
 import { formatRate, formatUptime, liveOf, totalRate, type Live } from "../units/telemetry.ts";
 import { isActive, isRunning, KindTile, needsAttention, StatePill } from "../units/UnitState.tsx";
 
-import "../home/mobileFleet.css";
-
 type Unit = Schemas["Unit"];
-
-function Reading({
-  label,
-  part,
-  active,
-}: {
-  readonly label: string;
-  readonly part: number | undefined;
-  readonly active: boolean;
-}) {
-  const tone = part === undefined ? undefined : usageValueTone(part);
-  return (
-    <div>
-      <small>{label}</small>{" "}
-      {!active ? (
-        <span className="text-muted-foreground">Off</span>
-      ) : part === undefined ? (
-        <span className="text-muted-foreground">
-          <span aria-hidden>–</span>
-          <span className="sr-only">No reading yet</span>
-        </span>
-      ) : (
-        <span className={cn(tone, tone && "font-bold")}>{Math.round(part * 100)}%</span>
-      )}
-    </div>
-  );
-}
 
 function Uptime({ startedAt }: { readonly startedAt: string }) {
   const now = useNow();
@@ -99,25 +69,12 @@ function ServerDetails({
 const ACTION =
   "relative z-2 flex shrink-0 items-center justify-center self-stretch text-muted-foreground focus-visible:-outline-offset-2 focus-visible:outline-2 focus-visible:outline-ring transition-colors hover:text-foreground active:bg-accent";
 
-/** Leaves the slot blank until the answer is in. A failed check still links: the server page retries. */
-function ConsoleLink({
-  org,
-  unit,
-  gate,
-}: {
-  readonly org: string;
-  readonly unit: Unit;
-  readonly gate: Capability | undefined;
-}) {
-  if (gate === undefined || gate.state === "checking" || gate.state === "denied") {
+function ConsoleLink({ shortcut }: { readonly shortcut: ConsoleShortcut | undefined }) {
+  if (shortcut === undefined) {
     return <span aria-hidden className="w-11 shrink-0" />;
   }
   return (
-    <Link
-      to={paths.server(org, unit.id, "console")}
-      aria-label={`${interactive(unit) ? "Console" : "Logs"} for ${unit.name}`}
-      className={cn(ACTION, "w-11")}
-    >
+    <Link to={shortcut.to} aria-label={shortcut.label} className={cn(ACTION, "w-11")}>
       <SquareTerminal aria-hidden className="size-4.5" />
     </Link>
   );
@@ -126,12 +83,12 @@ function ConsoleLink({
 function MobileServerRow({
   org,
   unit,
-  gate,
+  shortcut,
   consoles,
 }: {
   readonly org: string;
   readonly unit: Unit;
-  readonly gate: Capability | undefined;
+  readonly shortcut: ConsoleShortcut | undefined;
   /** Whether any row may link to a console, so the readings of all rows stay in line. */
   readonly consoles: boolean;
 }) {
@@ -172,10 +129,7 @@ function MobileServerRow({
             {unit.name}
           </Link>
           <div className="flex min-w-0 items-center gap-1">
-            <StatePill
-              unit={unit}
-              className="max-w-full gap-1 px-1.5 py-0 text-2xs whitespace-normal max-[23rem]:px-1"
-            />
+            <StatePill unit={unit} size="row" />
             {unit.config?.pendingRestart === true ? (
               <span className="inline-flex shrink-0 items-center gap-0.5 text-2xs font-medium text-warning-foreground max-[23rem]:absolute max-[23rem]:top-0.5 max-[23rem]:left-2 max-[23rem]:rounded-full max-[23rem]:bg-card max-[23rem]:p-0.5">
                 <RotateCcw aria-hidden className="size-3" />
@@ -190,10 +144,7 @@ function MobileServerRow({
             <div className="truncate text-xs text-muted-foreground">{note}</div>
           )}
         </div>
-        <div data-fleet-readings="" className="text-xs font-semibold tabular-nums">
-          <Reading label="CPU" part={live.cpu} active={active} />
-          <Reading label="RAM" part={live.memory} active={active} />
-        </div>
+        <MobileReadings cpu={live.cpu} memory={live.memory} active={active} />
         <Collapsible.Trigger
           aria-label={`Details for ${unit.name}`}
           className={cn(ACTION, "group w-11")}
@@ -203,7 +154,7 @@ function MobileServerRow({
             className="size-4 transition-transform duration-200 group-data-[panel-open]:rotate-180 motion-reduce:transition-none"
           />
         </Collapsible.Trigger>
-        {consoles ? <ConsoleLink org={org} unit={unit} gate={gate} /> : null}
+        {consoles ? <ConsoleLink shortcut={shortcut} /> : null}
       </div>
       <Collapsible.Panel className="collapsible-panel">
         <ServerDetails org={org} unit={unit} live={live} />
@@ -219,10 +170,7 @@ export function MobileServerList({
   readonly org: string;
   readonly units: ReadonlyArray<Unit>;
 }) {
-  const gates = useCapabilities(
-    units.map((unit) => ({ action: "console.read", targets: { unit: unit.id } })),
-  );
-  const consoles = gates.some((gate) => gate.state !== "denied");
+  const shortcuts = useConsoleShortcuts(org, units);
   return (
     <ul className="divide-y divide-border/64 border-b border-border/64">
       {units.map((unit, index) => (
@@ -230,8 +178,8 @@ export function MobileServerList({
           key={unit.id}
           org={org}
           unit={unit}
-          gate={gates[index]}
-          consoles={consoles}
+          shortcut={shortcuts.at(index)}
+          consoles={shortcuts.visible}
         />
       ))}
     </ul>

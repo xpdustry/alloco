@@ -18,7 +18,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { Tabs } from "../ui/Tabs.tsx";
+import { PageTabs } from "../ui/Tabs.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 import { MembersTab } from "./MembersTab.tsx";
@@ -111,7 +111,7 @@ function OrgView({
           ) : null}
         </div>
       ) : (
-        <Tabs label="Organisation sections" items={tabs} value={tab} onChange={select} />
+        <PageTabs label="Organisation sections" items={tabs} value={tab} onChange={select} />
       )}
       {moreOpen ? null : shown(gates[tab]) ? (
         TABS[tab]({ organisation, me, role })

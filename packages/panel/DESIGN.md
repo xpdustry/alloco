@@ -57,6 +57,16 @@ their existing layers. The playground should import the same component as the pr
   prose. Use Paper Mono for addresses, identifiers and commands, and tabular figures for readings.
   Start with 16 px card padding, 8 px between related controls and 16–24 px between groups.
   On narrow screens give the name room before hiding a secondary reading.
+- **Tabs and card headers.** Nothing should jump when the section changes. Use
+  [PageTabs](src/ui/Tabs.tsx) for a page's sections. It keeps 16 px above and below the tabs, so
+  never pull a section up with a negative margin. Pass a control that shares the row as `aside`.
+  Start a card with [CardHeader or HeaderBar](src/ui/Card.tsx). One row is 48 px tall on desktop
+  (including touchscreens) and 56 px on phones. Don't give a header its own height or block
+  padding. A description or a wrapped filter can make it taller.
+- **Editors.** [CodeArea](src/ui/CodeArea.tsx) paints its own opaque paper and line numbers from
+  the surface it sits on, so long lines never show through. A new kind of surface sets `--surface`
+  to its background. Add `editor-plain` when the editor fills a card. Reach Find and line wrapping
+  from a visible menu too, not only a shortcut.
 - **Icons.** Use [Icon](src/ui/Icons.tsx) and the project and server helpers. The panel uses Lucide for actions and shared solid symbols for games, services and databases.
   Pass the project ID and name to `lookOf`. Saved choices take precedence over suggestions. Judge a terminal action at 15–16 px and a navigation icon at 20 px. Avoid fine
   detail that disappears at those sizes. Give icon-only buttons an accessible name.
@@ -97,11 +107,12 @@ keeps Console and drops the old run selection. Back can restore the exact prior 
 
 ## Compact controls and console continuity
 
-Use [TOOLBAR_ACTION and TOOLBAR_ICON](src/ui/toolbar.ts) for adjacent compact actions.
+Group compact actions in [Toolbar](src/ui/Toolbar.tsx). Each button inside uses
+`size="toolbar"` or `size="toolbar-icon"` on Button or GatedButton.
 They share a 32 px visible height and reserve room for 44 px touch targets. For a custom
-control like Time range, use `tap-target` inside a row with room for its full hit area. Keep
+control like Time range, use `data-compact-control` inside a row with room for its full hit area. Keep
 the hover, pressed and focus treatments on the visible control. Leave clear space between
-a copy button and the next action, even when the copy icon only appears on hover.
+a copy value and the next action.
 
 Use [useLogLook](src/console/LogView.tsx) for output and previews. Lines start unwrapped.
 Keep a healthy connection quiet. Show connection problems and keep the way back from a saved
@@ -121,7 +132,7 @@ the command bar in the footer and a separate Power button beside the header stat
    Console on a game and Logs on a service. Inspect a long line, a saved run and a reconnect.
    Compare each control at rest, pressed and keyboard-focused. Tap outside the painted edge on
    each side and confirm that the intended button receives the tap. The
-   [compact target check](e2e/smoke.spec.ts) exercises this in Chromium.
+   [compact target check](e2e/compact.ts) exercises this in Chromium.
 5. Keep a regression test for the interaction. Include screenshots of the affected states
    and a short recording when motion matters. Run the existing panel checks from the root.
 

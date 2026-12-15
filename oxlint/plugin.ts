@@ -37,6 +37,7 @@ import { noUnreasonedStateSync } from "./noUnreasonedStateSync.ts";
 import { noUnredactedSecretLog } from "./noUnredactedSecretLog.ts";
 import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { noWallClockInTests } from "./noWallClockInTests.ts";
+import { panelButton } from "./panelButton.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
 import { preferCatchTags } from "./preferCatchTags.ts";
 import { preferEffectFn } from "./preferEffectFn.ts";
@@ -85,6 +86,7 @@ export default definePlugin({
     "no-unredacted-secret-log": noUnredactedSecretLog,
     "no-unscoped-has": noUnscopedHas,
     "no-wall-clock-in-tests": noWallClockInTests,
+    "panel-button": panelButton,
     "panel-function-style": panelFunctionStyle,
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,

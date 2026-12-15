@@ -28,11 +28,10 @@ import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { AddressLine } from "./Addresses.tsx";
 import { formatHostPort } from "./addressFormat.ts";
 import { useNodeAddresses } from "./DnsRecordList.tsx";
-import { endpointsForPort, portAccess, portsForDomain } from "./domains.ts";
+import { certificateState, endpointsForPort, portAccess, portsForDomain } from "./domains.ts";
 import { DomainsCard } from "./DomainsCard.tsx";
 import { NetworkHeader } from "./NetworkHeader.tsx";
 import { LIVE_PORT, PortEditDialog } from "./PortEditDialog.tsx";
@@ -202,7 +201,12 @@ function LinkedDomains({
           endpointsForPort(domain, port).map((text) => (
             <AddressLine
               key={text}
-              address={{ kind: domain.kind === "direct" ? "port" : "domain", text }}
+              address={{
+                kind: domain.kind === "direct" ? "port" : "domain",
+                text,
+                certificate: domain.kind === "http" ? certificateState(domain) : null,
+                redirects: domain.kind === "http" && domain.redirect !== null,
+              }}
             />
           )),
         )}
@@ -456,12 +460,7 @@ function Ports({
         count={ports.data?.ports.length}
         empty="Add a port for other servers in this project. Publish it for external access."
         actions={
-          <GatedButton
-            gate={gate}
-            size="sm"
-            className={TOOLBAR_ACTION}
-            onClick={() => setAdding(true)}
-          >
+          <GatedButton gate={gate} size="toolbar" onClick={() => setAdding(true)}>
             <Icon name="plus" />
             Add port
           </GatedButton>

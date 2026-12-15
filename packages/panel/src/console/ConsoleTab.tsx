@@ -29,7 +29,7 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
 import {
@@ -56,7 +56,7 @@ import {
   type CommandChip,
 } from "./composerState.ts";
 import { ConsoleLineRow, HoleRow, RunMarkRow } from "./ConsoleLine.tsx";
-import { interactive } from "./interactive.ts";
+import { consoleOf } from "./interactive.ts";
 import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
 import { LogTools } from "./LogTools.tsx";
 import { LogArea, LogToggles, useConsolePin, useLogLook, ViewToggle } from "./LogView.tsx";
@@ -118,9 +118,9 @@ function RunPicker({
       <DropdownMenuTrigger
         render={
           <Button
-            size="sm"
+            size="toolbar"
             variant="ghost"
-            className="shrink-0 gap-1 px-1.5 @xs/log:gap-2 @xs/log:px-2 pointer-coarse:tap-target pointer-coarse:h-8"
+            className="shrink-0 gap-1 px-1.5 @xs/log:gap-2 @xs/log:px-2"
           />
         }
       >
@@ -695,29 +695,30 @@ export function ConsolePreview({
   const [follow, setFollow] = useState(true);
   const [asked, setAsked] = useState<number | null>(null);
   const look = useLogLook();
-  const canType = interactive(unit);
+  const canType = consoleOf(unit).canType;
   const view = statusAs(status.kind, status);
   const recent = lines.length > 100 ? lines.slice(-100) : lines;
   const from = recent === lines ? undefined : recent[0]?.seq;
   return (
     <Card className="min-w-0 overflow-hidden">
-      <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 border-b py-1.5 pr-2 pl-3">
+      <HeaderBar className="justify-between gap-1 pr-2 max-md:pr-2">
         <h2 className="flex items-center gap-2 text-sm font-medium">
           <SquareTerminal className="size-4 text-muted-foreground" />
-          {canType ? "Console" : "Logs"}
+          {consoleOf(unit).label}
         </h2>
-        <div className="flex items-center gap-1">
+        <div className="flex toolbar-icons">
           <LogToggles look={look} />
           <PinToggle unit={unit} />
           <Link
             to={paths.server(org, unit.id, "console")}
-            className="grid size-7 place-items-center rounded-lg focus-ring hover:bg-muted"
-            aria-label={canType ? "Open full console" : "Open full logs"}
+            data-compact-control="toolbar-icon"
+            className="grid size-8 place-items-center rounded-md focus-ring hover:bg-muted"
+            aria-label={consoleOf(unit).expand}
           >
             <Maximize2 className="size-4" />
           </Link>
         </div>
-      </div>
+      </HeaderBar>
       {view === null && notice === null ? null : (
         <div
           role="status"
@@ -813,7 +814,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const [pinned, togglePin] = useConsolePin(unit);
   const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
   const message = consoleNotice(status, notice, logs.missing);
-  const canType = interactive(unit);
+  const canType = consoleOf(unit).canType;
   const {
     isMobile,
     containerRef,
@@ -837,7 +838,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
           run={logs.opened.run.id}
           detail={<RunDetail opened={logs.opened} />}
         >
-          <Button size="sm" variant="outline" className="pointer-coarse:h-10" onClick={followLive}>
+          <Button size="toolbar" variant="outline" onClick={followLive}>
             <Icon name="chevronLeft" /> {running ? "Live" : "Latest"}
           </Button>
           {picker}
@@ -922,7 +923,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
     );
   }
   return (
-    // Use part of Page’s tab gap and bottom padding for the log, retaining a small gutter.
-    <Card className="-mt-2 -mb-7 h-0 min-h-72 grow overflow-hidden">{content}</Card>
+    // Use part of Page’s bottom padding for the log, retaining a small gutter.
+    <Card className="-mb-7 h-0 min-h-72 grow overflow-hidden">{content}</Card>
   );
 }

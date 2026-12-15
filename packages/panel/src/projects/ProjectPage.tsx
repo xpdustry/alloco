@@ -24,13 +24,13 @@ import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { Tabs } from "../ui/Tabs.tsx";
+import { PageTabs } from "../ui/Tabs.tsx";
 import { isRunning } from "../units/UnitState.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
+import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
 import { Fleet } from "./Fleet.tsx";
-import { IconPicker } from "./IconPicker.tsx";
 import { lookOf, useLooks, type Look } from "./look.ts";
 import { MobileAddresses } from "./MobileAddresses.tsx";
 import { LABELS, SECONDARY, secondary } from "./ProjectDock.tsx";
@@ -172,7 +172,7 @@ function ProjectHeader({
   pinned,
   count,
   running,
-  pickIcon,
+  customize,
   menu,
   mobile,
 }: {
@@ -182,7 +182,7 @@ function ProjectHeader({
   readonly pinned: boolean;
   readonly count: number | undefined;
   readonly running: number | undefined;
-  readonly pickIcon: () => void;
+  readonly customize: () => void;
   readonly menu: ReactNode;
   readonly mobile: boolean;
 }) {
@@ -202,8 +202,8 @@ function ProjectHeader({
               render={
                 <button
                   type="button"
-                  aria-label={`Change icon for ${project.name}`}
-                  onClick={pickIcon}
+                  aria-label={`Customize ${project.name}`}
+                  onClick={customize}
                   className="shrink-0 cursor-pointer rounded-xl focus-ring hover:ring-1 hover:ring-border"
                 />
               }
@@ -213,7 +213,7 @@ function ProjectHeader({
                 className="size-11 rounded-xl ring-1 ring-current/15 ring-inset [&_svg]:size-5"
               />
             </TooltipTrigger>
-            <TooltipContent>Change icon</TooltipContent>
+            <TooltipContent>Customize project</TooltipContent>
           </Tooltip>
         )}
         <div className="mr-auto min-w-0 md:max-w-1/2">
@@ -266,7 +266,7 @@ function ProjectSections({
     ),
   }));
 
-  return <Tabs label="Project sections" items={tabItems} value={tab} onChange={select} />;
+  return <PageTabs label="Project sections" items={tabItems} value={tab} onChange={select} />;
 }
 
 function ProjectView({
@@ -285,7 +285,7 @@ function ProjectView({
   const looks = useLooks();
   const look = lookOf(looks, project.id, project.name);
   const pinned = pins.includes(project.id);
-  const [picking, setPicking] = useState(false);
+  const [customizing, setCustomizing] = useState(false);
   const gates = useProjectTabGates(project.id);
   const units = useQuery(unitsQuery(project.id));
   const volumes = useQuery({ ...volumesQuery(project.id), enabled: gates.volumes.allowed }).data
@@ -325,22 +325,16 @@ function ProjectView({
   const other = visible
     .filter(secondary)
     .map((id) => ({ id, label: LABELS[id], icon: SECONDARY[id] }));
-  const picker = picking ? (
-    <IconPicker
-      project={project.id}
-      name={project.name}
-      look={look}
-      onClose={() => setPicking(false)}
-    />
+  const customization = customizing ? (
+    <CustomizeProjectDialog project={project} onClose={() => setCustomizing(false)} />
   ) : null;
   const menu = (
     <ProjectMenu
       org={org}
       project={project}
-      look={look}
       pinned={pinned}
       onTogglePin={() => togglePin(person, project.id)}
-      onPickIcon={() => setPicking(true)}
+      onCustomize={() => setCustomizing(true)}
       includeNewServer={false}
       trigger={
         <Button
@@ -359,7 +353,7 @@ function ProjectView({
   return (
     <div
       data-panel-page=""
-      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col md:gap-3 md:px-6 md:pt-4 md:pb-12"
+      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col md:page-gap-3 md:px-6 md:pt-4 md:pb-12"
     >
       <ProjectHeader
         org={org}
@@ -368,7 +362,7 @@ function ProjectView({
         pinned={pinned}
         count={list?.length}
         running={running}
-        pickIcon={() => setPicking(true)}
+        customize={() => setCustomizing(true)}
         menu={menu}
         mobile={mobile}
       />
@@ -398,7 +392,7 @@ function ProjectView({
           <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
         )}
       </div>
-      {picker}
+      {customization}
     </div>
   );
 }

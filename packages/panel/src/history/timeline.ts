@@ -104,7 +104,12 @@ export const readingOf = (entry: EventRow): Reading => {
   if (entry.failure !== undefined) {
     const reading = readVerb(entry.failure.verb, entry.failure.detail);
     if (entry.summary === "setup")
-      return { ...reading, before: "Created", after: "but startup failed" };
+      return {
+        ...reading,
+        before: "Created",
+        beforeLocal: "Created,",
+        after: "but startup failed",
+      };
     if (entry.summary === "redeploy") return { ...reading, after: "after redeploy" };
     if (entry.summary === "restart") return { ...reading, before: "Failed to restart" };
     return reading;
@@ -114,6 +119,7 @@ export const readingOf = (entry: EventRow): Reading => {
     case "restart":
       return {
         before: "Requested restart of",
+        beforeLocal: "Requested restart",
         after: "",
         glyph: "restart",
         tone: "cycle",

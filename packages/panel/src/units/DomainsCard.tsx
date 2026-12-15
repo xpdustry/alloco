@@ -15,7 +15,6 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { TOOLBAR_ACTION } from "../ui/toolbar.ts";
 import { ApprovalHint } from "./ApprovalHint.tsx";
 import {
   addressRecords,
@@ -578,9 +577,8 @@ export function DomainsCard({
         actions={
           <GatedButton
             id={claimId}
-            className={TOOLBAR_ACTION}
             gate={canClaim}
-            size="sm"
+            size="toolbar"
             disabled={targets.length === 0}
             onClick={() => setClaiming(true)}
           >
@@ -595,7 +593,7 @@ export function DomainsCard({
             <Table
               className="table-fixed text-xs @max-4xl:block @max-4xl:[&>tbody]:block @max-4xl:[&>thead]:hidden"
               columns={[
-                { label: "Hostname", className: "w-1/3" },
+                { label: "Hostname", className: "w-1/4" },
                 "Destination",
                 {
                   label: claimed.some((domain) => domain.kind === "direct")
@@ -605,7 +603,7 @@ export function DomainsCard({
                 },
                 { label: "DNS", className: "w-24" },
                 { label: "Access", className: "w-28" },
-                { label: "Actions", hidden: true, className: "w-20" },
+                { label: "Actions", hidden: true, className: "w-24 pointer-coarse:w-30" },
               ]}
             >
               {claimed.map((domain) => (

@@ -14,7 +14,7 @@ export function CardLinkHeader({
     <Link
       to={to}
       data-slot="card-header"
-      className="group/head flex min-h-11 items-center gap-1 border-b px-3 focus-ring-inset transition-colors hover:bg-muted/50"
+      className="group/head flex header-bar items-center gap-1 border-b px-3 focus-ring-inset transition-colors hover:bg-muted/50"
     >
       <h2 className="mr-auto text-sm font-medium">{children}</h2>
       <span className="text-xs font-medium text-muted-foreground group-hover/head:text-foreground">

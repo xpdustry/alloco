@@ -1,4 +1,3 @@
-import { Bytes } from "@alloco/contract/pure";
 import { ArrowDownUp, RotateCcw } from "lucide-react";
 import type { ReactNode } from "react";
 
@@ -12,7 +11,6 @@ import { Button } from "../ui/shadcn/button.tsx";
 import { Card } from "../ui/shadcn/card.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import type { DotTone } from "../ui/StatusDot.tsx";
-import { formatDuration, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { Bar, cores, cpuFigure, usageValueTone } from "../ui/Usage.tsx";
 import { AddressLine, primaryAddress, useAddressRead } from "./Addresses.tsx";
@@ -21,9 +19,9 @@ import { RestartBadge } from "./RestartNeeded.tsx";
 import { RunsWhat } from "./RunsWhat.tsx";
 import {
   cpuCap,
+  formatMemory,
   formatPair,
   formatRate,
-  formatUptime,
   liveOf,
   memoryCap,
   totalRate,
@@ -51,13 +49,13 @@ export function Meter({
   const sample = live.sample;
   const cpu = metric === "cpu";
   const label = cpu ? "CPU" : "Memory";
-  const cap = cpu ? cores(cpuCap(unit)) : Bytes.format(memoryCap(unit));
+  const cap = cpu ? cores(cpuCap(unit)) : formatMemory(memoryCap(unit));
   const detail =
     sample === undefined
       ? `${cap} cap`
       : cpu
         ? `${cpuFigure(sample.cpuCores)} / ${cap}`
-        : formatPair(Bytes.format(sample.memoryBytes), cap);
+        : formatPair(formatMemory(sample.memoryBytes), cap);
   const value = part === undefined ? "–" : percent(part);
   const tone = part === undefined ? "text-muted-foreground" : usageValueTone(part);
   return (
@@ -141,19 +139,6 @@ export function NetworkRate({
   );
 }
 
-function Uptime({ startedAt }: { readonly startedAt: string }) {
-  const now = useNow();
-  return (
-    <time
-      dateTime={startedAt}
-      className="shrink-0 text-xs whitespace-nowrap text-muted-foreground tabular-nums"
-    >
-      <span aria-hidden>{formatUptime(startedAt, now)}</span>
-      <span className="sr-only">for {formatDuration(startedAt, now)}</span>
-    </time>
-  );
-}
-
 export function ServerStatus({
   unit,
   className,
@@ -162,11 +147,8 @@ export function ServerStatus({
   readonly className?: string;
 }) {
   return (
-    <div className={cn("pointer-events-none flex flex-col items-end gap-1", className)}>
+    <div className={cn("pointer-events-none flex items-center", className)}>
       <StateBadge unit={unit} />
-      {isRunning(unit) && unit.runtime.startedAt !== null ? (
-        <Uptime startedAt={unit.runtime.startedAt} />
-      ) : null}
     </div>
   );
 }

@@ -18,6 +18,7 @@ import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import type { Pending } from "./BrowserDialogs.tsx";
 import { downloadAs } from "./download.ts";
+import { EntryPermissions } from "./EntryPermissions.tsx";
 import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
@@ -102,20 +103,20 @@ function Row({
   const path = joinPath(directory, entry.name);
   const extract = useExtractArchive(unit);
   return (
-    <Tr className="relative @max-md:flex @max-md:flex-wrap @max-md:items-center @max-md:gap-x-3 @max-md:gap-y-0.5 @max-md:py-2 @max-md:pr-14 @max-md:pl-12 @max-md:[&>td]:h-auto @max-md:[&>td]:px-0">
-      <Td className="min-w-0 @max-md:basis-full">
+    <Tr className="relative @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-12 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0">
+      <Td className="min-w-0 @max-lg:basis-full">
         <div className="flex min-w-0 items-center gap-3">
           <Tooltip className="min-w-0" content={entry.name.length > 16 ? entry.name : null}>
             <button
               type="button"
-              className="flex min-w-0 items-center gap-2 rounded-sm text-left font-mono text-xs focus-ring after:absolute after:inset-0 hover:underline @max-md:font-sans @max-md:text-sm @max-md:font-medium"
+              className="flex min-w-0 items-center gap-2 rounded-sm text-left font-mono text-xs focus-ring after:absolute after:inset-0 hover:underline @max-lg:font-sans @max-lg:text-sm @max-lg:font-medium"
               aria-label={entry.managed === undefined ? entry.name : undefined}
               onClick={() => onOpen(entry)}
             >
               <EntryGlyph
                 shape={SHAPES[entry.type]}
                 name={entry.name}
-                className="@max-md:absolute @max-md:top-1/2 @max-md:left-4 @max-md:size-5 @max-md:-translate-y-1/2"
+                className="@max-lg:absolute @max-lg:top-1/2 @max-lg:left-4 @max-lg:size-5 @max-lg:-translate-y-1/2"
               />
               <EntryName name={entry.name} file={entry.type === "file"} />
               {entry.managed === undefined ? null : (
@@ -136,7 +137,7 @@ function Row({
           ) : null}
         </div>
       </Td>
-      <Td className="text-xs text-muted-foreground @max-md:empty:hidden pointer-coarse:pointer-events-none">
+      <Td className="text-xs text-muted-foreground @max-lg:empty:hidden pointer-coarse:pointer-events-none">
         {hasSize(entry) ? (
           <span className="relative">
             <DataSize bytes={entry.size} className="pointer-coarse:no-underline" />
@@ -147,9 +148,11 @@ function Row({
         <Time className="relative pointer-coarse:no-underline" at={entry.modifiedAt} />
       </Td>
       {modes ? (
-        <Td className="font-mono text-xs whitespace-nowrap text-muted-foreground">{entry.mode}</Td>
+        <Td className="text-xs text-muted-foreground">
+          <EntryPermissions entry={entry} />
+        </Td>
       ) : null}
-      <Td className="relative text-right @max-md:absolute @max-md:top-1/2 @max-md:right-1.5 @max-md:-translate-y-1/2">
+      <Td className="relative text-right @max-lg:absolute @max-lg:top-1/2 @max-lg:right-1.5 @max-lg:-translate-y-1/2">
         <Menu
           label={`Actions for ${entry.name}`}
           className="max-md:size-11"
@@ -207,7 +210,7 @@ function DotToggle({
 }) {
   return (
     <Button
-      size="xs"
+      size="toolbar"
       variant="ghost"
       className="font-normal"
       aria-label={`${dotted ? "Hide" : "Show"} ${dotCount} hidden item${dotCount === 1 ? "" : "s"}`}
@@ -262,13 +265,17 @@ export function FolderEntries({
           />
         ) : (
           <Table
-            className="table-fixed @max-md:compact-sort"
+            className="table-fixed @max-lg:compact-sort"
             columns={[
               "Name",
               { label: "Size", className: "w-24" },
               { label: "Modified", className: "w-25" },
-              ...(modes ? [{ label: "Mode", className: "w-16 @max-md:sr-only" }] : []),
-              { label: "Actions", hidden: true, className: "w-12 @max-md:sr-only" },
+              ...(modes ? [{ label: "Permissions", className: "w-36 @max-lg:sr-only" }] : []),
+              {
+                label: "Actions",
+                hidden: true,
+                className: "w-14 @max-lg:sr-only pointer-coarse:w-16",
+              },
             ]}
             sorting={sorting}
           >
@@ -289,13 +296,13 @@ export function FolderEntries({
         <Truncated listing={listing} />
       </ScrollArea>
       {entries.length === 0 ? null : (
-        <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-1 border-t px-2 py-1 text-xs text-muted-foreground max-md:pl-3 max-md:[&_button]:h-10">
+        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-t px-2 text-xs text-muted-foreground max-md:pl-3">
           <span className="px-1 tabular-nums">
             {entries.length} {entries.length === 1 ? "item" : "items"}
           </span>
           {toggle}
           <Button
-            size="xs"
+            size="toolbar"
             variant={modes ? "secondary" : "ghost"}
             aria-label="Show permissions"
             aria-pressed={modes}

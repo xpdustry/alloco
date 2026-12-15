@@ -15,6 +15,7 @@ import {
 import { keys } from "../api/keys.ts";
 import { isStale, ProblemError, problemText } from "../api/problem.ts";
 import { Button } from "../ui/Button.tsx";
+import { HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -217,14 +218,20 @@ const useUploads = (unit: string, folder: string) => {
 
 type Uploads = ReturnType<typeof useUploads>;
 
+/** A nested folder's path needs the room sooner than a root's. */
+const iconOnly = (nested: boolean) =>
+  nested ? "@max-md:w-8 @max-md:px-0" : "@max-xs:w-8 @max-xs:px-0";
+
 function UploadButton({
   uploads,
   gate,
   nested,
+  mobile,
 }: {
   readonly uploads: Uploads;
   readonly gate: Capability;
   readonly nested: boolean;
+  readonly mobile: boolean;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   return (
@@ -238,19 +245,17 @@ function UploadButton({
       >
         <GatedButton
           gate={gate}
-          size="sm"
+          size={mobile ? "toolbar-icon" : "toolbar"}
+          variant={mobile ? "ghost" : "outline"}
           disabled={uploads.busy}
           aria-label="Upload"
-          className={cn(
-            "max-md:size-10 max-md:px-0",
-            nested ? "md:@max-md:size-7 md:@max-md:px-0" : "md:@max-xs:size-7 md:@max-xs:px-0",
-          )}
+          className={cn(!mobile && iconOnly(nested))}
           onClick={() => picker.current?.click()}
         >
           <Icon name="upload" />
-          <span className={cn("max-md:sr-only", nested ? "@max-md:sr-only" : "@max-xs:sr-only")}>
-            Upload
-          </span>
+          {mobile ? null : (
+            <span className={nested ? "@max-md:hidden" : "@max-xs:hidden"}>Upload</span>
+          )}
         </GatedButton>
       </Tooltip>
       <input
@@ -306,6 +311,7 @@ export function Browser({
       ? onNavigate(joinPath(path, entry.name))
       : onOpenFile(joinPath(path, entry.name), entry.size, entry.managed === "hidden");
   const mobile = useIsMobile();
+  const nested = path !== root;
   return (
     <section
       aria-label={path}
@@ -326,14 +332,13 @@ export function Browser({
         if (!uploads.busy) uploads.run([...event.dataTransfer.files]);
       }}
     >
-      <div className="flex min-h-11 shrink-0 items-center gap-1 border-b px-2 max-md:min-h-13 max-md:px-1">
+      <HeaderBar className="gap-1 px-2 max-md:gap-0 max-md:px-1">
         <FolderPath back={mobile ? null : back} root={root} path={path} onOpen={onNavigate} />
         <Tooltip content="Refresh folder">
           <Button
-            size="icon-sm"
+            size="toolbar-icon"
             variant="ghost"
             aria-label="Refresh"
-            className="max-md:size-10"
             aria-busy={listing.isFetching}
             onClick={() => void listing.refetch()}
           >
@@ -346,24 +351,24 @@ export function Browser({
         <Menu
           label="New"
           align="end"
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium hover:bg-muted aria-expanded:bg-muted",
-            "max-md:size-10 max-md:px-0",
-            path !== root && "md:@max-md:size-7 md:@max-md:px-0",
-          )}
+          toolbar
+          icon="plus"
+          className={mobile ? undefined : iconOnly(nested)}
           trigger={
-            <>
-              <Icon name="plus" className="size-3.5" />
-              <span
-                className={cn(
-                  "inline-flex items-center gap-1 max-md:hidden",
-                  path !== root && "@max-md:hidden",
-                )}
-              >
-                New
-                <Icon name="chevronDown" className="size-3.5" />
-              </span>
-            </>
+            mobile ? undefined : (
+              <>
+                <Icon name="plus" />
+                <span
+                  className={cn(
+                    "inline-flex items-center gap-1",
+                    nested ? "@max-md:hidden" : "@max-xs:hidden",
+                  )}
+                >
+                  New
+                  <Icon name="chevronDown" className="size-3.5" />
+                </span>
+              </>
+            )
           }
           entries={[
             {
@@ -385,9 +390,9 @@ export function Browser({
             ...managed,
           ]}
         />
-        <UploadButton uploads={uploads} gate={write} nested={path !== root} />
+        <UploadButton uploads={uploads} gate={write} nested={nested} mobile={mobile} />
         {mobile ? back : null}
-      </div>
+      </HeaderBar>
       {uploads.busy && uploads.progress !== null ? (
         <p role="status" className="truncate border-b px-3 py-1.5 text-xs tabular-nums">
           {uploads.progress}

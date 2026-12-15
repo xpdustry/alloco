@@ -57,7 +57,7 @@ function SliderFields<D extends Readonly<Record<string, string>>>({
             stops={bound.stops}
             available={null}
             value={value}
-            hint={hints[key]}
+            info={hints[key]}
             error={problemIn(value, bound)}
             disabled={disabled}
             onChange={(value) => onChange({ ...draft, [key]: value })}

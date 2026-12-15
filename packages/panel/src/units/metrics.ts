@@ -6,6 +6,7 @@ import { Bytes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import { cores } from "../ui/Usage.tsx";
+import { formatMemory } from "./telemetry.ts";
 
 type Sample = Schemas["MetricSample"];
 type Rollup = Schemas["MetricRollup"];
@@ -217,8 +218,8 @@ export const statsOf = (
     },
     {
       label: "Memory",
-      value: last === undefined ? "–" : Bytes.format(last.memoryBytes),
-      of: `of ${Bytes.format(memory)}`,
+      value: last === undefined ? "–" : formatMemory(last.memoryBytes),
+      of: `of ${formatMemory(memory)}`,
       part: last === undefined ? 0 : last.memoryBytes / memory,
     },
     ...(disk === null

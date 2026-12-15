@@ -27,10 +27,18 @@ export type Glyph =
 export interface Reading {
   readonly before: string;
   readonly after: string;
+  /** Replacement for `before` when the subject server is omitted on its own page. */
+  readonly beforeLocal?: string;
+  /** Full sentence override when the subject server is omitted on its own page. */
+  readonly local?: string;
   readonly glyph: Glyph;
   readonly tone: Tone;
   readonly note: string | null;
 }
+
+export const localSentence = (reading: Reading) =>
+  reading.local ??
+  [reading.beforeLocal ?? reading.before, reading.after].filter((part) => part !== "").join(" ");
 
 type Detail = Readonly<Record<string, string | number | boolean | null>>;
 
@@ -115,6 +123,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   }),
   "unit.start": () => ({
     before: "Requested start of",
+    beforeLocal: "Requested start",
     after: "",
     glyph: "start",
     tone: "up",
@@ -122,6 +131,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   }),
   "unit.start.now": () => ({
     before: "Requested start of",
+    beforeLocal: "Requested start",
     after: "without waiting for dependencies",
     glyph: "start",
     tone: "up",
@@ -129,6 +139,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   }),
   "unit.start.waitTimedOut": (detail) => ({
     before: "Requested start of",
+    beforeLocal: "Requested start",
     after: waitedOut(detail),
     glyph: "warn",
     tone: "self",
@@ -144,12 +155,14 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "unit.ready.timedOut": (detail) => ({
     before: "Stopped waiting for",
     after: `to become ready${minutes(detail["waitedMs"])}`,
+    local: `Stopped waiting for readiness${minutes(detail["waitedMs"])}`,
     glyph: "warn",
     tone: "self",
     note: null,
   }),
   "unit.stop": (detail) => ({
     before: "Requested stop of",
+    beforeLocal: "Requested stop",
     after: "",
     glyph: "stop",
     tone: "plain",
@@ -200,6 +213,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     const how = ending(detail);
     return {
       before: "Lost track of",
+      beforeLocal: "Lost track",
       after: "as it exited",
       glyph: "lost",
       tone: "down",
@@ -215,6 +229,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   }),
   "unit.exec": (detail) => ({
     before: "Ran a command in",
+    beforeLocal: "Ran a command",
     after: "",
     glyph: "command",
     tone: "plain",
@@ -225,6 +240,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     const to = text(detail["to"]);
     return {
       before: "Requested redeploy of",
+      beforeLocal: "Requested redeploy",
       after: detail["changed"] === true ? "on a new image digest" : "on the same image digest",
       glyph: "redeploy",
       tone: "cycle",
@@ -413,6 +429,8 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
 
 /** Rows filed by an older or newer node may hold verbs this panel has no reading for. */
 const isKnown = (verb: string): verb is HistoryVerbs.Verb => Object.hasOwn(READINGS, verb);
+
+export const KNOWN_VERBS: ReadonlyArray<string> = Object.keys(READINGS);
 
 export const readVerb = (verb: string, detail: Detail): Reading =>
   isKnown(verb)

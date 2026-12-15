@@ -5,15 +5,20 @@ import type { Schemas } from "../api/client.ts";
 import { usePinned } from "../api/seen.ts";
 import { useDeleteKeyPatch } from "../api/storage.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { HeaderBar } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import type { MenuEntry } from "../ui/Menu.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { FileCode } from "./FileCode.tsx";
+import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
 import { PatchDialog, PatchEntries } from "./KeyPatches.tsx";
 import { EditFile, RemoveFile } from "./ManagedFiles.tsx";
@@ -31,7 +36,7 @@ export function PinButton({
       <TooltipTrigger
         render={
           <Button
-            size="icon-sm"
+            size="toolbar-icon"
             variant="ghost"
             aria-label={label}
             aria-pressed={pinned}
@@ -113,7 +118,13 @@ function ManagedFacts({
   );
 }
 
-function ManagedContent({ file }: { readonly file: Schemas["ManagedFile"] }) {
+function ManagedContent({
+  file,
+  view,
+}: {
+  readonly file: Schemas["ManagedFile"];
+  readonly view: CodeView;
+}) {
   if (file.large) {
     return (
       <p className="px-4 py-6 text-sm text-muted-foreground">
@@ -121,7 +132,7 @@ function ManagedContent({ file }: { readonly file: Schemas["ManagedFile"] }) {
       </p>
     );
   }
-  return <FileCode path={file.target} text={file.content} templated={file.templated} />;
+  return <FileCode path={file.target} text={file.content} templated={file.templated} view={view} />;
 }
 
 function InspectorDialog({
@@ -152,7 +163,7 @@ export function ManagedInspector({
   file,
   volume,
   write,
-  actions,
+  pin,
   back,
   onClose,
 }: {
@@ -160,12 +171,29 @@ export function ManagedInspector({
   readonly file: Schemas["ManagedFile"];
   readonly volume: Schemas["Volume"] | null | undefined;
   readonly write: Capability;
-  readonly actions: ReactNode;
+  readonly pin: ReactNode;
   readonly back: ReactNode;
   readonly onClose: () => void;
 }) {
   const pane = useRef<HTMLElement>(null);
   const [asking, setAsking] = useState<Inspecting>(null);
+  const view = useCodeView();
+  const mobile = useIsMobile();
+  // A phone header has no room for another button beside the path.
+  const remove: ReadonlyArray<MenuEntry> = mobile
+    ? [
+        {
+          key: "remove",
+          label: "Delete managed file…",
+          icon: "trash",
+          group: "managed",
+          danger: true,
+          disabled: !write.allowed,
+          reason: write.reason,
+          onSelect: () => setAsking("remove"),
+        },
+      ]
+    : [];
   return (
     <section
       ref={pane}
@@ -173,29 +201,33 @@ export function ManagedInspector({
       className="@container flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <FileHeader path={file.target} back={back} onClose={onClose}>
-        {actions}
+        {pin}
+        <FileMenu entries={[...(file.large ? [] : view.entries), ...remove]} />
         <GatedButton
           gate={write}
-          size="sm"
+          size={mobile ? "toolbar-icon" : "toolbar"}
           variant="ghost"
-          className="@max-xs:size-7 @max-xs:px-0"
+          aria-label="Edit"
+          className={cn(!mobile && "@max-xs:w-8 @max-xs:px-0")}
           onClick={() => setAsking("edit")}
         >
           <Icon name="edit" />
-          <span className="max-md:sr-only @max-xs:sr-only">Edit</span>
+          {mobile ? null : <span className="@max-xs:hidden">Edit</span>}
         </GatedButton>
-        <GatedButton
-          gate={write}
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Delete managed file"
-          onClick={() => setAsking("remove")}
-        >
-          <Icon name="trash" />
-        </GatedButton>
+        {mobile ? null : (
+          <GatedButton
+            gate={write}
+            size="toolbar-icon"
+            variant="ghost"
+            aria-label="Delete managed file"
+            onClick={() => setAsking("remove")}
+          >
+            <Icon name="trash" />
+          </GatedButton>
+        )}
       </FileHeader>
       <ManagedFacts file={file} volume={volume} />
-      <ManagedContent file={file} />
+      <ManagedContent file={file} view={view} />
       <InspectorDialog
         unit={unit}
         file={file}
@@ -255,32 +287,33 @@ export function KeysAside({
       aria-label="Managed keys"
       className="flex min-h-0 min-w-0 flex-col border-t xl:border-t-0 xl:border-l"
     >
-      <div className="flex min-h-12 shrink-0 items-center gap-2 border-b pr-2 pl-4 text-sm font-medium">
+      <HeaderBar className="pr-2 pl-4 text-sm font-medium max-md:pr-2">
         <Icon name="key" className="text-muted-foreground" />
         Managed keys
         <Badge tone="neutral" className="tabular-nums">
           {patch.entries.length}
         </Badge>
-        <GatedButton
-          gate={write}
-          size="sm"
-          variant="ghost"
-          className="ml-auto"
-          onClick={() => setAsking("edit")}
-        >
-          <Icon name="edit" />
-          Edit
-        </GatedButton>
-        <GatedButton
-          gate={write}
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Stop managing these keys"
-          onClick={() => setAsking("remove")}
-        >
-          <Icon name="trash" />
-        </GatedButton>
-      </div>
+        <div className="ml-auto flex shrink-0 toolbar-icons">
+          <GatedButton
+            gate={write}
+            size="toolbar"
+            variant="ghost"
+            onClick={() => setAsking("edit")}
+          >
+            <Icon name="edit" />
+            Edit
+          </GatedButton>
+          <GatedButton
+            gate={write}
+            size="toolbar-icon"
+            variant="ghost"
+            aria-label="Stop managing these keys"
+            onClick={() => setAsking("remove")}
+          >
+            <Icon name="trash" />
+          </GatedButton>
+        </div>
+      </HeaderBar>
       <ScrollArea className="flex-1">
         <div className="px-4">
           <PatchEntries patch={patch} />

@@ -34,9 +34,9 @@ import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.t
 import { SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
 import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
-import { TOOLBAR_ICON } from "../ui/toolbar.ts";
-import { usageValueTone } from "../ui/Usage.tsx";
+import { Toolbar } from "../ui/Toolbar.tsx";
 import { cardOf } from "../units/card.ts";
+import { MobileReadings, type Load } from "../units/MobileReadings.tsx";
 import { liveOf, shareOf } from "../units/telemetry.ts";
 import {
   isActive,
@@ -188,46 +188,6 @@ function IncidentRow({ org, incident }: { readonly org: string; readonly inciden
   );
 }
 
-interface Load {
-  /** A share of the limit, or `undefined` before the first reading. */
-  readonly cpu: number | undefined;
-  readonly memory: number | undefined;
-  /** Whether anything is up to take a reading from. */
-  readonly active: boolean;
-}
-
-function Readings({ load }: { readonly load: Load }) {
-  return (
-    <div data-fleet-readings="" className="text-xs font-semibold tabular-nums">
-      {(
-        [
-          ["CPU", load.cpu],
-          ["RAM", load.memory],
-        ] as const
-      ).map(([label, part]) => (
-        <div
-          key={label}
-          className={
-            load.active && part !== undefined ? usageValueTone(part) : "text-muted-foreground"
-          }
-        >
-          <small>{label}</small>{" "}
-          {!load.active ? (
-            "Off"
-          ) : part === undefined ? (
-            <>
-              <span aria-hidden>–</span>
-              <span className="sr-only">No reading yet</span>
-            </>
-          ) : (
-            `${Math.round(part * 100)}%`
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 const loadOf = ({ pulse }: Summary): Load => ({
   active: pulse.active > 0,
   cpu: pulse.reporting > 0 ? shareOf(pulse.cpu) : undefined,
@@ -237,7 +197,7 @@ const loadOf = ({ pulse }: Summary): Load => ({
 function ProjectReadings({ summary }: { readonly summary: Summary }) {
   if (summary.read === "loading") return <Skeleton className="h-8 w-20 shrink-0" />;
   if (summary.units.length === 0) return null;
-  return <Readings load={loadOf(summary)} />;
+  return <MobileReadings {...loadOf(summary)} />;
 }
 
 /** The line under a project's name: one segment per server, then how many run. */
@@ -352,12 +312,12 @@ function FleetServer({
         <div className="max-w-full truncate text-sm leading-tight font-semibold">
           <Highlight text={unit.name} needle={needle} />
         </div>
-        <StatePill unit={unit} className="max-w-full gap-1 px-1.5 py-0 text-2xs" />
+        <StatePill unit={unit} size="row" />
         {cause !== undefined && cause !== "" ? (
           <div className="max-w-full truncate text-xs text-muted-foreground">{cause}</div>
         ) : null}
       </div>
-      <Readings load={load} />
+      <MobileReadings {...load} />
       <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
     </Link>
   );
@@ -371,12 +331,11 @@ interface ProjectProps extends ShownProject {
   readonly onTogglePin: () => void;
 }
 
-function Actions({ org, summary, look, pinned, onTogglePin }: ProjectProps) {
+function Actions({ org, summary, pinned, onTogglePin }: ProjectProps) {
   return (
     <ProjectMenu
       org={org}
       project={summary.project}
-      look={look}
       pinned={pinned}
       onTogglePin={onTogglePin}
       align="end"
@@ -743,7 +702,7 @@ function ProjectsSection({
   const heading = useRef<HTMLHeadingElement>(null);
   return (
     <section className="flex min-w-0 flex-col" aria-label="Projects">
-      <div className="flex min-h-14 items-center gap-1 pr-2.5 pl-4">
+      <Toolbar className="min-h-14 pr-2.5 pl-4">
         <h2
           ref={heading}
           tabIndex={-1}
@@ -759,16 +718,16 @@ function ProjectsSection({
         {canCreateProject && projectsRead.state !== "empty" ? (
           <Button
             variant="ghost"
-            size="icon-sm"
+            size="toolbar-icon"
             aria-label="New project"
-            className={cn(TOOLBAR_ICON, "text-muted-foreground hover:text-foreground")}
+            className="text-muted-foreground hover:text-foreground"
             onClick={onCreateProject}
           >
             <FolderPlus />
           </Button>
         ) : null}
         {newServer}
-      </div>
+      </Toolbar>
 
       {summaries.length > 0 ? (
         <FleetTools

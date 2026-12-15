@@ -22,15 +22,29 @@
   border-radius: 999px;
   color: var(--foreground);
   border: 1px solid #ffffff30;
-  -webkit-backdrop-filter: blur(20px) saturate(145%);
-  backdrop-filter: blur(20px) saturate(145%);
+  -webkit-backdrop-filter: blur(8px) saturate(180%) brightness(65%);
+  backdrop-filter: blur(8px) saturate(180%) brightness(65%);
   background:
     linear-gradient(140deg, #ffffff10, #ffffff04 62%, #ffffff09),
-    color-mix(in srgb, var(--card) 94%, transparent);
+    color-mix(in srgb, var(--background) 48%, transparent);
   box-shadow:
     inset 1px 1px 2px #ffffff38,
     inset -1px -1px 1px #ffffff0f,
     0 6px 16px #0006;
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-phone-dock] > button,
+  [data-phone-dock] [data-destinations] {
+    background: var(--card);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  [data-phone-dock] > button,
+  [data-phone-dock] [data-destinations] {
+    background: var(--card);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 [data-phone-dock] > button {
   width: 3.75rem;
@@ -60,7 +74,7 @@
   border-radius: inherit;
   background:
     linear-gradient(145deg, #ffffff0f, transparent),
-    color-mix(in srgb, var(--brand) 13%, transparent);
+    color-mix(in srgb, var(--brand) 13%, var(--background) 38%);
   box-shadow: inset 0 1px 1px #ffffff20;
 }
 [data-phone-dock] [data-destinations]:not(:has(> :nth-child(3)))::before {
@@ -84,10 +98,10 @@
   gap: 0.25rem;
   font-size: 0.6875rem;
   font-weight: 500;
-  color: color-mix(in srgb, var(--foreground) 78%, transparent);
+  color: color-mix(in srgb, var(--foreground) 92%, transparent);
 }
 [data-phone-dock] [data-destinations] > :is(button, a)[aria-current] {
-  color: color-mix(in srgb, var(--brand) 80%, white);
+  color: color-mix(in srgb, var(--brand) 55%, white);
   font-weight: 650;
 }
 @media (prefers-reduced-motion: no-preference) {

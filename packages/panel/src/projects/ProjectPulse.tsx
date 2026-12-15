@@ -1,10 +1,10 @@
-import { Bytes } from "@alloco/contract/pure";
 import { ArrowDown, ArrowDownUp } from "lucide-react";
 import { useId, type ReactNode } from "react";
 
 import { cn } from "../ui/cn.ts";
 import { cores, cpuFigure, usageValueTone } from "../ui/Usage.tsx";
 import {
+  formatMemory,
   formatPair,
   formatRate,
   shareOf,
@@ -133,7 +133,7 @@ export function PulseStrip({
             ? null
             : awaitingSamples
               ? "Awaiting samples"
-              : formatPair(Bytes.format(pulse.memory.used), Bytes.format(pulse.memory.held))
+              : formatPair(formatMemory(pulse.memory.used), formatMemory(pulse.memory.held))
         }
         active={sort === "memory"}
         onClick={toggle("memory")}

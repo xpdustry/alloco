@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
+import { consoleOf } from "../console/interactive.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -21,8 +22,8 @@ import { Imprime } from "../ui/Imprime.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
-import { usageValueTone } from "../ui/Usage.tsx";
 import { cardOf } from "../units/card.ts";
+import { MobileReadings } from "../units/MobileReadings.tsx";
 import { KindTile, isRunning, needsAttention, StatePill, unitView } from "../units/UnitState.tsx";
 import { Inspect } from "./Preview.tsx";
 import { projects, type Project, type Sample } from "./samples.ts";
@@ -72,24 +73,11 @@ function Summary({ servers }: { readonly servers: readonly Sample[] }) {
 function Readings({ servers }: { readonly servers: readonly Sample[] }) {
   const live = servers.filter(running);
   // All fixture servers have equal CPU and memory limits.
-  return (
-    <span data-phone-readings="">
-      {(["cpu", "memory"] as const).map((key) => {
-        const value = live.length
-          ? Math.round(live.reduce((sum, s) => sum + s[key], 0) / live.length)
-          : null;
-        return (
-          <span
-            key={key}
-            className={value === null ? "text-muted-foreground" : usageValueTone(value / 100)}
-          >
-            <small>{key === "cpu" ? "CPU" : "RAM"}</small>{" "}
-            {value === null ? <span aria-label="No reading">–</span> : value + "%"}
-          </span>
-        );
-      })}
-    </span>
-  );
+  const share = (key: "cpu" | "memory") =>
+    live.length
+      ? live.reduce((sum, sample) => sum + sample[key], 0) / live.length / 100
+      : undefined;
+  return <MobileReadings active={live.length > 0} cpu={share("cpu")} memory={share("memory")} />;
 }
 
 function ProjectRow({ project, open }: { readonly project: Project; readonly open: () => void }) {
@@ -153,10 +141,7 @@ function UnitRow({
         <KindTile unit={unit} className="size-7.5 rounded-lg" />
         <span className="grid min-w-0 justify-items-start gap-0.5">
           <strong className="max-w-full truncate">{unit.name}</strong>
-          <StatePill
-            unit={unit}
-            className="max-w-full gap-1 px-1.5 py-0 text-2xs whitespace-normal"
-          />
+          <StatePill unit={unit} size="row" />
         </span>
         <Readings servers={[sample]} />
       </button>
@@ -164,7 +149,7 @@ function UnitRow({
         type="button"
         data-phone-terminal=""
         className="focus-ring-inset"
-        aria-label={"Console for " + unit.name}
+        aria-label={consoleOf(unit).label + " for " + unit.name}
         aria-haspopup="dialog"
         onClick={() => open(true)}
       >
@@ -422,7 +407,7 @@ function Jump({
                 {target.sample.unit.name}
                 <small className="block text-muted-foreground">{target.project.name}</small>
               </span>
-              <StatePill unit={target.sample.unit} className="px-2 py-0.5 text-2xs" />
+              <StatePill unit={target.sample.unit} size="row" />
             </button>
           </li>
         ))}

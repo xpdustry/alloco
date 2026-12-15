@@ -1,8 +1,10 @@
 import { Bytes } from "@alloco/contract/pure";
+import { Info } from "lucide-react";
 import { useId, useRef, type PointerEvent, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { Checkbox, Input } from "./Field.tsx";
+import { Popover, PopoverContent, PopoverTrigger } from "./shadcn/popover.tsx";
 import { indexOf, overSpan, shownAmount, sliderView, type SliderView } from "./sliderStops.ts";
 
 const percent = (share: number) => `${Math.min(1, Math.max(0, share)) * 100}%`;
@@ -89,6 +91,7 @@ const stopAt = (event: PointerEvent<HTMLInputElement>, span: number) => {
 function RangeInput({
   label,
   descriptionId,
+  description,
   invalid,
   stops,
   valueText,
@@ -99,6 +102,7 @@ function RangeInput({
 }: {
   readonly label: string;
   readonly descriptionId: string | undefined;
+  readonly description: string | undefined;
   readonly invalid: boolean;
   readonly stops: ReadonlyArray<number>;
   readonly valueText: string;
@@ -128,6 +132,7 @@ function RangeInput({
       aria-label={label}
       aria-valuetext={valueText}
       aria-describedby={descriptionId}
+      aria-description={description}
       aria-invalid={invalid || undefined}
       className="peer absolute -inset-x-2 inset-y-0 z-10 cursor-pointer touch-pan-y touch-pinch-zoom opacity-0 disabled:cursor-not-allowed"
       onPointerDown={(event) => {
@@ -183,6 +188,7 @@ const thumbTone = (view: SliderView, uncapped: boolean) => {
 function Track({
   label,
   descriptionId,
+  description,
   invalid,
   unit,
   stops,
@@ -193,6 +199,7 @@ function Track({
 }: {
   readonly label: string;
   readonly descriptionId: string | undefined;
+  readonly description: string | undefined;
   readonly invalid: boolean;
   readonly unit: string;
   readonly stops: ReadonlyArray<number>;
@@ -224,6 +231,7 @@ function Track({
       ))}
       <RangeInput
         descriptionId={descriptionId}
+        description={description}
         invalid={invalid}
         label={label}
         stops={stops}
@@ -333,6 +341,27 @@ interface ResourceParts {
   readonly note: ReactNode;
 }
 
+const labelInSentence = (label: string) =>
+  /^[A-Z]{2,}\b/u.test(label) ? label : label.toLowerCase();
+
+function LabelInfo({ label, info }: { readonly label: string; readonly info: ReactNode }) {
+  return (
+    <Popover>
+      <PopoverTrigger
+        openOnHover
+        delay={250}
+        aria-label={`About ${labelInSentence(label)}`}
+        className="relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:-right-4 pointer-coarse:after:-left-0.5"
+      >
+        <Info aria-hidden className="size-3.5" />
+      </PopoverTrigger>
+      <PopoverContent side="top" className="w-fit max-w-xs px-3 py-1.5 text-xs">
+        {info}
+      </PopoverContent>
+    </Popover>
+  );
+}
+
 function AmountInput({
   id,
   unit,
@@ -342,7 +371,12 @@ function AmountInput({
   placeholder,
   unlimited = false,
   note,
-}: AmountProps & { readonly id: string; readonly note: ReturnType<typeof noteOf> }) {
+  description,
+}: AmountProps & {
+  readonly id: string;
+  readonly note: ReturnType<typeof noteOf>;
+  readonly description: string | undefined;
+}) {
   return (
     <>
       <Input
@@ -355,6 +389,7 @@ function AmountInput({
         placeholder={unlimited ? "∞" : placeholder}
         value={value}
         aria-describedby={note === null ? undefined : id + "-note"}
+        aria-description={description}
         aria-invalid={note?.alarm === true || undefined}
         className="h-8 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 md:h-7 md:text-xs pointer-coarse:h-9"
         onChange={(event) => onChange(event.target.value)}
@@ -385,6 +420,7 @@ interface ResourceSliderProps extends AmountProps {
   readonly stops: ReadonlyArray<number>;
   readonly available?: number | null | undefined;
   readonly hint?: ReactNode;
+  readonly info?: ReactNode;
   readonly error?: string | null | undefined;
   readonly className?: string | undefined;
 }
@@ -393,6 +429,7 @@ export function ResourceSlider({
   stops,
   available,
   hint,
+  info,
   error,
   className,
   ...amount
@@ -403,17 +440,30 @@ export function ResourceSlider({
   const uncapped = unlimited === true;
   const view = sliderView(stops, value, uncapped ? null : available);
   const note = noteOf(view, unit, uncapped ? null : error, hint);
+  const description = typeof info === "string" ? info : undefined;
   const complains = error !== undefined || (available !== undefined && available !== null);
   const pick = (stop: number) => {
     if (uncapped) onUnlimitedChange?.(false);
     onChange(shownAmount(stop));
   };
+  const labelEl = (
+    <label htmlFor={id} className="min-w-0 text-xs text-muted-foreground">
+      {label}
+    </label>
+  );
   const parts: ResourceParts = {
-    label: (
-      <label htmlFor={id} className="min-w-0 text-xs text-muted-foreground">
-        {label}
-      </label>
-    ),
+    label:
+      info === undefined ? (
+        labelEl
+      ) : (
+        <span
+          data-budget={unlimited === undefined ? undefined : "label"}
+          className="inline-flex min-w-0 items-center gap-1"
+        >
+          {labelEl}
+          <LabelInfo label={label} info={info} />
+        </span>
+      ),
     unlimited:
       unlimited === undefined ? null : (
         <Checkbox
@@ -424,11 +474,12 @@ export function ResourceSlider({
           onCheckedChange={(checked) => onUnlimitedChange?.(checked)}
         />
       ),
-    amount: <AmountInput {...amount} id={id} note={note} />,
+    amount: <AmountInput {...amount} id={id} note={note} description={description} />,
     rail: (
       <>
         <Track
           descriptionId={note === null ? undefined : id + "-note"}
+          description={description}
           invalid={note?.alarm === true}
           label={label}
           unit={unit}

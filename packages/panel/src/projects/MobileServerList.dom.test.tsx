@@ -134,6 +134,19 @@ describe("MobileServerList", () => {
     expect(host.querySelector("a a, a button, button a, button button")).toBeNull();
   });
 
+  it("uses runtime console availability even when it contradicts the server kind", async () => {
+    const { host } = await mount([
+      server("game", { runtime: { ...server("game").runtime, console: false } }),
+      server("service", { kind: "app", runtime: { ...server("service").runtime, console: true } }),
+    ]);
+    await act(() =>
+      vi.waitFor(() => {
+        expect(host.querySelector('a[aria-label="Logs for game"]')).not.toBeNull();
+        expect(host.querySelector('a[aria-label="Console for service"]')).not.toBeNull();
+      }),
+    );
+  });
+
   it("names the shortcut Logs when there is no command input", async () => {
     const { host } = await mount([server("bot", { kind: "app" })]);
     await act(() =>

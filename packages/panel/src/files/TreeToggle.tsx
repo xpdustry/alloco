@@ -45,8 +45,8 @@ export function TreeToggle({
     <>
       <Button
         variant="ghost"
-        size="icon-sm"
-        className="max-md:size-10 @xl/files:hidden"
+        size="toolbar-icon"
+        className="@xl/files:hidden"
         aria-label="Show file tree"
         onClick={onBack}
       >
@@ -57,7 +57,7 @@ export function TreeToggle({
           render={
             <Button
               variant="ghost"
-              size="icon-sm"
+              size="toolbar-icon"
               className="@max-xl/files:hidden"
               aria-label={label}
               onClick={onToggle}

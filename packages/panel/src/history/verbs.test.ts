@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { readVerb, runSearchOf } from "./verbs.ts";
+import { KNOWN_VERBS, localSentence, readVerb, runSearchOf } from "./verbs.ts";
 
 describe("History lines about projects", () => {
   it("read as what happened to the project", () => {
@@ -87,5 +87,31 @@ describe("Access changes", () => {
     expect(
       readVerb("access.token.created", { tokenId: "tok_123456789", expires: "never" }).before,
     ).toBe("Created API token …456789");
+  });
+});
+
+describe("Unit-scoped local sentences", () => {
+  it("never leaves a dangling preposition or double space for any known verb", () => {
+    const sample = {
+      name: "demo",
+      from: "old",
+      to: "new",
+      hostname: "example.com",
+      zone: "example.com",
+      key: "SECRET",
+      volume: "data",
+      version: "1.0.0",
+      crashes: 3,
+      dependencies: 2,
+      waitedMs: 120_000,
+      changed: true,
+    };
+    for (const verb of KNOWN_VERBS) {
+      const text = localSentence(readVerb(verb, sample));
+      expect(text, verb).not.toBe("");
+      expect(text, verb).toBe(text.trim());
+      expect(text, verb).not.toContain("  ");
+      expect(text, verb).not.toMatch(/\b(?:of|in|for|on)$/iu);
+    }
   });
 });

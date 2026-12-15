@@ -1,6 +1,7 @@
 import { ChevronLeft, Eye, EyeOff, FilePen, KeyRound, ListChevronsDownUp, Pin } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { HeaderBar } from "../ui/Card.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
@@ -73,9 +74,9 @@ export function TreeHead({
 }) {
   return (
     <>
-      <div className="flex h-11 shrink-0 items-center gap-1.5 border-b px-2 max-md:h-14 max-md:px-1 max-md:[&_button]:size-10">
+      <HeaderBar className="gap-1 px-2 max-md:gap-0 max-md:px-1">
         <Button
-          size="icon-sm"
+          size="toolbar-icon"
           variant="ghost"
           className="@xl/files:hidden"
           aria-label="Return to current file or folder"
@@ -86,12 +87,12 @@ export function TreeHead({
         <QuickFilter
           label="Find a file in open folders"
           placeholder="Find a file"
-          className="h-7 min-w-0 flex-1 max-md:h-10"
+          className="h-8 min-w-0 flex-1 max-md:h-10 pointer-coarse:min-h-0 md:[&_button]:size-7"
           value={needle}
           onChange={onNeedle}
         />
         {actions}
-      </div>
+      </HeaderBar>
       <div className="flex h-9 shrink-0 items-center gap-1 border-b pr-2 pl-3 text-xs text-muted-foreground max-md:h-11 max-md:pr-1 max-md:pl-4 max-md:[&>button]:size-10">
         <span className="truncate font-medium">Explorer</span>
         {filters}

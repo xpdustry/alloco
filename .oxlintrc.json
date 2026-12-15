@@ -469,6 +469,7 @@
       "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
       "excludeFiles": ["packages/panel/src/ui/**"],
       "rules": {
+        "alloco/panel-button": "error",
         "alloco/no-native-title-tooltip": "error",
         "alloco/no-raw-resize-observer": "error",
         "eslint/no-restricted-imports": [

@@ -48,7 +48,8 @@ const view = EditorView.theme(
     ".cm-content": { padding: "8px 0", caretColor: "var(--foreground)" },
     ".cm-line": { padding: "0 10px" },
     ".cm-gutters": {
-      backgroundColor: mix("--muted", 30),
+      // Opaque (editor-paper in index.css): long lines scroll underneath it.
+      backgroundColor: "var(--editor-gutter)",
       color: mix("--muted-foreground", 60),
       borderRight: `1px solid ${mix("--border", 60)}`,
     },

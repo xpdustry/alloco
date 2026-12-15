@@ -1,10 +1,9 @@
 import "./serverTable.css";
 import { ArrowDown, ArrowDownUp, SquareTerminal } from "lucide-react";
 
-import { useCapabilities, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistory } from "../api/events.ts";
-import { interactive } from "../console/interactive.ts";
+import { useConsoleShortcuts, type ConsoleShortcut } from "../console/useConsoleShortcuts.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
@@ -19,25 +18,16 @@ import { KindTile } from "./UnitState.tsx";
 type Unit = Schemas["Unit"];
 
 /** Leaves the slot blank while checking or denied; a failed check still links so the server page retries. */
-function ConsoleCell({
-  org,
-  unit,
-  gate,
-}: {
-  readonly org: string;
-  readonly unit: Unit;
-  readonly gate: Capability | undefined;
-}) {
-  const permitted = gate !== undefined && gate.state !== "checking" && gate.state !== "denied";
-  if (!permitted) {
+function ConsoleCell({ shortcut }: { readonly shortcut: ConsoleShortcut | undefined }) {
+  if (shortcut === undefined) {
     return <td data-cell="console" className="@4xl:pr-3 @4xl:pl-1.5" />;
   }
   return (
     <td data-cell="console" className="text-right @4xl:pr-3 @4xl:pl-1.5">
-      <Tooltip content={interactive(unit) ? "Open console" : "Open logs"} className="relative z-10">
+      <Tooltip content={shortcut.tooltip} className="relative z-10">
         <Link
-          to={paths.server(org, unit.id, "console")}
-          aria-label={`${interactive(unit) ? "Console" : "Logs"} for ${unit.name}`}
+          to={shortcut.to}
+          aria-label={shortcut.label}
           className="relative z-10 inline-flex size-8 items-center justify-center rounded-lg text-muted-foreground/80 focus-ring transition-colors group-hover/row:text-muted-foreground hover:bg-foreground/10 hover:text-foreground"
         >
           <SquareTerminal aria-hidden className="size-4" />
@@ -50,12 +40,12 @@ function ConsoleCell({
 function ServerRow({
   org,
   unit,
-  consoleGate,
+  shortcut,
   showConsole,
 }: {
   readonly org: string;
   readonly unit: Unit;
-  readonly consoleGate: Capability | undefined;
+  readonly shortcut: ConsoleShortcut | undefined;
   readonly showConsole: boolean;
 }) {
   const view = cardOf(unit);
@@ -100,7 +90,7 @@ function ServerRow({
         </div>
       </td>
       <td data-cell="status">
-        <ServerStatus unit={unit} className="flex-row items-center gap-1.5" />
+        <ServerStatus unit={unit} />
       </td>
       <td data-cell="address">
         <ServerAddress org={org} unit={unit} />
@@ -122,7 +112,7 @@ function ServerRow({
           <ServerNote note={view.note} />
         </td>
       )}
-      {showConsole ? <ConsoleCell org={org} unit={unit} gate={consoleGate} /> : null}
+      {showConsole ? <ConsoleCell shortcut={shortcut} /> : null}
     </tr>
   );
 }
@@ -144,10 +134,8 @@ export function ServerTable({
   readonly sort: SortKey | null;
   readonly onSort: (next: SortKey | null) => void;
 }) {
-  const consoleGates = useCapabilities(
-    units.map((unit) => ({ action: "console.read", targets: { unit: unit.id } })),
-  );
-  const showConsole = consoleGates.some((gate) => gate.state !== "denied");
+  const shortcuts = useConsoleShortcuts(org, units);
+  const showConsole = shortcuts.visible;
   return (
     <div className="overflow-hidden rounded-xl bg-card ring-1 ring-foreground/10">
       <table
@@ -210,7 +198,7 @@ export function ServerTable({
               key={unit.id}
               org={org}
               unit={unit}
-              consoleGate={consoleGates[index]}
+              shortcut={shortcuts.at(index)}
               showConsole={showConsole}
             />
           ))}
