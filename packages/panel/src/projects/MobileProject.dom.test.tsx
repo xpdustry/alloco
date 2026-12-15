@@ -57,10 +57,12 @@ const until = (seen: () => void) => waitForRender(seen, 4_000);
 
 const mount = async ({
   mobile = true,
+  units = UNITS,
   tab = "servers",
   allowed = ["network.read", "unit.create"],
 }: {
   readonly mobile?: boolean;
+  readonly units?: ReadonlyArray<Schemas["Unit"]>;
   readonly tab?: ProjectTab;
   readonly allowed?: ReadonlyArray<string>;
 } = {}) => {
@@ -82,7 +84,7 @@ const mount = async ({
       return json({ cursor: "c1", project: PROJECT_DATA });
     }
     if (path === `/v1/projects/${PROJECT}/units`) {
-      return json({ cursor: "c1", units: UNITS });
+      return json({ cursor: "c1", units });
     }
     if (path === "/v1/units/unt_survival/ports") {
       return json({
@@ -168,6 +170,31 @@ describe("Mobile ProjectPage & Fleet", () => {
     expect(view.host.textContent).toContain("survival");
 
     await view.unmount();
+  });
+
+  it("defaults desktop to cards through twelve servers and respects saved choices above that", async () => {
+    const units = Array.from({ length: 13 }, (_, index) =>
+      testUnit({ id: `unt_${index}`, projectId: PROJECT, name: `server-${index}` }),
+    );
+    const cards = '[aria-label="Card view"]';
+    const small = await mount({ mobile: false, units: units.slice(0, 12) });
+    await until(() =>
+      expect(small.host.querySelector(cards)?.getAttribute("aria-pressed")).toBe("true"),
+    );
+    await small.unmount();
+
+    const large = await mount({ mobile: false, units });
+    await until(() =>
+      expect(large.host.querySelector(cards)?.getAttribute("aria-pressed")).toBe("false"),
+    );
+    await press(large.host.querySelector(cards));
+    await large.unmount();
+
+    const reopened = await mount({ mobile: false, units });
+    await until(() =>
+      expect(reopened.host.querySelector(cards)?.getAttribute("aria-pressed")).toBe("true"),
+    );
+    await reopened.unmount();
   });
 
   it("recolours the project print without changing the cuts, even with no icon on screen", async () => {
