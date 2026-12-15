@@ -375,11 +375,7 @@ function ProjectView({
       />
       <div
         key={moreOpen ? "more" : tab}
-        className={
-          mobile
-            ? "flex min-w-0 flex-1 animate-in flex-col gap-2 duration-200 fade-in motion-reduce:animate-none"
-            : "contents"
-        }
+        className={mobile ? "flex min-w-0 flex-1 flex-col gap-2" : "contents"}
       >
         {moreOpen ? (
           <MobileSectionList

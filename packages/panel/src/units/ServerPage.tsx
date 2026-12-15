@@ -352,7 +352,7 @@ function ServerPane({
       <div
         className={
           mobile
-            ? "@container flex min-w-0 flex-1 animate-in flex-col duration-200 fade-in motion-reduce:animate-none"
+            ? "@container flex min-w-0 flex-1 flex-col"
             : "@container flex min-w-0 flex-col gap-3"
         }
       >
@@ -382,8 +382,8 @@ function ServerPane({
           !mobile
             ? "contents"
             : tab === "console" || tab === "files"
-              ? "flex h-0 min-h-0 grow animate-in flex-col duration-200 fade-in motion-reduce:animate-none"
-              : "@container flex min-w-0 flex-1 animate-in flex-col gap-2 duration-200 fade-in motion-reduce:animate-none"
+              ? "flex h-0 min-h-0 grow flex-col"
+              : "@container flex min-w-0 flex-1 flex-col gap-2"
         }
       >
         {TABS[tab]({ org, unit })}

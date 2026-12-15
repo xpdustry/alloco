@@ -975,3 +975,33 @@ test.describe("in motion", () => {
     }
   });
 });
+
+test("More opens the next node section without flashing the previous one @phone", async ({
+  page,
+}) => {
+  await page.goto("/node/system");
+  const main = page.getByRole("main");
+  await expect(main.getByRole("heading", { name: "Builds" })).toBeVisible();
+  await main.getByRole("button", { name: "More", exact: true }).click();
+  const people = main
+    .getByRole("list", { name: "More node sections" })
+    .getByRole("button", { name: "People" });
+  await expect(people).toBeVisible();
+  // A normal assertion after the click misses a pane that only mounted for one frame.
+  const flashed = await main.evaluateHandle((root) => {
+    const state = { system: false };
+    const observer = new MutationObserver(() => {
+      if (root.querySelector("h2")?.textContent === "Updates") state.system = true;
+    });
+    observer.observe(root, { subtree: true, childList: true });
+    return { state, observer };
+  });
+  await people.click();
+  await expect(main.getByRole("heading", { name: /^People/u })).toBeVisible();
+  expect(
+    await flashed.evaluate(({ state, observer }) => {
+      observer.disconnect();
+      return state.system;
+    }),
+  ).toBe(false);
+});
