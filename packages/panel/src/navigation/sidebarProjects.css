@@ -55,19 +55,37 @@
   }
 }
 
+/* The first child is always the glyph. Fading the label keeps the link
+   named for screen readers and leaves its icon in place during the slide. */
+@media (prefers-reduced-motion: no-preference) {
+  [data-sidebar="menu-button"] > span:not(:first-child) {
+    transition: opacity 100ms;
+  }
+}
+
 /* The whole rail is the link. Paint the highlight behind the icon and leave
    the leading pseudo-element free for the active page marker. */
 [data-collapsible="icon"] [data-sidebar="menu-button"] {
   isolation: isolate;
+  border-radius: 0;
   overflow: visible;
+  @media (prefers-reduced-motion: no-preference) {
+    transition-property: height, color;
+  }
   height: 2rem;
-  padding: 0;
-  border: 0;
-  gap: 0;
-  justify-content: center;
+  /* The frame is still wide on the first frame of collapse. Keep the
+     icon centred on the final rail, even if the transition reverses. */
+  padding: 0 0 0 calc(var(--sidebar-rail-inset) + 0.5rem);
   background: transparent;
   box-shadow: none;
 
+  & > span:not(:first-child) {
+    opacity: 0;
+    pointer-events: none;
+  }
+  &[data-size="lg"] {
+    padding-left: var(--sidebar-rail-inset);
+  }
   &::after {
     content: "";
     position: absolute;

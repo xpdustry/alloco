@@ -133,7 +133,7 @@ function NavItem({
         tooltip={label}
       >
         <Glyph />
-        <span className="group-data-[collapsible=icon]:sr-only">{label}</span>
+        <span>{label}</span>
       </SidebarMenuButton>
       {count > 0 ? <SidebarMenuBadge>{count}</SidebarMenuBadge> : null}
     </SidebarMenuItem>
@@ -179,7 +179,7 @@ function ProjectItem({
         tooltip={project.name}
       >
         <ProjectGlyph look={look} />
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 group-data-[collapsible=icon]:sr-only">
+        <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="truncate">{project.name}</span>
           {pinned ? (
             <Pin
@@ -248,19 +248,21 @@ function OrganisationNav({
   return (
     <>
       <SidebarGroup className={DIVIDED}>
-        <SidebarGroupLabel>Projects</SidebarGroupLabel>
-        {create.allowed ? (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />
-              }
-            >
-              <Plus />
-            </TooltipTrigger>
-            <TooltipContent side="right">New project</TooltipContent>
-          </Tooltip>
-        ) : null}
+        <SidebarGroupLabel>
+          Projects
+          {create.allowed ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />
+                }
+              >
+                <Plus />
+              </TooltipTrigger>
+              <TooltipContent side="right">New project</TooltipContent>
+            </Tooltip>
+          ) : null}
+        </SidebarGroupLabel>
         <SidebarGroupContent>
           <SidebarMenu>
             {projects.map((project, index) => (
@@ -402,7 +404,7 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
   const people = holdsOnNode(me, "access", "read");
   return (
     <SidebarMenu>
-      <SidebarMenuItem>
+      <SidebarMenuItem className="group-data-[state=expanded]:-mx-2">
         <DropdownMenu>
           <DropdownMenuTrigger
             render={
@@ -410,12 +412,12 @@ function ContextCard({ me, org }: { readonly me: Schemas["Me"]; readonly org: st
                 size="lg"
                 tooltip={current.name}
                 aria-label={`${current.name} as ${name}: organisations, node and account`}
-                className="border border-sidebar-border bg-background/40 aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
+                className="bg-background/40 inset-ring inset-ring-sidebar-border aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
               />
             }
           >
             <OrgMark id={current.id} name={current.name} />
-            <span className="grid min-w-0 flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
+            <span className="grid min-w-0 flex-1 text-left leading-tight">
               <span className="truncate text-sm font-medium">{current.name}</span>
               <PresenceLine name={name} />
             </span>
@@ -510,8 +512,8 @@ function UpdateLink() {
           render={<Link to={paths.node("system")} onClick={close} />}
         >
           <ArrowUpCircle className="text-brand" />
-          <span className="truncate group-data-[collapsible=icon]:sr-only">Update available</span>
-          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground group-data-[collapsible=icon]:sr-only">
+          <span className="truncate">Update available</span>
+          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground">
             {release.version}
           </span>
         </SidebarMenuButton>

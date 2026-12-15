@@ -721,39 +721,24 @@
       overflow: visible;
       pointer-events: none;
     }
-    & [data-part="tail"] path {
+    & [data-part="tail"] {
       transform: translateX(calc(var(--dx) * 1px));
       opacity: 0;
       transition:
-        transform 220ms var(--ease-close) calc(var(--i) * 8ms),
-        opacity 90ms ease-in calc(var(--i) * 8ms + 130ms);
-    }
-    & [data-part="l1"] {
-      --i: 0;
-    }
-    & [data-part="l2"] {
-      --i: 1;
-    }
-    & [data-part="o1"] {
-      --i: 2;
-    }
-    & [data-part="c"] {
-      --i: 3;
-    }
-    & [data-part="o2"] {
-      --i: 4;
+        transform 220ms var(--ease-close),
+        opacity 90ms ease-in 130ms;
     }
   }
   [data-slot="alloco-logo"][data-open="true"] {
     width: calc(var(--logo-h) * 246 / 64);
     transition: width 380ms var(--ease-width);
 
-    & [data-part="tail"] path {
+    & [data-part="tail"] {
       transform: translateX(0);
       opacity: 1;
       transition:
-        transform 420ms var(--ease-open) calc((4 - var(--i)) * 10ms),
-        opacity 120ms ease-out calc((4 - var(--i)) * 10ms);
+        transform 420ms var(--ease-open),
+        opacity 120ms ease-out;
     }
   }
   /* Springs (the open one overshoots 4.6 %), where the browser can draw them. */
@@ -835,7 +820,7 @@
     [data-slot="alloco-logo"][data-open="true"] {
       transition: none;
 
-      & [data-part="tail"] path {
+      & [data-part="tail"] {
         transform: none;
         transition: opacity 140ms linear;
       }

@@ -814,6 +814,53 @@ test("keeps Jump and Search usable through rotation across the phone breakpoint 
 test.describe("in motion", () => {
   test.use({ reducedMotion: "no-preference" });
 
+  test("keeps sidebar icons on the rail and New project above the list mid-slide", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const sidebar = page.locator('[data-slot="sidebar"]');
+    await expect(sidebar.getByRole("button", { name: "New project", exact: true })).toBeVisible();
+    await expect(sidebar.locator("[data-sidebar-project]").first()).toBeVisible();
+    const frames = await sidebar.evaluate(async (el) => {
+      const bounds = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+      const centre = (selector: string) => {
+        const rect = bounds(selector);
+        return rect.left + rect.width / 2;
+      };
+      const rail = centre('[data-slot="alloco-logo"] [data-part="mark"]');
+      const frames = [];
+      for (const phase of ["closing", "opening"]) {
+        document.querySelector<HTMLElement>('[data-slot="sidebar-trigger"]')!.click();
+        await new Promise(requestAnimationFrame);
+        const animations = el
+          .getAnimations({ subtree: true })
+          .filter((a) => a instanceof CSSTransition);
+        // Seek the real transitions together, independent of the test runner's frame rate.
+        for (const a of animations) {
+          a.pause();
+          a.currentTime = 60;
+        }
+        frames.push({
+          phase,
+          width: bounds('[data-slot="sidebar-container"]').width,
+          project: centre("[data-sidebar-project] a > svg") - rail,
+          account: centre('[data-sidebar="menu-button"][data-size="lg"] > span') - rail,
+          overlap:
+            bounds('[data-sidebar="group-action"]').bottom > bounds("[data-sidebar-project]").top,
+        });
+        for (const a of animations) a.finish();
+      }
+      return frames;
+    });
+    for (const frame of frames) {
+      expect(frame.width, frame.phase).toBeGreaterThan(64);
+      expect(frame.width, frame.phase).toBeLessThan(256);
+      expect(frame.project, frame.phase).toBeCloseTo(0);
+      expect(frame.account, frame.phase).toBeCloseTo(0);
+      expect(frame.overlap, frame.phase).toBe(false);
+    }
+  });
+
   test("animates Advanced in both directions", async ({ page, node }) => {
     await page.goto(`${node.projectPath}/builds`);
     await page.getByRole("button", { name: "New build", exact: true }).click();
