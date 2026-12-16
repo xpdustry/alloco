@@ -82,12 +82,23 @@ export const FileDownload = Schema.Uint8Array.pipe(
 ).annotate({
   identifier: "FileDownload",
   description:
-    "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile.",
+    "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read.",
 });
+
+/**
+ * Response header set on a read or download of a managed file that may hold a secret alloco wrote
+ * there: a template's rendering, or one waiting to be written over or blanked. Only a caller
+ * allowed to reveal that secret reads the file at all, so it tells no one else anything.
+ */
+export const FILE_SECRET_HEADER = "x-alloco-file-secret";
 
 export const FileContent = HttpApiSchema.WithHeaders(FileBytes, {
   [FILE_MODE_HEADER]: OctalFileMode,
   [FILE_VERSION_HEADER]: FileVersion,
+  [FILE_SECRET_HEADER]: Schema.optionalKey(Schema.Literal("rendered")).annotate({
+    description:
+      "`rendered`: what alloco wrote into this managed file may hold a secret, from a template or not written over yet.",
+  }),
 });
 
 export const FileTarget = Schema.Struct({ path: FilePath }).annotate({

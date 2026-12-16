@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
-import { Name, Revision } from "./Scalars.ts";
+import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)).annotate({
@@ -16,11 +16,13 @@ const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2
     "A DNS hostname. Prefix with `*.` to claim a wildcard (requires an HTTP port and a Cloudflare DNS integration).",
 });
 
-export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3", "registry"]).annotate({
-  identifier: "IntegrationKind",
-  description:
-    "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry.",
-});
+export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3", "registry"])
+  .annotate({
+    identifier: "IntegrationKind",
+    description:
+      "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry.",
+  })
+  .pipe(listingChoices);
 export type IntegrationKind = typeof IntegrationKind.Type;
 
 export const Integration = Schema.Struct({
@@ -255,11 +257,13 @@ export const DnsProvisioning = Schema.Struct({
 });
 export type DnsProvisioning = typeof DnsProvisioning.Type;
 
-export const RedirectStatus = Schema.Literals([301, 302, 307, 308]).annotate({
-  identifier: "RedirectStatus",
-  description:
-    "`301` and `308` are permanent (browsers and search engines remember them), `302` and `307` temporary. `307` and `308` keep the request's method and body; `301` and `302` may turn a `POST` into a `GET`.",
-});
+export const RedirectStatus = Schema.Literals([301, 302, 307, 308])
+  .annotate({
+    identifier: "RedirectStatus",
+    description:
+      "`301` and `308` are permanent (browsers and search engines remember them), `302` and `307` temporary. `307` and `308` keep the request's method and body; `301` and `302` may turn a `POST` into a `GET`.",
+  })
+  .pipe(listingChoices);
 export type RedirectStatus = typeof RedirectStatus.Type;
 
 export const DomainRedirect = Schema.Struct({

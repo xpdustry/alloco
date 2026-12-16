@@ -6,6 +6,7 @@
 import * as Schema from "effect/Schema";
 
 import * as Ids from "./Ids.ts";
+import { listingChoices } from "./Scalars.ts";
 
 const CURSOR = /^(?<bootEpoch>[0-9a-z]{1,64}):(?<eventSeq>0|[1-9]\d{0,15})$/u;
 
@@ -94,7 +95,9 @@ export const OperationState = Schema.Literals([
   "done",
   "failed",
   "cancelled",
-]).annotate({ identifier: "OperationState" });
+])
+  .annotate({ identifier: "OperationState" })
+  .pipe(listingChoices);
 export type OperationState = typeof OperationState.Type;
 
 export const StepState = Schema.Literals([

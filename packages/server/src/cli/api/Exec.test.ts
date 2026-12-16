@@ -112,9 +112,14 @@ describe("cli/api unit exec", () => {
 
   it.live("refuses an --env without KEY=", () =>
     Effect.gen(function* () {
-      const result = yield* exec(["--env", "=x", "--", "true"], ran({}));
-      assert.strictEqual(result.code, 2);
-      assert.deepStrictEqual(result.sent, []);
+      for (const given of ["=hunter2", "hunter2", "1A=hunter2"]) {
+        const result = yield* exec(["--env", given, "--", "true"], ran({}));
+        assert.strictEqual(result.code, 2, given);
+        assert.deepStrictEqual(result.sent, [], given);
+        // What was typed may be a secret whose key was forgotten.
+        assert.notInclude(result.err.join("\n"), "hunter2", given);
+        assert.include(result.err.join("\n"), "expected KEY=value", given);
+      }
     }),
   );
 });

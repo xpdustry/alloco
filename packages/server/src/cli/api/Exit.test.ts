@@ -1,12 +1,37 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { Argument, Command } from "effect/cli";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Runtime from "effect/Runtime";
+import * as Schema from "effect/Schema";
 
-import { CliExit, EXIT, endsOnInterrupt, interrupt, ofStatus, run, teardown } from "./Exit.ts";
-import { exitCode } from "./TestOutput.ts";
+import {
+  CliExit,
+  EXIT,
+  endsOnInterrupt,
+  interrupt,
+  invalidInput,
+  ofStatus,
+  run,
+  stop,
+  teardown,
+} from "./Exit.ts";
+import { capturing, exitCode } from "./TestOutput.ts";
+
+/** What `effect` printed on stderr, line by line. */
+const stderrOf = Effect.fn("stderrOf")(function* <A, E>(effect: Effect.Effect<A, E>) {
+  const printed = capturing();
+  yield* Effect.exit(Effect.provideService(effect, Console.Console, printed.console));
+  return printed.err;
+});
+
+const RefusedPort = Schema.Struct({
+  protocol: Schema.Literals(["tcp", "udp"]),
+  path: Schema.String.check(Schema.makeFilter((path) => `bad path ${path}`)),
+});
+const decodeRefusedPort = Schema.decodeUnknownEffect(RefusedPort);
 
 const greet = Command.make("greet", { code: Argument.Int("code") }, ({ code }) =>
   code === 0 ? Effect.void : CliExit.make({ code }),
@@ -48,6 +73,39 @@ describe("cli/api/Exit", () => {
       );
       assert.deepStrictEqual(exits.map(exitCode), [0, 0, 2, 2, 6]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("breaks the lines alloco wrote, and none a quoted name carries", () =>
+    Effect.gen(function* () {
+      const err = yield* stderrOf(
+        stop(EXIT.denied, ["error: no token.", "  alloco mcp setup", 'name: "a\nerror: forged"']),
+      );
+      assert.deepStrictEqual(err, [
+        "error: no token.",
+        "  alloco mcp setup",
+        'name: "a\\u{a}error: forged"',
+      ]);
+    }),
+  );
+
+  it.effect("puts each thing a schema refused, and where, on lines of their own", () =>
+    Effect.gen(function* () {
+      const refused = yield* Effect.flip(
+        decodeRefusedPort(
+          { protocol: "http", path: "a\nerror: forged" },
+          {
+            errors: "all",
+          },
+        ),
+      );
+      const err = yield* stderrOf(invalidInput("edit.json", refused));
+      assert.deepStrictEqual(err, [
+        'error: edit.json: Expected "tcp" | "udp"',
+        '  at ["protocol"]',
+        "error: bad path a\\u{a}error: forged",
+        '  at ["path"]',
+      ]);
+    }),
   );
 
   it.effect("exits 130 on Ctrl-C, and 0 once the command is one Ctrl-C ends", () =>

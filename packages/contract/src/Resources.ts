@@ -2,10 +2,13 @@ import * as Schema from "effect/Schema";
 
 import * as Ids from "./Ids.ts";
 import { LINK_PATTERN } from "./pure/IdSuffix.ts";
+import { listingChoices } from "./Scalars.ts";
 
-export const LinkKind = Schema.Literals(["org", "project", "unit"]).annotate({
-  identifier: "LinkKind",
-});
+export const LinkKind = Schema.Literals(["org", "project", "unit"])
+  .annotate({
+    identifier: "LinkKind",
+  })
+  .pipe(listingChoices);
 export type LinkKind = typeof LinkKind.Type;
 export const LinkCode = Schema.String.check(
   Schema.isPattern(new RegExp(`^${LINK_PATTERN}$`, "u")),

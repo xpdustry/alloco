@@ -247,6 +247,29 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             assert.strictEqual(duplicate.problem["code"], "managed_file_conflict");
             assert.notInclude(duplicate.hint, "changed since you read it");
 
+            // A template that names no secret renders none: it is read without asking.
+            yield* asHost("alloco_managed_files_edit", {
+              unitId,
+              edit: {
+                op: "create",
+                target: "/data/zz-motd.txt",
+                content: "motd={{ALLOCO_SERVER}}\n",
+                templated: true,
+              },
+            });
+
+            // A second secret file, switched to literal below before any start writes over it.
+            const [staleRaw] = yield* asHost("alloco_managed_files_edit", {
+              unitId,
+              edit: {
+                op: "create",
+                target: "/data/stale.conf",
+                content: "s={{RCON_PASSWORD}}\n",
+                templated: true,
+              },
+            });
+            const stale = yield* decodeSummary(staleRaw);
+
             // Render the managed file into the volume, as a start would.
             yield* (yield* ManagedFiles).writeIntoVolumes(unitId, {
               builtins: { server: "first", project: "main", domain: null, url: null, ports: {} },
@@ -276,6 +299,45 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
               path: "/data/server.properties",
             }).pipe(Effect.flip, Effect.flatMap(refusal));
             assert.strictEqual(volumeReadDenied.status, 403);
+
+            // A token that may reveal the secret reads the rendered file only when it says so.
+            const unasked = yield* asHost("alloco_files_read", {
+              unitId,
+              path: "/data/server.properties",
+            }).pipe(Effect.flip, Effect.flatMap(refusal));
+            assert.strictEqual(unasked.status, 428);
+            assert.include(unasked.hint, "/data/server.properties");
+            assert.include(unasked.hint, "includeSecrets: true");
+            const unaskedText = yield* jsonText(unasked);
+            assert.notInclude(unaskedText, SECRET_MARKER);
+            const [asked] = yield* asHost("alloco_files_read", {
+              unitId,
+              path: "/data/server.properties",
+              includeSecrets: true,
+            });
+            const askedText = yield* jsonText(asked);
+            assert.include(askedText, SECRET_MARKER);
+            const [plain] = yield* asHost("alloco_files_read", {
+              unitId,
+              path: "/data/zz-motd.txt",
+            });
+            const plainText = yield* jsonText(plain);
+            assert.include(plainText, "motd=first");
+
+            // Switched to literal while the server runs, the rendered secret is still on disk: it
+            // still takes the right to reveal it, over HTTP and so over MCP.
+            yield* asHost("alloco_managed_files_edit", {
+              unitId,
+              edit: { op: "update", fileId: stale.result.id, templated: false, revision: 1 },
+            });
+            const staleRead = yield* asOperator("alloco_files_read", {
+              unitId,
+              path: "/data/stale.conf",
+              includeSecrets: true,
+            }).pipe(Effect.flip, Effect.flatMap(refusal));
+            assert.strictEqual(staleRead.status, 403);
+            const staleText = yield* jsonText(staleRead);
+            assert.notInclude(staleText, SECRET_MARKER);
 
             // Update with current revision succeeds, bumps revision to 2, and keeps response bounded.
             const [updatedRaw] = yield* asHost("alloco_managed_files_edit", {

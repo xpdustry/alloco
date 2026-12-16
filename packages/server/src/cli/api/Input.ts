@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
-import { EXIT, stop, usage } from "./Exit.ts";
+import { EXIT, invalidInput, stop, usage } from "./Exit.ts";
 
 /** The path that names stdin wherever a command reads a local file. */
 export const STDIN = "-";
@@ -19,6 +19,13 @@ const stdin = Effect.flatMap(Stdio.Stdio, (stdio) =>
 
 const unreadable = (from: string) => (error: { readonly message: string }) =>
   stop(EXIT.failed, `error: cannot read ${from === STDIN ? "stdin" : from}: ${error.message}`);
+
+/** The whole content of a local file, or of stdin for `-`, as bytes. */
+export const bytes = Effect.fn("Input.bytes")(function* (from: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const read = from === STDIN ? Stream.mkUint8Array((yield* Stdio.Stdio).stdin) : fs.readFile(from);
+  return yield* read.pipe(Effect.catch(unreadable(from)));
+});
 
 /** The whole text of a local file, or of stdin for `-`. */
 export const text = Effect.fn("Input.text")(function* (from: string) {
@@ -69,7 +76,7 @@ export const json = Effect.fn("Input.json")(function* <A>(
   const options = mode === "strict" ? { onExcessProperty: "error" as const } : {};
   return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(read, options).pipe(
     Effect.catchTags({
-      SchemaError: (error) => usage(`${from === STDIN ? "stdin" : from}: ${error.message}`),
+      SchemaError: (error) => invalidInput(from === STDIN ? "stdin" : from, error),
     }),
   );
 });

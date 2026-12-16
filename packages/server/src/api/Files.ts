@@ -120,6 +120,7 @@ export const layer = HttpApiBuilder.group(
               headers: {
                 [Wire.FILE_MODE_HEADER]: FileMode.toOctal(read.mode),
                 [Wire.FILE_VERSION_HEADER]: read.version,
+                ...(read.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" as const } : {}),
               },
             }),
           ),
@@ -136,6 +137,7 @@ export const layer = HttpApiBuilder.group(
                 "content-disposition": attachment(query.path),
                 "cache-control": "no-store",
                 "x-content-type-options": "nosniff",
+                ...(download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" } : {}),
               },
             }),
           ),

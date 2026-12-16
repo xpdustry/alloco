@@ -12,7 +12,7 @@ import {
   UPLOAD_KEPT_HOURS,
   UPLOAD_MAX_BYTES,
 } from "./pure/Retention.ts";
-import { Name, Revision } from "./Scalars.ts";
+import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -39,11 +39,13 @@ export const BackupDestination = Schema.Union([
     prefix: Schema.String.check(Schema.isMaxLength(512)),
     addressing: Schema.Literals(["path", "virtual"]),
   }),
-]).annotate({
-  identifier: "BackupDestination",
-  description:
-    "`local` is the node's own backup directory; `s3` a bucket reached with an S3 integration of the same organisation.",
-});
+])
+  .annotate({
+    identifier: "BackupDestination",
+    description:
+      "`local` is the node's own backup directory; `s3` a bucket reached with an S3 integration of the same organisation.",
+  })
+  .pipe(listingChoices);
 export type BackupDestination = typeof BackupDestination.Type;
 
 export const BackupPolicy = Schema.Struct({
@@ -95,11 +97,13 @@ export const ArchiveFormat = Schema.Literals([
   "tar.xz",
   "tar.zst",
   "zip",
-]).annotate({
-  identifier: "ArchiveFormat",
-  description:
-    "What the stored archive is. alloco's own backups and exports are `tar.zst` (older backups `tar`); an upload is whatever was sent, read from its first bytes. `null` while an upload arrives.",
-});
+])
+  .annotate({
+    identifier: "ArchiveFormat",
+    description:
+      "What the stored archive is. alloco's own backups and exports are `tar.zst` (older backups `tar`); an upload is whatever was sent, read from its first bytes. `null` while an upload arrives.",
+  })
+  .pipe(listingChoices);
 export type ArchiveFormat = typeof ArchiveFormat.Type;
 
 export const BackupState = Schema.Literals([

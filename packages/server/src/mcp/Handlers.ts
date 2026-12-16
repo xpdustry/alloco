@@ -4,6 +4,7 @@ import {
   type Api,
   type Backups,
   type Catalog,
+  Files,
   type Gateway,
   Ids,
   Refusals,
@@ -12,11 +13,13 @@ import {
 import { Printable, TokenExtension } from "@alloco/contract/pure";
 import type { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { Base64 } from "effect/encoding";
 import * as Exit from "effect/Exit";
 import type { HttpApiClient } from "effect/http-api";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -125,11 +128,32 @@ const refused = (status: number, title: string, problem: Readonly<Record<string,
 
 const DETAIL_CHARS = 500;
 
+/** The node the tools call, set by {@link layer}. */
+const NodeOrigin = Context.Reference<string>("alloco/mcp/Handlers/NodeOrigin", {
+  defaultValue: () => "",
+});
+
+/**
+ * A problem's `extendUrl` as the token's owner can open it: the node leaves it relative until it
+ * knows its public address, for the client to resolve against the node it called.
+ */
+const withAbsoluteLink = Effect.fn("Handlers.withAbsoluteLink")(function* (
+  problem: Readonly<Record<string, unknown>>,
+) {
+  const extendUrl = problem["extendUrl"];
+  const origin = yield* NodeOrigin;
+  return Predicate.isString(extendUrl) && extendUrl.startsWith("/") && origin !== ""
+    ? { ...problem, extendUrl: new URL(extendUrl, origin).href }
+    : problem;
+});
+
 const refusalOf = Effect.fn("Handlers.refusalOf")(function* (error: unknown) {
   const refusal = yield* Refusals.read(error);
   switch (refusal._tag) {
-    case "problem":
-      return refused(refusal.status, refusal.title, refusal.problem);
+    case "problem": {
+      const problem = yield* withAbsoluteLink(refusal.problem);
+      return refused(refusal.status, refusal.title, problem);
+    }
     case "status":
       return refused(refusal.status, `HTTP ${refusal.status}`, {});
     case "unreachable":
@@ -395,8 +419,18 @@ const readFile = Effect.fn("Handlers.readFile")(function* (
   api: V1,
   unitId: Ids.UnitId,
   path: string,
+  includeSecrets: boolean,
 ) {
   const read = yield* call(api.files.readFile({ params: { unitId }, query: { path } }));
+  if (read.headers[Files.FILE_SECRET_HEADER] === "rendered" && !includeSecrets) {
+    const refusal: Refused = {
+      status: 428,
+      title: "This file holds a secret alloco rendered into it.",
+      hint: `${path} is a managed file holding a secret. Call again with \`includeSecrets: true\` if the task needs it; alloco_managed_file_get reads its template without secrets.`,
+      problem: { path },
+    };
+    return yield* Effect.fail(refusal);
+  }
   if (read.body.length > MAX_TEXT_CHARS) {
     return yield* Effect.fail(
       refused(413, "File too large to read through a tool.", {
@@ -564,6 +598,32 @@ const scopeOf = ({
   return Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
 };
 
+/**
+ * Adds a `next` naming the running servers a change saved for the next start left to restart; a
+ * server that is not running starts with it anyway. Says nothing when the servers are unreadable.
+ */
+const restartNext = (api: V1, place: Scope, reason: Catalog.PendingRestartReason) =>
+  Effect.fnUntraced(function* <A>(answer: { readonly result: A }) {
+    const read =
+      "unitId" in place
+        ? Effect.map(api.catalog.getUnit({ params: place }), ({ unit }) => [unit])
+        : Effect.map(api.catalog.listUnits({ params: place }), ({ units }) => units);
+    const units = yield* Effect.orElseSucceed(ifReadable(read), () => Option.none());
+    const waiting = Arr.filter(
+      Option.getOrElse(units, () => []),
+      (unit) => unit.config?.pendingRestartReasons.includes(reason) === true,
+    );
+    if (waiting.length === 0) return answer;
+    const named = Arr.join(
+      Arr.map(waiting, (unit) => `${unit.id} (${unit.name})`),
+      ", ",
+    );
+    return {
+      ...answer,
+      next: `Saved. Restart to apply pending ${reason}: ${named}, with alloco_unit_power, action restart.`,
+    };
+  });
+
 const listVariables = (api: V1, params: Scope) =>
   "projectId" in params
     ? api.catalog.listProjectVariables({ params })
@@ -603,7 +663,7 @@ const managedFilesEdit = (
   api: V1,
   unitId: Ids.UnitId,
   edit: Params<"alloco_managed_files_edit">["edit"],
-) => {
+): Effect.Effect<{ readonly result: ReturnType<typeof managedFileSummary> | null }, Refused> => {
   switch (edit.op) {
     case "create":
       return change(
@@ -859,8 +919,7 @@ const extendUrl = Effect.fn("Handlers.extendUrl")(function* (
   };
 });
 
-/** The tools over `api`, a client of the node at `origin`. */
-export const layer = (api: V1, origin: string) =>
+const handlers = (api: V1, origin: string) =>
   tools.toLayer({
     alloco_overview: () => call(overview(api)),
     alloco_recipes_list: (query) =>
@@ -906,7 +965,8 @@ export const layer = (api: V1, origin: string) =>
     alloco_unit_metrics: (params) => call(metricsOf(api, params)),
     alloco_files_list: ({ unitId, path }) =>
       call(api.files.listFiles({ params: { unitId }, query: { path } })),
-    alloco_files_read: ({ unitId, path }) => readFile(api, unitId, path),
+    alloco_files_read: ({ unitId, path, includeSecrets }) =>
+      readFile(api, unitId, path, includeSecrets === true),
     alloco_files_write: ({ unitId, path, version, content, encoding }) =>
       Effect.flatMap(bytesOf(content, encoding), (bytes) =>
         change(
@@ -931,7 +991,8 @@ export const layer = (api: V1, origin: string) =>
         })),
       ),
     alloco_managed_file_get: ({ unitId, fileId }) => managedFileGet(api, unitId, fileId),
-    alloco_managed_files_edit: ({ unitId, edit }) => managedFilesEdit(api, unitId, edit),
+    alloco_managed_files_edit: ({ unitId, edit }) =>
+      Effect.flatMap(managedFilesEdit(api, unitId, edit), restartNext(api, { unitId }, "files")),
     alloco_unit_create: ({ projectId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.catalog.createUnit({ params: { projectId }, payload }), {
         reread: unitAfter(api),
@@ -955,8 +1016,14 @@ export const layer = (api: V1, origin: string) =>
         ),
       ),
     alloco_variables_edit: ({ edits, ...scope }) =>
-      Effect.flatMap(scopeOf(scope), (resolved) => change(editVariables(api, resolved, { edits }))),
-    alloco_ports_edit: ({ unitId, edit }) => change(portsEdit(api, unitId, edit)),
+      Effect.flatMap(scopeOf(scope), (resolved) =>
+        Effect.flatMap(
+          change(editVariables(api, resolved, { edits })),
+          restartNext(api, resolved, "variables"),
+        ),
+      ),
+    alloco_ports_edit: ({ unitId, edit }) =>
+      Effect.flatMap(change(portsEdit(api, unitId, edit)), restartNext(api, { unitId }, "ports")),
     alloco_domains_edit: ({ unitId, edit }) => domainChange(domainsEdit(api, unitId, edit)),
     alloco_domain_verification_get: ({ orgId }) =>
       call(api.gateway.getOrgDomainVerification({ params: { orgId } })),
@@ -1069,3 +1136,7 @@ export const layer = (api: V1, origin: string) =>
     alloco_system_starts_get: () => call(api.system.getStartSettings()),
     alloco_system_starts_set: (payload) => change(api.system.updateStartSettings({ payload })),
   });
+
+/** The tools over `api`, a client of the node at `origin`. */
+export const layer = (api: V1, origin: string) =>
+  Layer.provide(handlers(api, origin), Layer.succeed(NodeOrigin)(origin));

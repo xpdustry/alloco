@@ -511,6 +511,15 @@ describe("mcp/Handlers", () => {
       }),
     );
 
+    it.effect("hands the owner a link they can open, though the node sent it relative", () =>
+      Effect.gen(function* () {
+        const relative = EXTEND_URL.slice(ORIGIN.length);
+        const node = over({ "GET /v1/node/health": [403, forbidden([NODE_READ], relative)] });
+        const refused = yield* node.refused("alloco_node_health", {});
+        assert.strictEqual(refused.extendUrl, EXTEND_URL);
+      }),
+    );
+
     it.effect("tells a caller refused the full report that the status stays readable", () =>
       Effect.gen(function* () {
         const node = over({ "GET /v1/node/health": [403, forbidden([NODE_READ], EXTEND_URL)] });
@@ -709,6 +718,54 @@ describe("mcp/Handlers", () => {
     );
   });
 
+  it.effect("names the servers a saved change waits on, true after a delete too", () =>
+    Effect.gen(function* () {
+      const waiting = {
+        id: UNIT,
+        projectId: PROJECT,
+        name: "paper",
+        kind: "game",
+        recipeId: null,
+        bridgeIp: "10.80.0.2",
+        limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 },
+        wantedState: "running",
+        observedState: "running",
+        runtime: {
+          cause: null,
+          runId: null,
+          startedAt: null,
+          observedAt: null,
+          ready: true,
+          readyAt: null,
+          readinessProbe: null,
+        },
+        setup: null,
+        startsAfter: [],
+        revision: 4,
+        createdAt: "2026-12-06T12:00:00.000Z",
+        config: {
+          process: null,
+          pinnedRecipeRevisionId: null,
+          mounts: [],
+          pendingRestart: true,
+          pendingRestartReasons: ["variables"],
+          restartNotes: [],
+        },
+      };
+      const node = over({
+        [`POST /v1/projects/${PROJECT}/variables`]: [200, []],
+        [`GET /v1/projects/${PROJECT}/units`]: [200, { cursor: "boot1:7", units: [waiting] }],
+      });
+      const [deleted] = yield* node.handle("alloco_variables_edit", {
+        projectId: PROJECT,
+        edits: [{ op: "remove", key: "MOTD", revision: 2 }],
+      });
+      assert.deepNestedInclude(deleted, {
+        next: `Saved. Restart to apply pending variables: ${UNIT} (paper), with alloco_unit_power, action restart.`,
+      });
+    }),
+  );
+
   describe("boundaries", () => {
     it.effect("never returns a secret value, whatever the node answers", () =>
       Effect.gen(function* () {
@@ -727,13 +784,17 @@ describe("mcp/Handlers", () => {
         assert.include(answered, '"value":"hi"');
         assert.deepStrictEqual(
           Arr.map(node.sent, (request) => request.route),
-          [`GET /v1/units/${UNIT}/variables`, `POST /v1/projects/${PROJECT}/variables`],
+          [
+            `GET /v1/units/${UNIT}/variables`,
+            `POST /v1/projects/${PROJECT}/variables`,
+            `GET /v1/projects/${PROJECT}/units`,
+          ],
         );
         for (const scope of [{}, { unitId: UNIT, projectId: PROJECT }]) {
           const unscoped = yield* node.refused("alloco_variables_list", scope);
           assert.strictEqual(unscoped.status, 400);
         }
-        assert.strictEqual(node.sent.length, 2, "an unscoped call sends nothing");
+        assert.strictEqual(node.sent.length, 3, "an unscoped call sends nothing");
       }),
     );
 
@@ -1747,10 +1808,15 @@ describe("mcp/Handlers", () => {
             edit: { op: "delete", ...file },
           });
           assert.deepStrictEqual(removed, [{ result: null }]);
+          // Each change reads its server after, for a restart it may have left to do.
+          const reread = { route: `GET /v1/units/${UNIT}`, body: undefined };
           assert.deepStrictEqual(node.sent, [
             { route: post, body: create },
+            reread,
             { route: patch, body: { executable: true, revision: 1 } },
+            reread,
             { route: remove, body: undefined },
+            reread,
           ]);
         }),
     );

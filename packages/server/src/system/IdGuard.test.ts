@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Logger from "effect/Logger";
 import * as PlatformError from "effect/PlatformError";
 import * as Schedule from "effect/Schedule";
 import * as TestClock from "effect/testing/TestClock";
@@ -499,6 +500,57 @@ layer(TestStore.platform, { buildPerTest: true })("rewind guard", (it) => {
       );
       assert.match(marked, / unchecked\n$/u);
       assert.notInclude(cleared, "unchecked");
+    }),
+  );
+
+  it.effect("asks a silent Docker again without a warning each time", () =>
+    Effect.gen(function* () {
+      const at = yield* root;
+      let warned = 0;
+      const logger = Logger.make(({ message }) => {
+        if (String(message) === "ids.rewind_unchecked") warned += 1;
+      });
+      yield* clocked(
+        boot(
+          at,
+          all(at),
+          () => Effect.sleep(Duration.minutes(3)),
+          () => Effect.void,
+          { silent: true },
+        ),
+      ).pipe(Effect.provide(Logger.layer([logger])));
+      assert.strictEqual(warned, 1);
+    }),
+  );
+
+  it.effect("never looks twice into a folder that does not answer, whatever Docker does", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const at = yield* root;
+      let looks = 0;
+      const dead: FileSystem.FileSystem = {
+        ...fs,
+        readDirectory: (dir, options) => {
+          if (dir !== at.backupsDir) return fs.readDirectory(dir, options);
+          looks += 1;
+          return Effect.never;
+        },
+      };
+      const text = yield* clocked(
+        boot(
+          at,
+          all(at),
+          () =>
+            Effect.andThen(
+              Effect.sleep(Duration.minutes(3)),
+              fs.readFileString(`${at.dataDir}/${IdCounter.FILE}`),
+            ),
+          () => Effect.void,
+          { silent: true },
+        ),
+      ).pipe(Effect.provideService(FileSystem.FileSystem, dead));
+      assert.strictEqual(looks, 1);
+      assert.match(text, / unchecked\n$/u);
     }),
   );
 });

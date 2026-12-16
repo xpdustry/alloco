@@ -14,21 +14,27 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
+import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 import * as Transfers from "./Transfers.ts";
 
 const path = Args.argument("path", Files.FilePath, "Absolute path inside the unit");
 
+/** `yes` for a file alloco writes before every start, `hidden` for one the caller may not read. */
+const managedCell = (entry: Files.FileEntry) =>
+  entry.managed === undefined ? "-" : entry.managed === "readable" ? "yes" : "hidden";
+
 const showListing = Render.answer(Files.FileListing, (listing) => [
   ...Render.table(
-    ["NAME", "TYPE", "SIZE", "MODE", "MODIFIED"],
+    ["NAME", "TYPE", "SIZE", "MODE", "MODIFIED", "MANAGED"],
     Arr.map(listing.entries, (entry) => [
       entry.name,
       entry.type,
       entry.type === "directory" ? "-" : Bytes.format(entry.size),
       String(entry.mode),
       Render.when(entry.modifiedAt),
+      managedCell(entry),
     ]),
     "(empty)",
   ),
@@ -133,6 +139,27 @@ const version = Flag.String("version").pipe(
   ),
 );
 
+/**
+ * Whether alloco writes `at` before every start, as its directory's listing says; no when unread.
+ * A listing holds the first 1,000 entries of a folder: past them a managed file gets no warning,
+ * which is fine for a hint, not worth paging for.
+ */
+const isManaged = (unitId: Ids.UnitId, at: string) => {
+  const slash = at.lastIndexOf("/");
+  const directory = slash <= 0 ? "/" : at.slice(0, slash);
+  return Client.connect.pipe(
+    Effect.flatMap((api) =>
+      api.files.listFiles({ params: { unitId }, query: { path: directory } }),
+    ),
+    Effect.map((listing) =>
+      listing.entries.some(
+        (entry) => entry.name === at.slice(slash + 1) && entry.managed !== undefined,
+      ),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+};
+
 const fileWrite = Command.make(
   "write",
   {
@@ -144,19 +171,18 @@ const fileWrite = Command.make(
     ),
     from: Flag.String("from").pipe(
       Flag.withMetavar("FILE"),
-      Flag.withDescription("Local file to upload"),
+      Flag.withDescription("Local file to upload, or - for stdin"),
       Flag.optional,
     ),
     version,
   },
   ({ unit, path: at, content, from, version: base }) =>
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       if (Option.isSome(content) === Option.isSome(from)) {
         return yield* usage("pass exactly one of --content or --from");
       }
       const bytes = Option.isSome(from)
-        ? yield* fs.readFile(from.value)
+        ? yield* Input.bytes(from.value)
         : encoder.encode(Option.getOrElse(content, () => ""));
       yield* Calls.send((api) =>
         api.files.writeFile({
@@ -171,6 +197,12 @@ const fileWrite = Command.make(
         path: at,
         bytes: bytes.length,
       });
+      // Under --json the answer is the wire's own: no warning, so nothing to read for one.
+      if (!(yield* Settings.Json) && (yield* isManaged(unit, at))) {
+        yield* Render.err(
+          `warning: alloco writes ${at} from a managed file before every start, which undoes this write; change it with alloco managed-file edit`,
+        );
+      }
     }),
 ).pipe(Command.withDescription("Write or overwrite a file in a unit's volumes"));
 

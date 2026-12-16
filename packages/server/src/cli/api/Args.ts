@@ -10,25 +10,51 @@ import * as Str from "effect/String";
 
 import { usage } from "./Exit.ts";
 
-export const parse = <T>(schema: Schema.Codec<T, unknown>) => {
+/** Decodes a value given on the command line; `label` names it when refused, as `<port>` or `--cpu`. */
+export const parse = <T>(schema: Schema.Codec<T, unknown>, label?: string, refused?: string) => {
   const decode = Schema.decodeUnknownEffect(schema);
   return (value: unknown) =>
     Effect.mapError(decode(value), (error) =>
-      CliError.ValidationError.make({ message: error.message }),
+      CliError.ValidationError.make({
+        message: refused ?? (label === undefined ? error.message : `${label}: ${error.message}`),
+      }),
     );
+};
+
+/** An ID's suffix as alloco mints short ones, to show what an ID looks like. */
+const SAMPLE_SUFFIX = "k7m4t9";
+
+/** Where a person finds the IDs the commands they type most take. */
+const LISTED_BY: Partial<Record<Ids.Prefix, string>> = {
+  org: "alloco org list",
+  prj: "alloco project list",
+  unt: "alloco unit list --project …",
+  vol: "alloco volume list --project …",
+};
+
+/** What `label` says when refused for an ID: one like it and where to find one, never its pattern. */
+const refusal = (label: string, schema: Schema.Codec<unknown, unknown>) => {
+  const accepts = Schema.is(schema);
+  // An ID takes one prefix: a schema that takes several, such as a variable name, is no ID.
+  const [prefix, ...others] = Ids.prefixes.filter((candidate) =>
+    accepts(`${candidate}_${SAMPLE_SUFFIX}`),
+  );
+  if (prefix === undefined || others.length > 0) return undefined;
+  const listed = LISTED_BY[prefix];
+  return `${label}: expected an ID like ${prefix}_${SAMPLE_SUFFIX}${listed === undefined ? "" : ` (${listed})`}`;
 };
 
 export const argument = <T>(name: string, schema: Schema.Codec<T, unknown>, description: string) =>
   Argument.String(name).pipe(
     Argument.withDescription(description),
-    Argument.mapEffect(parse(schema)),
+    Argument.mapEffect(parse(schema, `<${name}>`, refusal(`<${name}>`, schema))),
   );
 
 export const flag = <T>(name: string, schema: Schema.Codec<T, unknown>, description: string) =>
   Flag.String(name).pipe(
     Flag.withMetavar(name.toUpperCase()),
     Flag.withDescription(description),
-    Flag.mapEffect(parse(schema)),
+    Flag.mapEffect(parse(schema, `--${name}`, refusal(`--${name}`, schema))),
   );
 
 export const org = argument("org", Ids.OrgId, "Organisation ID (org_...)");
@@ -169,19 +195,22 @@ export const pairs = <A>(
 const Positive = Schema.Int.check(Schema.isGreaterThanOrEqualTo(1));
 
 /** A schema's value, or `null` spelled `none`. */
-export const orNone = <T>(schema: Schema.Codec<T, unknown>) => {
-  const decode = parse(schema);
+export const orNone = <T>(schema: Schema.Codec<T, unknown>, label: string) => {
+  const decode = parse(schema, label);
   return (given: string) => (given === "none" ? Effect.succeed(null) : decode(given));
 };
 
 export const revision = Flag.Int("revision").pipe(
   Flag.withDescription("The revision you read; omit to fetch the current revision"),
-  Flag.mapEffect(parse(Positive)),
+  Flag.mapEffect(parse(Positive, "--revision")),
   Flag.optional,
 );
 
 export const count = (name: string, description: string) =>
-  Flag.Int(name).pipe(Flag.withDescription(description), Flag.mapEffect(parse(Positive)));
+  Flag.Int(name).pipe(
+    Flag.withDescription(description),
+    Flag.mapEffect(parse(Positive, `--${name}`)),
+  );
 
 const UnlimitedOrAmount = Schema.Union([
   Schema.Literal("unlimited").pipe(
@@ -202,7 +231,10 @@ export const budgetAxis = (name: string, axis: Schema.Codec<number | null>, desc
 export const limit = Flag.Int("limit").pipe(
   Flag.withDescription(`Maximum entries to return (up to ${Runtime.MAX_PAGE_LIMIT})`),
   Flag.mapEffect(
-    parse(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Runtime.MAX_PAGE_LIMIT }))),
+    parse(
+      Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Runtime.MAX_PAGE_LIMIT })),
+      "--limit",
+    ),
   ),
   Flag.optional,
 );
@@ -212,7 +244,10 @@ export const outputLimit = (description: string) =>
   Flag.Int("limit").pipe(
     Flag.withDescription(`${description} (up to ${Console.MAX_OUTPUT_LIMIT})`),
     Flag.mapEffect(
-      parse(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Console.MAX_OUTPUT_LIMIT }))),
+      parse(
+        Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Console.MAX_OUTPUT_LIMIT })),
+        "--limit",
+      ),
     ),
     Flag.optional,
   );
@@ -220,11 +255,14 @@ export const outputLimit = (description: string) =>
 const Name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(64));
 
 export const name = (description: string) =>
-  Flag.String("name").pipe(Flag.withDescription(description), Flag.mapEffect(parse(Name)));
+  Flag.String("name").pipe(
+    Flag.withDescription(description),
+    Flag.mapEffect(parse(Name, "--name")),
+  );
 
 export const newName = Argument.String("name").pipe(
   Argument.withDescription("New name"),
-  Argument.mapEffect(parse(Name)),
+  Argument.mapEffect(parse(Name, "<name>")),
 );
 
 const quantity = (

@@ -26,6 +26,7 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
+import * as Render from "#cli/api/Render.ts";
 import { capturing, exitCode } from "#cli/api/TestOutput.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -65,15 +66,20 @@ interface Ran {
 const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
 
-/** One `alloco` run: its exit code and what it printed, with `env` as its whole environment. */
+/**
+ * One `alloco` run: its exit code and what it printed, with `env` as its whole environment, on a
+ * stdin that is a pipe unless `terminal`.
+ */
 const alloco = Effect.fn("alloco")(function* (
   argv: ReadonlyArray<string>,
   env: Readonly<Record<string, string>>,
   stdio: Layer.Layer<Stdio.Stdio> = Stdio.layerTest({}),
+  terminal = false,
 ) {
   const printed = capturing();
   const exit = yield* Cli.run(argv).pipe(
     Effect.provideService(Console.Console, printed.console),
+    Effect.provideService(Render.InteractiveIn, terminal),
     Effect.provide(stdio),
     Effect.provide([
       ConfigProvider.layer(ConfigProvider.fromEnvRecord(env)),
@@ -225,7 +231,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.match(volumes.out, /world +2 GiB +1000:1000 +paper/u);
 
           const badId = yield* expect(2, ["unit", "get", "paper"], env);
-          assert.include(badId.err, "Expected a string matching the RegExp ^unt_");
+          assert.include(badId.err, "<unit>: expected an ID like unt_k7m4t9");
           const missing = yield* expect(4, ["unit", "get", MISSING_UNIT], env);
           assert.match(missing.err, /Resource not found \(404\)/u);
           const taken = yield* expect(
@@ -270,6 +276,24 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             env,
           );
           assert.include(output.out, `${sent.seq} > say hello there`);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("says which running server a variable waits on a restart for", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { paper } = yield* signedIn(env);
+          const set = yield* expect(0, ["variable", "set", "--unit", paper, "E1_NOTE", "on"], env);
+          assert.include(set.err, `note: restart to apply: alloco unit restart ${paper}`);
+          const shown = yield* expect(0, ["unit", "get", paper], env);
+          assert.match(shown.out, /^pending restart: +variables$/mu);
+          const json = yield* expect(
+            0,
+            ["variable", "set", "--unit", paper, "E1_NOTE", "off", "--json"],
+            env,
+          );
+          assert.strictEqual(json.err, "");
+          yield* expect(0, ["variable", "delete", "--unit", paper, "E1_NOTE"], env);
         }).pipe(Effect.scoped),
       );
 
@@ -692,6 +716,9 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         ),
       });
       const decodeToolList = Schema.decodeUnknownEffect(ToolList);
+      const decodeInitialized = Schema.decodeUnknownEffect(
+        Schema.Struct({ instructions: Schema.String }),
+      );
       const Problem = Schema.fromJsonString(
         Schema.Struct({ status: Schema.Int, hint: Schema.String }),
       );
@@ -758,8 +785,9 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         assert.deepInclude(initialized.result, {
           serverInfo: { name: "alloco", version: "0.0.0" },
         });
+        const { instructions } = yield* decodeInitialized(initialized.result);
         yield* send(`{"jsonrpc":"2.0","method":"notifications/initialized"}`);
-        return { send, sendBytes, next, request, call, close };
+        return { send, sendBytes, next, request, call, close, instructions };
       });
 
       it.effect("speaks JSON-RPC on stdout only: tools, reads, refusals and bad input", () =>
@@ -768,6 +796,9 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const { project, paper } = yield* signedIn(env);
           const { secret } = yield* viewerToken(env, project);
           const mcp = yield* session({ ...env, ALLOCO_TOKEN: secret });
+          // A refusal names what is missing: a check before every change only doubles each write.
+          assert.include(mcp.instructions, "alloco_overview");
+          assert.notInclude(mcp.instructions, "alloco_capabilities_check before");
 
           const tools = yield* mcp.request("tools/list");
           const listed = yield* decodeToolList(tools.result);
@@ -904,10 +935,12 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
       it.effect("serves an agent token only, unless a person session is opted into loudly", () =>
         Effect.gen(function* () {
           const env = yield* environment();
-          const anonymous = yield* alloco(["mcp"], env);
+          const anonymous = yield* alloco(["mcp"], env, Stdio.layerTest({}), true);
           assert.strictEqual(anonymous.code, 3);
           assert.strictEqual(anonymous.out, "");
           assert.include(anonymous.err, "ALLOCO_TOKEN=<secret> alloco mcp");
+          assert.include(anonymous.err, "\n  alloco mcp setup --url <panel-url>\n");
+          assert.notInclude(anonymous.err, "\\u{a}");
 
           yield* signedIn(env);
           const refused = yield* alloco(["mcp"], env);
@@ -917,6 +950,14 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.include(refused.err, "alloco token mint --name agent");
           assert.include(refused.err, "--unsafe-person-session");
 
+          // An MCP client hears why, and how to get a token, but never how to take the session.
+          const client = yield* session(env);
+          const why = yield* client.call("alloco_not_connected", {});
+          assert.include(why.text, "refuses to serve on your person session");
+          assert.notInclude(why.text, "--unsafe-person-session");
+          const closed = yield* client.close;
+          assert.include(closed.err, "--unsafe-person-session");
+
           const mcp = yield* session(env, ["mcp", "--unsafe-person-session"]);
           const overview = yield* mcp.call("alloco_overview", {});
           assert.notStrictEqual(overview.isError, true);
@@ -924,6 +965,44 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.strictEqual(ran.code, 0);
           assert.strictEqual(ran.out, "");
           assert.include(ran.err, "warning: alloco mcp is serving on your person session");
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("says in `next` which running server a change waits on a restart for", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { paper } = yield* signedIn(env);
+          const mcp = yield* session(env, ["mcp", "--unsafe-person-session"]);
+          const set = yield* mcp.call("alloco_variables_edit", {
+            unitId: paper,
+            edits: [{ op: "set", key: "E1_NEXT", kind: "value", value: "on", revision: null }],
+          });
+          const changed = yield* decodeChanged(set.structuredContent);
+          assert.strictEqual(
+            changed.next,
+            `Saved. Restart to apply pending variables: ${paper} (paper), with alloco_unit_power, action restart.`,
+          );
+          yield* mcp.close;
+          yield* expect(0, ["variable", "delete", "--unit", paper, "E1_NEXT"], env);
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("answers an MCP client without a token with one tool saying why", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const mcp = yield* session(env);
+          const tools = yield* mcp.request("tools/list");
+          const listed = yield* decodeToolList(tools.result);
+          assert.deepStrictEqual(
+            Arr.map(listed.tools, (tool) => tool.name),
+            ["alloco_not_connected"],
+          );
+          assert.include(listed.tools[0]?.description ?? "", "needs an agent token");
+          const why = yield* mcp.call("alloco_not_connected", {});
+          assert.include(why.text, "alloco mcp setup --url <panel-url>");
+          const ran = yield* mcp.close;
+          assert.strictEqual(ran.code, 3);
+          assert.include(ran.err, "error: alloco mcp needs an agent token");
         }).pipe(Effect.scoped),
       );
 

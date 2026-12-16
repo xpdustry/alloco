@@ -13,7 +13,7 @@ import * as Ids from "./Ids.ts";
 import { UNIT_CAPABILITIES } from "./pure/Capabilities.ts";
 import * as VariableValues from "./pure/VariableValues.ts";
 import { ContainerGid, ContainerUid } from "./Runtime.ts";
-import { Name, Port, Revision } from "./Scalars.ts";
+import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
 export const Project = Schema.Struct({
   id: Ids.ProjectId,
@@ -56,10 +56,12 @@ export type UnitLimits = typeof UnitLimits.Type;
 
 export const DEFAULT_LIMITS: UnitLimits = { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 };
 
-export const UnitKind = Schema.Literals(["app", "game"]).annotate({
-  identifier: "UnitKind",
-  description: "A backup pauses an `app` and stops a `game`, so the game saves first.",
-});
+export const UnitKind = Schema.Literals(["app", "game"])
+  .annotate({
+    identifier: "UnitKind",
+    description: "A backup pauses an `app` and stops a `game`, so the game saves first.",
+  })
+  .pipe(listingChoices);
 export type UnitKind = typeof UnitKind.Type;
 
 export const WantedState = Schema.Literals(["running", "stopped"]).annotate({
@@ -92,9 +94,11 @@ export type UnitTmpfs = typeof UnitTmpfs.Type;
 
 export { UNIT_CAPABILITIES };
 
-export const UnitCapability = Schema.Literals(UNIT_CAPABILITIES).annotate({
-  identifier: "UnitCapability",
-});
+export const UnitCapability = Schema.Literals(UNIT_CAPABILITIES)
+  .annotate({
+    identifier: "UnitCapability",
+  })
+  .pipe(listingChoices);
 export type UnitCapability = typeof UnitCapability.Type;
 
 const MiB = 1024 * 1024;
@@ -147,10 +151,12 @@ export const UnitReadiness = Schema.Union([
     doneLine: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(512)),
     timeoutSeconds: ReadinessTimeout,
   }),
-]).annotate({
-  identifier: "UnitReadiness",
-  description: `When a run counts as ready, which is what servers that start after this one wait for. \`running\`: as soon as its container runs. \`tcp\`: once \`port\` accepts a connection on the server's own address. \`http\`: once a GET of \`path\` on \`port\` answers \`expectedStatus\`, or any 2xx or 3xx without one. \`docker\`: once the image's \`HEALTHCHECK\` reports healthy. \`console\`: once a line of its output holds \`doneLine\`. A check is tried every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) and given \`probeTimeoutSeconds\` (default ${READINESS_DEFAULTS.probeTimeoutSeconds}) to answer. \`timeoutSeconds\` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready.`,
-});
+])
+  .annotate({
+    identifier: "UnitReadiness",
+    description: `When a run counts as ready, which is what servers that start after this one wait for. \`running\`: as soon as its container runs. \`tcp\`: once \`port\` accepts a connection on the server's own address. \`http\`: once a GET of \`path\` on \`port\` answers \`expectedStatus\`, or any 2xx or 3xx without one. \`docker\`: once the image's \`HEALTHCHECK\` reports healthy. \`console\`: once a line of its output holds \`doneLine\`. A check is tried every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) and given \`probeTimeoutSeconds\` (default ${READINESS_DEFAULTS.probeTimeoutSeconds}) to answer. \`timeoutSeconds\` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready.`,
+  })
+  .pipe(listingChoices);
 export type UnitReadiness = typeof UnitReadiness.Type;
 
 const ProcessUser = Schema.Struct({ uid: ContainerUid, gid: ContainerGid });
@@ -295,7 +301,9 @@ export const Unit = Schema.Struct({
 });
 export type Unit = typeof Unit.Type;
 
-export const Protocol = Schema.Literals(["tcp", "udp"]).annotate({ identifier: "Protocol" });
+export const Protocol = Schema.Literals(["tcp", "udp"])
+  .annotate({ identifier: "Protocol" })
+  .pipe(listingChoices);
 export type Protocol = typeof Protocol.Type;
 
 export const UnitPort = Schema.Struct({
@@ -353,12 +361,16 @@ export const Recipe = Schema.Struct({
 export type Recipe = typeof Recipe.Type;
 
 export const VariableKey = Schema.String.check(
-  Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u),
+  Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/u, {
+    message: "Expected a variable name: up to 128 letters, digits and _, not starting with a digit",
+  }),
 ).annotate({ identifier: "VariableKey", description: "An environment variable name." });
 
-export const VariableKind = Schema.Literals(["value", "secret"]).annotate({
-  identifier: "VariableKind",
-});
+export const VariableKind = Schema.Literals(["value", "secret"])
+  .annotate({
+    identifier: "VariableKind",
+  })
+  .pipe(listingChoices);
 export type VariableKind = typeof VariableKind.Type;
 
 /**
@@ -416,11 +428,13 @@ export const VariableEdit = Schema.Union([
     revision: Schema.NullOr(Revision),
   }),
   Schema.Struct({ op: Schema.Literal("remove"), key: VariableKey, revision: Revision }),
-]).annotate({
-  identifier: "VariableEdit",
-  description:
-    "`keep` leaves a variable unchanged, including secret values. `set` writes a value. `remove` deletes a variable. Send the revision you read, or `null` when creating a variable. If it changed, was added or was removed since that read, the entire edit returns `stale_revision` without changes. Values use `VariableValue` escaping.",
-});
+])
+  .annotate({
+    identifier: "VariableEdit",
+    description:
+      "`keep` leaves a variable unchanged, including secret values. `set` writes a value. `remove` deletes a variable. Send the revision you read, or `null` when creating a variable. If it changed, was added or was removed since that read, the entire edit returns `stale_revision` without changes. Values use `VariableValue` escaping.",
+  })
+  .pipe(listingChoices);
 export type VariableEdit = typeof VariableEdit.Type;
 
 export const RevealedSecret = Schema.Struct({ value: Schema.String }).annotate({

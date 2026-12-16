@@ -59,6 +59,8 @@ const run = Effect.fn("run")(function* (
 });
 
 const DELETE = ["unit", "delete", UNIT];
+/** `unit delete` reads the server first, for the volumes it keeps. */
+const MOUNTS = `GET /v1/units/${UNIT}`;
 const DELETED = `DELETE /v1/units/${UNIT}`;
 const running = operationAt(OPERATION, "running");
 const done = operationAt(OPERATION, "done");
@@ -68,7 +70,7 @@ describe("cli/api --wait", () => {
     Effect.gen(function* () {
       const ran = yield* run([...DELETE, "--wait"], ACCEPTED, [running, running, done]);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.deepStrictEqual(ran.requests, [DELETED, READ, READ, READ]);
+      assert.deepStrictEqual(ran.requests, [MOUNTS, DELETED, READ, READ, READ]);
       assert.deepStrictEqual(ran.out, [`${OPERATION} done`]);
     }),
   );
@@ -76,7 +78,7 @@ describe("cli/api --wait", () => {
   it.live("does not wait unasked", () =>
     Effect.gen(function* () {
       const ran = yield* run(DELETE, ACCEPTED, []);
-      assert.deepStrictEqual(ran.requests, [DELETED]);
+      assert.deepStrictEqual(ran.requests, [MOUNTS, DELETED]);
       assert.include(ran.out.join("\n"), `alloco operation wait ${OPERATION}`);
     }),
   );

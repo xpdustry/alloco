@@ -5,11 +5,14 @@ import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import * as HistoryVerbs from "./pure/HistoryVerbs.ts";
+import { listingChoices } from "./Scalars.ts";
 
-export const HistoryCategory = Schema.Literals(HistoryVerbs.categories).annotate({
-  identifier: "HistoryCategory",
-  description: "Filter events by type. Server events include failures and warnings.",
-});
+export const HistoryCategory = Schema.Literals(HistoryVerbs.categories)
+  .annotate({
+    identifier: "HistoryCategory",
+    description: "Filter events by type. Server events include failures and warnings.",
+  })
+  .pipe(listingChoices);
 export type HistoryCategory = typeof HistoryCategory.Type;
 
 export const HistorySearch = Schema.String.check(

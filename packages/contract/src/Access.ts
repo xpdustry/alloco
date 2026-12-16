@@ -11,7 +11,7 @@ import * as Ids from "./Ids.ts";
 import * as BuiltInRoles from "./pure/BuiltInRoles.ts";
 import { MAX_MIB, MiB } from "./pure/Bytes.ts";
 import type * as IdPrefixes from "./pure/IdPrefixes.ts";
-import { Name, Port, Revision } from "./Scalars.ts";
+import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
 export const Category = Schema.Literals([
   "console",
@@ -21,17 +21,21 @@ export const Category = Schema.Literals([
   "network",
   "access",
   "node",
-]).annotate({
-  identifier: "Category",
-  description:
-    "`node` is the node itself (its health, settings, updates, organisations and recipes) and is only ever held on the `node` scope.",
-});
+])
+  .annotate({
+    identifier: "Category",
+    description:
+      "`node` is the node itself (its health, settings, updates, organisations and recipes) and is only ever held on the `node` scope.",
+  })
+  .pipe(listingChoices);
 export type Category = typeof Category.Type;
 
-export const Level = Schema.Literals(["none", "read", "write", "full"]).annotate({
-  identifier: "Level",
-  description: "Each level includes the ones below it.",
-});
+export const Level = Schema.Literals(["none", "read", "write", "full"])
+  .annotate({
+    identifier: "Level",
+    description: "Each level includes the ones below it.",
+  })
+  .pipe(listingChoices);
 export type Level = typeof Level.Type;
 
 export const Levels = Schema.Struct({
@@ -437,9 +441,11 @@ export const TokenRoleGrant = Schema.Struct({
 }).annotate({ identifier: "TokenRoleGrant", description: "A role on a place." });
 export type TokenRoleGrant = typeof TokenRoleGrant.Type;
 
-export const GrantedLevel = Schema.Literals(["read", "write", "full"]).annotate({
-  identifier: "GrantedLevel",
-});
+export const GrantedLevel = Schema.Literals(["read", "write", "full"])
+  .annotate({
+    identifier: "GrantedLevel",
+  })
+  .pipe(listingChoices);
 export type GrantedLevel = typeof GrantedLevel.Type;
 
 export const TokenLevelGrant = Schema.Struct({

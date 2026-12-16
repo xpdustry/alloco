@@ -9,9 +9,11 @@ import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
+import * as Commands from "./Commands.ts";
 import * as Credentials from "./Credentials.ts";
-import { EXIT } from "./Exit.ts";
+import { EXIT, run } from "./Exit.ts";
 import * as Settings from "./Settings.ts";
+import { node } from "./TestNode.ts";
 import { capturing, exitCode } from "./TestOutput.ts";
 
 const STORED = "http://127.0.0.1:4180";
@@ -143,6 +145,75 @@ describe("cli/api/Credentials", () => {
         server: STORED,
         credential: "session:s3cret",
       });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("says which node a dropped login is for, unless a token was given", () =>
+    Effect.gen(function* () {
+      const { env } = yield* withStore();
+      yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "session", secret: "s3cret" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+      const elsewhere = { ...env, ALLOCO_URL: "http://localhost:4180" };
+      // Each run holds its own: what one found is never another's.
+      const one = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.andThen(effect, Credentials.loginElsewhere).pipe(
+          Effect.provideService(Settings.Resolved, {}),
+        );
+      const dropped = yield* one(resolved(elsewhere));
+      assert.deepStrictEqual(
+        dropped,
+        Option.some(
+          "your login is for http://127.0.0.1:4180; this command targets http://localhost:4180; sign in with: alloco auth login --server http://localhost:4180 --username NAME",
+        ),
+      );
+      const later = yield* one(Effect.void);
+      assert.isTrue(Option.isNone(later), "a later run");
+      yield* resolved(elsewhere);
+      const outside = yield* Credentials.loginElsewhere;
+      assert.isTrue(Option.isNone(outside), "outside any run");
+      const tokenGiven = yield* one(resolved(elsewhere, { token: "tok" }));
+      assert.isTrue(Option.isNone(tokenGiven));
+      const sameNode = yield* one(resolved(env));
+      assert.isTrue(Option.isNone(sameNode));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("leaves the note out of a refused auth login, about a password, not the login", () =>
+    Effect.gen(function* () {
+      const { env } = yield* withStore();
+      yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "session", secret: "s3cret" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+      const fake = node(() => ({
+        status: 401,
+        json: { title: "Sign in or use a valid token", status: 401 },
+      }));
+      const cli = (argv: ReadonlyArray<string>) => {
+        const printed = capturing();
+        return run(Commands.root([]), argv).pipe(
+          Effect.provideService(Console.Console, printed.console),
+          Effect.provide([
+            ConfigProvider.layer(
+              ConfigProvider.fromEnvRecord({ ...env, ALLOCO_URL: "http://localhost:4180" }),
+            ),
+            fake.layer,
+          ]),
+          Effect.exit,
+          Effect.map((exit) => ({ code: exitCode(exit), err: printed.err.join("\n") })),
+        );
+      };
+      const login = yield* cli(["auth", "login", "--username", "u", "--password", "wrong"]);
+      assert.strictEqual(login.code, EXIT.denied);
+      assert.notInclude(login.err, "note:");
+      const other = yield* cli(["auth", "whoami"]);
+      assert.strictEqual(other.code, EXIT.denied);
+      assert.include(
+        other.err,
+        "  note: your login is for http://127.0.0.1:4180; this command targets http://localhost:4180; sign in with: alloco auth login --server http://localhost:4180 --username NAME",
+      );
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

@@ -11,6 +11,7 @@ import { dnsOrNone, domainSettings, originLock } from "./Domains.ts";
 import { usage } from "./Exit.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
+import * as Restarts from "./Restarts.ts";
 
 const showGateway = Render.answer(Gateway.GatewayStatus, (status) =>
   Render.fields([
@@ -46,7 +47,9 @@ const gatewayPanelHostname = Command.make(
       Argument.withDescription(
         "Hostname the panel is served at, or none to stop serving it by name",
       ),
-      Argument.mapEffect(Args.orNone(Gateway.PanelHostname.fields.hostname.members[0])),
+      Argument.mapEffect(
+        Args.orNone(Gateway.PanelHostname.fields.hostname.members[0], "<hostname>"),
+      ),
     ),
     dns: dnsOrNone(
       "Any organisation's Cloudflare integration (int_...) issuing the panel's certificate by DNS-01, or none for HTTP-01",
@@ -103,7 +106,7 @@ const hostPort = Flag.String("host-port").pipe(
   Flag.withDescription(
     "Publish on this node port from the organisation's ranges, or none to unpublish",
   ),
-  Flag.mapEffect(Args.orNone(PortNumber)),
+  Flag.mapEffect(Args.orNone(PortNumber, "--host-port")),
   Flag.optional,
 );
 
@@ -137,7 +140,10 @@ const portAdd = Command.make(
           ...Args.some("hostPort", published),
         },
       }),
-    ).pipe(Effect.flatMap(showPort)),
+    ).pipe(
+      Effect.tap(showPort),
+      Effect.flatMap(({ unitId }) => Restarts.note({ unitId }, "ports")),
+    ),
 ).pipe(
   Command.withDescription("Open a container port; a running unit publishes it on its next start"),
 );
@@ -153,7 +159,10 @@ const portEdit = Command.make("edit", { port: portId, hostPort }, ({ port, hostP
             payload: { hostPort: at },
           }),
         ),
-      ).pipe(Effect.flatMap(showPort)),
+      ).pipe(
+        Effect.tap(showPort),
+        Effect.flatMap(({ unitId }) => Restarts.note({ unitId }, "ports")),
+      ),
   }),
 ).pipe(
   Command.withDescription(
@@ -163,10 +172,13 @@ const portEdit = Command.make("edit", { port: portId, hostPort }, ({ port, hostP
 
 const portRemove = Command.make("remove", { port: portId }, ({ port }) =>
   Calls.send((api) =>
-    Effect.flatMap(Parents.unitOf(api, port), (unitId) =>
+    Effect.tap(Parents.unitOf(api, port), (unitId) =>
       api.catalog.removePort({ params: { unitId, portId: port } }),
     ),
-  ).pipe(Effect.andThen(Render.done(`removed ${port}`, { portId: port }))),
+  ).pipe(
+    Effect.tap(Render.done(`removed ${port}`, { portId: port })),
+    Effect.flatMap((unitId) => Restarts.note({ unitId }, "ports")),
+  ),
 ).pipe(Command.withDescription("Remove a container port"));
 
 export const port = Command.make("port").pipe(
