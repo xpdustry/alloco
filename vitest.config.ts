@@ -189,7 +189,9 @@ export default defineConfig(({ mode }) => {
             include: ["packages/panel/src/**/*.dom.test.{ts,tsx}"],
             setupFiles: ["packages/panel/src/domTestSetup.ts"],
             environment: "happy-dom",
-            isolate: true,
+            // Files share workers, as in `node`, and each worker's DOM: the setup file blanks the
+            // page and storage before each file. Isolating re-imported React and the panel for
+            // every file, two thirds of this project's CPU.
           },
         },
         {

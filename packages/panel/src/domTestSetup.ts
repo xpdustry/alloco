@@ -1,4 +1,4 @@
-import { afterAll, beforeEach } from "vitest";
+import { afterAll, beforeEach, vi } from "vitest";
 
 declare global {
   // React reads this global to know it runs under a test; set directly so vi.unstubAllGlobals() never clears it.
@@ -6,8 +6,21 @@ declare global {
 }
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
+// Files share their worker's DOM (`isolate: false`), and this runs before each: every file starts
+// at `/` on an empty page and storage, with real timers and its own copy of the panel's modules,
+// whatever ran before it. Their state outlives a file otherwise: a fake timer dropped with the
+// capability batcher's flush still pending left every later file's checks unsent, and a page left
+// at an organisation's URL read it. React and the libraries stay loaded, which is what isolating
+// cost.
+vi.resetModules();
+history.replaceState(null, "", "/");
+document.body.replaceChildren();
+localStorage.clear();
+sessionStorage.clear();
+vi.useRealTimers();
+
 // A root a test leaves mounted outlives it: emptying the page does not stop it, and its listeners
-// answer later tests' focus and clicks. Each test unmounts what it mounts.
+// answer later tests' focus and clicks, in this file or the next. Each test unmounts what it mounts.
 const hosts = new Set<Node>();
 const collect = (records: ReadonlyArray<MutationRecord>) => {
   for (const record of records) for (const node of record.addedNodes) hosts.add(node);
