@@ -6,6 +6,12 @@ import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
 import { incremental, matrices, plan } from "./plan-ci.mjs";
+import {
+  planRecipeShards,
+  recipeImagesFor,
+  recipeShards,
+  shippedRecipeImages,
+} from "./recipes.mjs";
 import { dindShard, labArgs, labShards } from "./run-selected.mjs";
 
 const { parse } = NodeModule.createRequire(
@@ -303,3 +309,73 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
     }
   }
 });
+
+await NodeTest.test("recipe shards cover every recipe test file and shipped upstream image", () => {
+  const { recipes } = workflow("recipes").jobs;
+  NodeAssert.deepEqual(recipes.strategy.matrix.shard, recipeShards);
+  NodeAssert.equal(recipes.strategy["fail-fast"], false);
+  const steps = recipes.steps;
+  const loginIdx = steps.findIndex((step) => step.name === "Log in to Docker Hub");
+  const prepareIdx = steps.findIndex((step) => step.id === "prepare");
+  const buildIdx = steps.findIndex((step) => step.with?.file === "docker/alloco.Dockerfile");
+  const runIdx = steps.findIndex((step) => step.name === "Shipped recipes");
+  NodeAssert.ok(
+    loginIdx >= 0 && loginIdx < prepareIdx && prepareIdx < buildIdx && buildIdx < runIdx,
+  );
+  NodeAssert.equal(
+    steps[prepareIdx].run,
+    "node .github/scripts/recipes.mjs prepare ${{ matrix.shard }}",
+  );
+  NodeAssert.equal(steps[buildIdx].with["build-contexts"], "${{ steps.prepare.outputs.contexts }}");
+  NodeAssert.equal(steps[runIdx].run, "node .github/scripts/recipes.mjs run ${{ matrix.shard }}");
+
+  const shards = planRecipeShards();
+  NodeAssert.equal(shards.length, recipeShards.length);
+  NodeAssert.deepEqual(shards[0], [
+    "packages/server/src/app/docker-labs/Satisfactory.recipes.test.ts",
+  ]);
+  const files = Array.from(NodeFS.globSync("packages/server/src/**/*.recipes.test.ts"));
+  NodeAssert.deepEqual(
+    shards.flat().toSorted((a, b) => a.localeCompare(b)),
+    files.toSorted((a, b) => a.localeCompare(b)),
+  );
+
+  const shipped = shippedRecipeImages();
+  const prepared = new Set(shards.flatMap((group) => recipeImagesFor(group, shipped)));
+  NodeAssert.ok(prepared.has("caddy:2-alpine"));
+  for (const [slug, image] of shipped) {
+    NodeAssert.ok(prepared.has(image), `missing upstream image ${image} for ${slug}`);
+  }
+});
+
+await NodeTest.test(
+  "recipe helper rejects invalid shards and persistent runners before sudo",
+  () => {
+    for (const args of [
+      ["unknown", "1/3"],
+      ["prepare", "4/3"],
+      ["run", "bad"],
+    ]) {
+      const attempt = NodeChildProcess.spawnSync(
+        NodeProcess.execPath,
+        [".github/scripts/recipes.mjs", ...args],
+        { encoding: "utf8" },
+      );
+      NodeAssert.equal(attempt.status, 1);
+      NodeAssert.match(
+        attempt.stderr,
+        /Error: (?:Invalid recipe command|Missing or invalid recipe shard)/u,
+      );
+    }
+    const persistent = NodeChildProcess.spawnSync(
+      NodeProcess.execPath,
+      [".github/scripts/recipes.mjs", "run", "1/3"],
+      {
+        env: { ...NodeProcess.env, RUNNER_ENVIRONMENT: "self-hosted" },
+        encoding: "utf8",
+      },
+    );
+    NodeAssert.equal(persistent.status, 1);
+    NodeAssert.match(persistent.stderr, /Expected a hosted runner/u);
+  },
+);
