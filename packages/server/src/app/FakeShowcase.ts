@@ -849,7 +849,7 @@ const AMBIENT: ReadonlyArray<(player: string, n: number) => string> = [
   (player) => `${ANSI.info} [chat] ${green(player)}: anyone got thorium?`,
   (player) => `${ANSI.info} [chat] ${green(player)}: gg`,
   (player) => `${ANSI.info} [chat] ${green(player)}: building plastanium on the left`,
-  (_, n) => `${ANSI.info} Wave ${30 + n} has started.`,
+  (_, n) => `${ANSI.info} Wave ${31 + n} has started.`,
   () => `${ANSI.info} Autosaved to slot 0.`,
   (player) => `${ANSI.info} [imperium] ${green(player)} earned the achievement "Defender".`,
 ];
@@ -907,10 +907,14 @@ const liven = Effect.fn("FakeShowcase.liven")(function* (
     if (game === undefined) return;
     const n = (said.get(game.unit) ?? 0) + 1;
     said.set(game.unit, n);
-    const say = AMBIENT[Math.floor(unit01(`${game.unit}/${n}`) * AMBIENT.length)];
+    // Walk every line once per round, each server from its own start, so none repeats in a row.
+    // A stride of 3 visits them all while it shares no factor with the number of lines.
+    const start = Math.floor(unit01(game.unit) * AMBIENT.length);
+    const say = AMBIENT[(start + n * 3) % AMBIENT.length];
     const player =
       PLAYERS[Math.floor(unit01(`${game.unit}/${n}/player`) * PLAYERS.length)] ?? "Nova";
-    if (say !== undefined) yield* write(game.unit, say(player, n));
+    if (say !== undefined)
+      yield* write(game.unit, say(player, Math.floor((n - 1) / AMBIENT.length)));
   });
   const answered = new Map<string, number>();
   const echo = Effect.gen(function* () {
