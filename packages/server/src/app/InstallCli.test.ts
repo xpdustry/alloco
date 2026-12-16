@@ -29,9 +29,9 @@ import { ContainerId } from "#engine/Objects.ts";
 import { ImageId, SelfContainers } from "#engine/SelfContainers.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
-import { freePort } from "#host/TestPorts.ts";
 import { holdUpdaterLock } from "#system/UpdateParts.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
+import { freePort } from "#test/Ports.ts";
 
 import { ran } from "./TestOffline.ts";
 

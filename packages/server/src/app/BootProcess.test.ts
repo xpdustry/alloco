@@ -22,8 +22,8 @@ import * as Schema from "effect/Schema";
 
 import { ContainerId } from "#engine/Objects.ts";
 import { ImageId } from "#engine/SelfContainers.ts";
-import { freePort } from "#host/TestPorts.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as Bundle from "./Bundle.ts";
 

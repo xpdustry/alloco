@@ -28,8 +28,8 @@ import * as Stream from "effect/Stream";
 
 import * as Render from "#cli/api/Render.ts";
 import { capturing, exitCode } from "#cli/api/TestOutput.ts";
-import { freePort } from "#host/TestPorts.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as Cli from "./Cli.ts";
 import * as FakeNode from "./FakeNode.ts";

@@ -10,8 +10,8 @@ import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 
-import { freePort } from "#host/TestPorts.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as FakeNode from "./FakeNode.ts";
 

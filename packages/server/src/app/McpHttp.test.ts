@@ -22,8 +22,8 @@ import * as Stream from "effect/Stream";
 
 import * as McpHttp from "#api/McpHttp.ts";
 import * as LogFile from "#host/LogFile.ts";
-import { freePort } from "#host/TestPorts.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as FakeNode from "./FakeNode.ts";
 

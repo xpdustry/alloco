@@ -36,7 +36,7 @@ const mount = async (
 ) => {
   const requested: Array<string> = [];
   const writeText = vi.fn(async () => {});
-  Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     requested.push(path);
