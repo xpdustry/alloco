@@ -42,7 +42,7 @@ it("keeps the exact severity and trace context without repeating the raw line", 
   expect(host.querySelector('[aria-label="Copy log line as JSON" i]')).not.toBeNull();
 });
 
-it("says when a line was logged once, keeping the exact instant for the tooltip", async () => {
+it("says when a line was logged once, revealing the exact instant on press", async () => {
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
   onTestFinished(async () => {
@@ -64,6 +64,10 @@ it("says when a line was logged once, keeping the exact instant for the tooltip"
   const header = host.querySelector("p");
   expect(header?.textContent).not.toContain(timestamp);
   expect(header?.querySelector("time")?.getAttribute("dateTime")).toBe(timestamp);
+  await press(header?.querySelector("button") ?? null);
+  await until(() =>
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(timestamp),
+  );
   // The copy button follows the header text, which no longer pushes it to the far edge.
   expect(header?.classList.contains("flex-1")).toBe(false);
   expect(header?.parentElement?.lastElementChild?.outerHTML).toMatch(/copy log line/iu);
