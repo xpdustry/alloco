@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { KNOWN_VERBS, localSentence, readVerb, runSearchOf } from "./verbs.ts";
+import { KNOWN_VERBS, localSentence, pluralOf, readVerb, runSearchOf } from "./verbs.ts";
 
 describe("History lines about projects", () => {
   it("read as what happened to the project", () => {
@@ -113,5 +113,42 @@ describe("Unit-scoped local sentences", () => {
       expect(text, verb).not.toContain("  ");
       expect(text, verb).not.toMatch(/\b(?:of|in|for|on)$/iu);
     }
+  });
+});
+
+describe("Groups of the same entry", () => {
+  it("say how many in every sentence, on a server's own page too", () => {
+    const grouped = KNOWN_VERBS.filter((verb) => pluralOf(verb) !== null);
+    expect(grouped).toEqual([
+      "unit.start",
+      "unit.start.now",
+      "unit.stop",
+      "unit.exec",
+      "unit.forward",
+      "secret.revealed",
+    ]);
+    for (const verb of grouped) {
+      const wording = pluralOf(verb)?.wording("7+", { port: 25565, key: "TOKEN" });
+      if (wording === undefined) throw new Error(verb);
+      expect(`${wording.before} ${wording.after}`).toContain("7+");
+      expect(localSentence({ ...readVerb(verb, {}), ...wording })).toContain("7+");
+    }
+  });
+
+  it("read naturally", () => {
+    const say = (verb: string, detail = {}) => {
+      const wording = pluralOf(verb)?.wording("14", detail);
+      return [wording?.before, "survival", wording?.after].filter(Boolean).join(" ");
+    };
+    expect(say("unit.exec")).toBe("Ran 14 commands in survival");
+    expect(say("unit.start")).toBe("Requested start of survival 14 times");
+    expect(say("unit.start.now")).toBe(
+      "Requested start of survival 14 times without waiting for dependencies",
+    );
+    expect(say("unit.forward", { port: 25565 })).toBe("Forwarded port 25565 of survival 14 times");
+    expect(pluralOf("secret.revealed")?.wording("3", { key: "TOKEN" })).toMatchObject({
+      before: "Revealed secret TOKEN",
+      after: "3 times",
+    });
   });
 });

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Feed, RecentActivity, type UnitNames } from "./Feed.tsx";
-import { summarize } from "./timeline.ts";
+import { collapse, summarize } from "./timeline.ts";
 
 type Entry = Schemas["HistoryEntry"];
 
@@ -175,5 +175,52 @@ describe("Feed unit-scoped sentences", () => {
       "Created, but startup failed",
     ]);
     expect(host.textContent).not.toContain("xpdustry-website");
+  });
+});
+
+describe("Feed groups", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const agent = (at: Date, index: number) =>
+    entry({
+      id: `his_${index}`,
+      at: at.toISOString(),
+      actor: "token:tok_claude",
+      actorName: { name: "claude", ownerName: "alice" },
+      verb: "unit.exec",
+      detail: { program: "ls", args: 0 },
+    });
+  const label = (host: HTMLElement) =>
+    host.querySelector('button[aria-label^="Ran "]')?.getAttribute("aria-label");
+
+  it("dates both ends of a group that spans days, and never says a day was one minute", async () => {
+    const day = Array.from({ length: 361 }, (_, index) =>
+      agent(new Date(2026, 11, 15, 10, 0 - index * 4), index),
+    );
+    const host = await mount(<Feed entries={collapse(day, null)} units={units} />);
+    expect(label(host)).toBe(
+      "Ran 361 commands in xpdustry-website, 14 Dec 10:00 to 15 Dec 10:00, claude, agent of alice",
+    );
+    const midnight = [
+      agent(new Date(2026, 11, 15, 0, 2), 1),
+      agent(new Date(2026, 11, 14, 23, 58), 2),
+    ];
+    const across = await mount(<Feed entries={collapse(midnight, null)} units={units} />);
+    expect(label(across)).toContain("14 Dec 23:58 to 15 Dec 00:02");
+  });
+
+  it("names a group once to a screen reader", async () => {
+    const rows = [agent(new Date(2026, 11, 15, 10, 2), 1), agent(new Date(2026, 11, 15, 10, 1), 2)];
+    const host = await mount(<Feed entries={collapse(rows, null)} units={units} />);
+    const row = host.querySelector("li");
+    const said = [...(row?.querySelectorAll("p") ?? [])].filter(
+      (p) => p.closest("[aria-hidden]") === null,
+    );
+    expect(said).toEqual([]);
+    expect(label(host)).toBe(
+      "Ran 2 commands in xpdustry-website, 10:01 to 10:02, claude, agent of alice",
+    );
   });
 });

@@ -121,14 +121,36 @@ const pushSample = (client: QueryClient, unit: string, sample: Sample) => {
   );
 };
 
+/** A list loading its next page: refreshing it now would cancel that page and lose the click. */
+const paging = (query: Query) =>
+  query.state.fetchStatus === "fetching" && query.state.fetchMeta?.fetchMore !== undefined;
+
+const trailing = new WeakSet<Query>();
+
+/** Lets the page finish, then refreshes once for whatever came in meanwhile. */
+const afterPage = (client: QueryClient, query: Query) => {
+  if (trailing.has(query)) return;
+  trailing.add(query);
+  const stop = client.getQueryCache().subscribe((event) => {
+    if (event.query !== query || paging(query)) return;
+    stop();
+    trailing.delete(query);
+    void client.invalidateQueries({ queryKey: query.queryKey, exact: true });
+  });
+};
+
 /** Cancels in-flight initial loads before invalidating; otherwise TanStack Query reuses the stale in-flight fetch and clears the invalidation. */
-const refresh = (client: QueryClient, filters?: QueryFilters) => {
+const refresh = (client: QueryClient, filters: QueryFilters = {}) => {
   for (const query of client.getQueryCache().findAll(filters)) {
-    if (query.state.fetchStatus === "fetching" && query.state.data === undefined) {
+    if (paging(query)) afterPage(client, query);
+    else if (query.state.fetchStatus === "fetching" && query.state.data === undefined) {
       void query.cancel({ silent: true });
     }
   }
-  void client.invalidateQueries(filters);
+  void client.invalidateQueries({
+    ...filters,
+    predicate: (query) => !paging(query) && (filters.predicate?.(query) ?? true),
+  });
 };
 
 const invalidate = (client: QueryClient, families: ReadonlyArray<QueryKey>) => {

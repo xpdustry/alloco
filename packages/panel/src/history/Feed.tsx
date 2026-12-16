@@ -23,25 +23,35 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { memo, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
+import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { dayHeading, Time, useNow } from "../ui/Time.tsx";
 import { actorDisplay, type ActorView } from "./actor.ts";
-import { readingOf, type EventRow as Entry } from "./timeline.ts";
+import {
+  groupReading,
+  isGroup,
+  readingOf,
+  sameRow,
+  type EventRow as Entry,
+  type Group,
+  type Item,
+} from "./timeline.ts";
 import {
   localSentence,
   namesServer,
   runSearchOf,
   serverTabOf,
   type Glyph,
+  type Reading,
   type Tone,
 } from "./verbs.ts";
 
@@ -129,16 +139,17 @@ function ServerName({
 
 function Sentence({
   entry,
+  reading,
   units,
   here,
   linked = true,
 }: {
   readonly entry: Entry;
+  readonly reading: Reading;
   readonly units: UnitNames;
   readonly here: string | undefined;
   readonly linked?: boolean;
 }) {
-  const reading = readingOf(entry);
   if (entry.unitId !== null && entry.unitId === here) return localSentence(reading);
   if (entry.unitId === null || (!namesServer(entry.verb) && !units.has(entry.unitId)))
     return reading.before;
@@ -152,8 +163,12 @@ function Sentence({
   );
 }
 
-const sentenceText = (entry: Entry, units: UnitNames, here?: string) => {
-  const reading = readingOf(entry);
+const sentenceText = (
+  entry: Entry,
+  units: UnitNames,
+  here?: string,
+  reading: Reading = readingOf(entry),
+) => {
   if (entry.unitId !== null && entry.unitId === here) return localSentence(reading);
   if (entry.unitId === null || (!namesServer(entry.verb) && !units.has(entry.unitId)))
     return reading.before;
@@ -247,31 +262,37 @@ function Line({
   here,
   linked = true,
   cue,
+  reading = readingOf(entry),
+  aside,
 }: {
   readonly entry: Entry;
   readonly units: UnitNames;
   readonly here: string | undefined;
   readonly linked?: boolean;
   readonly cue: "open" | "closed" | "go" | null;
+  readonly reading?: Reading;
+  /** In place of the note, for a group: when, unless the row's own time says it. */
+  readonly aside?: ReactNode;
 }) {
-  const reading = readingOf(entry);
   const Glyph = GLYPH[reading.glyph];
+  const note = aside ?? reading.note;
   return (
     <div className="grid grid-cols-activity items-start gap-x-2 gap-y-0.5 @sm:gap-x-3 @xl:grid-cols-activity-wide">
       <span
         className={cn(
-          "row-span-2 flex size-7 items-center justify-center self-start rounded-md bg-card ring-1 ring-inset @xl:row-span-1 [&_svg]:size-3.5",
+          "relative row-span-2 flex size-7 items-center justify-center self-start rounded-md bg-card ring-1 ring-inset @xl:row-span-1 [&_svg]:size-3.5",
           TONE[reading.tone],
+          aside !== undefined && "tile-stack",
         )}
       >
         <Glyph aria-hidden />
       </span>
       <div className="min-w-0 @xl:pt-1">
         <p className="text-sm leading-5 wrap-anywhere text-foreground max-md:text-pretty">
-          <Sentence entry={entry} units={units} here={here} linked={linked} />
+          <Sentence entry={entry} reading={reading} units={units} here={here} linked={linked} />
         </p>
-        {reading.note === null ? null : (
-          <p className="text-xs wrap-anywhere text-muted-foreground">{reading.note}</p>
+        {note === null ? null : (
+          <p className="text-xs wrap-anywhere text-muted-foreground">{note}</p>
         )}
       </div>
       <Facts entry={entry} />
@@ -291,6 +312,10 @@ function Line({
       )}
     </div>
   );
+}
+
+interface Expand {
+  readonly expand: boolean;
 }
 
 interface RowProps {
@@ -360,7 +385,11 @@ const followUp = (entry: Entry, units: UnitNames, here: string | undefined) => {
   return `${paths.server(unit.org, entry.unitId, tab)}${tab === "console" ? runSearchOf(entry) : ""}`;
 };
 
-function Row({ expand, ...props }: RowProps & { readonly expand: boolean }) {
+/** Rows that did not change are not drawn again when an entry comes in. */
+const sameRowProps = (a: RowProps & Expand, b: RowProps & Expand) =>
+  sameRow(a.entry, b.entry) && a.units === b.units && a.here === b.here && a.expand === b.expand;
+
+const Row = memo(function Row({ expand, ...props }: RowProps & Expand) {
   const operation = props.entry.operationId;
   if (expand && operation !== null) return <OperationRow operation={operation} {...props} />;
   const to = followUp(props.entry, props.units, props.here);
@@ -369,6 +398,140 @@ function Row({ expand, ...props }: RowProps & { readonly expand: boolean }) {
     <div className={BOX}>
       <Line {...props} cue={null} />
     </div>
+  );
+}, sameRowProps);
+
+const sameDay = (a: string, b: string) => new Date(a).toDateString() === new Date(b).toDateString();
+const dayMonth = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
+const dated = { format: (at: Date) => `${dayMonth.format(at)} ${clock.format(at)}` };
+const exact = new Intl.DateTimeFormat("en-GB", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+});
+const exactDated = { format: (at: Date) => `${dayMonth.format(at)} ${exact.format(at)}` };
+
+const oldestOf = (group: Group) => group.entries.at(-1) ?? group.entries[0];
+const spansDays = (group: Group) => !sameDay(oldestOf(group).at, group.entries[0].at);
+
+/**
+ * From the oldest to the newest, with their dates when they are on different days. `null` when both
+ * are the minute the row already shows.
+ */
+const span = (group: Group) => {
+  const format = spansDays(group) ? dated : clock;
+  const newest = format.format(new Date(group.entries[0].at));
+  const oldest = format.format(new Date(oldestOf(group).at));
+  return oldest === newest ? null : `${oldest} to ${newest}`;
+};
+
+/** An open group draws this many entries until asked for all. */
+const SHOWN = 50;
+
+/** One entry of a group: only what differs from the others, its time and its link. */
+interface MemberProps extends RowProps {
+  readonly dates: boolean;
+}
+
+const Member = memo(
+  function Member({ entry, units, here, dates }: MemberProps) {
+    const { note } = readingOf(entry);
+    const at = new Date(entry.at);
+    const to = followUp(entry, units, here);
+    const said = `${sentenceText(entry, units, here)}, ${full.format(at)}`;
+    return (
+      <div className="group/row relative flex items-center gap-3 rounded-md py-1.5 pr-3 pl-12 text-xs transition-colors has-focus-visible:ring-3 has-focus-visible:ring-ring/35 @sm:pl-13 pointer-coarse:min-h-10 [&:has(a)]:hover:bg-muted/50">
+        <time
+          aria-hidden
+          dateTime={entry.at}
+          className="shrink-0 font-mono text-muted-foreground tabular-nums"
+        >
+          {(dates ? exactDated : exact).format(at)}
+        </time>
+        <span aria-hidden className="min-w-0 flex-1 truncate font-mono text-foreground/80">
+          {note}
+        </span>
+        {to === null ? (
+          <span className="sr-only">{said}</span>
+        ) : (
+          <>
+            <ArrowRight
+              aria-hidden
+              className="size-3.5 shrink-0 text-muted-foreground transition group-hover/row:translate-x-0.5 group-hover/row:text-foreground motion-reduce:transition-none"
+            />
+            <Link to={to} aria-label={said} className="absolute inset-0 rounded-md outline-none" />
+          </>
+        )}
+      </div>
+    );
+  },
+  (a: MemberProps, b: MemberProps) =>
+    sameRow(a.entry, b.entry) && a.units === b.units && a.here === b.here && a.dates === b.dates,
+);
+
+function GroupRow({
+  group,
+  units,
+  here,
+  open,
+  onOpenChange,
+}: {
+  readonly group: Group;
+  readonly units: UnitNames;
+  readonly here: string | undefined;
+  readonly open: boolean;
+  readonly onOpenChange: (open: boolean) => void;
+}) {
+  const [all, setAll] = useState(false);
+  const [newest] = group.entries;
+  const actor = actorDisplay(newest);
+  const reading = groupReading(group);
+  const when = span(group);
+  const who = actor.owner === null ? actor.name : `${actor.name}, agent of ${actor.owner}`;
+  const shown = all ? group.entries : group.entries.slice(0, SHOWN);
+  return (
+    <Disclosure.Root open={open} onOpenChange={onOpenChange}>
+      <div
+        className={cn(
+          BOX,
+          "group/row transition-colors hover:bg-muted/50 has-[[data-row]:focus-visible]:bg-muted/50 has-[[data-row]:focus-visible]:ring-3 has-[[data-row]:focus-visible]:ring-ring/35",
+        )}
+      >
+        {/* The trigger's name says all of it, once. */}
+        <div aria-hidden>
+          <Line
+            entry={newest}
+            reading={reading}
+            units={units}
+            here={here}
+            linked={false}
+            cue={open ? "open" : "closed"}
+            aside={when}
+          />
+        </div>
+        <Disclosure.Trigger
+          data-row
+          aria-label={`${sentenceText(newest, units, here, reading)}, ${when ?? `at ${clock.format(new Date(newest.at))}`}, ${who}`}
+          className="absolute inset-0 z-1 cursor-pointer rounded-lg outline-none"
+        />
+      </div>
+      <Disclosure.Panel>
+        <ol className="mt-0.5 mb-1 rounded-lg bg-muted/40 py-1">
+          {shown.map((entry) => (
+            <li key={entry.id}>
+              <Member entry={entry} units={units} here={here} dates={spansDays(group)} />
+            </li>
+          ))}
+        </ol>
+        {shown.length === group.entries.length ? null : (
+          <div className="pb-1 pl-12 @sm:pl-13">
+            <Button size="sm" variant="ghost" onClick={() => setAll(true)}>
+              Show all {group.entries.length}
+            </Button>
+          </div>
+        )}
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 
@@ -406,7 +569,7 @@ export function RecentActivity({
             </span>
             <div className="min-w-0 flex-1">
               <p className="line-clamp-2 text-sm leading-5 wrap-anywhere max-md:text-pretty">
-                <Sentence entry={entry} units={units} here={unit.id} />
+                <Sentence entry={entry} reading={reading} units={units} here={unit.id} />
               </p>
               <p className="truncate text-xs text-muted-foreground">
                 {actor.name}
@@ -428,14 +591,41 @@ export function RecentActivity({
   );
 }
 
-const byDay = (entries: ReadonlyArray<Entry>) => {
-  const days: Array<{ readonly key: string; readonly at: string; readonly entries: Array<Entry> }> =
+const newestOf = (item: Item) => (isGroup(item) ? item.entries[0] : item);
+
+/**
+ * Each group keeps the key it had while it shares an entry with a group drawn before: neither a
+ * live entry, nor the oldest leaving a full page, nor the next page makes it another row.
+ */
+const keysOf = (items: ReadonlyArray<Item>, before: ReadonlyMap<string, string>) => {
+  const keys = new Map<Item, string>();
+  const members = new Map<string, string>();
+  const taken = new Set<string>();
+  for (const item of items) {
+    if (!isGroup(item)) {
+      keys.set(item, item.id);
+      continue;
+    }
+    const kept = item.entries
+      .map((entry) => before.get(entry.id))
+      .find((key) => key !== undefined && !taken.has(key));
+    const key = kept ?? `group:${oldestOf(item).id}`;
+    taken.add(key);
+    keys.set(item, key);
+    for (const entry of item.entries) members.set(entry.id, key);
+  }
+  return { keys, members };
+};
+
+const byDay = (items: ReadonlyArray<Item>) => {
+  const days: Array<{ readonly key: string; readonly at: string; readonly items: Array<Item> }> =
     [];
-  for (const entry of entries) {
-    const key = new Date(entry.at).toDateString();
+  for (const item of items) {
+    const { at } = newestOf(item);
+    const key = new Date(at).toDateString();
     const last = days.at(-1);
-    if (last?.key === key) last.entries.push(entry);
-    else days.push({ key, at: entry.at, entries: [entry] });
+    if (last?.key === key) last.items.push(item);
+    else days.push({ key, at, items: [item] });
   }
   return days;
 };
@@ -447,13 +637,27 @@ export function Feed({
   expand = false,
   empty = "No activity yet",
 }: {
-  readonly entries: ReadonlyArray<Entry>;
+  readonly entries: ReadonlyArray<Item>;
   readonly units: UnitNames;
   readonly here?: string;
   readonly expand?: boolean;
   readonly empty?: string;
 }) {
   const now = useNow();
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  // What each entry's group was called last time this drew, to carry keys and open groups on.
+  const [drawn, setDrawn] = useState<{
+    readonly entries: ReadonlyArray<Item>;
+    readonly members: ReadonlyMap<string, string>;
+  }>({ entries: [], members: new Map() });
+  const { keys, members } = keysOf(entries, drawn.members);
+  if (drawn.entries !== entries) setDrawn({ entries, members });
+  const toggle = (key: string) => (open: boolean) => {
+    const next = new Set(opened);
+    if (open) next.add(key);
+    else next.delete(key);
+    setOpened(next);
+  };
   if (entries.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
     <div className="@container">
@@ -466,15 +670,28 @@ export function Feed({
               <span className="text-muted-foreground">{date}</span>
             </h3>
             <ol className="-mx-3 min-w-0">
-              {day.entries.map((entry) => (
-                <li key={entry.id} className="group/entry relative">
-                  <span
-                    aria-hidden
-                    className="absolute top-9 -bottom-2 left-6.5 w-px bg-input group-last/entry:hidden"
-                  />
-                  <Row entry={entry} units={units} here={here} expand={expand} />
-                </li>
-              ))}
+              {day.items.map((item) => {
+                const key = keys.get(item) ?? newestOf(item).id;
+                return (
+                  <li key={key} className="group/entry relative">
+                    <span
+                      aria-hidden
+                      className="absolute top-9 -bottom-2 left-6.5 w-px bg-input group-last/entry:hidden"
+                    />
+                    {isGroup(item) ? (
+                      <GroupRow
+                        group={item}
+                        units={units}
+                        here={here}
+                        open={opened.has(key)}
+                        onOpenChange={toggle(key)}
+                      />
+                    ) : (
+                      <Row entry={item} units={units} here={here} expand={expand} />
+                    )}
+                  </li>
+                );
+              })}
             </ol>
           </section>
         );
