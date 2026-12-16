@@ -201,6 +201,13 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
       detail: `Cannot roll back container ${options.container}. Its image ID ${old.value.imageId} is invalid.`,
     });
   }
+  // Before anything is recorded or stopped: a restart that changed the image would be an update
+  // nobody checked, recorded as a restart.
+  if (target.restart === true && image.value.id !== oldImage.value) {
+    return yield* UpdateRefused.make({
+      detail: `${target.image} is ${image.value.id}, but a restart recreates the node with the image it runs (${oldImage.value}). Update to change the image.`,
+    });
+  }
   const busy = yield* busyWith(options.dataDir);
   if (busy !== undefined) return yield* UpdateRefused.make({ detail: busy });
   for (const ref of [target.gatewayImage, target.builderImage]) {

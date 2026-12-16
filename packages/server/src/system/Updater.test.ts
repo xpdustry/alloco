@@ -4,6 +4,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import { Reactivity } from "effect/reactivity";
 import { SqlClient, type SqlError } from "effect/sql";
 
@@ -158,6 +159,22 @@ describe("Updater", () => {
       assert.isTrue(node?.running);
       assert.notStrictEqual(node?.id, "old-1");
       assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], "sha256:old");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("refuses a restart onto any image but the one the node runs, touching nothing", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* UpdateWorld;
+      yield* stops(
+        runOnce({ target: { ...TARGET, restart: true } }),
+        `a restart recreates the node with the image it runs (${OLD_IMAGE_ID})`,
+      );
+      const record = yield* UpdateRecord.read(dataDir);
+      assert.isTrue(Option.isNone(record), "nothing is recorded");
+      const containers = yield* FakeSelfContainersControl;
+      const node = containers.byName("alloco");
+      assert.strictEqual(node?.id, "old-1");
+      assert.isTrue(node?.running);
     }).pipe(Effect.provide(world)),
   );
 
