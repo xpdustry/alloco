@@ -3,7 +3,6 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/http";
 import * as Layer from "effect/Layer";
-import * as Schedule from "effect/Schedule";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type * as Credentials from "#access/Credentials.ts";
@@ -311,25 +310,6 @@ const gatewayContainer = Effect.flatMap(
   (caddyContainer) => caddyContainer.keepRunning,
 );
 
-const APPLIED_LOOK_EVERY = Duration.seconds(2);
-
-/**
- * Records what this boot runs with once the gateway runs to its spec. A gateway that never takes
- * the new limits leaves the record at what last worked, which a rollback then boots with.
- */
-const recordApplied = Effect.gen(function* () {
-  const caddyContainer = yield* CaddyContainer;
-  const settings = yield* NodeSettings.NodeSettings;
-  yield* caddyContainer.current.pipe(
-    Effect.repeat({
-      until: (current) => current,
-      schedule: Schedule.spaced(APPLIED_LOOK_EVERY),
-    }),
-    Effect.andThen(settings.markApplied),
-    Effect.forkScoped,
-  );
-});
-
 /**
  * Hydrates runtime state from SQLite before serving requests, then forks background loops so the
  * API stays available while Docker is offline. Closing the layer scope interrupts all loops.
@@ -353,6 +333,6 @@ export const background = Layer.effectDiscard(
     yield* dnsChecks;
     yield* resumeOperations;
     yield* gatewayContainer;
-    yield* recordApplied;
+    yield* NodeSettings.recordApplied;
   }),
 );

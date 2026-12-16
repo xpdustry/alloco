@@ -10,6 +10,7 @@ import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Ref from "effect/Ref";
+import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -23,8 +24,10 @@ import * as GatewayConfig from "#gateway/Config.ts";
 import { FakeCaddyControl } from "#gateway/FakeCaddy.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
+import { recordApplied } from "./NodeSettings.ts";
 import * as TestSystem from "./TestSystem.ts";
 
 const GATEWAY_IMAGE = "alloco/gateway@sha256:1111";
@@ -96,6 +99,26 @@ const watchRestarts = Effect.gen(function* () {
   return { restarts: Ref.get(restartedAt), minutes };
 });
 
+/** What `recordApplied` wrote: `null` until a boot's gateway runs to its spec with its config. */
+const appliedRecord = ReadDb.use((db) =>
+  db.read(
+    SqlClient.SqlClient.use((sql) =>
+      Effect.map(
+        sql<{
+          readonly applied: string | null;
+        }>`SELECT node_applied_json AS applied FROM installation`,
+        (rows) => rows[0]?.applied ?? null,
+      ),
+    ),
+  ),
+);
+
+/** Lets `recordApplied` look a few times more. */
+const recordLooks = Effect.repeat(
+  TestClock.adjust("2 seconds").pipe(Effect.andThen(Effect.repeat(Effect.yieldNow, { times: 50 }))),
+  { times: 4 },
+);
+
 /** A node whose gateway checks Caddy every 30 seconds, as a real one does: recovery hangs off it. */
 const onGateway = <A, E, R>(test: (world: TestLifecycle.World) => Effect.Effect<A, E, R>) =>
   TestLifecycle.world(test, { checkEvery: Duration.seconds(30) });
@@ -152,6 +175,98 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
           );
         }),
       ),
+  );
+
+  it.effect(
+    "is not ready on a replacement whose Caddy was never read, though the old one took the config",
+    () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const dir = yield* TestStore.dataDir;
+          const control = yield* FakeEngineControl;
+          yield* control.addImage(GATEWAY_IMAGE);
+          const options = {
+            image: GATEWAY_IMAGE,
+            adminSocket: `${dir}/gateway/admin.sock`,
+            logDir: `${dir}/gateway-logs`,
+          };
+          yield* Effect.flatMap(CaddyContainer, (before) => before.ensureRunning).pipe(
+            Effect.provide(
+              TestSystem.layer({
+                gateway: { ...options, resources: { cpuMillis: 1000, memoryBytes: 512 * MiB } },
+              }),
+            ),
+          );
+          yield* Effect.gen(function* () {
+            const caddyContainer = yield* CaddyContainer;
+            const caddySync = yield* CaddySync;
+            const caddy = yield* FakeCaddyControl;
+            yield* recordApplied;
+            // The old gateway takes the restarted node's config...
+            yield* caddySync.resync;
+            assert.isNotNull((yield* caddySync.status).appliedRevision);
+            // ...then its replacement comes up with none, its admin socket answering nothing.
+            yield* caddy.restart;
+            yield* caddy.setOffline(true);
+            yield* caddyContainer.ensureRunning;
+            const runsToSpec = yield* caddyContainer.current;
+            assert.isTrue(runsToSpec);
+            const unread = yield* caddyContainer.serving;
+            assert.isFalse(unread);
+            const [, , silent] = yield* Readiness.check;
+            assert.isFalse(silent?.ready, silent?.detail);
+            yield* recordLooks;
+            const notYet = yield* appliedRecord;
+            assert.isNull(notYet);
+
+            // Read once it answers, it is this node's gateway.
+            yield* caddy.setOffline(false);
+            yield* caddySync.resync;
+            const read = yield* caddyContainer.serving;
+            assert.isTrue(read);
+            const [, , ready] = yield* Readiness.check;
+            assert.isTrue(ready?.ready, ready?.detail);
+            yield* recordLooks;
+            const recorded = yield* appliedRecord;
+            assert.isNotNull(recorded);
+          }).pipe(
+            Effect.scoped,
+            Effect.provide(
+              TestSystem.layer({
+                gateway: { ...options, resources: { cpuMillis: 2000, memoryBytes: 1024 * MiB } },
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
+  it.effect("does not count a gateway Docker is restarting as one running to its spec", () =>
+    onGateway(() =>
+      managed(
+        Effect.gen(function* () {
+          const caddyContainer = yield* CaddyContainer;
+          const control = yield* FakeEngineControl;
+          const id = yield* gatewayId;
+          yield* control.setRestarting(id, true);
+          const runsToSpec = yield* caddyContainer.current;
+          assert.isFalse(runsToSpec);
+          const serving = yield* caddyContainer.serving;
+          assert.isFalse(serving);
+          const [, , restarting] = yield* Readiness.check;
+          assert.isFalse(restarting?.ready, restarting?.detail);
+          yield* recordApplied;
+          yield* recordLooks;
+          const held = yield* appliedRecord;
+          assert.isNull(held);
+
+          yield* control.setRestarting(id, false);
+          yield* recordLooks;
+          const recorded = yield* appliedRecord;
+          assert.isNotNull(recorded);
+        }),
+      ),
+    ),
   );
 
   it.effect("unpauses a gateway a snapshot left paused, and checks its config again", () =>

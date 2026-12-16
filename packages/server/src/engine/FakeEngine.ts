@@ -79,6 +79,8 @@ interface FakeContainer {
   readonly detachedFrom: Set<string>;
   ignoresStop: boolean;
   health: string | null;
+  /** Reported as Docker's `restarting`, between a restart policy's stop and start. */
+  restarting: boolean;
 }
 
 interface CreatedBody {
@@ -177,6 +179,8 @@ interface Shape {
   readonly ignoreStopSignal: (id: ContainerId) => Effect.Effect<void>;
   /** `docker restart` by hand: a stop as `stopContainer` makes it, a start, then `restart`. */
   readonly restart: (id: ContainerId) => Effect.Effect<void>;
+  /** Reports `id` as Docker's `restarting`, as a restart policy leaves it between runs, until unset. */
+  readonly setRestarting: (id: ContainerId, restarting: boolean) => Effect.Effect<void>;
   /** Sets what the container's `HEALTHCHECK` reports, saying so as Docker does (`health_status: …`). */
   readonly setHealth: (id: ContainerId, status: string | null) => Effect.Effect<void>;
   readonly exit: (
@@ -296,8 +300,8 @@ const isUp = (status: Status) => status === "running" || status === "paused";
 const isLogged = (container: FakeContainer) => container.body.HostConfig.LogConfig.Type !== "none";
 
 const stateOf = (container: FakeContainer): ContainerInspect["state"] => ({
-  status: container.status,
-  running: isUp(container.status),
+  status: container.restarting ? "restarting" : container.status,
+  running: container.restarting || isUp(container.status),
   paused: container.status === "paused",
   oomKilled: container.oomKilled,
   exitCode: container.exitCode,
@@ -555,6 +559,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       detachedFrom: new Set(),
       ignoresStop: false,
       health: null,
+      restarting: false,
     };
     return container;
   });
@@ -913,7 +918,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
           id: container.id,
           name: container.name,
           image: container.image,
-          state: container.status,
+          state: container.restarting ? "restarting" : container.status,
           labels: container.labels,
         })),
       ),
@@ -1254,6 +1259,10 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
     ignoreStopSignal: (id) =>
       Effect.map(existing(id), (container) => {
         container.ignoresStop = true;
+      }),
+    setRestarting: (id, restarting) =>
+      Effect.map(existing(id), (container) => {
+        container.restarting = restarting;
       }),
     setHealth: (id, status) =>
       Effect.flatMap(existing(id), (container) => {

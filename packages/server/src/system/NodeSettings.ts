@@ -9,6 +9,7 @@
 import { Ids, System as Wire } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as LogLevel from "effect/LogLevel";
@@ -16,9 +17,11 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
+import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
+import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import * as GatewayLimits from "#gateway/Limits.ts";
 import * as LiveLevel from "#observability/LiveLevel.ts";
 import * as Logger from "#observability/Logger.ts";
@@ -532,3 +535,23 @@ export const layer = (options: Options) => Layer.effect(NodeSettings, make(optio
 
 /** A node whose launch.json set none of them, as tests and the fake node run. */
 export const defaults = layer({ env: {}, hostName: "alloco" });
+
+const APPLIED_LOOK_EVERY = Duration.seconds(2);
+
+/**
+ * Records what this boot runs with once the gateway runs to its spec and Caddy was read running
+ * this node's config since it started. A gateway that never takes the new limits leaves the record
+ * at what last worked, which a rollback then boots with.
+ */
+export const recordApplied = Effect.gen(function* () {
+  const caddyContainer = yield* CaddyContainer;
+  const settings = yield* NodeSettings;
+  yield* caddyContainer.serving.pipe(
+    Effect.repeat({
+      until: (serving) => serving,
+      schedule: Schedule.spaced(APPLIED_LOOK_EVERY),
+    }),
+    Effect.andThen(settings.markApplied),
+    Effect.forkScoped,
+  );
+});

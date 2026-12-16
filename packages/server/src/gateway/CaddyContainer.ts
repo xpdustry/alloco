@@ -47,6 +47,12 @@ interface Shape {
    * while an older one still serves, before or after a replacement that has not finished.
    */
   readonly current: Effect.Effect<boolean>;
+  /**
+   * Whether the gateway runs to this node's spec and Caddy was seen running a config of this node
+   * since that container last started: one replaced or restarted since counts only once read.
+   * Docker's `restarting` is not running.
+   */
+  readonly serving: Effect.Effect<boolean>;
   /** Creates, replaces, or starts the gateway container to match this node's spec; rearms held restarts, restarting a gateway they were held on. The config push that follows is the caller's. */
   readonly ensureRunning: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
   /** Stops the gateway container and disables automatic healing until `ensureRunning` is called. */
@@ -228,9 +234,25 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   );
   const current = Effect.map(own, Arr.head);
 
+  /**
+   * The running container Caddy's config was last read under, as `id@startedAt`; `null` once
+   * alloco itself starts one, so the read after it counts. Another instance seen voids the read.
+   */
+  const instance = yield* Ref.make<string | null>(null);
+  const forgetGateway = Ref.set(instance, null).pipe(Effect.andThen(caddySync.forget));
+  const noteInstance = (id: ContainerId, startedAt: string | null) => {
+    const seen = `${id}@${startedAt ?? ""}`;
+    return Ref.getAndSet(instance, seen).pipe(
+      Effect.flatMap((before) =>
+        before !== null && before !== seen ? caddySync.forget : Effect.void,
+      ),
+    );
+  };
+
   const describe = Effect.fn("CaddyContainer.describe")(function* (id: ContainerId) {
     const inspected = yield* engine.inspectContainer(id);
     const state = inspectedStateOf(inspected.state);
+    if (state === "running") yield* noteInstance(id, inspected.state.startedAt);
     const container: System.GatewayContainer = {
       state,
       image: inspected.image,
@@ -297,6 +319,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
 
   const startAndPush = (id: ContainerId) =>
     ensureDirectories.pipe(
+      Effect.andThen(forgetGateway),
       Effect.andThen(engine.startContainer(id)),
       Effect.andThen(caddySync.resync),
       Effect.andThen(describe(id)),
@@ -390,6 +413,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       { inRow: current.inRow + 1, heldSince: null },
     ]);
     yield* logger.emit("gateway.admin.unresponsive", { since, restart }, "warn");
+    yield* forgetGateway;
     yield* engine.stopContainer(id, { timeoutSeconds: STOP_SECONDS });
     yield* ensureDirectories;
     yield* engine.startContainer(id);
@@ -548,16 +572,25 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     yield* Effect.forkScoped(recheck);
   });
 
+  // Docker's `restarting` is not running here, though `stateOf` leaves it to Docker's restart.
   const runsToSpec: Shape["current"] = own.pipe(
     Effect.map((all) =>
-      all.some((found) => found.labels[Label.spec] === specLabel && stateOf(found) === "running"),
+      all.some((found) => found.labels[Label.spec] === specLabel && found.state === "running"),
     ),
     Effect.orElseSucceed(() => false),
   );
 
+  const serving: Shape["serving"] = Effect.gen(function* () {
+    if (!(yield* runsToSpec)) return false;
+    // Described first, so a container started since the last read voids it before it is looked at.
+    if ((yield* status).state !== "running") return false;
+    return (yield* caddySync.status).appliedRevision !== null;
+  });
+
   return CaddyContainer.of({
     status,
     current: runsToSpec,
+    serving,
     ensureRunning,
     stop,
     keepRunning,
@@ -572,6 +605,7 @@ export const layer = (options: Options | undefined) =>
         CaddyContainer.of({
           status: Effect.succeed(unmanaged),
           current: Effect.succeed(true),
+          serving: Effect.succeed(true),
           ensureRunning: Effect.succeed(unmanaged),
           stop: Effect.succeed(unmanaged),
           keepRunning: Effect.void,

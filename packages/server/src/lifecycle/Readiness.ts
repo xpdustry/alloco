@@ -179,14 +179,17 @@ export const heldGatewayCheck = (
   ];
 };
 
-/** One look at the gateway's container and sync state, `None` past `CHECK_TIMEOUT`. */
+/**
+ * One look at the gateway's container and sync state, `None` past `CHECK_TIMEOUT`. The container
+ * is looked at first: one started since Caddy's config was last read voids that read.
+ */
 const gatewaySeen = Effect.all(
   [
     Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
     Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
     Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.current),
   ],
-  { concurrency: "unbounded" },
+  { concurrency: 1 },
 ).pipe(Effect.timeoutOption(CHECK_TIMEOUT));
 
 const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): ReadinessCheck =>
