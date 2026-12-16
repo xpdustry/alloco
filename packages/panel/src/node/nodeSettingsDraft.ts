@@ -23,9 +23,10 @@ export interface Draft {
   /** Empty exports nothing. */
   readonly otlpEndpoint: string;
   readonly headers: Headers;
-  /** In cores, as the build settings show CPU. */
+  /** In cores, as server limits show CPU. */
   readonly gatewayCores: string;
-  readonly gatewayMemoryMib: string;
+  /** In GiB, as server limits show memory. */
+  readonly gatewayMemoryGiB: string;
 }
 
 const trimmed = (value: number) => String(Math.round(value * 1000) / 1000);
@@ -37,7 +38,7 @@ export const draftOf = (settings: Settings): Draft => ({
   otlpEndpoint: settings.otlpEndpoint ?? "",
   headers: { mode: "keep" },
   gatewayCores: trimmed(settings.gatewayCpuMillis / 1000),
-  gatewayMemoryMib: String(settings.gatewayMemoryMib),
+  gatewayMemoryGiB: trimmed(settings.gatewayMemoryMib / 1024),
 });
 
 export type Problems = Partial<
@@ -47,7 +48,7 @@ export type Problems = Partial<
     | "otlpEndpoint"
     | "headers"
     | "gatewayCores"
-    | "gatewayMemoryMib",
+    | "gatewayMemoryGiB",
     string
   >
 >;
@@ -133,13 +134,16 @@ export const problemsOf = (draft: Draft): Problems => {
   ) {
     problems.gatewayCores = `CPU must be from ${minimum / 1000} to ${maximum / 1000} cores, in steps of 0.001.`;
   }
-  const memory = wholeIn(
-    draft.gatewayMemoryMib,
-    BOUNDS.gatewayMemoryMib.minimum,
-    BOUNDS.gatewayMemoryMib.maximum,
-    "Memory",
-  );
-  if (memory !== undefined) problems.gatewayMemoryMib = memory;
+  const gib = Number(draft.gatewayMemoryGiB.trim());
+  const memory = BOUNDS.gatewayMemoryMib;
+  if (
+    draft.gatewayMemoryGiB.trim() === "" ||
+    !Number.isFinite(gib) ||
+    Math.round(gib * 1024) < memory.minimum ||
+    Math.round(gib * 1024) > memory.maximum
+  ) {
+    problems.gatewayMemoryGiB = `Memory must be from ${memory.minimum / 1024} to ${memory.maximum / 1024} GiB.`;
+  }
   return problems;
 };
 
@@ -149,7 +153,8 @@ export const editOf = (draft: Draft, settings: Settings): Edit => {
   const otlpEndpoint = draft.otlpEndpoint.trim() === "" ? null : draft.otlpEndpoint.trim();
   const keep = Number(draft.keepSystemBackups);
   const cpu = Math.round(Number(draft.gatewayCores) * 1000);
-  const memory = Number(draft.gatewayMemoryMib);
+  // Whole MiB, as the gateway's limit is kept.
+  const memory = Math.round(Number(draft.gatewayMemoryGiB) * 1024);
   return {
     ...(draft.logLevel === settings.logLevel ? {} : { logLevel: draft.logLevel }),
     ...(keep === settings.keepSystemBackups ? {} : { keepSystemBackups: keep }),
@@ -168,6 +173,16 @@ export const SETTING_LABELS: Readonly<Record<Schemas["NodeRestartSetting"], stri
   gatewayCpuMillis: "gateway CPU",
   gatewayMemoryMib: "gateway memory",
 };
+
+/** The gateway's slider stops: server limits' stops, from the gateway's own floor. */
+export const GATEWAY_CPU_STOPS: ReadonlyArray<number> = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
+export const GATEWAY_MEMORY_STOPS: ReadonlyArray<number> = [
+  0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64,
+];
+
+/** Restarting with these recreates the gateway, which drops traffic for a few seconds. */
+export const recreatesGateway = (pending: ReadonlyArray<Schemas["NodeRestartSetting"]>) =>
+  pending.includes("gatewayCpuMillis") || pending.includes("gatewayMemoryMib");
 
 /** `a`, `a and b`, `a, b and c`. */
 export const listed = (names: ReadonlyArray<string>) =>

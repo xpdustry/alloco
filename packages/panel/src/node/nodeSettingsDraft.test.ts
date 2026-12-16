@@ -22,6 +22,7 @@ const SETTINGS: Schemas["NodeSettings"] = {
   gatewayMemoryMib: 1024,
   pendingRestart: [],
   restart: { supported: true, unsupportedReason: null },
+  host: { cpuMillis: 8000, memoryMib: 16_384 },
   revision: 3,
 };
 
@@ -36,6 +37,7 @@ describe("node settings draft", () => {
           logLevel: "debug",
           nodeName: "  eu-1 ",
           gatewayCores: "0.5",
+          gatewayMemoryGiB: "1.5",
           headers: { mode: "replace", text: ` Authorization=Bearer ${SECRET} ` },
         },
         SETTINGS,
@@ -44,6 +46,7 @@ describe("node settings draft", () => {
       logLevel: "debug",
       nodeName: "eu-1",
       gatewayCpuMillis: 500,
+      gatewayMemoryMib: 1536,
       otlpHeaders: `Authorization=Bearer ${SECRET}`,
     });
     expect(editOf({ ...draft, headers: { mode: "remove" } }, SETTINGS)).toEqual({
@@ -56,6 +59,18 @@ describe("node settings draft", () => {
     });
   });
 
+  it("shows the gateway's memory in GiB and keeps it in whole MiB", () => {
+    const draft = draftOf({ ...SETTINGS, gatewayMemoryMib: 1536 });
+    expect(draft.gatewayMemoryGiB).toBe("1.5");
+    expect(editOf({ ...draft, gatewayMemoryGiB: "0.3" }, SETTINGS)).toEqual({
+      gatewayMemoryMib: 307,
+    });
+    expect(problemsOf({ ...draft, gatewayMemoryGiB: "64" })).toEqual({});
+    expect(problemsOf({ ...draft, gatewayMemoryGiB: "65" }).gatewayMemoryGiB).toBe(
+      "Memory must be from 0.125 to 64 GiB.",
+    );
+  });
+
   it("says why it cannot save, never quoting an endpoint or headers", () => {
     const draft = draftOf(SETTINGS);
     expect(problemsOf(draft)).toEqual({});
@@ -66,7 +81,7 @@ describe("node settings draft", () => {
       otlpEndpoint: `https://user:${SECRET}@otel.example`,
       headers: { mode: "replace", text: SECRET },
       gatewayCores: "0.05",
-      gatewayMemoryMib: "64",
+      gatewayMemoryGiB: "0.0625",
     });
     expect(problems).toEqual({
       keepSystemBackups: "Backups kept must be a whole number from 1 to 100000.",
@@ -74,7 +89,7 @@ describe("node settings draft", () => {
       otlpEndpoint: "Put credentials in the headers, not in the URL.",
       headers: "Pair 1 is not Key=Value.",
       gatewayCores: "CPU must be from 0.1 to 64 cores, in steps of 0.001.",
-      gatewayMemoryMib: "Memory must be a whole number from 128 to 65536.",
+      gatewayMemoryGiB: "Memory must be from 0.125 to 64 GiB.",
     });
     expect(JSON.stringify(problems)).not.toContain(SECRET);
     expect(headersProblem("a=1,bad name=2")).toBe("Pair 2 has no valid header name.");

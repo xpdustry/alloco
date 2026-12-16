@@ -1712,6 +1712,7 @@ describe("mcp/Handlers", () => {
           gatewayMemoryMib: 1024,
           pendingRestart: [],
           restart: { supported: true, unsupportedReason: null },
+          host: null,
           revision: 2,
         };
         const saved = {

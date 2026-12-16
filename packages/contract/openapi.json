@@ -25639,6 +25639,36 @@
           "restart": {
             "$ref": "#/components/schemas/NodeRestart"
           },
+          "host": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cpuMillis": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "CPUs the host has, in thousandths."
+                  },
+                  "memoryMib": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "Memory the host has, in MiB."
+                  }
+                },
+                "required": [
+                  "cpuMillis",
+                  "memoryMib"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host has in all, as Docker reports it: the most the gateway's limits can use. `null` while Docker does not answer."
+          },
           "revision": {
             "$ref": "#/components/schemas/Revision"
           }
@@ -25654,6 +25684,7 @@
           "gatewayMemoryMib",
           "pendingRestart",
           "restart",
+          "host",
           "revision"
         ],
         "additionalProperties": false,

@@ -110,7 +110,7 @@ const LOG_LEVELS: Readonly<Record<Wire.NodeLogLevel, LogLevel.LogLevel>> = {
 
 export const logLevelOf = (level: Wire.NodeLogLevel) => LOG_LEVELS[level];
 
-export const appliedOf = (settings: Settings): Applied => ({
+const appliedOf = (settings: Settings): Applied => ({
   otlpEndpoint: settings.otlpEndpoint,
   otlpHeaders: settings.otlpHeaders,
   gatewayCpuMillis: settings.gatewayCpuMillis,
@@ -274,6 +274,11 @@ interface Shape {
   /** The settings that apply on restart as this boot took them on. */
   readonly boot: Applied;
   /**
+   * Takes on the saved settings as a restart would, without one: the fake node's restart, which
+   * never stops the process. A real node only takes them on by booting again.
+   */
+  readonly restartInPlace: Effect.Effect<void>;
+  /**
    * Records `boot` as what the node runs with, once its gateway took on the limits: a rolled-back
    * node boots with the last settings that worked, never with ones it may have failed on.
    */
@@ -285,9 +290,9 @@ interface Shape {
   readonly nodeName: Effect.Effect<string>;
   /** The OTLP headers this boot exports with, opened from their sealed copy. */
   readonly bootHeaders: Effect.Effect<Option.Option<Redacted.Redacted<Telemetry.Headers>>>;
-  /** The settings as the API shows them, inside a read; `restart` is the caller's. */
+  /** The settings as the API shows them, inside a read; `restart` and `host` are the caller's. */
   readonly read: Effect.Effect<
-    Omit<Wire.NodeSettings, "restart">,
+    Omit<Wire.NodeSettings, "restart" | "host">,
     SqlError.SqlError,
     SqlClient.SqlClient
   >;
@@ -300,7 +305,7 @@ interface Shape {
     now: number,
   ) => Effect.Effect<
     {
-      readonly result: Omit<Wire.NodeSettings, "restart">;
+      readonly result: Omit<Wire.NodeSettings, "restart" | "host">;
       readonly changed: ReadonlyArray<Name>;
       readonly hotUpdates: ReadonlyArray<Effect.Effect<void>>;
     },
@@ -407,9 +412,14 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
             ),
           );
   const live = yield* Ref.make(settings);
+  // What `pendingRestart` measures against: `boot`, until the fake node restarts in place.
+  let running = boot;
   yield* level.set(logLevelOf(settings.logLevel));
 
-  const viewOf = (saved: Settings, revision: number): Omit<Wire.NodeSettings, "restart"> => ({
+  const viewOf = (
+    saved: Settings,
+    revision: number,
+  ): Omit<Wire.NodeSettings, "restart" | "host"> => ({
     logLevel: saved.logLevel,
     keepSystemBackups: saved.keepSystemBackups,
     nodeName: saved.nodeName,
@@ -418,7 +428,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
     hasOtlpHeaders: saved.otlpHeaders !== null,
     gatewayCpuMillis: saved.gatewayCpuMillis,
     gatewayMemoryMib: saved.gatewayMemoryMib,
-    pendingRestart: pendingOf(boot, saved),
+    pendingRestart: pendingOf(running, saved),
     revision,
   });
 
@@ -505,6 +515,9 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
 
   return NodeSettings.of({
     boot,
+    restartInPlace: Effect.map(Ref.get(live), (saved) => {
+      running = appliedOf(saved);
+    }),
     markApplied,
     current: Ref.get(live),
     keepSystemBackups: Effect.map(Ref.get(live), (saved) => saved.keepSystemBackups),

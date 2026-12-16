@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
-import { answerChecks, json, press, typed, until } from "../test/dom.ts";
+import { answerChecks, delivered, json, press, typed, until } from "../test/dom.ts";
 import { NodeSettingsCard } from "./NodeSettingsCard.tsx";
 
 const SECRET = "s3cr3t-collector-token";
@@ -21,6 +21,7 @@ const SETTINGS: Schemas["NodeSettings"] = {
   gatewayMemoryMib: 1024,
   pendingRestart: [],
   restart: { supported: true, unsupportedReason: null },
+  host: { cpuMillis: 8000, memoryMib: 16_384 },
   revision: 1,
 };
 
@@ -34,15 +35,39 @@ const STATUS: Schemas["SystemUpdateStatus"] = {
   available: null,
 };
 
+interface NodeState {
+  settings: Schemas["NodeSettings"];
+  /** How a restart ends: the record it leaves, and the settings the node then shows. */
+  restarted?: { readonly stage: "done" | "rolled_back"; readonly failure: string | null };
+  status?: Schemas["SystemUpdateStatus"];
+}
+
 /** A node answering the settings routes from `state`, keeping every body it was sent. */
-const node = (state: { settings: Schemas["NodeSettings"] }) => {
+const node = (state: NodeState) => {
   const sent: Array<unknown> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") return answerChecks(request, () => true);
-    if (path === "/v1/system/update") return json(STATUS);
+    if (path === "/v1/readyz") return json({ status: "ready", version: STATUS.version });
+    if (path === "/v1/system/update") return json(state.status ?? STATUS);
     if (path === "/v1/system/restart") {
       sent.push("restart");
+      const ended = state.restarted;
+      if (ended !== undefined) {
+        state.status = {
+          ...STATUS,
+          record: {
+            updateId: "r1",
+            kind: "restart",
+            stage: ended.stage,
+            targetVersion: STATUS.version,
+            failure: ended.failure,
+            updatedAt: "2026-12-16T12:01:00.000Z",
+          },
+        };
+        // The node took its settings on, or came back as it was.
+        if (ended.stage === "done") state.settings = { ...state.settings, pendingRestart: [] };
+      }
       return json({ restartId: "r1", containerId: "c1" }, 202);
     }
     if (path === "/v1/system/settings" && request.method === "PATCH") {
@@ -61,6 +86,19 @@ const node = (state: { settings: Schemas["NodeSettings"] }) => {
   });
   return sent;
 };
+
+/** Opens the restart's confirmation: the button acts once the node said its version and the gate opened. */
+const confirmRestart = async () => {
+  for (let tries = 0; tries < 50 && !shown().includes("Restart alloco?"); tries++) {
+    await until(() => expect(button("Restart alloco").disabled).toBe(false));
+    await press(button("Restart alloco"));
+    await delivered();
+  }
+  expect(shown()).toContain("Restart alloco?");
+};
+
+const hasButton = (name: string) =>
+  [...document.body.querySelectorAll("button")].some((each) => each.textContent?.trim() === name);
 
 const shown = () => document.body.textContent ?? "";
 
@@ -100,16 +138,18 @@ describe("NodeSettingsCard", () => {
   });
 
   it("refuses what it cannot save, sends only the changes, and offers the restart they wait for", async () => {
-    const state = { settings: SETTINGS };
+    const state: NodeState = { settings: SETTINGS };
     const sent = node(state);
     await mount();
     await until(() => expect(shown()).toContain("Applies on restart"));
     expect(button("Save").disabled).toBe(true);
 
-    await typed(input("Gateway memory"), "64");
-    expect(shown()).toContain("Memory must be a whole number from 128 to 65536.");
+    expect(shown()).toContain("This host has 8 cores.");
+    expect(shown()).toContain("This host has 16 GiB.");
+    await typed(input("Gateway memory"), "0.0625");
+    expect(shown()).toContain("Memory must be from 0.125 to 64 GiB.");
     expect(button("Save").disabled).toBe(true);
-    await typed(input("Gateway memory"), "2048");
+    await typed(input("Gateway memory"), "2");
 
     await press(button("Add headers"));
     await typed(input("OTLP headers"), SECRET);
@@ -118,6 +158,7 @@ describe("NodeSettingsCard", () => {
     await typed(input("OTLP headers"), `Authorization=Bearer ${SECRET}`);
     await press(button("Save"));
     await until(() => expect(shown()).toContain("Saved, waiting for a restart"));
+    await until(() => expect(button("Restart alloco").disabled).toBe(false));
     expect(sent).toEqual([
       { revision: 1, otlpHeaders: `Authorization=Bearer ${SECRET}`, gatewayMemoryMib: 2048 },
     ]);
@@ -131,10 +172,50 @@ describe("NodeSettingsCard", () => {
     await until(() => expect(sent).toContain("restart"));
   });
 
+  it("says a restart applied the settings, and only that, once it did", async () => {
+    const state: NodeState = {
+      settings: { ...SETTINGS, pendingRestart: ["otlpEndpoint"] },
+      restarted: { stage: "done", failure: null },
+    };
+    node(state);
+    await mount();
+    await confirmRestart();
+    // Only the exporter changes: the gateway keeps serving.
+    await until(() => expect(shown()).toContain("The gateway keeps serving sites."));
+    expect(shown()).not.toContain("drop traffic");
+    await press(button("Restart"));
+    await until(() => expect(shown()).toContain("alloco restarted with its new settings."));
+    await until(() => expect(shown()).not.toContain("Waiting for restart"));
+    expect(hasButton("Restart alloco")).toBe(false);
+
+    // A later save makes that old news, and offers the restart the new change waits for.
+    await typed(input("Gateway memory"), "2");
+    await press(button("Save"));
+    await until(() => expect(shown()).toContain("Saved, waiting for a restart"));
+    expect(shown()).not.toContain("alloco restarted with its new settings.");
+    expect(hasButton("Restart alloco")).toBe(true);
+  });
+
+  it("keeps the restart on offer after a rollback, beside why", async () => {
+    const failure = "check: The restarted node failed to start: its gateway never ran";
+    const state: NodeState = {
+      settings: { ...SETTINGS, gatewayMemoryMib: 128, pendingRestart: ["gatewayMemoryMib"] },
+      restarted: { stage: "rolled_back", failure },
+    };
+    node(state);
+    await mount();
+    await confirmRestart();
+    await press(button("Restart"));
+    await until(() => expect(shown()).toContain("The restarted node did not stay ready"));
+    expect(shown()).toContain(failure);
+    expect(shown()).toContain("Saved, waiting for a restart: gateway memory.");
+    expect(hasButton("Restart alloco")).toBe(true);
+  });
+
   it("removes stored headers only once saved, and says why a node cannot restart itself", async () => {
     const reason =
       "This node was not installed with install.sh (no launch.json), so it cannot restart itself.";
-    const state = {
+    const state: NodeState = {
       settings: {
         ...SETTINGS,
         hasOtlpHeaders: true,
@@ -146,11 +227,7 @@ describe("NodeSettingsCard", () => {
     await mount();
     await until(() => expect(shown()).toContain("Headers stored"));
     expect(shown()).toContain(reason);
-    expect(
-      [...document.body.querySelectorAll("button")].some(
-        (each) => each.textContent?.trim() === "Restart alloco",
-      ),
-    ).toBe(false);
+    expect(hasButton("Restart alloco")).toBe(false);
     await press(button("Remove"));
     expect(shown()).toContain("Headers will be removed");
     await press(button("Save"));

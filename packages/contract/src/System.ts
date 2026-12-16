@@ -455,6 +455,15 @@ export const NodeSettings = Schema.Struct({
       "Saved settings this node does not run with yet: they apply once it restarts (`POST /v1/system/restart`).",
   }),
   restart: NodeRestart,
+  host: Schema.NullOr(
+    Schema.Struct({
+      cpuMillis: Schema.Int.annotate({ description: "CPUs the host has, in thousandths." }),
+      memoryMib: Schema.Int.annotate({ description: "Memory the host has, in MiB." }),
+    }),
+  ).annotate({
+    description:
+      "What the host has in all, as Docker reports it: the most the gateway's limits can use. `null` while Docker does not answer.",
+  }),
   revision: Revision,
 }).annotate({
   identifier: "NodeSettings",

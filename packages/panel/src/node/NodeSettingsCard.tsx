@@ -1,3 +1,4 @@
+import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
@@ -8,6 +9,7 @@ import {
   nodeSettingsQuery,
   type StartedUpdate,
   systemUpdateQuery,
+  type UpdateProgress,
   useRestartSystem,
   useUpdateNodeSettings,
   useUpdateProgress,
@@ -25,13 +27,19 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { ResourceSlider } from "../ui/ResourceSlider.tsx";
+import { stopsAround } from "../ui/sliderStops.ts";
+import { cores } from "../ui/Usage.tsx";
 import {
   type Draft,
   draftOf,
   editOf,
+  GATEWAY_CPU_STOPS,
+  GATEWAY_MEMORY_STOPS,
   type Level,
   listed,
   problemsOf,
+  recreatesGateway,
   SETTING_LABELS,
 } from "./nodeSettingsDraft.ts";
 import { Notice } from "./UpdatesCard.tsx";
@@ -77,6 +85,16 @@ function Label({ text, waiting }: { readonly text: string; readonly waiting: boo
     <span className="inline-flex min-h-5 flex-wrap items-center gap-1.5">
       {text}
       {waiting ? <Badge tone="warning">Waiting for restart</Badge> : null}
+    </span>
+  );
+}
+
+/** A slider's note, marked while its saved value waits for a restart. */
+function Waiting({ waiting, text }: { readonly waiting: boolean; readonly text: string }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {waiting ? <Badge tone="warning">Waiting for restart</Badge> : null}
+      {text}
     </span>
   );
 }
@@ -194,9 +212,12 @@ function HeadersField({
 function SettingsForm({
   settings,
   gate,
+  onSaved,
 }: {
   readonly settings: Settings;
   readonly gate: Capability;
+  /** A save makes how the last restart went old news. */
+  readonly onSaved: () => void;
 }) {
   const save = useUpdateNodeSettings();
   const edit = useEdit(settings, draftOf);
@@ -208,13 +229,24 @@ function SettingsForm({
   const changed = Object.keys(changes).length > 0;
   const disabled = !gate.allowed;
   const waiting = new Set(settings.pendingRestart);
+  const { host } = settings;
+  const hostCores = host === null ? null : host.cpuMillis / 1000;
+  const hostGiB = host === null ? null : host.memoryMib / 1024;
   return (
     <form
       className="flex flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         if (!invalid && changed) {
-          save.mutate({ ...changes, revision: edit.revision }, { onSuccess: edit.restart });
+          save.mutate(
+            { ...changes, revision: edit.revision },
+            {
+              onSuccess: () => {
+                edit.restart();
+                onSaved();
+              },
+            },
+          );
         }
       }}
     >
@@ -275,7 +307,7 @@ function SettingsForm({
         <Section
           wide
           title="Applies on restart"
-          hint="Saved changes wait for a restart of alloco. Restarting recreates the gateway, which drops traffic for a few seconds."
+          hint="Saved changes wait for a restart of alloco. New gateway limits recreate the gateway then, which drops traffic for a few seconds."
         >
           <Field
             label={<Label text="OTLP endpoint" waiting={waiting.has("otlpEndpoint")} />}
@@ -306,40 +338,46 @@ function SettingsForm({
             waiting={waiting.has("otlpHeaders")}
             onChange={(headers) => set({ headers })}
           />
-          <Field
-            label={<Label text="Gateway CPU" waiting={waiting.has("gatewayCpuMillis")} />}
-            hint="In cores, such as 0.5 or 2."
+          <ResourceSlider
+            label="Gateway CPU"
+            unit="cores"
+            stops={stopsAround(GATEWAY_CPU_STOPS, hostCores, draft.gatewayCores)}
+            available={null}
+            value={draft.gatewayCores}
+            disabled={disabled}
             error={problems.gatewayCores ?? null}
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                inputMode="decimal"
-                aria-describedby={hint}
-                aria-invalid={problems.gatewayCores !== undefined}
-                disabled={disabled}
-                value={draft.gatewayCores}
-                onChange={(event) => set({ gatewayCores: event.target.value })}
+            hint={
+              <Waiting
+                waiting={waiting.has("gatewayCpuMillis")}
+                text={
+                  host === null
+                    ? "How much CPU the gateway may use."
+                    : `This host has ${cores(host.cpuMillis / 1000)}.`
+                }
               />
-            )}
-          </Field>
-          <Field
-            label={<Label text="Gateway memory" waiting={waiting.has("gatewayMemoryMib")} />}
-            hint="In MiB."
-            error={problems.gatewayMemoryMib ?? null}
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                inputMode="numeric"
-                aria-describedby={hint}
-                aria-invalid={problems.gatewayMemoryMib !== undefined}
-                disabled={disabled}
-                value={draft.gatewayMemoryMib}
-                onChange={(event) => set({ gatewayMemoryMib: event.target.value })}
+            }
+            onChange={(gatewayCores) => set({ gatewayCores })}
+          />
+          <ResourceSlider
+            label="Gateway memory"
+            unit="GiB"
+            stops={stopsAround(GATEWAY_MEMORY_STOPS, hostGiB, draft.gatewayMemoryGiB)}
+            available={null}
+            value={draft.gatewayMemoryGiB}
+            disabled={disabled}
+            error={problems.gatewayMemoryGiB ?? null}
+            hint={
+              <Waiting
+                waiting={waiting.has("gatewayMemoryMib")}
+                text={
+                  host === null
+                    ? "How much memory the gateway may use."
+                    : `This host has ${Bytes.format(host.memoryMib * Bytes.MiB)}.`
+                }
               />
-            )}
-          </Field>
+            }
+            onChange={(gatewayMemoryGiB) => set({ gatewayMemoryGiB })}
+          />
         </Section>
         <ChangedSince moved={edit.moved} onRestart={edit.restart} />
         <ProblemBanner error={save.error} />
@@ -361,58 +399,84 @@ function SettingsForm({
   );
 }
 
-/** Saved settings that wait for a restart, the restart itself, and how it went. */
-function Restart({ settings }: { readonly settings: Settings }) {
-  const shown = <RestartState settings={settings} />;
-  return <div className="px-4 pt-4 empty:hidden">{shown}</div>;
+/** How a restart went, once it is over, or `null` while it runs. */
+function Outcome({ progress }: { readonly progress: UpdateProgress | undefined }) {
+  switch (progress?.kind ?? "working") {
+    case "working":
+      return null;
+    case "done":
+      return <Notice tone="success">alloco restarted with its new settings.</Notice>;
+    case "rolled_back":
+      return (
+        <Notice tone="danger">
+          The restarted node did not stay ready, so alloco runs as it did before. Its saved settings
+          still wait for a restart.
+          {progress?.kind === "rolled_back" && progress.failure !== null ? (
+            <p className="mt-1">{progress.failure}</p>
+          ) : null}
+        </Notice>
+      );
+    case "interrupted":
+    case "stalled":
+    case "timed_out":
+      return (
+        <Notice tone="warning">
+          <p>The restart has not finished. Read the updater's log on the host.</p>
+          <CopyableValue
+            text="docker logs --tail 50 alloco-updater"
+            what="Updater log command"
+            className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
+          />
+        </Notice>
+      );
+  }
 }
 
-function RestartState({ settings }: { readonly settings: Settings }) {
+/** Saved settings that wait for a restart, the restart itself, and how the last one went. */
+function Restart({
+  settings,
+  started,
+  onStarted,
+}: {
+  readonly settings: Settings;
+  readonly started: StartedUpdate | null;
+  readonly onStarted: (started: StartedUpdate) => void;
+}) {
+  const progress = useUpdateProgress(started).data;
+  const running = started !== null && (progress === undefined || progress.kind === "working");
+  return (
+    <div className="flex flex-col gap-2 px-4 pt-4 empty:hidden">
+      {running ? (
+        <Notice tone="info" busy>
+          {progress?.kind === "working" && progress.label !== ""
+            ? progress.label
+            : "Starting the restart"}
+          … The panel reconnects once alloco answers again.
+        </Notice>
+      ) : (
+        <>
+          {started === null ? null : <Outcome progress={progress} />}
+          <PendingRestart settings={settings} onStarted={onStarted} />
+        </>
+      )}
+    </div>
+  );
+}
+
+function PendingRestart({
+  settings,
+  onStarted,
+}: {
+  readonly settings: Settings;
+  readonly onStarted: (started: StartedUpdate) => void;
+}) {
   const gate = useCapability({ action: "system.update", targets: {} });
   const status = useQuery(systemUpdateQuery);
   const restart = useRestartSystem();
   const [confirming, setConfirming] = useState(false);
-  const [started, setStarted] = useState<StartedUpdate | null>(null);
-  const progress = useUpdateProgress(started).data;
   const version = status.data?.version ?? null;
-  const pending = listed(settings.pendingRestart.map((key) => SETTING_LABELS[key]));
-  if (started !== null) {
-    switch (progress?.kind ?? "working") {
-      case "working":
-        return (
-          <Notice tone="info" busy>
-            {progress?.kind === "working" ? progress.label : "Starting the restart"}… The panel
-            reconnects once alloco answers again.
-          </Notice>
-        );
-      case "done":
-        return <Notice tone="success">alloco restarted with its new settings.</Notice>;
-      case "rolled_back":
-        return (
-          <Notice tone="danger">
-            The restarted node did not stay ready, so alloco runs as it did before. Its saved
-            settings still wait for a restart.
-            {progress?.kind === "rolled_back" && progress.failure !== null ? (
-              <p className="mt-1">{progress.failure}</p>
-            ) : null}
-          </Notice>
-        );
-      case "interrupted":
-      case "stalled":
-      case "timed_out":
-        return (
-          <Notice tone="warning">
-            <p>The restart has not finished. Read the updater's log on the host.</p>
-            <CopyableValue
-              text="docker logs --tail 50 alloco-updater"
-              what="Updater log command"
-              className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
-            />
-          </Notice>
-        );
-    }
-  }
   if (settings.pendingRestart.length === 0) return null;
+  const pending = listed(settings.pendingRestart.map((key) => SETTING_LABELS[key]));
   const busy = status.data?.inProgress === true || status.data?.needsRecovery === true;
   return (
     <>
@@ -456,7 +520,7 @@ function RestartState({ settings }: { readonly settings: Settings }) {
           onConfirm={() =>
             restart.mutate(undefined, {
               onSuccess: (begun) => {
-                setStarted({
+                onStarted({
                   updateId: begun.restartId,
                   kind: "restart",
                   targetVersion: version,
@@ -470,8 +534,11 @@ function RestartState({ settings }: { readonly settings: Settings }) {
         >
           <p>
             alloco stops and starts again with {pending}. The panel and API are unreachable for
-            about 15 to 60 seconds, and the gateway is recreated, so sites drop traffic for a few
-            seconds. Servers keep running.
+            about 15 to 60 seconds.{" "}
+            {recreatesGateway(settings.pendingRestart)
+              ? "The gateway is recreated with its new limits, so sites drop traffic for a few seconds. "
+              : "The gateway keeps serving sites. "}
+            Servers keep running.
           </p>
           <p>If alloco does not stay ready, it comes back as it ran before, on its own.</p>
         </ConfirmDialog>
@@ -484,6 +551,7 @@ function RestartState({ settings }: { readonly settings: Settings }) {
 export function NodeSettingsCard() {
   const gate = useCapability({ action: "node.settings.update", targets: {} });
   const read = useQuery({ ...nodeSettingsQuery, enabled: gate.allowed });
+  const [started, setStarted] = useState<StartedUpdate | null>(null);
   if (!gate.allowed) return null;
   return (
     <Card>
@@ -491,8 +559,8 @@ export function NodeSettingsCard() {
       <Loaded query={read} className="m-4">
         {(settings) => (
           <>
-            <Restart settings={settings} />
-            <SettingsForm settings={settings} gate={gate} />
+            <Restart settings={settings} started={started} onStarted={setStarted} />
+            <SettingsForm settings={settings} gate={gate} onSaved={() => setStarted(null)} />
           </>
         )}
       </Loaded>

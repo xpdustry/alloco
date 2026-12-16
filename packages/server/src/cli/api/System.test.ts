@@ -137,6 +137,7 @@ describe("cli/api node settings", () => {
     gatewayMemoryMib: 1024,
     pendingRestart: [],
     restart: { supported: true, unsupportedReason: null },
+    host: { cpuMillis: 4000, memoryMib: 8192 },
     revision: 4,
   };
 

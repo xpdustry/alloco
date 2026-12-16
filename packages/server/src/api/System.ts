@@ -10,9 +10,11 @@ import { Authorizer } from "#access/Authorizer.ts";
 import { appendNodeHistory, Users } from "#access/Users.ts";
 import * as BuildSettings from "#builds/BuildSettings.ts";
 import * as Registries from "#catalog/Registries.ts";
+import { MiB } from "#gateway/BoundedBody.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
+import * as Readiness from "#lifecycle/Readiness.ts";
 import * as StartSettings from "#lifecycle/StartSettings.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
@@ -40,6 +42,8 @@ export const layer = HttpApiBuilder.group(
     const reconciler = yield* UnitReconciler;
     const registries = yield* Registries.Registries;
     const nodeSettings = yield* NodeSettings;
+    const capacityContext = yield* Effect.context<Effect.Services<typeof Readiness.capacity>>();
+    const hostCapacity = Readiness.capacity.pipe(Effect.provideContext(capacityContext));
 
     const statusFor = Effect.fn("System.status")(function* (principal: Principal) {
       const { value: settings } = yield* authorizer.read(principal, (viewer) =>
@@ -73,8 +77,22 @@ export const layer = HttpApiBuilder.group(
         )
         .pipe(Effect.map(({ value }) => value));
 
-    const withRestart = (settings: Omit<Wire.NodeSettings, "restart">) =>
-      Effect.map(updates.restartable, (restart): Wire.NodeSettings => ({ ...settings, restart }));
+    const withRestart = (settings: Omit<Wire.NodeSettings, "restart" | "host">) =>
+      Effect.zipWith(
+        updates.restartable,
+        hostCapacity,
+        (restart, host): Wire.NodeSettings => ({
+          ...settings,
+          restart,
+          host: Option.getOrNull(
+            Option.map(host, ({ cpuMillis, memoryBytes }) => ({
+              cpuMillis,
+              memoryMib: Math.floor(memoryBytes / MiB),
+            })),
+          ),
+        }),
+        { concurrent: true },
+      );
 
     const nodeSettingsFor = (principal: Principal) =>
       authorizer
