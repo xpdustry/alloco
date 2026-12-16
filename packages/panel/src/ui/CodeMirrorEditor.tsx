@@ -145,7 +145,9 @@ const queryOf = (find: Find) =>
   });
 
 const reveal = (from: number, to = from) =>
-  EditorView.scrollIntoView(EditorSelection.range(from, to), { yMargin: 64 });
+  EditorView.scrollIntoView(EditorSelection.range(from, to), {
+    yMargin: (window.visualViewport?.height ?? window.innerHeight) < 480 ? 4 : 64,
+  });
 
 /** The search a find bar opens on: the selected text, read as literal text, never a pattern. */
 const openedFind = (
@@ -418,6 +420,27 @@ export function CodeMirrorEditor(props: Props) {
     if (parent === null) return;
     return mount(parent);
   }, []);
+
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the current match in view when the phone keyboard resizes the viewport.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!open || !viewport) return;
+    let frame = 0;
+    const resize = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const editor = view.current;
+        const range = editor?.state.selection.main;
+        if (editor && range && !range.empty)
+          editor.dispatch({ effects: reveal(range.from, range.to) });
+      });
+    };
+    viewport.addEventListener("resize", resize);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener("resize", resize);
+    };
+  }, [open]);
 
   const grammar = languageOf(filename);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- switch the grammar of a renamed draft without resetting its undo history. Ignore late loads for old names.

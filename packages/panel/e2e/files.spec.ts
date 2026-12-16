@@ -72,6 +72,10 @@ const exerciseEditor = async (
     await setSimulatedKeyboardHeight(page, 360);
     await waitUntilSettled(page);
     expect((await boxOf(scroller)).height).toBeGreaterThanOrEqual(80);
+    const sticky = await boxOf(bar);
+    const match = await boxOf(page.locator(".cm-searchMatch-selected"));
+    expect(match.y).toBeGreaterThanOrEqual(sticky.y + sticky.height);
+    expect(match.y + match.height).toBeLessThanOrEqual(360);
     await setSimulatedKeyboardHeight(page, null);
   }
   await bar.getByRole("button", { name: "Close", exact: true }).click();
@@ -232,4 +236,27 @@ test("stacks the file path, clears the keyboard for Find, wraps, and discards @p
   await expect(page.getByRole("button", { name: "Hide explorer" })).toBeHidden();
   await expect(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
   await exerciseEditor(page, 320, { checkReload: false, checkKeyboard: true });
+});
+
+test("keeps Hide explorer reachable with all three filters in a narrow split view", async ({
+  page,
+  node,
+}) => {
+  await page.setViewportSize({ width: 680, height: 840 });
+  await page.route("**/managed-files", (route) =>
+    route.fulfill({ json: { files: [{ target: "/data/managed.yaml" }] } }),
+  );
+  await page.route("**/key-patches", (route) =>
+    route.fulfill({
+      json: {
+        patches: [{ target: "/data/patched.yaml", entries: [{ key: "port", value: "80" }] }],
+      },
+    }),
+  );
+  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
+  await page.getByRole("button", { name: "Pin file", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Show only /u })).toHaveCount(3);
+  await waitUntilSettled(page);
+  await page.getByRole("button", { name: "Hide explorer" }).click();
+  await expect(page.getByRole("button", { name: "Show explorer" })).toBeVisible();
 });
