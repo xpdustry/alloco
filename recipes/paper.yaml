@@ -6,7 +6,13 @@ description: Paper, a high-performance Minecraft Java Edition server.
 runtime:
   image: eclipse-temurin:25-jre
   user: { uid: 1000, gid: 1000 }
-  cmd: [java, -XX:MaxRAMPercentage=75.0, -Dterminal.jline=false, -jar, paper.jar, --nogui]
+  cmd:
+    - java
+    - -XX:MaxRAMPercentage=75.0
+    - -Dterminal.jline=false
+    - -jar
+    - paper.jar
+    - --nogui
   workingDir: /data
   console: true
   stopGraceSeconds: 60
@@ -28,13 +34,12 @@ variables:
 keyPatches:
   - target: /data/server.properties
     format: properties
-    entries: [{ key: server-port, value: 25565 }]
-readiness:
-  doneLine: ")! For help, type"
-  timeoutMs: 300000
+    entries:
+      - { key: server-port, value: 25565 }
+readiness: { doneLine: ")! For help, type", timeoutMs: 300000 }
 lifecycle:
   save: { command: save-all flush, doneLine: Saved the game }
-  stop: [stop]
+  stop: [ stop ]
 wipe:
   - { volume: data, path: paper.jar }
   - { volume: data, path: libraries }

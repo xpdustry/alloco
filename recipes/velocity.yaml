@@ -5,14 +5,11 @@
 # the proxy (paper-global.yml, proxies.velocity.secret). An update fetches the latest 4.x build.
 slug: velocity
 name: Velocity
-description: >-
-  Publish only the Velocity 4 proxy. Keep Paper servers private and list them in velocity.toml.
-  On each Paper server, set the forwarding secret in paper-global.yml and online-mode=false
-  in server.properties.
+description: Publish only the Velocity 4 proxy. Keep Paper servers private and list them in velocity.toml. On each Paper server, set the forwarding secret in paper-global.yml and online-mode=false in server.properties.
 runtime:
   image: eclipse-temurin:25-jre
   user: { uid: 1000, gid: 1000 }
-  cmd: [java, -XX:MaxRAMPercentage=75.0, -jar, velocity.jar]
+  cmd: [ java, -XX:MaxRAMPercentage=75.0, -jar, velocity.jar ]
   workingDir: /server
   console: true
   stopGraceSeconds: 30
@@ -27,10 +24,12 @@ variables:
     secret: true
     generate: { length: 48 }
 managedFiles:
-  - { target: /server/forwarding.secret, content: "{{FORWARDING_SECRET}}", templated: true }
-readiness: { type: console, doneLine: "Done (", timeoutSeconds: 300 }
+  - target: /server/forwarding.secret
+    content: "{{FORWARDING_SECRET}}"
+    templated: true
+readiness: { type: console, doneLine: Done (, timeoutSeconds: 300 }
 lifecycle:
-  stop: [end]
+  stop: [ end ]
 wipe:
   - { volume: server, path: velocity.jar }
 install:

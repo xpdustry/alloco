@@ -3,26 +3,28 @@
 # another number than its own 8888. It saves every 5 minutes and when the last player leaves;
 # a stop saves nothing, so stopping with players on loses up to 5 minutes. An update fetches the
 # latest release from Steam.
+#
+# ipv4Only: the game listens on IPv4 only. With IPv6 off inside, players over IPv6 still reach it,
+# through a proxy on the node, and the game sees the node's address for them. Those players come in
+# through the node's own firewall, so it must let 7777 and 8888 in over IPv6 (UFW, for one, does not
+# by default). Players over IPv4 are not affected.
+#
+# Saves and settings go under HOME, /data.
+#
+# start.sh runs the game itself, not FactoryServer.sh: its shell would keep the stop signal from the
+# game.
 slug: satisfactory
 name: Satisfactory
-description: >-
-  Claim the server immediately in Satisfactory's Server Manager. Anyone who connects first can
-  claim it. Allow 8 GiB of memory, or at least 12 GiB for large factories. Stopping the server
-  while players are online can cost them up to 5 minutes of progress.
-architectures: [amd64]
+description: Claim the server immediately in Satisfactory's Server Manager. Anyone who connects first can claim it. Allow 8 GiB of memory, or at least 12 GiB for large factories. Stopping the server while players are online can cost them up to 5 minutes of progress.
+architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl
   user: { uid: 1000, gid: 1000 }
-  cmd: [/data/start.sh]
+  cmd: [ /data/start.sh ]
   workingDir: /data/server
   stopSignal: SIGINT
   stopGraceSeconds: 120
-  # The game listens on IPv4 only: with IPv6 off inside, players over IPv6 still reach it, through
-  # a proxy on the node, and the game sees the node's address for them. Those players come in
-  # through the node's own firewall, so it must let 7777 and 8888 in over IPv6 (UFW, for one,
-  # does not by default). Players over IPv4 are not affected.
   ipv4Only: true
-  # Saves and settings go under HOME.
   env: { HOME: /data }
 limits: { cpuMillis: 2000, memoryMiB: 8192 }
 ports:
@@ -32,7 +34,6 @@ ports:
 volumes:
   - { name: data, target: /data, sizeGiB: 20 }
 managedFiles:
-  # Runs the game itself, not FactoryServer.sh: its shell would keep the stop signal from the game.
   - target: /data/start.sh
     executable: true
     templated: true
@@ -40,7 +41,6 @@ managedFiles:
       #!/bin/sh
       exec /data/server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame \
         -Port=7777 -ReliablePort=8888 -ExternalReliablePort={{ALLOCO_PORT_RELIABLE}}
-# The HTTPS API on 7777 answers once players can connect.
 readiness: { type: tcp, port: 7777, timeoutSeconds: 600 }
 wipe:
   - { volume: data, path: server }

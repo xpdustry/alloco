@@ -9,6 +9,7 @@ import {
   draftOf,
   edited,
   fitsAt,
+  headerOf,
   isLineCommand,
   keptOf,
   lineOf,
@@ -67,6 +68,11 @@ describe("every recipe alloco ships", () => {
     expect(shipped.length).toBeGreaterThanOrEqual(9);
   });
 
+  it.each(shipped)("%s is written exactly as a form edit writes it", (file) => {
+    const text = read(file);
+    expect(yamlOf(draftOf(text).root, headerOf(text))).toBe(text);
+  });
+
   it.each(files)("%s changes one line for one edit", (file) => {
     const text = read(file);
     const draft = draftOf(text);
@@ -76,6 +82,12 @@ describe("every recipe alloco ships", () => {
       ...draft.root,
       runtime: { ...mapAt(draft.root, ["runtime"]), stopGraceSeconds: 42 },
     });
+    if (!shipped.includes(file)) return;
+    const before = text.split("\n");
+    const after = next.text.split("\n");
+    expect(after.filter((line, index) => line !== before[index])).toEqual([
+      "  stopGraceSeconds: 42",
+    ]);
   });
 
   it.each(files)("%s has no hint against a field it holds", (file) => {
