@@ -335,10 +335,115 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     said("Resolved a stuck operation", "", "recover", "plain", text(detail["decision"])),
 };
 
+export type Wording = Pick<Reading, "before" | "after" | "beforeLocal" | "local">;
+
+/** How a group of the same entries reads, `count` being "14" or "14+". */
+export interface Plural {
+  readonly wording: (count: string, detail: Detail) => Wording;
+  /** Detail that may differ between the entries of one group; all else is the same. */
+  readonly varies?: ReadonlyArray<string>;
+}
+
+/** The same thing done again: the singular sentence, then how many times. */
+export const times = (wording: (detail: Detail) => Wording): Plural => ({
+  wording: (count, detail) => {
+    const once = wording(detail);
+    const after = [`${count} times`, once.after].filter((part) => part !== "").join(" ");
+    return { ...once, after };
+  },
+});
+
+/**
+ * Which verbs may group, and how a group of them reads. Only what an agent repeats without an
+ * operation, whose outcome history does not know: failures, operations and changes to people
+ * or places stay one line each.
+ */
+const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
+  "unit.created": null,
+  "unit.start": times(() => ({
+    before: "Requested start of",
+    beforeLocal: "Requested start",
+    after: "",
+  })),
+  "unit.start.now": times(() => ({
+    before: "Requested start of",
+    beforeLocal: "Requested start",
+    after: "without waiting for dependencies",
+  })),
+  "unit.start.waitTimedOut": null,
+  "unit.start.failed": null,
+  "unit.ready.timedOut": null,
+  "unit.stop": times(() => ({
+    before: "Requested stop of",
+    beforeLocal: "Requested stop",
+    after: "",
+  })),
+  "unit.stopped.outside": null,
+  "unit.restarted.outside": null,
+  "unit.restarted.applied": null,
+  "unit.stopped.drift": null,
+  "unit.halted": null,
+  "unit.exited.unknown": null,
+  "unit.stopped.diskLimit": null,
+  "unit.exec": {
+    // Each is its own command: what ran (in each entry's note), where, how long and with what.
+    varies: ["program", "args", "workdir", "timeoutMs", "envKeys"],
+    wording: (count) => ({
+      before: `Ran ${count} commands in`,
+      beforeLocal: `Ran ${count} commands`,
+      after: "",
+    }),
+  },
+  "unit.forward": times((detail) => {
+    const port = typeof detail["port"] === "number" ? `port ${detail["port"]}` : "a port";
+    return { before: `Forwarded ${port} of`, beforeLocal: `Forwarded ${port}`, after: "" };
+  }),
+  "unit.redeploy": null,
+  "project.created": null,
+  "project.renamed": null,
+  "project.deleted": null,
+  "domain.zone.proven": null,
+  "domain.zone.revoked": null,
+  "domain.verified.manually": null,
+  "domain.verified.approved": null,
+  "domain.approved.changed": null,
+  "domain.settings.changed": null,
+  "domain.routing.changed": null,
+  "access.invite.created": null,
+  "access.invite.accepted": null,
+  "access.invite.withdrawn": null,
+  "access.member.granted": null,
+  "access.member.updated": null,
+  "access.member.removed": null,
+  "access.role.created": null,
+  "access.role.updated": null,
+  "access.role.deleted": null,
+  "access.token.created": null,
+  "access.token.updated": null,
+  "access.token.revoked": null,
+  "person.created": null,
+  "person.updated": null,
+  "person.passwordReset": null,
+  "person.signedOut": null,
+  "system.backup.created": null,
+  "system.backup.deleted": null,
+  "system.update.started": null,
+  "system.restore.credentialsRevoked": null,
+  "secret.revealed": times((detail) => ({
+    before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),
+    after: "",
+  })),
+  "volume.export": null,
+  "volume.import": null,
+  "operation.recovered": null,
+};
+
 /** Rows filed by an older or newer node may hold verbs this panel has no reading for. */
 const isKnown = (verb: string): verb is HistoryVerbs.Verb => Object.hasOwn(READINGS, verb);
 
 export const KNOWN_VERBS: ReadonlyArray<string> = Object.keys(READINGS);
+
+export const pluralOf = (verb: string): Plural | null => (isKnown(verb) ? PLURALS[verb] : null);
 
 export const readVerb = (verb: string, detail: Detail): Reading =>
   isKnown(verb)

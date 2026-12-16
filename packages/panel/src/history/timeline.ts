@@ -1,5 +1,5 @@
 import type { Schemas } from "../api/client.ts";
-import { readVerb, type Reading } from "./verbs.ts";
+import { pluralOf, readVerb, times, type Plural, type Reading } from "./verbs.ts";
 
 type Entry = Schemas["HistoryEntry"];
 type Action = "restart" | "setup" | "redeploy" | "backup" | "restore" | "export";
@@ -96,6 +96,157 @@ export const summarize = (entries: ReadonlyArray<Entry>): ReadonlyArray<EventRow
     rows.push(entry);
   }
   return rows;
+};
+
+/**
+ * Whether two rows read the same. History never changes an entry once filed, but a refresh
+ * hands each back as a new object, and the summary may fold more into one as pages load.
+ */
+export const sameRow = (a: EventRow, b: EventRow) =>
+  a === b ||
+  (a.id === b.id &&
+    a.verb === b.verb &&
+    a.summary === b.summary &&
+    a.actor === b.actor &&
+    a.failure?.id === b.failure?.id);
+
+/** Repeated actions of one agent, newest first. */
+export interface Group {
+  readonly kind: "group";
+  readonly entries: readonly [EventRow, ...ReadonlyArray<EventRow>];
+  /** The next page may hold more of it. */
+  readonly more: boolean;
+}
+export type Item = EventRow | Group;
+
+export const isGroup = (item: Item): item is Group => "kind" in item;
+
+const GAP_MS = 5 * 60_000;
+
+const SUMMARY_PLURALS: Readonly<Record<Action, Plural | null>> = {
+  restart: times(() => ({
+    before: "Requested restart of",
+    beforeLocal: "Requested restart",
+    after: "",
+  })),
+  setup: null,
+  redeploy: null,
+  backup: null,
+  restore: null,
+  export: null,
+};
+
+const groupPlural = (row: EventRow) => {
+  if (row.failure !== undefined) return null;
+  return row.summary === undefined ? pluralOf(row.verb) : SUMMARY_PLURALS[row.summary];
+};
+
+/** Never a person's action, an operation (history does not know how it ended) or a failure. */
+const repeatable = (row: EventRow) =>
+  row.actor.startsWith("token:") && row.operationId === null && groupPlural(row) !== null;
+
+const targetOf = (row: Entry) => row.unitId ?? row.projectId ?? row.organisationId ?? "node";
+
+/** Entries are the same when all they hold is, but for what their verb lets vary. */
+const sameness = (row: EventRow) => {
+  const varies = new Set(groupPlural(row)?.varies);
+  const detail = Object.keys(row.detail)
+    .filter((key) => !varies.has(key))
+    .toSorted()
+    .map((key) => [key, row.detail[key]]);
+  const place = [row.unitId, row.projectId, row.organisationId];
+  return JSON.stringify([row.actor, row.summary ?? row.verb, place, detail]);
+};
+
+// A start at the page's edge may still fold with a stop on the next page (`nearby`).
+const FOLD_MS = 660_000;
+
+/**
+ * Collapse what an agent repeats: the same entry, each within five minutes of the one after it,
+ * and nothing else on that place in between. Other places may interleave; the group sits where
+ * its newest entry would. `edge` is when the oldest entry loaded was filed, while the next page
+ * may hold more: the oldest group then says "+" if that page could add to it.
+ */
+export const collapse = (
+  rows: ReadonlyArray<EventRow>,
+  edge: string | null,
+): ReadonlyArray<Item> => {
+  interface Run {
+    readonly action: string;
+    readonly target: string;
+    readonly entries: [EventRow, ...Array<EventRow>];
+    oldest: EventRow;
+  }
+  const items: Array<EventRow | Run> = [];
+  const runs = new Map<string, Run>();
+  // The action, or the ID of the entry, seen last (so far the oldest) on each place,
+  // with that row and what was last before it.
+  const last = new Map<string, string>();
+  const oldest = new Map<string, EventRow>();
+  const prior = new Map<string, string | undefined>();
+  for (const row of rows) {
+    const target = targetOf(row);
+    prior.set(target, last.get(target));
+    oldest.set(target, row);
+    if (!repeatable(row)) {
+      items.push(row);
+      last.set(target, row.id);
+      continue;
+    }
+    const action = sameness(row);
+    const run = runs.get(action);
+    const gap = run === undefined ? -1 : Date.parse(run.oldest.at) - Date.parse(row.at);
+    if (run !== undefined && last.get(target) === action && gap >= 0 && gap <= GAP_MS) {
+      run.entries.push(row);
+      run.oldest = row;
+    } else {
+      const fresh: Run = { action, target, entries: [row], oldest: row };
+      runs.set(action, fresh);
+      items.push(fresh);
+    }
+    last.set(target, action);
+  }
+  const unsettled = (row: EventRow | undefined): row is EventRow =>
+    edge !== null &&
+    row?.verb === "unit.start" &&
+    row.summary === undefined &&
+    Date.parse(row.at) - Date.parse(edge) <= FOLD_MS;
+  const near = (run: Run, at: string) => Date.parse(run.oldest.at) - Date.parse(at) <= GAP_MS;
+  const continues = (run: Run) => {
+    if (edge === null || runs.get(run.action) !== run) return false;
+    if (last.get(run.target) === run.action) return near(run, edge);
+    // Only a start by the same agent may turn into another of its restarts.
+    const start = oldest.get(run.target);
+    const [newest] = run.entries;
+    return (
+      unsettled(start) &&
+      newest.summary === "restart" &&
+      start.actor === newest.actor &&
+      prior.get(run.target) === run.action &&
+      near(run, start.at)
+    );
+  };
+  return items.map((item) => {
+    if (!("action" in item)) return item;
+    if (item.entries.length === 1) return item.entries[0];
+    return { kind: "group", entries: item.entries, more: continues(item) };
+  });
+};
+
+/** A group's sentence, with how many it holds: "Ran 14+ commands in". */
+export const groupReading = (group: Group): Reading => {
+  const [newest] = group.entries;
+  const reading = readingOf(newest);
+  const plural = groupPlural(newest);
+  if (plural === null) return reading;
+  const count = `${group.entries.length}${group.more ? "+" : ""}`;
+  // Only the wording: what differs between them stays in each entry's note.
+  return {
+    glyph: reading.glyph,
+    tone: reading.tone,
+    note: null,
+    ...plural.wording(count, newest.detail),
+  };
 };
 
 // A start is journalled on admission. Only a separate event proves a failure,

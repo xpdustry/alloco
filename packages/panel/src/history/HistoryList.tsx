@@ -16,7 +16,7 @@ import type { Option, Options } from "../ui/options.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Feed, type UnitNames } from "./Feed.tsx";
-import { summarize } from "./timeline.ts";
+import { collapse, summarize } from "./timeline.ts";
 
 type ExtraLabel = "Runs" | "Operations";
 
@@ -163,6 +163,9 @@ function Events({
       <Loaded query={history} className="m-3">
         {(data) => {
           const entries = data.pages.flatMap((page) => page.entries);
+          const rows = filters.group ? summarize(entries) : entries;
+          // When the oldest entry loaded was filed, while the next page may add to a group.
+          const edge = history.hasNextPage ? (entries.at(-1)?.at ?? null) : null;
           if (entries.length === 0)
             return filtered ? (
               <EmptyState
@@ -180,7 +183,8 @@ function Events({
           return (
             <div className="p-3 max-md:px-4 @sm:p-4">
               <Feed
-                entries={filters.group ? summarize(entries) : entries}
+                // A search shows its hits, none of them inside a closed group.
+                entries={filters.group && search === "" ? collapse(rows, edge) : rows}
                 units={units}
                 expand
                 {...(here === undefined ? {} : { here })}
