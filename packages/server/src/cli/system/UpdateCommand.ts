@@ -4,13 +4,19 @@ import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Stdio from "effect/Stdio";
+import * as Stream from "effect/Stream";
 
+import * as Engine from "#engine/Engine.ts";
 import { SelfContainers } from "#engine/SelfContainers.ts";
 import * as SelfContainersLayer from "#engine/SelfContainers.ts";
 import * as Host from "#host/Host.ts";
 import * as Logger from "#observability/Logger.ts";
+import { shellQuote } from "#system/InstallSettings.ts";
 import * as Manifest from "#system/Manifest.ts";
 import * as ResumeCommand from "#system/ResumeCommand.ts";
+import * as ShortenIds from "#system/ShortenIds.ts";
+import { readSettings } from "#system/UpdateParts.ts";
 import * as Updater from "#system/Updater.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 
@@ -173,6 +179,12 @@ export type Platform = (
 const live: Platform = (socketPath) =>
   Layer.mergeAll(Host.layer(), SelfContainersLayer.layer({ socketPath }), Logger.layer);
 
+/** The engine `shorten-ids` stops and removes the servers with. */
+export type Engines = (installation: string, socketPath: string) => Layer.Layer<Engine.Engine>;
+
+const liveEngine: Engines = (installation, socketPath) =>
+  Engine.layer({ installation, socketPath });
+
 const report = Effect.fn("UpdateCommand.report")(function* (
   json: JsonSetting,
   record: UpdateRecord.UpdateRecord,
@@ -266,10 +278,108 @@ const showStatus = Effect.fn("UpdateCommand.showStatus")(function* (
   yield* print(json, record, (shown) => describe(shown, resume));
 });
 
+const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+
+const changes = (plan: ShortenIds.Plan) =>
+  `${plural(plan.organisations, "organisation")}, ${plural(plan.projects, "project")} and ${plural(plan.servers, "server")}`;
+
+/** The way back to the copy, as commands the host runs as they are: it may hold no `alloco`. */
+const goBack = (
+  args: { readonly container: string; readonly dataDir: string },
+  settings: { readonly env: Readonly<Record<string, string>>; readonly usernsMode?: string },
+  copy: ShortenIds.Copy,
+) => {
+  const node = shellQuote(args.container);
+  const ours = (kind: string) =>
+    `--filter label=alloco.installation=${copy.installation} --filter label=alloco.kind=${kind}`;
+  const userns =
+    settings.usernsMode === undefined ? "" : ` --userns ${shellQuote(settings.usernsMode)}`;
+  const volumes = settings.env["ALLOCO_VOLUMES_DIR"] ?? "/srv/alloco/volumes";
+  return [
+    `copy of the database: ${copy.dir}/${copy.backup}.db. To go back to it and its long IDs, once alloco runs again:`,
+    "  stop every server that runs in the panel, so each saves and stops its own way; then",
+    `  docker stop ${node}`,
+    `  docker ps -aq ${ours("server")} | xargs -r docker rm -f`,
+    `  docker network ls -q ${ours("project-network")} | xargs -r docker network rm`,
+    `  docker run --rm${userns} --volumes-from ${node} ${shellQuote(copy.image)} alloco recover restore-db --data-dir ${shellQuote(args.dataDir)} --backups-dir ${shellQuote(copy.dir)} --volumes-dir ${shellQuote(volumes)} --backup ${copy.backup}`,
+    `  docker update --restart ${copy.policy} ${node} && docker start ${node}`,
+    "  The servers that ran start again. Going back deletes the run logs kept until then, and loses what changed since the copy.",
+  ];
+};
+
+const startAgain = (container: string, policy: string) =>
+  `docker update --restart ${policy} ${shellQuote(container)} && docker start ${shellQuote(container)}`;
+
+const leftLines = (container: string) => ({
+  parked: () =>
+    "The IDs are shortened, but folders are still to move: alloco stays stopped until this runs again.",
+  started: () => "The IDs were not changed. alloco runs again, and starts the servers that ran.",
+  stopped: (policy: string) =>
+    `The IDs were not changed, and alloco could not be started: ${startAgain(container, policy)}`,
+  unstarted: (policy: string) =>
+    `The IDs are shortened and every folder moved, but alloco could not be started as it was: ${startAgain(container, policy)}`,
+});
+
+const OUTCOMES: Record<
+  ShortenIds.Outcome,
+  (done: ShortenIds.Shortened, container: string) => string
+> = {
+  nothing: () => "no long IDs to shorten",
+  declined: () => "nothing was changed",
+  moved: (_, container) => `finished the moves of the last run; ${container} runs again`,
+  shortened: (done, container) => `shortened ${changes(done)}; ${container} starts them again`,
+};
+
+const confirmed = Effect.fn("UpdateCommand.confirmed")(
+  function* (plan: ShortenIds.Plan, yes: boolean) {
+    yield* Console.error(
+      `${changes(plan)} get short IDs. alloco stops, every server stops its own way, and those that ran start again with alloco.`,
+    );
+    if (yes) return true;
+    yield* Console.error("Type yes to go on:");
+    const stdio = yield* Stdio.Stdio;
+    const answer = yield* stdio.stdin.pipe(Stream.decodeText, Stream.splitLines, Stream.runHead);
+    return Option.getOrElse(answer, () => "").trim() === "yes";
+  },
+  Effect.orElseSucceed(() => false),
+);
+
+const shortenIds = Effect.fn("UpdateCommand.shortenIds")(function* (
+  json: JsonSetting,
+  args: { readonly dataDir: string; readonly container: string; readonly yes: boolean },
+  platform: Platform,
+  engines: Engines,
+  init: InitCommand,
+) {
+  yield* refuseInsideNode(init, "alloco update shorten-ids");
+  const settings = yield* readSettings(`${args.dataDir}/launch.json`);
+  const socket = settings.env["ALLOCO_DOCKER_SOCKET"] ?? "/var/run/docker.sock";
+  const stdio = yield* Stdio.Stdio;
+  const left = leftLines(args.container);
+  const done = yield* ShortenIds.run({
+    dataDir: args.dataDir,
+    container: args.container,
+    engine: (installation) => engines(installation, socket),
+    confirm: (plan) => confirmed(plan, args.yes).pipe(Effect.provideService(Stdio.Stdio, stdio)),
+    copied: (copy) =>
+      Effect.forEach(goBack(args, settings, copy), (line) => Console.error(line), {
+        concurrency: 1,
+        discard: true,
+      }),
+    left: (where, policy) => Console.error(left[where](policy)),
+  }).pipe(
+    // Logs go to stderr: stdout holds the result alone, which --json keeps one object.
+    // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the socket is the node's own.
+    Effect.provide(Layer.provideMerge(Logger.stderrLayer, platform(socket))),
+  );
+  yield* print(json, done, (shown) => [OUTCOMES[shown.outcome](shown, args.container)]);
+});
+
 export const updateCommand = (
   json: JsonSetting,
   platform: Platform = live,
   init: InitCommand = liveInit,
+  engines: Engines = liveEngine,
 ) =>
   Command.make("update").pipe(
     Command.withDescription("Update the node to a new image version offline"),
@@ -300,5 +410,25 @@ export const updateCommand = (
           Effect.provide(Host.layer()),
         ),
       ).pipe(Command.withDescription("Show the current or last recorded update from update.json")),
+      Command.make(
+        "shorten-ids",
+        {
+          dataDir,
+          container: runFlags.container,
+          yes: Flag.Boolean("yes").pipe(
+            Flag.withDescription("Do not ask before stopping alloco and its servers"),
+            Flag.withDefault(false),
+          ),
+        },
+        (args) =>
+          shortenIds(json, args, platform, engines, init).pipe(
+            // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: the host is this machine's.
+            Effect.provide(Host.layer()),
+          ),
+      ).pipe(
+        Command.withDescription(
+          "Give organisations, projects and servers made before short IDs short ones, once (run with --volumes-from the node)",
+        ),
+      ),
     ]),
   );

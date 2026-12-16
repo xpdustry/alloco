@@ -21,7 +21,7 @@ import * as Multiplexed from "./Multiplexed.ts";
 import { ContainerId } from "./Objects.ts";
 import { Progress } from "./Wire.ts";
 
-export type RestartPolicy = "always" | "no";
+export type RestartPolicy = "always" | "unless-stopped" | "on-failure" | "no";
 
 /** A bind mount whose host source must already exist: Docker refuses to start the container rather than make an empty directory there. */
 export interface BindMount {

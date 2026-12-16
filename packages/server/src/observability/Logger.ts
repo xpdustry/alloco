@@ -110,6 +110,12 @@ const service = Layer.effect(Logger, make);
 
 export const layer = Layer.merge(service, EffectLogger.layer([json]));
 
+/** For a command whose stdout holds its result alone. */
+export const stderrLayer = Layer.merge(
+  service,
+  EffectLogger.layer([EffectLogger.withConsoleError(line)]),
+);
+
 /** Writes every log line to both stdout and `keep` (used by `host/LogFile.ts` so `alloco recover logs` works independently of Docker). */
 export const keepingLayer = (keep: (line: string, at: number) => void) => {
   const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
