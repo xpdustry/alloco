@@ -672,6 +672,13 @@ test("aligns budget controls, centres ticks, preserves Unlimited precision, and 
       await viewport.evaluate((el) => {
         el.scrollTop = 0;
       });
+      // Finish the reset before listening for the swipe's scrollend.
+      await waitUntilSettled(page);
+      const scrolled = await viewport.evaluateHandle((el) => ({
+        done: new Promise<void>((resolve) =>
+          el.addEventListener("scrollend", () => resolve(), { once: true }),
+        ),
+      }));
       const box = await boxOf(slider);
       const sx = box.x + box.width * 0.25;
       const sy = box.y + box.height / 2;
@@ -681,10 +688,13 @@ test("aligns budget controls, centres ticks, preserves Unlimited precision, and 
       else await touch("touchMove", sx + 10, sy - 8);
       for (const up of [25, 40, 55, 70]) await touch("touchMove", sx + 12, sy - up);
       await touch("touchEnd");
+      await scrolled.evaluate(({ done }) => done);
       await expect.poll(() => viewport.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
       if (value === "Unlimited") await expect(toggle).toBeChecked();
       else await expect(cpu).toHaveValue(value);
     }
+    // A fling can leave the rail behind the sticky header.
+    await slider.evaluate((el) => el.scrollIntoView({ block: "center", behavior: "instant" }));
     const rail = await boxOf(slider);
     await page.touchscreen.tap(rail.x + 8, rail.y + rail.height / 2);
     await expect(toggle).toBeChecked();
