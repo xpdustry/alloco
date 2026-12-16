@@ -191,7 +191,7 @@ function ProjectHeader({
       project={{ id: project.id, look }}
       className="shrink-0 border-b md:rounded-xl md:border-0 md:ring-1 md:ring-foreground/10"
     >
-      <header className="flex min-h-20 items-center gap-2 px-3 py-3 max-md:pt-safe-3 md:gap-3 md:px-5">
+      <header className="flex min-h-20 items-center gap-2 px-3 py-3 max-md:pt-safe-3 md:gap-3 md:px-6 md:py-4">
         {mobile ? (
           <Link to={paths.home(org)} aria-label="Back to Fleet" className={GLASS}>
             <ChevronLeft aria-hidden className="size-5" />
@@ -353,7 +353,7 @@ function ProjectView({
   return (
     <div
       data-panel-page=""
-      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col md:page-gap-3 md:px-6 md:pt-4 md:pb-12"
+      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col md:page-gap-3 md:px-6 md:pt-6 md:pb-12"
     >
       <ProjectHeader
         org={org}

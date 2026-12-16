@@ -13,6 +13,7 @@ import {
 import { ProblemError } from "../api/problem.ts";
 import { useEdit } from "../api/seen.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
+import { type Brand, BrandIcon, brandTitle } from "../ui/BrandIcons.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
@@ -26,6 +27,7 @@ import { Menu } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { brandOf, PROVIDER_BRANDS } from "./brands.ts";
 import { FormDialog } from "./FormDialog.tsx";
 import {
   blankDraft,
@@ -63,7 +65,6 @@ interface KindCopy {
   readonly description: string;
   readonly address: { readonly label: string; readonly hint: string; readonly placeholder: string };
   readonly secret: { readonly label: string; readonly create: string; readonly keep: string };
-  readonly sealed: string;
   readonly missing: string;
   readonly addSecret: string;
   readonly removed: string;
@@ -84,7 +85,6 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       keep: "Leave blank to keep the current token.",
       create: "Grant Zone Read and DNS Edit for this zone. Alloco checks the token when you save.",
     },
-    sealed: "Token stored",
     missing: "Missing token. alloco cannot manage DNS for this zone.",
     addSecret: "Add token",
     removed:
@@ -105,7 +105,6 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       create:
         "Use a read-only token. If the host needs a username, enter username:token. For GitLab use oauth2:token.",
     },
-    sealed: "Token stored",
     missing: "Missing token. Builds cannot fetch private repositories.",
     addSecret: "Add token",
     removed:
@@ -125,7 +124,6 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       keep: "Leave blank to keep the current secret key.",
       create: "Use the secret paired with the access key ID.",
     },
-    sealed: "Secret key stored",
     missing: "Missing secret key. Backups cannot reach this store.",
     addSecret: "Add secret key",
     removed:
@@ -144,7 +142,6 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       keep: "Leave blank to keep the current token.",
       create: "Use a read-only token with permission to pull images.",
     },
-    sealed: "Token stored",
     missing: "Missing token. Private images from this registry cannot be pulled.",
     addSecret: "Add token",
     removed:
@@ -161,7 +158,6 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       create:
         "In Discord, open the channel's settings, then Integrations › Webhooks › Copy Webhook URL. Only its ID is shown after saving.",
     },
-    sealed: "URL stored",
     missing: "Missing webhook URL. Nothing is posted.",
     addSecret: "Add webhook URL",
     removed:
@@ -574,6 +570,11 @@ function DiscordStatus({
   );
 }
 
+/** The service's own mark where it has one, else the kind's icon. */
+function KindMark({ kind, brand }: { readonly kind: Kind; readonly brand: Brand | null }) {
+  return brand === null ? <Icon name={KIND_ICONS[kind]} /> : <BrandIcon brand={brand} />;
+}
+
 function IntegrationItem({
   org,
   integration,
@@ -588,6 +589,11 @@ function IntegrationItem({
   readonly onRemove: () => void;
 }) {
   const refused = { disabled: !gate.allowed, reason: gate.reason };
+  const brand = brandOf(integration.kind, integration.address);
+  const kind =
+    brand === null || brand === integration.kind
+      ? KIND_LABELS[integration.kind]
+      : `${KIND_LABELS[integration.kind]}, ${brandTitle(brand)}`;
   return (
     <li
       className={cn(
@@ -595,15 +601,18 @@ function IntegrationItem({
         (!integration.hasCredential || integration.discord?.stopped === true) && "bg-warning/6",
       )}
     >
-      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground">
-        <Icon name={KIND_ICONS[integration.kind]} />
-      </span>
+      <Tooltip content={kind}>
+        <span
+          role="img"
+          aria-label={kind}
+          className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground [&_svg]:size-4.5"
+        >
+          <KindMark kind={integration.kind} brand={brand} />
+        </span>
+      </Tooltip>
       <div className="min-w-0 flex-1">
         <p className="flex flex-wrap items-center gap-x-2 text-sm font-medium">
           <span className="min-w-0 wrap-anywhere">{integration.name}</span>
-          <span className="text-xs font-normal text-muted-foreground">
-            {KIND_LABELS[integration.kind]}
-          </span>
         </p>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {integration.kind === "discord" ? (
@@ -632,12 +641,6 @@ function IntegrationItem({
               User <CopyableValue text={integration.username} what="Username" />
             </span>
           )}
-          {integration.hasCredential ? (
-            <span className="inline-flex items-center gap-1 text-xs">
-              <Icon name="lock" className="size-3" />
-              {COPY[integration.kind].sealed}
-            </span>
-          ) : null}
           <span className="inline-flex gap-1 text-xs md:hidden">
             Updated <Time at={integration.updatedAt} />
           </span>
@@ -731,7 +734,7 @@ function ProviderButton({
         aria-label={`Add ${provider.name}`}
         aria-description={state?.label}
       >
-        <Icon name={KIND_ICONS[provider.kind]} />
+        <KindMark kind={provider.kind} brand={PROVIDER_BRANDS[provider.kind]} />
         {provider.name}
         {state?.tone === "warn" ? (
           <Icon name="alert" className="ml-auto text-warning-foreground" />

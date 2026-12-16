@@ -7,10 +7,11 @@ import { CopyButton } from "../ui/CopyButton.tsx";
 /**
  * One line of alloco's own log: a severity rail, its time, and what it says on one row. A request
  * line reads as `GET /path 200 14ms`; any other shows its message, its cause's first line and its
- * annotations. Opening it shows every annotation, the whole cause and the raw line.
+ * annotations. Opening it shows each field once and copies the raw line.
  */
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Clock, Time } from "../ui/Time.tsx";
+import { contextOf, splitAnnotations, TRAILING } from "./logFields.ts";
 
 type Entry = Schemas["SystemLogEntry"];
 
@@ -28,19 +29,8 @@ const RAIL: Readonly<Record<LogLevel, string>> = {
   ERROR: "border-l-destructive",
 };
 
-/** Ids that tell lines apart least at a glance: phones keep them for the drawer. */
-const TRAILING = new Set(["requestId", "fiberId"]);
-
 /** What a request line's own row already says. */
 const REQUEST_FIELDS = new Set(["method", "path", "status", "durationMs"]);
-
-/** An annotation's value as the log wrote it: text as is, anything else as JSON. */
-const shown = (value: unknown) => (typeof value === "string" ? value : JSON.stringify(value));
-
-const orderedAnnotations = (entry: Entry): ReadonlyArray<readonly [string, string]> =>
-  Object.entries(entry.annotations ?? {})
-    .toSorted(([a], [b]) => Number(TRAILING.has(a)) - Number(TRAILING.has(b)))
-    .map(([key, value]) => [key, shown(value)] as const);
 
 interface Request {
   readonly method: string;
@@ -120,24 +110,65 @@ function Pairs({
   ));
 }
 
+function Fields({
+  pairs,
+  muted = false,
+}: {
+  readonly pairs: ReadonlyArray<readonly [string, string]>;
+  readonly muted?: boolean;
+}) {
+  return pairs.map(([key, value]) => (
+    <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
+      <dt className="shrink-0 text-muted-foreground sm:w-32 sm:truncate">{key}</dt>
+      <dd
+        className={cn(
+          "min-w-0 wrap-anywhere",
+          muted ? "text-muted-foreground" : "text-foreground/85",
+        )}
+      >
+        {value}
+      </dd>
+    </div>
+  ));
+}
+
+/**
+ * Every field once: the annotations that say something, the names of those left unset, the
+ * context only the raw line carries, the whole cause, and a copy of the raw line itself.
+ */
 function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean }) {
-  const annotations = orderedAnnotations(entry);
+  const { set, unset } = splitAnnotations(entry);
+  const context = contextOf(entry.raw);
   return (
-    <div className="grid grid-cols-1 gap-2.5 border-t border-border/60 py-2.5 pr-3 pl-3 sm:pl-19">
-      {entry.timestamp === null ? null : (
-        <p className="text-xs text-muted-foreground">
-          Logged <Time at={entry.timestamp} />,{" "}
-          <span className="font-mono text-2xs text-muted-foreground">{entry.timestamp}</span>
+    <div className="grid grid-cols-1 gap-2.5 border-t border-border/60 py-2 pr-2 pl-3 sm:pr-3 sm:pl-19">
+      <div className="flex min-h-6 items-center gap-2">
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+          {entry.level === null ? null : (
+            <span className="mr-2 font-mono font-medium text-foreground">{entry.level}</span>
+          )}
+          {entry.timestamp === null ? (
+            "Logged without a time"
+          ) : (
+            <>
+              Logged <Time at={entry.timestamp} />,{" "}
+              <span className="font-mono text-2xs wrap-anywhere">{entry.timestamp}</span>
+            </>
+          )}
         </p>
-      )}
-      {annotations.length === 0 ? null : (
+        <CopyButton text={entry.raw} what="Log line as JSON" />
+      </div>
+      {set.length + unset.length === 0 ? null : (
         <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">
-          {annotations.map(([key, value]) => (
-            <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
-              <dt className="shrink-0 text-muted-foreground sm:w-32 sm:truncate">{key}</dt>
-              <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
-            </div>
-          ))}
+          <Fields pairs={set} />
+          {unset.length === 0 ? null : <Fields pairs={[["Unset", unset.join(", ")]]} muted />}
+        </dl>
+      )}
+      {context.length === 0 ? null : (
+        <dl
+          aria-label="Context"
+          className="grid grid-cols-1 gap-y-1 border-t border-border/60 pt-2 font-mono text-xs"
+        >
+          <Fields pairs={context} />
         </dl>
       )}
       {entry.cause === null ? null : (
@@ -150,17 +181,6 @@ function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean
           {entry.cause}
         </pre>
       )}
-      <div className="flex items-start gap-1.5">
-        <code
-          className={cn(
-            "min-w-0 flex-1 pt-1.5 font-mono text-2xs text-muted-foreground",
-            wrap ? "wrap-anywhere" : "truncate",
-          )}
-        >
-          {entry.raw}
-        </code>
-        <CopyButton text={entry.raw} what="Log line" />
-      </div>
     </div>
   );
 }
@@ -230,8 +250,8 @@ function Summary({
   readonly wrap: boolean;
 }) {
   const request = requestOf(entry);
-  // A request's row already says its fields, and its trace ids wait in the drawer.
-  const annotations = orderedAnnotations(entry).filter(
+  // A request's row already says its fields, its trace ids and unset fields wait in the drawer.
+  const annotations = splitAnnotations(entry).set.filter(
     ([key]) => request === null || !(REQUEST_FIELDS.has(key) || TRAILING.has(key)),
   );
   const clip = wrap ? "wrap-anywhere" : "truncate";
@@ -287,6 +307,7 @@ export function LogLine({
         <span className="w-13 shrink-0 font-mono text-2xs text-muted-foreground">
           {entry.timestamp === null ? "–" : <Clock at={entry.timestamp} precision="seconds" />}
         </span>
+        {entry.level === null ? null : <span className="sr-only">{entry.level}</span>}
         <Summary entry={entry} needle={needle} wrap={wrap} />
         <Outcome entry={entry} />
       </Disclosure.Trigger>

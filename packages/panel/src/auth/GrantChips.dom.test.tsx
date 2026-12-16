@@ -32,8 +32,8 @@ it("distinguishes tokens with the same scope and grant count by their strongest 
       { scope: "org:a", category: "data", level: "read" },
       { scope: "org:a", category: "config", level },
     ]);
-  expect(token("read")).toContain("Data read +1");
-  expect(token("full")).toContain("Config full +1");
+  expect(token("read")).toContain("Data read and 1 more area");
+  expect(token("full")).toContain("Config full and 1 more area");
   expect(token("full")).toContain("Orchard");
 });
 
@@ -53,4 +53,18 @@ it("says a token that follows its owner holds what they hold, not that it holds 
   expect(listed).toContain("Same as your account");
   expect(listed).not.toContain("None");
   expect(summary([])).toContain("None");
+});
+
+it("keeps to two lines and counts the places beyond them", () => {
+  const html = summary([
+    { scope: "node", category: "access", level: "write" },
+    { scope: "node", category: "data", level: "read" },
+    { scope: "node", category: "config", level: "read" },
+    { scope: "org:a", category: "config", level: "full" },
+    { scope: "org:b", category: "data", level: "read" },
+    { scope: "org:c", category: "data", level: "read" },
+  ]);
+  expect(html).toContain("Access write and 2 more areas");
+  expect(html).toContain("+2 places");
+  expect(html).not.toContain("more</span>");
 });

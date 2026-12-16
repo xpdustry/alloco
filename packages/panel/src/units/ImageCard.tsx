@@ -42,7 +42,7 @@ function Row({ label, children }: { readonly label: string; readonly children: R
       <dt className="text-xs text-muted-foreground @max-sm/image:w-21 @max-sm/image:shrink-0">
         {label}
       </dt>
-      <dd className="flex min-w-0 items-center gap-1 text-sm">{children}</dd>
+      <dd className="flex min-h-6 min-w-0 items-center gap-1 text-sm">{children}</dd>
     </div>
   );
 }
@@ -59,7 +59,10 @@ function PinnedDigest({ digest }: { readonly digest: string }) {
 function RecipeLink({ recipe }: { readonly recipe: string }) {
   const read = useQuery({ ...recipeQuery(recipe), retry: false });
   return (
-    <Link to={paths.recipe(recipe)} className="truncate underline-offset-4 hover:underline">
+    <Link
+      to={paths.recipe(recipe)}
+      className="truncate rounded-sm underline-offset-4 focus-ring hover:underline"
+    >
       {read.data?.recipe.name ?? "Open recipe"}
     </Link>
   );
@@ -342,7 +345,7 @@ function Image({
         <Row label="Build">
           <Link
             to={paths.project(org, unit.projectId, "builds")}
-            className="min-w-0 truncate font-mono text-xs underline-offset-4 hover:underline"
+            className="min-w-0 truncate rounded-sm font-mono text-xs underline-offset-4 focus-ring hover:underline"
           >
             {process.buildId}
           </Link>

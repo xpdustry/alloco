@@ -1,3 +1,5 @@
+import { Fragment } from "react";
+
 import type { Schemas } from "../api/client.ts";
 import {
   type Category,
@@ -19,6 +21,9 @@ export const categoryLabel = (category: Category) => CATEGORY_LABELS.get(categor
 export const levelText = (grant: { readonly category: Category; readonly level: Level }) =>
   `${categoryLabel(grant.category)} ${LEVEL_LABELS[grant.level].toLowerCase()}`;
 
+const counted = (count: number, one: string, many: string) =>
+  `${count} more ${count === 1 ? one : many}`;
+
 // A category at Full does not imply Full access to the whole scope.
 const summaryOf = (
   directory: GrantDirectory,
@@ -37,7 +42,8 @@ const summaryOf = (
       scope === NODE_HOME && top.category === "node" ? LEVEL_LABELS[top.level] : levelText(top),
     );
   const more = entries.length - labels.length;
-  return labels.join(" + ") + (more > 0 ? ` +${more}` : "");
+  const summary = labels.join(" + ");
+  return more > 0 ? `${summary} and ${counted(more, "area", "areas")}` : summary;
 };
 
 /** What a token that follows its owner may do, wherever its grants would show. */
@@ -82,19 +88,26 @@ export function GrantChips({
     })),
   }));
   if (!all) {
+    // Two lines at most, so a row keeps its height; the token's page lists every grant.
+    const shown = scopes.slice(0, 2);
+    const rest = scopes.length - shown.length;
     return (
-      <span className="flex min-w-0 flex-col gap-0.5 text-xs">
-        {scopes.slice(0, 2).map((entry) => (
-          <span key={entry.scope} className="flex min-w-0 items-center gap-1.5">
+      <span className="grid min-w-0 grid-cols-grant-summary items-center gap-x-3 gap-y-0.5 text-xs">
+        {shown.map((entry, index) => (
+          <Fragment key={entry.scope}>
             <span className="truncate text-muted-foreground">
               {entry.scope === NODE_HOME ? "Node" : entry.place}
             </span>
-            <span className="max-w-3/5 shrink-0 truncate">{entry.summary}</span>
-          </span>
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate">{entry.summary}</span>
+              {rest > 0 && index === shown.length - 1 ? (
+                <span className="shrink-0 text-muted-foreground">
+                  +{rest} {rest === 1 ? "place" : "places"}
+                </span>
+              ) : null}
+            </span>
+          </Fragment>
         ))}
-        {scopes.length > 2 ? (
-          <span className="text-muted-foreground">+{scopes.length - 2} more</span>
-        ) : null}
       </span>
     );
   }
