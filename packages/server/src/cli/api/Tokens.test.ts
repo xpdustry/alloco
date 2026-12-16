@@ -317,9 +317,15 @@ describe("cli/api token grants", () => {
           "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
         ]);
         assert.notInclude(minted.out.join("\n"), "node:read");
-        const forever = yield* alloco([...asMe, "--never"], fake);
+        const permanent = node(() => ({
+          status: 201,
+          json: { token: { ...token, expiresAt: null }, secret: "example" },
+        }));
+        const forever = yield* alloco([...asMe, "--never"], permanent);
         assert.strictEqual(forever.code, EXIT.ok);
-        assert.deepStrictEqual(fake.sent[1]?.body, {
+        assert.include(forever.out[1] ?? "", "Never expires");
+        assert.include(forever.out[2] ?? "", "Revocation leaves invitations");
+        assert.deepStrictEqual(permanent.sent[0]?.body, {
           name: "agent",
           grants: [],
           expiresAt: null,

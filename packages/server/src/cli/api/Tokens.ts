@@ -36,7 +36,7 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
     : `expires ${Render.when(created.token.expiresAt)}`,
   ...(created.token.followsOwner
     ? [
-        "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
+        `Anyone with this token can do nearly everything you can. ${created.token.expiresAt === null ? "Revocation" : "Expiry"} leaves invitations and permissions granted with it in place.`,
       ]
     : []),
   ...(created.token.followsOwner ||
