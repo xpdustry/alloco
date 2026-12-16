@@ -1,7 +1,7 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
@@ -267,7 +267,15 @@ const startImport = async (page: Awaited<ReturnType<typeof mount>>) => {
 };
 
 describe("volume transfers", () => {
+  // Background notifications follow accepted operations even after unmount.
+  // Stop polling the fake node before another test installs its fetch handler.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  });
+
   afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     Upload.last = undefined;
   });
