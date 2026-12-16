@@ -354,17 +354,31 @@ describe("the bundled node, run as the image runs it", () => {
           assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
           assert.strictEqual(authorization, `Bearer ${secret}`);
         }
-        const again = yield* boot(undefined, env, first.root);
+        // The env says otherwise now; the second boot still sends the headers it sealed.
+        const changed = "changed-env-bearer";
+        const firstBatches = collector.seen.length;
+        const again = yield* boot(
+          undefined,
+          { ...env, ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${changed}` },
+          first.root,
+        );
         assert.isTrue(again.up, again.output());
         yield* again.says('"node.settings.env_ignored"');
         const againStopped = yield* again.stop;
         assert.strictEqual(againStopped, STOPPED, again.output());
+        const secondBatches = collector.seen.slice(firstBatches);
+        assert.isAbove(secondBatches.length, 0, again.output());
+        for (const { url, authorization } of secondBatches) {
+          assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
+          assert.strictEqual(authorization, `Bearer ${secret}`);
+        }
         const said = again.output();
         assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
         assert.notInclude(said, '"node.settings.imported"');
         const kept = yield* fs.readFileString(`${first.dataDir}/log/alloco.log`);
         for (const text of [first.output(), said, kept]) {
           assert.notInclude(text, secret, "the headers never enter a log");
+          assert.notInclude(text, changed, "nor the ones the env says now");
         }
       }).pipe(Effect.scoped, Effect.provide(platform)),
   );
