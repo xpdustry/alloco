@@ -72,6 +72,12 @@ interface Shape {
     principal: Principal,
     input?: Wire.SystemUpdateStart,
   ) => Effect.Effect<Wire.SystemUpdateStarted, RunFailure | Conflict | OperationBusy | Failure>;
+  /**
+   * The update or restart whose record is not final yet, while there is one. A rollback restores
+   * the store as it was before it began, so whatever an admin changes meanwhile would vanish.
+   * An unreadable record counts as one.
+   */
+  readonly settling: Effect.Effect<Option.Option<"update" | "restart">>;
   /** Whether this node can restart itself, and why not; callers authorize the read. */
   readonly restartable: Effect.Effect<Wire.NodeRestart>;
   /** Starts the updater recreating the node with its current image, like `start` does an update. */
@@ -526,7 +532,20 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     );
   });
 
-  return SelfUpdate.of({ status, check, start, restartable, restart });
+  const settling: Shape["settling"] =
+    dataDir === undefined
+      ? Effect.succeedNone
+      : record(dataDir).pipe(
+          Effect.map((found) =>
+            Option.map(
+              Option.filter(found, (each) => !UpdateRecord.isFinal(each.stage)),
+              (each) => each.kind ?? "update",
+            ),
+          ),
+          Effect.orElseSucceed(() => Option.some<"update" | "restart">("update")),
+        );
+
+  return SelfUpdate.of({ status, check, start, settling, restartable, restart });
 });
 
 /**

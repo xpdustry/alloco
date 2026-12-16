@@ -181,6 +181,7 @@ const UNAVAILABLE: Readonly<Record<Unavailable["service"], string>> = {
   gateway: "The gateway is unavailable.",
   backup_store: "The backup store is unavailable.",
   updater: "The update could not go ahead.",
+  node: "alloco is finishing a restart or update.",
 };
 
 const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {

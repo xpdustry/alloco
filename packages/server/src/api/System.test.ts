@@ -20,6 +20,7 @@ import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { DEFAULTS } from "#system/LoginThrottle.ts";
 import * as TestSystem from "#system/TestSystem.ts";
+import * as UpdateRecord from "#system/UpdateRecord.ts";
 
 import {
   answers,
@@ -288,6 +289,62 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       yield* answersProblem(update({ revision: 4, logLevel: "trace" }, bob), 403);
       yield* answersProblem(send.post("/v1/system/restart", bob), 403);
     }),
+  );
+  it.effect(
+    "takes no change and starts no operation while a restart or update settles, as a rollback would undo them",
+    () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const data = "/srv/alloco/settling";
+          const { send } = yield* harnessOf(
+            routes,
+            TestSystem.layer({ update: { dataDir: data } }),
+          );
+          const cookie = yield* signIn(send);
+          const recordAt = (stage: UpdateRecord.Stage | "unreadable", kind?: "restart") =>
+            TestSystem.recordUpdate(data, stage, kind);
+          const change = () =>
+            send.patch("/v1/system/settings", cookie, { revision: 1, logLevel: "debug" });
+          const settling = (sent: Sent, what: string) => {
+            assert.strictEqual(sent.status, 503);
+            assert.strictEqual(sent.headers["retry-after"], "5");
+            assert.deepInclude(sent.json, {
+              type: "https://alloco.dev/problems/unavailable",
+              service: "node",
+              detail: `alloco is finishing ${what}; try again in a moment.`,
+            });
+          };
+
+          yield* recordAt("running", "restart");
+          const changed = yield* change();
+          settling(changed, "a restart");
+          const project = yield* send.post("/v1/projects", cookie, { name: "late" });
+          settling(project, "a restart");
+          // Signing in still works, and a second restart says what runs.
+          yield* signIn(send);
+          const again = yield* send.post("/v1/system/restart", cookie);
+          assert.notStrictEqual(again.status, 503);
+          // Reads, health and readiness still answer.
+          const read = yield* send.get("/v1/system/settings", cookie);
+          assert.strictEqual(read.status, 200);
+          const status = yield* send.get("/v1/system/update", cookie);
+          assert.strictEqual(status.status, 200);
+          const health = yield* send.get("/v1/healthz", cookie);
+          assert.strictEqual(health.status, 200);
+
+          // The previous node a rollback starts again waits too, until the record is final.
+          yield* recordAt("awaiting_previous");
+          const previous = yield* change();
+          settling(previous, "an update");
+          yield* recordAt("unreadable");
+          const unreadable = yield* change();
+          settling(unreadable, "an update");
+
+          yield* recordAt("done", "restart");
+          const saved = yield* change();
+          assert.strictEqual(saved.status, 200);
+        }),
+      ),
   );
   describe("people", () => {
     it.effect(

@@ -673,6 +673,12 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.strictEqual(running.record?.updateId, started.updateId);
           const refused = yield* expect(5, ["system", "update", "start"], env);
           assert.include(refused.err, "already");
+          // The node takes no changes until it settles: the tests after this one make some.
+          const settled = yield* answer(System.SystemUpdateStatus)(
+            ["system", "update", "status"],
+            env,
+          ).pipe(Effect.repeat({ until: (status) => status.record?.stage === "done", times: 200 }));
+          assert.strictEqual(settled.record?.stage, "done");
         }).pipe(Effect.scoped),
       );
 
