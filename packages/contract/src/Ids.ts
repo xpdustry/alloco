@@ -6,6 +6,7 @@ import * as Schema from "effect/Schema";
 
 import type * as IdPrefixes from "./pure/IdPrefixes.ts";
 import { LONG_SUFFIX_PATTERN, SUFFIX_PATTERN } from "./pure/IdSuffix.ts";
+import * as ShortIds from "./pure/ShortIds.ts";
 
 export { SUFFIX_PATTERN };
 
@@ -216,18 +217,68 @@ export type AnyId = typeof AnyId.Type;
 /** IDs that name things outside the database, which no counter keeps apart across nodes or rollbacks. */
 type Random = "ins" | "sbk";
 
-let suffixes: Effect.Effect<string> = unprefixed();
+/** What `make` puts after the prefix. */
+export type Minter = Effect.Effect<string>;
 
-/** Test seam: what `make` puts after the prefix. `TestIds` swaps in short IDs in scrambled order. */
-export const mintSuffixesWith = (minted: Effect.Effect<string>) => {
-  suffixes = minted;
+const notReady: Minter = Effect.die(
+  "An entity ID was minted before the ID counter was ready: a process that makes entities opens the node's counter, or a counter of its own, first",
+);
+
+let base: Minter = notReady;
+/** Scoped minters, newest last: `make` uses the newest, whatever order their scopes close in. */
+const scoped: Array<Minter> = [];
+
+const current = () => scoped.at(-1) ?? base;
+
+/**
+ * Sets what `make` mints with, process-wide, under any scoped one: tests, and processes with no
+ * node store, set `counted(inMemory())` before they mint.
+ */
+export const mintWith = (next: Minter): void => {
+  base = next;
+};
+
+/** Mints with `next` for the scope: how the node puts its counter behind `make`. */
+export const minting = (next: Minter) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      // A fresh wrapper per scope, so closing one never removes another of the same minter.
+      const own: Minter = Effect.suspend(() => next);
+      scoped.push(own);
+      return own;
+    }),
+    (own) =>
+      Effect.sync(() => {
+        const index = scoped.lastIndexOf(own);
+        if (index >= 0) scoped.splice(index, 1);
+      }),
+  ).pipe(Effect.asVoid);
+
+/** A source of counter values, each handed out once, and the salt of the installation they mint for. */
+export interface Counter {
+  readonly next: Effect.Effect<number>;
+  readonly salt: ShortIds.Salt;
+}
+
+/** Mints `counter`'s values as short suffixes. */
+export const counted = (counter: Counter): Minter =>
+  Effect.map(counter.next, (value) => ShortIds.suffixOf(value, counter.salt));
+
+/**
+ * A counter that lives and dies with the process, from a random start and salt: for what has no
+ * node store, such as tests and `alloco recipe test`. Two of them repeat an ID only by chance.
+ */
+export const inMemory = (start?: number): Counter => {
+  const random = crypto.getRandomValues(new Uint8Array(12));
+  let next = start ?? toNumber(random.subarray(8, 12)) % 2 ** 30;
+  return { next: Effect.sync(() => next++), salt: ShortIds.saltOf(random.subarray(0, 8)) };
 };
 
 /** An entity ID. It says nothing of when it was made: order by a timestamp or a sequence. */
 export const make = Effect.fn("Ids.make")(function* <P extends Exclude<Prefix, Random>>(
   prefix: P,
 ): Effect.fn.Return<Id<P>> {
-  return idSchemas[prefix].make(`${prefix}_${yield* suffixes}`);
+  return idSchemas[prefix].make(`${prefix}_${yield* current()}`);
 });
 
 /** A long random ID for what lives outside the database: an installation, a system backup. */

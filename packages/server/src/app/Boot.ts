@@ -55,6 +55,7 @@ import * as ReadDb from "#store/ReadDb.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as WriteDb from "#store/WriteDb.ts";
 import * as BootGuard from "#system/BootGuard.ts";
+import * as IdGuard from "#system/IdGuard.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
@@ -269,6 +270,19 @@ const EngineLive = Layer.unwrap(
   }),
 ).pipe(Layer.provide(Store));
 
+/** The ID counter, settled on SQLite, `ids.next`, Docker and the folders before anything mints. */
+const IdsLive = Layer.unwrap(
+  Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
+    IdGuard.layer({
+      dataDir,
+      volumesDir: node.volumesDir,
+      managedDir: node.managedDir,
+      backupsDir: node.backupsDir,
+      consoleDir: `${dataDir}/console`,
+    }),
+  ),
+).pipe(Layer.provide(EngineLive), Layer.provide(Store));
+
 const Domain = Layer.unwrap(
   Effect.gen(function* () {
     const { node, dataDir, gateway, gatewayResources } = yield* Config.all({
@@ -380,6 +394,7 @@ const Main = Layer.mergeAll(Routes.pipe(Layer.provide(Setup)), Announce, Builtin
   Layer.provide(Server),
   Layer.provide(Domain),
   Layer.provide(NodeSelf),
+  Layer.provide(IdsLive),
   Layer.provide(Store),
   Layer.provide(NodeFileSystem.layer),
   Layer.provide(NodePath.layer),

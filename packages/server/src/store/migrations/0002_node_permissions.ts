@@ -131,7 +131,9 @@ export const migration = Effect.gen(function* () {
   yield* Effect.forEach(
     admins,
     Effect.fnUntraced(function* (admin) {
-      const id = yield* Ids.make("mem");
+      // Migrations run before the ID counter opens: these rows get long IDs, as every row of
+      // their time did.
+      const id = Ids.MembershipId.make(`mem_${yield* Ids.unprefixed()}`);
       yield* sql`
         INSERT INTO membership (id, person_id, role_id, scope, created_at)
         VALUES (${id}, ${admin.id}, ${NODE_ADMIN}, 'node', ${now})

@@ -1,15 +1,17 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 import * as SchemaAST from "effect/SchemaAST";
+import * as Scope from "effect/Scope";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Ids from "./Ids.ts";
 import { linkCodeOf } from "./pure/IdSuffix.ts";
-import { shortSuffix } from "./TestIds.ts";
+import * as ShortIds from "./pure/ShortIds.ts";
 
 const fromHex = (text: string) =>
   Uint8Array.from({ length: text.length / 2 }, (_, index) =>
@@ -167,14 +169,39 @@ describe("Ids", () => {
     assert.strictEqual(linkCodeOf("unt_0123456789ab"), "0123456789ab");
   });
 
-  it("mints test IDs of 6 to 12 digits that never repeat and do not sort by count", () => {
-    const minted = Arr.map(Arr.range(0, 4095), shortSuffix);
-    assert.lengthOf(new Set(minted), minted.length);
-    for (const suffix of minted) assert.isTrue(isUnitId(`unt_${suffix}`), suffix);
-    assert.deepStrictEqual(
-      new Set(Arr.map(minted, (suffix) => suffix.length)),
-      new Set([6, 7, 8, 9, 10, 11, 12]),
-    );
-    assert.notDeepEqual(minted.toSorted(), minted);
-  });
+  it.effect("mints with the newest open scope's counter, whatever order scopes close in", () =>
+    Effect.gen(function* () {
+      const first = Ids.inMemory(100);
+      const second = Ids.inMemory(200);
+      const suffix = Effect.map(Ids.make("unt"), (id) => id.slice(4));
+      const outer = yield* Scope.make();
+      const inner = yield* Scope.make();
+      yield* Scope.provide(Ids.minting(Ids.counted(first)), outer);
+      yield* Scope.provide(Ids.minting(Ids.counted(second)), inner);
+      const newest = yield* suffix;
+      assert.strictEqual(newest, ShortIds.suffixOf(200, second.salt));
+      yield* Scope.close(outer, Exit.void);
+      const stillNewest = yield* suffix;
+      assert.strictEqual(stillNewest, ShortIds.suffixOf(201, second.salt));
+      yield* Scope.close(inner, Exit.void);
+      // Back to the test's own minter: neither counter mints any more.
+      const own = yield* suffix;
+      assert.notStrictEqual(own, ShortIds.suffixOf(202, second.salt));
+      assert.notStrictEqual(own, ShortIds.suffixOf(101, first.salt));
+    }),
+  );
+
+  it.effect("mints from the counter it is given", () =>
+    Effect.gen(function* () {
+      const counter = Ids.inMemory(41);
+      const [first, second] = yield* Effect.scoped(
+        Effect.andThen(
+          Ids.minting(Ids.counted(counter)),
+          Effect.all([Ids.make("unt"), Ids.make("org")], { concurrency: 1 }),
+        ),
+      );
+      assert.strictEqual(first, `unt_${ShortIds.suffixOf(41, counter.salt)}`);
+      assert.strictEqual(second, `org_${ShortIds.suffixOf(42, counter.salt)}`);
+    }),
+  );
 });

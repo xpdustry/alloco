@@ -1,4 +1,5 @@
 import { Access, FileMode } from "@alloco/contract";
+import { ShortIds } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,6 +18,7 @@ import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import { storageHeadroom } from "#lifecycle/NodeProbe.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
+import * as IdCounter from "#store/IdCounter.ts";
 import * as Offline from "#store/Offline.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -570,6 +572,70 @@ describe("recover restore-db", () => {
       yield* yields(sha256Of(`${dataDir}/alloco.db`), before);
       yield* UpdateRecord.write(dataDir, record("done"));
       yield* restore;
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("starts the ID counter past ids.next, every ID of its own on disk, and a gap", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dataDir, backupsDir, backupId } = yield* seeded;
+      const volumesDir = `${dataDir}/volumes`;
+      const installation = yield* withDatabase(
+        dataDir,
+        SqlClient.SqlClient.use(
+          (sql) => sql<{ readonly id: string }>`SELECT id FROM installation`,
+        ).pipe(Effect.map(([row]) => row?.id ?? "")),
+      );
+      const salt = IdCounter.saltOf(installation);
+      const restore = Recovery.restoreDatabase({
+        dataDir,
+        backupsDir,
+        volumesDir,
+        backup: backupId,
+      });
+      // Handed out after the backup: ids.next holds how far. Marked by a boot that could not look,
+      // so only the restore itself skips the gap.
+      yield* fs.makeDirectory(volumesDir);
+      yield* fs.writeFileString(`${dataDir}/${IdCounter.FILE}`, "5000 unchecked\n");
+      const restored = yield* restore;
+      assert.isAtLeast(restored.idCounter, 5000 + IdCounter.GAP);
+      assert.isBelow(restored.idCounter, 5000 + 2 * IdCounter.GAP);
+      // ids.next lost too: a volume made after the backup still says how far it went.
+      yield* fs.remove(`${dataDir}/${IdCounter.FILE}`);
+      const volume = `vol_${ShortIds.suffixOf(7000, salt)}`;
+      yield* fs.makeDirectory(
+        `${volumesDir}/${volume}.val_${ShortIds.suffixOf(7001, salt)}.k7m4t9zz`,
+      );
+      const again = yield* restore;
+      assert.isAtLeast(again.idCounter, 7002 + IdCounter.GAP);
+      assert.isBelow(again.idCounter, 7002 + 2 * IdCounter.GAP);
+      // Docker is the next boot's to look at: marked, so a boot that cannot look adds nothing more.
+      const reserved = yield* IdCounter.readReserved(`${dataDir}/${IdCounter.FILE}`);
+      assert.deepStrictEqual(reserved, { reserved: again.idCounter, unchecked: true });
+      assert.isTrue(again.idCounterChecked);
+      assert.include(Recovery.idCounterLine(again), "past every ID handed out or found here");
+      // The same backup again, ids.next lost again: a different start, so no ID twice.
+      yield* fs.remove(`${dataDir}/${IdCounter.FILE}`);
+      const third = yield* restore;
+      assert.notStrictEqual(third.idCounter, again.idCounter);
+      // A folder it could not read: it says so, and claims no more than it looked at.
+      yield* fs.makeDirectory(`${dataDir}/console`);
+      const refused = yield* Effect.provideService(restore, FileSystem.FileSystem, {
+        ...fs,
+        readDirectory: (dir, options) =>
+          dir === `${dataDir}/console`
+            ? Effect.fail(
+                PlatformError.systemError({
+                  _tag: "PermissionDenied",
+                  module: "FileSystem",
+                  method: "readDirectory",
+                  pathOrDescriptor: dir,
+                }),
+              )
+            : fs.readDirectory(dir, options),
+      });
+      assert.isFalse(refused.idCounterChecked);
+      assert.notInclude(Recovery.idCounterLine(refused), "found here");
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 

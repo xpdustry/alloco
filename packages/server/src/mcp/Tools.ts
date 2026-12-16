@@ -92,14 +92,14 @@ const limitUpTo = (maximum: number, what: string) =>
     }),
   );
 
-const OrgId = Ids.OrgId.annotate({ description: "Organisation ID (org_...)." });
-const UnitId = Ids.UnitId.annotate({ description: "Unit ID (unt_...)." });
-const ProjectId = Ids.ProjectId.annotate({ description: "Project ID (prj_...)." });
-const OperationId = Ids.OperationId.annotate({ description: "Operation ID (op_...)." });
-const VolumeId = Ids.VolumeId.annotate({ description: "Volume ID (vol_...)." });
-const BuildId = Ids.BuildId.annotate({ description: "Build ID (bld_...)." });
-const BackupId = Ids.BackupId.annotate({ description: "Backup ID (bak_...)." });
-const RecipeId = Ids.RecipeId.annotate({ description: "Recipe ID (rcp_...)." });
+const OrgId = Ids.OrgId.annotate({ description: "Organisation ID (like org_k7m4t9)." });
+const UnitId = Ids.UnitId.annotate({ description: "Unit ID (like unt_k7m4t9)." });
+const ProjectId = Ids.ProjectId.annotate({ description: "Project ID (like prj_k7m4t9)." });
+const OperationId = Ids.OperationId.annotate({ description: "Operation ID (like op_k7m4t9)." });
+const VolumeId = Ids.VolumeId.annotate({ description: "Volume ID (like vol_k7m4t9)." });
+const BuildId = Ids.BuildId.annotate({ description: "Build ID (like bld_k7m4t9)." });
+const BackupId = Ids.BackupId.annotate({ description: "Backup ID (like bak_k7m4t9)." });
+const RecipeId = Ids.RecipeId.annotate({ description: "Recipe ID (like rcp_k7m4t9)." });
 const RunId = Ids.RunId.annotate({ description: "Run ID (run_...) from alloco_unit_runs." });
 const PortId = Ids.PortId.annotate({ description: "Port ID (prt_...) from alloco_unit_get." });
 const DomainId = Ids.DomainClaimId.annotate({
@@ -225,9 +225,11 @@ const READINESS =
 
 const VariableScope = {
   projectId: Schema.optionalKey(
-    ProjectId.annotate({ description: "Project ID (prj_...): its shared variables." }),
+    ProjectId.annotate({ description: "Project ID (like prj_k7m4t9): its shared variables." }),
   ),
-  unitId: Schema.optionalKey(UnitId.annotate({ description: "Unit ID (unt_...): its own." })),
+  unitId: Schema.optionalKey(
+    UnitId.annotate({ description: "Unit ID (like unt_k7m4t9): its own." }),
+  ),
 };
 
 const SCOPE = "Pass exactly one of `projectId` (variables every unit in it sees) or `unitId`.";
@@ -740,7 +742,9 @@ export const tools = Toolkit.make(
         }),
       ),
       tokenId: Schema.optionalKey(
-        Ids.TokenId.annotate({ description: "Token ID (tok_...); the calling token if omitted." }),
+        Ids.TokenId.annotate({
+          description: "Token ID (like tok_k7m4t9); the calling token if omitted.",
+        }),
       ),
     }),
     success: Schema.Struct({ url: Schema.String, next: Schema.String }),

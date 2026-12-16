@@ -97,6 +97,7 @@ const restoreDb = (json: JsonSetting) =>
                   ? "-"
                   : `new volumes from ${done.firstQuotaProject}, past every directory in the volumes directory`,
               ],
+              ["id counter", Recovery.idCounterLine(done)],
               ...(done.revoked === null
                 ? []
                 : [

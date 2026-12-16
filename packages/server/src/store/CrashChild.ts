@@ -60,5 +60,7 @@ const commitOnce = Effect.gen(function* () {
 });
 
 if (import.meta.main) {
+  // No node counter here: a counter of the process's own, as tests mint with.
+  Ids.mintWith(Ids.counted(Ids.inMemory()));
   NodeRuntime.runMain(commitOnce.pipe(TestStore.boot(store), Effect.provide(TestStore.platform)));
 }
