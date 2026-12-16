@@ -664,10 +664,10 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const refused = yield* expect(5, ["system", "update", "start"], env);
           assert.include(refused.err, "already");
           // The node takes no changes until it settles: the tests after this one make some.
-          const settled = yield* answer(System.SystemUpdateStatus)(
-            ["system", "update", "status"],
-            env,
-          ).pipe(Effect.repeat({ until: (status) => status.record?.stage === "done", times: 200 }));
+          const settled = yield* Effect.sleep("25 millis").pipe(
+            Effect.andThen(answer(System.SystemUpdateStatus)(["system", "update", "status"], env)),
+            Effect.repeat({ until: (status) => status.record?.stage === "done", times: 400 }),
+          );
           assert.strictEqual(settled.record?.stage, "done");
         }).pipe(Effect.scoped),
       );
