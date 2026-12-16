@@ -309,7 +309,8 @@ jobs:
           done
 
       # Pass all assets to `gh release create` so it creates a draft, uploads every file, and
-      # publishes in one flow, keeping compatibility with GitHub Immutable Releases.
+      # publishes in one flow, keeping compatibility with GitHub Immutable Releases. install.sh is
+      # not one: it is generic and served from master, reading the latest release's manifest.
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -322,6 +323,6 @@ jobs:
             --title "$TAG" \
             --generate-notes \
             "${extra[@]}" \
-            manifest.json install/install.sh \
+            manifest.json \
             release/cli/alloco-linux-x64 release/cli/alloco-linux-x64.sha256 \
             release/cli/alloco-linux-arm64 release/cli/alloco-linux-arm64.sha256

@@ -33,7 +33,7 @@ await NodeTest.test("publishing waits for each suite and uses the exact verified
   );
 });
 
-await NodeTest.test("release checks its own manifest and publishes the installer unchanged", () => {
+await NodeTest.test("release checks its own manifest with the installer and does not ship it", () => {
   const commands = workflow("release")
     .jobs.release.steps.map((step) => step.run)
     .join("\n");
@@ -41,7 +41,9 @@ await NodeTest.test("release checks its own manifest and publishes the installer
     commands,
     /bash install\/install\.sh --server --manifest manifest\.json .*--dry-run/u,
   );
-  NodeAssert.match(commands, /gh release create.*manifest\.json install\/install\.sh/su);
+  const create = commands.slice(commands.indexOf("gh release create"));
+  NodeAssert.match(create, /manifest\.json/u);
+  NodeAssert.doesNotMatch(create, /install\.sh/u);
   NodeAssert.match(commands, /--generate-notes/u);
   NodeAssert.match(commands, /--notes-start-tag "\$PREVIOUS_TAG"/u);
 });
