@@ -5,6 +5,7 @@ import {
   FileMode,
   Files as Wire,
   type Ids,
+  Media,
   type Principal,
 } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -14,12 +15,14 @@ import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 
 import { Files } from "#storage/Files.ts";
-import { versionOf, type WriteBase } from "#storage/files/PathAccess.ts";
+import { refused, versionOf, type WriteBase } from "#storage/files/PathAccess.ts";
 import { Invalid } from "#store/Errors.ts";
 
+import * as ByteRanges from "./ByteRanges.ts";
 import { asCaller, call } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { type Known, concealed } from "./ProblemMap.ts";
+import { MEDIA_POLICY } from "./Security.ts";
 
 const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
@@ -55,17 +58,65 @@ const onUnit =
     );
 
 /**
- * An RFC 6266 attachment named after the file: an ASCII `filename` for old clients, and the exact
+ * An RFC 6266 disposition named after the file: an ASCII `filename` for old clients, and the exact
  * name as RFC 8187 `filename*` (UTF-8, percent-encoded) for the rest.
  */
-const attachment = (path: string) => {
+const disposition = (type: "attachment" | "inline", path: string) => {
   const name = path.slice(path.lastIndexOf("/") + 1);
   const ascii = name.replaceAll(/[^\x20-\x7e]|["\\%]/gu, "_");
   const exact = encodeURIComponent(name).replaceAll(
     /['()*]/gu,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${exact}`;
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${exact}`;
+};
+
+type Download = Effect.Success<ReturnType<Files["Service"]["download"]>>;
+
+/** The file inline, typed by its extension, whole or the one range a player seeks to. */
+const mediaOf = (path: string, range: string | undefined, download: Download) => {
+  const media = Media.of(path);
+  if (media === undefined) {
+    return Effect.fail(refused(path, "not an image, video or audio file a browser shows"));
+  }
+  const headers = {
+    "accept-ranges": "bytes",
+    "content-disposition": disposition("inline", path),
+    "content-security-policy": MEDIA_POLICY,
+    "cache-control": "no-store",
+    "x-content-type-options": "nosniff",
+    ...(download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" } : {}),
+  };
+  const asked = ByteRanges.ask(range, download.bytes);
+  switch (asked._tag) {
+    case "unsatisfiable":
+      return Effect.succeed(
+        HttpServerResponse.empty({
+          status: 416,
+          headers: { ...headers, "content-range": ByteRanges.contentRange(download.bytes) },
+        }),
+      );
+    case "range":
+      return Effect.succeed(
+        HttpServerResponse.stream(download.content(asked.range), {
+          status: 206,
+          contentType: media.contentType,
+          contentLength: asked.range.length,
+          headers: {
+            ...headers,
+            "content-range": ByteRanges.contentRange(download.bytes, asked.range),
+          },
+        }),
+      );
+    case "whole":
+      return Effect.succeed(
+        HttpServerResponse.stream(download.content(), {
+          contentType: media.contentType,
+          contentLength: download.bytes,
+          headers,
+        }),
+      );
+  }
 };
 
 const baseOf = (path: string, createOnly: boolean, ifMatch: string | undefined) =>
@@ -130,11 +181,11 @@ export const layer = HttpApiBuilder.group(
       .handle("downloadFile", ({ params, query }) =>
         call(files.download, params.unitId, query.path).pipe(
           Effect.map((download) =>
-            HttpServerResponse.stream(download.content, {
+            HttpServerResponse.stream(download.content(), {
               contentType: "application/octet-stream",
               contentLength: download.bytes,
               headers: {
-                "content-disposition": attachment(query.path),
+                "content-disposition": disposition("attachment", query.path),
                 "cache-control": "no-store",
                 "x-content-type-options": "nosniff",
                 ...(download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" } : {}),
@@ -143,6 +194,18 @@ export const layer = HttpApiBuilder.group(
           ),
           onUnit(params.unitId, query.path),
         ),
+      )
+      .handle("previewFile", ({ headers, params, query }) =>
+        call((principal) =>
+          Effect.flatMap(files.download(principal, params.unitId, query.path), (download) =>
+            // RFC 9110 §13.1.5: with no validator offered, no `If-Range` can match.
+            mediaOf(
+              query.path,
+              headers["if-range"] === undefined ? headers.range : undefined,
+              download,
+            ),
+          ),
+        ).pipe(onUnit(params.unitId, query.path)),
       )
       .handle("writeFile", ({ headers, params, payload, query }) =>
         call((principal) =>

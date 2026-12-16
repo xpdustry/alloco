@@ -21,7 +21,7 @@ import type { Forbidden } from "#access/Errors.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import type { FileUnreadable, HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
-import type { DirEntry } from "#host/Results.ts";
+import type { ByteRange, DirEntry } from "#host/Results.ts";
 import type { OperationBusy } from "#ops/Errors.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { Conflict, type StoreFailure, type NotFound } from "#store/Errors.ts";
@@ -87,8 +87,13 @@ interface Download {
   readonly bytes: number;
   /** As {@link ReadResult}'s. */
   readonly secret: boolean;
-  /** Exactly `bytes`; fails mid-way if the file shrinks or goes while it is sent. */
-  readonly content: Stream.Stream<Uint8Array, HostFsError | SymlinkRefused | FileUnreadable>;
+  /**
+   * Exactly `bytes`, or the `range` of them asked for; fails mid-way if the file shrinks or goes
+   * while it is sent.
+   */
+  readonly content: (
+    range?: ByteRange,
+  ) => Stream.Stream<Uint8Array, HostFsError | SymlinkRefused | FileUnreadable>;
 }
 
 type FilesReadFailure =
@@ -388,10 +393,12 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
         bytes: found.value.size,
         secret: located.secret,
         // A file still written to, such as a log, is sent as it was measured.
-        content: host.streamFile(located.directory, located.relPath, {
-          size: found.value.size,
-          grown: "cut",
-        }),
+        content: (range) =>
+          host.streamFile(located.directory, located.relPath, {
+            size: found.value.size,
+            grown: "cut",
+            range,
+          }),
       };
       return result;
     },

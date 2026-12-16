@@ -6,6 +6,7 @@
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
+import { RangeNotSatisfiable } from "../Errors.ts";
 import * as Files from "../Files.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
@@ -46,6 +47,26 @@ export class FilesGroup extends HttpApiGroup.make("files")
       query: PathQuery,
       success: Files.FileDownload,
       error: Refusals,
+    }),
+    HttpApiEndpoint.get("previewFile", "/units/:unitId/files/media", {
+      params: UnitParams,
+      headers: {
+        range: Schema.optional(
+          Schema.String.annotate({
+            description:
+              "One byte range, so a player can seek: `bytes=0-1023`, `bytes=1024-` or `bytes=-512`.",
+          }),
+        ),
+        "if-range": Schema.optional(
+          Schema.String.annotate({
+            description:
+              "Sends `range` only if the file is unchanged. This route offers no validator to match, so with any `If-Range` the whole file is sent.",
+          }),
+        ),
+      },
+      query: PathQuery,
+      success: Files.FileMedia,
+      error: [...Refusals, RangeNotSatisfiable],
     }),
     HttpApiEndpoint.put("writeFile", "/units/:unitId/files/content", {
       params: UnitParams,

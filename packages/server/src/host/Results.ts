@@ -88,6 +88,12 @@ export interface PathInfo {
   readonly mode: FileMode.FileMode;
 }
 
+/** `length` bytes from `offset`, as an HTTP `Range` asks for. */
+export interface ByteRange {
+  readonly offset: number;
+  readonly length: number;
+}
+
 export interface FileRead {
   readonly content: Uint8Array;
   readonly info: PathInfo;
@@ -241,12 +247,17 @@ export interface HostShape {
    * Streams a regular file under `root` that holds exactly `size` bytes, opened `O_NOFOLLOW` via
    * pinned handles. Fails with `FileUnreadable` when it is missing, not a regular file, or another
    * size, before or while it is read. With `grown: "cut"`, a file that grew since it was measured
-   * (a log still written to) is sent up to `size` instead; one that shrank still fails.
+   * (a log still written to) is sent up to `size` instead; one that shrank still fails. `range`
+   * sends only `length` bytes from `offset`, within `size`.
    */
   readonly streamFile: (
     root: string,
     relPath: string,
-    options: { readonly size: number; readonly grown?: "cut" | undefined },
+    options: {
+      readonly size: number;
+      readonly grown?: "cut" | undefined;
+      readonly range?: ByteRange | undefined;
+    },
   ) => Stream.Stream<Uint8Array, SymlinkRefused | HostFsError | FileUnreadable>;
   /** Unlinks one file or empty directory via `unlinkat` on its pinned parent. */
   readonly removePath: (

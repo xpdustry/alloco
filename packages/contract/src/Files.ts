@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { UnitMount } from "./Catalog.ts";
 import * as Ids from "./Ids.ts";
+import * as Media from "./pure/Media.ts";
 import { OctalFileMode } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -84,6 +85,23 @@ export const FileDownload = Schema.Uint8Array.pipe(
   description:
     "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read.",
 });
+
+const mediaBody = (contentType: string, status: 200 | 206) =>
+  Schema.Uint8Array.pipe(
+    HttpApiSchema.asUint8Array({ contentType }),
+    HttpApiSchema.status(status),
+  ).annotate({
+    description:
+      status === 200
+        ? "An image, video or audio file a browser shows inline, typed by its extension: png, jpg, jpeg, gif, webp, avif, bmp, ico, svg, mp4, m4v, webm, ogv, mp3, ogg, oga, opus, wav, flac, m4a or aac. Any other name is refused (`path_refused`). It is sent with `Content-Security-Policy: sandbox` so an SVG opened on its own runs no script. Without a `Range`, with one it cannot honour, or with any `If-Range`, the whole file is sent."
+        : "The one `Range` asked for (`bytes=a-b`, `a-` or `-n`), its place in the file in `Content-Range`. A range starting past the end answers `416` with `Content-Range: bytes */size`.",
+  });
+
+/** One body per type the media route sends, the whole file (`200`) or a range of it (`206`). */
+export const FileMedia = [
+  ...Media.CONTENT_TYPES.map((contentType) => mediaBody(contentType, 200)),
+  ...Media.CONTENT_TYPES.map((contentType) => mediaBody(contentType, 206)),
+] as const;
 
 /**
  * Response header set on a read or download of a managed file that may hold a secret alloco wrote
