@@ -360,8 +360,9 @@
   padding-top: calc(0.75rem + env(safe-area-inset-top));
 }
 
+/* A role, its holders, then a fixed slot for Duplicate or the role's menu. */
 @utility grid-cols-roles {
-  grid-template-columns: minmax(0, 1fr) 11rem auto;
+  grid-template-columns: minmax(0, 1fr) 11rem 7rem;
 }
 @utility grid-cols-label-value {
   grid-template-columns: minmax(0, 1fr) auto;
@@ -416,6 +417,13 @@
 /* A rule under a scrolling strip, drawn inside its box: the strip clips at its padding edge, and what sits on the rule (a tab's indicator) must cover it there, which a border would not allow. */
 @utility rule-below {
   box-shadow: inset 0 -1px 0 var(--border);
+}
+/* A rule just past a cell's right or bottom edge, where a missing neighbour would have drawn its border. */
+@utility rule-after-x {
+  box-shadow: 1px 0 0 var(--border);
+}
+@utility rule-after-y {
+  box-shadow: 0 1px 0 var(--border);
 }
 /* A scrolling list fades out over its last 2 rem towards an edge that more of it lies beyond. */
 @utility fade-above {
