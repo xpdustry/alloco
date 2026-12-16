@@ -17,6 +17,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
@@ -48,10 +49,13 @@ const LEVELS: ReadonlyArray<{ readonly value: Level; readonly label: string }> =
 function Section({
   title,
   hint,
+  wide = false,
   children,
 }: {
   readonly title: string;
   readonly hint: string;
+  /** Two columns at most, for fields whose labels carry a badge. */
+  readonly wide?: boolean;
   readonly children: ReactNode;
 }) {
   return (
@@ -60,7 +64,7 @@ function Section({
         <h3 className="text-sm font-medium">{title}</h3>
         <p className="text-xs text-muted-foreground">{hint}</p>
       </header>
-      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{children}</div>
+      <div className={cn("grid gap-4 md:grid-cols-2", !wide && "xl:grid-cols-3")}>{children}</div>
     </section>
   );
 }
@@ -68,7 +72,7 @@ function Section({
 /** A field's label, marked while its saved value waits for a restart. */
 function Label({ text, waiting }: { readonly text: string; readonly waiting: boolean }) {
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
+    <span className="inline-flex min-h-5 flex-wrap items-center gap-1.5">
       {text}
       {waiting ? <Badge tone="warning">Waiting for restart</Badge> : null}
     </span>
@@ -101,20 +105,22 @@ function HeadersField({
       >
         {(id, hint) => (
           <div className="flex items-start gap-2">
-            <PasswordInput
-              id={id}
-              data-autofocus
-              autoComplete="off"
-              spellCheck={false}
-              aria-describedby={hint}
-              aria-invalid={error !== undefined}
-              className="font-mono"
-              toggleSubject="headers"
-              placeholder="Authorization=Bearer …"
-              disabled={disabled}
-              value={draft.text}
-              onChange={(event) => onChange({ mode: "replace", text: event.target.value })}
-            />
+            <div className="min-w-0 flex-1">
+              <PasswordInput
+                id={id}
+                data-autofocus
+                autoComplete="off"
+                spellCheck={false}
+                aria-describedby={hint}
+                aria-invalid={error !== undefined}
+                className="font-mono"
+                toggleSubject="headers"
+                placeholder="Authorization=Bearer …"
+                disabled={disabled}
+                value={draft.text}
+                onChange={(event) => onChange({ mode: "replace", text: event.target.value })}
+              />
+            </div>
             <Button
               type="button"
               variant="ghost"
@@ -265,6 +271,7 @@ function SettingsForm({
           </Field>
         </Section>
         <Section
+          wide
           title="Applies on restart"
           hint="Saved changes wait for a restart of alloco. Restarting recreates the gateway, which drops traffic for a few seconds."
         >
@@ -297,42 +304,40 @@ function SettingsForm({
             waiting={waiting.has("otlpHeaders")}
             onChange={(headers) => set({ headers })}
           />
-          <div className="grid grid-cols-2 gap-4">
-            <Field
-              label={<Label text="Gateway CPU" waiting={waiting.has("gatewayCpuMillis")} />}
-              hint="Cores"
-              error={problems.gatewayCores ?? null}
-            >
-              {(id, hint) => (
-                <Input
-                  id={id}
-                  inputMode="decimal"
-                  aria-describedby={hint}
-                  aria-invalid={problems.gatewayCores !== undefined}
-                  disabled={disabled}
-                  value={draft.gatewayCores}
-                  onChange={(event) => set({ gatewayCores: event.target.value })}
-                />
-              )}
-            </Field>
-            <Field
-              label={<Label text="Gateway memory" waiting={waiting.has("gatewayMemoryMib")} />}
-              hint="MiB"
-              error={problems.gatewayMemoryMib ?? null}
-            >
-              {(id, hint) => (
-                <Input
-                  id={id}
-                  inputMode="numeric"
-                  aria-describedby={hint}
-                  aria-invalid={problems.gatewayMemoryMib !== undefined}
-                  disabled={disabled}
-                  value={draft.gatewayMemoryMib}
-                  onChange={(event) => set({ gatewayMemoryMib: event.target.value })}
-                />
-              )}
-            </Field>
-          </div>
+          <Field
+            label={<Label text="Gateway CPU" waiting={waiting.has("gatewayCpuMillis")} />}
+            hint="In cores, such as 0.5 or 2."
+            error={problems.gatewayCores ?? null}
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                inputMode="decimal"
+                aria-describedby={hint}
+                aria-invalid={problems.gatewayCores !== undefined}
+                disabled={disabled}
+                value={draft.gatewayCores}
+                onChange={(event) => set({ gatewayCores: event.target.value })}
+              />
+            )}
+          </Field>
+          <Field
+            label={<Label text="Gateway memory" waiting={waiting.has("gatewayMemoryMib")} />}
+            hint="In MiB."
+            error={problems.gatewayMemoryMib ?? null}
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                inputMode="numeric"
+                aria-describedby={hint}
+                aria-invalid={problems.gatewayMemoryMib !== undefined}
+                disabled={disabled}
+                value={draft.gatewayMemoryMib}
+                onChange={(event) => set({ gatewayMemoryMib: event.target.value })}
+              />
+            )}
+          </Field>
         </Section>
         <ChangedSince moved={edit.moved} onRestart={edit.restart} />
         <ProblemBanner error={save.error} />
