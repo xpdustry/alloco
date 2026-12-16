@@ -3,9 +3,11 @@
  * latest metadata revision. If newer YAML arrives, block saving until the user reloads it.
  * The pinned revision also protects against a concurrent edit that the panel hasn't seen.
  */
+import { RecipeLimits } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
 import { seenIn, type SeenRevision } from "../api/seen.ts";
-import { draftOf, edited, set, type Draft, type Obj } from "./draft.ts";
+import { draftOf, edited, isRefusal, set, type Draft, type Obj } from "./draft.ts";
 
 type Recipe = Schemas["Recipe"];
 type Summary = Schemas["RecipeRevisionSummary"];
@@ -13,7 +15,7 @@ type Summary = Schemas["RecipeRevisionSummary"];
 export const RECIPE_WRITE: Schemas["Check"] = { action: "recipe.write", targets: {} };
 
 export const MAX_NAME = 64;
-export const MAX_YAML = 262_144;
+export const MAX_YAML = RecipeLimits.MAX_BYTES;
 
 export type YamlEdit = { readonly base: Recipe; readonly draft: Draft } | null;
 
@@ -54,12 +56,20 @@ export const slugProblemOf = (slug: unknown, recipe: Recipe) => {
   return `This recipe's ID is ${recipe.slug}. Duplicate the recipe to use another.`;
 };
 
-/** A copy's text: another ID and name, written as the form writes them. */
-export const copyYamlOf = (source: Recipe) =>
-  edited(draftOf(source.latestRevision.yaml), [
+/**
+ * A copy's text: another ID and name, written as the form writes them. When the form cannot write
+ * them, the source's text as it is, and why.
+ */
+export const copyYamlOf = (source: Recipe) => {
+  const yaml = source.latestRevision.yaml;
+  const copy = edited(draftOf(yaml), [
     set(["slug"], `${source.slug.slice(0, 58)}-copy`),
     set(["name"], `${source.name.slice(0, MAX_NAME - 5)} copy`),
-  ]).text;
+  ]);
+  return isRefusal(copy)
+    ? { text: yaml, problem: `This copy keeps the name and ID of ${source.name}. ${copy.refused}` }
+    : { text: copy.text, problem: null };
+};
 
 type Problem = { readonly path: ReadonlyArray<string>; readonly message: string };
 

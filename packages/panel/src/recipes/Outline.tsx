@@ -37,6 +37,7 @@ import {
   FileFields,
   PortFields,
   ReadyFields,
+  RefusedEdit,
   ResourceFields,
   StepFields,
   VariableFields,
@@ -342,13 +343,14 @@ function StepMoves({
   );
 }
 
-/** Adds an item with one edit, and the sheet that opens on it. */
-const added = (editor: RecipeEditor, path: Path, op: Op, item: Json): Added => {
+/** Adds an item with one edit, for the sheet that opens on it; null when the form could not. */
+const added = (editor: RecipeEditor, path: Path, op: Op, item: Json): Added | null => {
   const before = editor.draft.text;
-  return { before, after: editor.change(path, [op]).text, item };
+  const next = editor.change(path, [op]);
+  return next === null ? null : { before, after: next.text, item };
 };
 
-const addStep = (editor: RecipeEditor, kind: StepKind): Sheet => {
+const addStep = (editor: RecipeEditor, kind: StepKind): Sheet | null => {
   const index = listAt(editor.root, ["install"]).length;
   const add = added(
     editor,
@@ -356,7 +358,7 @@ const addStep = (editor: RecipeEditor, kind: StepKind): Sheet => {
     push(["install"], NEW_STEPS[kind]),
     NEW_STEPS[kind],
   );
-  return { kind: "step", index, added: add };
+  return add === null ? null : { kind: "step", index, added: add };
 };
 
 function SheetBody({
@@ -394,7 +396,10 @@ function SheetBody({
               <Button
                 key={kind}
                 className="pointer-coarse:min-h-11"
-                onClick={() => onOpen(addStep(editor, kind))}
+                onClick={() => {
+                  const step = addStep(editor, kind);
+                  if (step !== null) onOpen(step);
+                }}
               >
                 <Icon name="plus" />
                 {STEP_LABELS[kind]}
@@ -599,7 +604,7 @@ function VariablesGroup({ open }: Opens) {
           onClick={() => {
             const name = newVariableName(root);
             const add = added(editor, ["variables", name], set(["variables", name], {}), name);
-            open({ kind: "variable", name, added: add });
+            if (add !== null) open({ kind: "variable", name, added: add });
           }}
         >
           {names.length === 0
@@ -623,7 +628,8 @@ function StorageGroup({ open }: Opens) {
     kind: "port" | "volume" | "file",
   ) => {
     const index = listAt(root, [list]).length;
-    open({ kind, index, added: added(editor, [list, index], push([list], value), value) });
+    const add = added(editor, [list, index], push([list], value), value);
+    if (add !== null) open({ kind, index, added: add });
   };
   return (
     <Group title="Ports and storage" lists={["ports", "volumes", "managedFiles"]}>
@@ -883,6 +889,7 @@ export function Outline({ slugFixed }: { readonly slugFixed: boolean }) {
           }
         >
           <div className="flex flex-col gap-4">
+            <RefusedEdit />
             {editor.readOnly || isFormed(root, holderOf(sheet)) ? (
               <SheetBody sheet={sheet} slugFixed={slugFixed} onClose={closeInside} onOpen={open} />
             ) : (

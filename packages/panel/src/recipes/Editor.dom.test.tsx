@@ -398,6 +398,27 @@ describe("recipe editor", () => {
     expect(dialog()?.textContent).toContain("Use a whole number.");
   });
 
+  it("keeps the draft and says so where the edit was made when the form cannot write it", async () => {
+    // Written out by the form, these 6,000 items take more YAML tokens than the node reads.
+    const text = `${RECIPE}description: x\ncmd: [${Array(6000).fill("a").join(",")}]\n`;
+    await mount(text, text);
+    await press(button(/^Name/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    await typed(field("name"), "Renamed");
+    await until(() =>
+      expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(
+        "The change was not made: make it in the YAML editor.",
+      ),
+    );
+    expect(shown()).toBe(text);
+    expect(field("name").value).toBe("Database");
+    await press(button(/^Done$/u));
+    await until(() => expect(dialog()).toBeNull());
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("YAML editor");
+    await press(button(/^Open YAML$/u));
+    await until(() => expect(document.body.querySelector('[role="alert"]')).toBeNull());
+  });
+
   it("asks the node about no text past 256 KiB, counted in bytes", async () => {
     const asked: Array<string> = [];
     vi.stubGlobal("fetch", async (request: Request) => {

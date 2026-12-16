@@ -3,7 +3,19 @@
  * YAML editor stays exactly as typed. A form edit changes the recipe's value and writes the whole
  * file again in one fixed style: the comment at the top stays, every other comment goes.
  */
-import { Document, isAlias, isMap, isScalar, isSeq, parseDocument, stringify, visit } from "yaml";
+import { RecipeLimits } from "@alloco/contract/pure";
+import {
+  Document,
+  isAlias,
+  isMap,
+  isScalar,
+  isSeq,
+  Lexer,
+  parse,
+  parseDocument,
+  stringify,
+  visit,
+} from "yaml";
 import type { Node } from "yaml";
 
 export type Path = ReadonlyArray<string | number>;
@@ -327,7 +339,14 @@ const applied = (root: Json, op: Op): Planned => {
  * One fixed style. Lines are never folded, so each value stays on one line or in one literal
  * block (`|`): a changed value changes only its own lines.
  */
-const STYLE = { indent: 2, lineWidth: 0, minContentWidth: 0, blockQuote: "literal" } as const;
+const STYLE = {
+  indent: 2,
+  lineWidth: 0,
+  minContentWidth: 0,
+  blockQuote: "literal",
+  // JSON's escapes: a double-quoted line never folds or ends in a stray backslash.
+  doubleQuotedAsJSON: true,
+} as const;
 /** A map or list of one-line scalars goes on one line when it is at most this long. */
 const SHORT = 80;
 
@@ -344,6 +363,25 @@ const flowShort = (node: unknown) => {
     node.flow = true;
     node.flow = stringify(node, STYLE).length <= SHORT + 1;
   } else items.forEach(flowShort);
+};
+
+/**
+ * A literal block (`|`) holds most text with line breaks as it is, but not all of it, such as text
+ * that starts with a line of only spaces: that text goes in double quotes.
+ */
+const literalHolds = (text: string) => {
+  try {
+    return parse(new Document({ v: text }).toString(STYLE), { schema: "core" })?.v === text;
+  } catch {
+    return false;
+  }
+};
+
+const quoteWhereNeeded = (node: unknown) => {
+  if (!isScalar(node) || typeof node.value !== "string") return;
+  const text = node.value;
+  if (/[\r\n]/u.test(text) && (text.trim() === "" || !literalHolds(text)))
+    node.type = "QUOTE_DOUBLE";
 };
 
 /** A directive, such as `%YAML 1.2`, or the `---` that starts the document. */
@@ -363,17 +401,50 @@ export const headerOf = (text: string) => {
 /** A recipe's value as YAML in the one style, under `header`'s comment lines. */
 export const yamlOf = (value: Obj, header = "", crlf = false) => {
   const doc = new Document(value);
+  visit(doc, {
+    Scalar: (_, node) => quoteWhereNeeded(node),
+  });
   if (isMap<Node, Node>(doc.contents)) doc.contents.items.forEach((pair) => flowShort(pair.value));
   const text = `${header === "" ? "" : `${header}\n`}${doc.toString(STYLE)}`;
   return crlf ? text.replaceAll("\n", "\r\n") : text;
 };
 
+/** Whether `text` holds more than `max` YAML tokens, lexing no further than that. */
+const tooManyTokens = (text: string, max: number) => {
+  let count = 0;
+  for (const _ of new Lexer().lex(text)) {
+    count += 1;
+    if (count > max) return true;
+  }
+  return false;
+};
+
+/** Why the node would refuse to read `text`, by its size alone; null when it would read it. */
+const oversizeOf = (text: string) =>
+  new TextEncoder().encode(text).length > RecipeLimits.MAX_BYTES
+    ? "Written out by the form, the recipe would be larger than 256 KiB, the most alloco reads."
+    : tooManyTokens(text, RecipeLimits.MAX_TOKENS)
+      ? `Written out by the form, the recipe would hold more than ${RecipeLimits.MAX_TOKENS.toLocaleString("en")} YAML tokens, the most alloco reads.`
+      : null;
+
+/** An edit the form did not apply, and why: the draft stays as it was. */
+export interface Refusal {
+  readonly refused: string;
+}
+
+export const isRefusal = (value: Draft | Refusal): value is Refusal => "refused" in value;
+
+const refusal = (why: string): Refusal => ({
+  refused: `${why} The change was not made: make it in the YAML editor.`,
+});
+
 /**
  * One form edit, applied to the value and written as the whole file again: the comment at the top
  * stays, others go. An edit that changes nothing, or that does not fit the value, gives back the
- * same draft.
+ * same draft. One whose YAML would not read back as the edited value, or that alloco would not
+ * read, is refused.
  */
-export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft => {
+export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft | Refusal => {
   if (draft.parseProblem !== null || draft.yamlOnly !== null) return draft;
   let value: Json = draft.root;
   for (const op of ops) {
@@ -382,10 +453,16 @@ export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft => {
     value = next;
   }
   if (same(value, draft.root) || !isObj(value)) return draft;
-  const next = draftOf(yamlOf(value, headerOf(draft.text), usesCrlf(draft.text)));
-  if (!same(next.root, value))
-    throw new Error("The YAML written for a form edit reads back differently.");
-  return next;
+  let next: Draft;
+  try {
+    next = draftOf(yamlOf(value, headerOf(draft.text), usesCrlf(draft.text)));
+  } catch {
+    return refusal("The form could not write this change as YAML.");
+  }
+  if (next.parseProblem !== null || next.yamlOnly !== null || !same(next.root, value))
+    return refusal("The form could not write this change as YAML that reads back the same.");
+  const oversize = oversizeOf(next.text);
+  return oversize === null ? next : refusal(oversize);
 };
 
 // ---------------------------------------------------------------------------------------------

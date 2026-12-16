@@ -11,6 +11,7 @@ import {
   edited,
   holds,
   isCovered,
+  isRefusal,
   keyOf,
   usesCrlf,
   type Draft,
@@ -147,6 +148,10 @@ export const useRecipeEditor = ({
   );
   const [mode, setMode] = useState<"form" | "yaml">(() => (formable ? "form" : "yaml"));
   const [jump, setJump] = useState<{ readonly path: Path; readonly at: number } | null>(null);
+  // A form edit not made, and the text it was made on: it shows until the text changes.
+  const [refused, setRefused] = useState<{ readonly text: string; readonly why: string } | null>(
+    null,
+  );
   // Two edits in one event, such as a rename and closing its sheet, each build on the last.
   const latest = useRef(draft);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- edits build on the draft the page last rendered.
@@ -188,6 +193,8 @@ export const useRecipeEditor = ({
     shownCount: visible.length,
     /** Problems for the whole document rather than one field. */
     documentProblems: visible.filter((problem) => problem.path.length === 0),
+    /** Why the last form edit was not made, while the text is as it was then. */
+    refused: refused !== null && refused.text === draft.text ? refused.why : null,
     jump,
     openYaml: () => setMode("yaml"),
     openForm: () => {
@@ -195,12 +202,17 @@ export const useRecipeEditor = ({
     },
     /**
      * Applies a form edit, writing the YAML again; the path counts as touched. Gives the new
-     * draft, the same one when the edit changed nothing.
+     * draft, the same one when the edit changed nothing, or null when the form could not write
+     * it: the draft stays and `refused` says why.
      */
-    change: (path: Path, ops: ReadonlyArray<Op>): Draft => {
+    change: (path: Path, ops: ReadonlyArray<Op>): Draft | null => {
       if (readOnly) return latest.current;
       const next = edited(latest.current, ops);
       setTouched((now) => (now === "all" ? now : [...now, path]));
+      if (isRefusal(next)) {
+        setRefused({ text: latest.current.text, why: next.refused });
+        return null;
+      }
       if (next === latest.current) return next;
       latest.current = next;
       onDraft(next);

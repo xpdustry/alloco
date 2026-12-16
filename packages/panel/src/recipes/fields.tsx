@@ -72,6 +72,32 @@ export function AsYaml({ reason }: { readonly reason: string }) {
   );
 }
 
+/** Why the last form edit was not made, with the way to make it in the YAML. */
+export function RefusedEdit({ className }: { readonly className?: string }) {
+  const editor = useEditor();
+  if (editor.refused === null) return null;
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm",
+        className,
+      )}
+    >
+      <span className="min-w-0 flex-1 text-destructive-foreground">{editor.refused}</span>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="ml-auto pointer-coarse:min-h-11"
+        onClick={editor.openYaml}
+      >
+        <Icon name="code" />
+        Open YAML
+      </Button>
+    </div>
+  );
+}
+
 const MISFIT = "The YAML holds something else above this field. Change it in the YAML.";
 const SPANS_LINES =
   "This value spans lines or holds a carriage return, so this field cannot show it as it is. Change it in the YAML.";

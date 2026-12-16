@@ -9,8 +9,10 @@ import {
   draftOf,
   edited,
   fitsAt,
+  getIn,
   headerOf,
   isLineCommand,
+  isRefusal,
   keptOf,
   lineOf,
   mapAt,
@@ -47,7 +49,11 @@ const read = (file: string) => NodeFS.readFileSync(new URL(file, repo), "utf8");
 const paper = read("recipes/paper.yaml");
 const mindustry = read("recipes/mindustry.yaml");
 
-const edit = (draft: Draft, ops: ReadonlyArray<Op>) => edited(draft, ops);
+const edit = (draft: Draft, ops: ReadonlyArray<Op>) => {
+  const next = edited(draft, ops);
+  if (isRefusal(next)) throw new Error(`Refused: ${next.refused}`);
+  return next;
+};
 const editText = (text: string, ops: ReadonlyArray<Op>) => edit(draftOf(text), ops).text;
 /** The text, read back as YAML, holds exactly `value`, keys in the same order. */
 const expectReads = (text: string, value: Json) =>
@@ -294,6 +300,85 @@ lines:
     one
     two
 `);
+  });
+});
+
+/** A small seeded generator, so a failing string is the same on every run. */
+const randomOf = (seed: number) => () => {
+  seed = (seed + 0x6d2b79f5) | 0;
+  let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+  return ((t ^ (t >>> 14)) >>> 0) / 4_294_967_296;
+};
+/** Characters YAML treats specially somewhere: spaces, breaks, indicators, quotes, escapes. */
+const CHARS = [" ", " ", "\t", "\n", "\n", "\r", "a", "b", "#", ":", "-", "?", "'", '"', "\\", "|"];
+const MORE = [
+  ">",
+  "%",
+  "&",
+  "*",
+  "!",
+  "[",
+  "{",
+  ",",
+  "\u0085",
+  "\u2028",
+  "\u00a0",
+  "\ufeff",
+  "\u0007",
+  "é",
+];
+
+describe("writing strings", () => {
+  it("writes any generated string so it reads back the same, as a value, an item and a key", () => {
+    const random = randomOf(42);
+    const pick = (from: ReadonlyArray<string>) => from[Math.floor(random() * from.length)] ?? "";
+    const stringOf = () =>
+      Array.from({ length: Math.floor(random() * 9) }, () =>
+        random() < 0.85 ? pick(CHARS) : pick(MORE),
+      ).join("");
+    for (let batch = 0; batch < 10; batch += 1) {
+      const strings = Array.from({ length: 200 }, stringOf);
+      const value = {
+        values: Object.fromEntries(strings.map((text, index) => [`s${index}`, text])),
+        items: strings,
+        keys: Object.fromEntries(strings.map((text, index) => [text, index])),
+        nested: strings.map((text) => ({ list: [text], map: { v: text } })),
+      };
+      const text = yamlOf(value);
+      const draft = draftOf(text);
+      expect(draft.parseProblem).toBeNull();
+      expect(draft.yamlOnly).toBeNull();
+      expectReads(text, value);
+    }
+  });
+
+  it.each([" \n", "  \n\t\n", "\n \n", "a\n \n", " \n a", "\t\n", " "])(
+    "keeps %j through an edit of another field",
+    (text) => {
+      const draft = draftOf(yamlOf({ name: "x", variables: { V: { default: text } } }));
+      const next = edit(draft, [set(["name"], "y")]);
+      expect(getIn(next.root, ["variables", "V", "default"])).toBe(text);
+      expectReads(next.text, next.root);
+    },
+  );
+});
+
+describe("an edit the form cannot write", () => {
+  it("is refused when the written YAML would hold more tokens than the server reads", () => {
+    const args = Array.from({ length: 6000 }, () => "a");
+    const text = `runtime:\n  cmd: [${args.join(",")}]\n`;
+    const draft = draftOf(text);
+    expect(draft.yamlOnly).toBeNull();
+    const next = edited(draft, [set(["name"], "x")]);
+    expect(isRefusal(next) ? next.refused : null).toContain("YAML editor");
+  });
+
+  it("is refused when the written YAML would be larger than the server takes", () => {
+    const text = `description: "${"\\x01".repeat(60_000)}"\n`;
+    expect(text.length).toBeLessThan(262_144);
+    const next = edited(draftOf(text), [set(["name"], "x")]);
+    expect(isRefusal(next) ? next.refused : null).toContain("YAML editor");
   });
 });
 
