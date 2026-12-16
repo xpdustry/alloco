@@ -209,13 +209,17 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     target: string,
     call: (done: (error: NodeJS.ErrnoException | null, value: A) => void) => void,
   ) =>
-    Effect.callback<A, HostFsError>((resume) => {
-      call((error, value) => {
-        resume(
-          error === null ? Effect.succeed(value) : Effect.fail(errnoOf(operation, target)(error)),
-        );
-      });
-    });
+    // Uninterruptible until the callback: an interrupted caller's finalizer would otherwise close
+    // the descriptor under a call still running, which then fails, or acts on a reused number.
+    Effect.uninterruptible(
+      Effect.callback<A, HostFsError>((resume) => {
+        call((error, value) => {
+          resume(
+            error === null ? Effect.succeed(value) : Effect.fail(errnoOf(operation, target)(error)),
+          );
+        });
+      }),
+    );
 
   const syncFd = (operation: string, target: string, fd: number) =>
     onFd<void>(operation, target, (done) => {

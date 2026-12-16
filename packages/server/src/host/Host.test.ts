@@ -1,5 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
+import * as NodeProcess from "node:process";
 
 import { FileMode } from "@alloco/contract";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -58,6 +60,50 @@ const mountLine = (id: number, mountPoint: string, fsType: string, superOptions:
 
 const liveHost = (root?: string) =>
   Effect.map(Layer.build(Host.layer(root === undefined ? {} : { root })), Context.get(Host.Host));
+
+/**
+ * Wraps the real `fs.read` (live ESM bindings follow `syncBuiltinESMExports`): the first read
+ * starts only after a pause, as a slow disk would, and reports what it returned.
+ */
+const slowRead = Effect.acquireRelease(
+  Effect.sync(() => {
+    const nodeFS = NodeProcess.getBuiltinModule("node:fs");
+    const real = nodeFS.read;
+    const entered = Deferred.makeUnsafe<void>();
+    const returned = Deferred.makeUnsafe<NodeJS.ErrnoException | null>();
+    let calls = 0;
+    const wrapped = (
+      fd: number,
+      buffer: NodeJS.ArrayBufferView,
+      offset: number,
+      length: number,
+      position: number | null,
+      callback: (error: NodeJS.ErrnoException | null, bytesRead: number) => void,
+    ) => {
+      calls += 1;
+      if (calls > 1) return real(fd, buffer, offset, length, position, callback);
+      Deferred.doneUnsafe(entered, Exit.void);
+      // oxlint-disable-next-line effecttsgo/global-timers -- plays a slow disk under Node's own fs, outside any fiber.
+      setTimeout(() => {
+        real(fd, buffer, offset, length, position, (error, bytesRead) => {
+          Deferred.doneUnsafe(returned, Exit.succeed(error));
+          callback(error, bytesRead);
+        });
+      }, 50);
+    };
+    Object.assign(nodeFS, { read: wrapped });
+    NodeModule.syncBuiltinESMExports();
+    return {
+      entered,
+      returned,
+      restore: () => {
+        Object.assign(nodeFS, { read: real });
+        NodeModule.syncBuiltinESMExports();
+      },
+    };
+  }),
+  (read) => Effect.sync(read.restore),
+);
 
 const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
   fs.makeTempDirectoryScoped({ prefix: "alloco-host-" }),
@@ -856,6 +902,24 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
         assert.strictEqual((yield* read("scratch/link.tar", bytes.length))._tag, "SymlinkRefused");
         assert.strictEqual((yield* read("swapped/image.tar", bytes.length))._tag, "SymlinkRefused");
       }),
+    );
+
+    it.effect("keeps a file open until a read already started returns, when the stream stops", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const host = yield* liveHost();
+        const dir = yield* tempDir;
+        yield* fs.writeFile(`${dir}/clip.webm`, new Uint8Array(4096).fill(7));
+        const read = yield* slowRead;
+        const fiber = yield* host
+          .streamFile(dir, "clip.webm", { size: 4096 })
+          .pipe(Stream.runDrain, Effect.forkChild);
+        yield* Deferred.await(read.entered);
+        // A seek drops the old response: the read under way must not outlive its descriptor.
+        yield* Fiber.interrupt(fiber);
+        const error = yield* Deferred.await(read.returned);
+        assert.isNull(error, `read returned ${error?.code ?? ""}`);
+      }).pipe(Effect.scoped),
     );
 
     it.effect("counts a sparse file at its blocks, and shows a walker its full size", () =>
