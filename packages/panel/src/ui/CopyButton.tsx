@@ -154,12 +154,26 @@ export function CopyField({
 }
 
 /** Display a short label when needed, but always copy the entire value. Pass `hint={false}` to skip the tooltip. */
+/** Keeps each dash with what follows it, so a wrapped `-XX:` flag never ends a line on its dash. */
+const keepDashes = (text: string): ReactNode =>
+  text.split(/(-+[^\s-])/u).map((part, index) =>
+    index % 2 === 1 ? (
+      // oxlint-disable-next-line react/no-array-index-key -- parts of one fixed string, in order.
+      <span key={index} className="whitespace-nowrap">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+
 export function CopyableValue({
   text,
   what,
   shown = text,
   hint,
   truncate = false,
+  wrap,
   className,
 }: {
   readonly text: string;
@@ -167,7 +181,9 @@ export function CopyableValue({
   readonly shown?: ReactNode;
   readonly hint?: ReactNode;
   readonly truncate?: boolean;
-  readonly className?: string;
+  /** Wraps like prose, breaking long tokens anywhere, and keeps line breaks. Clamped shows three lines. */
+  readonly wrap?: "clamped" | "full" | undefined;
+  readonly className?: string | undefined;
 }) {
   const value = useRef<HTMLSpanElement>(null);
   // A press copies, so it selects nothing unless that fails and leaves copying to the person.
@@ -206,12 +222,18 @@ export function CopyableValue({
                   event.clipboardData.setData("text/plain", text);
                 }
           }
+          data-slot="copy-text"
           className={cn(
             "min-w-0 select-text pointer-coarse:select-none",
-            truncate ? "truncate" : "break-all",
+            wrap === undefined
+              ? truncate
+                ? "truncate"
+                : "break-all"
+              : "wrap-anywhere whitespace-pre-wrap",
+            wrap === "clamped" && "line-clamp-3",
           )}
         >
-          {shown}
+          {wrap !== undefined && shown === text ? keepDashes(text) : shown}
         </span>
       </button>
     </Tooltip>

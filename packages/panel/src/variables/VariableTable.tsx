@@ -6,6 +6,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
+import { LongValue } from "../ui/LongValue.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { SecretValue } from "./SecretValue.tsx";
@@ -47,11 +48,11 @@ function ValueCell({ row }: { readonly row: VariableRow }) {
       </span>
     );
   return (
-    <CopyableValue
+    <LongValue
       className="max-md:min-h-9 max-md:text-muted-foreground"
       text={variable.value}
+      name={variable.key}
       what={`${variable.key} value`}
-      truncate
     />
   );
 }

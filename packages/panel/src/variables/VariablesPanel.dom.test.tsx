@@ -189,3 +189,45 @@ it("marks the variables its recipe's fixed values hide, and warns as one is adde
     await act(async () => root.unmount());
   }
 });
+
+it("wraps a long value to three lines, opens the rest and still copies all of it", async () => {
+  // Happy DOM lays nothing out: a value's text is as tall as its length makes it.
+  const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
+  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
+    configurable: true,
+    get(this: HTMLElement) {
+      return this.dataset["slot"] === "copy-text" && (this.textContent ?? "").length > 100
+        ? 200
+        : 16;
+    },
+  });
+  const { host, root, value, writeText } = await mount();
+  try {
+    const more = (key: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label$=" of ${key}"]`);
+    const text = (key: string) =>
+      host.querySelector<HTMLElement>(
+        `button[aria-label="Copy ${key} value"] [data-slot=copy-text]`,
+      );
+    expect(more("REGION")).toBeNull();
+    expect(more("SAMPLE")).toBeNull();
+    expect(text("REGION")?.classList.contains("line-clamp-3")).toBe(true);
+    expect(more("WEB_URL")?.textContent).toBe("Show more");
+    expect(more("WEB_URL")?.getAttribute("aria-expanded")).toBe("false");
+    expect(text("WEB_URL")?.classList.contains("line-clamp-3")).toBe(true);
+    await act(async () => more("WEB_URL")?.click());
+    expect(more("WEB_URL")?.textContent).toBe("Show less");
+    expect(more("WEB_URL")?.getAttribute("aria-label")).toBe("Show less of WEB_URL");
+    expect(more("WEB_URL")?.getAttribute("aria-expanded")).toBe("true");
+    expect(text("WEB_URL")?.classList.contains("line-clamp-3")).toBe(false);
+    expect(writeText).not.toHaveBeenCalled();
+    await act(async () => text("WEB_URL")?.click());
+    expect(writeText).toHaveBeenCalledWith(value);
+    await act(async () => more("WEB_URL")?.click());
+    expect(text("WEB_URL")?.classList.contains("line-clamp-3")).toBe(true);
+  } finally {
+    await act(async () => root.unmount());
+    if (scrollHeight !== undefined)
+      Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
+  }
+});

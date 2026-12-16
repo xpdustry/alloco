@@ -141,3 +141,35 @@ it("selects a copied value only when the clipboard is unavailable", async () => 
     await act(async () => root.unmount());
   }
 });
+
+it("wraps a value like prose without ending a line on a flag's dash", async () => {
+  const writeText = vi.fn(async (_text: string) => undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flags = "-Xmx2g --add-opens=java.base/java.lang=ALL-UNNAMED -XX:+UseG1GC a - b";
+  try {
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <CopyableValue text={flags} what="JAVA_OPTS value" wrap="clamped" />
+        </TooltipProvider>,
+      ),
+    );
+    const text = host.querySelector<HTMLElement>("[data-slot=copy-text]");
+    expect(text?.textContent).toBe(flags);
+    expect(text?.className).toContain("line-clamp-3");
+    expect(text?.className).toContain("wrap-anywhere");
+    expect(
+      [...(text?.querySelectorAll(".whitespace-nowrap") ?? [])].map((each) => each.textContent),
+    ).toEqual(["-X", "--a", "-o", "-U", "-X"]);
+    // What is shown is the value itself, so a selection copies as the browser selected it.
+    const copied = new Event("copy", { bubbles: true, cancelable: true });
+    text?.dispatchEvent(copied);
+    expect(copied.defaultPrevented).toBe(false);
+    await act(async () => text?.click());
+    expect(writeText).toHaveBeenCalledWith(flags);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
