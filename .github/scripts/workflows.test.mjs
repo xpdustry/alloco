@@ -33,20 +33,23 @@ await NodeTest.test("publishing waits for each suite and uses the exact verified
   );
 });
 
-await NodeTest.test("release checks its own manifest with the installer and does not ship it", () => {
-  const commands = workflow("release")
-    .jobs.release.steps.map((step) => step.run)
-    .join("\n");
-  NodeAssert.match(
-    commands,
-    /bash install\/install\.sh --server --manifest manifest\.json .*--dry-run/u,
-  );
-  const create = commands.slice(commands.indexOf("gh release create"));
-  NodeAssert.match(create, /manifest\.json/u);
-  NodeAssert.doesNotMatch(create, /install\.sh/u);
-  NodeAssert.match(commands, /--generate-notes/u);
-  NodeAssert.match(commands, /--notes-start-tag "\$PREVIOUS_TAG"/u);
-});
+await NodeTest.test(
+  "release checks its own manifest with the installer and does not ship it",
+  () => {
+    const commands = workflow("release")
+      .jobs.release.steps.map((step) => step.run)
+      .join("\n");
+    NodeAssert.match(
+      commands,
+      /bash install\/install\.sh --server --manifest manifest\.json .*--dry-run/u,
+    );
+    const create = commands.slice(commands.indexOf("gh release create"));
+    NodeAssert.match(create, /manifest\.json/u);
+    NodeAssert.doesNotMatch(create, /install\.sh/u);
+    NodeAssert.match(commands, /--generate-notes/u);
+    NodeAssert.match(commands, /--notes-start-tag "\$PREVIOUS_TAG"/u);
+  },
+);
 
 await NodeTest.test("triage only blocks merges included since the previous release", () => {
   const { prepare } = workflow("release").jobs;
