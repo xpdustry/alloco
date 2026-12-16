@@ -470,6 +470,54 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
     );
 
     it.effect(
+      "makes the domain asked for primary, which ALLOCO_DOMAIN follows until it is released",
+      onGateway(function* (scene) {
+        const domains = yield* Domains;
+        const target = yield* httpUnit(scene.admin, scene.org);
+        const claim = (hostname: string) =>
+          domains.claim(scene.admin, target.unit.id, { portId: target.port.id, hostname });
+        const primaries = Effect.map(domains.list(scene.admin, target.unit.id), (listed) =>
+          Arr.flatMap(listed.value, (one) =>
+            one.kind === "http" && one.primary ? [one.hostname] : [],
+          ),
+        );
+        const first = yield* claim("first.example.com");
+        yield* TestClock.adjust("1 millis");
+        const mail = yield* claim("mail.example.com");
+        yield* TestClock.adjust("1 millis");
+        const third = yield* claim("third.example.com");
+        assert.deepStrictEqual(yield* primaries, ["first.example.com"], "the earliest by default");
+
+        const made = yield* domains.update(scene.admin, target.unit.id, mail.domain.id, {
+          primary: true,
+        });
+        assert.isTrue(made.kind === "http" && made.primary);
+        assert.deepStrictEqual(yield* primaries, ["mail.example.com"]);
+        yield* domains.update(scene.admin, target.unit.id, third.domain.id, { primary: true });
+        assert.deepStrictEqual(yield* primaries, ["third.example.com"]);
+        yield* domains.update(scene.admin, target.unit.id, mail.domain.id, { primary: true });
+        assert.deepStrictEqual(
+          yield* primaries,
+          ["mail.example.com"],
+          "last choice at the same time wins",
+        );
+        yield* TestClock.adjust("1 millis");
+        yield* claim("later.example.com");
+        assert.deepStrictEqual(yield* primaries, ["mail.example.com"], "a new claim keeps it");
+
+        const released = yield* domains.release(scene.admin, target.unit.id, mail.domain.id);
+        assert.deepStrictEqual(
+          released,
+          { before: "mail.example.com", after: "first.example.com", changed: true },
+          "ALLOCO_DOMAIN followed the choice, and goes back to the earliest",
+        );
+        assert.deepStrictEqual(yield* primaries, ["first.example.com"]);
+        yield* domains.release(scene.admin, target.unit.id, first.domain.id);
+        assert.deepStrictEqual(yield* primaries, ["third.example.com"]);
+      }),
+    );
+
+    it.effect(
       "refuses malformed, IP, bare wildcard, non-HTTP, taken and reserved names",
       onGateway(function* (scene) {
         const domains = yield* Domains;
@@ -688,6 +736,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         yield* claimOn(other, "shop.a.example.com");
         const wildcard = yield* claimOn(owner, "*.a.example.com");
         assert.strictEqual(wildcard.verification.name, "_alloco-verify.a.example.com");
+        assert.strictEqual(
+          yield* refusal(
+            domains.update(scene.admin, owner.unit.id, wildcard.id, { primary: true }),
+          ),
+          "Invalid",
+        );
         const unpointed = yield* domains.checkDns(wildcard.id);
         assert.strictEqual(unpointed, "waiting_for_dns");
         scene.records.set("alloco-dns-check.a.example.com", [NODE_IP]);

@@ -1076,7 +1076,12 @@ describe("mcp/Handlers", () => {
         const cap = { capBytes: 2048, revision: 4 };
         const port = { containerPort: 25565, protocol: "tcp" } as const;
         const claim = { portId: PORT, hostname: "play.example.com" };
-        const dns = { dnsIntegrationId: INTEGRATION, provisionDns: true, proxied: true };
+        const dns = {
+          dnsIntegrationId: INTEGRATION,
+          provisionDns: true,
+          proxied: true,
+          primary: true,
+        } as const;
         const rename = { from: "/data/a", to: "/data/b" };
         const compress = { source: "/data/world", archive: "/data/world.tar.gz", replace: false };
         const create = { name: "friends", budget: UNLIMITED };
@@ -1267,6 +1272,7 @@ describe("mcp/Handlers", () => {
       proxied: false,
       dns: null,
       routeRevision: 1,
+      primary: true,
       redirect: null,
       routes: [],
       verification: {

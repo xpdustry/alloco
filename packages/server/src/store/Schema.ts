@@ -26,6 +26,7 @@ import * as Migration0015 from "./migrations/0015_builtin_recipes.ts";
 // 0016 is unused. The migrator skips any id below the last one it ran: never ship one out of order.
 import * as Migration0017 from "./migrations/0017_discord_alerts.ts";
 import * as Migration0018 from "./migrations/0018_tokens_follow_owner.ts";
+import * as Migration0019 from "./migrations/0019_primary_domains.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -56,6 +57,7 @@ const MIGRATIONS = {
   "0015_builtin_recipes": Migration0015.migration,
   "0017_discord_alerts": Migration0017.migration,
   "0018_tokens_follow_owner": Migration0018.migration,
+  "0019_primary_domains": Migration0019.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

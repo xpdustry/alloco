@@ -22,16 +22,23 @@ export interface Address {
   readonly certificate: ReturnType<typeof certificateState> | null;
   /** A domain that redirects visitors elsewhere instead of reaching the server. */
   readonly redirects: boolean;
+  /** The server's primary domain, its `ALLOCO_DOMAIN`. */
+  readonly primary?: boolean;
 }
 
-/** Prefer a ready public endpoint over a redirect or a domain awaiting its certificate. */
+/**
+ * The server's primary domain, as the node chose it. Without one, prefer a ready
+ * public endpoint over a redirect or a domain awaiting its certificate.
+ */
 export const primaryAddress = (addresses: ReadonlyArray<Address>) =>
+  addresses.find((address) => address.primary === true) ??
   addresses.find(
     (address) =>
       address.kind !== "inside" &&
       !address.redirects &&
       (address.certificate === null || address.certificate === "active"),
-  ) ?? addresses[0];
+  ) ??
+  addresses[0];
 
 export const useAddressRead = (unit: Schemas["Unit"], enabled: boolean) => {
   const portsRead = remoteOf(useQuery({ ...portsQuery(unit.id), enabled }), (data) => data.ports);
@@ -99,8 +106,12 @@ const addressesOf = (
           certificate: null,
           redirects: false,
         }));
+  // The primary domain leads, so lists of a server's addresses start where the node points.
+  const ordered = domains.toSorted(
+    (a, b) => Number(b.kind === "http" && b.primary) - Number(a.kind === "http" && a.primary),
+  );
   return merged([
-    ...domains.flatMap((domain): ReadonlyArray<Address> =>
+    ...ordered.flatMap((domain): ReadonlyArray<Address> =>
       domain.kind === "http"
         ? [
             {
@@ -110,6 +121,7 @@ const addressesOf = (
               protocol: portOf.get(domain.portId)?.protocol ?? null,
               certificate: certificateState(domain),
               redirects: domain.redirect !== null,
+              primary: domain.primary,
             },
           ]
         : [],
@@ -141,7 +153,7 @@ const ADDRESS_WORD: Readonly<Record<AddressKind, string>> = {
   inside: "Private to project",
 };
 
-type AddressSummary = Pick<Address, "kind" | "text"> & {
+export type AddressSummary = Pick<Address, "kind" | "text"> & {
   readonly certificate?: Address["certificate"] | undefined;
   readonly redirects?: Address["redirects"] | undefined;
   readonly protocol?: Address["protocol"] | undefined;

@@ -809,6 +809,17 @@ const make = Effect.gen(function* () {
           result: undefined,
           events: [
             ...domainsGone(target, released, now),
+            ...(released.some((row) => row.kind === "http")
+              ? [
+                  resourceChanged({
+                    scope: Access.unitScope(target),
+                    resourceId: target,
+                    revision: null,
+                    kind: "unit",
+                    now,
+                  }),
+                ]
+              : []),
             ...rerouted,
             resourceDeleted({ scope: Access.unitScope(target), resourceId: found.id, now }),
           ],

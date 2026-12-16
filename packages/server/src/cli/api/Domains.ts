@@ -54,7 +54,7 @@ const domainCells = (domain: Gateway.Domain) =>
     : [
         domain.id,
         domain.hostname,
-        "http",
+        domain.primary ? "http (primary)" : "http",
         domain.verification.verifiedAt === null ? "NO" : (domain.verification.method ?? "yes"),
         certificateOf(domain),
         domain.dnsWarning === null
@@ -173,7 +173,7 @@ const headlineOf = (domain: Gateway.HttpDomain) => {
       : domain.acmeState === "active"
         ? "ACTIVE"
         : "WAITING FOR DNS";
-  return `${state}: ${domain.hostname}`;
+  return `${state}: ${domain.hostname}${domain.primary ? " (primary)" : ""}`;
 };
 
 const redirectOf = (redirect: Gateway.DomainRedirect) =>
@@ -456,8 +456,23 @@ const domainUpdate = Command.make(
       Flag.withDescription("Remove every path route: the domain's own port answers every path"),
       Flag.withDefault(false),
     ),
+    primary: Flag.Boolean("primary").pipe(
+      Flag.withDescription(
+        "Make this exact HTTP hostname the primary domain (ALLOCO_DOMAIN, ALLOCO_URL), read on the server's next start",
+      ),
+      Flag.withDefault(false),
+    ),
   },
-  ({ domain, redirect, redirectStatus, preservePath, routes, clearRoutes, ...settings }) => {
+  ({
+    domain,
+    redirect,
+    redirectStatus,
+    preservePath,
+    routes,
+    clearRoutes,
+    primary,
+    ...settings
+  }) => {
     const given = { redirect, redirectStatus, preservePath };
     const touchesRedirect =
       Option.isSome(redirect) || Option.isSome(redirectStatus) || Option.isSome(preservePath);
@@ -466,11 +481,12 @@ const domainUpdate = Command.make(
     if (clearRoutes && routes.length > 0) return usage("pass --route or --clear-routes, not both");
     if (
       !touchesRedirect &&
+      !primary &&
       Object.keys(settingsOf(settings)).length === 0 &&
       !("routes" in routing)
     ) {
       return usage(
-        "pass --dns, --[no-]origin-lock, --[no-]provision-dns, --[no-]proxied, --redirect, --route, or --clear-routes",
+        "pass --dns, --[no-]origin-lock, --[no-]provision-dns, --[no-]proxied, --redirect, --route, --clear-routes, or --primary",
       );
     }
     return Calls.send((api) =>
@@ -485,7 +501,12 @@ const domainUpdate = Command.make(
             Effect.flatMap(redirectOfFlags(given, current), (redirected) =>
               api.gateway.updateDomain({
                 params: { unitId, domainId: domain },
-                payload: { ...settingsOf(settings), ...redirected, ...routing },
+                payload: {
+                  ...settingsOf(settings),
+                  ...redirected,
+                  ...routing,
+                  ...(primary ? { primary: true as const } : {}),
+                },
               }),
             ),
         ),
@@ -494,7 +515,7 @@ const domainUpdate = Command.make(
   },
 ).pipe(
   Command.withDescription(
-    "Update a domain's DNS integration, origin lock, managed DNS settings, redirect, or path routes; what is left out stays",
+    "Update a domain's DNS integration, origin lock, managed DNS settings, redirect, or path routes, or make it its server's primary domain; what is left out stays",
   ),
 );
 

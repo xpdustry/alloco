@@ -149,7 +149,8 @@ const builtinsOf = Effect.fn("UnitConfig.builtinsOf")(function* (unitId: Ids.Uni
   `.values;
   const domain = yield* sql`
     SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-    WHERE p.unit_id = ${unitId} AND d.kind = 'http' ORDER BY d.created_at, d.id LIMIT 1
+    WHERE p.unit_id = ${unitId} AND d.kind = 'http'
+    ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
   `.values;
   return [project, domain];
 });

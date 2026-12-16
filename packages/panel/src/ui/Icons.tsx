@@ -47,6 +47,7 @@ import {
   Smartphone,
   SlidersHorizontal,
   Square,
+  Star,
   Terminal,
   Trash2,
   TriangleAlert,
@@ -121,6 +122,7 @@ const GLYPHS = {
   monitor: Monitor,
   smartphone: Smartphone,
   wrap: WrapText,
+  star: Star,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof GLYPHS;

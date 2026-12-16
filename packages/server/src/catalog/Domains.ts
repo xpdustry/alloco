@@ -242,6 +242,7 @@ const HttpRow = Schema.Struct({
   dns_provision: Schema.Literals([0, 1]),
   dns_proxied: Schema.Literals([0, 1]),
   dns_state: Schema.NullOr(Gateway.DnsState),
+  is_primary: Schema.Literals([0, 1]),
   ...DomainRoutes.RoutingColumns,
 });
 type HttpRow = typeof HttpRow.Type;
@@ -363,6 +364,7 @@ const httpDomainOf = (
   proxied: row.dns_proxied === 1,
   dns: row.dns_state === null ? null : { state: row.dns_state, detail: row.dns_detail },
   routeRevision: row.route_revision,
+  primary: row.is_primary === 1,
   ...DomainRoutes.routingOf(row),
   verification: verificationOfRow(row, zoneToken),
   certificate: certificateOf(row, observed),
@@ -400,7 +402,12 @@ const rowsWhere = (where: Where & { readonly kind?: Gateway.Domain["kind"] }) =>
         d.verification_by, d.last_check_json AS last_check,
         d.acme_state, d.dns_integration_id, d.origin_lock, d.route_revision,
         d.dns_lost_at, d.dns_lost_detail, d.dns_provision, d.dns_proxied, d.dns_state, d.dns_detail,
-        ${DomainRoutes.routingSql(sql)}, d.created_at, d.updated_at
+        ${DomainRoutes.routingSql(sql)}, d.created_at, d.updated_at,
+        d.id IS (
+          SELECT q.id FROM domain_claim q JOIN unit_port r ON r.id = q.port_id
+          WHERE r.unit_id = p.unit_id AND q.kind = 'http'
+          ORDER BY q.primary_at IS NULL, q.primary_at DESC, q.created_at, q.id LIMIT 1
+        ) AS is_primary
       FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       JOIN unit u ON u.id = p.unit_id
       JOIN project j ON j.id = u.project_id
@@ -418,12 +425,16 @@ const selectRows = (where: Where) => rowsWhere(where).pipe(Rows.all(DomainRow));
 const selectHttpRows = (where: Where) =>
   rowsWhere({ ...where, kind: "http" }).pipe(Rows.all(HttpRow));
 
-/** Returns the unit's earliest `http` hostname (`ALLOCO_DOMAIN`), or `null` if none. */
+/**
+ * Returns the unit's primary hostname (`ALLOCO_DOMAIN`): the `http` domain made primary last, else
+ * its earliest, or `null` if it has none. `UnitConfig` and the domain rows order them alike.
+ */
 export const primaryDomain = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-      WHERE p.unit_id = ${unit} AND d.kind = 'http' ORDER BY d.created_at, d.id LIMIT 1
+      WHERE p.unit_id = ${unit} AND d.kind = 'http'
+      ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
     `.pipe(
       Rows.oneOption(HostnameRow),
       Effect.map(Option.match({ onNone: () => null, onSome: (row) => row.hostname })),
@@ -435,6 +446,20 @@ const primaryChange = (before: string | null, after: string | null): PrimaryChan
   after,
   changed: before !== after,
 });
+
+// Template inputs affect the restart indicator returned by unit reads.
+const primaryEvents = (unit: Ids.UnitId, changed: boolean, now: number) =>
+  changed
+    ? [
+        resourceChanged({
+          scope: Access.unitScope(unit),
+          resourceId: unit,
+          revision: null,
+          kind: "unit",
+          now,
+        }),
+      ]
+    : [];
 
 const domainChanged = (domain: Gateway.Domain, now: number): Events.EventDraft =>
   domain.kind === "direct"
@@ -493,6 +518,14 @@ const requireDnsIntegration = Effect.fn("Domains.requireDnsIntegration")(functio
 
 /** Refuses settings only the gateway's HTTP serving has on a `direct` domain. */
 const refuseHttpOnly = (hostname: string, input: Gateway.DomainUpdate) => {
+  if (input.primary === true) {
+    return Effect.fail(
+      invalid(
+        hostname,
+        "Only an HTTP port's domain can be primary: ALLOCO_DOMAIN and ALLOCO_URL name an HTTPS address.",
+      ),
+    );
+  }
   if (DomainRoutes.asksRouting(input)) {
     return Effect.fail(
       invalid(
@@ -553,7 +586,7 @@ const writeFlags = Effect.fn("Domains.writeFlags")(function* (
   const sql = yield* SqlClient.SqlClient;
   const provisioning = provisioningMoved(current, next);
   const moved = routingMoved(current, next) || rerouted;
-  if (!provisioning && !moved) return;
+  if (!provisioning && !moved) return false;
   const dnsState = next.provisionDns ? "pending" : null;
   yield* sql`
     UPDATE domain_claim
@@ -566,6 +599,7 @@ const writeFlags = Effect.fn("Domains.writeFlags")(function* (
       updated_at = ${now}
     WHERE id = ${current.id}
   `;
+  return true;
 });
 
 const checkProvisioning = (hostname: string, flags: Flags) => {
@@ -1233,7 +1267,12 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
             : [];
         return {
           result: { domain, primary },
-          events: [domainChanged(domain, now), ...audited, ...approved],
+          events: [
+            domainChanged(domain, now),
+            ...primaryEvents(target, primary.changed, now),
+            ...audited,
+            ...approved,
+          ],
           // A `direct` claim's zone is asked about before `claim` answers.
           hotUpdates: [
             routeSignal.wake,
@@ -1258,6 +1297,33 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     );
     const domain = yield* readDb.read(fetchDomain(made.domain.unitId, made.domain.id));
     return { ...made, domain };
+  });
+
+  /** Makes `current` its unit's primary domain, returning the domain that was primary before. */
+  const makePrimary = Effect.fn("Domains.makePrimary")(function* (
+    unit: Ids.UnitId,
+    current: Gateway.HttpDomain,
+    now: number,
+  ) {
+    if (Str.startsWith("*.")(current.hostname)) {
+      return yield* invalid(
+        current.hostname,
+        "Choose an exact hostname. A wildcard cannot supply ALLOCO_URL.",
+      );
+    }
+    if (current.primary) return [];
+    const sql = yield* SqlClient.SqlClient;
+    const before = yield* selectHttpRows({ unit });
+    // Keep only the current choice, even if the clock moves backwards.
+    yield* sql`
+      UPDATE domain_claim SET primary_at = NULL
+      WHERE primary_at IS NOT NULL AND port_id IN (SELECT id FROM unit_port WHERE unit_id = ${unit})
+    `;
+    yield* sql`
+      UPDATE domain_claim SET primary_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
+    `;
+    const demoted = Arr.filter(before, (row) => row.is_primary === 1);
+    return yield* Effect.forEach(demoted, (row) => fetchDomain(unit, row.id), { concurrency: 1 });
   });
 
   const update: Shape["update"] = (principal, unit, id, input) =>
@@ -1297,7 +1363,8 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const now = yield* Clock.currentTimeMillis;
         const rerouted = DomainRoutes.moved(current, routing);
         if (rerouted) yield* DomainRoutes.write(id, current, routing);
-        yield* writeFlags(current, next, rerouted, now);
+        const gatewayChanged = yield* writeFlags(current, next, rerouted, now);
+        const demoted = input.primary === true ? yield* makePrimary(target, current, now) : [];
         const domain = yield* fetchDomain(target, id);
         const audited =
           rerouted && domain.kind === "http"
@@ -1305,9 +1372,14 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
             : [];
         return {
           result: domain,
-          events: [domainChanged(domain, now), ...audited],
-          // A newly attached integration may hold the zone that proves a waiting claim.
-          hotUpdates: [routeSignal.wake, dnsRecords.wake, checkSoon(id)],
+          events: [
+            domainChanged(domain, now),
+            ...Arr.map(demoted, (other) => domainChanged(other, now)),
+            ...primaryEvents(target, demoted.length > 0, now),
+            ...audited,
+          ],
+          // Choosing a primary changes template inputs only.
+          hotUpdates: gatewayChanged ? [routeSignal.wake, dnsRecords.wake, checkSoon(id)] : [],
         };
       }),
       { additionalChecks },
@@ -1329,7 +1401,10 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         const after = yield* primaryDomain(target);
         return {
           result: primaryChange(before, after),
-          events: [resourceDeleted({ scope: Access.unitScope(target), resourceId: id, now })],
+          events: [
+            resourceDeleted({ scope: Access.unitScope(target), resourceId: id, now }),
+            ...primaryEvents(target, before !== after, now),
+          ],
           hotUpdates: [
             routeSignal.wake,
             dnsRecords.wake,

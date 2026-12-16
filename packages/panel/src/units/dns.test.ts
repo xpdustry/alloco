@@ -26,6 +26,7 @@ const domain: Schemas["HttpDomain"] = {
   proxied: true,
   dns: { state: "synced", detail: null },
   routeRevision: 1,
+  primary: false,
   redirect: null,
   routes: [],
   verification: {
