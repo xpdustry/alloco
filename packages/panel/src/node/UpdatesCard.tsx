@@ -122,20 +122,30 @@ function LastUpdate({ status }: { readonly status: Status }) {
 }
 
 function Recovery({ record }: { readonly record: Status["record"] }) {
+  const what = record?.kind === "restart" ? "restart" : "update";
   return (
     <Notice tone="warning">
       <p>
-        The update was interrupted. Scheduled backups are paused until it finishes or rolls back.
+        The {what} was interrupted. Scheduled backups are paused until it finishes or rolls back.
       </p>
       <p className="mt-1">
-        {record?.stage === "running" ? (
+        {record?.stage !== "running" ? (
+          what === "restart" ? (
+            "Resume to finish restoring alloco as it ran before the restart."
+          ) : (
+            "Resume to finish restoring the previous release."
+          )
+        ) : record.kind === "restart" ? (
+          <>
+            If the restarted node fails its health check on resume, alloco restores the database as
+            it was before the restart. Changes made since the restart began may be lost.
+          </>
+        ) : (
           <>
             If <span className="font-mono">{record.targetVersion}</span> fails its health check on
             resume, alloco restores the previous release and database. Changes made since the update
             began may be lost.
           </>
-        ) : (
-          "Resume to finish restoring the previous release."
         )}
       </p>
       <p className="mt-1">

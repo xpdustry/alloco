@@ -249,6 +249,28 @@ describe("UpdatesCard", () => {
     await act(async () => root.unmount());
   });
 
+  it("says an interrupted restart is a restart, not a release update", async () => {
+    node({
+      status: {
+        ...IDLE,
+        needsRecovery: true,
+        record: {
+          updateId: "r0",
+          kind: "restart",
+          stage: "running",
+          targetVersion: IDLE.version,
+          failure: null,
+          updatedAt: "2026-12-07T11:55:00.000Z",
+        },
+      },
+    });
+    const root = await mount();
+    await until(() => shown().includes("The restart was interrupted."));
+    expect(shown()).toContain("If the restarted node fails its health check on resume");
+    expect(shown()).not.toContain("previous release");
+    await act(async () => root.unmount());
+  });
+
   it("shows a rolled back update's failure", async () => {
     node({
       status: {
