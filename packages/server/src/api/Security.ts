@@ -42,6 +42,7 @@ const PROBLEM_BY_STATUS: Readonly<
   405: { slug: "method-not-allowed", title: "Method not allowed" },
   413: { slug: "payload-too-large", title: "Request body too large" },
   415: { slug: "unsupported-media-type", title: "Unsupported media type" },
+  416: { slug: "range-not-satisfiable", title: "Range not satisfiable" },
   421: { slug: "misdirected-request", title: "Unknown Host header" },
 };
 
@@ -164,6 +165,7 @@ const securityHeaders = (origins: ReadonlySet<string>): Readonly<Record<string, 
     "style-src 'self'",
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' data:",
+    "media-src 'self'",
     "font-src 'self'",
     `connect-src 'self'${Arr.join(sockets, "")}`,
     "manifest-src 'self'",
@@ -300,8 +302,11 @@ export const layer = (options: Options) =>
               requestId,
               domains.panelHostname,
             );
+            // A route that sets its own, stricter policy (a file shown inline) keeps it.
+            const own = named.headers["content-security-policy"];
             const guarded = HttpServerResponse.setHeaders(named, {
               ...headers,
+              ...(own === undefined ? {} : { "content-security-policy": own }),
               [REQUEST_ID_HEADER]: requestId,
             });
             return Str.startsWith("/v1/")(path)

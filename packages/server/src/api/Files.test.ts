@@ -25,6 +25,7 @@ import {
   MiB,
   refused,
   refusedLater,
+  type Sent,
   seed,
   signIn,
   testWith,
@@ -436,6 +437,152 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         const foreign = yield* send.get(`${base}/files/download?path=/data/secret.txt`, bob);
         yield* answersProblem(Effect.succeed(foreign), 404);
         assert.deepInclude(foreign.json, { id: unit.id });
+      }),
+    );
+  });
+
+  describe("media previews", () => {
+    const PNG = new Uint8Array(3000).map((_, index) => index % 251);
+    const streamed = Effect.fn("FilesTest.streamed")(function* (sent: Sent) {
+      const body = sent.response.body;
+      if (body._tag !== "Stream") return assert.fail(`a ${body._tag} body, not a stream`);
+      const chunks = yield* Stream.runCollect(Stream.orDie(body.stream));
+      return Buffer.concat(chunks);
+    });
+
+    it.effect(
+      "serves images, video and audio inline, typed by extension and sandboxed",
+      withMount(function* ({ send, cookie, base, directory }) {
+        const media = (name: string) =>
+          send.get(`${base}/files/media?path=${encodeURIComponent(`/data/${name}`)}`, cookie);
+        yield* TestLifecycle.writeFile(`${directory}/Crème brûlée.PNG`, PNG);
+        const image = yield* media("Crème brûlée.PNG");
+        assert.strictEqual(image.status, 200);
+        assert.strictEqual(image.headers["content-type"], "image/png");
+        assert.strictEqual(image.headers["content-length"], "3000");
+        assert.strictEqual(image.headers["accept-ranges"], "bytes");
+        assert.strictEqual(
+          image.headers["content-disposition"],
+          "inline; filename=\"Cr_me br_l_e.PNG\"; filename*=UTF-8''Cr%C3%A8me%20br%C3%BBl%C3%A9e.PNG",
+        );
+        assert.strictEqual(image.headers["x-content-type-options"], "nosniff");
+        assert.strictEqual(image.headers["cache-control"], "no-store");
+        assert.isTrue((yield* streamed(image)).equals(Buffer.from(PNG)));
+
+        // An SVG is a document: opened on its own, it may run no script, panel policy or not.
+        yield* TestLifecycle.writeFile(
+          `${directory}/logo.svg`,
+          '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+        );
+        const svg = yield* media("logo.svg");
+        assert.strictEqual(svg.status, 200);
+        assert.strictEqual(svg.headers["content-type"], "image/svg+xml");
+        const policy = svg.headers["content-security-policy"] ?? "";
+        assert.match(policy, /^sandbox;/u);
+        assert.include(policy, "default-src 'none'");
+        assert.notInclude(policy, "script-src");
+        assert.strictEqual(svg.headers["x-frame-options"], "DENY");
+
+        for (const [name, type] of [
+          ["clip.mp4", "video/mp4"],
+          ["clip.webm", "video/webm"],
+          ["theme.mp3", "audio/mpeg"],
+          ["theme.opus", "audio/ogg"],
+          ["theme.flac", "audio/flac"],
+        ] as const) {
+          yield* TestLifecycle.writeFile(`${directory}/${name}`, "bytes");
+          const sent = yield* media(name);
+          assert.strictEqual(sent.status, 200, name);
+          assert.strictEqual(sent.headers["content-type"], type, name);
+        }
+
+        // Anything else stays a download: a browser would render html, or sniff the rest.
+        for (const name of ["page.html", "logo.svgz", "server.properties", "clip.mov", "png"]) {
+          yield* TestLifecycle.writeFile(`${directory}/${name}`, "<script>alert(1)</script>");
+          const refusal = yield* refused(media(name), 422);
+          assert.strictEqual(refusal.code, "path_refused", name);
+        }
+        // The panel's own pages keep their policy, and may play media from the node.
+        const panel = yield* send.get(`${base}/files?path=/data`, cookie);
+        assert.include(panel.headers["content-security-policy"], "media-src 'self'");
+        assert.notInclude(panel.headers["content-security-policy"], "sandbox");
+      }),
+    );
+
+    it.effect(
+      "sends the range a player seeks to, and says when it is past the end",
+      withMount(function* ({ send, cookie, base, directory }) {
+        yield* TestLifecycle.writeFile(`${directory}/clip.mp4`, PNG);
+        const seek = (range: string) =>
+          send(`${base}/files/media?path=/data/clip.mp4`, { cookie, headers: { range } });
+        const expect = Effect.fn("FilesTest.seeks")(function* (
+          range: string,
+          first: number,
+          last: number,
+        ) {
+          const sent = yield* seek(range);
+          assert.strictEqual(sent.status, 206, range);
+          assert.strictEqual(sent.headers["content-range"], `bytes ${first}-${last}/3000`);
+          assert.strictEqual(sent.headers["content-length"], String(last - first + 1));
+          assert.strictEqual(sent.headers["content-type"], "video/mp4");
+          const got = yield* streamed(sent);
+          assert.isTrue(got.equals(Buffer.from(PNG.subarray(first, last + 1))), range);
+        });
+        yield* expect("bytes=0-1", 0, 1);
+        yield* expect("bytes=1000-", 1000, 2999);
+        yield* expect("bytes=-500", 2500, 2999);
+        yield* expect("bytes=2990-99999", 2990, 2999);
+        yield* expect("bytes=-99999", 0, 2999);
+
+        const past = yield* seek("bytes=3000-");
+        assert.strictEqual(past.status, 416);
+        assert.strictEqual(past.headers["content-range"], "bytes */3000");
+        assert.deepInclude(past.json, { status: 416, title: "Range not satisfiable" });
+
+        // What it cannot honour, it ignores: the whole file.
+        for (const range of ["bytes=0-1,5-6", "bytes=9-1", "items=0-1", "bytes=x-"]) {
+          const whole = yield* seek(range);
+          assert.strictEqual(whole.status, 200, range);
+          assert.strictEqual(whole.headers["content-length"], "3000", range);
+          assert.isUndefined(whole.headers["content-range"], range);
+        }
+      }),
+    );
+
+    it.effect(
+      "keeps a preview from whoever may not read the unit's files, as a download does",
+      withMount(function* ({ send, cookie, base, directory, unit }) {
+        yield* TestLifecycle.writeFile(`${directory}/secret.png`, PNG);
+        const url = `${base}/files/media?path=/data/secret.png`;
+        const anonymous = yield* send(url, {});
+        assert.strictEqual(anonymous.status, 401);
+        const other = yield* elsewhere(send, cookie);
+        yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
+        const bob = yield* signIn(send, "bob");
+        // A hidden unit is not found, whatever the name asks for.
+        for (const path of ["/data/secret.png", "/data/secret.exe"]) {
+          const foreign = yield* send.get(`${base}/files/media?path=${path}`, bob);
+          yield* answersProblem(Effect.succeed(foreign), 404);
+          assert.deepInclude(foreign.json, { id: unit.id });
+        }
+
+        const missing = yield* send.get(`${base}/files/media?path=/data/nope.png`, cookie);
+        yield* answersProblem(Effect.succeed(missing), 404);
+        assert.deepInclude(missing.json, { id: "/data/nope.png" });
+        yield* answers(send.post(`${base}/files/mkdir`, cookie, { path: "/data/art.png" }), 204);
+        const folder = yield* refused(
+          send.get(`${base}/files/media?path=/data/art.png`, cookie),
+          422,
+        );
+        assert.strictEqual(folder.code, "path_refused");
+        for (const path of ["/data/../etc/passwd.png", "/etc/shadow.png", "data/x.png"]) {
+          const outside = yield* send.get(
+            `${base}/files/media?path=${encodeURIComponent(path)}`,
+            cookie,
+          );
+          assert.oneOf(outside.status, [404, 422], path);
+          assert.notStrictEqual(outside.headers["content-type"], "image/png", path);
+        }
       }),
     );
   });

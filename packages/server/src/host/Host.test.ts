@@ -829,6 +829,18 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
           _tag: "FileUnreadable",
           reason: `holds ${bytes.length} bytes, not ${bytes.length + 1}`,
         });
+        // A range, as a player seeking asks for: across chunk boundaries, and up to the end.
+        const ranged = (offset: number, length: number) =>
+          host
+            .streamFile(dir, "scratch/image.tar", { size: bytes.length, range: { offset, length } })
+            .pipe(
+              Stream.runCollect,
+              Effect.map((chunks) => Buffer.concat(chunks)),
+            );
+        const middle = yield* ranged(65_000, 70_000);
+        assert.deepStrictEqual(middle, Buffer.from(bytes.subarray(65_000, 135_000)));
+        const tail = yield* ranged(bytes.length - 10, 10);
+        assert.deepStrictEqual(tail, Buffer.from(bytes.subarray(bytes.length - 10)));
         const missing = yield* read("scratch/gone.tar", 1);
         assert.include(missing, {
           _tag: "FileUnreadable",

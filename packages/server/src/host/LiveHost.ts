@@ -810,8 +810,12 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       ),
     );
 
-  const streamFile: HostShape["streamFile"] = (rootDir, relPath, { size, grown }) => {
+  const streamFile: HostShape["streamFile"] = (rootDir, relPath, { size, grown, range }) => {
     const cut = grown === "cut";
+    // A range or a cut ends where asked; a whole file must end where it was measured.
+    const start = range?.offset ?? 0;
+    const end = range === undefined ? size : start + range.length;
+    const bounded = cut || range !== undefined;
     interface Opened {
       readonly fd: number;
       readonly target: string;
@@ -865,18 +869,21 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       return found.value;
     });
     const chunks = ({ fd, target }: Opened) =>
-      Stream.paginate(0, (read: number) =>
+      Stream.paginate(start, (read: number) =>
         Effect.gen(function* () {
           const buffer = Buffer.allocUnsafe(
-            cut ? Math.min(READ_CHUNK_BYTES, size - read) : READ_CHUNK_BYTES,
+            bounded ? Math.min(READ_CHUNK_BYTES, end - read) : READ_CHUNK_BYTES,
           );
-          const got = yield* onFd<number>("read", target, (done) => {
-            NodeFS.read(fd, buffer, 0, buffer.length, null, (error, bytesRead) =>
-              done(error, bytesRead),
-            );
-          });
+          const got =
+            buffer.length === 0
+              ? 0
+              : yield* onFd<number>("read", target, (done) => {
+                  NodeFS.read(fd, buffer, 0, buffer.length, read, (error, bytesRead) =>
+                    done(error, bytesRead),
+                  );
+                });
           const total = read + got;
-          if (got === 0 ? total !== size : total > size) {
+          if (got === 0 ? total !== end : total > end) {
             return yield* unreadable(target, "changed size while it was read");
           }
           const next: readonly [ReadonlyArray<Uint8Array>, Option.Option<number>] =
@@ -884,7 +891,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
               ? [[], Option.none()]
               : [
                   [new Uint8Array(buffer.subarray(0, got))],
-                  cut && total === size ? Option.none() : Option.some(total),
+                  bounded && total === end ? Option.none() : Option.some(total),
                 ];
           return next;
         }),

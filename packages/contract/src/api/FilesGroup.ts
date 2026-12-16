@@ -47,6 +47,20 @@ export class FilesGroup extends HttpApiGroup.make("files")
       success: Files.FileDownload,
       error: Refusals,
     }),
+    HttpApiEndpoint.get("previewFile", "/units/:unitId/files/media", {
+      params: UnitParams,
+      headers: {
+        range: Schema.optional(
+          Schema.String.annotate({
+            description:
+              "One byte range, so a player can seek: `bytes=0-1023`, `bytes=1024-` or `bytes=-512`.",
+          }),
+        ),
+      },
+      query: PathQuery,
+      success: Files.FileMedia,
+      error: Refusals,
+    }),
     HttpApiEndpoint.put("writeFile", "/units/:unitId/files/content", {
       params: UnitParams,
       headers: {

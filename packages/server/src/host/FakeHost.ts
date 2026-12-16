@@ -664,7 +664,7 @@ const make = Effect.gen(function* () {
           return Effect.succeedSome({ content: entry.content.slice(), info: infoOf(entry) });
         },
       ),
-    streamFile: (root, relPath, { size, grown }) =>
+    streamFile: (root, relPath, { size, grown, range }) =>
       Stream.unwrap(
         Effect.flatMap(lookup(root, relPath), ({ path, found }) => {
           if (Option.isNone(found)) {
@@ -680,7 +680,9 @@ const make = Effect.gen(function* () {
               FileUnreadable.make({ path, reason: `holds ${held} bytes, not ${size}` }),
             );
           }
-          return Effect.succeed(Stream.make(entry.content.slice(0, size)));
+          const start = range?.offset ?? 0;
+          const end = range === undefined ? size : start + range.length;
+          return Effect.succeed(Stream.make(entry.content.slice(start, end)));
         }),
       ),
     removePath: (root, relPath) =>

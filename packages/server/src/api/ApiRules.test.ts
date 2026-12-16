@@ -55,6 +55,7 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
         "style-src": "'self'",
         "style-src-attr": "'unsafe-inline'",
         "img-src": "'self' data:",
+        "media-src": "'self'",
         "font-src": "'self'",
         "manifest-src": "'self'",
         "base-uri": "'none'",

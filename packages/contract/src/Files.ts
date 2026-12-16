@@ -85,6 +85,14 @@ export const FileDownload = Schema.Uint8Array.pipe(
     "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read.",
 });
 
+export const FileMedia = Schema.Uint8Array.pipe(
+  HttpApiSchema.asUint8Array({ contentType: "application/octet-stream" }),
+).annotate({
+  identifier: "FileMedia",
+  description:
+    "An image, video or audio file a browser shows inline, typed by its extension: png, jpg, jpeg, gif, webp, avif, bmp, ico, svg, mp4, m4v, webm, ogv, mp3, ogg, oga, opus, wav, flac, m4a or aac. Any other name is refused (`path_refused`). A single `Range` (`bytes=a-b`, `a-` or `-n`) answers `206` with `Content-Range`, a range past the end `416`; others get the whole file. It is sent with `Content-Security-Policy: sandbox` so an SVG opened on its own runs no script.",
+});
+
 /**
  * Response header set on a read or download of a managed file that may hold a secret alloco wrote
  * there: a template's rendering, or one waiting to be written over or blanked. Only a caller
