@@ -20,7 +20,7 @@ import type { ContainerSummary, EngineShape } from "./Objects.ts";
 
 const CROCKFORD = "0123456789abcdefghjkmnpqrstvwxyz";
 
-/** 4 Crockford digits (20 bits) of the installation ID's SHA-256: installations sharing a host never collide. */
+/** 4 Crockford digits (20 bits) of the installation ID's SHA-256 to reduce collisions across installations sharing a host. */
 export const installationTag = (installation: string): string => {
   const bits = Number.parseInt(Crypto.sha256Hex(installation).slice(0, 5), 16);
   return Arr.join(
@@ -29,7 +29,7 @@ export const installationTag = (installation: string): string => {
   );
 };
 
-/** Caps per part keep the whole name under DNS's 63 characters per label. */
+/** Caps per part keep the slug component under 63 characters (the unit ID itself carries an underscore). */
 const MAX = { organisation: 16, project: 16, unit: 24 } as const;
 
 /** Lowercase ASCII letters and digits joined by single dashes; accents fold, anything else is a dash. */

@@ -1951,6 +1951,60 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       }),
   );
 
+  it.effect(
+    "refuses recreation and delete without touching either container when a copy shares the unit",
+    () =>
+      onNode(function* (scene) {
+        const engine = yield* Engine;
+        const paper = yield* runningServer(scene, "paper");
+        const id = yield* containerOf(paper.id);
+        const copy = yield* engine.createContainer({
+          name: objectName(engine.installation, paper.id),
+          kind: "server",
+          image: IMAGE,
+          labels: { [Label.unit]: paper.id },
+          resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+          user: SPEC.user,
+          network: { mode: "none" },
+        });
+        yield* engine.startContainer(copy);
+        yield* stopNow(paper.id);
+        yield* desire(paper.id, { ...SPEC, cmd: ["java", "-Xmx1G"] });
+
+        const startFailed = yield* Effect.flip(startNow(paper.id));
+        assert.strictEqual(startFailed._tag, "EngineConflict");
+        const afterStart = yield* engine.listContainers({
+          [Label.unit]: paper.id,
+          [Label.kind]: "server",
+        });
+        assert.deepStrictEqual(
+          Arr.sort(
+            Arr.map(afterStart, (container) => container.id),
+            Order.String,
+          ),
+          Arr.sort([id, copy], Order.String),
+        );
+        const stillRecorded = yield* containerOf(paper.id);
+        assert.strictEqual(stillRecorded, id);
+
+        const built = yield* Layer.build(UnitContainersLayer.layer);
+        const containers = Context.get(built, UnitContainers);
+        const discardFailed = yield* Effect.flip(containers.discard(paper.id));
+        assert.strictEqual(discardFailed._tag, "EngineConflict");
+        const afterDiscard = yield* engine.listContainers({
+          [Label.unit]: paper.id,
+          [Label.kind]: "server",
+        });
+        assert.deepStrictEqual(
+          Arr.sort(
+            Arr.map(afterDiscard, (container) => container.id),
+            Order.String,
+          ),
+          Arr.sort([id, copy], Order.String),
+        );
+      }),
+  );
+
   it.effect("refuses to act on a server two containers are named for, with none recorded", () =>
     onNode(function* (scene) {
       const engine = yield* Engine;

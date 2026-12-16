@@ -15,8 +15,8 @@ import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
-import type { ContainerId, ExecState, OutputChunk } from "#engine/Objects.ts";
-import { inspectUnitContainer } from "#engine/UnitContainer.ts";
+import { Label } from "#engine/Labels.ts";
+import { ContainerId, type ExecState, type OutputChunk } from "#engine/Objects.ts";
 import { Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
@@ -154,15 +154,20 @@ const make = Effect.gen(function* () {
 
   const runningContainer = (unitId: Ids.UnitId) =>
     readDb.read(AppliedContainers.of(unitId)).pipe(
-      Effect.flatMap((recorded) => inspectUnitContainer(engine, unitId, recorded)),
-      Effect.flatMap((found) =>
-        Option.match(
-          Option.filter(found, (seen) => seen.state.running && !seen.state.paused),
-          {
-            onNone: () => Effect.fail(NOT_RUNNING),
-            onSome: (seen) => Effect.succeed(seen.id),
-          },
-        ),
+      Effect.flatMap((recorded) =>
+        recorded === null
+          ? Effect.fail(NOT_RUNNING)
+          : engine
+              .inspectContainer(ContainerId.make(recorded))
+              .pipe(Effect.catchTags({ EngineNotFound: () => Effect.fail(NOT_RUNNING) })),
+      ),
+      Effect.flatMap((seen) =>
+        seen.labels[Label.unit] === unitId &&
+        seen.labels[Label.kind] === "server" &&
+        seen.state.running &&
+        !seen.state.paused
+          ? Effect.succeed(seen.id)
+          : Effect.fail(NOT_RUNNING),
       ),
     );
 

@@ -4,6 +4,7 @@
  * place, and cleans up unit containers/sources on delete.
  */
 import { Ids } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -12,14 +13,16 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import * as ImageReference from "#catalog/ImageReference.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
-import type { EngineFailure } from "#engine/Errors.ts";
+import { EngineConflict, type EngineFailure } from "#engine/Errors.ts";
 import { Label } from "#engine/Labels.ts";
 import type { RegistryAuth } from "#engine/Objects.ts";
+import { holdingOf } from "#engine/UnitContainer.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import type { StepFailed, StepRefused } from "#ops/Errors.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -159,14 +162,27 @@ const make = Effect.gen(function* () {
 
   const discard: Shape["discard"] = Effect.fn("UnitContainers.discard")(function* (unitId) {
     const labelled = yield* engine.listContainers({ [Label.unit]: unitId, [Label.kind]: "server" });
-    yield* Effect.forEach(
+    const recorded = yield* readDb.read(AppliedContainers.of(unitId));
+    const holding = holdingOf(
+      engine.installation,
       labelled,
-      (container) =>
-        engine
-          .removeContainer(container.id, { force: true })
-          .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void })),
-      { concurrency: 1, discard: true },
+      new Map(recorded === null ? [] : [[unitId, recorded]]),
     );
+    if (holding.strays.length > 0) {
+      return yield* EngineConflict.make({
+        operation: "remove the server's container",
+        detail: `${Arr.join(
+          Arr.map(holding.strays, (container) => container.name),
+          ", ",
+        )} also carries server ${unitId}'s labels: remove the copy with docker rm -f before deleting`,
+      });
+    }
+    const holder = holding.holders.get(unitId);
+    if (holder !== undefined) {
+      yield* engine
+        .removeContainer(holder.id, { force: true })
+        .pipe(Effect.catchTags({ EngineNotFound: () => Effect.void }));
+    }
     yield* managed.removeSources(unitId);
   });
 

@@ -413,5 +413,16 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
         assert.deepStrictEqual(none, []);
       }),
     );
+
+    it.effect(
+      "refuses exec when the recorded container is gone even if a stray runs under its name",
+      withRunning(function* (scene) {
+        yield* TestLifecycle.replaceWithStray(scene.unit.id, scene.container);
+        const refused = yield* exec(scene, { cmd: ["echo", "stray"] });
+        assert.strictEqual(refused.status, 409);
+        const none = yield* execs;
+        assert.deepStrictEqual(none, []);
+      }),
+    );
   });
 });

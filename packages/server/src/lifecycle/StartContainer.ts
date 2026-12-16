@@ -20,11 +20,12 @@ import { networkOf } from "#catalog/Projects.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
+import { EngineConflict } from "#engine/Errors.ts";
 import * as Hardening from "#engine/Hardening.ts";
 import { Label, objectName } from "#engine/Labels.ts";
 import type { ContainerInspect, EngineShape, Mount, NetworkAttachment } from "#engine/Objects.ts";
 import { ContainerId as ContainerIdSchema } from "#engine/Objects.ts";
-import { inspectUnitContainer } from "#engine/UnitContainer.ts";
+import { inspectUnitContainer, namedFor } from "#engine/UnitContainer.ts";
 import { isPresent, VolumeLost } from "#engine/VolumePresence.ts";
 import { Host } from "#host/Host.ts";
 import { hasPublicIpv6 } from "#host/Results.ts";
@@ -358,6 +359,29 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
     }
     const built = yield* desired;
     const kept = Option.filter(found, (container) => keeps(container, built));
+    if (Option.isNone(kept)) {
+      const labelled = yield* engine.listContainers({
+        [Label.unit]: facts.unitId,
+        [Label.kind]: "server",
+      });
+      const currentId = Option.isSome(found) ? found.value.id : null;
+      const blockers = Arr.filter(
+        labelled,
+        (container) =>
+          container.id !== currentId &&
+          (namedFor(engine.installation, facts.unitId, container.name) ||
+            container.name === built.spec.name),
+      );
+      if (blockers.length > 0) {
+        return yield* EngineConflict.make({
+          operation: "replace the server's container",
+          detail: `${Arr.join(
+            Arr.map(blockers, (container) => container.name),
+            ", ",
+          )} also claims server ${facts.unitId}'s name: remove the copy with docker rm -f before starting`,
+        });
+      }
+    }
     const recorded = Option.isSome(kept)
       ? kept.value.id
       : yield* replace(inputs, found, built).pipe(
