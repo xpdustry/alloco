@@ -146,7 +146,12 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(incremental(all, fix, new Set()), all);
   const labFix = plan(["packages/server/src/app/docker-labs/VolumeTrees.ts"]);
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, labFix.labs);
+  // Only an entirely green baseline can also retire unaffected builds.
+  for (const delta of [fix, labFix, plan(["packages/panel/src/panel.css"]), plan(["shared.ts"])]) {
+    NodeAssert.deepEqual(incremental(all, delta, passed, true), delta);
+  }
   passed.delete("Labs (1/5)");
+  NodeAssert.ok(incremental(all, fix, passed, true).image_alloco);
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
 });
 
@@ -209,6 +214,23 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     plan([]),
   );
   NodeAssert.equal(planned(() => ({ ...previous, green: false })).check_mode, "full");
+
+  // A server test needs the root inventory, but no builds from the unchanged tree.
+  const test = "packages/server/src/app/Example.test.ts";
+  NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, test)), { recursive: true });
+  commit(test, "test()");
+  git("-C", cwd, "fetch", "-q", "--depth=1", "origin", "HEAD");
+  git("-C", cwd, "checkout", "-q", "--detach", "FETCH_HEAD");
+  const next = planPush(changedFiles(base, dir), () => previous, cwd).selected;
+  NodeAssert.deepEqual(next, {
+    ...plan(["README.md"]),
+    check_mode: "full",
+    tests: [test],
+    root: true,
+  });
+  NodeAssert.ok(
+    planPush(changedFiles(base, dir), () => ({ ...previous, green: false }), cwd).selected.cli,
+  );
 
   // A change to the workflow itself invalidates even a complete green run.
   commit(ci, "name: Different");

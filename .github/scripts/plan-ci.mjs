@@ -141,14 +141,15 @@ export function matrices(jobs) {
   };
 }
 
-// A docs-only follow-up can use the normal docs plan after a green full run.
+// A green full run covers every unchanged input. Reapply the same selectors
+// to the tested tree delta, including the build and root requirements.
 // With partial results, reuse only complete suites. Keep root, static and builds.
 export function incremental(jobs, delta, passed, green = false) {
   const complete = (name, shards) => shards.every((shard) => passed.has(name + " (" + shard + ")"));
   const labs = complete("Labs", dockerShards);
   const browser = complete("Browser", browserShards);
   const units = complete("Unit tests", unitShards) && passed.has("Deep tests");
-  if (green && units && browser && labs && delta.check_mode === "format") return delta;
+  if (green && units && browser && labs) return delta;
 
   const next = { ...jobs };
   if (labs && jobs.labs[0] === "*") next.labs = delta.labs;
