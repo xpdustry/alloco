@@ -16,8 +16,10 @@
  * An operation refused with a problem exits as that problem's status would.
  */
 import { VERSION } from "@alloco/contract";
+import * as Cause from "effect/Cause";
 import { CliError, Command } from "effect/cli";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Logger from "effect/Logger";
 import * as Predicate from "effect/Predicate";
 import * as Runtime from "effect/Runtime";
@@ -62,6 +64,21 @@ const BY_STATUS: Readonly<Record<number, ExitCode>> = {
   421: EXIT.invalid,
   422: EXIT.invalid,
 };
+
+/**
+ * Whether the command running is one Ctrl-C ends as it should, as `unit forward`'s: `teardown`
+ * then exits 0, where an interrupted wait exits 130.
+ */
+const interrupt = { ends: false };
+
+export const endsOnInterrupt = Effect.sync(() => {
+  interrupt.ends = true;
+});
+
+export const teardown: Runtime.Teardown = (exit, onExit) =>
+  interrupt.ends && Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+    ? onExit(EXIT.ok)
+    : Runtime.defaultTeardown(exit, onExit);
 
 export const ofStatus = (status: number): ExitCode =>
   BY_STATUS[status] ?? (status >= 200 && status < 300 ? EXIT.ok : EXIT.failed);

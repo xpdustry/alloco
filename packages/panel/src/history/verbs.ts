@@ -204,6 +204,17 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
     tone: "plain",
     note: commandNote(detail),
   }),
+  "unit.forward": (detail) => {
+    const port = typeof detail["port"] === "number" ? `port ${detail["port"]}` : "a port";
+    return {
+      before: `Forwarded ${port} of`,
+      beforeLocal: `Forwarded ${port}`,
+      after: "",
+      glyph: "command",
+      tone: "plain",
+      note: "Through the node, with alloco unit forward",
+    };
+  },
   "unit.redeploy": (detail) => {
     const from = text(detail["from"]);
     const to = text(detail["to"]);

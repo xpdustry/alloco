@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import {
   Cookies,
   HttpEffect,
@@ -218,20 +219,22 @@ export const harnessOf = Effect.fn("Api.harnessOf")(function* <E, R, DA, DE, DR>
           key === "upgrade" ? client.upgrade : Reflect.get(target, key, target),
       },
     );
-    yield* HttpEffect.toHandled(app, (_request, response) =>
+    const handled = yield* HttpEffect.toHandled(app, (_request, response) =>
       Deferred.succeed(answered, response),
     ).pipe(
       Effect.provideService(HttpServerRequest.HttpServerRequest, upgraded),
       Effect.exit,
       Effect.forkScoped,
     );
+    /** Resolves once the request is over, its scope's finalizers run. */
+    const done = Effect.asVoid(Fiber.await(handled));
     const opened = yield* Effect.raceFirst(
       Effect.as(Deferred.await(client.opened), true),
       Effect.as(Deferred.await(answered), false),
     );
-    if (opened) return { sent: undefined, client: client.end };
+    if (opened) return { sent: undefined, client: client.end, done };
     const sent = yield* Effect.flatMap(Deferred.await(answered), sentOf);
-    return { sent, client: undefined };
+    return { sent, client: undefined, done };
   });
 
   // Shortcuts for the cookie requests most tests make. Keep send(path, options) for raw requests.
@@ -250,9 +253,13 @@ export const harnessOf = Effect.fn("Api.harnessOf")(function* <E, R, DA, DE, DR>
 
 export const ROUTER_OPTIONS = { port: PORT, origins: [] };
 
-export const routes = Router.layer(ROUTER_OPTIONS).pipe(
-  Layer.provide([UnitChanges.layer({ workerImage: WORKER_IMAGE }), Builds.layer]),
-);
+/** The node's routes as the harness wires them, answering for loopback `port`. */
+export const routesOn = (port: number) =>
+  Router.layer({ ...ROUTER_OPTIONS, port }).pipe(
+    Layer.provide([UnitChanges.layer({ workerImage: WORKER_IMAGE }), Builds.layer]),
+  );
+
+export const routes = routesOn(PORT);
 
 export const harness = harnessOf(routes, TestSystem.layer());
 
@@ -269,48 +276,66 @@ export interface Closed {
 export interface Client {
   readonly next: Effect.Effect<Console.ConsoleServerFrame, Closed>;
   readonly say: (frame: unknown) => Effect.Effect<void>;
+  /** The next frame as the server wrote it, text or bytes. */
+  readonly frame: Effect.Effect<string | Uint8Array, Closed>;
+  /** Sends text or bytes as given. */
+  readonly put: (chunk: string | Uint8Array) => Effect.Effect<void>;
+  /** Closes the client's side with `code`, as a peer that leaves does. */
+  readonly leave: (code?: number) => Effect.Effect<void>;
 }
 
+type Item = string | Uint8Array | Closed;
+
+const isClosed = (item: Item): item is Closed =>
+  typeof item === "object" && !(item instanceof Uint8Array);
+
+const textOf = (chunk: string | Uint8Array) =>
+  typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+
 export const socketPair = Effect.fn("Api.socketPair")(function* (capacity?: number) {
-  const toServer = yield* Queue.unbounded<string>();
+  const toServer = yield* Queue.unbounded<Item>();
   const toClient = yield* capacity === undefined
-    ? Queue.unbounded<string | Closed>()
-    : Queue.bounded<string | Closed>(capacity);
+    ? Queue.unbounded<Item>()
+    : Queue.bounded<Item>(capacity);
   const opened = yield* Deferred.make<void>();
   const socket = Socket.make({
     reader: Effect.succeed({
-      pull: Effect.map(Queue.take(toServer), (text) => [text] as const),
+      pull: Effect.flatMap(Queue.take(toServer), (item) =>
+        isClosed(item)
+          ? Effect.fail(
+              Socket.SocketError.make({
+                reason: Socket.SocketCloseError.make({ code: item.code }),
+              }),
+            )
+          : Effect.succeed([item] as const),
+      ),
       upgrade: Socket.SocketUpgradeError.unsupported,
     }),
     writer: Effect.succeed({
       write: (chunk) =>
-        Socket.isCloseEvent(chunk)
-          ? Queue.offer(toClient, { code: chunk.code, reason: chunk.reason })
-          : Queue.offer(
-              toClient,
-              typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
-            ),
-      writeAll: (chunks) =>
-        Effect.forEach(
-          chunks,
-          (chunk) =>
-            Queue.offer(
-              toClient,
-              typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk),
-            ),
-          { concurrency: 1, discard: true },
+        Queue.offer(
+          toClient,
+          Socket.isCloseEvent(chunk) ? { code: chunk.code, reason: chunk.reason } : chunk,
         ),
+      writeAll: (chunks) => Effect.asVoid(Queue.offerAll(toClient, chunks)),
     }),
   });
-  const end: Client = {
-    next: Effect.flatMap(Queue.take(toClient), (item) =>
-      typeof item === "string" ? Effect.orDie(decodeFrame(item)) : Effect.fail(item),
+  const frame = Queue.take(toClient).pipe(
+    Effect.filterOrFail(
+      (item): item is string | Uint8Array => !isClosed(item),
+      (item): Closed => (isClosed(item) ? item : { code: 1006, reason: undefined }),
     ),
-    say: (frame) =>
+  );
+  const end: Client = {
+    next: Effect.flatMap(frame, (chunk) => Effect.orDie(decodeFrame(textOf(chunk)))),
+    say: (said) =>
       Effect.flatMap(
-        typeof frame === "string" ? Effect.succeed(frame) : Effect.orDie(encodeJson(frame)),
+        typeof said === "string" ? Effect.succeed(said) : Effect.orDie(encodeJson(said)),
         (text) => Queue.offer(toServer, text),
       ),
+    frame,
+    put: (chunk) => Effect.asVoid(Queue.offer(toServer, chunk)),
+    leave: (code = 1000) => Effect.asVoid(Queue.offer(toServer, { code, reason: undefined })),
   };
   return { upgrade: Effect.as(Deferred.succeed(opened, undefined), socket), opened, end };
 });

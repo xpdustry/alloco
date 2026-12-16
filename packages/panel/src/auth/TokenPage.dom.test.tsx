@@ -151,6 +151,19 @@ describe("TokenPage", () => {
     await page.unmount();
   });
 
+  it("warns what a permission gives beyond its plain meaning", async () => {
+    const page = await open(link([`network:write:${UNIT}`, `power:write:${UNIT}`]));
+    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
+    expect(page.host.textContent).toContain(
+      "Manage ports and domains, and connect to private ports",
+    );
+    expect(page.host.textContent).toContain(
+      "Connecting to a private port reaches whatever answers there, databases included.",
+    );
+    expect(page.host.querySelectorAll(".text-warning-foreground")).toHaveLength(1);
+    await page.unmount();
+  });
+
   it("says plainly when the node refuses what was picked", async () => {
     const page = await open(link([`data:write:${UNIT}`]), () =>
       json(

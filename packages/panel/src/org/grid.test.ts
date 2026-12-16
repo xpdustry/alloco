@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { inRoleOrder, matrixRows, NODE_HOME, roleGroupsOf } from "./grid.ts";
+import { inRoleOrder, matrixRows, NODE_HOME, permissionDetail, roleGroupsOf } from "./grid.ts";
 
 describe("roles", () => {
   it("list Owner, Host, Operator, Viewer, then custom roles by name", () => {
@@ -77,5 +77,22 @@ describe("matrix", () => {
     expect(power(false)?.means.none).toBeUndefined();
     expect(power(true)?.means.none).toBeDefined();
     expect(power(true)?.means.full).toBeUndefined();
+  });
+});
+
+describe("network", () => {
+  it("says that write reaches private ports, on a server as on an organisation", () => {
+    for (const scope of ["unit:unt_x", "project:prj_x", "org:org_x"]) {
+      expect(permissionDetail(scope, "network", "write")).toBe(
+        "Manage ports and domains, and connect to private ports",
+      );
+    }
+  });
+
+  it("warns that a private port reaches databases too", () => {
+    const network = matrixRows({ atNode: false, nodeRow: false }).find(
+      (row) => row.id === "network",
+    );
+    expect(network?.warns?.write).toContain("databases included");
   });
 });

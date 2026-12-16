@@ -9,6 +9,7 @@ import * as Str from "effect/String";
 
 export const EVENTS_PATH = "/v1/events";
 export const CONSOLE_PATH = "/v1/units/:unitId/console";
+export const FORWARD_PATH = "/v1/units/:unitId/ports/:containerPort/forward";
 
 /** Fallback metric label for unmatched `/v1` paths so scans stay bounded to one series. */
 export const UNMATCHED = "unmatched";
@@ -37,7 +38,11 @@ const templateOf = (method: string, path: string): Template => {
 };
 
 const reflected = (): ReadonlyArray<Template> => {
-  const found: Array<Template> = [templateOf("GET", EVENTS_PATH), templateOf("GET", CONSOLE_PATH)];
+  const found: Array<Template> = [
+    templateOf("GET", EVENTS_PATH),
+    templateOf("GET", CONSOLE_PATH),
+    templateOf("GET", FORWARD_PATH),
+  ];
   HttpApi.reflect(Api, {
     onGroup: () => undefined,
     onEndpoint: ({ endpoint }) => {

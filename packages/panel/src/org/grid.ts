@@ -84,7 +84,13 @@ const TENANT_CATEGORIES: ReadonlyArray<CategoryInfo> = [
     id: "network",
     label: "Network",
     icon: "globe",
-    means: { read: "View addresses", write: "Manage public ports and domains" },
+    means: {
+      read: "View addresses",
+      write: "Manage ports and domains, and connect to private ports",
+    },
+    warns: {
+      write: "Connecting to a private port reaches whatever answers there, databases included.",
+    },
   },
   {
     id: "access",
@@ -272,6 +278,10 @@ export const permissionDetail = (scope: string, category: Category, level: Level
     return "Edit settings, reveal secrets and run custom images and builds";
   return categoriesOf(scope).find(({ id }) => id === category)?.means[level] ?? LEVEL_LABELS[level];
 };
+
+/** What a level gives beyond its plain meaning, where that is worth a warning. */
+export const permissionWarning = (scope: string, category: Category, level: Level) =>
+  categoriesOf(scope).find(({ id }) => id === category)?.warns?.[level];
 
 const isTenantBuiltIn = (id: string) => BUILT_IN_ROLES.some((role) => role.id === id);
 

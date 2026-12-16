@@ -8,17 +8,23 @@
  * what it measured to `snapshot-<filesystem>.json` in `ALLOCO_LAB_DIR`.
  */
 import type { Ids } from "@alloco/contract";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import type { TestContext } from "vitest";
 
 import { Backups } from "#lifecycle/Backups.ts";
+import { STEPS as BACKUP_STEPS } from "#lifecycle/BackupSteps.ts";
 import * as Journal from "#ops/Journal.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
@@ -45,8 +51,9 @@ const databaseOf = (mib: number) =>
     "for row in $(seq 1 1000); do printf 'row %s\\n' $row > db/schema/$row.frm; done",
   ].join("\n");
 
-/** The server writes into `live/` all the time, as a database's log would. */
-const WRITER = "i=0; while :; do i=$((i+1)); echo $i > /data/live/counter; sleep 0.01; done";
+/** The server writes into `live/` all the time, as a database's log would; a reader never finds it half written. */
+const WRITER =
+  "cd /data/live; i=0; while :; do i=$((i+1)); echo $i > next; mv next counter; sleep 0.01; done";
 
 const asUser = (engineVolume: string, tools: string) => (user: string, script: string) =>
   Lab.docker([
@@ -67,43 +74,61 @@ const asUser = (engineVolume: string, tools: string) => (user: string, script: s
 /** Now, by the engine's clock, which stamps its events. */
 const engineNow = Lab.docker(["info", "--format", "{{.SystemTime}}"]);
 
-/** Milliseconds between each `pause` of `container` since `since` and the `unpause` after it. */
-const pausesOf = Effect.fn("pausesOf")(function* (container: string, since: string) {
-  const until = yield* engineNow;
-  const events = yield* Lab.docker([
-    "events",
-    "--since",
-    since,
-    "--until",
-    until,
-    "--filter",
-    `container=${container}`,
-    "--filter",
-    "event=pause",
-    "--filter",
-    "event=unpause",
-    "--format",
-    "{{.Action}} {{.TimeNano}}",
-  ]);
-  const pauses: Array<number> = [];
+/**
+ * What `run` made, with each `pause` of `container` while it ran: how long until the `unpause` after
+ * it, and when that was. Follows the events as they come: the engine keeps only its last 256, which
+ * the labs beside this one fill in seconds. An `exec` in the container marks the end.
+ */
+const pausesDuring = Effect.fn("pausesDuring")(function* <A, E, R>(
+  container: string,
+  run: Effect.Effect<A, E, R>,
+) {
+  const { socket } = yield* Lab.settings;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const filters = [`container=${container}`, "event=pause", "event=unpause", "event=exec_die"];
+  const events = ChildProcess.make(
+    "docker",
+    [
+      "events",
+      "--since",
+      yield* engineNow,
+      ...Arr.flatMap(filters, (filter) => ["--filter", filter]),
+      "--format",
+      "{{.Action}} {{.TimeNano}}",
+    ],
+    { env: { DOCKER_HOST: `unix://${socket}` }, extendEnv: true },
+  );
+  const following = yield* spawner.streamLines(events).pipe(
+    Stream.takeUntil((line) => line.startsWith("exec_die")),
+    Stream.runCollect,
+    Effect.forkScoped({ startImmediately: true }),
+  );
+  const made = yield* run;
+  yield* Lab.docker(["exec", container, "true"]);
+  const lines = yield* Fiber.join(following);
+  const pauses: Array<{ readonly ms: number; readonly endedAt: number }> = [];
   let pausedAt: bigint | undefined;
-  for (const line of Arr.filter(Str.split(events, "\n"), Str.isNonEmpty)) {
+  for (const line of lines) {
     const [action, at = "0"] = Str.split(Str.trim(line), " ");
     if (action === "pause") pausedAt = BigInt(at);
     else if (action === "unpause" && pausedAt !== undefined) {
-      pauses.push(Number((BigInt(at) - pausedAt) / 1_000_000n));
+      const ended = BigInt(at);
+      pauses.push({
+        ms: Number((ended - pausedAt) / 1_000_000n),
+        endedAt: Number(ended / 1_000_000n),
+      });
       pausedAt = undefined;
     }
   }
-  return pauses;
-});
+  return { made, pauses };
+}, Effect.scoped);
 
-/** Whether the backup's `copy` left a snapshot for `store` to archive, as its checkpoint says. */
-const snapshotted = Effect.fn("snapshotted")(function* (operation: Ids.OperationId) {
+/** Whether the backup's `copy` left a snapshot, as its checkpoint says, and when `store` began to archive it. */
+const archived = Effect.fn("archived")(function* (operation: Ids.OperationId) {
   const readDb = yield* ReadDb;
   const found = yield* readDb.read(Journal.readOperation(operation));
   const steps = Option.match(found, { onNone: () => [], onSome: (record) => record.steps });
-  return Arr.some(steps, (step) => {
+  const snapshot = Arr.some(steps, (step) => {
     const state: unknown = step.checkpoint.state;
     return (
       Predicate.hasProperty(state, "source") &&
@@ -111,6 +136,8 @@ const snapshotted = Effect.fn("snapshotted")(function* (operation: Ids.Operation
       state.source.snapshot !== undefined
     );
   });
+  const store = Arr.findFirst(steps, (step) => step.tag === BACKUP_STEPS.store);
+  return { snapshot, archivingAt: Option.getOrNull(store)?.startedAt ?? 0 };
 });
 
 const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs" | "ext4") {
@@ -150,19 +177,22 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         yield* Lab.host("sync", ["-f", root]);
         const backups = yield* Backups;
         const operationRunner = yield* OperationRunner;
-        const since = yield* engineNow;
-        const backingUp = yield* backups.backup(signed.admin, volume.id);
-        const taken = yield* operationRunner.awaitOperation(backingUp.operationId);
+        const { made: taken, pauses } = yield* pausesDuring(
+          server,
+          Effect.flatMap(backups.backup(signed.admin, volume.id), ({ operationId }) =>
+            operationRunner.awaitOperation(operationId),
+          ),
+        );
         assert.strictEqual(taken.state, "done", taken.error ?? "");
-        const pauses = yield* pausesOf(server, since);
-        const snapshot = yield* snapshotted(backingUp.operationId);
-        assert.lengthOf(pauses, 1, `pauses: ${pauses.join(", ")}`);
-        const [pauseMs = 0] = pauses;
+        const { snapshot, archivingAt } = yield* archived(taken.id);
+        const [pause = { ms: 0, endedAt: Infinity }] = pauses;
+        assert.lengthOf(pauses, 1);
         // The writer ran on while the archive was written.
         const counted = yield* as("1000:1000", "cat /v/live/counter");
         assert.isAbove(Number(counted), 0);
         assert.strictEqual(snapshot, filesystem === "xfs");
-        if (filesystem === "xfs") assert.isBelow(pauseMs, 1000, `paused ${pauseMs} ms`);
+        // How long a pause lasts is up to the disk; that it ends before the archive starts is not.
+        if (filesystem === "xfs") assert.isAtMost(pause.endedAt, archivingAt);
 
         const listedBefore = yield* as("0:0", LISTING);
         const before = parse(listedBefore);
@@ -186,7 +216,7 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         if (Option.isSome(given)) {
           const fs = yield* FileSystem.FileSystem;
           const { dir } = yield* Lab.settings;
-          const measured = yield* Lab.encodeJson({ filesystem, mib, pauseMs, snapshot });
+          const measured = yield* Lab.encodeJson({ filesystem, mib, pauseMs: pause.ms, snapshot });
           yield* fs.writeFileString(`${dir}/snapshot-${filesystem}.json`, `${measured}\n`);
         }
         yield* Lab.noLockOrderViolations;
@@ -195,7 +225,9 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
   );
 });
 
-layer(TestStore.platform, { excludeTestServices: true })("Lab: backup snapshots", (it) => {
+const platform = Layer.merge(TestStore.platform, NodeServices.layer);
+
+layer(platform, { excludeTestServices: true })("Lab: backup snapshots", (it) => {
   it.effect("pauses an app on XFS only while its volume is snapshotted", (ctx) =>
     paused(ctx, "xfs"),
   );

@@ -21,6 +21,7 @@ import * as Console from "./Console.ts";
 import * as ConsoleStream from "./ConsoleStream.ts";
 import * as EventsStream from "./EventsStream.ts";
 import * as Files from "./Files.ts";
+import * as ForwardStream from "./ForwardStream.ts";
 import * as Gateway from "./Gateway.ts";
 import * as Health from "./Health.ts";
 import * as History from "./History.ts";
@@ -37,6 +38,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
     HttpApiBuilder.layer(Api, { openapiPath: "/openapi.json" }),
     EventsStream.layer,
     ConsoleStream.layer,
+    ForwardStream.layer,
     panel === undefined ? Layer.empty : PanelAssets.layer(panel),
     Security.layer(options),
     BodyLimits.layer,

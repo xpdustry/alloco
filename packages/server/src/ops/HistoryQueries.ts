@@ -78,6 +78,7 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "unit.stop": "requested stop of stopped",
   "unit.redeploy": "requested redeploy of redeployed on a new image digest",
   "unit.exec": "ran a command in commands",
+  "unit.forward": "forwarded a port of commands",
   "unit.halted": "halted crash crashes crashed exit code",
   "unit.exited.unknown": "lost track of as it exited",
   "unit.stopped.diskLimit": "stopped disk limit exceeded",
