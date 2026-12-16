@@ -481,13 +481,13 @@ const leasedPools = new Set<number>();
  * ULA IPv6 /48) so parallel labs sharing an engine never collide. Released after teardown.
  */
 const workerPool = Effect.acquireRelease(
-  Effect.map(Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)), (id): AddressPool.Pool => {
+  Effect.flatMap(Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)), (id) => {
     const base = AddressPool.DEFAULT.b + (id - 1) * POOL_STRIDE;
-    let offset = 0;
-    while (leasedPools.has(base + offset)) offset += 1;
-    const b = base + offset;
-    leasedPools.add(b);
-    return { a: AddressPool.DEFAULT.a, b };
+    const free = Arr.findFirst(Arr.range(base, base + POOL_STRIDE - 1), (b) => !leasedPools.has(b));
+    // A ninth concurrent lab would take the next worker's first pool.
+    if (free._tag === "None") return Effect.die(`more than ${POOL_STRIDE} labs in worker ${id}`);
+    leasedPools.add(free.value);
+    return Effect.succeed<AddressPool.Pool>({ a: AddressPool.DEFAULT.a, b: free.value });
   }),
   (pool) =>
     Effect.sync(() => {
