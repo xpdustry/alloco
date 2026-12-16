@@ -1,8 +1,8 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { RecipeVariable } from "../projects/recipeFacts.ts";
+import { rooted, unmountRoots } from "../test/dom.ts";
 import { RecipeValueInput } from "./RecipeValueInput.tsx";
 
 const FLAG: RecipeVariable = {
@@ -19,9 +19,7 @@ const mount = async (variable: RecipeVariable, value: string) => {
   const changed = vi.fn<(value: string) => void>();
   const host = document.body.appendChild(document.createElement("div"));
   await act(async () =>
-    createRoot(host).render(
-      <RecipeValueInput variable={variable} value={value} onChange={changed} />,
-    ),
+    rooted(host).render(<RecipeValueInput variable={variable} value={value} onChange={changed} />),
   );
   return { host, changed };
 };
@@ -33,7 +31,8 @@ const clickBox = async (host: HTMLElement) => {
 };
 
 describe("RecipeValueInput", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountRoots();
     document.body.replaceChildren();
   });
 

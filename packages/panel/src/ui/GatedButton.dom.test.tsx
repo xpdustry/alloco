@@ -1,7 +1,7 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { rooted, unmountRoots } from "../test/dom.ts";
 import { GatedButton } from "./GatedButton.tsx";
 
 const DENIED = { allowed: false, reason: "Only owners can rename the organisation." };
@@ -12,7 +12,7 @@ const mount = async (gate: { readonly allowed: boolean; readonly reason: string 
   const submitted = vi.fn();
   const host = document.body.appendChild(document.createElement("div"));
   await act(async () =>
-    createRoot(host).render(
+    rooted(host).render(
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -31,7 +31,8 @@ const mount = async (gate: { readonly allowed: boolean; readonly reason: string 
 };
 
 describe("GatedButton", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountRoots();
     document.body.innerHTML = "";
   });
 
