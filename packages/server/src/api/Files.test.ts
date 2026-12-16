@@ -1,7 +1,9 @@
 import { Access, Files } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
@@ -61,6 +63,13 @@ const mounted = Effect.fn("FilesTest.mounted")(function* (world: TestLifecycle.W
 });
 
 const withMount = testWith(mounted, { helpers });
+
+const streamed = Effect.fn("FilesTest.streamed")(function* (sent: Sent) {
+  const body = sent.response.body;
+  if (body._tag !== "Stream") return assert.fail(`a ${body._tag} body, not a stream`);
+  const chunks = yield* Stream.runCollect(Stream.orDie(body.stream));
+  return Buffer.concat(chunks);
+});
 
 layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
   describe("files", () => {
@@ -426,6 +435,87 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
     );
 
     it.effect(
+      "sends the range a viewer pages to, and the whole file when it cannot",
+      withMount(function* ({ send, cookie, base, directory }) {
+        const log = new Uint8Array(3000).map((_, index) => 0x61 + (index % 26));
+        yield* TestLifecycle.writeFile(`${directory}/latest.log`, log);
+        const url = `${base}/files/download?path=/data/latest.log`;
+        const get = (headers: Readonly<Record<string, string>>) => send(url, { cookie, headers });
+        const whole = yield* get({});
+        assert.strictEqual(whole.status, 200);
+        assert.strictEqual(whole.headers["accept-ranges"], "bytes");
+
+        for (const [range, first, last] of [
+          ["bytes=0-1", 0, 1],
+          ["bytes=1000-", 1000, 2999],
+          ["bytes=-500", 2500, 2999],
+          ["bytes=2990-99999", 2990, 2999],
+          ["bytes=-99999", 0, 2999],
+        ] as const) {
+          const sent = yield* get({ range });
+          assert.strictEqual(sent.status, 206, range);
+          assert.strictEqual(sent.headers["content-range"], `bytes ${first}-${last}/3000`);
+          assert.strictEqual(sent.headers["content-length"], String(last - first + 1));
+          assert.strictEqual(sent.headers["content-type"], "application/octet-stream");
+          assert.match(sent.headers["content-disposition"] ?? "", /^attachment;/u);
+          assert.isTrue(
+            (yield* streamed(sent)).equals(Buffer.from(log.subarray(first, last + 1))),
+            range,
+          );
+        }
+
+        for (const range of ["bytes=3000-", "bytes=-0"]) {
+          const past = yield* get({ range });
+          assert.strictEqual(past.status, 416, range);
+          assert.strictEqual(past.headers["content-range"], "bytes */3000");
+          assert.deepInclude(past.json, { status: 416, title: "Range not satisfiable" });
+        }
+
+        for (const [label, headers] of [
+          ["two ranges", { range: "bytes=0-1,5-6" }],
+          ["backwards", { range: "bytes=9-1" }],
+          ["another unit", { range: "lines=0-1" }],
+          ["an ETag", { range: "bytes=1-2", "if-range": '"v1"' }],
+          ["a date", { range: "bytes=3000-", "if-range": "Wed, 21 Oct 2015 07:28:00 GMT" }],
+        ] as const) {
+          const all = yield* get(headers);
+          assert.strictEqual(all.status, 200, label);
+          assert.strictEqual(all.headers["content-length"], "3000");
+          assert.isUndefined(all.headers["content-range"]);
+        }
+
+        // An empty file has no byte to range over.
+        yield* TestLifecycle.writeFile(`${directory}/empty.log`, "");
+        const empty = yield* send(`${base}/files/download?path=/data/empty.log`, {
+          cookie,
+          headers: { range: "bytes=0-" },
+        });
+        assert.strictEqual(empty.status, 416);
+        assert.strictEqual(empty.headers["content-range"], "bytes */0");
+      }),
+    );
+
+    it.effect(
+      "ends a range early when the file shrinks before it is read",
+      withMount(function* ({ send, cookie, base, directory }) {
+        yield* TestLifecycle.writeFile(`${directory}/latest.log`, "x".repeat(200_000));
+        const sent = yield* send(`${base}/files/download?path=/data/latest.log`, {
+          cookie,
+          headers: { range: "bytes=100000-" },
+        });
+        assert.strictEqual(sent.status, 206);
+        assert.strictEqual(sent.headers["content-length"], "100000");
+        // Rotated between the answer and its body: the body fails rather than send short.
+        yield* TestLifecycle.writeFile(`${directory}/latest.log`, "new\n");
+        const body = sent.response.body;
+        if (body._tag !== "Stream") return assert.fail(`a ${body._tag} body, not a stream`);
+        const ended = yield* Effect.exit(Stream.runDrain(Stream.orDie(body.stream)));
+        assert.isTrue(Exit.isFailure(ended));
+        assert.include(Exit.isFailure(ended) ? Cause.pretty(ended.cause) : "", "FileUnreadable");
+      }),
+    );
+
+    it.effect(
       "keeps a download from whoever may not read the unit's files",
       withMount(function* ({ send, cookie, base, directory, unit }) {
         yield* TestLifecycle.writeFile(`${directory}/secret.txt`, "hidden");
@@ -441,14 +531,114 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
     );
   });
 
+  describe("search", () => {
+    const LOG = "[12:00] Server started\n[12:01] ERROR: disk full\n[12:02] error again\n";
+
+    it.effect(
+      "finds a literal text in a file of any size, with lines and offsets",
+      withMount(function* ({ send, cookie, base, directory }) {
+        const big = `${"[11:59] tick\n".repeat(700_000)}${LOG}`;
+        yield* TestLifecycle.writeFile(`${directory}/latest.log`, big);
+        const search = (query: Readonly<Record<string, string>>) =>
+          send.get(
+            `${base}/files/search?${new URLSearchParams({ path: "/data/latest.log", ...query }).toString()}`,
+            cookie,
+          );
+        const any = yield* search({ query: "error" });
+        assert.strictEqual(any.status, 200);
+        const found = yield* bodyAs(Files.FileSearch)(Effect.succeed(any));
+        assert.strictEqual(found.size, big.length);
+        assert.isFalse(found.truncated);
+        assert.deepStrictEqual(
+          found.matches.map(({ line, offset, text, from, to }) => ({
+            line,
+            offset,
+            hit: text.slice(from, to),
+            text,
+          })),
+          [
+            {
+              line: 700_002,
+              offset: big.indexOf("ERROR"),
+              hit: "ERROR",
+              text: "[12:01] ERROR: disk full",
+            },
+            {
+              line: 700_003,
+              offset: big.indexOf("error"),
+              hit: "error",
+              text: "[12:02] error again",
+            },
+          ],
+        );
+        assert.isUndefined(any.headers[Files.FILE_SECRET_HEADER]);
+
+        const exact = yield* bodyAs(Files.FileSearch)(
+          search({ query: "ERROR", caseSensitive: "true" }),
+        );
+        assert.deepStrictEqual(
+          exact.matches.map((match) => match.line),
+          [700_002],
+        );
+        // A pattern is only text: nothing here holds a literal `.*`.
+        const literal = yield* bodyAs(Files.FileSearch)(search({ query: ".*" }));
+        assert.deepStrictEqual(literal.matches, []);
+        const capped = yield* bodyAs(Files.FileSearch)(search({ query: "tick", limit: "3" }));
+        assert.deepStrictEqual(
+          capped.matches.map((match) => match.line),
+          [1, 2, 3],
+        );
+        assert.isTrue(capped.truncated);
+
+        for (const [label, query] of [
+          ["empty", { query: "" }],
+          ["across lines", { query: "a\nb" }],
+          ["over the limit", { query: "a", limit: "501" }],
+        ] as const) {
+          const bad = yield* search(query);
+          assert.strictEqual(bad.status, 400, label);
+        }
+      }),
+    );
+
+    it.effect(
+      "refuses what it cannot search, as a download does",
+      withMount(function* ({ send, cookie, base, directory, unit }) {
+        const search = (path: string, who = cookie) =>
+          send.get(`${base}/files/search?path=${encodeURIComponent(path)}&query=a`, who);
+        yield* TestLifecycle.writeFile(`${directory}/empty.log`, "");
+        const empty = yield* bodyAs(Files.FileSearch)(search("/data/empty.log"));
+        assert.deepStrictEqual(empty, { size: 0, matches: [], truncated: false });
+
+        yield* TestLifecycle.writeFile(`${directory}/world.dat`, Uint8Array.from([0x61, 0, 0x61]));
+        const binary = yield* refused(search("/data/world.dat"), 422);
+        assert.strictEqual(binary.code, "path_refused");
+        yield* answers(send.post(`${base}/files/mkdir`, cookie, { path: "/data/logs" }), 204);
+        const folder = yield* refused(search("/data/logs"), 422);
+        assert.strictEqual(folder.code, "path_refused");
+        const missing = yield* search("/data/nope.log");
+        yield* answersProblem(Effect.succeed(missing), 404);
+        assert.deepInclude(missing.json, { id: "/data/nope.log" });
+        for (const path of ["/data/../etc/passwd", "/etc/shadow", "data/x.log"]) {
+          const outside = yield* search(path);
+          assert.oneOf(outside.status, [404, 422], path);
+        }
+
+        yield* TestLifecycle.writeFile(`${directory}/secret.log`, "a");
+        const anonymous = yield* send(`${base}/files/search?path=/data/secret.log&query=a`, {});
+        assert.strictEqual(anonymous.status, 401);
+        const other = yield* elsewhere(send, cookie);
+        yield* inviteBob(send, cookie, Access.orgScope(other.org.id));
+        const bob = yield* signIn(send, "bob");
+        const foreign = yield* search("/data/secret.log", bob);
+        yield* answersProblem(Effect.succeed(foreign), 404);
+        assert.deepInclude(foreign.json, { id: unit.id });
+      }),
+    );
+  });
+
   describe("media previews", () => {
     const PNG = new Uint8Array(3000).map((_, index) => index % 251);
-    const streamed = Effect.fn("FilesTest.streamed")(function* (sent: Sent) {
-      const body = sent.response.body;
-      if (body._tag !== "Stream") return assert.fail(`a ${body._tag} body, not a stream`);
-      const chunks = yield* Stream.runCollect(Stream.orDie(body.stream));
-      return Buffer.concat(chunks);
-    });
 
     it.effect(
       "serves images, video and audio inline, typed by extension and sandboxed",

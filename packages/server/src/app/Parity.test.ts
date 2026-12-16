@@ -226,6 +226,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "files.listFiles": { cli: "file list", mcp: "alloco_files_list" },
   "files.readFile": { cli: "file read", mcp: "alloco_files_read" },
   "files.downloadFile": { cli: "file download", mcp: BINARY },
+  "files.searchFile": { cli: "file search", mcp: "alloco_files_search" },
   "files.previewFile": { cli: PREVIEW, mcp: PREVIEW },
   "files.writeFile": { cli: "file write", mcp: "alloco_files_write" },
   "files.makeDirectory": { cli: "file mkdir", mcp: "alloco_files_edit" },

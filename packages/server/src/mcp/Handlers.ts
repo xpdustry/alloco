@@ -404,6 +404,22 @@ const bytesOf = (content: string, encoding: "utf8" | "base64" | undefined) =>
       )
     : Effect.succeed(encoder.encode(content));
 
+/** Refuses what a read or search returned of a file holding a rendered secret, unless asked for. */
+const revealing = (
+  path: string,
+  headers: { readonly [Files.FILE_SECRET_HEADER]?: "rendered" },
+  includeSecrets: boolean,
+) => {
+  if (headers[Files.FILE_SECRET_HEADER] !== "rendered" || includeSecrets) return Effect.void;
+  const refusal: Refused = {
+    status: 428,
+    title: "This file holds a secret alloco rendered into it.",
+    hint: `${path} is a managed file holding a secret. Call again with \`includeSecrets: true\` if the task needs it; alloco_managed_file_get reads its template without secrets.`,
+    problem: { path },
+  };
+  return Effect.fail(refusal);
+};
+
 const readFile = Effect.fn("Handlers.readFile")(function* (
   api: V1,
   unitId: Ids.UnitId,
@@ -411,15 +427,7 @@ const readFile = Effect.fn("Handlers.readFile")(function* (
   includeSecrets: boolean,
 ) {
   const read = yield* call(api.files.readFile({ params: { unitId }, query: { path } }));
-  if (read.headers[Files.FILE_SECRET_HEADER] === "rendered" && !includeSecrets) {
-    const refusal: Refused = {
-      status: 428,
-      title: "This file holds a secret alloco rendered into it.",
-      hint: `${path} is a managed file holding a secret. Call again with \`includeSecrets: true\` if the task needs it; alloco_managed_file_get reads its template without secrets.`,
-      problem: { path },
-    };
-    return yield* Effect.fail(refusal);
-  }
+  yield* revealing(path, read.headers, includeSecrets);
   if (read.body.length > MAX_TEXT_CHARS) {
     return yield* Effect.fail(
       refused(413, "File too large to read through a tool.", {
@@ -433,6 +441,20 @@ const readFile = Effect.fn("Handlers.readFile")(function* (
     version: read.headers.etag,
     ...textOf(read.body),
   };
+});
+
+const searchFile = Effect.fn("Handlers.searchFile")(function* (
+  api: V1,
+  unitId: Ids.UnitId,
+  path: string,
+  options: { readonly query: string; readonly caseSensitive?: boolean; readonly limit?: number },
+  includeSecrets: boolean,
+) {
+  const searched = yield* call(
+    api.files.searchFile({ params: { unitId }, query: { path, ...options } }),
+  );
+  yield* revealing(path, searched.headers, includeSecrets);
+  return searched.body;
 });
 
 /**
@@ -991,6 +1013,18 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
       call(api.files.listFiles({ params: { unitId }, query: { path } })),
     alloco_files_read: ({ unitId, path, includeSecrets }) =>
       readFile(api, unitId, path, includeSecrets === true),
+    alloco_files_search: ({ unitId, path, query, caseSensitive, limit, includeSecrets }) =>
+      searchFile(
+        api,
+        unitId,
+        path,
+        {
+          query,
+          ...(caseSensitive === undefined ? {} : { caseSensitive }),
+          ...(limit === undefined ? {} : { limit }),
+        },
+        includeSecrets === true,
+      ),
     alloco_files_write: ({ unitId, path, version, content, encoding }) =>
       Effect.flatMap(bytesOf(content, encoding), (bytes) =>
         change(

@@ -904,6 +904,51 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
       }),
     );
 
+    it.effect("fails a range read when the file shrinks under it, never sending short", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const host = yield* liveHost();
+        const dir = yield* tempDir;
+        const size = 300 * 1024;
+        yield* fs.writeFile(`${dir}/latest.log`, new Uint8Array(size).fill(0x61));
+        const sent: Array<number> = [];
+        const failed = yield* host
+          .streamFile(dir, "latest.log", {
+            size,
+            grown: "cut",
+            range: { offset: 100 * 1024, length: 200 * 1024 },
+          })
+          .pipe(
+            // Rotated away once the first chunk is out, as a log truncated in place is.
+            Stream.tap((chunk) =>
+              Effect.sync(() => {
+                if (sent.push(chunk.length) === 1) NodeFS.truncateSync(`${dir}/latest.log`, 0);
+              }),
+            ),
+            Stream.runDrain,
+            Effect.flip,
+          );
+        assert.include(failed, {
+          _tag: "FileUnreadable",
+          reason: "changed size while it was read",
+        });
+        assert.deepStrictEqual(sent, [64 * 1024]);
+        // A file that grew is cut where it was measured, range or not.
+        yield* fs.writeFile(`${dir}/latest.log`, new Uint8Array(size + 10).fill(0x62));
+        const grown = yield* host
+          .streamFile(dir, "latest.log", {
+            size,
+            grown: "cut",
+            range: { offset: size - 4, length: 4 },
+          })
+          .pipe(
+            Stream.runCollect,
+            Effect.map((chunks) => Buffer.concat(chunks)),
+          );
+        assert.strictEqual(grown.toString(), "bbbb");
+      }),
+    );
+
     it.effect("keeps a file open until a read already started returns, when the stream stops", () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
