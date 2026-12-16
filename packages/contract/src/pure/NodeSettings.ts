@@ -1,6 +1,7 @@
 /** Bounds and defaults of the node settings, shared by the server, the CLI and the panel. */
 export const NODE_SETTINGS_BOUNDS = {
-  keepSystemBackups: { minimum: 1, maximum: 365 },
+  /** Wide: launch.json took any count, and an import must never prune what it kept. */
+  keepSystemBackups: { minimum: 1, maximum: 100_000 },
   nodeName: { maxLength: 63 },
   otlpEndpoint: { maxLength: 2048 },
   otlpHeaders: { maxLength: 8192 },

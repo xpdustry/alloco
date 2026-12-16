@@ -69,7 +69,7 @@ describe("node settings draft", () => {
       gatewayMemoryMib: "64",
     });
     expect(problems).toEqual({
-      keepSystemBackups: "Backups kept must be a whole number from 1 to 365.",
+      keepSystemBackups: "Backups kept must be a whole number from 1 to 100000.",
       nodeName: "The name must be at most 63 characters.",
       otlpEndpoint: "Put credentials in the headers, not in the URL.",
       headers: "Pair 1 is not Key=Value.",
@@ -83,6 +83,13 @@ describe("node settings draft", () => {
     expect(endpointProblem("ftp://otel.example")).toBe(
       "The endpoint must start with http:// or https://.",
     );
+    expect(endpointProblem(`https://otel.example/?token=${SECRET}`)).toBe(
+      "Remove the query or fragment: put credentials in the headers.",
+    );
+    expect(endpointProblem("https://otel.example/#x")).toBe(
+      "Remove the query or fragment: put credentials in the headers.",
+    );
+    expect(endpointProblem("https://otel.example/otlp")).toBeUndefined();
     expect(endpointProblem("otel.example")).toBe(
       "Enter a URL, such as https://otel.example.com:4318.",
     );

@@ -97,6 +97,9 @@ export const endpointProblem = (text: string): string | undefined => {
   if (url.username !== "" || url.password !== "") {
     return "Put credentials in the headers, not in the URL.";
   }
+  if (text.includes("?") || text.includes("#")) {
+    return "Remove the query or fragment: put credentials in the headers.";
+  }
   return undefined;
 };
 

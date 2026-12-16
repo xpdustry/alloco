@@ -39,6 +39,8 @@ import { Notice } from "./UpdatesCard.tsx";
 type Settings = Schemas["NodeSettings"];
 
 const LEVELS: ReadonlyArray<{ readonly value: Level; readonly label: string }> = [
+  { value: "none", label: "None" },
+  { value: "fatal", label: "Fatal" },
   { value: "error", label: "Error" },
   { value: "warn", label: "Warning" },
   { value: "info", label: "Info" },

@@ -372,10 +372,19 @@ export type SystemUpdateStarted = typeof SystemUpdateStarted.Type;
 
 export { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS };
 
-export const NodeLogLevel = Schema.Literals(["trace", "debug", "info", "warn", "error"])
+export const NodeLogLevel = Schema.Literals([
+  "trace",
+  "debug",
+  "info",
+  "warn",
+  "error",
+  "fatal",
+  "none",
+])
   .annotate({
     identifier: "NodeLogLevel",
-    description: "The least severe line alloco writes to its log, and exports.",
+    description:
+      "The least severe line alloco writes to its log, and exports. `none` writes no line at all.",
   })
   .pipe(listingChoices);
 export type NodeLogLevel = typeof NodeLogLevel.Type;

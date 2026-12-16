@@ -92,7 +92,18 @@ describe("Telemetry", () => {
       Telemetry.endpointProblem("ftp://otel.example"),
       "must be http:// or https://",
     );
+    for (const text of [
+      `https://otel.example/?token=${SECRET}`,
+      `https://otel.example/#${SECRET}`,
+      "https://otel.example/?",
+    ]) {
+      assert.strictEqual(
+        Telemetry.endpointProblem(text),
+        "must not hold a query or fragment: send credentials as OTLP headers",
+      );
+    }
     assert.strictEqual(Telemetry.endpointProblem("http://127.0.0.1:4318"), undefined);
+    assert.strictEqual(Telemetry.endpointProblem("https://otel.example/otlp/"), undefined);
   });
 
   // A real collector on loopback: the exporter's own HTTP client sends to it.

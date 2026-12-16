@@ -25583,7 +25583,7 @@
           "keepSystemBackups": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 365,
+            "maximum": 100000,
             "description": "How many scheduled `alloco.db` backups to keep; older ones are pruned at the next scheduled backup. Manual ones are kept until deleted. Applies live."
           },
           "nodeName": {
@@ -25698,7 +25698,9 @@
           "debug",
           "info",
           "warn",
-          "error"
+          "error",
+          "fatal",
+          "none"
         ],
         "description": "The least severe line alloco writes to its log, and exports. Applies live."
       },
@@ -25714,7 +25716,7 @@
           "keepSystemBackups": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 365,
+            "maximum": 100000,
             "description": "How many scheduled `alloco.db` backups to keep; older ones are pruned at the next scheduled backup. Manual ones are kept until deleted. Applies live."
           },
           "nodeName": {
@@ -25776,9 +25778,11 @@
           "debug",
           "info",
           "warn",
-          "error"
+          "error",
+          "fatal",
+          "none"
         ],
-        "description": "The least severe line alloco writes to its log, and exports."
+        "description": "The least severe line alloco writes to its log, and exports. `none` writes no line at all."
       },
       "SystemRestartStarted": {
         "type": "object",

@@ -104,6 +104,8 @@ const LOG_LEVELS: Readonly<Record<Wire.NodeLogLevel, LogLevel.LogLevel>> = {
   info: "Info",
   warn: "Warn",
   error: "Error",
+  fatal: "Fatal",
+  none: "None",
 };
 
 export const logLevelOf = (level: Wire.NodeLogLevel) => LOG_LEVELS[level];
@@ -175,6 +177,7 @@ export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
   );
   const stored: { -readonly [K in keyof Stored]: Stored[K] } = { ...DEFAULT_STORED };
   let headers: string | undefined;
+  const taken: Array<string> = [];
   const refused: Array<string> = [];
   for (const [name, variable] of given) {
     const text = (env[variable] ?? "").trim();
@@ -182,7 +185,8 @@ export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
       switch (name) {
         case "logLevel": {
           const level = text.toLowerCase() === "warning" ? "warn" : text.toLowerCase();
-          if (!isLevel(level)) return "is not one of trace, debug, info, warn or error";
+          if (!isLevel(level))
+            return "is not one of trace, debug, info, warn, error, fatal or none";
           stored.logLevel = level;
           return undefined;
         }
@@ -201,7 +205,15 @@ export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
           if (problem === undefined) headers = text;
           return problem;
         }
-        case "keepSystemBackups":
+        case "keepSystemBackups": {
+          // launch.json kept at least one of any whole count: never prune more than it did.
+          if (!/^-?\d+$/u.test(text)) return "is not a whole number";
+          stored.keepSystemBackups = Math.min(
+            Math.max(BOUNDS.keepSystemBackups.minimum, Number(text)),
+            BOUNDS.keepSystemBackups.maximum,
+          );
+          return undefined;
+        }
         case "gatewayCpuMillis":
         case "gatewayMemoryMib": {
           const value = /^\d+$/u.test(text) ? Number(text) : Number.NaN;
@@ -211,12 +223,14 @@ export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
         }
       }
     })();
-    if (problem !== undefined) refused.push(`${variable} ${problem}`);
+    if (problem === undefined) taken.push(variable);
+    else refused.push(`${variable} ${problem}`);
   }
   return {
     variables: Arr.map(given, ([, variable]) => variable),
     stored,
     headers,
+    taken,
     refused,
   };
 };
@@ -338,18 +352,25 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
       }),
     );
   }
-  if (imported.variables.length > 0) {
-    const imports = found.settings === null;
+  const change =
+    "Change them in Node › System, with `alloco system settings set` or alloco_system_settings_set.";
+  if (found.settings === null && imported.variables.length > 0) {
+    yield* logger.emit(
+      "node.settings.imported",
+      {
+        imported: imported.taken.join(", "),
+        ...(imported.refused.length > 0 ? { skipped: imported.refused.join("; ") } : {}),
+        remove: imported.variables.join(", "),
+        detail: `These settings moved into the app: launch.json was imported once, skipping what it could not take, and is ignored from now on. Remove them from it. ${change}`,
+      },
+      "warn",
+    );
+  } else if (imported.variables.length > 0) {
     yield* logger.emit(
       "node.settings.env_ignored",
       {
         remove: imported.variables.join(", "),
-        detail: imports
-          ? "These settings moved into the app and were imported once; remove them from launch.json. Change them in Node › System, with `alloco system settings set` or alloco_system_settings_set."
-          : "These settings moved into the app; remove them from launch.json. Change them in Node › System, with `alloco system settings set` or alloco_system_settings_set.",
-        ...(imports && imported.refused.length > 0
-          ? { notImported: imported.refused.join("; ") }
-          : {}),
+        detail: `These settings moved into the app; remove them from launch.json. ${change}`,
       },
       "warn",
     );

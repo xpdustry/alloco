@@ -5,6 +5,7 @@
  * the update record says so. The bundled CLI and contained worker run too.
  */
 import * as NodeChildProcess from "node:child_process";
+import * as NodeHttp from "node:http";
 import * as NodeNet from "node:net";
 import * as NodeURL from "node:url";
 
@@ -98,11 +99,13 @@ const recordAt = (stage: UpdateRecord.Stage) =>
 const boot = Effect.fn("boot")(function* (
   stage?: UpdateRecord.Stage,
   env: Readonly<Record<string, string>> = {},
+  /** A root an earlier boot left, to boot again over its data. */
+  again?: string,
 ) {
   const fs = yield* FileSystem.FileSystem;
-  const root = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-boot-" });
+  const root = again ?? (yield* fs.makeTempDirectoryScoped({ prefix: "alloco-boot-" }));
   const dataDir = `${root}/data`;
-  yield* fs.makeDirectory(dataDir, { mode: 0o700 });
+  if (again === undefined) yield* fs.makeDirectory(dataDir, { mode: 0o700 });
   if (stage !== undefined) {
     const record = yield* recordAt(stage);
     yield* fs.writeFileString(`${dataDir}/update.json`, record, { mode: 0o600 });
@@ -157,6 +160,7 @@ const boot = Effect.fn("boot")(function* (
   const ended = Deferred.await(exited);
   return {
     up,
+    root,
     dataDir,
     output: () => output,
     /** Once it printed `text`. */
@@ -176,6 +180,35 @@ const boot = Effect.fn("boot")(function* (
     ended,
   };
 });
+
+/** An OTLP collector on a free loopback port that refuses every export, keeping what it was sent. */
+const failingCollector = Effect.acquireRelease(
+  Effect.callback<{
+    readonly port: number;
+    readonly seen: Array<{ readonly url: string; readonly authorization: string | undefined }>;
+    readonly server: NodeHttp.Server;
+  }>((resume) => {
+    const seen: Array<{ readonly url: string; readonly authorization: string | undefined }> = [];
+    const server = NodeHttp.createServer((request, response) => {
+      seen.push({ url: request.url ?? "", authorization: request.headers.authorization });
+      request.resume();
+      request.on("end", () => {
+        response.statusCode = 500;
+        response.end("collector down");
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      resume(Effect.succeed({ port, seen, server }));
+    });
+  }),
+  ({ server }) =>
+    Effect.callback<void>((resume) => {
+      server.closeAllConnections();
+      server.close(() => resume(Effect.void));
+    }),
+);
 
 const decodeChecks = Schema.decodeUnknownEffect(
   Schema.Struct({ checks: Schema.Array(ReadinessCheck) }),
@@ -296,6 +329,63 @@ describe("the bundled node, run as the image runs it", () => {
           assert.include(kept, line, "the node's own log holds every line it printed");
         }
       }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.live(
+    "imports OTLP settings with sealed headers on the first boot, exports with them, and ignores the env after",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const collector = yield* failingCollector;
+        const secret = "s3cr3t-bearer-value";
+        const env = {
+          ALLOCO_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}/collector`,
+          ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${secret}`,
+          ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
+        };
+        const first = yield* boot(undefined, env);
+        assert.isTrue(first.up, first.output());
+        yield* first.says('"node.settings.imported"');
+        const firstStopped = yield* first.stop;
+        assert.strictEqual(firstStopped, STOPPED, first.output());
+        // Stopping flushes what was batched: the collector refused it.
+        assert.isAbove(collector.seen.length, 0, first.output());
+        for (const { url, authorization } of collector.seen) {
+          assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
+          assert.strictEqual(authorization, `Bearer ${secret}`);
+        }
+        const again = yield* boot(undefined, env, first.root);
+        assert.isTrue(again.up, again.output());
+        yield* again.says('"node.settings.env_ignored"');
+        const againStopped = yield* again.stop;
+        assert.strictEqual(againStopped, STOPPED, again.output());
+        const said = again.output();
+        assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
+        assert.notInclude(said, '"node.settings.imported"');
+        const kept = yield* fs.readFileString(`${first.dataDir}/log/alloco.log`);
+        for (const text of [first.output(), said, kept]) {
+          assert.notInclude(text, secret, "the headers never enter a log");
+        }
+      }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.live("skips an OTLP endpoint holding a query, naming it and never what it holds", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const node = yield* boot(undefined, {
+        ALLOCO_OTLP_ENDPOINT: "http://127.0.0.1:9/?token=synthetic_query#frag",
+      });
+      assert.isTrue(node.up, node.output());
+      yield* node.says('"node.settings.imported"');
+      const stopped = yield* node.stop;
+      assert.strictEqual(stopped, STOPPED, node.output());
+      const kept = yield* fs.readFileString(`${node.dataDir}/log/alloco.log`);
+      for (const text of [node.output(), kept]) {
+        assert.include(text, "ALLOCO_OTLP_ENDPOINT");
+        assert.notInclude(text, "synthetic_query");
+        assert.notInclude(text, "/v1/traces");
+      }
+    }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
   it.live("runs the bundled CLI, and the contained worker's probe through node:ffi", () =>

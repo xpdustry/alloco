@@ -211,6 +211,32 @@ const Store = Layer.unwrap(
   Layer.provide(NodePath.layer),
 );
 
+const EngineLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const installation = yield* ReadDb.installationId;
+    const { socketPath } = yield* Node;
+    return Engine.layer({ installation, socketPath });
+  }),
+).pipe(Layer.provide(Store));
+
+/** The ID counter, settled on SQLite, `ids.next`, Docker and the folders before anything mints. */
+const IdsLive = Layer.unwrap(
+  Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
+    IdGuard.layer({
+      dataDir,
+      volumesDir: node.volumesDir,
+      managedDir: node.managedDir,
+      backupsDir: node.backupsDir,
+      consoleDir: `${dataDir}/console`,
+    }),
+  ),
+).pipe(
+  Layer.provide(EngineLive),
+  Layer.provide(Store),
+  Layer.provide(NodeFileSystem.layer),
+  Layer.provide(NodePath.layer),
+);
+
 /** The env the moved node settings were read from: the first boot imports what it holds. */
 const MovedEnv = Config.all(
   Object.fromEntries(
@@ -221,7 +247,10 @@ const MovedEnv = Config.all(
   ),
 );
 
-/** Opens the node settings once the store is: the live ones apply from here on. */
+/**
+ * Opens the node settings once the store and the ID counter are: the first boot seals imported
+ * OTLP headers, which mints a secret version. The live ones apply from here on.
+ */
 const SettingsLive = Layer.unwrap(
   Effect.gen(function* () {
     const env = yield* MovedEnv;
@@ -232,7 +261,7 @@ const SettingsLive = Layer.unwrap(
       previous: Option.exists(updateId, (ticket) => ticket.endsWith(".previous")),
     });
   }),
-).pipe(Layer.provide(Store));
+).pipe(Layer.provide(IdsLive), Layer.provide(Store));
 
 const GatewayLive = Layer.unwrap(
   Effect.gen(function* () {
@@ -285,27 +314,6 @@ const Announce = Layer.effectDiscard(
     }
   }),
 );
-
-const EngineLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const installation = yield* ReadDb.installationId;
-    const { socketPath } = yield* Node;
-    return Engine.layer({ installation, socketPath });
-  }),
-).pipe(Layer.provide(Store));
-
-/** The ID counter, settled on SQLite, `ids.next`, Docker and the folders before anything mints. */
-const IdsLive = Layer.unwrap(
-  Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
-    IdGuard.layer({
-      dataDir,
-      volumesDir: node.volumesDir,
-      managedDir: node.managedDir,
-      backupsDir: node.backupsDir,
-      consoleDir: `${dataDir}/console`,
-    }),
-  ),
-).pipe(Layer.provide(EngineLive), Layer.provide(Store));
 
 const Domain = Layer.unwrap(
   Effect.gen(function* () {
@@ -399,7 +407,8 @@ const Exporter = Layer.unwrap(
     const settings = yield* NodeSettings.NodeSettings;
     const level = yield* LiveLevel.LiveLevel;
     const endpoint = settings.boot.otlpEndpoint;
-    if (endpoint === null) return Layer.empty;
+    // Never one that could carry credentials into a URL the exporter appends to and logs.
+    if (endpoint === null || Telemetry.endpointProblem(endpoint) !== undefined) return Layer.empty;
     const headers = yield* settings.bootHeaders;
     return Telemetry.layer({
       baseUrl: new URL(endpoint).href,

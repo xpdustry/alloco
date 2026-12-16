@@ -130,14 +130,82 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
       "ALLOCO_OTLP_HEADERS",
       "ALLOCO_GATEWAY_MEMORY_MIB",
     ]);
+    assert.deepStrictEqual(refused.taken, []);
     assert.deepStrictEqual(refused.refused, [
-      "ALLOCO_LOG_LEVEL is not one of trace, debug, info, warn or error",
+      "ALLOCO_LOG_LEVEL is not one of trace, debug, info, warn, error, fatal or none",
       "ALLOCO_OTLP_ENDPOINT must not hold credentials: send them as OTLP headers",
       "ALLOCO_OTLP_HEADERS pair 1 is not Key=Value",
       "ALLOCO_GATEWAY_MEMORY_MIB is not a whole number from 128 to 65536",
     ]);
     assert.notInclude(refused.refused.join(), SECRET);
   });
+
+  it("skips an endpoint holding a query or fragment, never quoting it", () => {
+    for (const endpoint of [
+      `https://otel.example:4318/?token=${SECRET}`,
+      `https://otel.example:4318/#${SECRET}`,
+      "https://otel.example:4318/?",
+    ]) {
+      const imported = NodeSettings.importOf({ ALLOCO_OTLP_ENDPOINT: endpoint });
+      assert.isNull(imported.stored.otlpEndpoint);
+      assert.deepStrictEqual(imported.refused, [
+        "ALLOCO_OTLP_ENDPOINT must not hold a query or fragment: send credentials as OTLP headers",
+      ]);
+    }
+  });
+
+  it("keeps the backups and log level launch.json ran with, however many and however quiet", () => {
+    const many = NodeSettings.importOf({
+      ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
+      ALLOCO_LOG_LEVEL: "fatal",
+    });
+    assert.strictEqual(many.stored.keepSystemBackups, 400);
+    assert.strictEqual(many.stored.logLevel, "fatal");
+    assert.deepStrictEqual(many.refused, []);
+    // It kept at least one of any count it was given.
+    const none = NodeSettings.importOf({
+      ALLOCO_SYSTEM_BACKUPS_KEEP: "0",
+      ALLOCO_LOG_LEVEL: "None",
+    });
+    assert.strictEqual(none.stored.keepSystemBackups, 1);
+    assert.strictEqual(none.stored.logLevel, "none");
+    assert.strictEqual(NodeSettings.logLevelOf("none"), "None");
+    assert.strictEqual(NodeSettings.logLevelOf("fatal"), "Fatal");
+  });
+
+  it.effect("says which settings it imported and which it skipped, by name only", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const seen = fresh();
+      yield* Effect.gen(function* () {
+        const settings = yield* NodeSettings.NodeSettings;
+        const kept = yield* settings.keepSystemBackups;
+        assert.strictEqual(kept, 400);
+      }).pipe(
+        boot(
+          directory,
+          {
+            env: {
+              ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
+              ALLOCO_OTLP_ENDPOINT: `https://otel.example/?token=${SECRET}`,
+            },
+            hostName: "host-1",
+          },
+          seen,
+        ),
+      );
+      assert.strictEqual(seen.lines.length, 1);
+      const [said] = seen.lines;
+      assert.strictEqual(said?.event, "node.settings.imported");
+      assert.strictEqual(said?.fields["imported"], "ALLOCO_SYSTEM_BACKUPS_KEEP");
+      assert.strictEqual(
+        said?.fields["skipped"],
+        "ALLOCO_OTLP_ENDPOINT must not hold a query or fragment: send credentials as OTLP headers",
+      );
+      const logged = yield* textOf(seen.lines);
+      assert.notInclude(logged, SECRET);
+    }),
+  );
 
   it("lists the restart settings a boot does not run with yet", () => {
     const boot: NodeSettings.Applied = {
@@ -208,8 +276,10 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
       assert.deepStrictEqual(first.levels, ["Debug"]);
       assert.strictEqual(first.lines.length, 1);
       const [warned] = first.lines;
-      assert.deepInclude(warned, { event: "node.settings.env_ignored", level: "warn" });
+      assert.deepInclude(warned, { event: "node.settings.imported", level: "warn" });
       assert.strictEqual(warned?.fields["remove"], Object.keys(LAUNCH_ENV).join(", "));
+      assert.strictEqual(warned?.fields["imported"], Object.keys(LAUNCH_ENV).join(", "));
+      assert.notProperty(warned?.fields, "skipped");
       const logged = yield* textOf(first.lines);
       assert.notInclude(logged, SECRET);
       assert.notInclude(logged, "otel.example");
@@ -378,7 +448,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           [
             { keepSystemBackups: 0 },
             "/keepSystemBackups",
-            "keepSystemBackups is not a whole number from 1 to 365.",
+            "keepSystemBackups is not a whole number from 1 to 100000.",
           ],
         ];
         for (const [edit, pointer, detail] of refusals) {

@@ -74,6 +74,10 @@ export const endpointProblem = (text: string): string | undefined => {
   if (url.username !== "" || url.password !== "") {
     return "must not hold credentials: send them as OTLP headers";
   }
+  // `/v1/traces` and the rest are appended to it, and a query could carry a token into logs.
+  if (text.includes("?") || text.includes("#")) {
+    return "must not hold a query or fragment: send credentials as OTLP headers";
+  }
   return undefined;
 };
 
