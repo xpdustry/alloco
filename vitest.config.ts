@@ -28,16 +28,10 @@ const DEEP_PATTERNS = [
 /** Room a run's temp dirs may need in memory: `pnpm test` peaks under 10 MB. */
 const MEMORY_TMP_ROOM = 512 * 1024 * 1024;
 
-/**
- * Where tests make their temp dirs. They sync what they keep as the node does, and a disk sync
- * can cost milliseconds: in memory (`/dev/shm`) it costs nothing. Elsewhere, or short of room
- * (Docker gives a container 64 MB), the system's. `ALLOCO_TEST_TMPDIR` picks another; empty keeps
- * the system's.
- */
+// Keep sync-heavy unit tests in memory when possible. Privileged and crash tests
+// need the host filesystem. An explicit TMPDIR always wins.
 const testTmpdir = (): string | undefined => {
-  const chosen = process.env.ALLOCO_TEST_TMPDIR;
-  if (chosen !== undefined) return chosen === "" ? undefined : chosen;
-  if (!isLinux) return undefined;
+  if (!isLinux || asRoot || process.env.TMPDIR !== undefined) return undefined;
   try {
     const shm = NodeFS.statfsSync("/dev/shm");
     if (shm.bavail * shm.bsize < MEMORY_TMP_ROOM) return undefined;
@@ -46,9 +40,15 @@ const testTmpdir = (): string | undefined => {
       try {
         NodeFS.rmSync(dir, { recursive: true, force: true });
       } catch {
-        // A root row's immutable leftover: the next boot clears memory anyway.
+        // Best effort on process exit.
       }
     });
+    // Several tests execute stand-ins for host commands from TMPDIR. On a
+    // noexec mount the shell could silently fall through to the real command.
+    const probe = dir + "/probe";
+    NodeFS.writeFileSync(probe, "", { mode: 0o700 });
+    NodeFS.accessSync(probe, NodeFS.constants.X_OK);
+    NodeFS.unlinkSync(probe);
     return dir;
   } catch {
     return undefined;
@@ -134,10 +134,7 @@ export default defineConfig(({ mode }) => {
       maxWorkers: Math.min(12, NodeOS.availableParallelism()),
       testTimeout: 30_000,
       reporters: ["default", privilegedRows(rootRun)],
-      env: {
-        ...(mode === "fuzz" ? FUZZ_ENV : {}),
-        ...(tmpdir === undefined ? {} : { TMPDIR: tmpdir }),
-      },
+      env: mode === "fuzz" ? FUZZ_ENV : {},
       // Tests mint short IDs from a counter in memory; `ALLOCO_TEST_IDS=long pnpm test` mints the long
       // IDs older rows carry.
       setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
@@ -163,6 +160,7 @@ export default defineConfig(({ mode }) => {
           extends: true,
           test: {
             name: "node",
+            env: tmpdir === undefined ? {} : { TMPDIR: tmpdir },
             include: [
               "oxlint/**/*.test.ts",
               "packages/contract/src/**/*.test.ts",
