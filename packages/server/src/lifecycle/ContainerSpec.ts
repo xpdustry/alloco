@@ -21,6 +21,7 @@ import {
   type Mount,
   type PortBinding,
 } from "#engine/Objects.ts";
+import { unitContainerName } from "#engine/UnitContainer.ts";
 import * as RecipeCompile from "#recipe-core/Steps.ts";
 import { isPrepared } from "#storage/VolumeProvisioner.ts";
 import { Conflict } from "#store/Errors.ts";
@@ -226,9 +227,6 @@ export const requireEnv = (
 export const networkName = (installation: string, projectId: Ids.ProjectId) =>
   objectName(installation, projectId);
 
-const containerName = (installation: string, unitId: Ids.UnitId) =>
-  objectName(installation, unitId);
-
 export const stopGraceOf = (spec: UnitSpec) => spec.stopGraceSeconds ?? DEFAULT_STOP_GRACE_SECONDS;
 
 const byTarget = (a: Mount, b: Mount) => Str.Order(a.target, b.target);
@@ -307,7 +305,11 @@ export const build = (
   // IPv6 inside: the project network has it and the server does not turn it off.
   const ipv6 = context.ipv6 === true && spec.ipv4Only !== true;
   return {
-    name: containerName(context.installation, unit.facts.unitId),
+    name: unitContainerName(context.installation, unit.facts.unitId, {
+      organisation: unit.organisationName,
+      project: unit.projectName,
+      unit: unit.name,
+    }),
     kind: "server",
     labels: {
       [Label.organisation]: unit.facts.organisationId,

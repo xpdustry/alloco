@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, Media } from "@alloco/contract/pure";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
@@ -24,7 +24,6 @@ import { isSaveShortcut } from "../ui/CodeArea.tsx";
 import { copy } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -37,10 +36,13 @@ import { downloadAs, nameOf } from "./download.ts";
 import { FileCode } from "./FileCode.tsx";
 import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
+import { LargeFileViewer } from "./LargeFileViewer.tsx";
+import { DownloadState, MediaPreview } from "./MediaPreview.tsx";
 import { TextDiff } from "./TextDiff.tsx";
 import { parentOf } from "./workspace.ts";
 
-const EDITABLE_BYTES = 2 * Bytes.MiB;
+/** Saving sends the whole text, which the node takes up to this size. */
+const EDITABLE_BYTES = Bytes.WHOLE_FILE_MAX;
 
 export interface Snapshot {
   readonly file: TextFile;
@@ -93,6 +95,40 @@ export const keptOf = (read: FileRead, draft: EditorDraft | null) => {
     return { latest: { file: read.content, version: read.version }, unshown: null };
   }
   return draft === null ? null : { latest: draft.base, unshown: { version: read.version } };
+};
+
+/**
+ * A file that grew past the editor since its draft was made: the draft is the only copy left to
+ * recover. Its version unread, as for any file no longer text, saving over it is an explicit
+ * overwrite.
+ */
+const strandedOf = (draft: EditorDraft | null) =>
+  draft === null ? null : { latest: draft.base, unshown: { version: "*" } };
+
+/**
+ * What the editor opens on: the file read as text, a draft over it, or nothing yet. A file the
+ * node refuses to read whole (it grew past the limit since it was listed) strands its draft too.
+ */
+const shownOf = (
+  editable: boolean,
+  loaded: FileRead | undefined,
+  draft: EditorDraft | null,
+  error: unknown,
+) => {
+  if (!editable || (loaded === undefined && unreadable(error))) return strandedOf(draft);
+  return loaded === undefined ? null : keptOf(loaded, draft);
+};
+
+/**
+ * The file's size as the last save here left it, or a read last found it: the size it was opened
+ * at is stale from then.
+ */
+const useSavedSize = (path: string, size: number) => {
+  const [saved, setSaved] = useState<{ readonly path: string; readonly bytes: number } | null>(
+    null,
+  );
+  const bytes = saved?.path === path ? saved.bytes : size;
+  return [bytes, (stored: number) => setSaved({ path, bytes: stored })] as const;
 };
 
 function Notice({
@@ -322,6 +358,7 @@ const useSave = ({
   unshown,
   view,
   setDraft,
+  onSaved,
 }: {
   readonly unit: string;
   readonly path: string;
@@ -330,6 +367,7 @@ const useSave = ({
   readonly unshown: NonTextVersion | null;
   readonly view: ReturnType<typeof editorView>;
   readonly setDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
+  readonly onSaved: (bytes: number) => void;
 }) => {
   const [action, setAction] = useState<SaveAction | null>(null);
   const client = useQueryClient();
@@ -347,6 +385,7 @@ const useSave = ({
         throw error;
       });
     if (result === undefined) return false;
+    onSaved(content.byteLength);
     // Preserve text typed during the in-flight write as edits against the newly saved version.
     setDraft((current) => savedDraft(current, { file: saved, version: result.version }));
     return true;
@@ -502,6 +541,7 @@ function Editor({
   onSaveAs,
   onDraft,
   clearDraft,
+  onSaved,
   onClose,
   onOpen,
 }: {
@@ -516,6 +556,7 @@ function Editor({
   readonly onSaveAs: (asking: boolean) => void;
   readonly clearDraft: () => void;
   readonly onDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
+  readonly onSaved: (bytes: number) => void;
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
@@ -539,6 +580,7 @@ function Editor({
     unshown,
     view,
     setDraft,
+    onSaved,
   });
   return (
     <div
@@ -620,60 +662,21 @@ function Editor({
   );
 }
 
-function DownloadInstead({
-  unit,
-  path,
-  title,
-  reason,
-}: {
-  readonly unit: string;
-  readonly path: string;
-  readonly title: string;
-  readonly reason: string;
-}) {
-  return (
-    <EmptyState
-      icon="file"
-      title={title}
-      action={
-        <Button size="sm" onClick={() => downloadAs(unit, path, nameOf(path))}>
-          <Icon name="download" />
-          Download
-        </Button>
-      }
-    >
-      {reason} Download the file to open it locally.
-    </EmptyState>
-  );
-}
-
-/** Why there is no text to edit: too large, still loading or failed, or not text at all. */
+/** Why there is no text to edit: still loading or failed, or not text at all. */
 function NoText({
   unit,
   path,
-  editable,
   content,
   fallback,
 }: {
   readonly unit: string;
   readonly path: string;
-  readonly editable: boolean;
   readonly content: FileRead["content"] | undefined;
   readonly fallback: ReactNode;
 }) {
-  if (!editable) {
-    return (
-      <DownloadInstead
-        unit={unit}
-        path={path}
-        title="Too large to edit in browser"
-        reason={`The editor supports files up to ${Bytes.format(EDITABLE_BYTES)}.`}
-      />
-    );
-  }
   if (content === undefined) return fallback;
   return (
-    <DownloadInstead
+    <DownloadState
       unit={unit}
       path={path}
       title="Cannot edit in browser"
@@ -681,6 +684,69 @@ function NoText({
     />
   );
 }
+
+/**
+ * Too large to edit, or grown so since it was listed: paged read-only. A draft of it stays in the
+ * editor, the only copy of those edits.
+ */
+/** A read that failed since the file opened: its error, and the way to read it again. */
+const recheckOf = (content: {
+  readonly isError: boolean;
+  readonly error: unknown;
+  readonly refetch: () => Promise<unknown>;
+}) => (content.isError ? { error: content.error, retry: () => void content.refetch() } : null);
+
+const pagedOf = (file: {
+  readonly previewing: boolean;
+  readonly drafted: boolean;
+  readonly editable: boolean;
+  readonly error: unknown;
+}) => !file.previewing && !file.drafted && (!file.editable || unreadable(file.error));
+
+/** An SVG is a picture and text both: shown as a picture, its source a menu entry away. */
+const sourceEntries = ({
+  source,
+  dirty,
+  onSource,
+}: {
+  readonly source: boolean;
+  readonly dirty: boolean;
+  readonly onSource: (source: boolean) => void;
+}): ReadonlyArray<MenuEntry> => [
+  source
+    ? {
+        key: "preview",
+        label: "Show preview",
+        icon: "image",
+        group: "view",
+        disabled: dirty,
+        reason: "Save or discard your edits to see the file as it is on disk.",
+        onSelect: () => onSource(false),
+      }
+    : {
+        key: "source",
+        label: "Edit source",
+        icon: "code",
+        group: "view",
+        onSelect: () => onSource(true),
+      },
+];
+
+/**
+ * Whether the file shows as itself (an image, video or audio file) or as text. Unsaved edits always
+ * show as text, whatever the file is named, so a draft never hides behind a player. An SVG small
+ * enough to edit is both: it opens on its source only when asked.
+ */
+const useShown = (path: string, editable: boolean, dirty: boolean) => {
+  const media = Media.of(path);
+  const svg = media?.contentType === "image/svg+xml" && (editable || dirty);
+  const [source, setSource] = useState(dirty);
+  return {
+    /** What the file shows as, when it shows as itself. */
+    preview: dirty || (svg && source) ? undefined : media,
+    sourceMenu: svg ? sourceEntries({ source, dirty, onSource: setSource }) : [],
+  };
+};
 
 /** Download needs the file on disk; the other entries need its text on screen. */
 const fileEntries = ({
@@ -741,22 +807,45 @@ export function FileEditor({
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
-  const editable = size <= EDITABLE_BYTES;
-  const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable });
+  const [bytes, setSaved] = useSavedSize(path, size);
+  // The size as last saved: a file brought back under the limit by a save opens in the editor again.
+  const editable = bytes <= EDITABLE_BYTES;
   // Store the draft above the editor so a non-text read cannot discard it, and persist it in sessionStorage across 401 re-logins.
   const person = useQuery(meQuery).data?.person.id;
   const [draft, setDraft, clearDraft] = useKeptDraft(person, unit, path);
+  const { preview, sourceMenu } = useShown(path, editable, draft !== null);
+  const previewing = preview !== undefined;
+  const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable && !previewing });
   const loaded = content.data;
-  const kept = !editable || loaded === undefined ? null : keptOf(loaded, draft);
+  const kept = previewing ? null : shownOf(editable, loaded, draft, content.error);
   const code = useCodeView();
   const [savingAs, setSavingAs] = useState(false);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
+  if (pagedOf({ previewing, drafted: draft !== null, editable, error: content.error })) {
+    return (
+      <LargeFileViewer
+        key={path}
+        unit={unit}
+        path={path}
+        size={bytes}
+        limit={EDITABLE_BYTES}
+        code={code}
+        pin={pin}
+        entries={[...sourceMenu, ...entries]}
+        back={back}
+        onClose={() => guarded(onClose)}
+        onSize={setSaved}
+      />
+    );
+  }
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
-        <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
-          <DataSize bytes={size} />
-        </span>
+        {previewing ? null : (
+          <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
+            <DataSize bytes={bytes} />
+          </span>
+        )}
         {pin}
         <FileMenu
           entries={[
@@ -767,15 +856,17 @@ export function FileEditor({
               onDownload: () => downloadAs(unit, path, nameOf(path)),
               onSaveAs: () => setSavingAs(true),
             }),
+            ...sourceMenu,
             ...entries,
           ]}
         />
       </FileHeader>
-      {kept === null ? (
+      {previewing ? (
+        <MediaPreview unit={unit} path={path} size={bytes} media={preview} />
+      ) : kept === null ? (
         <NoText
           unit={unit}
           path={path}
-          editable={editable}
           content={loaded?.content}
           fallback={
             <Loaded query={content} className="m-3">
@@ -790,14 +881,13 @@ export function FileEditor({
           latest={kept.latest}
           unshown={kept.unshown}
           draft={draft}
-          recheck={
-            content.isError ? { error: content.error, retry: () => void content.refetch() } : null
-          }
+          recheck={recheckOf(content)}
           code={code}
           savingAs={savingAs}
           onSaveAs={setSavingAs}
           onDraft={setDraft}
           clearDraft={clearDraft}
+          onSaved={setSaved}
           onClose={onClose}
           onOpen={onOpen}
         />

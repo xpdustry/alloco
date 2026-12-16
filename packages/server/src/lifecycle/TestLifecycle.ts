@@ -290,6 +290,26 @@ export const limitStarts = (maxConcurrentStarts: number) => startSettings({ maxC
 /** Sets how long a start may take to become ready where its readiness names no wait. */
 export const readyWithin = (readyTimeoutSeconds: number) => startSettings({ readyTimeoutSeconds });
 
+/** Starts a legacy-named duplicate container for `unitId`, then removes the recorded container. */
+export const replaceWithStray = Effect.fn("TestLifecycle.replaceWithStray")(function* (
+  unitId: Ids.UnitId,
+  recordedId: ContainerId,
+) {
+  const engine = yield* Engine;
+  const recorded = yield* engine.inspectContainer(recordedId);
+  const stray = yield* engine.createContainer({
+    name: objectName(engine.installation, unitId),
+    kind: "server",
+    image: recorded.image,
+    labels: { [Label.unit]: unitId },
+    resources: { cpuMillis: 100, memoryBytes: 64 * 1024 * 1024 },
+    user: SPEC.user,
+    network: { mode: "none" },
+  });
+  yield* engine.startContainer(stray);
+  yield* engine.removeContainer(recorded.id, { force: true });
+});
+
 export const engineVolume = (
   volumeId: Ids.VolumeId,
   name?: string,

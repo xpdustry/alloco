@@ -545,6 +545,25 @@ export const definitions = [
     }),
     success: FileText,
   }),
+  tool("alloco_files_search", READS, {
+    description: `Find a literal text (never a pattern) within the lines of a file of any size in a mounted volume, such as a log too large for alloco_files_read. Returns each match's 1-based \`line\`, the byte \`offset\` where it starts, and its line's \`text\` (a long line is cut around the match: \`clippedBefore\`, \`clippedAfter\`), up to \`limit\` matches (${Files.SEARCH_DEFAULT_LIMIT} by default, ${Files.SEARCH_LIMIT} at most); \`truncated\` means more follow. Binary files are refused (\`path_refused\`). A managed file holding a rendered secret needs \`includeSecrets\`, as for alloco_files_read.`,
+    parameters: Schema.Struct({
+      ...PathParams,
+      query: Files.SearchText,
+      caseSensitive: Schema.optionalKey(Schema.Boolean).annotate({
+        description: "Match letter case exactly. Defaults to false.",
+      }),
+      limit: Schema.optionalKey(
+        Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Files.SEARCH_LIMIT })).annotate({
+          description: `Most matches to return. Defaults to ${Files.SEARCH_DEFAULT_LIMIT}.`,
+        }),
+      ),
+      includeSecrets: Schema.optionalKey(Schema.Boolean).annotate({
+        description: "Allow rendered secret values in the result. Defaults to false.",
+      }),
+    }),
+    success: Files.FileSearch,
+  }),
   tool("alloco_files_write", CHANGES, {
     description: `Write or overwrite a live file in a unit's volumes (for declarative files alloco should write before every start, use alloco_managed_files_edit instead; volume edits to a managed path require Config write and are overwritten on the next start). \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`.`,
     parameters: Schema.Struct({

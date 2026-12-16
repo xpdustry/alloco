@@ -249,15 +249,19 @@ const hashedLabels = (labels: Labels | undefined): Labels | undefined =>
 // An init reaps what a server's commands leave behind, a killed `unit exec` included.
 const runsInit = (kind: Kind) => kind === "server";
 
+// A server's name reads its organisation, project and unit names (`UnitContainer.ts`): display-only.
+const hashedName = (spec: ContainerCreateSpec) => (spec.kind === "server" ? undefined : spec.name);
+
 /**
  * SHA-256 of canonical spec JSON for `alloco.spec`. Hashes secrets by version ID only, never by
- * plaintext, and ignores display-only name labels. Derived policy joins the hash only for the
+ * plaintext, and ignores display-only names and name labels. Derived policy joins the hash only for the
  * kinds it applies to, so adding it recreates just those containers.
  */
 export const specHash = (spec: ContainerCreateSpec): string =>
   Crypto.sha256Hex(
     canonicalJson({
       ...spec,
+      name: hashedName(spec),
       ...(spec.labels === undefined ? {} : { labels: hashedLabels(spec.labels) }),
       tmpfsPolicy: TMPFS_POLICY_VERSION,
       ...(runsInit(spec.kind) ? { init: true } : {}),

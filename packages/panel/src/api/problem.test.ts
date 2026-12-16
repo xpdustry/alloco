@@ -90,6 +90,12 @@ const SAMPLES: { readonly [T in WireProblem["type"]]: Sample<T> } = {
     title: "The file is too large.",
     points: [],
   },
+  "https://alloco.dev/problems/range-not-satisfiable": {
+    body: { type: "https://alloco.dev/problems/range-not-satisfiable" },
+    status: 416,
+    title: "The file changed while it was played.",
+    points: ["Reopen it to play it from the start."],
+  },
   "https://alloco.dev/problems/not-ready": {
     body: {
       type: "https://alloco.dev/problems/not-ready",

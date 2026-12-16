@@ -15,6 +15,7 @@ import * as Record from "effect/Record";
 import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import { SqlClient } from "effect/sql";
+import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import { Authenticator } from "#access/Authenticator.ts";
@@ -28,7 +29,7 @@ import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label, objectName } from "#engine/Labels.ts";
-import { findStrays } from "#engine/UnitContainer.ts";
+import { installationTag, straysOf } from "#engine/UnitContainer.ts";
 import * as EventBus from "#events/EventBus.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as FakeHost from "#host/FakeHost.ts";
@@ -1831,7 +1832,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
     }),
   );
 
-  it.effect("keeps a renamed server's reservation, and reports it as a stray", () =>
+  it.effect("keeps a server renamed by hand as its server: the recorded container holds it", () =>
     onNode(function* (scene) {
       const paper = yield* runningServer(scene, "paper");
       const id = yield* containerOf(paper.id);
@@ -1841,11 +1842,217 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
       yield* expectValue(isRunning(id), true);
       assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
       yield* check(budgetOf(paper.id), (actual) => assert.lengthOf(actual, 1));
-      const strays = yield* straysNow;
-      assert.deepStrictEqual(
-        Arr.map(strays.containers, (container) => container.id),
-        [id],
+      assert.strictEqual((yield* runtimeOf(paper.id)).run?.containerId, id);
+      assert.deepStrictEqual((yield* straysNow).containers, []);
+    }),
+  );
+
+  it.effect("names a new server readably, and keeps it through a stop and start", () =>
+    onNode(function* (scene) {
+      const engine = yield* Engine;
+      const paper = yield* runningServer(scene, "Paper Ünïcode 🎮");
+      const id = yield* containerOf(paper.id);
+      const { name } = yield* engine.inspectContainer(id);
+      assert.match(
+        name,
+        new RegExp(
+          `^[a-z0-9-]*paper-unicode\\.${paper.id}\\.${installationTag(engine.installation)}$`,
+          "u",
+        ),
       );
+      yield* stopNow(paper.id);
+      yield* startNow(paper.id);
+      assert.strictEqual(yield* containerOf(paper.id), id, "its spec, name aside, is unchanged");
+    }),
+  );
+
+  it.effect("keeps a server created under the legacy name and spec until it is recreated", () =>
+    onNode(function* (scene) {
+      const engine = yield* Engine;
+      const paper = yield* server(scene, "paper");
+      const legacy = objectName(engine.installation, paper.id);
+      // As an earlier alloco left it: its name, and a spec hash that no longer matches.
+      const old = yield* engine.createContainer({
+        name: legacy,
+        kind: "server",
+        image: IMAGE,
+        labels: { [Label.unit]: paper.id },
+        resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+        user: SPEC.user,
+        network: { mode: "none" },
+      });
+      yield* engine.startContainer(old);
+      yield* write(
+        SqlClient.SqlClient.use(
+          (sql) => sql`UPDATE unit SET applied_container_id = ${old} WHERE id = ${paper.id}`,
+        ),
+      );
+      yield* startNow(paper.id);
+      assert.strictEqual(yield* containerOf(paper.id), old, "a running server is never recreated");
+      yield* expectValue(isRunning(old), true);
+      assert.deepStrictEqual((yield* straysNow).containers, []);
+
+      yield* stopNow(paper.id);
+      yield* startNow(paper.id);
+      const fresh = yield* containerOf(paper.id);
+      assert.notStrictEqual(fresh, old);
+      assert.isTrue(
+        Str.endsWith(`-paper.${paper.id}.${installationTag(engine.installation)}`)(
+          (yield* engine.inspectContainer(fresh)).name,
+        ),
+      );
+      const gone = yield* Effect.flip(engine.inspectContainer(old));
+      assert.strictEqual(gone._tag, "EngineNotFound");
+      yield* recorded;
+      assert.deepStrictEqual((yield* straysNow).containers, []);
+    }),
+  );
+
+  it.effect(
+    "keeps the recorded server through stop, start, pause and unpause beside a copy named like it",
+    () =>
+      onNode(function* (scene) {
+        const engine = yield* Engine;
+        const supervisor = yield* UnitReconciler;
+        const paper = yield* runningServer(scene, "paper");
+        const id = yield* containerOf(paper.id);
+        // Named as the previous alloco named it: Docker no longer refuses it beside the server.
+        const copy = yield* engine.createContainer({
+          name: objectName(engine.installation, paper.id),
+          kind: "server",
+          image: IMAGE,
+          labels: { [Label.unit]: paper.id },
+          resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+          user: SPEC.user,
+          network: { mode: "none" },
+        });
+        yield* engine.startContainer(copy);
+
+        yield* stopNow(paper.id);
+        yield* expectValue(isRunning(id), false);
+        yield* startNow(paper.id);
+        assert.strictEqual(yield* containerOf(paper.id), id);
+        yield* expectValue(isRunning(id), true);
+
+        const operation = yield* holdByOperation(paper.id);
+        yield* supervisor.pauseFor(paper.id, { operationId: operation });
+        assert.isTrue((yield* engine.inspectContainer(id)).state.paused);
+        assert.isFalse((yield* engine.inspectContainer(copy)).state.paused);
+        yield* supervisor.unpauseFor(paper.id);
+        assert.isFalse((yield* engine.inspectContainer(id)).state.paused);
+
+        yield* recorded;
+        assert.strictEqual(yield* containerOf(paper.id), id);
+        yield* expectValue(isRunning(copy), true, "alloco never stops what it does not run");
+        assert.deepStrictEqual(
+          Arr.map((yield* straysNow).containers, (container) => container.id),
+          [copy],
+        );
+      }),
+  );
+
+  it.effect(
+    "refuses recreation and delete without touching either container when a copy shares the unit",
+    () =>
+      onNode(function* (scene) {
+        const engine = yield* Engine;
+        const paper = yield* runningServer(scene, "paper");
+        const id = yield* containerOf(paper.id);
+        const copy = yield* engine.createContainer({
+          name: objectName(engine.installation, paper.id),
+          kind: "server",
+          image: IMAGE,
+          labels: { [Label.unit]: paper.id },
+          resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+          user: SPEC.user,
+          network: { mode: "none" },
+        });
+        yield* engine.startContainer(copy);
+        yield* stopNow(paper.id);
+        yield* desire(paper.id, { ...SPEC, cmd: ["java", "-Xmx1G"] });
+
+        const startFailed = yield* Effect.flip(startNow(paper.id));
+        assert.strictEqual(startFailed._tag, "EngineConflict");
+        const afterStart = yield* engine.listContainers({
+          [Label.unit]: paper.id,
+          [Label.kind]: "server",
+        });
+        assert.deepStrictEqual(
+          Arr.sort(
+            Arr.map(afterStart, (container) => container.id),
+            Order.String,
+          ),
+          Arr.sort([id, copy], Order.String),
+        );
+        const stillRecorded = yield* containerOf(paper.id);
+        assert.strictEqual(stillRecorded, id);
+
+        const built = yield* Layer.build(UnitContainersLayer.layer);
+        const containers = Context.get(built, UnitContainers);
+        const discardFailed = yield* Effect.flip(containers.discard(paper.id));
+        assert.strictEqual(discardFailed._tag, "EngineConflict");
+        const afterDiscard = yield* engine.listContainers({
+          [Label.unit]: paper.id,
+          [Label.kind]: "server",
+        });
+        assert.deepStrictEqual(
+          Arr.sort(
+            Arr.map(afterDiscard, (container) => container.id),
+            Order.String,
+          ),
+          Arr.sort([id, copy], Order.String),
+        );
+      }),
+  );
+
+  it.effect("refuses to act on a server two containers are named for, with none recorded", () =>
+    onNode(function* (scene) {
+      const engine = yield* Engine;
+      const control = yield* FakeEngineControl;
+      const supervisor = yield* UnitReconciler;
+      const paper = yield* runningServer(scene, "paper");
+      const id = yield* containerOf(paper.id);
+      const copy = yield* engine.createContainer({
+        name: objectName(engine.installation, paper.id),
+        kind: "server",
+        image: IMAGE,
+        labels: { [Label.unit]: paper.id },
+        resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+        user: SPEC.user,
+        network: { mode: "none" },
+      });
+      yield* engine.startContainer(copy);
+      // As after a crash before the record: alloco cannot tell its server from the copy.
+      yield* write(
+        SqlClient.SqlClient.use(
+          (sql) => sql`UPDATE unit SET applied_container_id = NULL WHERE id = ${paper.id}`,
+        ),
+      );
+      const before = (yield* control.calls).length;
+
+      const refused = yield* Effect.flip(supervisor.unpauseFor(paper.id));
+      assert.strictEqual(refused._tag, "EngineConflict");
+      yield* Effect.result(stopNow(paper.id));
+      yield* Effect.result(startNow(paper.id));
+      yield* Effect.result(recorded);
+
+      const calls = Arr.drop(yield* control.calls, before);
+      assert.deepStrictEqual(
+        Arr.filter(calls, (call) =>
+          ["stop container", "kill container", "remove container", "create container"].some(
+            (verb) => call.startsWith(verb),
+          ),
+        ),
+        [],
+        "alloco never guesses",
+      );
+      yield* expectValue(isRunning(id), true);
+      yield* expectValue(isRunning(copy), true);
+      const report = yield* (yield* NodeProbe).runSystem;
+      const stray = Option.getOrThrow(
+        Arr.findFirst(report.checks, (found) => found.id === "stray-servers"),
+      );
+      assert.include(stray.found, objectName(engine.installation, paper.id));
     }),
   );
 
@@ -1904,7 +2111,11 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle reconciliation", (i
         network: { mode: "none" },
       });
       yield* engine.startContainer(copy);
-      const listedStrays = yield* findStrays(engine);
+      const listedStrays = straysOf(
+        engine.installation,
+        yield* engine.listContainers({ [Label.kind]: "server" }),
+        new Map([[paper.id, id]]),
+      );
       assert.deepStrictEqual(
         Arr.map(listedStrays, (container) => container.id),
         [copy],

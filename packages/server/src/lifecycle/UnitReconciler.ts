@@ -36,6 +36,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Authorizer, type ReadFailure, type RunFailure } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { edges } from "#catalog/UnitRows.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
@@ -239,7 +240,7 @@ interface Shape {
     by: { readonly operationId: Ids.OperationId },
   ) => Effect.Effect<void, EngineFailure | StoreFailure | OperationBusy>;
   /** Unpauses the unit's paused container, under the unit's lock. */
-  readonly unpauseFor: (unitId: Ids.UnitId) => Effect.Effect<void, EngineFailure>;
+  readonly unpauseFor: (unitId: Ids.UnitId) => Effect.Effect<void, EngineFailure | StoreFailure>;
   /** The unit's project bridge network, created on first use. */
   readonly ensureNetwork: (
     unitId: Ids.UnitId,
@@ -614,8 +615,13 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     );
 
   const managed = yield* ManagedFiles;
+  const unitContainer = (unitId: Ids.UnitId) =>
+    Effect.flatMap(readDb.read(AppliedContainers.of(unitId)), (recorded) =>
+      inspectUnitContainer(engine, unitId, recorded),
+    );
+
   const inspect = (unitId: Ids.UnitId) =>
-    inspectUnitContainer(engine, unitId).pipe(
+    unitContainer(unitId).pipe(
       Effect.timeoutOrElse({
         duration: INSPECT_TIMEOUT,
         orElse: () =>
@@ -1461,7 +1467,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     quiesced(unitId, startNow(unitId, { actor: SYSTEM, operationId: by.operationId }));
 
   const containerNow = (unitId: Ids.UnitId) =>
-    inspectUnitContainer(engine, unitId).pipe(Effect.map(Option.getOrNull));
+    unitContainer(unitId).pipe(Effect.map(Option.getOrNull));
 
   const pauseFor: Shape["pauseFor"] = (unitId, by) =>
     unitLocks.withKey(
@@ -1761,7 +1767,8 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
   const noteStrays = Effect.fn("UnitReconciler.noteStrays")(function* (
     listed: ReadonlyArray<ContainerSummary>,
   ) {
-    const found = straysOf(engine.installation, listed);
+    const recorded = yield* readDb.read(AppliedContainers.all);
+    const found = straysOf(engine.installation, listed, recorded);
     const before = yield* Ref.get(strays);
     const at = yield* Clock.currentTimeMillis;
     yield* Ref.set(strays, { observedAt: at, containers: found });

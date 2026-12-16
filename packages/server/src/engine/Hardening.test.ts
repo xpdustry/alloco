@@ -369,6 +369,15 @@ describe("engine/Hardening", () => {
       },
     };
     assert.strictEqual(Hardening.specHash(renamedDisplay), Hardening.specHash(server));
+    // A server's name reads those names too: renaming never recreates it.
+    const renamed = { ...server, name: "xpdustry-games-survival.unt_1.0000" };
+    assert.strictEqual(Hardening.specHash(renamed), Hardening.specHash(server));
+    const helper: ContainerCreateSpec = { ...server, kind: "helper" };
+    assert.notStrictEqual(
+      Hardening.specHash({ ...helper, name: "alloco.inst1.op_1.1" }),
+      Hardening.specHash(helper),
+      "other kinds keep their name in the hash",
+    );
   });
 
   it("recreates servers once for their init, and no other kind", () => {

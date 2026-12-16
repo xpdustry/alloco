@@ -484,6 +484,8 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "files.listFiles": { query: path("/data") },
   "files.readFile": { query: path("/data/x.txt") },
   "files.downloadFile": { query: path("/data/x.txt") },
+  "files.searchFile": { query: () => "?path=%2Fdata%2Fx.txt&query=x" },
+  "files.previewFile": { query: path("/data/x.png") },
   "files.writeFile": {
     ...WRITER,
     query: path("/data/x.txt"),

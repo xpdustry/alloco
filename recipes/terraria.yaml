@@ -2,19 +2,22 @@
 # amd64 only. terraria.org publishes no checksum: the download comes over HTTPS, and the zip's own
 # checksums are checked before it replaces anything. An update follows the game's newest version
 # and keeps the worlds, but a world a newer version opened does not go back.
+#
+# The image is Debian 13 with CA certificates: the server brings its own Mono. Terraria keeps its
+# own settings and logs under HOME, /data.
+#
+# Terraria ignores ip= in serverconfig.txt. Use -ip :: for both protocols or -ip 0.0.0.0 on
+# IPv4-only networks.
+#
+# serverconfig.txt keeps the password out of the command line and the world backups. Alloco mounts
+# this file read-only and rejects line breaks in the password.
 slug: terraria
 name: Terraria
-description: >-
-  Terraria's official dedicated server. Updates install the latest version. Back up your worlds
-  first. Older versions cannot open upgraded worlds. On dual-stack servers, add IPv4 bans
-  in IPv4-mapped IPv6 form (for example, ::ffff:192.0.2.1). Plain IPv4 entries no longer match.
-architectures: [amd64]
+description: Terraria's official dedicated server. Updates install the latest version. Back up your worlds first. Older versions cannot open upgraded worlds. On dual-stack servers, add IPv4 bans in IPv4-mapped IPv6 form (for example, ::ffff:192.0.2.1). Plain IPv4 entries no longer match.
+architectures: [ amd64 ]
 runtime:
-  # Debian 13 with CA certificates: the server brings its own Mono.
   image: buildpack-deps:trixie-curl
   user: { uid: 1000, gid: 1000 }
-  # Terraria ignores ip= in serverconfig.txt. Use -ip :: for both protocols or
-  # -ip 0.0.0.0 on IPv4-only networks.
   cmd:
     - /data/server/TerrariaServer.bin.x86_64
     - -config
@@ -24,7 +27,6 @@ runtime:
   workingDir: /data/server
   console: true
   stopGraceSeconds: 60
-  # Terraria keeps its own settings and logs under HOME.
   env: { HOME: /data }
 limits: { cpuMillis: 2000, memoryMiB: 1024 }
 ports:
@@ -35,12 +37,12 @@ variables:
   WORLD_SIZE:
     description: World size at creation. Choose 1 (small), 2 (medium) or 3 (large, about 2 GiB of memory).
     type: choice
-    options: ["1", "2", "3"]
+    options: [ "1", "2", "3" ]
     default: "2"
   DIFFICULTY:
     description: Difficulty at world creation. Choose 0 (classic), 1 (expert), 2 (master) or 3 (journey).
     type: choice
-    options: ["0", "1", "2", "3"]
+    options: [ "0", "1", "2", "3" ]
     default: "0"
   MAX_PLAYERS:
     description: How many players can be on the server at once, from 1 to 255.
@@ -52,8 +54,6 @@ variables:
     description: One-line password for joining the server. Leave blank to let anyone join.
     secret: true
 managedFiles:
-  # Keep the password out of the command line and the world backups. Alloco mounts
-  # this file read-only and rejects line breaks in the password.
   - target: /config/serverconfig.txt
     templated: true
     content: |
@@ -69,7 +69,7 @@ managedFiles:
 readiness: { type: console, doneLine: Server started, timeoutSeconds: 900 }
 lifecycle:
   save: { command: save, doneLine: Backing up world file }
-  stop: [exit]
+  stop: [ exit ]
 wipe:
   - { volume: data, path: server }
 install:

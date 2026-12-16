@@ -67,6 +67,14 @@ export const keys = {
   files: (unit: string, path: string) => [...roots.files, unit, path],
   fileContents: (unit: string) => [...roots.fileContent, unit],
   fileContent: (unit: string, path: string) => [...roots.fileContent, unit, path],
+  /** Under the file's content, so whatever changes the file searches it again. */
+  fileSearch: (
+    unit: string,
+    path: string,
+    query: string,
+    caseSensitive: boolean,
+    limit: number,
+  ) => [...roots.fileContent, unit, path, "search", query, caseSensitive, limit],
   backups: (project: string) => [...roots.backups, project],
   policies: (org: string) => [...roots.policies, org],
   operations: (scope: string) => [...roots.operations, scope],

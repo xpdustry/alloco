@@ -1,7 +1,7 @@
 import type { SearchQuery } from "@codemirror/search";
 import type { EditorState } from "@codemirror/state";
 
-/** Caps match counting to keep search responsive on large (2 MiB) files. */
+/** Caps match counting to keep search responsive on large (8 MiB) files. */
 const MATCH_LIMIT = 99;
 
 export interface MatchCount {
@@ -9,23 +9,6 @@ export interface MatchCount {
   readonly current: number | null;
   readonly more: boolean;
 }
-
-export const countMatches = (
-  state: EditorState,
-  query: SearchQuery,
-  limit = MATCH_LIMIT,
-): MatchCount => {
-  const { from, to } = state.selection.main;
-  const cursor = query.getCursor(state);
-  let total = 0;
-  let current: number | null = null;
-  for (let next = cursor.next(); next.done !== true; next = cursor.next()) {
-    if (total === limit) return { total, current, more: true };
-    total += 1;
-    if (next.value.from === from && next.value.to === to) current = total;
-  }
-  return { total, current, more: false };
-};
 
 export const formatMatches = ({ total, current, more }: MatchCount) => {
   if (total === 0) return "No matches";
@@ -39,13 +22,58 @@ export const seedOf = (state: EditorState) => {
   return text.includes("\n") ? null : text;
 };
 
-export const firstMatchFrom = (state: EditorState, query: SearchQuery, from: number) => {
-  if (!query.valid) return null;
-  const start = Math.min(Math.max(from, 0), state.doc.length);
-  const after = query.getCursor(state, start).next();
-  if (after.done !== true) return after.value;
-  const top = query.getCursor(state, 0, start).next();
-  return top.done === true ? null : top.value;
+export interface Scan {
+  readonly count: MatchCount;
+  /** The first match at or after `from`, else the first one: what typing a search selects. */
+  readonly match: { readonly from: number; readonly to: number } | null;
+}
+
+/**
+ * Counts matches and, given `from`, finds the one to select, in one pass over the document: a
+ * search with no match reads all of it, so it reads it once. Counting stops at `limit`, and the
+ * pass stops as soon as both are known.
+ */
+export const scanMatches = (
+  state: EditorState,
+  query: SearchQuery,
+  from: number | null,
+  limit = MATCH_LIMIT,
+): Scan => {
+  if (!query.valid) return { count: { total: 0, current: null, more: false }, match: null };
+  const selected = state.selection.main;
+  const cursor = query.getCursor(state);
+  let total = 0;
+  let current: number | null = null;
+  let more = false;
+  interface Hit {
+    readonly from: number;
+    readonly to: number;
+    /** Its place among the matches counted, `null` past the limit. */
+    readonly index: number | null;
+  }
+  let first: Hit | null = null;
+  let after: Hit | null = null;
+  for (let next = cursor.next(); next.done !== true; next = cursor.next()) {
+    const { from: start, to } = next.value;
+    const counted = total < limit;
+    if (counted) {
+      total += 1;
+      if (start === selected.from && to === selected.to) current = total;
+    } else {
+      more = true;
+    }
+    const hit: Hit = { from: start, to, index: counted ? total : null };
+    first ??= hit;
+    if (from !== null && after === null && start >= from) after = hit;
+    if (more && (from === null || after !== null)) break;
+  }
+  const match = after ?? first;
+  if (from === null || match === null) return { count: { total, current, more }, match: null };
+  // Selecting the match makes it the current one.
+  return {
+    count: { total, current: match.index, more },
+    match: { from: match.from, to: match.to },
+  };
 };
 
 export type FindAction =

@@ -42,6 +42,7 @@ export * as Forward from "./Forward.ts";
 export * as Gateway from "./Gateway.ts";
 export * as History from "./History.ts";
 export * as Ids from "./Ids.ts";
+export * as Media from "./pure/Media.ts";
 export * as Ownership from "./pure/Ownership.ts";
 export * as Pairings from "./Pairings.ts";
 export * as RecipeFormat from "./RecipeFormat.ts";

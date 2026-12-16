@@ -5,6 +5,7 @@
  * and reports refusals using container paths rather than host paths.
  */
 import { FileMode, Ids } from "@alloco/contract";
+import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -34,7 +35,7 @@ import { Volumes } from "../Volumes.ts";
 const isHostFsError = Schema.is(HostFsError);
 
 /** Maximum payload size for direct reads and writes. */
-export const DEFAULT_READ_BYTES = 8 * 1024 * 1024;
+export const DEFAULT_READ_BYTES = Bytes.WHOLE_FILE_MAX;
 
 /** Strong HTTP ETag (quoted SHA-256 hex) used for optimistic concurrency on saves. */
 export const versionOf = (content: Uint8Array) => `"${Crypto.sha256Hex(content)}"`;

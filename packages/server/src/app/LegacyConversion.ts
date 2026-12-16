@@ -4,6 +4,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
 import { inspectUnitContainer } from "#engine/UnitContainer.ts";
@@ -27,10 +28,13 @@ export const convertLegacyFingerprints = Effect.gen(function* () {
   const created = yield* Effect.forEach(
     legacy,
     (unitId) =>
-      Effect.map(inspectUnitContainer(engine, unitId), (found) =>
-        Option.map(
-          found,
-          (container) => [unitId, UnitConfig.createdTmpBytes(container.hostConfig)] as const,
+      readDb.read(AppliedContainers.of(unitId)).pipe(
+        Effect.flatMap((recorded) => inspectUnitContainer(engine, unitId, recorded)),
+        Effect.map((found) =>
+          Option.map(
+            found,
+            (container) => [unitId, UnitConfig.createdTmpBytes(container.hostConfig)] as const,
+          ),
         ),
       ),
     { concurrency: 4 },

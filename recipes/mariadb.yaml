@@ -1,6 +1,9 @@
 # MariaDB 12.3, a long-term release, from the official image. Each MariaDB release changes how data
 # is stored, so this recipe stays on 12.3: an update pulls the newest 12.3.x, and a later release
 # will be a recipe of its own, reached by a dump and restore into a new server.
+#
+# Readiness waits on the port: its first start runs a private server without networking to set
+# things up, and only the real one listens.
 slug: mariadb
 name: MariaDB
 description: MariaDB 12.3, a MySQL-compatible database for servers in the same project.
@@ -21,7 +24,5 @@ variables:
     description: The root user's password. Used only when initialising the database.
     secret: true
     generate: { length: 32 }
-  MARIADB_DATABASE:
-    description: Database to create on first start, e.g. app.
-# Its first start runs a private server without networking to set things up: only the real one listens.
+  MARIADB_DATABASE: { description: "Database to create on first start, e.g. app." }
 readiness: { type: tcp, port: 3306, timeoutSeconds: 300 }

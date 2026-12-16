@@ -82,6 +82,7 @@ import * as WorkerRunner from "#worker/WorkerRunner.ts";
 import * as Assembly from "../Assembly.ts";
 import * as TestNode from "../TestNode.ts";
 import {
+  ALPINE,
   LAB_DEFAULTS,
   labImageTag,
   PROBE_DOCKERFILE,
@@ -257,6 +258,17 @@ export const served = Effect.fn("Lab.served")(function* (image: string, reposito
   // A registry just started answers once it listens.
   yield* eventually(docker(["push", "--quiet", reference]), { within: "30 seconds" });
   return reference;
+});
+
+// Creating a unit resolves its tag at the registry even when Docker has the image.
+// Publish the preloaded runtime locally so unit creation never needs Docker Hub.
+export const alpineRuntime = Effect.flatMap(imageId(ALPINE), (id) =>
+  served(id, "alloco-lab/alpine"),
+);
+export const nodeRuntime = Effect.gen(function* () {
+  const { nodeImage } = yield* settings;
+  const id = yield* imageId(nodeImage);
+  return yield* served(id, "alloco-lab/node");
 });
 
 /** Alloco's own image, by id: what every contained helper and the contained worker run from. */

@@ -164,7 +164,26 @@ const HAND_WRITTEN = [
   "",
 ].join("\r\n");
 
-test("saves exactly the text the review showed, through the node and a reload", async ({
+/** What the form writes for HAND_WRITTEN with its first script line replaced: the top comment, CRLF. */
+const HAND_REWRITTEN = [
+  "# Written by hand.",
+  "slug: hand-written-e2e",
+  "name: Hand written",
+  "kind: app",
+  "runtime:",
+  "  image: alpine:3",
+  "  user: { uid: 1000, gid: 1000 }",
+  "volumes:",
+  "  - { name: data, target: /data }",
+  "install:",
+  "  - shell:",
+  "      script: |",
+  "        echo replacement",
+  "        echo step 1",
+  "",
+].join("\r\n");
+
+test("saves the text the review showed, written again by the form, through the node and a reload", async ({
   page,
   node,
 }) => {
@@ -185,17 +204,15 @@ test("saves exactly the text the review showed, through the node and a reload", 
     await page.getByRole("button", { name: "Review and save" }).click();
     const review = page.getByRole("dialog", { name: "Review changes" });
     await expect(review.getByLabel("Changes")).toContainText("1 line added, 1 removed");
-    await review.getByRole("button", { name: /^The YAML: 1 added, 1 removed$/u }).click();
+    await review.getByRole("button", { name: /^The YAML: \d+ added, \d+ removed$/u }).click();
     await review.getByRole("button", { name: /^Save revision 2$/u }).click();
     await expect(review).toBeHidden();
     const { recipe } = await node.call<{ recipe: { latestRevision: { yaml: string } } }>(
       "GET",
       `/v1/recipes/${made.id}`,
     );
-    // One line changed, and nothing else: not its CRLF, the spacing or the indentation.
-    expect(recipe.latestRevision.yaml).toBe(
-      HAND_WRITTEN.replace("echo step 0", "echo replacement"),
-    );
+    // Written again in the form's style: the comment at the top and the CRLF stay.
+    expect(recipe.latestRevision.yaml).toBe(HAND_REWRITTEN);
     await page.reload();
     await page.getByRole("button", { name: "YAML", exact: true }).click();
     await expect(page.locator(".cm-content")).toContainText("echo replacement");
@@ -261,12 +278,28 @@ test("adds to a default of two lines and to a list of options through the form, 
       "GET",
       `/v1/recipes/${made.id}`,
     );
-    expect(recipe.latestRevision.yaml).toBe(
-      LINES.replace("      part two\n", "      part two!\n").replace(
-        '[easy, "hard, really"]',
-        '[easy, "hard, really", d]',
-      ),
-    );
+    expect(recipe.latestRevision.yaml).toBe(`slug: lines-e2e
+name: Lines
+kind: app
+runtime:
+  image: alpine:3
+  user: { uid: 1000, gid: 1000 }
+variables:
+  MESSAGE:
+    default: |-
+      part one
+      part two!
+  MODE:
+    type: choice
+    options: [ easy, "hard, really", d ]
+  ODD:
+    type: choice
+    options:
+      - |-
+        a
+        b
+      - c
+`);
     await page.reload();
     await page.getByRole("button", { name: /^MESSAGE/u }).click();
     await expect(sheet.getByRole("textbox", { name: "Default" })).toHaveValue(
@@ -295,7 +328,7 @@ install:
           echo first
 `;
 
-test("puts a script box back when the text refuses what was typed", async ({ page, node }) => {
+test("takes what was typed in a script set apart by a comment", async ({ page, node }) => {
   const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
     slug: "set-apart-e2e",
     name: "Set apart",
@@ -310,15 +343,17 @@ test("puts a script box back when the text refuses what was typed", async ({ pag
     await page.keyboard.press("ControlOrMeta+Home");
     await page.keyboard.press("End");
     await page.keyboard.type("!");
-    // The comment between the key and its block has no place in a block written anew.
-    await expect(sheet.getByText(/moving a comment/u)).toBeVisible();
-    await expect(code).toHaveText("echo first");
+    await expect(code).toHaveText("echo first!");
     await sheet.getByRole("textbox", { name: "Name" }).fill("Real setup");
-    await expect(code).toHaveText("echo first");
+    await expect(code).toHaveText("echo first!");
     await sheet.getByRole("button", { name: "Done" }).click();
-    await expect(page.getByText(/moving a comment/u)).toHaveCount(0);
     await page.getByRole("button", { name: /^1\. /u }).click();
-    await expect(sheet.locator(".cm-content")).toHaveText("echo first");
+    await expect(sheet.locator(".cm-content")).toHaveText("echo first!");
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "YAML", exact: true }).click();
+    await expect(page.getByText("Only the comment at the top is kept.")).toBeVisible();
+    await expect(page.locator(".cm-content")).toContainText("echo first!");
+    await expect(page.locator(".cm-content")).not.toContainText("# setup");
   } finally {
     await node.call("DELETE", `/v1/recipes/${made.id}`);
   }
@@ -464,4 +499,29 @@ test("reads a run's saved logs in the side sheet, focused on the sheet @mobile",
   await expect(page.locator("body")).toHaveAttribute("data-log-exit", "visible");
   await expect(sheet).toHaveCount(0);
   await expect(logs).toBeFocused();
+});
+
+test("restores the script box when a form edit is refused for size", async ({ page, node }) => {
+  const base =
+    'slug: refused-script-e2e\nname: Refused Script\nkind: app\nruntime: {image: "alpine:3", user: {uid: 1000, gid: 1000}}\nvolumes: [{name: data, target: /data}]\ninstall: [{name: One, shell: {script: echo1}}]\n';
+  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+    slug: "refused-script-e2e",
+    name: "Refused Script",
+    yaml: base,
+  });
+  try {
+    await page.goto(`/node/recipes/${made.id}`);
+    const sheet = page.getByRole("dialog");
+    await page.getByRole("button", { name: /^1\. One/u }).click();
+    await sheet.locator(".cm-line", { hasText: "echo1" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.insertText("x".repeat(262_145));
+    await expect(sheet.getByRole("alert")).toContainText("256 KiB");
+    await expect(sheet.locator(".cm-content")).toHaveText("echo1");
+    await sheet.getByRole("textbox", { name: "Name" }).fill("Renamed");
+    await expect(sheet.getByRole("alert")).toHaveCount(0);
+    await expect(sheet.locator(".cm-content")).toHaveText("echo1");
+  } finally {
+    await node.call("DELETE", `/v1/recipes/${made.id}`);
+  }
 });

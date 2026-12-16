@@ -6,6 +6,7 @@
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
+import { RangeNotSatisfiable } from "../Errors.ts";
 import * as Files from "../Files.ts";
 import * as Ids from "../Ids.ts";
 import { Authentication } from "./Authentication.ts";
@@ -21,6 +22,22 @@ import {
 
 const PathQuery = { path: Files.FilePath };
 const UploadParams = { uploadId: Ids.UploadId };
+
+/** One byte range of a file, as a player seeking or a viewer paging asks for it. */
+const RangeHeaders = {
+  range: Schema.optional(
+    Schema.String.annotate({
+      description:
+        "One byte range: `bytes=0-1023`, `bytes=1024-` or `bytes=-512`. Several ranges, or one this route cannot read, send the whole file.",
+    }),
+  ),
+  "if-range": Schema.optional(
+    Schema.String.annotate({
+      description:
+        "Sends `range` only if the file is unchanged. This route offers no validator to match, so with any `If-Range` the whole file is sent.",
+    }),
+  ),
+};
 
 export class FilesGroup extends HttpApiGroup.make("files")
   .add(
@@ -43,9 +60,39 @@ export class FilesGroup extends HttpApiGroup.make("files")
     }),
     HttpApiEndpoint.get("downloadFile", "/units/:unitId/files/download", {
       params: UnitParams,
+      headers: RangeHeaders,
       query: PathQuery,
       success: Files.FileDownload,
+      error: [...Refusals, RangeNotSatisfiable],
+    }),
+    HttpApiEndpoint.get("searchFile", "/units/:unitId/files/search", {
+      params: UnitParams,
+      query: {
+        ...PathQuery,
+        query: Files.SearchText,
+        caseSensitive: Schema.optional(
+          Query.flag.annotate({
+            description: "`true` matches letter case exactly. Defaults to `false`.",
+          }),
+        ),
+        limit: Schema.optional(
+          Schema.FiniteFromString.check(
+            Schema.isInt(),
+            Schema.isBetween({ minimum: 1, maximum: Files.SEARCH_LIMIT }),
+          ).annotate({
+            description: `The most matches to return, ${Files.SEARCH_LIMIT} at most. Defaults to ${Files.SEARCH_DEFAULT_LIMIT}.`,
+          }),
+        ),
+      },
+      success: Files.FileSearched,
       error: Refusals,
+    }),
+    HttpApiEndpoint.get("previewFile", "/units/:unitId/files/media", {
+      params: UnitParams,
+      headers: RangeHeaders,
+      query: PathQuery,
+      success: Files.FileMedia,
+      error: [...Refusals, RangeNotSatisfiable],
     }),
     HttpApiEndpoint.put("writeFile", "/units/:unitId/files/content", {
       params: UnitParams,

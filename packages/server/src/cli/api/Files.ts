@@ -8,6 +8,7 @@ import { Base64 } from "effect/encoding";
 import * as FileSystem from "effect/FileSystem";
 import { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as Args from "./Args.ts";
@@ -117,6 +118,7 @@ const fileDownload = Command.make(
       const response = yield* Calls.call(
         api.files.downloadFile({
           params: { unitId: unit },
+          headers: {},
           query: { path: at },
           responseMode: "response-only",
         }),
@@ -128,6 +130,62 @@ const fileDownload = Command.make(
       });
     }),
 ).pipe(Command.withDescription("Download a file of any size from a unit's volumes, streamed"));
+
+const showSearch = Render.answer(Files.FileSearch, (found) => [
+  ...Render.table(
+    ["LINE", "OFFSET", "TEXT"],
+    Arr.map(found.matches, (match) => [
+      String(match.line),
+      String(match.offset),
+      `${match.clippedBefore ? "…" : ""}${match.text}${match.clippedAfter ? "…" : ""}`,
+    ]),
+    "(no matches)",
+  ),
+  ...(found.truncated ? ["(more matches follow; raise --limit or narrow the text)"] : []),
+]);
+
+const fileSearch = Command.make(
+  "search",
+  {
+    unit: Args.unit,
+    path,
+    text: Args.argument("text", Files.SearchText, "Literal text to find within a line"),
+    caseSensitive: Flag.Boolean("case-sensitive").pipe(
+      Flag.withDescription("Match letter case exactly"),
+    ),
+    limit: Flag.Int("limit").pipe(
+      Flag.withDescription(`Most matches to return (up to ${Files.SEARCH_LIMIT})`),
+      Flag.mapEffect(
+        Args.parse(
+          Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: Files.SEARCH_LIMIT })),
+          "--limit",
+        ),
+      ),
+      Flag.optional,
+    ),
+  },
+  ({ unit, path: at, text, caseSensitive, limit }) =>
+    Calls.read(
+      (api) =>
+        Effect.map(
+          api.files.searchFile({
+            params: { unitId: unit },
+            query: {
+              path: at,
+              query: text,
+              caseSensitive,
+              ...(Option.isSome(limit) ? { limit: limit.value } : {}),
+            },
+          }),
+          (searched) => searched.body,
+        ),
+      showSearch,
+    ),
+).pipe(
+  Command.withDescription(
+    "Find a literal text in a file of any size in a unit's volumes, with line numbers",
+  ),
+);
 
 const encoder = new TextEncoder();
 
@@ -402,6 +460,7 @@ export const file = Command.make("file").pipe(
     fileList,
     fileRead,
     fileDownload,
+    fileSearch,
     fileWrite,
     fileUpload,
     fileMkdir,

@@ -12,11 +12,13 @@ import * as Stream from "effect/Stream";
 
 import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
-import type { ContainerId, ExecState, OutputChunk } from "#engine/Objects.ts";
-import { inspectUnitContainer } from "#engine/UnitContainer.ts";
+import { Label } from "#engine/Labels.ts";
+import { ContainerId, type ExecState, type OutputChunk } from "#engine/Objects.ts";
 import { Conflict, Invalid } from "#store/Errors.ts";
+import { ReadDb } from "#store/ReadDb.ts";
 
 import { appendHistory } from "./reconciler/ReconcileRows.ts";
 
@@ -147,16 +149,25 @@ export class UnitExec extends Context.Service<UnitExec, Shape>()("alloco/lifecyc
 const make = Effect.gen(function* () {
   const engine = yield* Engine;
   const authorizer = yield* Authorizer;
+  const readDb = yield* ReadDb;
   const admit = admissions();
 
   const runningContainer = (unitId: Ids.UnitId) =>
-    Effect.flatMap(inspectUnitContainer(engine, unitId), (found) =>
-      Option.match(
-        Option.filter(found, (seen) => seen.state.running && !seen.state.paused),
-        {
-          onNone: () => Effect.fail(NOT_RUNNING),
-          onSome: (seen) => Effect.succeed(seen.id),
-        },
+    readDb.read(AppliedContainers.of(unitId)).pipe(
+      Effect.flatMap((recorded) =>
+        recorded === null
+          ? Effect.fail(NOT_RUNNING)
+          : engine
+              .inspectContainer(ContainerId.make(recorded))
+              .pipe(Effect.catchTags({ EngineNotFound: () => Effect.fail(NOT_RUNNING) })),
+      ),
+      Effect.flatMap((seen) =>
+        seen.labels[Label.unit] === unitId &&
+        seen.labels[Label.kind] === "server" &&
+        seen.state.running &&
+        !seen.state.paused
+          ? Effect.succeed(seen.id)
+          : Effect.fail(NOT_RUNNING),
       ),
     );
 

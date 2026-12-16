@@ -44,6 +44,7 @@ const PROBLEM_BY_STATUS: Readonly<
   405: { slug: "method-not-allowed", title: "Method not allowed" },
   413: { slug: "payload-too-large", title: "Request body too large" },
   415: { slug: "unsupported-media-type", title: "Unsupported media type" },
+  416: { slug: "range-not-satisfiable", title: "Range not satisfiable" },
   421: { slug: "misdirected-request", title: "Unknown Host header" },
 };
 
@@ -151,6 +152,16 @@ const isLoopbackHost = (hostname: string) =>
 export const secureCookies = (options: Options) =>
   !Arr.every(options.origins, (url) => isLoopbackHost(url.hostname));
 
+/**
+ * The one policy a route may send in place of the panel's: a volume file shown inline
+ * (`/files/media`). Served from the panel's origin, a file opened on its own must not act as a page
+ * of it: an SVG is a document that may carry script. `sandbox` gives it an opaque origin with
+ * scripts off; the rest lets it draw its own styles and embedded images, and nothing else. Not
+ * combined with the panel's, whose `style-src 'self'` would block the SVG's own `<style>`.
+ */
+export const MEDIA_POLICY =
+  "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+
 const securityHeaders = (origins: ReadonlySet<string>): Readonly<Record<string, string>> => {
   // CSP grammar forbids IPv6 literal hosts; 'self' already covers the page's own WebSocket origin.
   const sockets = Arr.map(
@@ -166,6 +177,7 @@ const securityHeaders = (origins: ReadonlySet<string>): Readonly<Record<string, 
     "style-src 'self'",
     "style-src-attr 'unsafe-inline'",
     "img-src 'self' data:",
+    "media-src 'self'",
     "font-src 'self'",
     `connect-src 'self'${Arr.join(sockets, "")}`,
     "manifest-src 'self'",
@@ -348,8 +360,11 @@ export const layer = (options: Options) =>
               requestId,
               domains.panelHostname,
             );
+            // Every answer gets the panel's policy, but a file shown inline its sandbox.
+            const media = named.headers["content-security-policy"] === MEDIA_POLICY;
             const guarded = HttpServerResponse.setHeaders(named, {
               ...headers,
+              ...(media ? { "content-security-policy": MEDIA_POLICY } : {}),
               [REQUEST_ID_HEADER]: requestId,
             });
             return Str.startsWith("/v1/")(path)

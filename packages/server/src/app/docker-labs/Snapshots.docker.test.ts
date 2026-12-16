@@ -159,11 +159,12 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         const record = yield* readDb.read(VolumeRows.fetchVolume(volume.id));
         const as = asUser(record.allocation?.preparation.engineVolume ?? "", tools);
         yield* as("1000:1000", databaseOf(mib));
+        const image = yield* Lab.alpineRuntime;
         const unit = yield* created(signed, {
           name: "db",
           kind: "app",
           process: {
-            image: "alpine:3.21",
+            image,
             user: { uid: 1000, gid: 1000 },
             cmd: ["sh", "-c", WRITER],
           },

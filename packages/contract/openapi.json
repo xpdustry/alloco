@@ -17425,6 +17425,24 @@
             "required": true
           },
           {
+            "name": "range",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "description": "One byte range: `bytes=0-1023`, `bytes=1024-` or `bytes=-512`. Several ranges, or one this route cannot read, send the whole file."
+            },
+            "required": false
+          },
+          {
+            "name": "if-range",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "description": "Sends `range` only if the file is unchanged. This route offers no validator to match, so with any `If-Range` the whole file is sent."
+            },
+            "required": false
+          },
+          {
             "name": "path",
             "in": "query",
             "schema": {
@@ -17443,7 +17461,18 @@
         ],
         "responses": {
           "200": {
-            "description": "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read.",
+            "description": "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read. Without a `Range`, with one it cannot honour, or with any `If-Range`, the whole file is sent.",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The one `Range` asked for (`bytes=a-b`, `a-` or `-n`), its place in the file in `Content-Range`: what a viewer pages through a file too large to read whole. A range starting past the end answers `416` with `Content-Range: bytes */size`.",
             "content": {
               "application/octet-stream": {
                 "schema": {
@@ -17506,6 +17535,534 @@
                       "$ref": "#/components/schemas/BusyEncoded"
                     }
                   ]
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RangeNotSatisfiableEncoded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/units/{unitId}/files/search": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "files.searchFile",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/FilePath"
+            },
+            "required": true
+          },
+          {
+            "name": "query",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/SearchText"
+            },
+            "required": true
+          },
+          {
+            "name": "caseSensitive",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every match of a literal text in a file, in order, read from disk as it is now. `size` is the file's size when the search began; bytes written after it are not searched. `truncated`: the search stopped at `limit` matches, and there may be more. Case-insensitive searches fold each character of the query and the file alike, to its Unicode lowercase where that keeps its length in UTF-8 (ASCII letters always fold); a character that would change length (`İ`, `ẞ`, the Kelvin sign) matches only itself.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSearch"
+                }
+              }
+            },
+            "headers": {
+              "x-alloco-file-secret": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "rendered"
+                  ],
+                  "description": "`rendered`: what alloco wrote into this managed file may hold a secret, from a template or not written over yet."
+                },
+                "required": false
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/units/{unitId}/files/media": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "files.previewFile",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          },
+          {
+            "name": "range",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "description": "One byte range: `bytes=0-1023`, `bytes=1024-` or `bytes=-512`. Several ranges, or one this route cannot read, send the whole file."
+            },
+            "required": false
+          },
+          {
+            "name": "if-range",
+            "in": "header",
+            "schema": {
+              "type": "string",
+              "description": "Sends `range` only if the file is unchanged. This route offers no validator to match, so with any `If-Range` the whole file is sent."
+            },
+            "required": false
+          },
+          {
+            "name": "path",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/FilePath"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An image, video or audio file a browser shows inline, typed by its extension: png, jpg, jpeg, gif, webp, avif, bmp, ico, svg, mp4, m4v, webm, ogv, mp3, ogg, oga, opus, wav, flac, m4a or aac. Any other name is refused (`path_refused`). It is sent with `Content-Security-Policy: sandbox` so an SVG opened on its own runs no script. Without a `Range`, with one it cannot honour, or with any `If-Range`, the whole file is sent.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/avif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/bmp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/aac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "206": {
+            "description": "The one `Range` asked for (`bytes=a-b`, `a-` or `-n`), its place in the file in `Content-Range`. A range starting past the end answers `416` with `Content-Range: bytes */size`.",
+            "content": {
+              "image/png": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/jpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/gif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/webp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/avif": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/bmp": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/x-icon": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "image/svg+xml": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/webm": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "video/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mpeg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/ogg": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/wav": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/flac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/mp4": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              },
+              "audio/aac": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "416": {
+            "description": "Range not satisfiable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RangeNotSatisfiableEncoded"
                 }
               }
             }
@@ -27589,6 +28146,117 @@
         "type": "string",
         "minLength": 1,
         "description": "The version the save is based on, as the read's `ETag` named it: refused (`stale_revision`) once the file differs. `*` replaces whatever is there. Required unless `createOnly`."
+      },
+      "RangeNotSatisfiableEncoded": {
+        "type": "object",
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "instance": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": [
+              "https://alloco.dev/problems/range-not-satisfiable"
+            ]
+          },
+          "status": {
+            "type": "number",
+            "enum": [
+              416
+            ]
+          },
+          "title": {
+            "type": "string",
+            "enum": [
+              "Range not satisfiable"
+            ]
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "FileSearch": {
+        "type": "object",
+        "properties": {
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileSearchMatch"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "size",
+          "matches",
+          "truncated"
+        ],
+        "additionalProperties": false,
+        "description": "Every match of a literal text in a file, in order, read from disk as it is now. `size` is the file's size when the search began; bytes written after it are not searched. `truncated`: the search stopped at `limit` matches, and there may be more. Case-insensitive searches fold each character of the query and the file alike, to its Unicode lowercase where that keeps its length in UTF-8 (ASCII letters always fold); a character that would change length (`İ`, `ẞ`, the Kelvin sign) matches only itself."
+      },
+      "FileSearchMatch": {
+        "type": "object",
+        "properties": {
+          "line": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "text": {
+            "type": "string"
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "clippedBefore": {
+            "type": "boolean"
+          },
+          "clippedAfter": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "line",
+          "offset",
+          "text",
+          "from",
+          "to",
+          "clippedBefore",
+          "clippedAfter"
+        ],
+        "additionalProperties": false,
+        "description": "One match: its 1-based `line` and the `offset` of its first byte in the file. `text` is its line, or the part of a long line around it (`clippedBefore` and `clippedAfter` say a side was cut); the match spans `from` to `to` in it, counted in UTF-16 code units."
+      },
+      "SearchText": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1024,
+        "pattern": "^[^\\r\\n]*$",
+        "description": "Literal text to find within a line, never a pattern: `.` or `*` match only themselves."
       },
       "OctalFileMode": {
         "type": "string",

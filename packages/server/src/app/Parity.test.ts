@@ -31,6 +31,7 @@ const SETUP = not("First-run and sign-up flows belong to the panel.");
 const NODE = not("No tool yet: node administration stays in the CLI and panel.");
 const HOUSEKEEPING = not("No tool yet: renaming and deleting these stays in the CLI and panel.");
 const SETTINGS = not("No tool yet: set in the CLI or panel.");
+const PREVIEW = not("The panel shows images, video and audio inline; download them to keep them.");
 const PANEL_LINK = not("Panel navigation resolves short links. Agents already have full IDs.");
 
 const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Coverage }>> = {
@@ -225,6 +226,8 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "files.listFiles": { cli: "file list", mcp: "alloco_files_list" },
   "files.readFile": { cli: "file read", mcp: "alloco_files_read" },
   "files.downloadFile": { cli: "file download", mcp: BINARY },
+  "files.searchFile": { cli: "file search", mcp: "alloco_files_search" },
+  "files.previewFile": { cli: PREVIEW, mcp: PREVIEW },
   "files.writeFile": { cli: "file write", mcp: "alloco_files_write" },
   "files.makeDirectory": { cli: "file mkdir", mcp: "alloco_files_edit" },
   "files.renameFile": { cli: "file rename", mcp: "alloco_files_edit" },

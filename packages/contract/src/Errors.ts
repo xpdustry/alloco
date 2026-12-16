@@ -206,6 +206,16 @@ export class PayloadTooLarge extends HttpApiError.Problem<PayloadTooLarge>()(
   },
 ) {}
 
+/** A `Range` that starts past the end of the file; `Content-Range` still gives its size. */
+export class RangeNotSatisfiable extends HttpApiError.Problem<RangeNotSatisfiable>()(
+  "RangeNotSatisfiable",
+  {
+    type: `${TYPE_BASE}/range-not-satisfiable`,
+    status: 416,
+    title: "Range not satisfiable",
+  },
+) {}
+
 export class TooManyRequests extends HttpApiError.Problem<TooManyRequests>()(
   "TooManyRequests",
   {

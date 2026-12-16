@@ -271,6 +271,8 @@ const DESCRIBERS: { readonly [K in keyof ProblemOf]: (problem: ProblemOf[K]) => 
   "https://alloco.dev/problems/engine-offline": () =>
     plain("The container engine is offline.", ["alloco will reconnect automatically."]),
   "https://alloco.dev/problems/payload-too-large": () => plain("The file is too large."),
+  "https://alloco.dev/problems/range-not-satisfiable": () =>
+    plain("The file changed while it was played.", ["Reopen it to play it from the start."]),
   "https://alloco.dev/problems/not-ready": () =>
     plain("alloco is not ready yet.", ["Check Node Health for details."]),
   "https://alloco.dev/problems/too-many-requests": (problem) =>

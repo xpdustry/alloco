@@ -370,6 +370,15 @@
 @utility grid-health {
   grid-template-columns: repeat(auto-fit, minmax(1rem, 1fr));
 }
+/* Behind an image that may be transparent: a quiet checkerboard in the surface's own ink. */
+@utility checkerboard {
+  background-color: var(--background);
+  background-image: repeating-conic-gradient(
+    color-mix(in oklab, var(--foreground) 7%, transparent) 0 25%,
+    transparent 0 50%
+  );
+  background-size: 1rem 1rem;
+}
 /* Files: the tree, then the pane. */
 @utility grid-cols-files {
   grid-template-columns: clamp(14rem, 26%, 17rem) minmax(0, 1fr);

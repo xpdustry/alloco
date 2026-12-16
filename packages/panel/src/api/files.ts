@@ -118,6 +118,164 @@ export const fileContentQuery = (unit: string, path: string) =>
 export const fileDownloadHref = (unit: string, path: string) =>
   `/v1/units/${encodeURIComponent(unit)}/files/download?${new URLSearchParams({ path }).toString()}`;
 
+/** Bytes of a file as one range read returned them. */
+export interface FileRange {
+  readonly bytes: Uint8Array;
+  /** Where they start in the file. */
+  readonly start: number;
+  /** The file's size when they were read. */
+  readonly size: number;
+}
+
+/** `from` up to `to` (exclusive), or the file's `last` bytes. */
+export type ByteSpan = { readonly from: number; readonly to: number } | { readonly last: number };
+
+const sizeOf = (contentRange: string | null) => {
+  const total = Number(contentRange?.split("/")[1]);
+  return Number.isSafeInteger(total) ? total : null;
+};
+
+/**
+ * Reads bytes `from` up to `to` of a streamed body and cancels the rest, holding no more than the
+ * span: what a node or proxy that ignored the `Range` sends is the whole file.
+ */
+const sliceOf = async (body: ReadableStream<Uint8Array> | null, from: number, to: number) => {
+  const bytes = new Uint8Array(to - from);
+  if (body === null) return { bytes: bytes.subarray(0, 0), read: 0, ended: true };
+  let read = 0;
+  let kept = 0;
+  const reader = body.getReader();
+  try {
+    while (read < to) {
+      const chunk = await reader.read();
+      if (chunk.done) return { bytes: bytes.subarray(0, kept), read, ended: true };
+      const { value } = chunk;
+      const head = Math.max(0, from - read);
+      const tail = Math.min(value.length, to - read);
+      if (tail > head) {
+        bytes.set(value.subarray(head, tail), kept);
+        kept += tail - head;
+      }
+      read += value.length;
+    }
+    return { bytes, read: to, ended: false };
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+};
+
+/** A whole file sent for a range, too long or too vague to cut a span from. */
+const rangeIgnored = (status: number) =>
+  new ProblemError(
+    {
+      title: "Could not read part of this file.",
+      detail:
+        "Something between the browser and the node sent the whole file instead of the part asked for. Download it to read it.",
+    },
+    status,
+  );
+
+/**
+ * Reads one span of a file of any size. A span past the end reads nothing, with the file's size.
+ * A node that sends the whole file instead is read only up to the span, its size by its length.
+ */
+export const readFileRange = async (
+  unit: string,
+  path: string,
+  span: ByteSpan,
+  signal?: AbortSignal,
+): Promise<FileRange> => {
+  const range = "last" in span ? `bytes=-${span.last}` : `bytes=${span.from}-${span.to - 1}`;
+  const answered = await api
+    .GET("/v1/units/{unitId}/files/download", {
+      params: { path: { unitId: unit }, query: { path }, header: { range } },
+      parseAs: "stream",
+      ...(signal === undefined ? {} : { signal }),
+    })
+    .catch((cause: unknown) => {
+      throw cause instanceof DOMException && cause.name === "AbortError"
+        ? cause
+        : new ProblemError(undefined, 0);
+    });
+  const { response } = answered;
+  if (response.status === 416) {
+    const size = sizeOf(response.headers.get("content-range")) ?? 0;
+    return { bytes: new Uint8Array(0), start: size, size };
+  }
+  if (answered.error !== undefined || !response.ok) {
+    throw new ProblemError(answered.error, response.status, response.headers.get("x-request-id"));
+  }
+  const body = answered.data ?? null;
+  return (await rangeOf(response, body)) ?? cutFromWhole(response, body, span);
+};
+
+/** The bytes of a `206`, where its `Content-Range` says they are; `null` for any other answer. */
+const rangeOf = async (
+  response: Response,
+  body: ReadableStream<Uint8Array> | null,
+): Promise<FileRange | null> => {
+  if (response.status !== 206) return null;
+  const range = response.headers.get("content-range");
+  const start = Number(/^bytes (\d+)-/u.exec(range ?? "")?.[1] ?? Number.NaN);
+  const size = sizeOf(range);
+  if (!Number.isSafeInteger(start) || size === null) return null;
+  return { bytes: new Uint8Array(await new Response(body).arrayBuffer()), start, size };
+};
+
+/** `span` of a whole file sent for it: read up to the span only, its size by its length. */
+const cutFromWhole = async (
+  response: Response,
+  body: ReadableStream<Uint8Array> | null,
+  span: ByteSpan,
+): Promise<FileRange> => {
+  const length = Number(response.headers.get("content-length") ?? Number.NaN);
+  const known = Number.isSafeInteger(length) ? length : null;
+  if ("last" in span && known === null) {
+    await body?.cancel().catch(() => undefined);
+    throw rangeIgnored(response.status);
+  }
+  const from = "last" in span ? Math.max(0, (known ?? 0) - span.last) : span.from;
+  const to = "last" in span ? (known ?? 0) : span.to;
+  const sliced = await sliceOf(body, from, Math.max(from, to));
+  const size = known ?? (sliced.ended ? sliced.read : null);
+  if (size === null) throw rangeIgnored(response.status);
+  return { bytes: sliced.bytes, start: Math.min(from, size), size };
+};
+
+/** Matches of a literal text in the whole file, searched on the node. */
+export const fileSearchQuery = (
+  unit: string,
+  path: string,
+  query: string,
+  caseSensitive: boolean,
+  limit: number,
+) =>
+  queryOptions({
+    ...readQuery(keys.fileSearch(unit, path, query, caseSensitive, limit), (signal) =>
+      api.GET("/v1/units/{unitId}/files/search", {
+        params: {
+          path: { unitId: unit },
+          query: {
+            path,
+            query,
+            caseSensitive: caseSensitive ? "true" : "false",
+            limit: String(limit),
+          },
+        },
+        signal,
+      }),
+    ),
+    // A search reads the whole file: run it when explicitly asked, never silently on focus/reconnect,
+    // and never serve stale matches when the user switches queries or searches again.
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    staleTime: 0,
+  });
+
+/** Same origin, so the session cookie goes along: an `<img>`, `<video>` or `<audio>` reads it whole or by range. */
+export const fileMediaHref = (unit: string, path: string) =>
+  `/v1/units/${encodeURIComponent(unit)}/files/media?${new URLSearchParams({ path }).toString()}`;
+
 const headerOf = (response: Response, name: string) => {
   const value = response.headers.get(name);
   if (value === null) throw new Error(`Missing expected response header: ${name}.`);

@@ -28,6 +28,7 @@ import {
   type Path,
 } from "./draft.ts";
 import { MAX_YAML } from "./editor.ts";
+import { RefusedEdit } from "./fields.tsx";
 import { EditorContext, useEditor, type RecipeEditor } from "./model.ts";
 import { Outline, sheetOf } from "./Outline.tsx";
 import { KIND_LABELS, kindOf, labelOf, shortValue, unlistedOf } from "./words.ts";
@@ -111,7 +112,11 @@ function RawYaml({ label }: { readonly label: string }) {
     <Card className="max-md:grow">
       <CardHeader
         title="YAML"
-        description={editor.readOnly ? undefined : "Comments and order stay as you write them."}
+        description={
+          editor.readOnly
+            ? undefined
+            : "Form edits rewrite the YAML. Only the comment at the top is kept."
+        }
         actions={
           editor.readOnly ? undefined : (
             <>
@@ -578,6 +583,7 @@ export function RecipeEditorView({
           <div className="flex flex-col gap-3 max-md:px-4">{notices}</div>
         )}
         <DocumentProblems />
+        {editor.mode === "yaml" ? null : <RefusedEdit className="max-md:mx-4" />}
         {editor.mode === "yaml" ? (
           <RawYaml label={label} />
         ) : (
