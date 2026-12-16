@@ -518,6 +518,49 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
       }),
   );
 
+  it.effect("orders History as its long IDs did, then as entries are written", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 12);
+      const entry = (id: string, at: number) =>
+        `INSERT INTO history_entry (id, at, actor, verb) VALUES ('${id}', ${at}, 'system', 'x')`;
+      withFile(file, (db) => {
+        for (const statement of [
+          entry("aud_00000000000000000000000003", 5),
+          entry("aud_00000000000000000000000002", 5),
+          entry("aud_00000000000000000000000001", 9),
+        ]) {
+          db.exec(statement);
+        }
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      withFile(file, (db) => {
+        // A short ID from a scrambled counter, written last in the same millisecond.
+        db.exec(entry("aud_0k7m4t", 5));
+        assert.deepStrictEqual(
+          db
+            .prepare("SELECT id FROM history_entry ORDER BY at, seq")
+            .all()
+            .map((row) => row["id"]),
+          [
+            "aud_00000000000000000000000002",
+            "aud_00000000000000000000000003",
+            "aud_0k7m4t",
+            "aud_00000000000000000000000001",
+          ],
+        );
+        assert.throws(
+          () => db.exec(`UPDATE history_entry SET verb = 'y'`),
+          /history_entry rows are immutable/u,
+        );
+        assert.throws(() => db.exec(entry("aud_0k7m4t", 6)), /UNIQUE/u);
+      });
+    }),
+  );
+
   it.effect("rebuilds backups for transfers, keeping every row, its order, format and pin", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;

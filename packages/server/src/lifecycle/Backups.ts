@@ -1028,7 +1028,8 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       });
     }
     const backupId = yield* Ids.make("bak");
-    const key = `${volume.id}/${backupId}.upload`;
+    // The random part keeps it apart from a key this node made for the same IDs before a rollback.
+    const key = `${volume.id}/${backupId}.${yield* Ids.nonce}.upload`;
     const head = new Uint8Array(HEAD_BYTES);
     let headBytes = 0;
     const keepHead = (chunk: Uint8Array) =>

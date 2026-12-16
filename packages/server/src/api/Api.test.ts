@@ -699,6 +699,60 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.strictEqual(typeOf(afterRemove), "capabilities.invalidated");
       }),
     );
+
+    it.effect(
+      "tells whoever holds every organisation when a node role changes, and nobody holding fewer",
+      withAdmin(function* ({ send, cookie }, { org }) {
+        const ops = yield* send
+          .post("/v1/node/roles", cookie, {
+            name: "Ops",
+            levels: { ...NO_LEVELS, power: "read" },
+          })
+          .pipe(bodyAs(Access.Role));
+        // Carol holds Node Viewer, and her token follows Ops: she is not told as a holder of Ops.
+        const invite = yield* send
+          .post("/v1/invites", cookie, {
+            scope: Access.NODE_SCOPE,
+            roleId: Access.NODE_VIEWER_ROLE_ID,
+          })
+          .pipe(bodyAs(Access.InviteCreated));
+        yield* send("/v1/invites/accept", {
+          method: "POST",
+          json: { code: invite.code, username: "carol", password: PASSWORD },
+        });
+        const carol = yield* signIn(send, "carol");
+        yield* answers(
+          send.post("/v1/me/tokens", carol, {
+            name: "ops-bot",
+            grants: [{ scope: Access.NODE_SCOPE, roleId: ops.id }],
+          }),
+          201,
+        );
+        // Bob holds Viewer in one organisation only.
+        yield* inviteBob(send, cookie, Access.orgScope(org), Access.VIEWER_ROLE_ID);
+        const bob = yield* signIn(send, "bob");
+        const open = (who: string, scope: string) =>
+          Effect.flatMap(send.get(`/v1/events?scope=${scope}`, who), (opened) =>
+            Effect.tap(watch(opened), (live) => live.next),
+          );
+        const carolMe = yield* open(carol, "me");
+        const bobOrg = yield* open(bob, `org:${org}`);
+
+        yield* answers(
+          send.patch(`/v1/node/roles/${ops.id}`, cookie, {
+            name: ops.name,
+            levels: { ...ops.levels, network: "read" },
+            revision: ops.revision,
+          }),
+          200,
+        );
+        assert.strictEqual(typeOf(yield* carolMe.next), "capabilities.invalidated");
+
+        // What Bob is told next is the project, not the node role.
+        yield* send.post(`/v1/orgs/${org}/projects`, cookie, { name: "after-ops" });
+        assert.strictEqual(typeOf(yield* bobOrg.next), "resource.changed");
+      }),
+    );
   });
 
   describe("runtime", () => {

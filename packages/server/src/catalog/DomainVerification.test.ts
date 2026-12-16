@@ -87,7 +87,7 @@ const zoneStatusOf = (id: Ids.IntegrationId) =>
 const history = (verb: string) =>
   TestAccess.select`
     SELECT actor, organisation_id, unit_id, detail_json FROM history_entry WHERE verb = ${verb}
-    ORDER BY id
+    ORDER BY at, seq
   `;
 
 const checkOf = (

@@ -50,7 +50,7 @@ const EntryRow = Schema.Struct({
 });
 type EntryRow = typeof EntryRow.Type;
 
-const HISTORY: Filed = { table: "history_entry", scope: "place", at: "at" };
+const HISTORY: Filed = { table: "history_entry", scope: "place", at: "at", tie: "seq" };
 
 const entryOf = (row: EntryRow): History.HistoryEntry => ({
   id: row.id,
@@ -115,9 +115,9 @@ const restartMatch = (sql: SqlClient.SqlClient) => sql`(
     SELECT prev.verb = 'unit.stop' AND json_extract(prev.detail_json, '$.reason') = 'Restarting.'
       AND prev.actor = i.actor AND prev.operation_id IS i.operation_id
     FROM history_entry prev
-    WHERE prev.place = i.place AND (prev.at, prev.id) < (i.at, i.id)
+    WHERE prev.place = i.place AND (prev.at, prev.seq) < (i.at, i.seq)
       AND prev.at >= i.at - 660000
-    ORDER BY prev.at DESC, prev.id DESC LIMIT 1
+    ORDER BY prev.at DESC, prev.seq DESC LIMIT 1
   ))
 )`;
 
@@ -206,7 +206,7 @@ const make = Effect.gen(function* () {
           LEFT JOIN person o ON o.id = t.person_id AND o.deactivated_at IS NULL
           LEFT JOIN person m ON h.verb GLOB 'access.member.*'
             AND m.id = json_extract(h.detail_json, '$.personId') AND m.deactivated_at IS NULL
-          ORDER BY h.at DESC, h.id DESC LIMIT ${limit}
+          ORDER BY h.at DESC, h.seq DESC LIMIT ${limit}
         `.pipe(Rows.all(EntryRow));
         }),
       );

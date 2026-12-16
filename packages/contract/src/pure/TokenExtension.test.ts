@@ -28,6 +28,21 @@ describe("pure/TokenExtension", () => {
     assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), extension);
   });
 
+  it("reads short IDs as it reads long ones", () => {
+    const extension: TokenExtension.Extension = {
+      tokenId: "tok_k7m4t9",
+      add: [
+        { category: "config", level: "write", scope: "project:prj_0k7m4t9k7m" },
+        { category: "power", level: "write", scope: "unit:unt_k7m4t9k7m4t9" },
+        { category: "access", level: "read", scope: "org:org_zt9k7m" },
+      ],
+      reason: null,
+    };
+    const url = new URL(TokenExtension.build(extension) ?? "", "https://panel.example");
+    assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), extension);
+    assert.isUndefined(TokenExtension.parseAddition("power:write:unt_k7m4t"));
+  });
+
   it("resolves the link against the node's public address when it has one", () => {
     const add: ReadonlyArray<TokenExtension.Addition> = [
       { category: "node", level: "full", scope: "node" },

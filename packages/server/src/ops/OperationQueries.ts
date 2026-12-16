@@ -126,7 +126,7 @@ const allows = <E>(decision: Effect.Effect<Access.CapabilityDecision, E>) =>
 const ScopeRow = Schema.Struct({ scope: Schema.String });
 const encodeScopes = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 const IdRow = Schema.Struct({ id: Ids.OperationId });
-const CursorRow = Schema.Struct({ at: Schema.Int, id: Schema.String });
+const CursorRow = Schema.Struct({ at: Schema.Int, tie: Schema.Union([Schema.Int, Schema.String]) });
 
 /** Enumerates all scopes (including deleted projects and units) under `place` so queries stay bounded by catalog size. */
 const scopesWithin = Effect.fn("OperationQueries.scopesWithin")(function* (
@@ -198,13 +198,15 @@ export interface Filed {
   readonly table: "operation" | "history_entry" | "alert";
   readonly scope: "scope" | "place";
   readonly at: "created_at" | "at" | "raised_at";
+  /** Orders rows of the same millisecond: `seq` keeps the order they were written in. */
+  readonly tie: "id" | "seq";
 }
 
-const OPERATIONS: Filed = { table: "operation", scope: "scope", at: "created_at" };
+const OPERATIONS: Filed = { table: "operation", scope: "scope", at: "created_at", tie: "id" };
 
 /**
  * Builds a correlated subquery selecting the newest `limit` row IDs per allowed scope past
- * `before` via the `(scope, at, id)` index. Returns `None` if `before` is unreadable or purged.
+ * `before` via the `(scope, at, tie)` index. Returns `None` if `before` is unreadable or purged.
  */
 export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(function* (
   of: Filed,
@@ -217,11 +219,12 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
   const table = sql.literal(of.table);
   const scope = sql.literal(of.scope);
   const at = sql.literal(of.at);
+  const tie = sql.literal(of.tie);
   const cursor =
     before === undefined
       ? undefined
       : yield* sql`
-          SELECT ${at} AS at, id FROM ${table}
+          SELECT ${at} AS at, ${tie} AS tie FROM ${table}
           WHERE id = ${before} AND ${scope} IN (SELECT value FROM json_each(${allowedJson}))
         `.pipe(Rows.oneOption(CursorRow));
   if (cursor !== undefined && Option.isNone(cursor)) return Option.none<Statement.Fragment>();
@@ -232,9 +235,9 @@ export const newestPerScope = Effect.fn("OperationQueries.newestPerScope")(funct
       where,
       cursor === undefined
         ? sql`1 = 1`
-        : sql`(i.${at}, i.id) < (${cursor.value.at}, ${cursor.value.id})`,
+        : sql`(i.${at}, i.${tie}) < (${cursor.value.at}, ${cursor.value.tie})`,
     ])}
-    ORDER BY i.${at} DESC, i.id DESC LIMIT ${limit}
+    ORDER BY i.${at} DESC, i.${tie} DESC LIMIT ${limit}
   `);
 });
 

@@ -759,10 +759,11 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       const labels = { ...spec.labels, ...owner, [Label.kind]: spec.kind };
       const existing = volumes.get(spec.name);
       if (existing !== undefined) {
-        if (carries(existing.labels, labels)) return existing;
+        const ours = carries(existing.labels, labels);
+        if (ours && [undefined, existing.options["device"]].includes(spec.device)) return existing;
         return yield* EngineConflict.make({
           operation: "create volume",
-          detail: `volume ${spec.name} exists without alloco's labels`,
+          detail: `volume ${spec.name} exists ${ours ? "over another directory" : "without alloco's labels"}`,
         });
       }
       const volume: VolumeInspect = {

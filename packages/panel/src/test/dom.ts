@@ -1,3 +1,4 @@
+import { notifyManager } from "@tanstack/react-query";
 import { act } from "react";
 import { vi } from "vitest";
 
@@ -20,6 +21,10 @@ export const answerChecks = async (
   );
   return json({ cursor: "c1", decisions });
 };
+
+/** Lets React draw what the queries answered so far: TanStack hands answers over on this queue. */
+export const delivered = () =>
+  act(async () => new Promise<void>((resolve) => notifyManager.schedule(resolve)));
 
 export const until = (seen: () => void, timeout?: number) =>
   act(async () => {

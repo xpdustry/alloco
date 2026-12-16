@@ -10,12 +10,13 @@ import { useEffect } from "react";
 import { toast } from "../ui/Toaster.tsx";
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { roots } from "./keys.ts";
+import { withheld } from "./problem.ts";
 
 type Build = Schemas["Build"];
 type BuildLog = Schemas["BuildLog"];
 
 /** Keyed under roots.builds so SSE build events invalidate these queries. */
-const buildsKey = (project: string) => [...roots.builds, project];
+export const buildsKey = (project: string) => [...roots.builds, project];
 const buildKey = (build: string) => [...roots.builds, "one", build];
 const buildLogKey = (build: string) => ["buildLog", build];
 
@@ -167,8 +168,9 @@ export const readLog = async (
   return log.behind && pages > 1 ? readLog(log, fetchPage, pages - 1) : log;
 };
 
-export const logPollMs = (log: LogSoFar | undefined): number | false => {
-  if (log?.done === true) return false;
+/** A log polls until its build ends, or until the node withholds it: that build is not coming back. */
+export const logPollMs = (log: LogSoFar | undefined, error: unknown = null): number | false => {
+  if (log?.done === true || withheld(error)) return false;
   return log?.behind === true ? CATCH_UP_MS : LOG_POLL_MS;
 };
 
@@ -190,7 +192,7 @@ export const useBuildLog = (build: string) => {
           }),
         ),
       ),
-    refetchInterval: (query) => logPollMs(query.state.data),
+    refetchInterval: (query) => logPollMs(query.state.data, query.state.error),
   });
 };
 

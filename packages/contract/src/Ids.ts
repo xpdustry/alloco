@@ -5,7 +5,7 @@ import * as Record from "effect/Record";
 import * as Schema from "effect/Schema";
 
 import type * as IdPrefixes from "./pure/IdPrefixes.ts";
-import { SUFFIX_PATTERN } from "./pure/IdSuffix.ts";
+import { LONG_SUFFIX_PATTERN, SUFFIX_PATTERN } from "./pure/IdSuffix.ts";
 
 export { SUFFIX_PATTERN };
 
@@ -13,8 +13,6 @@ export { SUFFIX_PATTERN };
 declare const crypto: { getRandomValues<T extends Uint8Array<ArrayBuffer>>(array: T): T };
 
 const ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz";
-
-const SUFFIX = new RegExp(`^${SUFFIX_PATTERN}$`, "u");
 
 const toNumber = (bytes: Uint8Array) => bytes.reduce((value, byte) => value * 256 + byte, 0);
 
@@ -42,16 +40,6 @@ export const encode = (bytes: Uint8Array): string =>
   digits(toNumber(bytes.subarray(0, 6)), 10) +
   digits(toNumber(bytes.subarray(6, 11)), 8) +
   digits(toNumber(bytes.subarray(11, 16)), 8);
-
-export const unixMillisOf = (id: string): number | undefined => {
-  const suffix = id.slice(-26);
-  return SUFFIX.test(suffix)
-    ? Array.from(suffix.slice(0, 10)).reduce(
-        (millis, digit) => millis * 32 + ALPHABET.indexOf(digit),
-        0,
-      )
-    : undefined;
-};
 
 interface MonotonicState {
   lastMillis: number;
@@ -96,8 +84,9 @@ export const unprefixed = Effect.fn("Ids.unprefixed")(function* () {
 const id = <const Name extends string>(
   prefix: string,
   name: Parameters<typeof Schema.brand<Name>>[0],
+  suffix = SUFFIX_PATTERN,
 ) =>
-  Schema.String.check(Schema.isPattern(new RegExp(`^${prefix}_${SUFFIX_PATTERN}$`, "u")))
+  Schema.String.check(Schema.isPattern(new RegExp(`^${prefix}_${suffix}$`, "u")))
     .pipe(Schema.brand<Name>(name))
     .annotate({ identifier: name });
 
@@ -115,7 +104,8 @@ export const DnsRecordId = id("dnr", "DnsRecordId");
 export type DnsRecordId = typeof DnsRecordId.Type;
 export const DomainClaimId = id("dom", "DomainClaimId");
 export type DomainClaimId = typeof DomainClaimId.Type;
-export const InstallationId = id("ins", "InstallationId");
+/** Long only: Docker labels tell installations apart by it, so it is never minted from a counter. */
+export const InstallationId = id("ins", "InstallationId", LONG_SUFFIX_PATTERN);
 export type InstallationId = typeof InstallationId.Type;
 export const IntegrationId = id("int", "IntegrationId");
 export type IntegrationId = typeof IntegrationId.Type;
@@ -211,12 +201,43 @@ export const prefixes = Record.keys(idSchemas);
 
 /** Matches any entity ID prefix for fields that reference multiple resource kinds. */
 export const AnyId = Schema.String.check(
-  Schema.isPattern(new RegExp(`^(?:${Arr.join(prefixes, "|")})_${SUFFIX_PATTERN}$`, "u")),
+  Schema.isPattern(
+    new RegExp(
+      `^(?:ins_${LONG_SUFFIX_PATTERN}|(?:${Arr.join(
+        Arr.filter(prefixes, (prefix) => prefix !== "ins"),
+        "|",
+      )})_${SUFFIX_PATTERN})$`,
+      "u",
+    ),
+  ),
 ).annotate({ identifier: "AnyId" });
 export type AnyId = typeof AnyId.Type;
 
-export const make = Effect.fn("Ids.make")(function* <P extends Prefix>(
+/** IDs that name things outside the database, which no counter keeps apart across nodes or rollbacks. */
+type Random = "ins" | "sbk";
+
+let suffixes: Effect.Effect<string> = unprefixed();
+
+/** Test seam: what `make` puts after the prefix. `TestIds` swaps in short IDs in scrambled order. */
+export const mintSuffixesWith = (minted: Effect.Effect<string>) => {
+  suffixes = minted;
+};
+
+/** An entity ID. It says nothing of when it was made: order by a timestamp or a sequence. */
+export const make = Effect.fn("Ids.make")(function* <P extends Exclude<Prefix, Random>>(
+  prefix: P,
+): Effect.fn.Return<Id<P>> {
+  return idSchemas[prefix].make(`${prefix}_${yield* suffixes}`);
+});
+
+/** A long random ID for what lives outside the database: an installation, a system backup. */
+export const random = Effect.fn("Ids.random")(function* <P extends Random>(
   prefix: P,
 ): Effect.fn.Return<Id<P>> {
   return idSchemas[prefix].make(`${prefix}_${yield* unprefixed()}`);
 });
+
+/** Random lowercase Crockford digits that keep a name outside the database apart from its reuse. */
+export const nonce = Effect.sync(() =>
+  digits(toNumber(crypto.getRandomValues(new Uint8Array(5))), 8),
+);

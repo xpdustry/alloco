@@ -629,10 +629,10 @@ const converged = Effect.fn("converged")(function* (
   assert.deepStrictEqual(left, []);
   // Uploads are counted on their own: a crash during one leaves another to send.
   const backups =
-    yield* TestAccess.select`SELECT kind, state FROM backup WHERE kind != 'uploaded' ORDER BY created_at, id`;
+    yield* TestAccess.select`SELECT kind, state FROM backup WHERE kind != 'uploaded' ORDER BY seq`;
   assert.deepStrictEqual(backups, expectedBackups(scenario, calls));
   const [[latest] = []] =
-    yield* TestAccess.select`SELECT object_key FROM backup WHERE kind != 'uploaded' ORDER BY created_at DESC, id DESC LIMIT 1`;
+    yield* TestAccess.select`SELECT object_key FROM backup WHERE kind != 'uploaded' ORDER BY seq DESC LIMIT 1`;
   const fs = yield* FileSystem.FileSystem;
   const stored = yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`);
   assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));

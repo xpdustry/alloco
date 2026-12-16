@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as TestStore from "#store/TestStore.ts";
@@ -276,6 +277,34 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           assert.isFalse(Arr.some(listed, ({ id }) => id === watch.id));
         }),
       ),
+  );
+
+  it.effect("lists a place's own roles in the order they were made, whatever their IDs", () =>
+    TestAccess.world(({ admin, org }) =>
+      Effect.gen(function* () {
+        // Short IDs from a scrambled counter: the earlier role's ID sorts last.
+        yield* TestStore.write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO role
+                (id, organisation_id, name, console_level, power_level, data_level,
+                  configuration_level, network_level, access_level, node_level, created_at,
+                  updated_at)
+              VALUES ('rol_zt9k7m', ${org}, 'First', 'read', 'none', 'none', 'none', 'none',
+                  'none', 'none', 1, 1),
+                ('rol_0k7m4t', ${org}, 'Second', 'read', 'none', 'none', 'none', 'none', 'none',
+                  'none', 2, 2)
+            `,
+          ),
+        );
+        const { value: listed } = yield* Effect.flatMap(Roles, (roles) => roles.list(admin, org));
+        const own = Arr.filter(listed, (role) => !role.builtIn);
+        assert.deepStrictEqual(
+          Arr.map(own, (role) => role.name),
+          ["First", "Second"],
+        );
+      }),
+    ),
   );
 
   it.effect("grants, moves and removes roles on the node within what the giver holds there", () =>

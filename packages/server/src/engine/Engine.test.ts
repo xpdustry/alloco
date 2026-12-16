@@ -613,6 +613,14 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
           ))._tag,
           "EngineConflict",
         );
+        const elsewhere = yield* Effect.flip(
+          engine.createVolume({
+            name: "alloco.inst1.vol_1",
+            kind: "volume",
+            device: "/srv/alloco/volumes/vol_1.2",
+          }),
+        );
+        assert.strictEqual(elsewhere._tag, "EngineConflict", "it holds another directory's files");
         const volumes = yield* engine.listVolumes();
         assert.lengthOf(volumes, 1);
         yield* engine.removeNetwork(network);

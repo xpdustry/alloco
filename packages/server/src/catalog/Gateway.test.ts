@@ -445,6 +445,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         const revision = yield* gatewayRevision;
         assert.strictEqual(revision, before + 1);
 
+        // Claimed later: the first claim stays the server's primary domain.
+        yield* TestClock.adjust("1 millis");
         const second = yield* domains.claim(scene.admin, target.unit.id, {
           portId: target.port.id,
           hostname: "www.example.com",

@@ -227,9 +227,10 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
         const volumes = yield* Volumes.Volumes;
         const world = yield* createVolume(admin, project, "world", { capBytes: 512 * MiB });
         assert.strictEqual(world.allocation?.quotaProjectId, VolumeQuota.FIRST_QUOTA_PROJECT);
-        assert.strictEqual(
+        // A random part: a rolled-back node never hands a new volume a directory it made before.
+        assert.match(
           directoryOf(world),
-          `${VOLUMES}/${world.id}.${world.allocation?.id ?? ""}`,
+          new RegExp(`^${VOLUMES}/${world.id}\\.${world.allocation?.id ?? ""}\\.[0-9a-z]{8}$`, "u"),
         );
         const db = yield* createVolume(admin, project, "db", { capBytes: 256 * MiB });
         assert.strictEqual(db.allocation?.quotaProjectId, VolumeQuota.FIRST_QUOTA_PROJECT + 1);
@@ -1246,7 +1247,6 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           { concurrency: 1 },
         );
         yield* Effect.forEach(made, (volume) => prepare(admin, volume), { concurrency: 1 });
-        // Volume IDs are UUIDv7: the sweep takes them in the order they were made.
         const prepared = yield* Effect.forEach(made, (volume) => fetch(volume.id), {
           concurrency: 1,
         });
@@ -1276,8 +1276,9 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           { concurrency: 1 },
         );
 
+        // Whatever order the sweep takes them in, it goes on past the one that fails.
         const swept = yield* sweep;
-        assert.deepStrictEqual(swept, ids);
+        assert.sameMembers([...swept], ids);
         const partly = yield* kernelCaps;
         assert.deepStrictEqual(partly, [96 * MiB, 64 * MiB, 96 * MiB]);
         const retried = yield* sweep;

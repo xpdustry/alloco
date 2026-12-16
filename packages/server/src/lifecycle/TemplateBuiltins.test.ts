@@ -1,5 +1,6 @@
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as TestClock from "effect/testing/TestClock";
 
 import { Organisations } from "#access/Organisations.ts";
 import { Domains } from "#catalog/Domains.ts";
@@ -61,6 +62,8 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           portId: web.id,
           hostname: "play.example.com",
         });
+        // Claimed later, so `play` stays the primary domain.
+        yield* TestClock.adjust("1 millis");
         yield* domains.claim(world.admin, unit.id, { portId: web.id, hostname: "www.example.com" });
         const revision = yield* TestLifecycle.recipeRevision(RECIPE);
         yield* TestLifecycle.desire(unit.id, revision);

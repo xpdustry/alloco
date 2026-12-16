@@ -187,7 +187,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
 
   const take = Effect.fn("SystemBackups.take")(function* (kind: System.SystemBackupKind) {
     yield* ready;
-    const id = yield* Ids.make("sbk");
+    const id = yield* Ids.random("sbk");
     const createdAt = yield* Clock.currentTimeMillis;
     const scratch = path.join(scratchDir, `.system-backup-${id}.db`);
     const object = `${id}.db`;

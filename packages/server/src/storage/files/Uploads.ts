@@ -694,15 +694,12 @@ export const make = Effect.fn("Files.makeUploads")(function* (
   const unrecordedBefore = Effect.fn("Files.unrecordedBefore")(function* (cutoff: number) {
     const listed = yield* host.listDir(uploadsRoot, "", { limit: Number.MAX_SAFE_INTEGER });
     if (listed._tag !== "listed") return [];
-    return Arr.filterMap(listed.entries, (entry) => {
-      const minted = Ids.unixMillisOf(entry.name);
-      return entry.type === "directory" &&
-        isUploadId(entry.name) &&
-        minted !== undefined &&
-        minted <= cutoff
+    // An ID says nothing of its age: the directory's mtime is when it was made, or touched since.
+    return Arr.filterMap(listed.entries, (entry) =>
+      entry.type === "directory" && isUploadId(entry.name) && entry.modifiedAt * 1000 <= cutoff
         ? Result.succeed(entry.name)
-        : Result.failVoid;
-    });
+        : Result.failVoid,
+    );
   });
 
   const pruneExpiredUploads = Effect.gen(function* () {

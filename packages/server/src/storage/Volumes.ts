@@ -48,6 +48,7 @@ import * as QuietVolume from "./QuietVolume.ts";
 import * as VolumeQuota from "./VolumeQuota.ts";
 import {
   activeAllocation,
+  allocationDirectoryOf,
   bumpVolume,
   checkBudget,
   DEFAULT_VOLUMES_DIR,
@@ -352,10 +353,10 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
           VALUES (${id}, ${target}, ${input.name}, ${input.capBytes}, ${input.ownerUid ?? null},
             ${input.ownerGid ?? null}, ${input.shareGroupGid ?? null}, ${now}, ${now})
         `;
+        const directory = yield* allocationDirectoryOf(volumesDir, id, allocation);
         yield* sql`
           INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
-          VALUES (${allocation}, ${id}, ${`${volumesDir}/${id}.${allocation}`}, ${quotaProject},
-            ${now})
+          VALUES (${allocation}, ${id}, ${directory}, ${quotaProject}, ${now})
         `;
         const created = yield* fetchVolume(id);
         return {

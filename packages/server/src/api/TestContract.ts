@@ -1,5 +1,6 @@
 /** The request fields documented in OpenAPI, including the streams served beside HttpApi. */
-import { Api, Ids } from "@alloco/contract";
+import { Api } from "@alloco/contract";
+import { IdSuffix } from "@alloco/contract/pure";
 import { OpenApi } from "effect/http-api";
 
 const document = OpenApi.fromApi(Api);
@@ -38,7 +39,7 @@ const fields = (
     const nested = fields(schemas[name], path, required, new Set([...seen, name]));
     return /(?:Id|Scope)$/u.test(name) ? [{ path, required, isId: true }, ...nested] : nested;
   }
-  const isId = node.pattern?.includes(Ids.SUFFIX_PATTERN) === true;
+  const isId = node.pattern?.includes(IdSuffix.LONG_SUFFIX_PATTERN) === true;
   return [
     { path, required, isId },
     ...[...(node.anyOf ?? []), ...(node.oneOf ?? []), ...(node.allOf ?? [])].flatMap((each) =>

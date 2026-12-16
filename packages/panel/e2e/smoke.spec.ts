@@ -4,6 +4,7 @@
  */
 import * as NodeFSP from "node:fs/promises";
 
+import { IdSuffix } from "@alloco/contract/pure";
 import { expect, type Page, type Route } from "@playwright/test";
 
 import type { components } from "../src/api/schema.d.ts";
@@ -834,9 +835,9 @@ test(
 
 test("shares short panel links and keeps old file bookmarks working", async ({ page, node }) => {
   const { org, project, paper } = node;
-  const home = `/o/${org.slice(-10)}`;
-  const survival = `/projects/${project.slice(-10)}`;
-  const server = `/servers/${paper.slice(-10)}`;
+  const home = `/o/${IdSuffix.linkCodeOf(org)}`;
+  const survival = `/projects/${IdSuffix.linkCodeOf(project)}`;
+  const server = `/servers/${IdSuffix.linkCodeOf(paper)}`;
   const files = `${server}/files?path=%2Fdata`;
   const lookups: string[] = [];
   page.on("request", (sent) => {
@@ -867,9 +868,9 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   await expect(properties(page)).toBeVisible();
   await expect(page).toHaveURL(files);
   expect(lookups).toEqual([
-    `/v1/links/org/${org.slice(-10)}`,
-    `/v1/links/project/${project.slice(-10)}`,
-    `/v1/links/unit/${paper.slice(-10)}`,
+    `/v1/links/org/${IdSuffix.linkCodeOf(org)}`,
+    `/v1/links/project/${IdSuffix.linkCodeOf(project)}`,
+    `/v1/links/unit/${IdSuffix.linkCodeOf(paper)}`,
   ]);
 });
 
@@ -1786,7 +1787,7 @@ test("lands a friend invited to one server on that server", async ({ page, node 
   await page.getByLabel("Password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Create account and join", exact: true }).click();
-  await expect(page).toHaveURL(`/servers/${node.paper.slice(-10)}`);
+  await expect(page).toHaveURL(`/servers/${IdSuffix.linkCodeOf(node.paper)}`);
   await expect(page.getByRole("heading", { name: "paper", level: 1 })).toBeVisible();
 });
 

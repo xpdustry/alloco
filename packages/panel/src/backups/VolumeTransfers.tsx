@@ -640,28 +640,29 @@ const offered = (backup: Backup, volume: Volume, now: number) =>
   (backup.expiresAt === null || Date.parse(backup.expiresAt) > now);
 
 /**
- * The volume's newest export worth offering: backup IDs are UUIDv7s, which sort by creation. A
- * failed one is left out, so it never hides an earlier download or blocks a new export.
+ * The volume's newest export worth offering. A failed one is left out, so it never hides an earlier
+ * download or blocks a new export.
  */
 const keptExportOf = (backups: ReadonlyArray<Backup> | undefined, volume: Volume, now: number) =>
   backups
     ?.filter((backup) => offered(backup, volume, now))
-    .toSorted((a, b) => (a.id < b.id ? -1 : 1))
+    .toSorted((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
     .at(-1);
 
 const exportStateOf = (
   started: { readonly operationId: string; readonly backupId: string } | undefined,
   operationState: string | undefined,
   kept: Backup | undefined,
+  listed: boolean,
   gone: boolean,
   pending: boolean,
   error: unknown,
 ): ExportState | null => {
   if (pending) return { phase: "starting" };
   if (error !== null) return { phase: "failed", operation: null, error };
-  // Until its archive is stored, the export started here is only its operation; once that
-  // archive is gone again, the export is over whatever its operation says.
-  if (started !== undefined && !gone && (kept === undefined || kept.id < started.backupId)) {
+  // Until its archive is stored, the export started here is only its operation, newer than any
+  // kept one; once that archive is gone again, the export is over whatever its operation says.
+  if (started !== undefined && !gone && !listed) {
     if (operationState === undefined || operationState === "running" || operationState === "done") {
       return { phase: "running", operation: started.operationId };
     }
@@ -706,6 +707,7 @@ const useVolumeExport = (volume: Volume, allowed: boolean) => {
     started,
     operation?.state,
     kept,
+    own !== undefined,
     gone,
     exporter.isPending,
     exporter.error,

@@ -139,7 +139,7 @@ export const readOperation = Effect.fn("Journal.readOperation")(function* (
 });
 
 export const listActive = SqlClient.SqlClient.use(
-  (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY id`,
+  (sql) => sql`SELECT id FROM operation WHERE finished_at IS NULL ORDER BY created_at, id`,
 ).pipe(Rows.all(IdRow), Effect.map(Arr.map((row) => row.id)));
 
 export interface OperationRefs {

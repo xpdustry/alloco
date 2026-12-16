@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { buildQuery } from "../api/builds.ts";
+import { buildQuery, buildsKey } from "../api/builds.ts";
 import type { Schemas } from "../api/client.ts";
 import { keys, roots } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
@@ -279,6 +279,9 @@ describe("BuildsTab", () => {
     // Nothing of the build rebuilt stays beside the new one.
     expect(tab.sheets()[0]?.textContent).not.toContain("r30");
     expect(tab.sheets()[0]?.textContent).not.toContain("exit 1");
+    node.shift();
+    await act(() => tab.client.invalidateQueries({ queryKey: buildsKey(PROJECT) }));
+    await until(() => expect(tab.sheets()[0]?.textContent).toContain("This build is gone"));
     await tab.unmount();
   });
 
@@ -367,7 +370,8 @@ describe("BuildsTab", () => {
       node.findIndex((each) => each.ref === "r56"),
       1,
     );
-    await act(() => tab.client.invalidateQueries({ queryKey: roots.builds }));
+    // As one build ending refreshes the list: no build's own read is asked again for it.
+    await act(() => tab.client.invalidateQueries({ queryKey: buildsKey(PROJECT) }));
     const sheet = () => tab.sheets()[0];
     await until(() =>
       expect(sheet()?.textContent).toContain("This build is gone, or no longer yours to see."),

@@ -694,6 +694,14 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
         detail: `volume ${spec.name} exists without alloco's labels`,
       });
     }
+    // Nor does it say that the one it returns holds another directory's files.
+    const device = raw.Options?.["device"];
+    if (spec.device !== undefined && device !== spec.device) {
+      return yield* EngineConflict.make({
+        operation: "create volume",
+        detail: `volume ${spec.name} exists over ${device ?? "Docker's own directory"}`,
+      });
+    }
     return volumeOf(raw);
   }, bounded("create volume"));
 

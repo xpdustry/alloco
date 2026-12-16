@@ -191,13 +191,13 @@ describe("cli/api unit power --wait", () => {
     }),
   );
 
-  it.live("follows the run a restart opened, not the one it replaced", () =>
+  it.live("follows the run a restart opened until it is ready", () =>
     Effect.gen(function* () {
       const ran = yield* run(
         ["unit", "restart", UNIT, "--wait", "--json"],
         "restart",
         [
-          READY,
+          unitAt({ observedState: "starting", runId: null }),
           unitAt({ observedState: "running", runId: NEW_RUN }),
           unitAt({ observedState: "running", runId: NEW_RUN, ready: true }),
         ],
@@ -258,6 +258,23 @@ describe("cli/api unit power --wait", () => {
         { answer: { runId: null } },
       );
       assert.strictEqual(landed.code, EXIT.ok);
+    }),
+  );
+
+  it.live("exits 7 when the run it followed was over before it was ever read", () =>
+    Effect.gen(function* () {
+      // Short IDs from a scrambled counter say nothing of order: the later run sorts first.
+      const [later, followed] = ["run_0k7m4t", "run_k7m4t9"];
+      const none = unitAt({ observedState: "starting", runId: null });
+      const taken = unitAt({ observedState: "running", runId: later, ready: true });
+      for (const reads of [[taken], [none, none, taken]]) {
+        const ran = yield* run(["unit", "restart", UNIT, "--timeout", "5s"], "restart", reads, {
+          answer: { runId: followed },
+        });
+        assert.strictEqual(ran.code, EXIT.operationFailed);
+        assert.lengthOf(ran.requests, 1 + reads.length);
+        assert.include(ran.err.join("\n"), `run ${later} took over from ${followed}`);
+      }
     }),
   );
 

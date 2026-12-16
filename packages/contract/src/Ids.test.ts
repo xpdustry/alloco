@@ -8,6 +8,8 @@ import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Ids from "./Ids.ts";
+import { linkCodeOf } from "./pure/IdSuffix.ts";
+import { shortSuffix } from "./TestIds.ts";
 
 const fromHex = (text: string) =>
   Uint8Array.from({ length: text.length / 2 }, (_, index) =>
@@ -20,16 +22,27 @@ const hex = (bytes: Uint8Array) =>
     "",
   );
 
+/** The millisecond a long suffix's first 10 digits hold. */
+const millisOf = (suffix: string) =>
+  Array.from(suffix.slice(0, 10)).reduce(
+    (millis, digit) => millis * 32 + "0123456789abcdefghjkmnpqrstvwxyz".indexOf(digit),
+    0,
+  );
+
+const LONG = /^[0-7][0-9a-hjkmnp-tv-z]{25}$/u;
+
 const isUnitId = Schema.is(Ids.UnitId);
 const isOrgId = Schema.is(Ids.OrgId);
 const isAnyId = Schema.is(Ids.AnyId);
+const isInstallationId = Schema.is(Ids.InstallationId);
+const isSystemBackupId = Schema.is(Ids.SystemBackupId);
 
 describe("Ids", () => {
   it("encodes the TypeID reference vector", () => {
     // github.com/jetify-com/typeid: 01890a5d-ac96-774b-bcce-b302099a8057.
     const bytes = fromHex("01890a5dac96774bbcceb302099a8057");
     assert.strictEqual(Ids.encode(bytes), "01h455vb4pex5vsknk084sn02q");
-    assert.strictEqual(Ids.unixMillisOf("01h455vb4pex5vsknk084sn02q"), 0x0189_0a5d_ac96);
+    assert.strictEqual(millisOf("01h455vb4pex5vsknk084sn02q"), 0x0189_0a5d_ac96);
     assert.strictEqual(Ids.encode(new Uint8Array(16).fill(0xff)), "7zzzzzzzzzzzzzzzzzzzzzzzzz");
   });
 
@@ -38,21 +51,56 @@ describe("Ids", () => {
     assert.strictEqual(hex(bytes), "01890a5dac967fffbfffffffffffffff");
   });
 
-  it("rejects suffixes that are not 26 lowercase Crockford characters", () => {
-    assert.isUndefined(Ids.unixMillisOf("81h455vb4pex5vsknk084sn02q"));
-    assert.isUndefined(Ids.unixMillisOf("01H455VB4PEX5VSKNK084SN02Q"));
-    assert.isUndefined(Ids.unixMillisOf("01h455vb4pex5vsknk084sn0iu"));
-    assert.isUndefined(Ids.unixMillisOf("01h455vb4pex5vsknk084sn02"));
+  it("reads a long ID or one of 6 to 12 lowercase Crockford digits, and nothing else", () => {
+    for (const suffix of ["01h455vb4pex5vsknk084sn02q", "k7m4t9", "0123456789ab", "zzzzzzzzzz"]) {
+      assert.isTrue(isUnitId(`unt_${suffix}`), suffix);
+      assert.isTrue(isAnyId(`unt_${suffix}`), suffix);
+    }
+    for (const suffix of [
+      "k7m4t",
+      "0123456789abc",
+      "K7M4T9",
+      "k7m4ti",
+      "k7m4tu",
+      "81h455vb4pex5vsknk084sn02q",
+      "01h455vb4pex5vsknk084sn02",
+    ]) {
+      assert.isFalse(isUnitId(`unt_${suffix}`), suffix);
+      assert.isFalse(isAnyId(`unt_${suffix}`), suffix);
+    }
   });
 
-  it.effect("makes prefixed IDs that carry the clock's time", () =>
+  it("keeps the installation's ID long: Docker labels tell installations apart by it", () => {
+    assert.isTrue(isInstallationId("ins_01h455vb4pex5vsknk084sn02q"));
+    assert.isFalse(isInstallationId("ins_k7m4t9"));
+  });
+
+  it.effect("makes entity IDs its readers accept", () =>
     Effect.gen(function* () {
-      yield* TestClock.setTime(1_763_800_000_000);
       const first = yield* Ids.make("org");
       const second = yield* Ids.make("org");
-      assert.match(first, /^org_[0-7][0-9a-hjkmnp-tv-z]{25}$/u);
+      assert.isTrue(isOrgId(first));
       assert.notStrictEqual(first, second);
-      assert.strictEqual(Ids.unixMillisOf(first), 1_763_800_000_000);
+    }),
+  );
+
+  it.effect("makes long random IDs for what lives outside the database", () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(1_763_800_000_000);
+      const backup = yield* Ids.random("sbk");
+      const installation = yield* Ids.random("ins");
+      assert.isTrue(isSystemBackupId(backup));
+      assert.isTrue(isInstallationId(installation));
+      assert.match(backup.slice("sbk_".length), LONG);
+      assert.strictEqual(millisOf(backup.slice("sbk_".length)), 1_763_800_000_000);
+    }),
+  );
+
+  it.effect("makes 8-digit nonces in the ID alphabet", () =>
+    Effect.gen(function* () {
+      const nonces = yield* Effect.forEach(Arr.range(1, 64), () => Ids.nonce, { concurrency: 1 });
+      for (const nonce of nonces) assert.match(nonce, /^[0-9a-hjkmnp-tv-z]{8}$/u);
+      assert.lengthOf(new Set(nonces), nonces.length);
     }),
   );
 
@@ -61,7 +109,7 @@ describe("Ids", () => {
       yield* TestClock.setTime(1_763_900_000_000);
       const ids: Array<string> = [];
       for (let index = 0; index < 256; index++) {
-        const id = yield* Ids.make("aud");
+        const id = yield* Ids.unprefixed();
         ids.push(id);
       }
       for (let index = 1; index < ids.length; index++) {
@@ -79,13 +127,14 @@ describe("Ids", () => {
       }
     }
 
-    const suffix = "01h455vb4pex5vsknk084sn02q";
     const schemas = Arr.filter(Record.values(Ids), Schema.isSchema);
     for (const prefix of Ids.prefixes) {
-      const accepting = Arr.filter(schemas, (schema) => Schema.is(schema)(`${prefix}_${suffix}`));
-      assert.lengthOf(accepting, 2, `${prefix}: its own schema and AnyId`);
+      const accepting = (suffix: string) =>
+        Arr.filter(schemas, (schema) => Schema.is(schema)(`${prefix}_${suffix}`)).length;
+      assert.strictEqual(accepting("01h455vb4pex5vsknk084sn02q"), 2, `${prefix}: own and AnyId`);
+      assert.strictEqual(accepting("k7m4t9"), prefix === "ins" ? 0 : 2, `${prefix}: short`);
     }
-    assert.isFalse(isAnyId(`nope_${suffix}`));
+    assert.isFalse(isAnyId("nope_01h455vb4pex5vsknk084sn02q"));
     assert.isFalse(isAnyId("org_short"));
   });
 
@@ -94,9 +143,9 @@ describe("Ids", () => {
       yield* TestClock.setTime(1_764_000_000_000);
       const first = yield* Ids.unprefixed();
       const second = yield* Ids.unprefixed();
-      assert.match(first, /^[0-7][0-9a-hjkmnp-tv-z]{25}$/u);
+      assert.match(first, LONG);
       assert.isTrue(first < second);
-      assert.strictEqual(Ids.unixMillisOf(first), 1_764_000_000_000);
+      assert.strictEqual(millisOf(first), 1_764_000_000_000);
     }),
   );
 
@@ -108,4 +157,24 @@ describe("Ids", () => {
       assert.isFalse(isUnitId("unt_nope"));
     }),
   );
+
+  it("links a long ID by its last ten digits and a short one by its whole suffix", () => {
+    assert.strictEqual(
+      linkCodeOf("unt_01h455vb4pex5vsknk084sn02q"),
+      "pex5vsknk084sn02q".slice(-10),
+    );
+    assert.strictEqual(linkCodeOf("unt_k7m4t9"), "k7m4t9");
+    assert.strictEqual(linkCodeOf("unt_0123456789ab"), "0123456789ab");
+  });
+
+  it("mints test IDs of 6 to 12 digits that never repeat and do not sort by count", () => {
+    const minted = Arr.map(Arr.range(0, 4095), shortSuffix);
+    assert.lengthOf(new Set(minted), minted.length);
+    for (const suffix of minted) assert.isTrue(isUnitId(`unt_${suffix}`), suffix);
+    assert.deepStrictEqual(
+      new Set(Arr.map(minted, (suffix) => suffix.length)),
+      new Set([6, 7, 8, 9, 10, 11, 12]),
+    );
+    assert.notDeepEqual(minted.toSorted(), minted);
+  });
 });

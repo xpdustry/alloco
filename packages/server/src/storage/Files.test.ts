@@ -1524,6 +1524,8 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       Effect.gen(function* () {
         const files = yield* TestFiles.settling;
         const host = yield* FakeHostControl;
+        // Days past the epoch: directory times are in seconds, and near 0 they pass for milliseconds.
+        yield* TestClock.adjust("3 days");
         const upload = yield* files.createUpload(admin, unit, "/data/stuck.bin", 10);
         const staging = `${VOLUMES}/.uploads/${upload.id}`;
         const swapped = Effect.andThen(host.removeEntry(staging), host.addSymlink(staging, "/etc"));
@@ -1531,8 +1533,11 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const refused = yield* TestAccess.refusal(files.abortUpload(admin, upload.id));
         assert.strictEqual(refused, "SymlinkRefused");
         const orphan = yield* Ids.make("upl");
+        // Its ID says nothing of its age: a short one from a counter, as the directory's own time.
+        const shortOrphan = "upl_k7m4t9";
         const stuckOrphan = yield* Ids.make("upl");
         yield* host.addDirectory(`${VOLUMES}/.uploads/${orphan}`);
+        yield* host.addDirectory(`${VOLUMES}/.uploads/${shortOrphan}`);
         yield* host.addDirectory(`${VOLUMES}/.uploads/${stuckOrphan}`);
         const stuckOrphanPath = `${VOLUMES}/.uploads/${stuckOrphan}`;
         yield* host.interceptOnce(
@@ -1550,7 +1555,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* TestClock.adjust("2 hours");
         // Day-old unrecorded orphan goes; stuck recorded upload, stuck orphan, and live upload stay.
         const firstPruned = yield* files.pruneExpiredUploads;
-        assert.deepStrictEqual(firstPruned, [orphan]);
+        assert.sameMembers([...firstPruned], [orphan, shortOrphan]);
         const remaining = yield* TestAccess.select`SELECT id FROM upload ORDER BY id`;
         assert.deepStrictEqual(
           remaining,

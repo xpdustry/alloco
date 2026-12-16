@@ -276,12 +276,26 @@ describe("short panel links", () => {
     }
   });
 
+  it("links a short ID by its whole suffix, of whatever length", () => {
+    for (const [full, href, kind, id] of [
+      [paths.home("org_k7m4t9"), "/o/k7m4t9", "org", "org_k7m4t9"],
+      [paths.project(org, "prj_0k7m4t9k7m"), "/projects/0k7m4t9k7m", "project", "prj_0k7m4t9k7m"],
+      [paths.server(org, "unt_k7m4t9k7m4t9"), "/servers/k7m4t9k7m4t9", "unit", "unt_k7m4t9k7m4t9"],
+    ] as const) {
+      expect(panelHref(full)).toBe(href);
+      const link = shortLink(href);
+      expect(link).toMatchObject({ kind, code: href.slice(href.lastIndexOf("/") + 1) });
+      const organisationId = kind === "org" ? id : org;
+      if (link !== null) expect(expandLink(link, { id, organisationId })).toBe(full);
+    }
+  });
+
   it("leaves unrelated paths, token grants and invalid codes alone", () => {
     for (const path of [
       "/",
       `/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power:write:${unit}`,
-      "/servers/012345678",
-      "/projects/01234567890",
+      "/servers/01234",
+      "/projects/0123456789abc",
       "/o/abcdilou01",
     ]) {
       expect(panelHref(path)).toBe(path);

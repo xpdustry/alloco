@@ -45,6 +45,7 @@ import {
   heldUpload,
   IMAGE,
   includeManagedFiles,
+  keyOf,
   leftOutByBackups,
   managedEula,
   MiB,
@@ -108,9 +109,13 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         sizeBytes: VOLUME_ARCHIVE.length,
       });
       assert.strictEqual(record.sha256, sha256Hex(VOLUME_ARCHIVE));
-      const stored = yield* Effect.promise(() =>
-        NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`),
+      const key = yield* keyOf(record.id);
+      // A random part: a rolled-back node, or another sharing the bucket, never reuses the key.
+      assert.match(
+        key,
+        new RegExp(`^${scene.volume.id}/${record.id}\\.[0-9a-z]{8}\\.tar\\.zst$`, "u"),
       );
+      const stored = yield* Effect.promise(() => NodeFSP.readFile(`${scene.backupsDir}/${key}`));
       assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
     }),
   );
@@ -1093,7 +1098,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         ),
       );
 
-      const archived = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
+      const archived = `${scene.backupsDir}/${yield* keyOf(record.id)}`;
       yield* Effect.promise(() => NodeFSP.rm(archived));
       yield* Effect.promise(() => NodeFSP.mkdir(`${archived}/stuck`, { recursive: true }));
       yield* expectValue(
@@ -1158,7 +1163,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
   it.effect("never tells a duplicate delete it succeeded while the archive stays", () =>
     onNode(function* (scene, backups) {
       const record = yield* takeBackup(scene);
-      const archived = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
+      const archived = `${scene.backupsDir}/${yield* keyOf(record.id)}`;
       yield* Effect.promise(() => NodeFSP.rm(archived));
       yield* Effect.promise(() => NodeFSP.mkdir(`${archived}/stuck`, { recursive: true }));
       const attempt = TestAccess.refusal(backups.delete(scene.admin, record.id));
@@ -1279,7 +1284,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const host = yield* FakeHostControl;
       const game = yield* server(scene, "paper", "game");
       const record = yield* takeBackup(scene);
-      const archive = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
+      const archive = `${scene.backupsDir}/${yield* keyOf(record.id)}`;
       const total = 200 * 1024 * MiB;
       const free = (bytes: number) =>
         Option.some({

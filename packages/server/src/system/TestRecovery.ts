@@ -65,7 +65,7 @@ export const seeded = Effect.gen(function* () {
   );
   const backupsDir = `${dataDir}/system-backups`;
   yield* fs.makeDirectory(backupsDir);
-  const backupId = yield* Ids.make("sbk");
+  const backupId = yield* Ids.random("sbk");
   yield* Offline.checkpoint(`${dataDir}/alloco.db`);
   yield* fs.copyFile(`${dataDir}/alloco.db`, `${backupsDir}/${backupId}.db`);
   const sha256 = yield* sha256Of(`${backupsDir}/${backupId}.db`);

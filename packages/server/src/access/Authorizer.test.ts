@@ -50,7 +50,7 @@ const updateNode = (principal: PrincipalLoader.Principal) =>
   );
 
 const restarts = Effect.map(
-  TestAccess.select`SELECT actor FROM history_entry WHERE verb = 'restarted' ORDER BY id`,
+  TestAccess.select`SELECT actor FROM history_entry WHERE verb = 'restarted' ORDER BY at, seq`,
   Arr.map(([actor]) => String(actor)),
 );
 

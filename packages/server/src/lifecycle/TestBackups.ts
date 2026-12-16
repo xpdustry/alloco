@@ -423,6 +423,12 @@ export const ran = <E, R>(
     ),
   );
 
+/** Where `backup`'s archive is stored, as its row records it. */
+export const keyOf = Effect.fn("keyOf")(function* (backup: Ids.BackupId) {
+  const [row] = yield* TestAccess.select`SELECT object_key FROM backup WHERE id = ${backup}`;
+  return String(row?.[0]);
+});
+
 export const recordsOf = (scene: Scene) =>
   Effect.flatMap(Backups, (backups) =>
     Effect.map(backups.list(scene.admin, scene.project.id), (seen) => seen.value),
@@ -450,7 +456,7 @@ export const encodeDestination = Schema.encodeEffect(
   Schema.fromJsonString(BackupTargets.StoredDestination),
 );
 
-export const backupRows = TestAccess.select`SELECT kind, state, sha256 IS NOT NULL FROM backup ORDER BY created_at, id`;
+export const backupRows = TestAccess.select`SELECT kind, state, sha256 IS NOT NULL FROM backup ORDER BY seq`;
 
 /** The backup and restore workers created so far, by job. */
 export const workerJobs = Effect.flatMap(FakeEngineControl, (control) =>

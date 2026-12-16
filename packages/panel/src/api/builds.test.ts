@@ -10,6 +10,7 @@ import {
   readLog,
   type LogSoFar,
 } from "./builds.ts";
+import { ProblemError } from "./problem.ts";
 
 const page = (seqs: ReadonlyArray<number>, extra: { reset?: boolean; done?: boolean } = {}) => ({
   entries: seqs.map((seq) => ({ seq, text: `line ${seq}` })),
@@ -70,6 +71,14 @@ describe("catching up on a long log", () => {
     expect(log.lines).toHaveLength(2_500);
     expect(logPollMs(log)).toBe(false);
     expect(logPollMs({ ...log, done: false })).toBe(1_000);
+  });
+
+  it("stops polling a log the node withholds, not one it was asked for too often", () => {
+    const log = { ...mergeLog(undefined, page([1])), done: false };
+    const answered = (status: number) => new ProblemError({ title: "No", status }, status);
+    expect(logPollMs(log, answered(404))).toBe(false);
+    expect(logPollMs(log, answered(429))).toBe(1_000);
+    expect(logPollMs(log, answered(503))).toBe(1_000);
   });
 
   it("stops after a cap per poll, and polls again soon while behind", async () => {

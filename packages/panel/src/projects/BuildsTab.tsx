@@ -1,5 +1,4 @@
 import {
-  type InfiniteData,
   type QueryClient,
   useInfiniteQuery,
   useQuery,
@@ -190,11 +189,9 @@ function BuildHistory({
 }
 
 /** Seeds `id`'s own read from its row, so its log outlasts the row leaving the loaded pages. */
-const seed = (
-  client: QueryClient,
-  data: InfiniteData<Schemas["BuildList"]> | undefined,
-  id: string,
-) => {
+const seed = (client: QueryClient, project: string, id: string) => {
+  // Read now, not as rendered: a build just started is in the cache before it is on screen.
+  const data = client.getQueryData(buildPagesQuery(project).queryKey);
   const row = buildsOf(data).find((build) => build.id === id);
   const cursor = data?.pages[0]?.cursor;
   if (row !== undefined && cursor !== undefined)
@@ -210,6 +207,8 @@ const useViewed = (viewing: string | null, list: ReadonlyArray<Build> | undefine
   const alone = useQuery({
     ...buildQuery(viewing ?? ""),
     enabled: viewing !== null && listed === undefined,
+    // Asked again as its row leaves, however fresh: only the node can say whether it is still there.
+    staleTime: 0,
   });
   const build = listed ?? (viewing === null ? undefined : alone.data?.build);
   return { build, gone: listed === undefined && alone.isError && withheld(alone.error) };
@@ -255,7 +254,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
   useActiveBuilds(project, list ?? []);
   const { build: shown, gone } = useViewed(viewing, list);
   const onLog = (id: string) => {
-    seed(client, builds.data, id);
+    seed(client, project, id);
     setViewing(id);
     setOpen(true);
   };

@@ -89,7 +89,7 @@ const TENANT_BUILT_INS = Arr.map(
   (role) => role.id,
 );
 
-/** Built-in roles in `Access.BUILT_IN_ROLES` order, then the home's own by ID. */
+/** Built-in roles in `Access.BUILT_IN_ROLES` order, then the home's own as they were made. */
 const BUILT_IN_FIRST = Order.mapInput(Order.Number, (row: { readonly id: Ids.RoleId }) => {
   const index = Arr.findFirstIndex(Access.BUILT_IN_ROLES, ({ id }) => id === row.id);
   return Option.getOrElse(index, () => Access.BUILT_IN_ROLES.length);
@@ -150,7 +150,7 @@ const fetch = Effect.fn("Roles.fetch")(function* (home: Home) {
     SELECT id, organisation_id, name, revision, ${sql.literal(PrincipalLoader.levelColumns("role"))}
     FROM role
     WHERE deleted_at IS NULL AND ${listedIn(sql, home)}
-    ORDER BY id
+    ORDER BY created_at, id
   `.pipe(Rows.all(RoleRow));
   const now = yield* Clock.currentTimeMillis;
   const held = yield* heldRoles(now);

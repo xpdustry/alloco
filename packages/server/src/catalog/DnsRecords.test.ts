@@ -14,7 +14,7 @@ import { EventBus } from "#events/EventBus.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
-import { ReadDb } from "#store/ReadDb.ts";
+import { installationId, ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { DnsRecords } from "./DnsRecords.ts";
@@ -149,16 +149,17 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         ]);
         const rows = yield* tracked;
         const created = yield* zone;
+        const installation = yield* installationId;
         assert.deepStrictEqual(
           Arr.sort(
             Arr.map(created, (record) => String(record.comment)),
             Order.String,
           ),
           Arr.sort(
-            Arr.map(rows, ([row]) => `alloco ${String(row)}`),
+            Arr.map(rows, ([row]) => `alloco ${installation} ${String(row)}`),
             Order.String,
           ),
-          "every record names the row that tracks it",
+          "every record names the node and the row that tracks it",
         );
         const listedDomains = yield* domains.list(scene.admin, web.unit.id);
         const [listed] = listedDomains.value;
@@ -721,6 +722,43 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
+      "adopts a record its row made before the marker named the node, and no other node's",
+      onNode(function* (scene) {
+        const fake = yield* control;
+        const integration = yield* cloudflare(scene);
+        const game = yield* gameUnit(scene);
+        yield* fake.failNext("createRecord");
+        yield* direct(scene, game, "play.example.com", integration.id);
+        yield* reconcile;
+        const row = String((yield* tracked)[0]?.[0]);
+        const record = (comment: string) =>
+          fake.seed("example.com", {
+            type: "A",
+            name: "play.example.com",
+            content: NODE_IP,
+            proxied: false,
+            comment,
+          });
+        // Another node on the zone whose counter made the same row ID.
+        const theirs = yield* record(`alloco ins_${"1".repeat(26)} ${row}`);
+        yield* reconcile;
+        const [refused] = yield* listOf(scene, game.unit.id);
+        assert.strictEqual(refused?.dns?.state, "conflict");
+        yield* fake.drop(theirs);
+        const ours = yield* record(`alloco ${row}`);
+        yield* reconcile;
+        assert.deepStrictEqual(
+          Arr.map(yield* tracked, ([, adopted]) => adopted),
+          [ours],
+        );
+        const writes = yield* fake.writes;
+        assert.isFalse(writes.some((write) => write.startsWith("createRecord")));
+        const [listed] = yield* listOf(scene, game.unit.id);
+        assert.strictEqual(listed?.dns?.state, "synced");
+      }),
+    );
+
+    it.effect(
       "stores the id of a record it adopts before changing it",
       onNode(function* (scene) {
         const domains = yield* Domains;
@@ -963,6 +1001,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         const game = yield* gameUnit(scene, scene.org, true);
         const http = game.http ?? assert.fail("the game unit has an HTTP port");
         yield* direct(scene, game, "play.example.com", integration.id);
+        // Domains list in the order they were claimed.
+        yield* TestClock.adjust("1 millis");
         const { domain: zone } = yield* domains.claim(scene.admin, game.unit.id, {
           portId: http.id,
           hostname: "*.example.com",
@@ -971,6 +1011,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         TestCatalog.pointHere(scene, zone);
         const active = yield* domains.checkDns(zone.id);
         assert.strictEqual(active, "active");
+        yield* TestClock.adjust("1 millis");
         yield* direct(scene, game, "mc.example.com", integration.id);
         const held = yield* listOf(scene, game.unit.id);
         assert.deepStrictEqual(

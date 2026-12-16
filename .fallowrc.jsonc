@@ -23,6 +23,8 @@
     "packages/server/src/app/docker-labs/CheckoutImages.ts",
     "vitest.docker.config.ts",
     "vitest.recipes.config.ts",
+    // Vitest setup under `ALLOCO_TEST_IDS=short`, named in vitest.config.ts only then.
+    "packages/contract/src/TestIdsSetup.ts",
     // `pnpm screenshots`: the README's screenshots, shot on the showcase fake node.
     "marketing/screenshots.ts",
   ],
