@@ -36,6 +36,13 @@ const RESERVE_MAX = 8 * Bytes.GiB;
 export const reserveOf = (totalBytes: number) =>
   Math.min(RESERVE_MAX, Math.max(RESERVE_MIN, Math.ceil(totalBytes * RESERVE_SHARE)));
 
+/**
+ * The node's one rule for a low disk, shared by Node Health and `alloco recover doctor`: less is
+ * free than the reserve, so alloco refuses its own backups and uploads there.
+ */
+export const belowReserve = (storage: Pick<Storage, "availableBytes" | "totalBytes">) =>
+  storage.availableBytes < reserveOf(storage.totalBytes);
+
 export const uploadsRootOf = (volumesDir: string) => `${volumesDir}/.uploads`;
 
 export class NoDiskRoom extends Schema.TaggedError<NoDiskRoom>()("NoDiskRoom", {

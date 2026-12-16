@@ -15,6 +15,7 @@ import { ImageId } from "#engine/SelfContainers.ts";
 import { HostFsError, QuotaUnavailable } from "#host/Errors.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
+import { storageHeadroom } from "#lifecycle/NodeProbe.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Offline from "#store/Offline.ts";
 import * as Preflight from "#store/Preflight.ts";
@@ -742,6 +743,45 @@ describe("recover doctor", () => {
         report.problems[0]?.fix,
         `Free up space on this filesystem (df -h ${dataDir}).`,
       );
+    }).pipe(Effect.scoped, Effect.provide(platform)),
+  );
+
+  it.effect("calls a disk low where Node Health does: under the host reserve", () =>
+    Effect.gen(function* () {
+      const { dataDir, backupsDir } = yield* seeded;
+      const host = yield* Host;
+      const GiB = 1024 ** 3;
+      // 200 GiB holds back 8 GiB for the host.
+      const storage = (availableBytes: number) => ({
+        device: "/",
+        availableBytes,
+        totalBytes: 200 * GiB,
+        blockBytes: 4096,
+        availableFiles: 1000,
+        totalFiles: 1000,
+      });
+      const lines = yield* Effect.forEach(
+        [GiB, 8 * GiB - 1, 8 * GiB, 30 * GiB],
+        (free) =>
+          Effect.gen(function* () {
+            const report = yield* Doctor.examine({ dataDir, backupsDir }).pipe(
+              Effect.provideService(
+                Host,
+                Host.of({ ...host, storageOf: () => Effect.succeed(storage(free)) }),
+              ),
+            );
+            const doctor = report.problems.some((problem) => problem.code === "disk-full");
+            const health = storageHeadroom({ storageHeadroom: storage(free) }).status;
+            return [doctor, health === "degraded"];
+          }),
+        { concurrency: 1 },
+      );
+      assert.deepStrictEqual(lines, [
+        [true, true],
+        [true, true],
+        [false, false],
+        [false, false],
+      ]);
     }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 

@@ -6,6 +6,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import * as TestAccess from "#access/TestAccess.ts";
+import { Variables } from "#catalog/Variables.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import { containerGid, containerUid } from "#host/Ownership.ts";
@@ -33,6 +34,42 @@ layer(TestStore.platform, { buildPerTest: true })("Managed files rules", (it) =>
         const kept = yield* host.entry(`${directory}/ops.json`);
         assert.deepInclude(kept, { type: "file" });
       }),
+    ),
+  );
+
+  it.effect("leaves a file it never wrote alone when a refused secret render is dropped", () =>
+    onNode(
+      ({ admin, unit, volume, directory }) =>
+        Effect.gen(function* () {
+          const files = yield* ManagedFiles;
+          const host = yield* FakeHostControl;
+          const usage = (bytesUsed: number) =>
+            Effect.andThen(
+              host.setUsage(directory, { bytesUsed, inodesUsed: 1 }),
+              Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory)),
+            );
+          yield* (yield* Variables).edit(admin, { kind: "unit", id: unit }, [
+            { op: "set", key: "PASS", kind: "secret", value: "s3" },
+          ]);
+          yield* host.addFile(`${directory}/mine.conf`, new TextEncoder().encode("mine"));
+          const made = yield* files.create(admin, unit, {
+            target: "/data/mine.conf",
+            content: "pass={{PASS}}\n",
+            templated: true,
+          });
+          // The volume is full: the first render is refused before it touches the file.
+          yield* usage(volume.capBytes);
+          const refused = yield* TestAccess.refusal(files.writeIntoVolumes(unit, INPUTS));
+          assert.strictEqual(refused, "FilesOverDiskLimit");
+          yield* usage(0);
+          yield* files.delete(admin, unit, made.id);
+          const kept = yield* host.entry(`${directory}/mine.conf`);
+          assert.strictEqual(
+            kept?.type === "file" ? new TextDecoder().decode(kept.content) : kept?.type,
+            "mine",
+          );
+        }),
+      { softQuota: true },
     ),
   );
 

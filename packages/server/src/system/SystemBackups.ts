@@ -25,7 +25,7 @@ import type { Destination } from "#backup-store/Destination.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
-import { type StoreFailure, NotFound } from "#store/Errors.ts";
+import { Conflict, type StoreFailure, NotFound } from "#store/Errors.ts";
 import * as Preflight from "#store/Preflight.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
@@ -55,13 +55,13 @@ interface Shape {
   /** Creates a manual backup retained until explicitly deleted. */
   readonly create: (
     principal: Principal,
-  ) => Effect.Effect<System.SystemBackup, RunFailure | Failure>;
+  ) => Effect.Effect<System.SystemBackup, RunFailure | Failure | Conflict>;
   readonly remove: (
     principal: Principal,
     id: Ids.SystemBackupId,
   ) => Effect.Effect<void, RunFailure | NotFound | Failure>;
   /** Takes a scheduled backup and prunes older scheduled backups beyond `keepScheduled`. */
-  readonly runScheduled: Effect.Effect<System.SystemBackup, Failure>;
+  readonly runScheduled: Effect.Effect<System.SystemBackup, Failure | Conflict>;
   /**
    * Forks the backup scheduler for the scope, running whenever the newest scheduled backup is
    * older than `every` (or immediately if none exists) and retrying failures after `retryAfter`.
@@ -87,15 +87,12 @@ const DEFAULT_RETRY = Duration.hours(1);
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 /**
  * Wraps a backup failure with an operator-safe `detail` and keeps the raw error as `cause` for
- * server logs. Disk-space messages are already written for operators; host filesystem and store
- * errors stay in the log so raw host paths do not leak in API responses.
+ * server logs. Host filesystem and store errors stay in the log so raw host paths do not leak in
+ * API responses.
  */
-const failed = (error: { readonly _tag: string; readonly message?: string }) =>
+const failed = (error: { readonly _tag: string }) =>
   SystemBackupFailed.make({
-    detail:
-      error._tag === "NoDiskRoom" && error.message !== undefined && error.message !== ""
-        ? error.message
-        : "The system backup could not be completed. Check the node logs for details.",
+    detail: "The system backup could not be completed. Check the node logs for details.",
     cause: error,
   });
 
@@ -207,7 +204,14 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
         { path: scratchDir, bytes },
         { path: destination.root, bytes },
       ])
-      .pipe(Effect.mapError(failed));
+      .pipe(
+        Effect.catchTags({
+          // Refused like every other write the disk has no room for.
+          NoDiskRoom: (refusal) =>
+            Conflict.make({ code: "node_disk_full", detail: refusal.message }),
+          HostFsError: (error) => Effect.fail(failed(error)),
+        }),
+      );
     const written = yield* Effect.acquireUseRelease(
       writeDb.backup(scratch),
       () =>
@@ -277,7 +281,24 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     return yield* taking.withPermit(
       Effect.gen(function* () {
         const proof = yield* authorizer.authorize(principal, "systemBackup.create", {});
-        const manifest = yield* take("manual");
+        // The scheduled loop logs its own failures; a person's would only reach their answer.
+        const manifest = yield* take("manual").pipe(
+          Effect.tapError((error) =>
+            logger.emit(
+              "system.backup.failed",
+              {
+                kind: "manual",
+                reason: error._tag,
+                detail: error.message,
+                cause:
+                  error._tag === "SystemBackupFailed" && error.cause instanceof Error
+                    ? error.cause.message
+                    : null,
+              },
+              "warn",
+            ),
+          ),
+        );
         return yield* authorizer.record(
           proof,
           Effect.fn("SystemBackups.recordCreate")(function* (proof) {

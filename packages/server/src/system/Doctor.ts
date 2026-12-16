@@ -3,6 +3,7 @@
  * with offline lock, update, backup, volume, and disk checks.
  */
 import { FileMode } from "@alloco/contract";
+import { Bytes } from "@alloco/contract/pure";
 import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -13,6 +14,7 @@ import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
 
 import { Host } from "#host/Host.ts";
+import { belowReserve, reserveOf } from "#storage/DiskRoom.ts";
 import * as Preflight from "#store/Preflight.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
@@ -175,20 +177,17 @@ const updateState = Effect.fn("Doctor.updateState")(function* (dataDir: string) 
   );
 });
 
-/**
- * Minimum unprivileged free space (as reported by `statfs`, excluding the root reserve) required
- * so the store, its WAL, and a backup copy fit safely.
- */
-const LOW_SPACE_BYTES = 256 * 1024 * 1024;
 const MiB = 1024 * 1024;
 
+/** Node Health's rule for a low disk (`belowReserve`), so the two never disagree. */
 const diskState = Effect.fn("Doctor.diskState")(function* (dataDir: string) {
   const host = yield* Host;
   const storage = yield* Effect.option(host.storageOf(dataDir));
-  if (Option.isNone(storage) || storage.value.availableBytes >= LOW_SPACE_BYTES) return [];
+  if (Option.isNone(storage) || !belowReserve(storage.value)) return [];
+  const reserve = Bytes.format(reserveOf(storage.value.totalBytes));
   const problem: Problem = {
     code: "disk-full",
-    what: `The filesystem for ${dataDir} has ${Math.floor(storage.value.availableBytes / MiB)} MiB free. Server and database writes may fail.`,
+    what: `The filesystem for ${dataDir} has ${Math.floor(storage.value.availableBytes / MiB)} MiB free, less than the ${reserve} kept for the host. alloco refuses backups and uploads on this filesystem, and writes may fail as it fills.`,
     fix: `Free up space on this filesystem (df -h ${dataDir}).`,
   };
   return [problem];

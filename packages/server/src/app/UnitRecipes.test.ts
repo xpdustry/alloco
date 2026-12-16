@@ -27,6 +27,7 @@ import * as TestStore from "#store/TestStore.ts";
 import {
   booted,
   created,
+  done,
   edited,
   IMAGE,
   type Node,
@@ -34,7 +35,9 @@ import {
   recipeRun,
   setUp,
   theGame,
+  recipeOf,
   unitOf,
+  volumeIn,
 } from "./TestNode.ts";
 
 const RICH = `
@@ -94,6 +97,28 @@ const TYPED = RICH.replace(
   PVP: { type: boolean }
 `,
 );
+
+/** A recipe whose game also mounts `extra`, read-only. */
+const TWO_VOLUMES = `
+slug: two
+name: Two
+runtime:
+  image: ${IMAGE}
+  user: { uid: 1000, gid: 1000 }
+  cmd: ["java", "-jar", "paper.jar"]
+  workingDir: /data
+volumes:
+  - name: world
+    target: /data
+  - name: extra
+    target: /extra
+install:
+  - name: Download
+    shell: { script: "echo installing" }
+update:
+  - name: Upgrade
+    shell: { script: "echo updating" }
+`;
 
 const decodeRecipe = as(Catalog.Recipe);
 
@@ -638,6 +663,107 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         assert.include(reinstall.detail, "read-only");
       }),
     ),
+  );
+
+  it.effect("leaves running a server that writes a volume its recipe only reads", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const game = yield* created(node, {
+          name: "paper",
+          kind: "game",
+          recipeRevisionId: node.revision,
+          mounts: [{ volumeId: node.volume.id, target: "/data", readOnly: true }],
+        });
+        const web = yield* created(node, {
+          name: "web",
+          kind: "app",
+          process: { image: IMAGE, user: { uid: 1000, gid: 1000 } },
+          mounts: [{ volumeId: node.volume.id, target: "/srv" }],
+          start: true,
+        });
+        const runs = TestAccess.select`SELECT count(*) FROM run WHERE unit_id = ${web.id}`;
+        const before = yield* runs;
+        assert.deepStrictEqual(before, [[1]]);
+        // Its installer mounts the volume read-only, so `web` is no writer it must stop.
+        const update = yield* recipeRun(node, game.id, "update");
+        yield* done(update);
+        const after = yield* runs;
+        assert.deepStrictEqual(after, [[1]], "never stopped, so never started again");
+        const now = yield* unitOf(node, web.id);
+        assert.strictEqual(now.observedState, "running");
+      }),
+    ),
+  );
+
+  it.effect("leaves running a server that writes only the volume its recipe reads", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const extra = yield* volumeIn(node, node.project.id, "extra");
+        const revision = yield* recipeOf(node, { slug: "two", name: "Two", yaml: TWO_VOLUMES });
+        const game = yield* created(node, {
+          name: "paper",
+          kind: "game",
+          recipeRevisionId: revision,
+          mounts: [
+            { volumeId: node.volume.id, target: "/data" },
+            { volumeId: extra.id, target: "/extra", readOnly: true },
+          ],
+        });
+        // It writes `extra`, which the recipe only reads, and only reads `world`: it is none of
+        // the run's writers, so nothing locked it.
+        const web = yield* created(node, {
+          name: "web",
+          kind: "app",
+          process: { image: IMAGE, user: { uid: 1000, gid: 1000 } },
+          mounts: [
+            { volumeId: node.volume.id, target: "/srv", readOnly: true },
+            { volumeId: extra.id, target: "/files" },
+          ],
+          start: true,
+        });
+        const runs = TestAccess.select`SELECT count(*) FROM run WHERE unit_id = ${web.id}`;
+        const update = yield* recipeRun(node, game.id, "update");
+        yield* done(update);
+        const after = yield* runs;
+        assert.deepStrictEqual(after, [[1]], "never stopped, so never started again");
+      }),
+    ),
+  );
+
+  it.effect(
+    "leaves running a server that only reads its volume through an update's safety copy",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const game = yield* created(node, {
+            name: "paper",
+            kind: "game",
+            recipeRevisionId: node.revision,
+            mounts: [{ volumeId: node.volume.id, target: "/data" }],
+          });
+          const reader = yield* created(node, {
+            name: "reader",
+            kind: "app",
+            process: { image: IMAGE, user: { uid: 1000, gid: 1000 } },
+            mounts: [{ volumeId: node.volume.id, target: "/srv", readOnly: true }],
+            start: true,
+          });
+          const runs = TestAccess.select`SELECT count(*) FROM run WHERE unit_id = ${reader.id}`;
+          // The update locked, and may restart, only the volume's writers: a reader is none.
+          const update = yield* recipeRun(node, game.id, "update");
+          yield* done(update);
+          const after = yield* runs;
+          assert.deepStrictEqual(after, [[1]], "never stopped, so never started again");
+          const now = yield* unitOf(node, reader.id);
+          assert.strictEqual(now.observedState, "running");
+          // Nor paused for the copy: the game is the only writer, and a game is stopped instead.
+          const calls = yield* (yield* FakeEngine.FakeEngineControl).calls;
+          assert.notInclude(calls, "pause container");
+        }),
+      ),
   );
 
   it.effect("passes unit process tmpfs through to the container and refuses duplicates", () =>

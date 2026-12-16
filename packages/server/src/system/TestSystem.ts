@@ -1,11 +1,15 @@
 import * as Effect from "effect/Effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
 import * as LogFile from "#host/LogFile.ts";
+import { reserveOf } from "#storage/DiskRoom.ts";
+import { WriteDb } from "#store/WriteDb.ts";
 
 import type * as Manifest from "./Manifest.ts";
 import * as NodeBuild from "./NodeBuild.ts";
@@ -35,6 +39,23 @@ const answering = (body: string, init: ResponseInit) =>
       ),
     ),
   );
+
+/** Leaves `bytes` usable past the host's reserve on the 200 GiB filesystem holding `alloco.db`. */
+export const leaveRoom = Effect.fn("TestSystem.leaveRoom")(function* (bytes: number) {
+  const host = yield* FakeHostControl;
+  const writeDb = yield* WriteDb;
+  const total = 200 * 1024 ** 3;
+  yield* host.setStorage(
+    writeDb.filename.slice(0, writeDb.filename.lastIndexOf("/")),
+    Option.some({
+      availableBytes: reserveOf(total) + bytes,
+      totalBytes: total,
+      blockBytes: 4096,
+      availableFiles: 10_000,
+      totalFiles: 13_000_000,
+    }),
+  );
+});
 
 /** A release feed answering every request with `body` (by default a 200 JSON answer). */
 export const feed = (body: string, init: ResponseInit = {}) =>

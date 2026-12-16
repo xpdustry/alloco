@@ -376,7 +376,8 @@ const make = Effect.gen(function* () {
     const token = Redacted.isRedacted(check.token)
       ? check.token
       : yield* Effect.orDie(secrets.decryptVersion(check.token));
-    const needs = `The token needs Zone:Read and DNS:Edit on ${check.zone}.`;
+    // Only reads are checked: no write-free way to ask Cloudflare for DNS:Edit is documented.
+    const needs = `Saving checks that the token can read ${check.zone} and its DNS records. Publishing them also needs DNS:Edit.`;
     const at = yield* Clock.currentTimeMillis;
     const seen = yield* Effect.flatMap(cloudflare.readZone(token, check.zone), (found) =>
       Effect.as(cloudflare.listRecords(token, found.id, check.zone), found.status),

@@ -37,6 +37,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 
 import * as BackupSteps from "./BackupSteps.ts";
+import { EngineWatcher } from "./EngineWatcher.ts";
 import {
   backupRows,
   excludedBy,
@@ -64,6 +65,7 @@ import {
 } from "./TestBackups.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
+import { awaitActivity } from "./TestLifecycleHarness.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
 
 /**
@@ -188,6 +190,30 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     }),
   );
 
+  it.effect("never restarts a crashed server's own container onto a volume lost under it", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const activity = yield* supervisor.activity;
+      const engine = yield* Engine;
+      const control = yield* FakeEngineControl;
+      const paper = yield* server(scene, "paper", "game");
+      const container = yield* TestLifecycle.containerOf(paper);
+      const [found] = yield* engine.listVolumes({ [Label.volume]: scene.volume.id });
+      if (found === undefined) return assert.fail("the volume has no engine volume");
+      // Its name now holds a volume that is not this one; the crash restart reuses the container.
+      yield* control.plantForeignVolume(found.name, {});
+      yield* control.exit(container, { exitCode: 1 });
+      yield* TestClock.adjust("1 minute");
+      const ended = yield* awaitActivity(
+        activity,
+        (entry) => entry._tag === "restartFailed" || entry._tag === "restarted",
+      );
+      assert.include(ended._tag === "restartFailed" ? ended.reason : ended._tag, "is lost");
+      const after = yield* engine.inspectContainer(container);
+      assert.isFalse(after.state.running);
+    }),
+  );
+
   it.effect("never backs up, restores or starts on a lost engine volume, nor makes it again", () =>
     onNode(function* (scene, backups) {
       const done = yield* ran(backups.backup(scene.admin, scene.volume.id));
@@ -252,9 +278,10 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     }),
   );
 
-  it.effect("keeps a paused writer paused through reconciler passes during the copy (B17)", () =>
+  it.effect("keeps a paused writer paused through every pass during the copy (B17)", () =>
     onNode(function* (scene, backups) {
       const supervisor = yield* UnitReconciler;
+      const watcher = yield* EngineWatcher;
       const app = yield* server(scene, "web", "app");
       yield* Ref.set(scene.script.watched, [app]);
       const context = yield* Effect.context<ReadDb | Engine>();
@@ -275,13 +302,24 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             supervisor.wake(app),
             supervisor.reconcile(app),
             look,
+            // The node's own pass, due every 30 s: it wakes every server.
+            TestClock.adjust("30 seconds"),
+            watcher.reconcile,
+            supervisor.reconcile(app),
+            look,
           ],
           { concurrency: 1, discard: true },
         ),
       );
       const operation = yield* ran(backups.backup(scene.admin, scene.volume.id));
       assert.strictEqual(operation.state, "done", operation.error ?? "");
-      yield* expectValue(Ref.get(during), [["paused"], ["paused"], ["paused"], ["paused"]]);
+      yield* expectValue(Ref.get(during), [
+        ["paused"],
+        ["paused"],
+        ["paused"],
+        ["paused"],
+        ["paused"],
+      ]);
       yield* expectValue(statesOf([app]), ["running"]);
     }),
   );

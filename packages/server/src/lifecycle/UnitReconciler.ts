@@ -47,7 +47,7 @@ import {
   ContainerId,
   type EngineEvent,
 } from "#engine/Objects.ts";
-import { inspectUnitContainer, nameHolder, straysOf } from "#engine/UnitContainer.ts";
+import { inspectUnitContainer, straysOf } from "#engine/UnitContainer.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
 import * as KeyedLock from "#locks/KeyedLock.ts";
@@ -173,7 +173,10 @@ interface Strays {
 }
 
 interface Shape {
-  /** Loads the SQLite state and starts watching the engine; later calls only re-watch if needed. */
+  /**
+   * Loads the SQLite state and starts watching the engine; later calls only re-watch if needed.
+   * Every call wakes every unit it knows: the node's periodic pass relies on it.
+   */
   readonly boot: Effect.Effect<void, StoreFailure>;
   /**
    * `power.start`: marks the unit wanted running and admits it; it starts in the background.
@@ -266,9 +269,9 @@ interface Shape {
    */
   readonly wake: (unitId: Ids.UnitId) => Effect.Effect<void>;
   /**
-   * The scheduled cheap check: lists the engine's containers once and runs a pass only for units
-   * whose container no longer matches their view, and for those waiting to start, whose wait
-   * depends on other units. Nearly free when nothing changed.
+   * The scheduled light check: refreshes the views, lists the engine's containers once for strays,
+   * and wakes the servers the refresh found. The `boot` before it wakes every other one, so a
+   * missed event or wake waits one pass at most.
    */
   readonly sweep: Effect.Effect<void>;
   /** Hands out the free start slots again: the node's limit on automatic starts changed. */
@@ -1453,15 +1456,16 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     unitLocks.withKey(
       unitId,
       Effect.gen(function* () {
-        const holder = yield* readDb.read(Holds.holderOf(unitId));
-        if (holder !== by.operationId) {
-          if (holder !== null) {
+        // An operation pauses only a unit it locked, as `stopFor` stops only those.
+        const locker = yield* readDb.read(Holds.lockerOf(unitId));
+        if (locker !== by.operationId) {
+          if (locker !== null) {
             return yield* OperationBusy.make({
               locks: [Locks.unitLock(unitId)],
-              operations: [holder],
+              operations: [locker],
             });
           }
-          return yield* Effect.die(`${by.operationId} pauses ${unitId} without holding it`);
+          return yield* Effect.die(`${by.operationId} pauses ${unitId} without its lock`);
         }
         const found = yield* containerNow(unitId);
         if (found !== null && found.state.running && !found.state.paused) {
@@ -1526,6 +1530,13 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     quiesced(
       unitId,
       Effect.gen(function* () {
+        // An operation stops only a unit it locked, and was so allowed to restart.
+        if (by.operationId !== null) {
+          const locker = yield* readDb.read(Holds.lockerOf(unitId));
+          if (locker !== by.operationId) {
+            return yield* Effect.die(`${by.operationId} stops ${unitId} without its lock`);
+          }
+        }
         const containerId = yield* runningContainer(unitId);
         yield* authorizer.runSystem("stop", "power.stop", { unit: unitId }, () =>
           prepareStop(unitId, {
@@ -1779,27 +1790,15 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     );
   });
 
-  /** Whether the listed container no longer matches the unit's view (an event was missed). */
-  const stale = (view: UnitView, listed: ReadonlyArray<ContainerSummary>): boolean => {
-    const holder = Option.getOrNull(nameHolder(engine.installation, view.unitId, listed));
-    const runs = holder !== null && holder.state === "running";
-    return runs !== (view.run !== null) || (holder?.id ?? null) !== view.containerId;
-  };
-
   const sweep: Shape["sweep"] = Effect.gen(function* () {
+    const known = new Set((yield* SubscriptionRef.get(views)).keys());
     yield* refreshAll.pipe(Effect.ignore);
-    const listed = yield* listServers;
+    yield* listServers;
+    // The `boot` before this woke every server it knew: wake those the refresh found since.
     const current = yield* SubscriptionRef.get(views);
     yield* Effect.forEach(
-      current.values(),
-      (view) =>
-        listed === null ||
-        stale(view, listed) ||
-        !wakes.has(view.unitId) ||
-        // What a waiting unit waits for is not its own: an edit of its start order wakes nothing.
-        view.state === "waiting"
-          ? wake(view.unitId)
-          : Effect.void,
+      Arr.filter(Array.from(current.keys()), (unitId) => !known.has(unitId)),
+      wake,
       { concurrency: 1, discard: true },
     );
   });

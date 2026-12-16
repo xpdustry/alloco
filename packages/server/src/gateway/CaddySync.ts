@@ -368,6 +368,8 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
   const forced = yield* Ref.make(false);
   const served = yield* Ref.make<ReadonlyArray<string>>([]);
   const lastRead = yield* Ref.make<Option.Option<string | null>>(Option.none());
+  /** The running config has no marker, and the log said so since this installation's last landed. */
+  const toldUnproven = yield* Ref.make(false);
   const releaseAad = {
     table: "installation",
     rowId: installation,
@@ -855,7 +857,11 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     const settle = (tried: Tried): Effect.Effect<Outcome> => {
       switch (tried._tag) {
         case "synced":
-          return Effect.as(recordSynced(tried.pushed), tried.pushed ? "applied" : "unchanged");
+          return recordSynced(tried.pushed).pipe(
+            // What runs now is this installation's: the next unmarked config is news.
+            Effect.andThen(Ref.set(toldUnproven, false)),
+            Effect.as(tried.pushed ? "applied" : "unchanged"),
+          );
         case "skipped":
           return Effect.as(recordRefusalStands(tried.detail, tried.at), "rejected");
         case "rejected":
@@ -868,8 +874,16 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       yield* settled(wanted, waiting);
       return yield* fail(before.failure);
     }
-    const read = yield* Ref.get(lastRead);
-    const owner = Identity.whose(installation, { config: Option.getOrElse(read, () => null) });
+    const read = yield* Effect.map(Ref.get(lastRead), Option.getOrNull);
+    const owner = Identity.whose(installation, { config: read });
+    // A config no marker proves this installation's is configured over, as an empty one is: say
+    // what was seen, once, since it may be somebody's.
+    const unproven = owner.kind === "unproven" && read !== null;
+    if (unproven && !(yield* Ref.getAndSet(toldUnproven, true))) {
+      yield* Effect.logWarning("running gateway config has no installation marker", {
+        adminSocket: options.adminSocket,
+      });
+    }
     if (owner.kind === "foreign") {
       yield* settled(wanted, waiting);
       yield* recordError(

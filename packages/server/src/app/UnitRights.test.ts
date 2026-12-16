@@ -477,6 +477,73 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
     ),
   );
 
+  it.effect("refuses a recipe server when a writer it did not lock appears before its commit", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const changes = yield* UnitChanges;
+        const web = created(node, {
+          name: "web",
+          kind: "app",
+          process: { image: IMAGE, user: { uid: 1000, gid: 1000 } },
+          mounts: [{ volumeId: node.volume.id, target: "/srv" }],
+          start: true,
+        }).pipe(Effect.orDie);
+        const context = yield* Effect.context<Effect.Services<typeof web>>();
+        // Its install would stop every writer of the volume, so one that starts meanwhile is news.
+        const create = yield* Effect.flip(
+          changes.create(
+            node.admin,
+            node.project.id,
+            {
+              name: "paper",
+              kind: "game",
+              recipeRevisionId: node.revision,
+              mounts: [{ volumeId: node.volume.id, target: "/data" }],
+            },
+            () => Effect.asVoid(Effect.provideContext(web, context)),
+          ),
+        );
+        assert.strictEqual(create._tag, "Invalid");
+        assert.include(create.message, "Another server started writing to these volumes");
+      }),
+    ),
+  );
+
+  it.effect("refuses a recipe update when a writer it did not lock joins one it did", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const changes = yield* UnitChanges;
+        const game = yield* created(node, {
+          name: "paper",
+          kind: "game",
+          recipeRevisionId: node.revision,
+          mounts: [{ volumeId: node.volume.id, target: "/data" }],
+        });
+        const writer = (name: string) =>
+          created(node, {
+            name,
+            kind: "app",
+            process: { image: IMAGE, user: { uid: 1000, gid: 1000 } },
+            mounts: [{ volumeId: node.volume.id, target: "/srv" }],
+            start: true,
+          }).pipe(Effect.orDie);
+        // The update locks `web`; `api` starts writing after it read the volume's writers.
+        yield* writer("web");
+        const api = writer("api");
+        const context = yield* Effect.context<Effect.Services<typeof api>>();
+        const update = yield* Effect.flip(
+          changes.runRecipe(node.admin, game.id, "update", () =>
+            Effect.asVoid(Effect.provideContext(api, context)),
+          ),
+        );
+        assert.strictEqual(update._tag, "Invalid");
+        assert.include(update.message, "Another server started writing to these volumes");
+      }),
+    ),
+  );
+
   it.effect("refuses a recipe the policy dropped between the request and its commit", () => {
     let flip: Effect.Effect<void> = Effect.void;
     let armed = false;

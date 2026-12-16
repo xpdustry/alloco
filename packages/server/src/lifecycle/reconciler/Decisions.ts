@@ -699,12 +699,15 @@ const TABLE: { readonly [R in Exclude<Row, "start">]: (pass: Pass) => Plan | nul
           state: changed(pass.rows, "stopping", pass.rows.intent.reason),
           action: { _tag: "stop", containerId: pass.running.containerId },
         }),
+  // A unit still wanted running (a restart the node died in) starts on the next pass, not the
+  // next sweep.
   stopEnded: (pass) =>
     pass.rows.intent === null
       ? null
       : plan(pass, "stopEnded", {
           state: changed(pass.rows, "stopped", pass.rows.intent.reason),
           closeIntent: true,
+          wakeAt: pass.rows.wanted === "running" ? pass.now.mono : null,
         }),
   held: (pass) => {
     if (!pass.rows.held) return null;

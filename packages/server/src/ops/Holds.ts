@@ -1,6 +1,7 @@
 /**
  * Tracks which operation holds a unit: either via a `unit:` lock or via an unfinished step's
- * `writer_states_json` (Files jobs pause writers under a volume lock alone). While held, only that
+ * `writer_states_json`. Operations that stop or pause writers lock them as well; the journal still
+ * holds a writer a step stopped without its lock, as older recipe runs did. While held, only that
  * operation may start, stop, or unpause the unit.
  */
 import { Ids } from "@alloco/contract";
@@ -15,6 +16,15 @@ import { unitLock } from "./Locks.ts";
 
 const HolderRow = Schema.Struct({ id: Ids.OperationId });
 const UnitRow = Schema.Struct({ id: Ids.UnitId });
+
+/** The operation holding the unit's `unit:` lock, if any; the journal's half is not consulted. */
+export const lockerOf = (unitId: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT operation_id AS id FROM operation_lock WHERE resource_key = ${unitLock(unitId)}`.pipe(
+      Rows.all(HolderRow),
+      Effect.map((rows) => rows[0]?.id ?? null),
+    ),
+  );
 
 export const holderOf = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>

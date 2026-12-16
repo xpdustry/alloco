@@ -8,11 +8,13 @@ import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as TestAccess from "#access/TestAccess.ts";
 import { EngineOffline } from "#engine/Errors.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import type * as ContainerSpec from "./ContainerSpec.ts";
+import { EngineWatcher } from "./EngineWatcher.ts";
 import { QUEUED_CAUSE, WAITING_CAUSE } from "./reconciler/Causes.ts";
 import { expectValue } from "./TestLifecycle.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
@@ -107,7 +109,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
         const held = yield* Deferred.make<void>();
         yield* Ref.set(scene.hooks.start, Option.some(held));
         yield* wantRunning([first.id]);
-        yield* reconciler.sweep;
+        yield* reconciler.wake(first.id);
         yield* unitIs(first.id, (unit) => unit.starting);
         yield* wantRunning([second.id]);
         yield* reconciler.wake(second.id);
@@ -171,7 +173,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           const held = yield* Deferred.make<void>();
           yield* Ref.set(scene.hooks.start, Option.some(held));
           yield* wantRunning([first.id]);
-          yield* reconciler.sweep;
+          yield* reconciler.wake(first.id);
           yield* unitIs(first.id, (unit) => unit.starting);
           yield* wantRunning([second.id, third.id]);
           yield* Ref.set(scene.hooks.start, Option.none());
@@ -310,7 +312,6 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
     const { probe } = doors();
     return onNode(
       function* (scene) {
-        const reconciler = yield* UnitReconciler;
         yield* limitStarts(1);
         const holder = yield* server(scene, "holder");
         yield* desire(holder.id, LISTENS);
@@ -328,12 +329,52 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
             (sql) => sql`DELETE FROM unit_dependency WHERE unit_id = ${web.id}`,
           ),
         );
-        yield* reconciler.sweep;
+        yield* (yield* EngineWatcher).reconcile;
         yield* unitIs(web.id, (unit) => unit.cause === QUEUED_CAUSE);
       },
       { probe },
     );
   });
+
+  it.effect("starts, at the next sweep, a server made since the last one that nothing woke", () =>
+    onNode(function* (scene) {
+      yield* automatic;
+      // Made after the boot read its servers, and wanted running without a wake.
+      const paper = yield* server(scene, "paper");
+      yield* wantRunning([paper.id]);
+      yield* (yield* EngineWatcher).reconcile;
+      yield* unitIs(paper.id, (unit) => unit.run !== null);
+      const runs = TestAccess.select`SELECT count(*) FROM run WHERE unit_id = ${paper.id}`;
+      assert.deepStrictEqual(yield* runs, [[1]], "one pass, not two");
+    }),
+  );
+
+  it.effect("stops waiting for a server it starts after once that one is deleted", () =>
+    onNode(function* (scene) {
+      const db = yield* server(scene, "db");
+      const web = yield* server(scene, "web", { startsAfter: [db.id] });
+      yield* wantRunning([web.id]);
+      yield* automatic;
+      yield* expectValue(statesOf([web.id]), [`waiting: ${WAITING_CAUSE}`]);
+      // Deleting `db` leaves `web`'s start order naming it.
+      yield* write(
+        SqlClient.SqlClient.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${db.id}`),
+      );
+      yield* automatic;
+      yield* expectValue(statesOf([web.id]), ["running"]);
+    }),
+  );
+
+  it.effect("starts, at the next sweep, a server wanted running that nothing woke", () =>
+    onNode(function* (scene) {
+      const paper = yield* server(scene, "paper");
+      yield* automatic;
+      // Its view matches Docker: no run, no container. Only the sweep's pass can find it owed.
+      yield* wantRunning([paper.id]);
+      yield* (yield* EngineWatcher).reconcile;
+      yield* unitIs(paper.id, (unit) => unit.run !== null);
+    }),
+  );
   it.effect(
     "says a boot's starts are pending until each server it owed one is through, whatever else waits",
     () =>
