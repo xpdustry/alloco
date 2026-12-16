@@ -653,12 +653,11 @@ export function LargeFileViewer({
   }, [state.phase, state.size]);
   const download = () => downloadAs(unit, path, nameOf(path));
   const replace = () => picker.current?.click();
-  const [find, wrap] = code.entries;
+  const [find, ...view] = code.entries;
   const menu: ReadonlyArray<MenuEntry> = [
     ...(state.phase === "text" && find !== undefined
-      ? [{ ...find, label: "Find in loaded text" }]
+      ? [{ ...find, label: "Find in loaded text" }, ...view]
       : []),
-    ...(state.phase === "text" && wrap !== undefined ? [wrap] : []),
     { key: "download", label: "Download", icon: "download", group: "file", onSelect: download },
     {
       key: "replace",
@@ -679,7 +678,7 @@ export function LargeFileViewer({
           <ReadOnlyBadge limit={limit} />
         </span>
         {pin}
-        <FileMenu entries={menu} />
+        <FileMenu text={state.phase === "text" ? code : null} entries={menu} />
       </FileHeader>
       <input
         ref={picker}

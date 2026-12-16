@@ -202,6 +202,16 @@ const recounts = (update: ViewUpdate) =>
     update.selectionSet ||
     getSearchQuery(update.state) !== getSearchQuery(update.startState));
 
+/**
+ * Where the page scrolls the editor (phones), the find bar sticks to the top of the scroll area:
+ * reveal matches below it, not under it.
+ */
+const belowStuckBar = EditorView.scrollMargins.of((view) => {
+  const bar =
+    view.dom.parentElement?.parentElement?.querySelector<HTMLElement>(":scope > [role=search]");
+  return bar && getComputedStyle(bar).position === "sticky" ? { top: bar.offsetHeight } : null;
+});
+
 const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
   numberedLines,
   highlightSpecialChars(),
@@ -234,6 +244,7 @@ const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
     },
   }),
   codeTheme,
+  belowStuckBar,
   EditorView.updateListener.of(hooks.updated),
 ];
 

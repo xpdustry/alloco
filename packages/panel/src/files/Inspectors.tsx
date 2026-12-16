@@ -202,7 +202,10 @@ export function ManagedInspector({
     >
       <FileHeader path={file.target} back={back} onClose={onClose}>
         {pin}
-        <FileMenu entries={[...(file.large ? [] : view.entries), ...remove]} />
+        <FileMenu
+          text={file.large ? null : view}
+          entries={[...(file.large ? [] : view.entries), ...remove]}
+        />
         <GatedButton
           gate={write}
           size={mobile ? "toolbar-icon" : "toolbar"}

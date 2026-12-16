@@ -848,6 +848,7 @@ export function FileEditor({
         )}
         {pin}
         <FileMenu
+          text={kept === null ? null : code}
           entries={[
             ...fileEntries({
               text: kept === null ? null : code,

@@ -106,7 +106,7 @@ describe("an open file", () => {
   it("offers its actions from one menu, unsaved or not", async () => {
     serve();
     const { unmount } = await render();
-    expect(await entries()).toEqual(["Find in file", "Wrap long lines", "Download", "Save as…"]);
+    expect(await entries()).toEqual(["Find in file", "Download", "Save as…"]);
     expect([...document.querySelectorAll("button")].map((each) => each.textContent)).not.toContain(
       "Discard",
     );
@@ -195,23 +195,36 @@ describe("an open file", () => {
     await unmount();
   });
 
-  it("wraps long lines in place and remembers it", async () => {
+  it("wraps long lines by default, toggled in place from beside the menu", async () => {
     serve();
     await keepDraft("motd=Changed\n");
     const { unmount } = await render();
     const editor = document.querySelector(".cm-content");
-    expect(editor?.classList.contains("cm-lineWrapping")).toBe(false);
-    const wrap = await entry("Wrap long lines");
-    expect(wrap.getAttribute("role")).toBe("menuitemcheckbox");
-    expect(wrap.getAttribute("aria-checked")).toBe("false");
+    expect(editor?.classList.contains("cm-lineWrapping")).toBe(true);
+    const wrap = button("Wrap long lines");
+    expect(wrap.getAttribute("aria-pressed")).toBe("true");
+    // The toggle sits immediately before the file's menu.
+    expect(wrap.nextElementSibling).toBe(button("More file actions"));
     await press(wrap);
     expect(document.querySelector(".cm-content")).toBe(editor);
-    expect(editor?.classList.contains("cm-lineWrapping")).toBe(true);
+    expect(editor?.classList.contains("cm-lineWrapping")).toBe(false);
     expect(text()[0]).toBe("motd=Changed");
-    expect(localStorage.getItem("alloco_files_wrap")).toBe("on");
-    expect((await entry("Wrap long lines")).getAttribute("aria-checked")).toBe("true");
-    await press(named("[role^=menuitem]", "Wrap long lines"));
     expect(localStorage.getItem("alloco_files_wrap")).toBe("off");
+    expect(wrap.getAttribute("aria-pressed")).toBe("false");
+    await press(wrap);
+    expect(localStorage.getItem("alloco_files_wrap")).toBe("on");
+    expect(editor?.classList.contains("cm-lineWrapping")).toBe(true);
+    await unmount();
+  });
+
+  it("keeps long lines unwrapped when this browser turned wrapping off", async () => {
+    serve();
+    localStorage.setItem("alloco_files_wrap", "off");
+    const { unmount } = await render();
+    expect(document.querySelector(".cm-content")?.classList.contains("cm-lineWrapping")).toBe(
+      false,
+    );
+    expect(button("Wrap long lines").getAttribute("aria-pressed")).toBe("false");
     await unmount();
   });
 });
