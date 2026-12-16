@@ -187,6 +187,21 @@ const otherWriters = Effect.fn("UnitChanges.otherWriters")(function* (
   );
 });
 
+/**
+ * In the submission's transaction: a recipe run stops only the writers its operation locked and
+ * was allowed to restart, so a writer that appeared since refuses it.
+ */
+const refuseNewWriters = Effect.fn("UnitChanges.refuseNewWriters")(function* (
+  unitId: Ids.UnitId,
+  volumes: ReadonlyArray<Ids.VolumeId>,
+  locked: ReadonlyArray<Ids.UnitId>,
+) {
+  const now = yield* otherWriters(unitId, volumes);
+  if (!Arr.every(now, (unit) => locked.includes(unit))) {
+    return yield* invalid("Another server started writing to these volumes: try again.");
+  }
+});
+
 const recipeIdIfAny = (revision: Ids.RecipeRevisionId | undefined) =>
   revision === undefined ? Effect.succeed(null) : recipeIdOf(revision);
 
@@ -555,16 +570,19 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         steps,
         write: (operationId) =>
           Effect.map(
-            createBody(
-              principal,
-              unitId,
-              projectId,
-              input,
-              process,
-              mounts,
-              ports,
-              inUse,
-              operationId,
+            Effect.andThen(
+              recipe === undefined ? Effect.void : refuseNewWriters(unitId, writable, writers),
+              createBody(
+                principal,
+                unitId,
+                projectId,
+                input,
+                process,
+                mounts,
+                ports,
+                inUse,
+                operationId,
+              ),
             ),
             (written) => {
               made = written.unit;
@@ -752,6 +770,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     phase: RecipePhase,
+    ready: Ready = () => Effect.void,
   ) {
     const plan = yield* readDb.read(
       Effect.gen(function* () {
@@ -769,7 +788,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             ? []
             : yield* Effect.forEach(
                 writable,
-                (volume) => backupSteps(volume, "safety", workerImage),
+                (volume) => backupSteps(volume, "safety", workerImage, false),
                 {
                   concurrency: 1,
                 },
@@ -825,12 +844,8 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             [{ tag: UNIT_STEPS.repinned, input: { unitId } }],
           ),
         ],
-        // The steps stop only the locked writers, so refuse if a new writer appeared since.
         write: Effect.fn("UnitChanges.recheckWriters")(function* () {
-          const now = yield* otherWriters(unitId, writable);
-          if (!Arr.every(now, (unit) => writers.includes(unit))) {
-            return yield* invalid("Another server started writing to these volumes: try again.");
-          }
+          yield* refuseNewWriters(unitId, writable, writers);
           for (const backup of backups) {
             yield* refuseIfDestinationGone(backup.destination);
           }
@@ -839,8 +854,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           return none;
         }),
       },
-      // The API already refuses this while the engine is down.
-      () => Effect.void,
+      ready,
     );
     if (operationId === null) return yield* Effect.die("a recipe run always runs an operation");
     return operationId;

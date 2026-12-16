@@ -175,6 +175,12 @@ const CopyInput = Schema.Struct({
   backupId: Ids.BackupId,
   kind: BackupKind,
   workerImage: Schema.String,
+  /**
+   * A restore's safety copy stops readers too, and leaves every mounter stopped for `replace`.
+   * `false` for a recipe run's safety copy, which quiesces only the writers it locked. Absent: a
+   * restore's, for kind `safety`.
+   */
+  stopsReaders: Schema.optionalKey(Schema.Boolean),
 });
 const StoreInput = Schema.Struct({
   volumeId: Ids.VolumeId,
@@ -197,8 +203,10 @@ interface CopyJob {
   readonly what: string;
   readonly workerImage: string;
   readonly use: "backup" | "restore";
-  /** A restore's safety copy: every mounter stops and stays stopped. */
+  /** A safety copy, before a restore or a recipe run. */
   readonly safety: boolean;
+  /** A restore's safety copy: every mounter, readers too, stops and stays stopped. */
+  readonly stopsReaders: boolean;
 }
 
 /**
@@ -662,7 +670,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   ) {
     const { volume, engineVolume, target } = yield* prepared(volumeId);
     const mounters = yield* readDb.read(
-      copy.safety ? affectedMountersOf(volume.id) : writersOf(volume.id),
+      copy.stopsReaders ? affectedMountersOf(volume.id) : writersOf(volume.id),
     );
     const copied = yield* Effect.exit(
       writers
@@ -671,9 +679,9 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           [target],
           {
             allowed: unitsOf(mounters),
-            how: copy.safety ? "restore" : "backup",
+            how: copy.stopsReaders ? "restore" : "backup",
             reason,
-            record: !copy.safety,
+            record: !copy.stopsReaders,
           },
           runCopy(context, copy, volume, engineVolume, checkpoint),
         )
@@ -699,26 +707,30 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     const saved = yield* checkpoint.read;
     if (Option.isSome(saved) && saved.value.phase === "copied") return;
     const safety = input.kind === "safety";
+    const restore = safety && input.stopsReaders !== false;
     const exported = input.kind === "export";
     const { volume, managedFiles, snapshot } = yield* quietCopy(
       context,
       input.volumeId,
-      safety
+      restore
         ? "Stopped for a restore."
         : exported
           ? "Stopped for an export."
           : "Stopped for a backup.",
       {
         directory: input.backupId,
-        what: safety
+        what: restore
           ? "the safety backup before this restore"
-          : exported
-            ? "this export"
-            : "this backup",
+          : safety
+            ? "the safety backup before this recipe run"
+            : exported
+              ? "this export"
+              : "this backup",
         workerImage: input.workerImage,
         // An export leaves managed files out, as a restore would write them again.
         use: exported ? "restore" : "backup",
         safety,
+        stopsReaders: restore,
       },
       checkpoint,
     );

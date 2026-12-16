@@ -128,6 +128,17 @@ describe("lifecycle/reconciler/Decisions table", () => {
     assert.strictEqual(plan.close?.rule, "planned");
     assert.isTrue(plan.closeIntent);
     assert.deepStrictEqual(plan.state, { state: "stopped", cause: "Deleted." });
+    assert.isNull(plan.wakeAt);
+  });
+
+  it("stopEnded: a restart the node died in starts on the next pass", () => {
+    const plan = decide(
+      rows({ intent: { containerId: CONTAINER, reason: "Restarting." } }),
+      exited(143),
+    );
+    assert.strictEqual(plan.row, "stopEnded");
+    assert.isTrue(plan.closeIntent);
+    assert.strictEqual(plan.wakeAt, NOW.mono);
   });
 
   it("held: adopts what the operation started, and takes no action", () => {
@@ -840,6 +851,25 @@ describe("lifecycle/reconciler/Decisions judge", () => {
     assert.strictEqual(plan.row, "queued");
   });
 
+  it("engineRestart: a run that ended up to 30 s after the daemon's recorded start is the engine's", () => {
+    const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
+    const endedAt = (finishedAt: bigint) =>
+      decide(
+        rows({ openRun: old }),
+        exited(137, { startedAt: old.engineStartedAt, finishedAt }),
+        withEvents(event("die", finishedAt, { exitCode: 137 })),
+      ).close?.rule;
+    assert.strictEqual(endedAt(DAEMON + 20n * SECOND), "engineRestart");
+    assert.notStrictEqual(endedAt(DAEMON + 31n * SECOND), "engineRestart");
+  });
+
+  it("engineRestart: a run whose container went with the daemon, nothing left to inspect", () => {
+    const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
+    const plan = decide(rows({ openRun: old }), null);
+    assert.strictEqual(plan.close?.rule, "engineRestart");
+    assert.strictEqual(plan.row, "queued");
+  });
+
   it("unwatched: no stream across its end is an unknown end, and the unit starts again", () => {
     const plan = decide(rows(), exited(1), Supervision.EMPTY, {
       daemonStartedAt: DAEMON,
@@ -1010,6 +1040,10 @@ describe("lifecycle/reconciler/Supervision", () => {
     assert.isNull(of("exec_start"));
     assert.isTrue(of("kill", { signal: "SIGTERM" })?.terminating);
     assert.isTrue(of("kill", { signal: "9" })?.terminating);
+    // Ctrl-C and Ctrl-\ by name or number: `docker kill -s INT` stops a server as surely as TERM.
+    for (const signal of ["SIGINT", "INT", "2", "SIGQUIT", "QUIT", "3"]) {
+      assert.isTrue(of("kill", { signal })?.terminating, signal);
+    }
     assert.isTrue(of("kill")?.terminating, "a signal Docker does not name ends the process");
     assert.isFalse(of("kill", { signal: "SIGUSR1" })?.terminating);
     assert.isTrue(of("stop")?.terminating);

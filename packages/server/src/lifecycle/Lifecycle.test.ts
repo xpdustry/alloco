@@ -1,6 +1,7 @@
 import { FileMode, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -32,6 +33,7 @@ import { hostGid, hostUid } from "#host/Ownership.ts";
 import * as ProjectQuota from "#host/ProjectQuota.ts";
 import { QuotaGuard } from "#host/QuotaGuard.ts";
 import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
+import * as Holds from "#ops/Holds.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestOps from "#ops/TestOps.ts";
 import { KeyPatches } from "#storage/KeyPatches.ts";
@@ -1002,6 +1004,103 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         assert.strictEqual(overInodes._tag, "DiskLimitExceeded");
         assert.include(overInodes.message, `data holds ${inodeCap + 5} of ${inodeCap} entries`);
       }),
+  );
+
+  it.effect.each(["stop", "pause"] as const)(
+    "never lets an operation %s a server it journaled but did not lock",
+    (how) =>
+      onNode(function* (scene) {
+        const supervisor = yield* UnitReconciler;
+        const paper = yield* runningServer(scene, "paper");
+        const stranger = yield* Ids.make("op");
+        const writers = `[{"writer":"${paper.id}","quiesced":"${how === "stop" ? "stopped" : "paused"}","resumeTo":"running"}]`;
+        // Its journal holds the server, as an older recipe step's did; no lock does.
+        yield* write(
+          SqlClient.SqlClient.use((sql) =>
+            Effect.andThen(
+              sql`
+                INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
+                VALUES (${stranger}, 'volume.backup', 'system', 'running', 'node',
+                  '{"input":null}', 0)
+              `,
+              sql`
+                INSERT INTO operation_step (operation_id, idx, tag, state, writer_states_json)
+                VALUES (${stranger}, 0, 'lifecycle.backup.copy', 'running', ${writers})
+              `,
+            ),
+          ),
+        );
+        const by = { operationId: stranger, reason: "Stopped for a backup." };
+        const quieted = yield* Effect.exit(
+          how === "stop" ? supervisor.stopFor(paper.id, by) : supervisor.pauseFor(paper.id, by),
+        );
+        assert.isTrue(Exit.isFailure(quieted) && Cause.hasDies(quieted.cause));
+        assert.strictEqual((yield* runtimeOf(paper.id)).state, "running");
+      }),
+  );
+
+  it.effect("refuses a person's stop of a writer an unfinished step journaled, lock or not", () =>
+    onNode(function* (scene) {
+      const supervisor = yield* UnitReconciler;
+      const paper = yield* runningServer(scene, "paper");
+      const operation = yield* Ids.make("op");
+      const writers = `[{"writer":"${paper.id}","quiesced":"stopped","resumeTo":"running"}]`;
+      yield* write(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.andThen(
+            sql`
+              INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
+              VALUES (${operation}, 'unit.update', 'system', 'running', ${`unit:${paper.id}`},
+                '{"input":null}', 0)
+            `,
+            sql`
+              INSERT INTO operation_step (operation_id, idx, tag, state, writer_states_json)
+              VALUES (${operation}, 0, 'recipe.step', 'running', ${writers})
+            `,
+          ),
+        ),
+      );
+      // A step that stopped a writer and has not put it back holds it, whatever it locked.
+      const stopped = yield* supervisor.stop(scene.admin, paper.id).pipe(
+        Effect.as("stopped"),
+        Effect.catch((error) => Effect.succeed(error._tag)),
+      );
+      assert.strictEqual(stopped, "OperationBusy");
+    }),
+  );
+
+  it.effect("counts a writer its journal holds among the servers an operation holds", () =>
+    onNode(function* (scene) {
+      const paper = yield* runningServer(scene, "paper");
+      const web = yield* runningServer(scene, "web");
+      const operation = yield* Ids.make("op");
+      const writers = `[{"writer":"${paper.id}","quiesced":"stopped","resumeTo":"running"}]`;
+      yield* write(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.all(
+            [
+              sql`
+              INSERT INTO operation (id, kind, actor, state, scope, input_json, created_at)
+              VALUES (${operation}, 'unit.update', 'system', 'running', ${`unit:${web.id}`},
+                '{"input":null}', 0)
+            `,
+              sql`
+              INSERT INTO operation_lock (resource_key, operation_id, acquired_at)
+              VALUES (${`unit:${web.id}`}, ${operation}, 0)
+            `,
+              sql`
+              INSERT INTO operation_step (operation_id, idx, tag, state, writer_states_json)
+              VALUES (${operation}, 0, 'recipe.step', 'running', ${writers})
+            `,
+            ],
+            { concurrency: 1 },
+          ),
+        ),
+      );
+      // Each change to the operation wakes these: `paper`, held by the journal alone, as well.
+      const held = yield* (yield* ReadDb).read(Holds.unitsOf(operation));
+      assert.sameMembers([...held], [paper.id, web.id]);
+    }),
   );
 
   it.effect(

@@ -520,6 +520,159 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
       ),
   );
 
+  it.effect("redact a dropped secret file whose render the node stopped in, once it landed", () =>
+    onNode(({ admin, unit, volume }) =>
+      Effect.gen(function* () {
+        const managed = yield* ManagedFiles;
+        const host = yield* FakeHostControl;
+        const path = `${volume.allocation?.directory ?? ""}/cfg/fresh.env`;
+        const fresh = yield* managed.create(admin, unit, {
+          target: "/data/cfg/fresh.env",
+          content: "pass={{RCON_PASSWORD}}\n",
+          templated: true,
+        });
+        // The write lands, and the node stops before anything after it.
+        yield* host.interceptOnce(
+          "writeFileAt",
+          path,
+          Effect.andThen(
+            host.addFile(path, encoder.encode("pass=hunter2\n"), {
+              uid: hostUid(1000),
+              gid: hostGid(1000),
+            }),
+            Effect.die("the node stopped"),
+          ),
+        );
+        const stopped = yield* Effect.exit(managed.writeIntoVolumes(unit, { builtins: BUILTINS }));
+        assert.isTrue(stopped._tag === "Failure");
+        yield* managed.delete(admin, unit, fresh.id);
+        const left = yield* host.entry(path);
+        assert.strictEqual(
+          left?.type === "file" ? decoder.decode(left.content) : left?.type,
+          "pass=<REDACTED_BY_ALLOCO>\n",
+        );
+      }),
+    ),
+  );
+
+  it.effect.each([{ lands: true }, { lands: false }])(
+    "lowers the secret mark only once a plain render landed over it (landed: $lands)",
+    ({ lands }) =>
+      onNode(({ admin, unit, volume }) =>
+        Effect.gen(function* () {
+          const managed = yield* ManagedFiles;
+          const host = yield* FakeHostControl;
+          const path = `${volume.allocation?.directory ?? ""}/cfg/server.properties`;
+          const text = Effect.map(host.entry(path), (entry) =>
+            entry?.type === "file" ? decoder.decode(entry.content) : "",
+          );
+          const listed = yield* managed.list(admin, unit);
+          const secret = listed.value.find((file) => file.target === SECRET_FILE);
+          if (secret === undefined) return assert.fail("the secret file is managed");
+          // Its template stops naming the secret; the next start renders it plain.
+          const plain = yield* managed.update(admin, unit, secret.id, {
+            content: "rcon.password=plain\n",
+            revision: secret.revision,
+          });
+          // Or the node stops just before that write lands, the secret still on disk.
+          if (!lands) yield* host.interceptOnce("writeFileAt", path, Effect.die("node stopped"));
+          yield* Effect.exit(managed.writeIntoVolumes(unit, { builtins: BUILTINS }));
+          // The server then rewrites what landed: a plain file is the server's to keep.
+          if (lands) yield* host.addFile(path, encoder.encode("edited by the server\n"));
+          yield* managed.delete(admin, unit, plain.id);
+          const left = yield* text;
+          if (lands) assert.strictEqual(left, "edited by the server\n");
+          else assert.notInclude(left, "hunter2");
+        }),
+      ),
+  );
+
+  it.effect("never lands a render of a secret file deleted while the start rendered it", () =>
+    onNode(({ admin, unit, volume }) =>
+      Effect.gen(function* () {
+        const managed = yield* ManagedFiles;
+        const host = yield* FakeHostControl;
+        const directory = volume.allocation?.directory ?? "";
+        const late = yield* managed.create(admin, unit, {
+          target: "/data/zz.conf",
+          content: "pass={{RCON_PASSWORD}}\n",
+          templated: true,
+        });
+        // While the start writes `motd.txt`, `zz.conf`, rendered already, is deleted.
+        yield* host.interceptOnce(
+          "writeFileAt",
+          `${directory}/motd.txt`,
+          managed.delete(admin, unit, late.id).pipe(Effect.orDie),
+        );
+        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
+        yield* managed.redactDropped(unit, null);
+        const left = yield* host.entry(`${directory}/zz.conf`);
+        const text = left?.type === "file" ? decoder.decode(left.content) : "";
+        assert.notInclude(text, "hunter2");
+      }),
+    ),
+  );
+
+  it.effect("keeps a pending redaction through a plain file that never landed at its path", () =>
+    onNode(({ admin, unit, volume }) =>
+      Effect.gen(function* () {
+        const managed = yield* ManagedFiles;
+        const host = yield* FakeHostControl;
+        const directory = volume.allocation?.directory ?? "";
+        const listed = yield* managed.list(admin, unit);
+        const secret = listed.value.find((file) => file.target === SECRET_FILE);
+        if (secret === undefined) return assert.fail("the secret file is managed");
+        // Dropped while the volume refuses writes: its redaction waits.
+        yield* host.failWrites(directory, "ENOSPC");
+        yield* managed.delete(admin, unit, secret.id);
+        yield* host.failWrites(directory, undefined);
+        // A plain file takes the path, is never started, and is dropped too.
+        const plain = yield* managed.create(admin, unit, {
+          target: SECRET_FILE,
+          content: "plain\n",
+        });
+        yield* managed.redactDropped(unit, null);
+        yield* managed.delete(admin, unit, plain.id);
+        yield* managed.redactDropped(unit, null);
+        const left = yield* host.entry(`${directory}/cfg/server.properties`);
+        const text = left?.type === "file" ? decoder.decode(left.content) : "";
+        assert.notInclude(text, "hunter2");
+      }),
+    ),
+  );
+
+  it.effect("ends a pending redaction once a plain file lands over it, and keeps that file", () =>
+    onNode(({ admin, unit, volume }) =>
+      Effect.gen(function* () {
+        const managed = yield* ManagedFiles;
+        const host = yield* FakeHostControl;
+        const directory = volume.allocation?.directory ?? "";
+        const listed = yield* managed.list(admin, unit);
+        const secret = listed.value.find((file) => file.target === SECRET_FILE);
+        if (secret === undefined) return assert.fail("the secret file is managed");
+        yield* host.failWrites(directory, "ENOSPC");
+        yield* managed.delete(admin, unit, secret.id);
+        yield* host.failWrites(directory, undefined);
+        const pending = TestAccess.select`SELECT rel_path FROM file_redaction`;
+        const before = yield* pending;
+        assert.deepStrictEqual(before, [["cfg/server.properties"]]);
+        // A plain file takes the path and lands there: the secret is overwritten.
+        const plain = yield* managed.create(admin, unit, {
+          target: SECRET_FILE,
+          content: "plain\n",
+        });
+        yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
+        const after = yield* pending;
+        assert.deepStrictEqual(after, []);
+        // Dropped in turn, it is the server's to keep: nothing redacts it.
+        yield* managed.delete(admin, unit, plain.id);
+        yield* managed.redactDropped(unit, null);
+        const left = yield* host.entry(`${directory}/cfg/server.properties`);
+        assert.strictEqual(left?.type === "file" ? decoder.decode(left.content) : "", "plain\n");
+      }),
+    ),
+  );
+
   it.effect(
     "leaves an existing file untouched when an unstarted secret template is dropped, and still redacts a rendered secret after its variable is removed",
     () =>

@@ -234,6 +234,8 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   volumeId: Ids.VolumeId,
   kind: BackupKind,
   workerImage: string,
+  /** `false` for a recipe run's safety copy: it stops no reader, only the writers it locked. */
+  stopsReaders?: boolean,
 ) {
   const volume = yield* fetchVolume(volumeId);
   // Exports stay on this node even if the volume's backup policy points elsewhere.
@@ -247,7 +249,16 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
   const destination = policy?.destination ?? NODE_LOCAL;
   const backupId = yield* Ids.make("bak");
   const steps: ReadonlyArray<Steps.StepDefinition> = [
-    { tag: STEPS.copy, input: { volumeId, backupId, kind, workerImage } },
+    {
+      tag: STEPS.copy,
+      input: {
+        volumeId,
+        backupId,
+        kind,
+        workerImage,
+        ...(stopsReaders === undefined ? {} : { stopsReaders }),
+      },
+    },
     {
       tag: STEPS.store,
       input: {

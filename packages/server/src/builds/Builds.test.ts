@@ -938,6 +938,32 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     }),
   );
 
+  it.effect("starts cold after a build that timed out where no quota counts the cache", () =>
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>();
+      yield* world(
+        ({ admin, org }) =>
+          Effect.gen(function* () {
+            const builds = yield* Builds;
+            const host = yield* FakeHostControl;
+            yield* host.setQuotaUnavailable("ext4 without prjquota");
+            const project = yield* TestAccess.project(org, "web");
+            const { operationId: operation } = yield* builds.create(admin, project, source);
+            yield* Deferred.await(started);
+            yield* TestClock.adjust("31 minutes");
+            const ended = yield* settled(operation);
+            assert.strictEqual(ended.state, "failed");
+            assert.include(ended.error ?? "", "ran past its");
+            const cache = yield* host.entry(cacheOf(project));
+            assert.isUndefined(cache, "without a kernel count, dropping it is the only bound");
+          }),
+        hanging(started),
+        undefined,
+        "1 minute",
+      );
+    }),
+  );
+
   it.effect("empties the cache of a failed build that ended without trimming it", () => {
     const during = { current: Option.none<Effect.Effect<void>>() };
     return world(

@@ -669,6 +669,20 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
 
   describe("system backups and status", () => {
     it.effect(
+      "answers a system backup the disk has no room for as a full disk, with the reason",
+      withAdmin(function* ({ send, cookie }) {
+        yield* TestSystem.leaveRoom(1);
+        const made = yield* send.post("/v1/system/backups", cookie);
+        // Every other room refusal (volume backups, uploads, Files) answers 409 node_disk_full.
+        yield* answersProblem(Effect.succeed(made), 409);
+        const problem = yield* as(Schema.Struct({ code: Schema.String, detail: Schema.String }))(
+          made.json,
+        );
+        assert.strictEqual(problem.code, "node_disk_full");
+        assert.include(problem.detail, "Not enough disk space for this system backup");
+      }),
+    );
+    it.effect(
       "takes, lists, reports and deletes alloco.db backups",
       withAdmin(function* ({ send, cookie }) {
         const made = yield* send.post("/v1/system/backups", cookie);

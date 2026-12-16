@@ -126,16 +126,20 @@ const make = Effect.gen(function* () {
       readonly volumeId: Ids.VolumeId;
       readonly engineVolume: string;
       readonly root: string;
+      readonly readOnly: boolean;
     }>,
     effect: Effect.Effect<A, E, R>,
   ) {
     const ids = Arr.map(volumes, (volume) => volume.volumeId);
+    // Its workers mount a read-only volume read-only, so that volume's writers keep running: the
+    // operation locked, and was allowed to restart, only the writers of its writable volumes.
+    const written = Arr.filter(volumes, (volume) => !volume.readOnly);
     const rows = yield* readDb.read(
-      Effect.forEach(ids, (volume) => writersOf(volume), { concurrency: 1 }),
+      Effect.forEach(written, (volume) => writersOf(volume.volumeId), { concurrency: 1 }),
     );
     return yield* writers.whileQuiet(
       context,
-      Arr.map(volumes, (volume) => ({
+      Arr.map(written, (volume) => ({
         volumeId: volume.volumeId,
         engineVolume: volume.engineVolume,
         directory: volume.root,

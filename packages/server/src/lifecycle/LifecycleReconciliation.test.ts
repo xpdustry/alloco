@@ -320,19 +320,25 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     );
   });
 
-  it("rates a full filesystem degraded, a low one reported, a roomy one passing", () => {
-    const of = (availableBytes: number) =>
+  it("rates a filesystem under the host reserve degraded, a low one reported, a roomy one passing", () => {
+    const of = (availableBytes: number, totalBytes = 100 * GiB) =>
       storageHeadroom({
         storageHeadroom: {
           availableBytes,
-          totalBytes: 100 * GiB,
+          totalBytes,
           blockBytes: 4096,
           availableFiles: 1,
           totalFiles: 1,
           device: "/",
         },
       }).status;
-    assert.deepStrictEqual([of(0), of(GiB), of(50 * GiB)], ["degraded", "report", "pass"]);
+    // The reserve is 5% of 100 GiB: the line `alloco recover doctor` draws too.
+    assert.deepStrictEqual(
+      [of(0), of(5 * GiB - 1), of(5 * GiB), of(50 * GiB)],
+      ["degraded", "degraded", "report", "pass"],
+    );
+    // On a 2 GiB disk 10% is under the 256 MiB reserve: a disk under the reserve is never roomy.
+    assert.strictEqual(of(230 * 1024 ** 2, 2 * GiB), "degraded");
   });
 
   it.effect("passes ports 80 and 443 held by alloco's own serving gateway, not anyone's", () =>
@@ -885,6 +891,22 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     }),
   );
 
+  it.effect("keeps a pending engine-back pass full when a light trigger follows it", () =>
+    onNode(function* (scene) {
+      const watcher = yield* EngineWatcher;
+      const held = yield* Deferred.make<void>();
+      yield* Ref.set(scene.hooks.info, Option.some(held));
+      const fork = Effect.forkChild({ startImmediately: true });
+      // A light pass runs; the engine comes back, then the 30 s timer fires, before it ends.
+      const running = yield* fork(watcher.reconcile);
+      const back = yield* fork(watcher.onEngineBack);
+      const timer = yield* fork(watcher.reconcile);
+      yield* Deferred.succeed(held, undefined);
+      yield* Effect.forEach([running, back, timer], Fiber.join, { concurrency: 1, discard: true });
+      yield* expectValue(watcher.passes, 1, "the engine-back pass ran in full");
+    }),
+  );
+
   it.effect(
     "on engine-back reconciles, starts in Starts after order, and admits what did not run",
     () =>
@@ -996,10 +1018,16 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
     onNode(function* (scene) {
       const reconciler = yield* UnitReconciler;
       const paper = yield* runningServer(scene, "paper");
-      const operation = yield* Ids.make("op");
+      // The backup holds the server's lock while it stops it, and lets go once done.
+      const operation = yield* holdByOperation(paper.id);
       const by = { operationId: operation, reason: "Stopped for a backup." };
       yield* reconciler.stopFor(paper.id, by);
       yield* reconciler.stopFor(paper.id, by);
+      yield* write(
+        SqlClient.SqlClient.use(
+          (sql) => sql`DELETE FROM operation_lock WHERE operation_id = ${operation}`,
+        ),
+      );
       yield* reconciler.stop(scene.admin, paper.id);
       yield* reconciler.stop(scene.admin, paper.id);
       yield* expectValue(historyOf(paper.id), ["unit.start", "unit.stop", "unit.stop"]);

@@ -5,6 +5,7 @@
 import { assert, describe, it as plain, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as EffectLogger from "effect/Logger";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { CaddySync, NOT_OURS, stateOf } from "#gateway/CaddySync.ts";
@@ -73,6 +74,47 @@ layer(TestStore.platform, { buildPerTest: true })("gateway identity", (it) => {
           const healed = yield* caddySync.resync;
           assert.strictEqual(stateOf(healed), "synced");
           assert.isNull(healed.lastError);
+        }),
+      ),
+    );
+
+    it.effect("says once that the running config has no marker, and nothing of an empty one", () =>
+      onGateway(
+        Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const control = yield* FakeCaddy.FakeCaddyControl;
+          const warned = { count: 0 };
+          const capture = EffectLogger.make(({ message }) => {
+            const [first] = Array.isArray(message) ? message : [message];
+            if (first === "running gateway config has no installation marker") {
+              warned.count += 1;
+            }
+          });
+          const resync = caddySync.resync.pipe(
+            Effect.provideService(EffectLogger.CurrentLoggers, new Set([capture])),
+          );
+          const told = () => warned.count;
+
+          // A gateway that came up empty holds nobody's config.
+          yield* control.restart;
+          yield* resync;
+          assert.strictEqual(told(), 0);
+
+          // Somebody's config, unmarked, that Caddy keeps refusing to replace: told once.
+          yield* control.tamper('{"apps":{"http":{}}}');
+          yield* control.rejectWhen(() => "refused");
+          yield* resync;
+          yield* resync;
+          assert.strictEqual(told(), 1);
+          yield* control.rejectWhen(undefined);
+          const landed = yield* resync;
+          assert.strictEqual(stateOf(landed), "synced");
+          assert.strictEqual(told(), 1);
+
+          // Ours again since, so the next unmarked config is news.
+          yield* control.tamper("{}");
+          yield* resync;
+          assert.strictEqual(told(), 2);
         }),
       ),
     );

@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -47,16 +48,25 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
     test: (context: {
       readonly world: TestLifecycle.World;
       readonly dir: string;
+      /** The node log's events and fields, in order. */
+      readonly logged: Effect.Effect<ReadonlyArray<readonly [string, unknown]>>;
     }) => Effect.Effect<A, E, R>,
     keepScheduled: number,
   ) =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
         const dir = yield* TestStore.dataDir;
-        return yield* test({ world, dir }).pipe(
+        const lines = yield* Ref.make<ReadonlyArray<readonly [string, unknown]>>([]);
+        const recording = Layer.succeed(
+          Logger.Logger,
+          Logger.Logger.of({
+            emit: (event, fields) => Ref.update(lines, (all) => [...all, [event, fields] as const]),
+          }),
+        );
+        return yield* test({ world, dir, logged: Ref.get(lines) }).pipe(
           Effect.provide(
             TestSystem.layer({ backups: { dir: `${dir}/system`, keepScheduled } }).pipe(
-              Layer.provide(Logger.silent),
+              Layer.provide(recording),
             ),
           ),
         );
@@ -104,9 +114,9 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
       ),
   );
 
-  it.effect("refuses a backup the disk has no room for, writing nothing", () =>
+  it.effect("refuses a backup the disk has no room for as a full disk, writing nothing", () =>
     backedUp(
-      ({ world, dir }) =>
+      ({ world, dir, logged }) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const host = yield* FakeHostControl;
@@ -128,8 +138,13 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
           const live = NodeFS.statSync(writeDb.filename).size;
           yield* free(live + 1);
           const refused = yield* Effect.flip(backups.create(world.admin));
-          assert.strictEqual(refused._tag, "SystemBackupFailed");
+          // Like every other refusal for room: a conflict to clear, not a service to retry.
+          assert.deepInclude(refused, { _tag: "Conflict", code: "node_disk_full" });
           assert.include(refused.message, "Not enough disk space for this system backup");
+          const lines = yield* logged;
+          const failures = Arr.filter(lines, ([event]) => event === "system.backup.failed");
+          assert.lengthOf(failures, 1);
+          assert.deepInclude(failures[0]?.[1], { kind: "manual", reason: "Conflict" });
           const left = yield* fs.readDirectory(dir);
           assert.deepStrictEqual(
             left.filter((name) => name.startsWith(".system-backup-")),
@@ -139,6 +154,20 @@ layer(TestStore.platform, { buildPerTest: true })("system backup integrity", (it
           assert.deepStrictEqual(listed, []);
           yield* free(100 * 1024 * 1024);
           yield* backups.create(world.admin);
+        }),
+      3,
+    ),
+  );
+
+  it.effect("fails a system backup the host cannot size, rather than call the disk full", () =>
+    backedUp(
+      ({ world, dir }) =>
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          // `statfs` fails on every directory the backup would claim room on, up to the root.
+          yield* host.setStorage(`/${dir.split("/")[1]}`, Option.none());
+          const refused = yield* Effect.flip((yield* SystemBackups).create(world.admin));
+          assert.strictEqual(refused._tag, "SystemBackupFailed");
         }),
       3,
     ),

@@ -2,6 +2,7 @@ import { type Gateway, Ids } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as EffectLogger from "effect/Logger";
 import * as Order from "effect/Order";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
@@ -109,7 +110,8 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             }),
           );
           assert.strictEqual(refused._tag, "Invalid");
-          assert.include(refused.message, "needs Zone:Read and DNS:Edit on example.com");
+          assert.include(refused.message, "can read example.com and its DNS records");
+          assert.include(refused.message, "also needs DNS:Edit");
           const saved = yield* cloudflare(scene);
           const moved = yield* refusal(
             integrations.update(scene.admin, scene.org, saved.id, {
@@ -438,6 +440,53 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
         const [synced] = yield* listOf(scene, game.unit.id);
         assert.deepStrictEqual(synced?.dns, { state: "synced", detail: null });
         yield* expectLines([`A play.example.com ${NODE_IP}`]);
+      }),
+    );
+
+    it.effect(
+      "keeps Cloudflare's reason for a forbidden record write, and names DNS:Edit",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const fake = yield* control;
+        const settle = TestClock.adjust("2 seconds");
+        const integration = yield* cloudflare(scene);
+        const game = yield* gameUnit(scene);
+        const dnsOf = Effect.map(listOf(scene, game.unit.id), ([listed]) => listed?.dns);
+        const hint = "Check that the token has DNS:Edit on this zone.";
+        yield* settle;
+        yield* fake.failNext("createRecord", { status: 403 });
+        const name = yield* direct(scene, game, "play.example.com", integration.id);
+        yield* settle;
+        assert.deepStrictEqual(yield* dnsOf, {
+          state: "failed",
+          detail: `Cloudflare refused (createRecord): scripted failure. ${hint}`,
+        });
+        yield* domains.retry(scene.admin, game.unit.id, name.id);
+        yield* settle;
+        assert.deepStrictEqual(yield* dnsOf, { state: "synced", detail: null });
+
+        // A record that drifted is put back with an update; a released one goes with a delete.
+        const [made] = yield* fake.records;
+        yield* fake.edit(made?.id ?? assert.fail("the record was made"), {
+          content: "198.51.100.9",
+        });
+        yield* fake.failNext("updateRecord", { status: 403 });
+        yield* domains.retry(scene.admin, game.unit.id, name.id);
+        yield* settle;
+        assert.deepStrictEqual(yield* dnsOf, {
+          state: "failed",
+          detail: `Cloudflare refused (updateRecord): scripted failure. ${hint}`,
+        });
+        const warned: Array<unknown> = [];
+        const capture = EffectLogger.make(({ message }) => {
+          warned.push(...(Array.isArray(message) ? message : [message]));
+        });
+        yield* fake.failNext("deleteRecord", { status: 403 });
+        yield* domains.release(scene.admin, game.unit.id, name.id);
+        yield* reconcile.pipe(
+          Effect.provideService(EffectLogger.CurrentLoggers, new Set([capture])),
+        );
+        assert.include(warned, `Cloudflare refused (deleteRecord): scripted failure. ${hint}`);
       }),
     );
 

@@ -139,6 +139,8 @@ interface Shape {
     operation:
       | "setVolumeQuota"
       | "readFile"
+      | "statPath"
+      | "invalidateDiskUsageCache"
       | "removePath"
       | "removeTree"
       | "writeFileAt"
@@ -543,7 +545,8 @@ const make = Effect.gen(function* () {
       ),
     walkDiskUsage: diskUsage.walk,
     walkTree: walk,
-    invalidateDiskUsageCache: diskUsage.invalidate,
+    invalidateDiskUsageCache: (dir) =>
+      Effect.andThen(intercepted("invalidateDiskUsageCache", dir), diskUsage.invalidate(dir)),
     ensureNestedDir: (root, relPath, owner) =>
       Effect.andThen(
         writable("mkdir", root, relPath),
@@ -606,12 +609,17 @@ const make = Effect.gen(function* () {
     }),
     verifyNoSymlinkPath: PathGuard.verify(virtualOps),
     statPath: (root, relPath) =>
-      Effect.flatMap(PathGuard.segmentsOf(root, relPath), (segments) =>
-        segments.length === 0
-          ? Effect.fail(
-              HostFsError.make({ operation: "stat", path: root, detail: "names no entry" }),
-            )
-          : Effect.map(lookup(root, relPath), ({ found }) => Option.map(found, infoOf)),
+      Effect.flatMap(
+        Effect.andThen(
+          intercepted("statPath", joinVirtual(root, relPath)),
+          PathGuard.segmentsOf(root, relPath),
+        ),
+        (segments) =>
+          segments.length === 0
+            ? Effect.fail(
+                HostFsError.make({ operation: "stat", path: root, detail: "names no entry" }),
+              )
+            : Effect.map(lookup(root, relPath), ({ found }) => Option.map(found, infoOf)),
       ),
     statRoot: (root) =>
       Effect.suspend((): Effect.Effect<Option.Option<PathInfo>, SymlinkRefused | HostFsError> => {

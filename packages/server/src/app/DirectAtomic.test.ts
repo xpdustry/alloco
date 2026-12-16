@@ -525,6 +525,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
           Effect.flatMap((sent) => as(Runtime.ManagedFile)(sent.json)),
         );
         let inVolume: Runtime.ManagedFile | undefined;
+        let plainInVolume: Runtime.ManagedFile | undefined;
 
         // Changes the container is not made of: no restart needed, and the next one makes the same.
         yield* variables(`units/${unit.id}`, "MODE", "unit");
@@ -625,6 +626,30 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
             label: "the same file saved again, which only a start writes back",
             change: Effect.asVoid(saveInVolume),
             reasons: named("files"),
+          },
+          {
+            label: "a plain file a start writes into its volume",
+            change: post(node, `/v1/units/${unit.id}/managed-files`, {
+              target: "/data/motd.txt",
+              content: "hello",
+            }).pipe(
+              Effect.tap((sent) => status(sent, 201)),
+              Effect.flatMap((sent) => as(Runtime.ManagedFile)(sent.json)),
+              Effect.map((file) => (plainInVolume = file)),
+            ),
+            reasons: named("files"),
+          },
+          {
+            label: "that plain file dropped, which stays as it was in the volume",
+            change: Effect.gen(function* () {
+              const file = yield* Effect.fromNullishOr(plainInVolume);
+              const sent = yield* node.send(
+                `/v1/units/${unit.id}/managed-files/${file.id}?revision=${file.revision}`,
+                { method: "DELETE", cookie: node.cookie },
+              );
+              yield* status(sent, 204);
+            }),
+            reasons: named(),
           },
           {
             label: "a project variable it reads",

@@ -3,6 +3,7 @@
  * Caches detected node capabilities (cgroup controllers, quotas, cgroup driver) for starts and metrics.
  */
 import { BUILDER_IMAGE, Catalog, Ownership } from "@alloco/contract";
+import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -38,6 +39,7 @@ import { Host } from "#host/Host.ts";
 import type { SubordinateRange } from "#host/Proc.ts";
 import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { hasPublicIpv6, type NodeProbe as HostProbe } from "#host/Results.ts";
+import { belowReserve, reserveOf } from "#storage/DiskRoom.ts";
 import { DEFAULT_VOLUMES_DIR } from "#storage/VolumeRows.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -556,15 +558,15 @@ const loggingDriver = (info: EngineInfo): Check => {
 
 export const storageHeadroom = (probe: Pick<HostProbe, "storageHeadroom">): Check => {
   const { availableBytes, totalBytes } = probe.storageHeadroom;
-  const roomy = totalBytes > 0 && availableBytes >= totalBytes * HEADROOM_SHARE;
-  const full = availableBytes <= 0;
+  const low = belowReserve(probe.storageHeadroom);
+  const roomy = !low && totalBytes > 0 && availableBytes >= totalBytes * HEADROOM_SHARE;
   return {
     id: "storage-headroom",
-    status: roomy ? "pass" : full ? "degraded" : "report",
+    status: roomy ? "pass" : low ? "degraded" : "report",
     title: "Storage headroom",
     found: `${(availableBytes / GiB).toFixed(1)} GiB free of ${(totalBytes / GiB).toFixed(1)} GiB`,
-    effect: full
-      ? "Disk space is exhausted. Image downloads, builds, logs, backups and certificates may fail."
+    effect: low
+      ? `Less than the ${Bytes.format(reserveOf(totalBytes))} kept for the host is free. alloco refuses backups and uploads on this filesystem; image downloads, builds, logs and certificates may fail.`
       : "Volume quotas do not cover images, build cache, logs, temporary backup files or certificates.",
     fix: roomy ? null : "Free space or grow the filesystem holding the volumes directory.",
   };

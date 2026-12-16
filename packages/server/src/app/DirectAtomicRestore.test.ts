@@ -500,6 +500,54 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
     }),
   );
 
+  it.effect(
+    "refuses a staged rename onto a name another server took meanwhile, jamming nothing",
+    () =>
+      Effect.gen(function* () {
+        const held = yield* gate;
+        yield* booted(
+          Effect.gen(function* () {
+            const node = yield* setUp();
+            const server = yield* anApp(node);
+            const unit = server.unit.id;
+            // The rename takes a new volume, so its edit prepares it (held at its hand-over) first.
+            const fresh = yield* unownedIn(node, "fresh");
+            const before = yield* savedOf(unit);
+            const read = yield* unitOf(node, unit);
+            held.armed = true;
+            const sent = yield* patch(node, unit, {
+              revision: read.revision,
+              name: "renamed",
+              mounts: [{ volumeId: fresh.id, target: "/srv" }],
+            });
+            yield* status(sent, 200);
+            const change = yield* as(Catalog.UnitChange)(sent.json);
+            yield* Deferred.await(held.reached);
+            // Another person creates a server under the name the edit renames to, meanwhile.
+            const other = yield* post(node, `/v1/projects/${node.project.id}/units`, {
+              name: "renamed",
+              kind: "app",
+              limits: { cpuMillis: 100, memoryMiB: 64, pidsLimit: 64 },
+              process: { image: IMAGE, user: { uid: 1000, gid: 1000 }, cmd: ["serve"] },
+            });
+            yield* Deferred.succeed(held.release, undefined);
+            const operationId = yield* Effect.fromNullishOr(change.operationId);
+            const operation = yield* (yield* OperationRunner).awaitOperation(operationId);
+            assert.strictEqual(other.status, 201, Formatter.format(other.json));
+            assert.strictEqual(operation.state, "failed", operation.error ?? "");
+            assert.include(operation.error ?? "", "A server named renamed already exists");
+            const after = yield* savedOf(unit);
+            assert.strictEqual(after, before);
+            const locks = yield* TestAccess.select`SELECT resource_key FROM operation_lock`;
+            assert.deepStrictEqual(locks, []);
+            const renamed = yield* renameNow(node, unit, "elsewhere");
+            yield* status(renamed, 200);
+          }),
+          { onHelper: holding(held, "chown") },
+        );
+      }),
+  );
+
   it.effect("keeps a volume an edit prepared its user's own, though the edit then fails", () =>
     Effect.gen(function* () {
       const held = yield* gate;

@@ -45,15 +45,20 @@ import * as TestLifecycle from "./TestLifecycle.ts";
 import type * as UnitProbes from "./UnitProbes.ts";
 import { UnitReconciler, type UnitView } from "./UnitReconciler.ts";
 
-const count = (name: string) => {
-  // oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the long run's size comes from its command line
-  const set = Number(NodeProcess.env[name] ?? "");
-  return Number.isSafeInteger(set) && set > 0 ? set : null;
+/** A whole number set on the command line, `null` if unset or not one. */
+export const wholeOf = (text: string | undefined) => {
+  const set = text === undefined || text.trim() === "" ? Number.NaN : Number(text);
+  return Number.isSafeInteger(set) ? set : null;
 };
 
+// oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the long run's size comes from its command line
+const env = (name: string) => wholeOf(NodeProcess.env[name]);
+
+const runs = env("ALLOCO_MODEL_RUNS");
 /** Schedules per policy: a long run sets `ALLOCO_MODEL_RUNS=1000`, both policies 2000 in all. */
-const RUNS = count("ALLOCO_MODEL_RUNS") ?? 50;
-const SEED = count("ALLOCO_MODEL_SEED");
+const RUNS = runs !== null && runs > 0 ? runs : 50;
+/** Any seed a failure printed, which is as often negative as not. */
+const SEED = env("ALLOCO_MODEL_SEED");
 /** The long run's ceiling: a thousand schedules take a few minutes. */
 const LONG = 30 * 60_000;
 

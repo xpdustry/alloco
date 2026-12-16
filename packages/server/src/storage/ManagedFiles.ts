@@ -370,6 +370,11 @@ const PlacedFileRow = Schema.Struct({
 });
 const UnitRow = Schema.Struct({ unit_id: Ids.UnitId, name: Schema.String });
 const PendingRow = Schema.Struct({ rel_path: Schema.String });
+const MarkRow = Schema.Struct({ rendered_secret: Schema.Literals([0, 1]) });
+const RedactionIdRow = Schema.Struct({ id: Schema.Int });
+
+const sameBytes = (a: Uint8Array, b: Uint8Array) =>
+  a.length === b.length && a.every((byte, index) => byte === b[index]);
 
 /**
  * Whether the template `content` references one of `secrets`. Unparseable templates count as yes.
@@ -559,7 +564,10 @@ export const recordRedactions = Effect.fn("ManagedFiles.recordRedactions")(funct
 ) {
   const sql = yield* SqlClient.SqlClient;
   const after = yield* placesOf(unit);
-  const dropped = Arr.filter(before, (place) => !Arr.some(after, (kept) => samePlace(place, kept)));
+  const dropped = Arr.filter(
+    before,
+    (place) => !Arr.some(after, (kept) => place.fileId === kept.fileId && samePlace(place, kept)),
+  );
   const now = yield* Clock.currentTimeMillis;
   for (const place of dropped) {
     if (place.redacted === null) continue;
@@ -792,7 +800,11 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     commits.commit(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        yield* sql`DELETE FROM file_redaction WHERE id = ${row.id}`;
+        // By its place, not its ID: SQLite hands the ID of a deleted row to a later one.
+        yield* sql`
+          DELETE FROM file_redaction
+          WHERE unit_id = ${unit} AND volume_id = ${row.volume_id} AND rel_path = ${row.rel_path}
+        `;
         if (redacted) yield* UnitConfig.recordRedacted(unit, row.volume_id, row.rel_path);
         return { result: undefined };
       }),
@@ -808,22 +820,29 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           yield* forget(unit, row, false);
           continue;
         }
-        // The path is managed again: the next start rewrites it, so drop the redaction.
-        const managed = yield* readDb.read(placesIn(row.volume_id));
-        if (Arr.some(managed, (place) => place.relPath === row.rel_path)) {
-          yield* forget(unit, row, false);
-          continue;
-        }
-        const task = redact(directory, row.rel_path, row.redacted_content);
-        const redacted =
-          row.held_by !== null && row.held_by === operationId
-            ? yield* Effect.asSome(writes.exclusive(row.volume_id, task))
-            : yield* writes.direct(row.volume_id, Effect.asSome(task), { serial: true }).pipe(
-                // Another operation holds the volume; the next call redacts it.
-                Effect.catchTags({ OperationBusy: () => Effect.succeedNone }),
-              );
-        if (Option.isNone(redacted)) continue;
-        yield* forget(unit, row, redacted.value);
+        // Decided under the gate, not before waiting for it: a landing or another pass may have
+        // ended this redaction since. A path managed again waits for a render to land there (which
+        // ends it) or for the path to be dropped again; the old bytes are there until then.
+        const task = Effect.gen(function* () {
+          const [waiting, managed] = yield* readDb.read(
+            Effect.all([dueRedactions(unit), placesIn(row.volume_id)], { concurrency: 1 }),
+          );
+          const now = Arr.findFirst(
+            waiting,
+            (each) => each.volume_id === row.volume_id && each.rel_path === row.rel_path,
+          );
+          if (Option.isNone(now)) return;
+          if (Arr.some(managed, (place) => place.relPath === row.rel_path)) return;
+          const { value: due } = now;
+          const redacted = yield* redact(directory, due.rel_path, due.redacted_content);
+          yield* forget(unit, due, redacted);
+        }).pipe(Effect.uninterruptible);
+        yield* row.held_by !== null && row.held_by === operationId
+          ? writes.exclusive(row.volume_id, writes.serialize(row.volume_id, task))
+          : writes
+              .direct(row.volume_id, task, { serial: true })
+              // Another operation holds the volume; the next call redacts it.
+              .pipe(Effect.catchTags({ OperationBusy: () => Effect.void }));
       }
       // No container binds any source now, so remove the sources of deleted files immediately.
       if (!(yield* hasContainer(unit))) {
@@ -951,6 +970,23 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
    * The only way a managed file is written into its volume, the same way Files saves a file:
    * creates missing parent folders owned by the volume's owner, and checks the volume's free room
    * under its serial write gate.
+   *
+   * What must hold wherever the node stops and whatever else runs meanwhile:
+   * 1. A rendered secret on disk has a file row placed there with `rendered_secret = 1`, or a
+   *    pending redaction at its path.
+   * 2. alloco overwrites only what a render of its own replaced: a person's file that no render
+   *    landed over is never redacted. Two exceptions: a node stopped between the mark and the end
+   *    of the write keeps the mark, since nothing on disk says whether the write landed, so a
+   *    file dropped before its next start is redacted whatever lies there. So does a failed write
+   *    whose path cannot be read back, or whose mark the store refuses to lower.
+   * 3. A start goes ahead only once each file that still exists and still lands at a writable
+   *    place holds its render there. A file deleted, or moved off that place, is skipped: the
+   *    move already asks for a restart.
+   *
+   * The whole landing (mark, write, finish) runs under the volume's serial gate, which every
+   * redaction takes as well, so no redaction runs inside it. Once marked it runs to its end: a
+   * person pressing Stop meanwhile waits for this one file. Commits that drop, edit or move files
+   * and mounts do not take the gate; each step re-reads what they may have changed meanwhile.
    */
   const landInVolume = Effect.fn("ManagedFiles.landInVolume")(function* (
     unit: Ids.UnitId,
@@ -968,6 +1004,86 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     const shared = volume.shareGroupGid !== null;
     const ids = access.hostOwnerOf(located);
     const parent = Arr.join(Arr.dropRight(Str.split(relPath, "/"), 1), "/");
+    /** In the caller's transaction: the file's mark while it still lands here, writable; else null. */
+    const markHere = Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const [row] = yield* sql`
+        SELECT rendered_secret FROM managed_file WHERE id = ${file.id}
+      `.pipe(Rows.all(MarkRow));
+      if (row === undefined) return null;
+      const now = yield* PathAccess.resolve(unit, file.target).pipe(
+        Effect.catchTags({ FilesPathRefused: () => Effect.succeed(null) }),
+      );
+      const here =
+        now !== null && !now.readOnly && now.volume.id === volume.id && now.relPath === relPath;
+      return here ? row.rendered_secret === 1 : null;
+    });
+    /**
+     * Right before the write: whether the file still lands here, whatever its revision. A secret
+     * render is marked, so a node stopped mid-write still redacts the file once it is dropped.
+     * Notes the redactions already pending at the path, for `unmark`.
+     */
+    const mark = commits.commit(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const marked = yield* markHere;
+        if (marked === null) return { result: null };
+        const pending = yield* sql`
+          SELECT id FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
+        `.pipe(Rows.all(RedactionIdRow));
+        const raised = containsSecret && !marked;
+        if (raised) yield* sql`UPDATE managed_file SET rendered_secret = 1 WHERE id = ${file.id}`;
+        return { result: { raised, pending: Arr.map(pending, (row) => row.id) } };
+      }),
+    );
+    /**
+     * After the write: this render lies there now, so the mark says whether it holds a secret, and
+     * older redactions at the path are done. Only while the file still lands here: a drop or move
+     * meanwhile recorded a redaction for this very render.
+     */
+    const finish = commits.commit(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        if ((yield* markHere) === null) return { result: undefined };
+        yield* sql`
+          UPDATE managed_file SET rendered_secret = ${containsSecret ? 1 : 0} WHERE id = ${file.id}
+        `;
+        yield* sql`
+          DELETE FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
+        `;
+        return { result: undefined };
+      }),
+    );
+    /**
+     * A write that failed after `mark` raised it: reads the path back. Holding this render, it
+     * landed after all. Holding anything else (no file, another size, a folder or a link), the mark
+     * is lowered again, and so are redactions recorded meanwhile because of it, so dropping the
+     * file leaves that content alone. When the host cannot tell, the mark stays.
+     */
+    const unmark = Effect.fn("ManagedFiles.unmark")(
+      function* (pending: ReadonlyArray<number>) {
+        const there = yield* host.readFile(directory, relPath, { maxBytes: content.length }).pipe(
+          Effect.map(Option.map((read) => read.content)),
+          Effect.catchTags({
+            FileUnreadable: () => Effect.succeedNone,
+            SymlinkRefused: () => Effect.succeedNone,
+          }),
+        );
+        if (Option.isSome(there) && sameBytes(there.value, content)) return;
+        yield* commits.commit(
+          Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`UPDATE managed_file SET rendered_secret = 0 WHERE id = ${file.id}`;
+            yield* sql`
+              DELETE FROM file_redaction WHERE volume_id = ${volume.id} AND rel_path = ${relPath}
+                AND id NOT IN ${sql.in(pending)}
+            `;
+            return { result: undefined };
+          }),
+        );
+      },
+      (effect) => Effect.ignore(effect),
+    );
     if (parent !== "") {
       yield* host.ensureNestedDir(directory, parent, access.directoryOwnerOf(located)).pipe(
         Effect.catchIf(
@@ -988,22 +1104,19 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
         yield* access.capped(
           volume,
           content.length,
-          host.writeFileAt(directory, relPath, content, {
-            ...ids,
-            mode: volumeModeOf(file.executable, containsSecret, shared),
-          }),
+          Effect.gen(function* () {
+            const claim = yield* mark;
+            if (claim === null) return;
+            yield* host
+              .writeFileAt(directory, relPath, content, {
+                ...ids,
+                mode: volumeModeOf(file.executable, containsSecret, shared),
+              })
+              .pipe(Effect.tapError(() => (claim.raised ? unmark(claim.pending) : Effect.void)));
+            yield* host.invalidateDiskUsageCache(directory);
+            yield* finish;
+          }).pipe(Effect.uninterruptible),
         );
-        yield* host.invalidateDiskUsageCache(directory);
-      }),
-    );
-    yield* commits.commit(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`
-          UPDATE managed_file SET rendered_secret = ${containsSecret ? 1 : 0}
-          WHERE id = ${file.id}
-        `;
-        return { result: undefined };
       }),
     );
   });

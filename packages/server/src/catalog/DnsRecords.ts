@@ -263,10 +263,19 @@ const load = Effect.fn("DnsRecords.load")(function* (addresses: Addresses) {
   };
 });
 
-const failedWith = (error: CloudflareDnsError) =>
-  failed(
-    `Cloudflare ${error.status === undefined ? "could not be reached" : "refused"} (${error.operation}): ${error.detail}`,
-  );
+const failureOf = (error: CloudflareDnsError) =>
+  `Cloudflare ${error.status === undefined ? "could not be reached" : "refused"} (${error.operation}): ${error.detail}`;
+
+const failedWith = (error: CloudflareDnsError) => failed(failureOf(error));
+
+/**
+ * A write refused as forbidden keeps Cloudflare's reason, and names DNS:Edit, the one permission
+ * saving the token could not check.
+ */
+const writeFailedWith = (error: CloudflareDnsError) =>
+  error.status === 403
+    ? failed(`${failureOf(error)}. Check that the token has DNS:Edit on this zone.`)
+    : failedWith(error);
 
 const isGone = (error: CloudflareDnsError) => error.status === 404;
 
@@ -487,7 +496,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     ) {
       const created = yield* cloudflare
         .createRecord(token, zoneId, inputOf(row, record))
-        .pipe(Effect.mapError(failedWith));
+        .pipe(Effect.mapError(writeFailedWith));
       yield* storeRecord(row, created, record);
       return "synced" as const;
     });
@@ -519,7 +528,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
               .pipe(
                 Effect.as(true),
                 Effect.catchIf(isGone, () => Effect.succeed(false)),
-                Effect.mapError(failedWith),
+                Effect.mapError(writeFailedWith),
               );
       if (updated) {
         yield* storeRecord(row.id, recordId, record);
@@ -582,7 +591,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
         if (row.record_id === null) yield* adopt(row.id, recordId);
         yield* cloudflare.deleteRecord(token, row.zone_id, recordId).pipe(
           Effect.catchIf(isGone, () => Effect.void),
-          Effect.mapError(failedWith),
+          Effect.mapError(writeFailedWith),
         );
       }
       yield* forgetRow(row.id);
