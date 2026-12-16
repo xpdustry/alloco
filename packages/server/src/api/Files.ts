@@ -22,6 +22,7 @@ import * as ByteRanges from "./ByteRanges.ts";
 import { asCaller, call } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { type Known, concealed } from "./ProblemMap.ts";
+import { MEDIA_POLICY } from "./Security.ts";
 
 const accepted = (operationId: Ids.OperationId): Backups.OperationAccepted => ({ operationId });
 
@@ -69,14 +70,6 @@ const disposition = (type: "attachment" | "inline", path: string) => {
   );
   return `${type}; filename="${ascii}"; filename*=UTF-8''${exact}`;
 };
-
-/**
- * Served from the panel's origin, a file opened on its own must not act as a page of it: an SVG is
- * a document that may carry script. `sandbox` gives it an opaque origin with scripts off; the rest
- * lets it draw its own styles and embedded images, and nothing else.
- */
-const MEDIA_POLICY =
-  "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'";
 
 type Download = Effect.Success<ReturnType<Files["Service"]["download"]>>;
 

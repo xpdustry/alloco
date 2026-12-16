@@ -7,26 +7,48 @@ import { Access, Errors } from "@alloco/contract";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
-import { HttpServerResponse } from "effect/http";
+import { HttpRouter, HttpServerResponse } from "effect/http";
+import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 
 import { FilesOverDiskLimit } from "#storage/Errors.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { LoginThrottled } from "#system/Errors.ts";
+import * as TestSystem from "#system/TestSystem.ts";
 
 import { problems } from "./ProblemMap.ts";
-import { normalizeProblem } from "./Security.ts";
+import { MEDIA_POLICY, normalizeProblem } from "./Security.ts";
 import {
   answersProblem,
   elsewhere,
+  harnessOf,
   inviteBob,
+  routes,
   signIn,
+  testWith,
   withAdmin,
   withApi,
   withSeed,
 } from "./TestHttp.ts";
 
 const decoder = new TextDecoder();
+
+/** Two routes setting their own policy: one the panel's would loosen, one the media sandbox. */
+const probes = Layer.mergeAll(
+  HttpRouter.add(
+    "GET",
+    "/v1/probe/loose",
+    HttpServerResponse.text("probe", {
+      headers: { "content-security-policy": "default-src *; script-src * 'unsafe-inline'" },
+    }),
+  ),
+  HttpRouter.add(
+    "GET",
+    "/v1/probe/media",
+    HttpServerResponse.text("probe", { headers: { "content-security-policy": MEDIA_POLICY } }),
+  ),
+);
+const withProbes = testWith(() => harnessOf(Layer.mergeAll(routes, probes), TestSystem.layer()));
 const isConflict = Schema.is(Errors.Conflict);
 const decodeBody = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
@@ -63,6 +85,21 @@ layer(TestStore.platform, { buildPerTest: true })("api rules", (it) => {
         "frame-ancestors": "'none'",
       });
       assert.match(connect ?? "", /^'self'( ws:\/\/\S+)*$/u);
+    }),
+  );
+
+  it.effect(
+    "keeps the panel policy over any a route sets, but for the media sandbox",
+    withProbes(function* ({ send }) {
+      const loose = yield* send("/v1/probe/loose");
+      const panel = directivesOf(loose.headers["content-security-policy"]);
+      assert.strictEqual(panel["script-src"], "'self'");
+      assert.strictEqual(panel["default-src"], "'none'");
+      assert.notProperty(panel, "sandbox");
+      const media = yield* send("/v1/probe/media");
+      assert.strictEqual(media.headers["content-security-policy"], MEDIA_POLICY);
+      assert.match(MEDIA_POLICY, /^sandbox;/u);
+      assert.strictEqual(media.headers["x-frame-options"], "DENY");
     }),
   );
 
