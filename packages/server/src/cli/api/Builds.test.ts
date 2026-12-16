@@ -49,7 +49,16 @@ describe("cli/api/Builds", () => {
     Effect.gen(function* () {
       const fake = node(({ method, path }) => {
         if (method === "GET" && path === `/v1/projects/${PROJECT}/builds`) {
-          return { status: 200, json: { cursor: CURSOR, builds: [SUCCEEDED, buildJson()] } };
+          return {
+            status: 200,
+            json: { cursor: CURSOR, builds: [SUCCEEDED, buildJson()], nextBefore: BUILD },
+          };
+        }
+        if (method === "GET" && path === `/v1/projects/${PROJECT}/builds?deployable=true`) {
+          return { status: 200, json: { cursor: CURSOR, builds: [SUCCEEDED], nextBefore: null } };
+        }
+        if (method === "GET" && path === `/v1/projects/${PROJECT}/builds?before=${BUILD}&limit=1`) {
+          return { status: 200, json: { cursor: CURSOR, builds: [SUCCEEDED], nextBefore: null } };
         }
         if (method === "GET" && path === `/v1/builds/${BUILD}`) {
           return { status: 200, json: { cursor: CURSOR, build: SUCCEEDED } };
@@ -62,6 +71,20 @@ describe("cli/api/Builds", () => {
         "BUILD                           STATE      SOURCE                               CREATED",
         `${BUILD}  succeeded  ${REPOSITORY}@aaaaaaa  2026-11-23T10:00:00.000Z`,
         `${BUILD}  running    ${REPOSITORY}@main     2026-11-23T10:00:00.000Z`,
+        `(older: --before ${BUILD})`,
+      ]);
+      const older = yield* alloco(
+        ["build", "list", "--project", PROJECT, "--before", BUILD, "--limit", "1"],
+        fake,
+      );
+      assert.deepStrictEqual(older.out, [
+        "BUILD                           STATE      SOURCE                               CREATED",
+        `${BUILD}  succeeded  ${REPOSITORY}@aaaaaaa  2026-11-23T10:00:00.000Z`,
+      ]);
+      const usable = yield* alloco(["build", "list", "--project", PROJECT, "--deployable"], fake);
+      assert.deepStrictEqual(usable.out, [
+        "BUILD                           STATE      SOURCE                               CREATED",
+        `${BUILD}  succeeded  ${REPOSITORY}@aaaaaaa  2026-11-23T10:00:00.000Z`,
       ]);
       const read = yield* alloco(["build", "get", BUILD], fake);
       assert.includeMembers(read.out, [
@@ -279,6 +302,8 @@ describe("cli/api/Builds", () => {
       const runs = [
         ["build", "get", "nope"],
         ["build", "list"],
+        ["build", "list", "--project", PROJECT, "--before", "op_1"],
+        ["build", "list", "--project", PROJECT, "--limit", "201"],
         ["build", "create", "--project", PROJECT, "--repository", "http://github.com/a/b"],
         [...CREATE, "--ref", ""],
         [...CREATE, "--ref", "main", "--context", "../up"],

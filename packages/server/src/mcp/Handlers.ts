@@ -547,14 +547,6 @@ const operationLogOf = (log: Runtime.OperationLog) => {
   };
 };
 
-const buildsOf = Effect.fn("Handlers.buildsOf")(function* (
-  api: V1,
-  { projectId, limit = BUILD_PAGE }: Params<"alloco_builds_list">,
-) {
-  const { builds } = yield* api.builds.listBuilds({ params: { projectId } });
-  return { builds: Arr.take(builds, limit), more: builds.length > limit };
-});
-
 /** Secrets never leave through a tool, whatever the node answers. */
 const withoutSecrets = (variables: ReadonlyArray<Catalog.Variable>) =>
   Arr.map(variables, (variable) =>
@@ -1024,7 +1016,17 @@ export const layer = (api: V1, origin: string) =>
       change(emptied(api.backups.deleteBackup({ params: { backupId } }))),
     alloco_build_create: ({ projectId, waitMs, ...payload }) =>
       awaited(api, waitMs, api.builds.createBuild({ params: { projectId }, payload })),
-    alloco_builds_list: (params) => call(buildsOf(api, params)),
+    alloco_builds_list: ({ projectId, limit, deployable, ...query }) =>
+      call(
+        api.builds.listBuilds({
+          params: { projectId },
+          query: {
+            ...(deployable === true ? { deployable } : {}),
+            ...query,
+            limit: limit ?? BUILD_PAGE,
+          },
+        }),
+      ),
     alloco_build_get: ({ buildId }) =>
       call(Effect.map(api.builds.getBuild({ params: { buildId } }), (snapshot) => snapshot.build)),
     alloco_build_log: (params) => call(buildLogOf(api, params)),

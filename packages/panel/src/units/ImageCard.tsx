@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
-import { buildsQuery } from "../api/builds.ts";
+import { buildQuery } from "../api/builds.ts";
 import { useCapability } from "../api/capabilities.ts";
 import { useRedeploy } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
@@ -66,11 +66,12 @@ function RecipeLink({ recipe }: { readonly recipe: string }) {
 /** The build a server runs, when its project's builds can be read. */
 const useBuild = (unit: Unit, process: Process): Build | undefined => {
   const list = useCapability({ action: "build.list", targets: { project: unit.projectId } });
-  const builds = useQuery({
-    ...buildsQuery(unit.projectId),
+  const build = useQuery({
+    ...buildQuery(process.buildId ?? ""),
     enabled: process.buildId !== null && list.allowed,
   });
-  return builds.data?.builds.find((build) => build.id === process.buildId);
+  // A read cached before the right was taken away stays in the cache: show it no longer.
+  return list.allowed ? build.data?.build : undefined;
 };
 
 function Update({ unit }: { readonly unit: Unit }) {

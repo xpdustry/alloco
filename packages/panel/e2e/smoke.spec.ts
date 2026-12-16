@@ -4,7 +4,7 @@
  */
 import * as NodeFSP from "node:fs/promises";
 
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
 
 import type { components } from "../src/api/schema.d.ts";
 import { expectCompactTarget } from "./compact.ts";
@@ -154,8 +154,10 @@ test("keeps Fleet gutters and swaps the project dock for server actions @phone",
   );
   const projectBar = await tabs.boundingBox();
   expect(projectBar?.y).toBeGreaterThan((page.viewportSize()?.height ?? 0) * 0.75);
+  await expect(tabs.getByRole("button", { name: "Builds" })).toBeVisible();
   await tabs.getByRole("button", { name: "More" }).click();
   const extra = main.getByRole("list", { name: "More project sections" });
+  await expect(extra.getByRole("button", { name: "Activity" })).toBeVisible();
   await extra.getByRole("button", { name: "Network" }).click();
   await expect(tabs.getByRole("button", { name: "Network, more sections" })).toHaveAttribute(
     "aria-current",
@@ -2072,6 +2074,28 @@ const runningBuild = (projectId: string): components["schemas"]["Build"] => ({
   finishedAt: null,
 });
 
+/** Answers a project's build list as the node does: newest first, paged, `deployable` filtered. */
+const buildPage = <
+  B extends { readonly id: string; readonly state: string; readonly imageAvailable: boolean },
+>(
+  all: ReadonlyArray<B>,
+  url: URL,
+) => {
+  const usable =
+    url.searchParams.get("deployable") === "true"
+      ? all.filter((build) => build.state === "succeeded" && build.imageAvailable)
+      : all;
+  const before = url.searchParams.get("before");
+  const limit = Number(url.searchParams.get("limit") ?? 50);
+  const from = before === null ? 0 : usable.findIndex((build) => build.id === before) + 1;
+  const builds = usable.slice(from, from + limit);
+  const nextBefore = from + limit < usable.length ? (builds.at(-1)?.id ?? null) : null;
+  return { cursor: "1:1", builds, nextBefore };
+};
+
+const buildsOf = (project: string) => (url: URL) =>
+  url.pathname === `/v1/projects/${project}/builds`;
+
 test("selects a Git repository and uses only its finished build in the wizard @phone", async ({
   page,
   node,
@@ -2089,7 +2113,7 @@ test("selects a Git repository and uses only its finished build in the wizard @p
     error: "Build failed",
   };
   let submitted = false;
-  await page.route(`**/v1/projects/${node.project}/builds`, (route) => {
+  await page.route(buildsOf(node.project), (route) => {
     if (route.request().method() === "POST") {
       expect(route.request().postDataJSON()).toMatchObject({
         repository: build.repository,
@@ -2103,8 +2127,12 @@ test("selects a Git repository and uses only its finished build in the wizard @p
         json: { buildId: build.id, operationId: build.operationId },
       });
     }
-    return route.fulfill({ json: { cursor: "1:1", builds: submitted ? [build, old] : [old] } });
+    const url = new URL(route.request().url());
+    return route.fulfill({ json: buildPage(submitted ? [build, old] : [old], url) });
   });
+  await page.route(`**/v1/builds/${build.id}`, (route) =>
+    route.fulfill({ json: { cursor: "1:1", build } }),
+  );
   await page.goto(`${node.projectPath}/new`);
   const main = page.getByRole("main");
   const action = (name: string) => main.getByRole("button", { name, exact: true });
@@ -2147,25 +2175,202 @@ test("rechecks a saved Git build before opening the new server form", async ({ p
     commit: "a1b2c3d".padEnd(40, "0"),
     finishedAt: new Date().toISOString(),
   };
-  const path = `**/v1/projects/${node.project}/builds`;
-  await page.route(path, (route) => route.fulfill({ json: { cursor: "1:1", builds: [build] } }));
+  await page.route(buildsOf(node.project), (route) =>
+    route.fulfill({ json: buildPage([build], new URL(route.request().url())) }),
+  );
+  // A saved draft's build is checked by its own ID, not by a list it may have fallen out of.
+  const path = `**/v1/builds/${build.id}`;
+  await page.route(path, (route) => route.fulfill({ json: { cursor: "1:1", build } }));
   await page.goto(`${node.projectPath}/new`);
   const main = page.getByRole("main");
   await main.getByRole("button", { name: /acme\/demo/u }).click();
   const name = main.getByLabel("Name", { exact: true });
   await expect(name).toHaveValue("demo");
   const ready = Promise.withResolvers<void>();
+  const gone = { ...build, imageAvailable: false };
+  await page.route(buildsOf(node.project), async (route) => {
+    await ready.promise;
+    await route.fulfill({ json: buildPage([gone], new URL(route.request().url())) });
+  });
   await page.route(path, async (route) => {
     await ready.promise;
-    await route.fulfill({ json: { cursor: "1:2", builds: [{ ...build, imageAvailable: false }] } });
+    await route.fulfill({ json: { cursor: "1:2", build: gone } });
   });
   await page.reload();
   await expect(main.getByText("Loading source…")).toBeVisible();
-  const gone = main.getByText(/This build is unavailable/u);
-  await expect(gone).toHaveCount(0);
+  const unavailable = main.getByText(/This build is unavailable/u);
+  await expect(unavailable).toHaveCount(0);
   ready.resolve();
-  await expect(gone).toBeVisible();
+  await expect(unavailable).toBeVisible();
   await main.getByRole("button", { name: /^PostgreSQL/u }).click();
   await expect(main.getByText("Step 2 of 5")).toBeVisible();
   await expect(name).toHaveValue("postgres");
+});
+
+test("checks a saved draft's build by its own ID, and tells a refusal from a failure", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const build: components["schemas"]["Build"] = {
+    ...runningBuild(node.project),
+    state: "succeeded",
+    imageAvailable: true,
+    commit: "a1b2c3d".padEnd(40, "0"),
+    finishedAt: new Date().toISOString(),
+  };
+  let listed = [build];
+  let answer = (route: Route) => route.fulfill({ json: { cursor: "1:1", build } });
+  // Which lists answered since `answered` was last reset: the newest page, the usable ones.
+  let answered = new Set<string>();
+  await page.route(buildsOf(node.project), async (route) => {
+    const url = new URL(route.request().url());
+    await route.fulfill({ json: buildPage(listed, url) });
+    answered.add(url.searchParams.get("deployable") ?? "newest");
+  });
+  await page.route(`**/v1/builds/${build.id}`, (route) => answer(route));
+  const problem = (route: Route, status: number) =>
+    route.fulfill({
+      status,
+      contentType: "application/problem+json",
+      body: JSON.stringify({ title: status === 404 ? "Not found" : "Unavailable", status }),
+    });
+  const path = `/v1/builds/${build.id}`;
+  for (const status of [503, 429, 404]) refusals.push({ method: "GET", path, status });
+  await page.goto(`${node.projectPath}/new`);
+  const main = page.getByRole("main");
+  await main.getByRole("button", { name: /acme\/demo/u }).click();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
+  // No list holds it any more: only its own read can say, and it now names another project.
+  listed = [];
+  const ready = Promise.withResolvers<void>();
+  answer = async (route) => {
+    await ready.promise;
+    await route.fulfill({
+      json: { cursor: "1:2", build: { ...build, projectId: "prj_elsewhere" } },
+    });
+  };
+  answered = new Set();
+  await page.reload();
+  // Both lists have answered; the build's own read has not: the form waits for it.
+  await expect.poll(() => answered.size).toBe(2);
+  await page.evaluate(() => new Promise((done) => setTimeout(done, 100)));
+  await expect(main.getByText("Loading source…")).toBeVisible();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveCount(0);
+  const unavailable = main.getByText(/This build is unavailable/u);
+  await expect(unavailable).toHaveCount(0);
+  ready.resolve();
+  await expect(unavailable).toBeVisible();
+  // A node that cannot answer has not refused it: say so, and let the person try again.
+  answer = (route) => problem(route, 503);
+  await page.reload();
+  const failed = main.getByText("Could not check the selected build");
+  await expect(failed).toBeVisible({ timeout: 15_000 });
+  await expect(unavailable).toHaveCount(0);
+  answer = (route) => route.fulfill({ json: { cursor: "1:3", build } });
+  await main.getByRole("button", { name: "Try again" }).click();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
+  // Asked too often, the node said nothing of the build either.
+  answer = (route) => problem(route, 429);
+  await page.reload();
+  await expect(failed).toBeVisible();
+  await expect(unavailable).toHaveCount(0);
+  answer = (route) => route.fulfill({ json: { cursor: "1:4", build } });
+  await main.getByRole("button", { name: "Try again" }).click();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
+  // A refusal is one, even over an answer already held: the build is gone or not this person's.
+  answer = (route) => problem(route, 404);
+  await node.call("POST", `/v1/projects/${node.project}/builds`, {
+    repository: "https://github.com/acme/other",
+    ref: "main",
+  });
+  await expect(unavailable).toBeVisible();
+  await expect(main.getByLabel("Name", { exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(unavailable).toBeVisible();
+});
+
+test("deploys an older build from its log, however many builds came since", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  const id = (n: number) => `bld_01j0qp${String(n).padStart(20, "0")}`;
+  // A server runs one image, so every build of it stays usable: 205 of them, then 50 failures.
+  const usable = Array.from({ length: 205 }, (_, index): components["schemas"]["Build"] => ({
+    ...runningBuild(node.project),
+    id: id(1000 - index),
+    ref: index === 204 ? "first-release" : `release-${205 - index}`,
+    state: "succeeded",
+    imageAvailable: true,
+    commit: "a1b2c3d".padEnd(40, "0"),
+    createdAt: at(100 + index),
+    finishedAt: at(100 + index),
+  }));
+  const oldest = usable[204];
+  if (oldest === undefined) throw new Error("no build");
+  const failed = Array.from({ length: 50 }, (_, index) => ({
+    ...oldest,
+    id: id(2000 - index),
+    ref: `broken-${index}`,
+    state: "failed" as const,
+    imageAvailable: false,
+    error: "Build failed",
+    createdAt: at(index),
+    finishedAt: at(index),
+  }));
+  const all = [...failed, ...usable];
+  let failPages = false;
+  await page.route(buildsOf(node.project), (route) => {
+    const url = new URL(route.request().url());
+    return failPages && url.searchParams.has("before")
+      ? route.fulfill({
+          status: 503,
+          contentType: "application/problem+json",
+          body: JSON.stringify({ title: "Unavailable", status: 503 }),
+        })
+      : route.fulfill({ json: buildPage(all, url) });
+  });
+  await page.route(`**/v1/builds/${oldest.id}`, (route) =>
+    route.fulfill({ json: { cursor: "1:1", build: oldest } }),
+  );
+  await page.route("**/v1/builds/*/log*", (route) =>
+    route.fulfill({ json: { entries: [], next: 0, epoch: "test", reset: false, done: true } }),
+  );
+  await page.goto(`${node.projectPath}/builds`);
+  const rows = page.getByRole("list", { name: "Build history" }).getByRole("listitem");
+  for (let count = 50; count <= 255; count = Math.min(count + 25, 255)) {
+    await page.getByRole("button", { name: "Load more" }).click();
+    await expect(rows).toHaveCount(count);
+    if (count === 255) break;
+  }
+  await page.getByRole("button", { name: /View log for .*first-release/u }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "New server" }).click();
+  // Neither first page of builds holds it: the draft is checked by its own ID.
+  const main = page.getByRole("main");
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("demo");
+  await expect(main.getByText(/This build is unavailable/u)).toHaveCount(0);
+  // The picker finds it too, once it loads past the usable builds it holds.
+  await main.getByRole("button", { name: "Back", exact: true }).click();
+  await expect(main.getByRole("button", { name: "Show 50 loaded" })).toBeVisible();
+  await expect(main.getByRole("button", { name: /^Show all/u })).toHaveCount(0);
+  await main.getByRole("textbox", { name: "Find a source" }).fill("first-release");
+  await expect(main.getByText("No matching sources")).toHaveCount(0);
+  await expect(main.getByText("None of the builds loaded so far match.")).toBeVisible();
+  // A page that does not come says so, beside a way to ask again.
+  failPages = true;
+  refusals.push({ method: "GET", path: `/v1/projects/${node.project}/builds`, status: 503 });
+  await main.getByRole("button", { name: "Load older builds" }).click();
+  const lost = main.getByText("Could not load older builds");
+  await expect(lost).toBeVisible({ timeout: 15_000 });
+  failPages = false;
+  await main.getByRole("button", { name: "Try again" }).click();
+  await expect(lost).toHaveCount(0);
+  const choice = main.getByRole("button", { name: /acme\/demo.*first-release/u });
+  await expect(async () => {
+    if ((await choice.count()) === 0)
+      await main.getByRole("button", { name: "Load older builds" }).click();
+    await expect(choice).toHaveCount(1, { timeout: 1_000 });
+  }).toPass();
 });

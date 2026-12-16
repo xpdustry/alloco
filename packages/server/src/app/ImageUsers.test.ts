@@ -201,7 +201,9 @@ layer(TestStore.platform, { buildPerTest: true })("image users and first-mount o
         const accepted = yield* decodeAccepted(started.json);
         const built = yield* (yield* OperationRunner).awaitOperation(accepted.operationId);
         assert.strictEqual(built.state, "done", built.error ?? "");
-        const { value } = yield* (yield* Builds).list(node.admin, node.project.id);
+        const { builds: value } = (yield* (yield* Builds).list(node.admin, node.project.id, {
+          limit: 50,
+        })).value;
         const build = value[0];
         if (build?.imageId == null) return yield* Effect.die("no built image");
         // The build's image runs as 1234; whatever its tag names now runs as 4000.

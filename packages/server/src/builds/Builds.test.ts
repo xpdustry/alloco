@@ -7,7 +7,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Ref from "effect/Ref";
-import { SqlClient } from "effect/sql";
+import { SqlClient, Statement } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import * as TestClock from "effect/testing/TestClock";
@@ -351,16 +351,69 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
     ),
   );
 
+  it.effect("reads a page of builds off its index, never the whole project", () =>
+    world(({ org }) =>
+      Effect.gen(function* () {
+        const project = yield* TestAccess.project(org, "web");
+        const ids = yield* Effect.forEach(
+          Arr.range(0, 299),
+          (index) => built(project, undefined, Math.floor(index / 3)),
+          { concurrency: 1 },
+        );
+        const readDb = yield* ReadDb;
+        const statements: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+        const read = (page: BuildRows.Page) =>
+          readDb.read(BuildRows.selectRows({ project, page })).pipe(
+            Effect.provideService(Statement.CurrentTransformer, (self) =>
+              Effect.sync(() => {
+                statements.push(self.compile());
+                return self;
+              }),
+            ),
+          );
+        // The three builds of millisecond 50 are ordered by ID alone: the smallest is the last.
+        const lastOf50 = ids.slice(150, 153).toSorted()[0];
+        const first = yield* read({ limit: 8 });
+        const older = yield* read({ before: lastOf50, limit: 8 });
+        const usable = yield* read({ limit: 8, deployable: true });
+        assert.deepStrictEqual(
+          [first.length, older.length, older[0]?.created_at.epochMilliseconds, usable.length],
+          [8, 8, 49, 0],
+        );
+        for (const [query, params] of statements) {
+          const plan = yield* readDb.read(
+            SqlClient.SqlClient.use((sql) =>
+              sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+            ),
+          );
+          const lines = Arr.map(plan, (row) => row.detail);
+          // Deployable builds are read off their own index: no walk past failed ones.
+          const index = query.includes("image_removed_at IS NULL")
+            ? "build_deployable"
+            : "build_project";
+          assert.isTrue(
+            Arr.some(lines, (line) => line.startsWith(`SEARCH b USING INDEX ${index} `)),
+            lines.join("\n"),
+          );
+          assert.isFalse(
+            Arr.some(lines, (line) => line.includes("TEMP B-TREE") || line.startsWith("SCAN b")),
+            lines.join("\n"),
+          );
+        }
+      }),
+    ),
+  );
+
   it.effect("lists a project's builds newest first, each in the state its outcome gives", () =>
     world(({ admin, org }) =>
       Effect.gen(function* () {
         const builds = yield* Builds;
         const project = yield* TestAccess.project(org, "web");
         const running = yield* built(project);
-        const done = yield* built(project, "succeeded");
-        const listed = yield* builds.list(admin, project);
+        const done = yield* built(project, "succeeded", 1);
+        const listed = yield* builds.list(admin, project, { limit: 50 });
         assert.deepStrictEqual(
-          Arr.map(listed.value, (build) => [build.id, build.state, build.imageAvailable]),
+          Arr.map(listed.value.builds, (build) => [build.id, build.state, build.imageAvailable]),
           [
             [done, "succeeded", true],
             [running, "running", false],
@@ -561,9 +614,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               yield* TestClock.adjust("31 minutes");
               const ended = yield* settled(operation);
               assert.strictEqual(ended.state, "failed");
-              const listed = yield* builds.list(admin, project);
-              assert.deepInclude(listed.value[0], { state: "failed" });
-              assert.include(listed.value[0]?.error ?? "", "ran past its 30-minute limit");
+              const listed = yield* builds.list(admin, project, { limit: 50 });
+              assert.deepInclude(listed.value.builds[0], { state: "failed" });
+              assert.include(listed.value.builds[0]?.error ?? "", "ran past its 30-minute limit");
               const cache = yield* host.entry(cacheOf(project));
               assert.isUndefined(cache, "the untrimmed cache went");
               const remaining = yield* leftovers;
@@ -1149,6 +1202,8 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
                 yield* TestAccess.select`SELECT id FROM build WHERE operation_id = ${operation}`;
               const id = Ids.BuildId.make(String(row?.[0]));
               const before = yield* published;
+              // Lists elsewhere learn of the build while it still runs, not once it ends.
+              assert.include(TestAccess.since([], before), `resource.changed:${id}`);
               yield* builds.cancel(admin, id);
               const ended = yield* settled(operation);
               assert.strictEqual(ended.state, "done");
@@ -1284,9 +1339,9 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const { operationId: operation } = yield* builds.create(agent, project, source);
           const ended = yield* settled(operation);
           assert.strictEqual(ended.state, "done");
-          const listed = yield* builds.list(admin, project);
+          const listed = yield* builds.list(admin, project, { limit: 50 });
           assert.deepStrictEqual(
-            Arr.map(listed.value, (build) => [build.state, build.actor]),
+            Arr.map(listed.value.builds, (build) => [build.state, build.actor]),
             [["succeeded", `token:${agent.kind === "token" ? agent.id : ""}`]],
           );
         }),
@@ -1421,11 +1476,17 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
               ),
             ),
           );
-          const later = yield* Effect.forEach(Arr.range(1, 8), () => buildOnce(admin, project), {
-            concurrency: 1,
-          });
-          const listed = yield* builds.list(admin, project);
-          const available = Arr.map(listed.value, (build) => [build.id, build.imageAvailable]);
+          // A millisecond apart, so their order is their time, never their IDs'.
+          const later = yield* Effect.forEach(
+            Arr.range(1, 8),
+            () => Effect.andThen(TestClock.adjust(1), buildOnce(admin, project)),
+            { concurrency: 1 },
+          );
+          const listed = yield* builds.list(admin, project, { limit: 50 });
+          const available = Arr.map(listed.value.builds, (build) => [
+            build.id,
+            build.imageAvailable,
+          ]);
           const ids = [first.id, ...Arr.map(later, (each) => each.id)];
           assert.deepStrictEqual(
             available,

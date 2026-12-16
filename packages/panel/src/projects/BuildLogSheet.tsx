@@ -34,6 +34,7 @@ import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Time } from "../ui/Time.tsx";
 import { SECRET_BADGE } from "../variables/SecretValue.tsx";
 import { BuildDuration } from "./BuildDuration.tsx";
+import { BuildStateWord } from "./BuildState.tsx";
 import {
   BUILD_STATES,
   buildLabel,
@@ -278,12 +279,15 @@ function BuildLog({ build }: { readonly build: Build }) {
 export function BuildLogSheet({
   org,
   build,
+  gone = false,
   open,
   onOpenChange,
   onStarted,
 }: {
   readonly org: string;
   readonly build: Build;
+  /** The node refuses this build now: show what was read, offer nothing to do with it. */
+  readonly gone?: boolean;
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly onStarted: (id: string) => void;
@@ -295,8 +299,14 @@ export function BuildLogSheet({
       onOpenChange={onOpenChange}
       title={sourceName(build.repository)}
       status={
-        <Badge tone={state.tone} role="status" className="shrink-0">
-          {state.label}
+        <Badge tone={state.tone} className="shrink-0">
+          {/* The step is seen, not read out: the title keeps one name, and only the end is announced. */}
+          <span aria-hidden>
+            <BuildStateWord build={build} steady />
+          </span>
+          <span className="sr-only" role="status">
+            {state.label}
+          </span>
         </Badge>
       }
       description={
@@ -343,7 +353,11 @@ export function BuildLogSheet({
         </ScrollArea>
       }
       footer={
-        isActive(build.state) ? (
+        gone ? (
+          <p className="mr-auto text-sm text-muted-foreground">
+            This build is gone, or no longer yours to see.
+          </p>
+        ) : isActive(build.state) ? (
           <CancelBuild key={build.id} build={build} />
         ) : (
           <Fragment key={build.id}>
@@ -358,7 +372,7 @@ export function BuildLogSheet({
         )
       }
     >
-      <BuildLog key={build.id} build={build} />
+      <BuildLog key={`log-${build.id}`} build={build} />
     </LogSheet>
   );
 }

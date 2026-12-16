@@ -36,7 +36,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Git builds", (it) => {
           "done",
         );
         const builds = yield* Builds;
-        const { value } = yield* builds.list(node.admin, node.project.id);
+        const { builds: value } = (yield* builds.list(node.admin, node.project.id, { limit: 50 }))
+          .value;
         assert.strictEqual(value.length, 1);
         const build = value[0];
         if (build === undefined) return yield* Effect.die("no build");
@@ -131,9 +132,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Git builds", (it) => {
             .pipe(Effect.flatMap((sent) => decodeAccepted(sent.json)));
           const done = yield* (yield* OperationRunner).awaitOperation(accepted.operationId);
           assert.strictEqual(done.state, "done", done.error ?? "");
-          const {
-            value: [build],
-          } = yield* (yield* Builds).list(node.admin, node.project.id);
+          const [build] = (yield* (yield* Builds).list(node.admin, node.project.id, { limit: 50 }))
+            .value.builds;
           if (build === undefined) return yield* Effect.die("no build available");
           const log = yield* node.send(`/v1/builds/${build.id}/log`, { cookie: node.cookie });
           assert.strictEqual(log.status, 200);

@@ -79,6 +79,7 @@ export const NAMED = {
   "catalog.listRecipeRevisions": { "query.before": "cursor" },
   "storage.setVolumeBackupPolicy": { "body.backupPolicyId": POLICY },
   "runtime.listUnitRuns": { "query.before": "cursor" },
+  "builds.listBuilds": { "query.before": "cursor" },
   "operations.listOperations": { "query.scope": "filter", "query.before": "cursor" },
   "history.listHistory": { "query.scope": "filter", "query.before": "cursor" },
   "alerts.listAlerts": { "query.scope": "filter", "query.before": "cursor" },

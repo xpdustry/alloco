@@ -20,8 +20,8 @@ import * as Settings from "./Settings.ts";
 const sourceOf = (build: Wire.Build) =>
   `${build.repository}@${build.commit === null ? build.ref : build.commit.slice(0, 7)}`;
 
-const showBuilds = Render.answer(Wire.BuildList, (list) =>
-  Render.table(
+const showBuilds = Render.answer(Wire.BuildList, (list) => [
+  ...Render.table(
     ["BUILD", "STATE", "SOURCE", "CREATED"],
     Arr.map(list.builds, (build) => [
       build.id,
@@ -30,7 +30,8 @@ const showBuilds = Render.answer(Wire.BuildList, (list) =>
       Render.when(build.createdAt),
     ]),
   ),
-);
+  ...(list.nextBefore === null ? [] : [`(older: --before ${list.nextBefore})`]),
+]);
 
 const imageOf = (build: Wire.Build) => {
   if (build.imageId === null) return "-";
@@ -79,8 +80,32 @@ const showStarted = (accepted: Wire.BuildAccepted) =>
 
 const buildId = Args.argument("build", Ids.BuildId, "Build ID (bld_...)");
 
-const buildList = Command.make("list", { project: Args.projectFlag }, ({ project }) =>
-  Calls.read((api) => api.builds.listBuilds({ params: { projectId: project } }), showBuilds),
+const buildList = Command.make(
+  "list",
+  {
+    project: Args.projectFlag,
+    before: Args.flag("before", Ids.BuildId, "Pagination cursor (bld_...)").pipe(Flag.optional),
+    limit: Args.limit,
+    deployable: Flag.Boolean("deployable").pipe(
+      Flag.withDescription(
+        "Only builds a server can run: succeeded, their image still on the node",
+      ),
+      Flag.withDefault(false),
+    ),
+  },
+  ({ project, before, limit, deployable }) =>
+    Calls.read(
+      (api) =>
+        api.builds.listBuilds({
+          params: { projectId: project },
+          query: {
+            ...(deployable ? { deployable } : {}),
+            ...Args.some("before", before),
+            ...Args.some("limit", limit),
+          },
+        }),
+      showBuilds,
+    ),
 ).pipe(Command.withDescription("List builds in a project, newest first"));
 
 const buildGet = Command.make("get", { id: buildId }, ({ id }) =>

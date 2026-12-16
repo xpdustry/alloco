@@ -1,4 +1,10 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type InfiniteData,
+  type QueryClient,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import {
   Ban,
   CircleCheck,
@@ -10,9 +16,10 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 
-import { buildsQuery } from "../api/builds.ts";
+import { buildPagesQuery, buildQuery, buildsOf, useActiveBuilds } from "../api/builds.ts";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { withheld } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -23,6 +30,7 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
+import { LoadMore } from "../ui/LoadMore.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { STATUS_HIGHLIGHT } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -30,6 +38,7 @@ import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { BuildDuration } from "./BuildDuration.tsx";
 import { BuildLogSheet } from "./BuildLogSheet.tsx";
+import { BuildStateWord } from "./BuildState.tsx";
 import {
   BUILD_STATES,
   buildLabel,
@@ -113,13 +122,13 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
       >
         {pruned ? (
           "Image pruned"
-        ) : build.imageBytes !== null ? (
+        ) : build.state !== "running" && build.imageBytes !== null ? (
           <>
             <Package aria-hidden className="size-3.5" />
             <DataSize bytes={build.imageBytes} className="cursor-pointer no-underline" />
           </>
         ) : (
-          state.label
+          <BuildStateWord build={build} />
         )}
       </div>
       <span className="text-right @max-2xl:col-start-3 @max-2xl:row-start-2 @2xl:@max-4xl:row-span-2">
@@ -135,19 +144,26 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
       />
       {pruned || build.state === "running" || build.state === "cancelled" ? (
         <span className="col-span-2 col-start-2 @2xl:hidden">
-          {pruned ? "Image pruned" : state.label}
+          {pruned ? "Image pruned" : <BuildStateWord build={build} />}
         </span>
       ) : null}
     </li>
   );
 }
 
+/** How many builds are loaded, with `+` while older ones remain. */
+const countOf = (list: ReadonlyArray<Build>, more: boolean) =>
+  more ? `${list.length}+` : list.length;
+
 function BuildHistory({
   builds,
+  loaded,
   onLog,
   clear,
 }: {
   readonly builds: ReadonlyArray<Build>;
+  /** How many builds the search covered, while older ones are left to load. */
+  readonly loaded: number | null;
   readonly onLog: (id: string) => void;
   readonly clear: () => void;
 }) {
@@ -155,7 +171,8 @@ function BuildHistory({
     return (
       <EmptyState
         icon="search"
-        title="No matching builds"
+        title={loaded === null ? "No matching builds" : `No match in the ${loaded} builds loaded`}
+        {...(loaded === null ? {} : { children: "Load more to search older ones." })}
         action={
           <Button size="sm" onClick={clear}>
             Clear filter
@@ -172,40 +189,85 @@ function BuildHistory({
   );
 }
 
+/** Seeds `id`'s own read from its row, so its log outlasts the row leaving the loaded pages. */
+const seed = (
+  client: QueryClient,
+  data: InfiniteData<Schemas["BuildList"]> | undefined,
+  id: string,
+) => {
+  const row = buildsOf(data).find((build) => build.id === id);
+  const cursor = data?.pages[0]?.cursor;
+  if (row !== undefined && cursor !== undefined)
+    client.setQueryData(buildQuery(id).queryKey, { cursor, build: row });
+};
+
+/**
+ * The log follows its build, not its row: one a refresh moved past the loaded pages is read alone.
+ * `gone` once the node withholds it: the build was removed, or is no longer the caller's.
+ */
+const useViewed = (viewing: string | null, list: ReadonlyArray<Build> | undefined) => {
+  const listed = list?.find((build) => build.id === viewing);
+  const alone = useQuery({
+    ...buildQuery(viewing ?? ""),
+    enabled: viewing !== null && listed === undefined,
+  });
+  const build = listed ?? (viewing === null ? undefined : alone.data?.build);
+  return { build, gone: listed === undefined && alone.isError && withheld(alone.error) };
+};
+
+/** The quick filter, once there are enough builds to want one; it searches loaded builds only. */
+const filterOf = (
+  list: ReadonlyArray<Build> | undefined,
+  more: boolean,
+  query: string,
+  setQuery: (query: string) => void,
+  first: Build | undefined,
+  onLog: (id: string) => void,
+) => {
+  if ((list?.length ?? 0) <= 5 && query === "") return null;
+  const placeholder = more
+    ? "Filter loaded builds"
+    : list
+      ? `Filter ${list.length} builds`
+      : "Filter builds";
+  return (
+    <QuickFilter
+      label="Filter builds"
+      placeholder={placeholder}
+      className="flex-1 @md/builds:w-44 @md/builds:flex-none @xl/builds:w-56"
+      {...(query.trim() && first ? { onOpenFirst: () => onLog(first.id) } : {})}
+      value={query}
+      onChange={setQuery}
+    />
+  );
+};
+
 export function BuildsTab({ org, project }: { readonly org: string; readonly project: string }) {
   const client = useQueryClient();
-  const builds = useQuery(buildsQuery(project));
+  const builds = useInfiniteQuery(buildPagesQuery(project));
   const create = useCapability({ action: "build.create", targets: { project } });
   const [creating, setCreating] = useState(false);
   const [viewing, setViewing] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const read = remoteOf(builds, (data) => data.builds);
+  const read = remoteOf(builds, buildsOf);
   const list = dataOf(read);
-  const shown = list?.find((build) => build.id === viewing);
+  useActiveBuilds(project, list ?? []);
+  const { build: shown, gone } = useViewed(viewing, list);
   const onLog = (id: string) => {
+    seed(client, builds.data, id);
     setViewing(id);
     setOpen(true);
   };
   // A build can be accepted even if refreshing history fails. Keep the current log in that case.
   const started = (id: string) => {
-    const current = client.getQueryData(buildsQuery(project).queryKey);
-    if (current?.builds.some((build) => build.id === id)) onLog(id);
+    const current = client.getQueryData(buildPagesQuery(project).queryKey);
+    if (buildsOf(current).some((build) => build.id === id)) onLog(id);
     else toast("info", "Couldn’t load the new build", "Refresh Builds to open its log.");
   };
+  const loaded = list && countOf(list, builds.hasNextPage);
   const results = list ? filteredBuilds(list, query) : [];
-  const first = results[0];
-  const filter =
-    (list?.length ?? 0) > 5 || query !== "" ? (
-      <QuickFilter
-        label="Filter builds"
-        placeholder={list ? `Filter ${list.length} builds` : "Filter builds"}
-        className="flex-1 @md/builds:w-44 @md/builds:flex-none @xl/builds:w-56"
-        {...(query.trim() && first ? { onOpenFirst: () => onLog(first.id) } : {})}
-        value={query}
-        onChange={setQuery}
-      />
-    ) : null;
+  const filter = filterOf(list, builds.hasNextPage, query, setQuery, results[0], onLog);
   return (
     <Card className="@container/builds">
       <CardHeader
@@ -215,7 +277,7 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
             : undefined
         }
         title="Builds"
-        count={query.trim() && list ? `${results.length} of ${list.length}` : list?.length}
+        count={query.trim() && list ? `${results.length} of ${loaded}` : loaded}
         actions={
           <div className="flex min-w-0 items-center gap-2">
             {filter}
@@ -236,12 +298,21 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
           </EmptyState>
         }
       >
-        {() => <BuildHistory builds={results} onLog={onLog} clear={() => setQuery("")} />}
+        {() => (
+          <BuildHistory
+            builds={results}
+            loaded={builds.hasNextPage ? (list?.length ?? 0) : null}
+            onLog={onLog}
+            clear={() => setQuery("")}
+          />
+        )}
       </Remote>
+      <LoadMore query={builds} keepRefresh />
       {shown === undefined ? null : (
         <BuildLogSheet
           org={org}
           build={shown}
+          gone={gone}
           open={open}
           onOpenChange={setOpen}
           onStarted={started}

@@ -1,6 +1,7 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
 import { afterAll, assert, describe, it } from "@effect/vitest";
@@ -81,7 +82,8 @@ const prepareRun = (
   }
   const given = args.some((arg) => arg === "--root" || arg.startsWith("--root="));
   const rooted = given || args.includes("--cli") ? args : ["--root", `${dir}/root`, ...args];
-  const path = `${bin}:/usr/bin:/bin:/run/current-system/sw/bin`;
+  // oxlint-disable-next-line effecttsgo/process-env -- prefer our stubs, then the host’s shell tools
+  const path = `${bin}:${NodeProcess.env["PATH"]}`;
   return { dir, rooted, env: { PATH: path, STUB: dir, HOME: dir, ...env } };
 };
 

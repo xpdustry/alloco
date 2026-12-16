@@ -12,6 +12,7 @@ import {
   isBuildable,
   removeArg,
   sourceName,
+  stageOf,
   type ArgDraft,
 } from "./buildView.ts";
 
@@ -142,5 +143,35 @@ describe("build history", () => {
     ).toBe("fatal: missing ref");
     expect(failureReason("The build failed.\nno clear error")).toBe("The build failed.");
     expect(failureReason("Disk full.\r\nERROR: interrupted")).toBe("Disk full.");
+  });
+});
+
+describe("a running build's stage", () => {
+  const TAGS = ["build.prepare", "build.fetch", "build.buildkit", "build.load", "build.cleanup"];
+  const at = (...states: ReadonlyArray<"waiting" | "running" | "done" | "needs_attention">) =>
+    states.map((state, index) => ({ tag: TAGS[index] ?? "", state }));
+
+  it("is queued until a step starts, then names the first step left to finish", () => {
+    expect(stageOf(at("waiting", "waiting", "waiting", "waiting", "waiting"))).toBe("Queued");
+    expect(stageOf(at("running", "waiting", "waiting", "waiting", "waiting"))).toBe("Preparing");
+    expect(stageOf(at("done", "waiting", "waiting", "waiting", "waiting"))).toBe("Fetching");
+    expect(stageOf(at("done", "done", "running", "waiting", "waiting"))).toBe("Building");
+    expect(stageOf(at("done", "done", "done", "needs_attention", "waiting"))).toBe("Loading");
+    expect(stageOf(at("done", "done", "done", "done", "running"))).toBe("Finishing");
+    expect(stageOf(at("done", "done", "done", "done", "done"))).toBe("Finishing");
+  });
+
+  it("says Building while its steps are unknown", () => {
+    expect(stageOf(undefined)).toBe("Building");
+    expect(stageOf([])).toBe("Building");
+  });
+
+  it("only finishes once a step failed or was cancelled", () => {
+    const at = (
+      ...states: ReadonlyArray<"waiting" | "running" | "done" | "failed" | "cancelled">
+    ) => states.map((state, index) => ({ tag: TAGS[index] ?? "", state }));
+    expect(stageOf(at("done", "failed", "waiting", "waiting", "running"))).toBe("Finishing");
+    expect(stageOf(at("done", "done", "cancelled", "waiting", "waiting"))).toBe("Finishing");
+    expect(stageOf([{ tag: "build.next", state: "running" }])).toBe("Building");
   });
 });

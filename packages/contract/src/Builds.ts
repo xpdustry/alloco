@@ -188,7 +188,12 @@ export type Build = typeof Build.Type;
 export const BuildList = Schema.Struct({
   cursor: Cursor,
   builds: Schema.Array(Build),
-}).annotate({ identifier: "BuildList", description: "Newest first." });
+  nextBefore: Schema.NullOr(Ids.BuildId),
+}).annotate({
+  identifier: "BuildList",
+  description:
+    "Newest first. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
+});
 export type BuildList = typeof BuildList.Type;
 
 export const BuildSnapshot = Schema.Struct({ cursor: Cursor, build: Build }).annotate({

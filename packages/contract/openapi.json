@@ -19681,6 +19681,34 @@
               "$ref": "#/components/schemas/ProjectId"
             },
             "required": true
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/BuildId"
+            },
+            "required": false
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false
+          },
+          {
+            "name": "deployable",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            },
+            "required": false
           }
         ],
         "security": [
@@ -19693,7 +19721,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Newest first.",
+            "description": "Newest first. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left.",
             "content": {
               "application/json": {
                 "schema": {
@@ -25903,14 +25931,25 @@
             "items": {
               "$ref": "#/components/schemas/Build"
             }
+          },
+          "nextBefore": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildId"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
           "cursor",
-          "builds"
+          "builds",
+          "nextBefore"
         ],
         "additionalProperties": false,
-        "description": "Newest first."
+        "description": "Newest first. `nextBefore`, passed as `before`, reads on; `null` when nothing older is left."
       },
       "OperationAccepted": {
         "type": "object",

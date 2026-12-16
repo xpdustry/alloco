@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import { isActive, isDeployable } from "../api/builds.ts";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { dataOf, type RemoteData } from "../api/remote.ts";
+import { dataOf, type Failure, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { matchesRecipe, profileOf } from "../recipes/catalogue.ts";
@@ -162,13 +162,38 @@ function NoRecipes({ org, admin }: { readonly org: string; readonly admin: boole
   );
 }
 
+/** Older usable builds the picker has yet to load. */
+interface OlderBuilds {
+  readonly more: boolean;
+  readonly loading: boolean;
+  /** Why the last page asked for did not come. */
+  readonly error: unknown;
+  readonly load: () => void;
+}
+
+function LoadOlder({ older }: { readonly older: OlderBuilds }) {
+  return (
+    <Button
+      size="sm"
+      variant="outline"
+      className="pointer-coarse:h-10"
+      loading={older.loading}
+      onClick={older.load}
+    >
+      Load older builds
+    </Button>
+  );
+}
+
 function BuildChoices({
   images,
+  older,
   draft,
   searching,
   onBuild,
 }: {
   readonly images: ReadonlyArray<Schemas["Build"]>;
+  readonly older: OlderBuilds;
   readonly draft: Draft;
   readonly searching: boolean;
   readonly onBuild: (build: Schemas["Build"]) => void;
@@ -178,23 +203,38 @@ function BuildChoices({
   const selected = images.findIndex((each) => draft.source === "build" && draft.build === each.id);
   const visible =
     expanded || searching || images.length <= 8 || selected >= 6 ? images : images.slice(0, 6);
+  const shown = visible.length === images.length;
 
   return (
     <Group
       title="Git builds"
       hint={
-        visible.length < images.length ? (
+        !shown ? (
           <Button
             size="sm"
             variant="outline"
             className="pointer-coarse:h-10"
             onClick={() => setExpanded(true)}
           >
-            Show all {images.length}
+            {older.more ? `Show ${images.length} loaded` : `Show all ${images.length}`}
           </Button>
+        ) : older.more && older.error === null ? (
+          <LoadOlder older={older} />
         ) : undefined
       }
     >
+      <ProblemBanner
+        title="Could not load older builds"
+        error={older.error}
+        onRetry={older.load}
+        retrying={older.loading}
+        className="col-span-full mx-2 mb-1"
+      />
+      {images.length === 0 ? (
+        <p className="col-span-full px-2 text-sm text-muted-foreground">
+          None of the builds loaded so far match.
+        </p>
+      ) : null}
       {visible.map((build) => (
         <Choice
           key={build.id}
@@ -228,15 +268,25 @@ function BuildChoices({
 interface Reads {
   readonly recipes: RemoteData<ReadonlyArray<Schemas["Recipe"]>>;
   readonly builds: RemoteData<ReadonlyArray<Schemas["Build"]>>;
+  readonly older: OlderBuilds;
+  /** The read of the build a draft names, when it failed short of a refusal. */
+  readonly drafted: Failure | null;
   readonly buildList: Capability;
   readonly createBuild: Capability;
   /** Whether this person may run an image or a build in this project (`unit.custom`). */
   readonly custom: Capability;
 }
 
-function SourceErrors({ custom, recipes, builds, buildList }: Reads) {
+function SourceErrors({ custom, recipes, builds, buildList, drafted }: Reads) {
   return (
     <>
+      {drafted !== null ? (
+        <ProblemBanner
+          title="Could not check the selected build"
+          error={drafted.error}
+          onRetry={drafted.retry}
+        />
+      ) : null}
       {custom.state === "failed" ? (
         <ProblemBanner
           title="Could not check which sources you can use"
@@ -265,7 +315,10 @@ function SourceErrors({ custom, recipes, builds, buildList }: Reads) {
   );
 }
 
-const optionsOf = ({ recipes, custom, builds, buildList, createBuild }: Reads, query: string) => {
+const optionsOf = (
+  { recipes, custom, builds, buildList, createBuild, older }: Reads,
+  query: string,
+) => {
   const presets = custom.allowed
     ? APP_PRESETS.filter((preset) => matches(query, preset.title, preset.description, preset.image))
     : [];
@@ -287,10 +340,19 @@ const optionsOf = ({ recipes, custom, builds, buildList, createBuild }: Reads, q
     custom.state === "checking" ||
     (custom.allowed &&
       (buildList.state === "checking" || (buildList.allowed && builds.state === "loading")));
+  // While older builds are left to load, a search that missed says so beside them, not as none.
+  const olderToSearch = searching && custom.allowed && older.more;
   const noMatches =
-    searching && !loading && !git && !image && !presets.length && !games.length && !images.length;
+    searching &&
+    !olderToSearch &&
+    !loading &&
+    !git &&
+    !image &&
+    !presets.length &&
+    !games.length &&
+    !images.length;
 
-  return { image, git, presets, games, images, searching, loading, noMatches };
+  return { image, git, presets, games, images, searching, loading, noMatches, olderToSearch };
 };
 
 export const useSourceFilter = (reads: Reads) => {
@@ -383,7 +445,7 @@ export function SourceStep({
   const { recipes, custom } = filter.reads;
   if (recipes.state === "empty" && custom.state === "denied")
     return <NoRecipes org={org} admin={admin} />;
-  const { setQuery, presets, games, images, loading, noMatches, searching } = filter;
+  const { setQuery, presets, games, images, loading, noMatches, searching, olderToSearch } = filter;
   return (
     <div className="flex flex-col gap-5">
       <SourceToolbar
@@ -431,8 +493,14 @@ export function SourceStep({
           ))}
         </Group>
       ) : null}
-      {images.length > 0 ? (
-        <BuildChoices images={images} draft={draft} searching={searching} onBuild={onBuild} />
+      {images.length > 0 || olderToSearch ? (
+        <BuildChoices
+          images={images}
+          older={filter.reads.older}
+          draft={draft}
+          searching={searching}
+          onBuild={onBuild}
+        />
       ) : null}
       {loading ? <Spinner className="text-muted-foreground" /> : null}
       {noMatches ? (

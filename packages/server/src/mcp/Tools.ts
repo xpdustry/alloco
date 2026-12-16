@@ -658,12 +658,20 @@ export const tools = Toolkit.make(
     success: started(Builds.BuildAccepted),
   }).annotate(Tool.OpenWorld, true),
   tool("alloco_builds_list", READS, {
-    description: `List a project's builds, newest first: source, commit, state and whether the image is still available. Returns the newest \`limit\` (default ${BUILD_PAGE}); \`more\` says older ones exist.`,
+    description: `List a project's builds, newest first: source, commit, state and whether the image is still available. Returns the newest \`limit\` (default ${BUILD_PAGE}); pass \`nextBefore\` as \`before\` to read older ones.`,
     parameters: Schema.Struct({
       projectId: ProjectId,
+      before: Schema.optionalKey(
+        Ids.BuildId.annotate({ description: "Pagination cursor from nextBefore (bld_...)." }),
+      ),
       limit: limitUpTo(Runtime.MAX_PAGE_LIMIT, "builds"),
+      deployable: Schema.optionalKey(
+        Schema.Boolean.annotate({
+          description: "Only builds a server can run: succeeded, their image still on the node.",
+        }),
+      ),
     }),
-    success: Schema.Struct({ builds: Builds.BuildList.fields.builds, more: Schema.Boolean }),
+    success: Builds.BuildList,
   }),
   tool("alloco_build_get", READS, {
     description:

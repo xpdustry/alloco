@@ -1,7 +1,13 @@
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
-import { buildsQuery, isDeployable } from "../api/builds.ts";
+import {
+  buildQuery,
+  buildsOf,
+  buildsQuery,
+  deployableBuildsQuery,
+  isDeployable,
+} from "../api/builds.ts";
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import {
   orgQuery,
@@ -12,8 +18,8 @@ import {
 } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { operationQuery } from "../api/operations.ts";
-import { ProblemError } from "../api/problem.ts";
-import { dataOf, remoteOf } from "../api/remote.ts";
+import { ProblemError, withheld } from "../api/problem.ts";
+import { allOf, answered, dataOf, remoteOf, type Failure, type RemoteData } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { useSessionDraft } from "../drafts/sessionDraft.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -191,15 +197,34 @@ const useServerDraft = (project: string) => {
 
 const listOf = <T,>(list: ReadonlyArray<T> | undefined): ReadonlyArray<T> => list ?? [];
 
+type Build = Schemas["Build"];
+
+/** The newest builds, then older ones a server can still run: each once, newest first. */
+const withOlderUsable = ([newest = [], usable = []]: ReadonlyArray<ReadonlyArray<Build>>) => {
+  const seen = new Set(newest.map((build) => build.id));
+  return [...newest, ...usable.filter((build) => !seen.has(build.id))];
+};
+
 const useCatalog = (org: string, project: string) => {
   const createBuild = useCapability({ action: "build.create", targets: { project } });
   const buildList = useCapability({ action: "build.list", targets: { project } });
   const recipesRead = remoteOf(useQuery(orgRecipesQuery(org)), (data) => data.recipes);
   const volumes = useQuery(volumesQuery(project)).data;
-  const buildsRead = remoteOf(
-    useQuery({ ...buildsQuery(project), enabled: buildList.allowed }),
-    (data) => data.builds,
-  );
+  // The newest page shows what is building; usable images may sit behind any number of failures.
+  const usable = useInfiniteQuery({
+    ...deployableBuildsQuery(project),
+    enabled: buildList.allowed,
+  });
+  const reads = allOf([
+    remoteOf(
+      useQuery({ ...buildsQuery(project), enabled: buildList.allowed }),
+      (data) => data.builds,
+    ),
+    remoteOf(usable, buildsOf),
+  ]);
+  const buildsRead: RemoteData<ReadonlyArray<Build>> = answered(reads)
+    ? { ...reads, data: withOlderUsable(reads.data) }
+    : reads;
   return {
     recipesRead,
     recipes: listOf(dataOf(recipesRead)),
@@ -208,6 +233,12 @@ const useCatalog = (org: string, project: string) => {
     createBuild,
     buildsRead,
     builds: buildList.allowed ? listOf(dataOf(buildsRead)) : [],
+    older: {
+      more: buildList.allowed && usable.hasNextPage,
+      loading: usable.isFetchingNextPage,
+      error: usable.isFetchNextPageError ? usable.error : null,
+      load: () => void usable.fetchNextPage(),
+    },
   };
 };
 
@@ -295,7 +326,38 @@ function Footer({
   );
 }
 
-const sourceState = (draft: Draft, catalog: ReturnType<typeof useCatalog>, custom: Capability) => {
+/**
+ * The build a draft names, read by its own ID and project: no list need hold it. A row a list
+ * already shows stands in meanwhile, so a build picked a moment ago is not checked twice.
+ */
+const useDraftBuild = (project: string, draft: Draft, catalog: ReturnType<typeof useCatalog>) => {
+  const listed = catalog.builds.find((each) => each.id === draft.build);
+  const read = useQuery({
+    ...buildQuery(draft.build),
+    enabled: catalog.buildList.allowed && draft.source === "build" && draft.build !== "",
+    ...(listed === undefined ? {} : { placeholderData: { cursor: "", build: listed } }),
+  });
+  // Withheld, the build is not to be had, whatever an earlier read said. Any other failure said
+  // nothing of it.
+  const gone = read.isError && withheld(read.error);
+  const build = !gone && read.data?.build.projectId === project ? read.data.build : undefined;
+  const failure: Failure | null =
+    read.isError && !gone ? { error: read.error, retry: () => void read.refetch() } : null;
+  const deployable =
+    failure !== null || (read.data === undefined && !gone)
+      ? undefined
+      : build !== undefined && isDeployable(build)
+        ? [build.id]
+        : [];
+  return { build, deployable, loading: read.isLoading, failure };
+};
+
+const sourceState = (
+  draft: Draft,
+  catalog: ReturnType<typeof useCatalog>,
+  custom: Capability,
+  drafted: { readonly loading: boolean; readonly failure: Failure | null },
+) => {
   const sourceRead =
     draft.source === "build"
       ? catalog.buildsRead
@@ -304,9 +366,11 @@ const sourceState = (draft: Draft, catalog: ReturnType<typeof useCatalog>, custo
         : undefined;
   const access = draft.source === "build" ? [custom, catalog.buildList] : [];
   const denied = access.find((gate) => !gate.allowed);
-  const loading = denied ? denied.state === "checking" : sourceRead?.state === "loading";
-  const issue =
-    denied?.reason ?? (sourceRead?.state === "failed" ? "Retry or choose another source." : null);
+  const loading = denied
+    ? denied.state === "checking"
+    : sourceRead?.state === "loading" || drafted.loading;
+  const failed = sourceRead?.state === "failed" || drafted.failure !== null;
+  const issue = denied?.reason ?? (failed ? "Retry or choose another source." : null);
 
   return { issue, loading };
 };
@@ -352,6 +416,7 @@ const useWizard = (org: string, project: string, custom: Capability) => {
   const catalog = useCatalog(org, project);
   const ports = useOrgPorts(org);
   const { draft, change, set } = useServerDraft(project);
+  const drafted = useDraftBuild(project, draft, catalog);
   const [chosen, setStep] = useState<number | null>(null);
   const [choosingGit, setChoosingGit] = useState(false);
   const git = choosingGit && custom.allowed && catalog.createBuild.allowed;
@@ -361,6 +426,8 @@ const useWizard = (org: string, project: string, custom: Capability) => {
   const filter = useSourceFilter({
     recipes: catalog.recipesRead,
     builds: catalog.buildsRead,
+    older: catalog.older,
+    drafted: drafted.failure,
     createBuild: catalog.createBuild,
     buildList: catalog.buildList,
     custom,
@@ -374,13 +441,11 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     recipeVariables: listOf(facts?.variables),
     recipesOnly: !custom.allowed,
     offered: dataOf(catalog.recipesRead)?.map((each) => each.latestRevision.id),
-    deployable: dataOf(catalog.buildsRead)
-      ?.filter(isDeployable)
-      .map((each) => each.id),
+    deployable: drafted.deployable,
   };
   const steps = git ? STEPS : stepsOf(draft);
   const start = draft.source === "build" || draft.source === "recipe" ? 1 : 0;
-  const { issue, loading } = sourceState(draft, catalog, custom);
+  const { issue, loading } = sourceState(draft, catalog, custom, drafted);
   const reachable = git ? BASICS : issue || !decided ? 0 : reachableStep(draft, context);
 
   return {
@@ -404,7 +469,7 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     loading: link.requested || loading,
     missing: link.missing,
     setStep,
-    build: catalog.builds.find((each) => each.id === draft.build),
+    build: drafted.build,
   };
 };
 

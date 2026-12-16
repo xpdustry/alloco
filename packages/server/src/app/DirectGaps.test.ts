@@ -64,7 +64,9 @@ const succeededBuild = Effect.fn("succeededBuild")(function* (node: Node) {
   const { operationId } = yield* decodeAccepted(sent.json);
   const built = yield* ended(operationId);
   assert.strictEqual(built.state, "done", built.error ?? "");
-  const { value } = yield* (yield* Builds).list(node.admin, node.project.id);
+  const { builds: value } = (yield* (yield* Builds).list(node.admin, node.project.id, {
+    limit: 50,
+  })).value;
   return yield* Effect.fromNullishOr(value[0]);
 });
 

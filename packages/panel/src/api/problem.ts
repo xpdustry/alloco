@@ -325,6 +325,13 @@ export const describeProblem = (problem: AnyProblem): ProblemSummary => ({
 export const refused = (error: unknown) =>
   error instanceof ProblemError && error.status >= 400 && error.status < 500;
 
+/**
+ * The node says this is not to be had: it is gone, or not the caller's. Unlike `refused`, not for
+ * an ended session (401) or asking too often (429), which say nothing of what was asked for.
+ */
+export const withheld = (error: unknown) =>
+  error instanceof ProblemError && (error.status === 403 || error.status === 404);
+
 export const isNotFound = (error: unknown) => error instanceof ProblemError && error.status === 404;
 
 export const isStale = (error: unknown) =>
