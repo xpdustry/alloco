@@ -26,6 +26,7 @@ import {
   CHECKOUT_IMAGES,
   type CheckoutImage,
   checkoutRoot,
+  LAB_DEFAULTS,
   LAB_IMAGES,
   labImageTag,
   UPSTREAM_IMAGES,
@@ -172,35 +173,41 @@ const checkoutImage = Effect.fn("Dind.checkoutImage")(function* (
 const prebuild = Effect.fn("Dind.prebuild")(function* (suite: Suite, checkout: string) {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const volume = prebuiltOf(suite);
-  const labImages = Arr.map(LAB_IMAGES, (image) => ({
+  const recipes = suite === "recipes";
+  const checkoutTargets = recipes
+    ? [CHECKOUT_IMAGES.worker]
+    : [CHECKOUT_IMAGES.worker, CHECKOUT_IMAGES.gateway];
+  const labTargets = recipes
+    ? Arr.filter(LAB_IMAGES, (image) => image.name === "alloco-lab/probe")
+    : LAB_IMAGES;
+  const upstreamTargets = recipes ? [LAB_DEFAULTS.caddy] : UPSTREAM_IMAGES;
+  const labImages = Arr.map(labTargets, (image) => ({
     tag: labImageTag(image.name, image.dockerfile),
     dockerfile: image.dockerfile,
   }));
   yield* Console.log(
-    `preparing alloco's and the gateway's images, ${Arr.join(
-      [...Arr.map(labImages, (image) => image.tag), ...UPSTREAM_IMAGES],
+    `preparing ${recipes ? "alloco's image" : "alloco's and the gateway's images"}, ${Arr.join(
+      [...Arr.map(labImages, (image) => image.tag), ...upstreamTargets],
       ", ",
     )}`,
   );
   const [checkoutImages] = yield* Effect.all(
     [
-      Effect.forEach(
-        [CHECKOUT_IMAGES.worker, CHECKOUT_IMAGES.gateway],
-        (image) => checkoutImage(image, checkout),
-        { concurrency: "unbounded" },
-      ),
+      Effect.forEach(checkoutTargets, (image) => checkoutImage(image, checkout), {
+        concurrency: "unbounded",
+      }),
       Effect.forEach(labImages, (image) => labBuilt(image.tag, image.dockerfile), {
         concurrency: "unbounded",
         discard: true,
       }),
-      Effect.forEach(UPSTREAM_IMAGES, pulled, { concurrency: "unbounded", discard: true }),
+      Effect.forEach(upstreamTargets, pulled, { concurrency: "unbounded", discard: true }),
     ],
     { concurrency: "unbounded" },
   );
   const tags = [
     ...Arr.map(checkoutImages, (image) => image.tag),
     ...Arr.map(labImages, (image) => image.tag),
-    ...UPSTREAM_IMAGES,
+    ...upstreamTargets,
   ];
   const ids = yield* spawner.lines(
     ChildProcess.make("docker", ["image", "inspect", "--format", "{{.Id}}", ...tags]),

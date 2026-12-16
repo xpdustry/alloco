@@ -7,6 +7,7 @@ import { Catalog, type Ids, Runtime } from "@alloco/contract";
 import type { Recipe } from "@alloco/contract/recipe-format";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -74,7 +75,7 @@ const until = (
         }),
       ),
     ),
-    { within, every: "2 seconds" },
+    { within, every: "500 millis" },
   );
 
 export const ready = (scene: Scene, unitId: Ids.UnitId, within?: "15 minutes") =>
@@ -117,7 +118,7 @@ export const backedUp = Effect.fn("Shipped.backedUp")(function* (
  * Creates a server as `TestNode.created` does, and prints the output of the steps that failed when
  * its setup does not finish: what an upstream such as Steam said is all a weekly run leaves.
  */
-export const created = Effect.fn("Shipped.created")(function* (
+const created = Effect.fn("Shipped.created")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie" | "project">,
   json: unknown,
 ) {
@@ -177,7 +178,7 @@ export const stoppedRun = Effect.fn("Shipped.stoppedRun")(function* (
 });
 
 /** Logs what the server takes: its memory now, and the size of what it keeps under `target`. */
-export const measured = Effect.fn("Shipped.measured")(function* (
+const measured = Effect.fn("Shipped.measured")(function* (
   recipe: Recipe,
   unitId: Ids.UnitId,
   installedMs: number,
@@ -252,10 +253,10 @@ export const reachedFromOutside = Effect.fn("Shipped.reachedFromOutside")(functi
                 ? { line: `${name} at ${host}: not proven (${why})`, reached: true }
                 : { line: `${name} at ${host}: ${outside}`, reached: false },
           ),
-        { concurrency: 1 },
+        { concurrency: "unbounded" },
       );
     }),
-    { concurrency: 1 },
+    { concurrency: "unbounded" },
   ).pipe(Effect.map(Arr.flatten));
   const lines = Arr.map(seen, (each) => each.line);
   yield* Console.log(`reached: ${Arr.join(lines, "; ")}`);
@@ -288,7 +289,7 @@ export const listensOnBoth = Effect.fn("Shipped.listensOnBoth")(function* (
         Lab.reach(host, port, "tcp", "", container),
         (answer) => `${port}/tcp at ${host}: ${answer}`,
       ),
-    { concurrency: 1 },
+    { concurrency: "unbounded" },
   );
   yield* Console.log(`listens: ${Arr.join(lines, "; ")}`);
   assert.isTrue(
@@ -296,3 +297,103 @@ export const listensOnBoth = Effect.fn("Shipped.listensOnBoth")(function* (
     `not reached on both:\n${Arr.join(lines, "\n")}`,
   );
 });
+
+const GiB = 1024 * 1024 * 1024;
+
+interface Made {
+  readonly unit: Catalog.Unit;
+  readonly scene: Effect.Success<ReturnType<typeof TestNode.signedIn>>;
+  readonly volumeId: Ids.VolumeId;
+}
+
+/** Sets each of `secrets` where none was set yet, at the project's or a server's `path`. */
+export const secretsSet = Effect.fn("Shipped.secretsSet")(function* (
+  scene: Made["scene"],
+  path: string,
+  secrets: Readonly<Record<string, string>>,
+) {
+  const sent = yield* scene.send(path, {
+    method: "POST",
+    cookie: scene.cookie,
+    json: {
+      edits: Arr.map(Object.entries(secrets), ([key, value]) => ({
+        op: "set",
+        kind: "secret",
+        key,
+        value,
+        revision: null,
+      })),
+    },
+  });
+  const body = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, 200, body);
+});
+
+/**
+ * A server made from the seeded `slug` as the panel makes one: the recipe's kind and volumes,
+ * `values` for its form, `ports` when it publishes any. Logs its install time, memory and disk.
+ */
+export const madeFrom = Effect.fn("Shipped.madeFrom")(function* (
+  slug: string,
+  options: {
+    readonly values?: Readonly<Record<string, string>>;
+    readonly ports?: ReadonlyArray<Catalog.PortCreate>;
+    readonly capGiB?: number;
+    readonly within?: "15 minutes";
+    /** Secrets the project sets before the server is made, which it then inherits. */
+    readonly projectSecrets?: Readonly<Record<string, string>>;
+  } = {},
+) {
+  const recipe = yield* shipped(slug);
+  yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
+  const scene = yield* TestNode.signedIn(`catalogue-${slug}`);
+  if (options.projectSecrets !== undefined) {
+    yield* secretsSet(scene, `/v1/projects/${scene.project.id}/variables`, options.projectSecrets);
+  }
+  const revision = yield* seededRevision(scene, slug);
+  yield* Lab.imageId(recipe.runtime.image);
+  if (options.ports !== undefined) {
+    const sent = yield* scene.send(`/v1/orgs/${scene.org}/port-ranges`, {
+      method: "POST",
+      cookie: scene.cookie,
+      json: { fromPort: 31_000, toPort: 31_099 },
+    });
+    assert.strictEqual(sent.status, 201);
+  }
+  const startedAt = yield* Clock.currentTimeMillis;
+  const unit = yield* created(scene, {
+    name: slug,
+    kind: recipe.kind,
+    recipeRevisionId: revision,
+    values: options.values ?? {},
+    ...(options.ports === undefined ? {} : { ports: options.ports }),
+    mounts: Arr.map(recipe.volumes, (volume) => ({
+      create: { name: `${slug}-${volume.name}`, capBytes: (options.capGiB ?? 4) * GiB },
+      target: volume.target,
+    })),
+    start: true,
+  });
+  yield* ready(scene, unit.id, options.within);
+  yield* measured(recipe, unit.id, (yield* Clock.currentTimeMillis) - startedAt);
+  const [mount] = unit.config?.mounts ?? [];
+  if (mount === undefined) return yield* Effect.die(`${slug} mounts no volume`);
+  const made: Made = { unit, scene, volumeId: mount.volumeId };
+  return made;
+});
+
+/** Starts the server again, ready, and its new container. */
+export const startedAgain = Effect.fn("Shipped.startedAgain")(function* (made: Made) {
+  yield* TestNode.powered(made.scene, made.unit.id, "start");
+  yield* ready(made.scene, made.unit.id);
+  return yield* Lab.serverOf(made.unit.id);
+});
+
+/** Runs the recipe's update, and the server is ready again: on a newer image digest or download. */
+export const updated = Effect.fn("Shipped.updated")(function* (made: Made) {
+  yield* ranRecipe(made.scene, made.unit.id, "update");
+  yield* ready(made.scene, made.unit.id);
+  return yield* Lab.serverOf(made.unit.id);
+});
+
+export const exitedCleanly = (run: { readonly state: string }, code = "0") =>
+  assert.strictEqual(run.state, `${code} false`, "exited by itself, not killed for memory");

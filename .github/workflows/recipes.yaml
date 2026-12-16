@@ -22,9 +22,13 @@ concurrency:
 
 jobs:
   recipes:
-    name: Recipes
+    name: Recipes (${{ matrix.shard }})
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ["1/3", "2/3", "3/3"]
     env:
       DOCKERHUB_LOGIN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
@@ -33,27 +37,14 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      # Recipes own this disposable VM's daemon.
+      - name: Check the Docker host
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          systemctl is-active --quiet docker
+          DOCKER_API_VERSION=1.54 docker info > /dev/null
+          running=$(docker ps -q)
+          test -z "$running"
 
       # Hosted runners come signed in to Docker Hub as a shared account that can get locked out.
       - name: Log in to Docker Hub
@@ -63,37 +54,27 @@ jobs:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Setup Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: ./.github/actions/install
 
-      - name: Read the source version
-        id: source-version
-        run: |
-          version=$(node --input-type=module -e 'const { VERSION } = await import("./packages/contract/src/Version.ts"); console.log(VERSION)')
-          [ -n "$version" ]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Prepare recipe images and bundles
+        id: prepare
+        run: node .github/scripts/recipes.mjs prepare ${{ matrix.shard }}
 
       - name: Build alloco image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/alloco.Dockerfile
-          build-args: ALLOCO_VERSION=${{ steps.source-version.outputs.version }}
+          build-contexts: ${{ steps.prepare.outputs.contexts }}
+          build-args: ALLOCO_VERSION=${{ steps.prepare.outputs.version }}
           tags: alloco-lab/alloco:checkout
           load: true
           cache-from: type=gha,scope=alloco
 
-      - name: Build gateway image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: docker/gateway.Dockerfile
-          tags: alloco-lab/alloco-gateway:checkout
-          load: true
-          cache-from: type=gha,scope=gateway
+      - name: Verify the lab image
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: test "$(docker run --rm alloco-lab/alloco:checkout alloco --version)" = "alloco v$VERSION"
 
       - name: Shipped recipes
-        env:
-          ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
-          ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
-        run: pnpm test:recipes --no-cache
+        run: node .github/scripts/recipes.mjs run ${{ matrix.shard }}

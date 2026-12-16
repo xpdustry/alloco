@@ -473,10 +473,26 @@ const withPublicIpv6 = <E, R>(host: Layer.Layer<Host.Host, E, R>) =>
     })),
   ).pipe(Layer.provide(host));
 
-/** Gives each Vitest worker a disjoint /16 subnet pool (10.42.0.0/16, 10.43.0.0/16, ...) so parallel labs sharing an engine never collide. */
-const workerPool = Effect.map(
-  Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)),
-  (id): AddressPool.Pool => ({ a: AddressPool.DEFAULT.a, b: AddressPool.DEFAULT.b + id - 1 }),
+const POOL_STRIDE = 8;
+const leasedPools = new Set<number>();
+
+/**
+ * Gives each Vitest worker and concurrent `Lab.live` run a disjoint /16 IPv4 pool (and companion
+ * ULA IPv6 /48) so parallel labs sharing an engine never collide. Released after teardown.
+ */
+const workerPool = Effect.acquireRelease(
+  Effect.flatMap(Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)), (id) => {
+    const base = AddressPool.DEFAULT.b + (id - 1) * POOL_STRIDE;
+    const free = Arr.findFirst(Arr.range(base, base + POOL_STRIDE - 1), (b) => !leasedPools.has(b));
+    // A ninth concurrent lab would take the next worker's first pool.
+    if (free._tag === "None") return Effect.die(`more than ${POOL_STRIDE} labs in worker ${id}`);
+    leasedPools.add(free.value);
+    return Effect.succeed<AddressPool.Pool>({ a: AddressPool.DEFAULT.a, b: free.value });
+  }),
+  (pool) =>
+    Effect.sync(() => {
+      leasedPools.delete(pool.b);
+    }),
 );
 
 /**
