@@ -118,7 +118,7 @@ describe("Sidebar", () => {
     document.body.innerHTML = "";
   });
 
-  it("shows Fleet, Activity and Recipes to everyone, and no Node outside the account menu", async () => {
+  it("shows Fleet, Activity and Recipes to everyone, and Node only to whoever reads it", async () => {
     const sidebar = await mount(meWith({}));
     const header = sidebar.host.querySelector('[data-slot="sidebar-header"]');
     expect(header?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
@@ -190,23 +190,25 @@ describe("Sidebar", () => {
     await viewer.unmount();
   });
 
-  it("opens the node's health for whoever reads the node", async () => {
+  it("links the node's health just above the account for whoever reads the node", async () => {
     const sidebar = await mount(meWith({ node: "read" }));
+    const footer = sidebar.host.querySelector('[data-slot="sidebar-footer"]');
+    const node = footer?.querySelector<HTMLAnchorElement>('a[href="/node"]');
+    expect(node?.textContent?.trim()).toBe("Node");
+    // Node sits right above the account, and the account menu no longer repeats it.
+    const order = [...(footer?.querySelectorAll("a, button") ?? [])].map(
+      (each) => each.getAttribute("aria-label") ?? each.textContent?.trim(),
+    );
+    expect(order.slice(-2)).toEqual(["Node", "Account menu, phinner"]);
     await sidebar.open("footer");
-    const node = sidebar.item("Node");
-    if (node === undefined) throw new Error("Node is not offered");
-    await press(node);
-    expect(globalThis.location.pathname).toBe("/node");
+    expect(sidebar.items()).toEqual(["Account & tokens", "Sign out"]);
     await sidebar.unmount();
   });
 
-  it("opens the node's people for whoever reads only access on the node", async () => {
+  it("links the node's people for whoever reads only access on the node", async () => {
     const sidebar = await mount(meWith({ access: "read" }));
-    await sidebar.open("footer");
-    const node = sidebar.item("Node");
-    if (node === undefined) throw new Error("Node is not offered");
-    await press(node);
-    expect(globalThis.location.pathname).toBe("/node/people");
+    const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/people"]');
+    expect(node?.textContent?.trim()).toBe("Node");
     await sidebar.unmount();
   });
 
