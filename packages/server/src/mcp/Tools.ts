@@ -277,10 +277,11 @@ const IntegrationId = Ids.IntegrationId.annotate({
 const IntegrationsEdit = Schema.Union([
   op("create", Gateway.IntegrationCreate.fields),
   op("update", { integrationId: IntegrationId, ...Gateway.IntegrationUpdate.fields }),
+  op("test", { integrationId: IntegrationId }),
   op("delete", { integrationId: IntegrationId }),
 ]).annotate({
   description:
-    "`create` an integration; `update` one (send its `revision`; fields left out stay); `delete` one nothing uses. `address` is the zone for cloudflare, the `https://host[/path]` prefix for git, the endpoint origin for s3. `credential` is write-only: only send one the user gave you for this.",
+    "`create` an integration; `update` one (send its `revision`; fields left out stay); `test` sends a test message through a discord one (read `discord.lastDelivery` in the answer); `delete` one nothing uses. `address` is the zone for cloudflare, the `https://host[/path]` prefix for git, the endpoint origin for s3; discord takes none, its webhook URL is the `credential`, and it sends the organisation's problems, plus `discord.startsAndStops` and `discord.deploys` when turned on; a new problem pings the Discord IDs in `discord.pingUsers` and `discord.pingRoles`. `credential` is write-only: only send one the user gave you for this.",
 });
 
 const VolumeEdit = Schema.Union([
@@ -582,12 +583,12 @@ export const tools = Toolkit.make(
   }),
   tool("alloco_integrations_list", READS, {
     description:
-      "List an organisation's integrations (cloudflare, git, s3) with their `revision`. Credentials are never returned.",
+      "List an organisation's integrations (cloudflare, git, s3, registry, discord) with their `revision`. Credentials are never returned; a discord one says how its last delivery went.",
     parameters: Schema.Struct({ orgId: OrgId }),
     success: Schema.Struct({ integrations: Gateway.IntegrationList.fields.integrations }),
   }),
   tool("alloco_integrations_edit", CHANGES, {
-    description: `Create, update or delete one of an organisation's integrations per call. Returns the integration (null on delete).`,
+    description: `Create, update, test or delete one of an organisation's integrations per call. Returns the integration (null on delete).`,
     parameters: Schema.Struct({ orgId: OrgId, edit: IntegrationsEdit }),
     success: changed(Schema.NullOr(Gateway.Integration)),
   }).annotate(Tool.OpenWorld, true),

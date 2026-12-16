@@ -22,6 +22,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
+import * as DiscordUrls from "./DiscordUrls.ts";
 import * as GitUrls from "./GitUrls.ts";
 import * as Hostnames from "./Hostnames.ts";
 import { canonicalRegistry } from "./Registries.ts";
@@ -73,6 +74,10 @@ const MAX_CREDENTIAL = 1024;
 const MAX_ACCESS_KEY_ID = 128;
 const MAX_USERNAME = 256;
 
+/** The Discord IDs an integration pings, as its row holds them. */
+export const StoredPings = Schema.fromJsonString(Gateway.DiscordPings);
+const encodePings = Schema.encodeEffect(StoredPings);
+
 const IntegrationRow = Schema.Struct({
   id: Ids.IntegrationId,
   organisation_id: Ids.OrgId,
@@ -82,6 +87,13 @@ const IntegrationRow = Schema.Struct({
   access_key_id: Schema.NullOr(Schema.String),
   username: Schema.NullOr(Schema.String),
   has_credential: Schema.Literals([0, 1]),
+  discord_runs: Schema.Literals([0, 1]),
+  discord_deploys: Schema.Literals([0, 1]),
+  discord_ping_users: StoredPings,
+  discord_ping_roles: StoredPings,
+  delivered_at: Schema.NullOr(Schema.Int),
+  delivery_error: Schema.NullOr(Schema.String),
+  delivery_stopped: Schema.Literals([0, 1]),
   revision: Schema.Int,
   created_at: Schema.Int,
   updated_at: Schema.Int,
@@ -96,6 +108,24 @@ const integrationOf = (row: typeof IntegrationRow.Type): Gateway.Integration => 
   accessKeyId: row.access_key_id,
   username: row.username,
   hasCredential: row.has_credential === 1,
+  discord:
+    row.kind !== "discord"
+      ? null
+      : {
+          startsAndStops: row.discord_runs === 1,
+          deploys: row.discord_deploys === 1,
+          pingUsers: row.discord_ping_users,
+          pingRoles: row.discord_ping_roles,
+          lastDelivery:
+            row.delivered_at === null
+              ? null
+              : {
+                  at: DateTime.makeUnsafe(row.delivered_at),
+                  ok: row.delivery_error === null,
+                  detail: row.delivery_error,
+                },
+          stopped: row.delivery_stopped === 1,
+        },
   revision: row.revision,
   createdAt: DateTime.makeUnsafe(row.created_at),
   updatedAt: DateTime.makeUnsafe(row.updated_at),
@@ -105,7 +135,8 @@ const selectIntegrations = (org: Ids.OrgId, id?: Ids.IntegrationId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
       SELECT id, organisation_id, name, kind, address, access_key_id, username,
-        credential_secret_version_id IS NOT NULL AS has_credential, revision, created_at, updated_at
+        credential_secret_version_id IS NOT NULL AS has_credential, discord_runs, discord_deploys,
+        discord_ping_users, discord_ping_roles, delivered_at, delivery_error, delivery_stopped, revision, created_at, updated_at
       FROM integration
       WHERE organisation_id = ${org} ${id === undefined ? sql`` : sql`AND id = ${id}`}
       ORDER BY name
@@ -196,7 +227,14 @@ const checkRegistryAddress = (address: string) => {
       );
 };
 
-const checkAddress = (kind: Gateway.IntegrationKind, address: string) => {
+const checkAddress = (kind: Gateway.IntegrationKind, address: string | undefined) => {
+  if (kind === "discord") {
+    // Refused without a word of it: a URL pasted here would be its token in a field shown to all.
+    return address === undefined
+      ? Effect.succeed("")
+      : invalid("A Discord webhook takes no address: give its URL as the credential.");
+  }
+  if (address === undefined) return invalid("Give the address.");
   switch (kind) {
     case "cloudflare":
       return checkZone(address);
@@ -208,6 +246,36 @@ const checkAddress = (kind: Gateway.IntegrationKind, address: string) => {
       return checkRegistryAddress(address);
   }
 };
+
+/** A `discord` credential, as alloco seals it, and the webhook id shown in its place. */
+const checkWebhook = (credential: Redacted.Redacted<string>) => {
+  const hook = DiscordUrls.parse(Redacted.value(credential));
+  return "problem" in hook
+    ? invalid(hook.problem)
+    : Effect.succeed({
+        // The webhook and thread, without the token: another of either is another channel.
+        address: hook.threadId === null ? hook.id : `${hook.id}?thread_id=${hook.threadId}`,
+        sealed: Redacted.make(DiscordUrls.canonical(hook)),
+      });
+};
+
+/** Starts, stops and deploys sent from now on: none from before. */
+const historyTop = SqlClient.SqlClient.use((sql) =>
+  Rows.count(sql`SELECT coalesce(max(seq), 0) AS count FROM history_entry`),
+);
+
+const checkChoices = (
+  kind: Gateway.IntegrationKind,
+  choices: Gateway.IntegrationCreate["discord"],
+) =>
+  choices === undefined || kind === "discord"
+    ? Effect.succeed(choices ?? {})
+    : invalid("Only Discord integrations choose what they send.");
+
+/** `ids` each once, as the row holds them. */
+const pingsOf = (ids: ReadonlyArray<string>) => Effect.orDie(encodePings(Arr.dedupe(ids)));
+
+const flag = (on: boolean | undefined, was: boolean) => ((on ?? was) ? 1 : 0);
 
 const checkCredential = (credential: Redacted.Redacted<string>) => {
   const value = Redacted.value(credential);
@@ -413,6 +481,40 @@ const make = Effect.gen(function* () {
       plaintext: credential,
     });
 
+  /**
+   * What a `discord` integration sends, and where. A new URL is tried again even if Discord refused
+   * the old one; another webhook starts over, sending the problems open now once, and no message
+   * of the old one is edited through it.
+   */
+  const writeDiscord = Effect.fn("Integrations.writeDiscord")(function* (
+    current: Gateway.Integration,
+    input: IntegrationUpdate["discord"],
+    /** The webhook a new URL names. */
+    webhook: string | undefined,
+  ) {
+    const sql = yield* SqlClient.SqlClient;
+    const choices = yield* checkChoices(current.kind, input);
+    if (current.discord === null) return;
+    const runs = flag(choices.startsAndStops, current.discord.startsAndStops);
+    const deploys = flag(choices.deploys, current.discord.deploys);
+    const newUrl = webhook !== undefined;
+    const moved = newUrl && webhook !== current.address;
+    if (moved) yield* sql`DELETE FROM discord_message WHERE integration_id = ${current.id}`;
+    // What is turned on sends from now: never an entry from before, whatever was on already.
+    const turnedOn =
+      (runs === 1 && !current.discord.startsAndStops) ||
+      (deploys === 1 && !current.discord.deploys);
+    const restart = moved || turnedOn;
+    yield* sql`
+      UPDATE integration SET discord_runs = ${runs}, discord_deploys = ${deploys},
+        discord_ping_users = ${yield* pingsOf(choices.pingUsers ?? current.discord.pingUsers)},
+        discord_ping_roles = ${yield* pingsOf(choices.pingRoles ?? current.discord.pingRoles)},
+        delivery_stopped = ${newUrl ? 0 : current.discord.stopped ? 1 : 0},
+        discord_history_seq = ${restart ? yield* historyTop : sql.literal("discord_history_seq")}
+      WHERE id = ${current.id}
+    `;
+  });
+
   /** Updates address/credentials and returns true if Caddy must be woken (Cloudflare zone or token changed). */
   const writeRendered = Effect.fn("Integrations.writeRendered")(function* (
     org: Ids.OrgId,
@@ -421,10 +523,18 @@ const make = Effect.gen(function* () {
   ) {
     const sql = yield* SqlClient.SqlClient;
     const rendered = current.kind === "cloudflare";
+    const discord = current.kind === "discord";
+    if (discord) yield* checkAddress("discord", input.address);
+    const webhook =
+      discord && input.credential !== undefined
+        ? yield* Effect.flatMap(checkCredential(input.credential), checkWebhook)
+        : undefined;
     const address =
-      input.address === undefined
-        ? current.address
-        : yield* checkAddress(current.kind, input.address);
+      webhook !== undefined
+        ? webhook.address
+        : input.address === undefined || discord
+          ? current.address
+          : yield* checkAddress(current.kind, input.address);
     if (address !== current.address) {
       if (rendered) yield* checkAttached(current.id, address);
       // Refuse changing S3 endpoints while backups reference them so existing archives stay reachable.
@@ -447,12 +557,13 @@ const make = Effect.gen(function* () {
       yield* sql`UPDATE integration SET username = ${username} WHERE id = ${current.id}`;
     }
     if (input.credential !== undefined) {
-      const credential = yield* checkCredential(input.credential);
+      const credential = webhook?.sealed ?? (yield* checkCredential(input.credential));
       const sealed = yield* seal(org, current.id, credential);
       yield* sql`
         UPDATE integration SET credential_secret_version_id = ${sealed} WHERE id = ${current.id}
       `;
     }
+    yield* writeDiscord(current, input.discord, webhook?.address);
     const touched = rendered && (input.credential !== undefined || address !== current.address);
     // `integration_gateway_update` only sees tenant domains; the panel's lives in settings_json.
     if (touched && (yield* panelUsing(current.id)) !== null) {
@@ -460,6 +571,13 @@ const make = Effect.gen(function* () {
     }
     return touched;
   });
+
+  /**
+   * A Discord webhook shows its whole channel the problems of every server and project of the
+   * organisation: only someone who may read them all points one somewhere or says what it sends.
+   */
+  const readsAll = (principal: Principal, org: Ids.OrgId) =>
+    authorizer.authorize(principal, "config.read", { scope: Access.orgScope(org) });
 
   const list: Shape["list"] = (principal, org) =>
     authorizer.read(principal, (viewer) =>
@@ -477,10 +595,11 @@ const make = Effect.gen(function* () {
     const proof = yield* authorizer.authorize(principal, "network.write", {
       scope: Access.orgScope(org),
     });
+    if (input.kind === "discord") yield* readsAll(principal, org);
     const seen =
       input.kind === "cloudflare"
         ? yield* verifyToken({
-            zone: yield* checkZone(input.address),
+            zone: yield* checkZone(input.address ?? ""),
             token: yield* checkCredential(input.credential),
           })
         : undefined;
@@ -491,21 +610,28 @@ const make = Effect.gen(function* () {
         const target = yield* orgIn(proof.targets.scope);
         const name = yield* checkName(input.name);
         yield* refuseTakenName(target, name, null);
-        const address = yield* checkAddress(input.kind, input.address);
+        const checked = yield* checkAddress(input.kind, input.address);
         const accessKeyId = yield* checkAccount(input.kind, "accessKeyId", input.accessKeyId);
         const username = yield* checkAccount(input.kind, "username", input.username);
-        yield* refuseTakenRegistry(target, input.kind, address, null);
+        const choices = yield* checkChoices(input.kind, input.discord);
         const credential = yield* checkCredential(input.credential);
+        const webhook = input.kind === "discord" ? yield* checkWebhook(credential) : undefined;
+        const address = webhook?.address ?? checked;
+        yield* refuseTakenRegistry(target, input.kind, address, null);
         const id = yield* Ids.make("int");
         const now = yield* Clock.currentTimeMillis;
-        const sealed = yield* seal(target, id, credential);
+        const sealed = yield* seal(target, id, webhook?.sealed ?? credential);
         yield* sql`
           INSERT INTO integration
             (id, organisation_id, name, kind, address, access_key_id, username,
-              credential_secret_version_id, zone_status, zone_status_at, created_at, updated_at)
+              credential_secret_version_id, zone_status, zone_status_at, discord_runs,
+              discord_deploys, discord_ping_users, discord_ping_roles, discord_history_seq,
+              created_at, updated_at)
           VALUES (${id}, ${target}, ${name}, ${input.kind}, ${address}, ${accessKeyId}, ${username},
             ${sealed},
-            ${seen?.status ?? null}, ${seen?.at ?? null}, ${now}, ${now})
+            ${seen?.status ?? null}, ${seen?.at ?? null}, ${flag(choices.startsAndStops, false)},
+            ${flag(choices.deploys, false)}, ${yield* pingsOf(choices.pingUsers ?? [])},
+            ${yield* pingsOf(choices.pingRoles ?? [])}, ${yield* historyTop}, ${now}, ${now})
         `;
         const integration = yield* fetchIntegration(target, id);
         return {
@@ -542,6 +668,10 @@ const make = Effect.gen(function* () {
     const proof = yield* authorizer.authorize(principal, "network.write", {
       scope: Access.orgScope(org),
     });
+    if (input.credential !== undefined || input.discord !== undefined) {
+      const current = yield* readDb.read(fetchIntegration(org, id));
+      if (current.kind === "discord") yield* readsAll(principal, org);
+    }
     const check = yield* tokenCheckOf(org, id, input);
     const seen = check === undefined ? undefined : yield* verifyToken(check);
     return yield* authorizer.record(

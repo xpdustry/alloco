@@ -812,6 +812,10 @@ const integrationsEdit = (
         params: { orgId, integrationId: edit.integrationId },
         payload: Struct.omit(edit, ["op", "integrationId"]),
       });
+    case "test":
+      return api.gateway.testIntegration({
+        params: { orgId, integrationId: edit.integrationId },
+      });
     case "delete":
       return emptied(
         api.gateway.deleteIntegration({

@@ -136,6 +136,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "console.execInUnit": ACTS,
   "gateway.createIntegration": CREATES,
   "gateway.updateIntegration": { base: ["body.revision"] },
+  "gateway.testIntegration": ACTS,
   "gateway.deleteIntegration": REMOVES,
   "gateway.claimDomain": CREATES,
   "gateway.updateDomain": {

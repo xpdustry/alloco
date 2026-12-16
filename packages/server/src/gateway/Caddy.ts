@@ -111,7 +111,8 @@ export const lastIssuanceFailure = (
     const parsed = decodeLogLine(line);
     if (Option.isNone(parsed) || parsed.value.identifier !== identifier) continue;
     const { error, msg } = parsed.value;
-    if (msg !== undefined && Str.includes("obtained successfully")(msg)) failure = undefined;
+    // certmagic logs "certificate obtained successfully", and "renewed successfully" on renewal.
+    if (msg !== undefined && /(obtained|renewed) successfully/u.test(msg)) failure = undefined;
     else if (error !== undefined && error !== "") failure = error;
   }
   return failure;

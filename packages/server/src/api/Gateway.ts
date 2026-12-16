@@ -8,6 +8,7 @@ import * as Redacted from "effect/Redacted";
 import { Authorizer } from "#access/Authorizer.ts";
 import { Domains } from "#catalog/Domains.ts";
 import { Integrations } from "#catalog/Integrations.ts";
+import { DiscordDelivery } from "#discord/Delivery.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
@@ -68,6 +69,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fn("Gateway.handlers")(function* (handlers) {
     const authorizer = yield* Authorizer;
     const integrations = yield* Integrations;
+    const discord = yield* DiscordDelivery;
     const domains = yield* Domains;
     const caddySync = yield* CaddySync;
     const caddyContainer = yield* CaddyContainer;
@@ -106,6 +108,11 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("updateIntegration", ({ params, payload }) =>
         call(integrations.update, params.orgId, params.integrationId, updateOf(payload)).pipe(
+          concealed(params.integrationId),
+        ),
+      )
+      .handle("testIntegration", ({ params }) =>
+        call(discord.test, params.orgId, params.integrationId).pipe(
           concealed(params.integrationId),
         ),
       )

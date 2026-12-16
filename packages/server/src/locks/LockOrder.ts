@@ -30,11 +30,12 @@ export const Locks = {
   consoleAttach: { name: "ConsoleBroker.unit", rank: 12 },
   consoleStdin: { name: "ConsoleBroker.stdin", rank: 13 },
   consoleSession: { name: "ConsoleSession.frames", rank: 14 },
-  commit: { name: "CommitCoordinator.commit", rank: 15 },
-  ringOpening: { name: "Ring.opening", rank: 16 },
-  ringUnit: { name: "Ring.unit", rank: 17 },
-  passwordHash: { name: "Credentials.deriving", rank: 18 },
-  buildProbe: { name: "BuildKit.probing", rank: 19 },
+  discordWebhook: { name: "DiscordDelivery.webhook", rank: 15 },
+  commit: { name: "CommitCoordinator.commit", rank: 16 },
+  ringOpening: { name: "Ring.opening", rank: 17 },
+  ringUnit: { name: "Ring.unit", rank: 18 },
+  passwordHash: { name: "Credentials.deriving", rank: 19 },
+  buildProbe: { name: "BuildKit.probing", rank: 20 },
 } as const satisfies Record<string, Lock>;
 
 interface Held {

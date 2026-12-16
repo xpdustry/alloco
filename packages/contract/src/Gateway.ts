@@ -8,6 +8,7 @@ import * as Schema from "effect/Schema";
 import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
+import * as DiscordIds from "./pure/DiscordIds.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -16,14 +17,62 @@ const Hostname = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2
     "A DNS hostname. Prefix with `*.` to claim a wildcard (requires an HTTP port and a Cloudflare DNS integration).",
 });
 
-export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3", "registry"])
+export const IntegrationKind = Schema.Literals(["cloudflare", "git", "s3", "registry", "discord"])
   .annotate({
     identifier: "IntegrationKind",
     description:
-      "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry.",
+      "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry; `discord` posts the organisation's problems to a Discord channel through a webhook.",
   })
   .pipe(listingChoices);
 export type IntegrationKind = typeof IntegrationKind.Type;
+
+/** Discord's ID, not one of alloco's: a schema named "…Id" is checked as a resource somebody may see. */
+export const DiscordSnowflake = Schema.String.check(Schema.isPattern(DiscordIds.PATTERN)).annotate({
+  identifier: "DiscordSnowflake",
+  description: "The ID of a Discord user or role: 17 to 19 digits, as a string.",
+});
+
+export const DiscordPings = Schema.Array(DiscordSnowflake)
+  .check(Schema.isMaxLength(DiscordIds.MAX))
+  .annotate({ identifier: "DiscordPings", description: "Discord IDs to ping, at most 10." });
+
+const DiscordSends = {
+  startsAndStops: Schema.Boolean,
+  deploys: Schema.Boolean,
+  pingUsers: DiscordPings,
+  pingRoles: DiscordPings,
+};
+
+const DiscordChoices = Schema.Struct({
+  startsAndStops: Schema.optionalKey(DiscordSends.startsAndStops),
+  deploys: Schema.optionalKey(DiscordSends.deploys),
+  pingUsers: Schema.optionalKey(DiscordSends.pingUsers),
+  pingRoles: Schema.optionalKey(DiscordSends.pingRoles),
+}).annotate({
+  identifier: "DiscordChoices",
+  description:
+    "What a `discord` integration sends besides problems, which it always sends: `startsAndStops` of the organisation's servers, and their `deploys`. Both start off. `pingUsers` and `pingRoles` are the Discord IDs a new problem's message pings, at most 10 of each and none at first; its later changes, starts, stops, deploys and tests ping nobody. One left out stays as it was; an empty list pings nobody.",
+});
+
+export const DiscordDelivery = Schema.Struct({
+  at: Schema.DateTimeUtcFromString,
+  ok: Schema.Boolean,
+  detail: Schema.NullOr(Schema.String),
+}).annotate({
+  identifier: "DiscordDelivery",
+  description: "The last message sent to the webhook: whether Discord took it, and why not.",
+});
+export type DiscordDelivery = typeof DiscordDelivery.Type;
+
+export const DiscordState = Schema.Struct({
+  ...DiscordSends,
+  lastDelivery: Schema.NullOr(DiscordDelivery),
+  stopped: Schema.Boolean.annotate({
+    description:
+      "Discord refused the webhook (deleted, or its URL is wrong): nothing is sent until a new URL is saved or a test goes through.",
+  }),
+}).annotate({ identifier: "DiscordState" });
+export type DiscordState = typeof DiscordState.Type;
 
 export const Integration = Schema.Struct({
   id: Ids.IntegrationId,
@@ -34,19 +83,20 @@ export const Integration = Schema.Struct({
   accessKeyId: Schema.NullOr(Schema.String),
   username: Schema.NullOr(Schema.String),
   hasCredential: Schema.Boolean,
+  discord: Schema.NullOr(DiscordState),
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,
   updatedAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "Integration",
   description:
-    "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+    "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. For `discord`, it is the webhook's id: its URL is the credential. `accessKeyId` applies only to `s3`, `username` only to `registry`, `discord` only to `discord`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
 });
 export type Integration = typeof Integration.Type;
 
 const Credential = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(1024)).annotate({
   description:
-    "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token.",
+    "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token; for `discord`, the webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, optionally with `?thread_id=`).",
 });
 
 const AccessKeyId = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(128)).annotate({
@@ -57,12 +107,18 @@ const Username = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(2
   description: "The registry username: required for `registry`, refused for other kinds.",
 });
 
+const Address = Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)).annotate({
+  description:
+    "Required, except for `discord`, which takes none: its webhook URL is the credential.",
+});
+
 export const IntegrationCreate = Schema.Struct({
   name: Name,
   kind: IntegrationKind,
-  address: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253)),
+  address: Schema.optionalKey(Address),
   accessKeyId: Schema.optionalKey(AccessKeyId),
   username: Schema.optionalKey(Username),
+  discord: Schema.optionalKey(DiscordChoices),
   credential: Credential,
 }).annotate({ identifier: "IntegrationCreate" });
 export type IntegrationCreate = typeof IntegrationCreate.Type;
@@ -70,9 +126,10 @@ export type IntegrationCreate = typeof IntegrationCreate.Type;
 export const IntegrationUpdate = Schema.Struct({
   revision: Revision,
   name: Schema.optionalKey(Name),
-  address: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(253))),
+  address: Schema.optionalKey(Address),
   accessKeyId: Schema.optionalKey(AccessKeyId),
   username: Schema.optionalKey(Username),
+  discord: Schema.optionalKey(DiscordChoices),
   credential: Schema.optionalKey(Credential),
 }).annotate({
   identifier: "IntegrationUpdate",

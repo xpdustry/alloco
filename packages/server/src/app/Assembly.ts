@@ -21,6 +21,8 @@ import * as CatalogLayer from "#catalog/CatalogLayer.ts";
 import { Domains } from "#catalog/Domains.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
 import * as ConsoleBroker from "#console/ConsoleBroker.ts";
+import * as DiscordDelivery from "#discord/Delivery.ts";
+import type { Discord } from "#discord/Webhook.ts";
 import type { Engine } from "#engine/Engine.ts";
 import type { SelfContainers } from "#engine/SelfContainers.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
@@ -111,6 +113,8 @@ export const buildDomain = <
   SR,
   RE,
   RR,
+  WE,
+  WR,
 >(
   node: NodeOptions,
   platform: {
@@ -125,6 +129,8 @@ export const buildDomain = <
     readonly selfContainers: Layer.Layer<SelfContainers, SE, SR>;
     /** Reaches the release feed on the public internet. */
     readonly releases: Layer.Layer<HttpClient.HttpClient, RE, RR>;
+    /** Discord's webhooks, where organisations get their problems. */
+    readonly discord: Layer.Layer<Discord, WE, WR>;
     /** How readiness checks ask a server on its bridge; the node's own sockets unless given. */
     readonly probe?: UnitProbes.Probe;
   },
@@ -196,7 +202,8 @@ export const buildDomain = <
     }),
   );
   const retention = Retention.layer({ volumesDir: node.volumesDir });
-  return Layer.mergeAll(scheduler, retention).pipe(
+  const discord = DiscordDelivery.layer.pipe(Layer.provide(platform.discord));
+  return Layer.mergeAll(scheduler, retention, discord).pipe(
     Layer.provideMerge(services),
     // Placed below EngineWatcher and above OperationRunner.
     Layer.provideMerge(Builds.layer),
@@ -301,6 +308,7 @@ export const background = Layer.effectDiscard(
     yield* scheduler.start;
     yield* systemBackups.schedule;
     yield* (yield* Retention.Retention).start;
+    yield* (yield* DiscordDelivery.DiscordDelivery).start;
     yield* dnsChecks;
     yield* resumeOperations;
     yield* gatewayContainer;

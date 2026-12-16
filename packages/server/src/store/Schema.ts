@@ -23,6 +23,7 @@ import * as Migration0012 from "./migrations/0012_invite_scopes.ts";
 import * as Migration0013 from "./migrations/0013_build_page.ts";
 import * as Migration0014 from "./migrations/0014_history_seq.ts";
 import * as Migration0015 from "./migrations/0015_builtin_recipes.ts";
+import * as Migration0017 from "./migrations/0017_discord_alerts.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -51,6 +52,7 @@ const MIGRATIONS = {
   "0013_build_page": Migration0013.migration,
   "0014_history_seq": Migration0014.migration,
   "0015_builtin_recipes": Migration0015.migration,
+  "0017_discord_alerts": Migration0017.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

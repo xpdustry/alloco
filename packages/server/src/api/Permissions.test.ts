@@ -454,6 +454,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ name: "x", kind: "cloudflare", address: "example.org", credential: "x" }),
   },
   "gateway.updateIntegration": { ...ADMINISTERS, request: body({ name: "x", revision: 1 }) },
+  "gateway.testIntegration": ADMINISTERS,
   "gateway.deleteIntegration": ADMINISTERS,
   "gateway.listDomains": SERVER_READ,
   "gateway.claimDomain": {

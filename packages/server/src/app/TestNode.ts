@@ -25,6 +25,7 @@ import {
 } from "#api/TestHttp.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
+import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
@@ -194,11 +195,13 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),
+      discord: FakeDiscord.client,
       probe: UnitProbes.accepting,
     },
   );
   const node = Assembly.background.pipe(
     Layer.provideMerge(domain),
+    Layer.provideMerge(FakeDiscord.layer),
     Layer.provideMerge(storeOf(directory, options?.onEvents)),
     Layer.provideMerge(options?.logger ?? silent),
   );

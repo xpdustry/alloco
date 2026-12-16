@@ -954,6 +954,7 @@ describe("mcp/Handlers", () => {
           accessKeyId: null,
           username: null,
           hasCredential: true,
+          discord: null,
           revision: 1,
           createdAt: AT,
           updatedAt: AT,
@@ -1079,6 +1080,10 @@ describe("mcp/Handlers", () => {
         });
         yield* node.refused(integrations, {
           orgId: ORG,
+          edit: { op: "test", integrationId: INTEGRATION },
+        });
+        yield* node.refused(integrations, {
+          orgId: ORG,
           edit: { op: "delete", integrationId: INTEGRATION },
         });
         yield* node.refused("alloco_system_builds_set", BUILD_SETTINGS);
@@ -1103,6 +1108,7 @@ describe("mcp/Handlers", () => {
             [`PUT ${org}/port-ranges`, ranges],
             [`POST ${org}/integrations`, integration],
             [`PATCH ${org}/integrations/${INTEGRATION}`, update],
+            [`POST ${org}/integrations/${INTEGRATION}/test`, undefined],
             [`DELETE ${org}/integrations/${INTEGRATION}`, undefined],
             ["PUT /v1/system/builds", BUILD_SETTINGS],
           ],

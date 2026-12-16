@@ -25,6 +25,11 @@ export class GatewayGroup extends HttpApiGroup.make("gateway")
       success: Gateway.Integration,
       error: Refusals,
     }),
+    HttpApiEndpoint.post("testIntegration", "/orgs/:orgId/integrations/:integrationId/test", {
+      params: { ...OrgParams, integrationId: Ids.IntegrationId },
+      success: Gateway.Integration,
+      error: Refusals,
+    }),
     HttpApiEndpoint.delete("deleteIntegration", "/orgs/:orgId/integrations/:integrationId", {
       params: { ...OrgParams, integrationId: Ids.IntegrationId },
       success: removed,
