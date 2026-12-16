@@ -73,12 +73,62 @@ describe("TextSearch", () => {
     );
     const accented = found(scan(bytesOf(text), { query: "école" }));
     assert.strictEqual(accented.matches.length, 2);
-    // `İ` lowercases to two code points: its line folds ASCII only, the next one still folds all.
+    // `İ` lowercases to three bytes: it stays as it is, and every other letter still folds.
     const mixed = found(scan(bytesOf("İ ÄBC\nÄbc\n"), { query: "äbc" }));
     assert.deepStrictEqual(
       mixed.matches.map((match) => match.line),
+      [1, 2],
+    );
+  });
+
+  it("folds the query as it folds the file, each character in place", () => {
+    // `İ` grows by a byte lowercased and `ẞ` shrinks by one: together they kept the length.
+    const [x] = found(scan(bytesOf("İXẞ\n"), { query: "x" })).matches;
+    assert.deepInclude(x, { offset: 2, text: "İXẞ", from: 1, to: 2 });
+    const [dotted] = found(scan(bytesOf("İ\n"), { query: "İ" })).matches;
+    assert.deepInclude(dotted, { offset: 0, text: "İ", from: 0, to: 1 });
+    // The Kelvin sign lowercases to an ASCII `k`, two bytes shorter: it matches only itself.
+    const kelvin = bytesOf("2 \u212a, 3 k, 4 K\n");
+    assert.deepStrictEqual(
+      found(scan(kelvin, { query: "k" })).matches.map((match) => match.offset),
+      [9, 14],
+    );
+    assert.deepStrictEqual(
+      found(scan(kelvin, { query: "\u212a" })).matches.map((match) => match.offset),
       [2],
     );
+    // `Σ` folds alike wherever it is in a word, in the query and the file.
+    const sigma = found(scan(bytesOf("ΟΔΟΣ οδος\n"), { query: "οδοσ" })).matches;
+    assert.deepStrictEqual(
+      sigma.map((match) => match.offset),
+      [0],
+    );
+    // Bytes not UTF-8 stay as they are, and the letters around them still fold.
+    const broken = Uint8Array.from([0xff, 0x41, 0xc3, 0x0a, 0xe2, 0x82, 0x41, 0x0a]);
+    assert.deepStrictEqual(
+      found(scan(broken, { query: "a" })).matches.map((match) => match.offset),
+      [1, 6],
+    );
+  });
+
+  it("holds back a bounded tail of bytes that are not UTF-8", () => {
+    const scanner = new Scanner({ query: "x", caseSensitive: false, limit: 10 });
+    const junk = new Uint8Array(SEGMENT_BYTES).fill(0x80);
+    for (let chunk = 0; chunk < 5; chunk += 1) {
+      scanner.push(junk);
+      assert.isAtMost(scanner.held, SEGMENT_BYTES + 120 + 4);
+    }
+    scanner.push(new Uint8Array(17).fill(0x80));
+    assert.isAtMost(scanner.held, 120 + 17 + 4);
+    assert.deepStrictEqual(scanner.finish(), { _tag: "searched", matches: [], truncated: false });
+  });
+
+  it("knows every character a whole string lowercases otherwise than one at a time", () => {
+    // The search lists them below U+20000: none past it has a lowercase.
+    for (let point = 0x2_0000; point <= 0x10_ffff; point += 1) {
+      const char = String.fromCodePoint(point);
+      if (char.toLowerCase() !== char) assert.fail(`U+${point.toString(16)} has a lowercase`);
+    }
   });
 
   it("finds a match split across chunks, and lines longer than a segment", () => {

@@ -4,8 +4,9 @@
  * Literal only: a caller's regular expression, run on the node's event loop, could backtrack for
  * minutes. Every comparison happens on bytes, so offsets are exact whatever the file holds
  * (invalid UTF-8, terminal escapes). Case-insensitive search compares a folded copy of each block
- * that is byte for byte as long as the original: ASCII letters always fold, other letters fold
- * where Unicode lowercasing keeps their UTF-8 length (it nearly always does).
+ * that is byte for byte as long as the original, each character in place: the query and the file
+ * fold by one rule, a character to its lowercase where that keeps its UTF-8 length (nearly every
+ * letter), else not at all.
  *
  * Whole lines are searched a block at a time; a line longer than {@link SEGMENT_BYTES} is searched
  * in pieces, each piece keeping the end of the one before it so a match across the cut is found
@@ -56,6 +57,7 @@ const EXCERPT_BYTES = 480;
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+const strict = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 // An SGR or other CSI escape: logs written by colouring loggers. Left out of excerpts.
 // oxlint-disable-next-line no-control-regex -- matches terminal escapes on purpose.
 const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
@@ -64,17 +66,29 @@ const textOf = (bytes: Uint8Array) => decoder.decode(bytes).replaceAll(ESCAPES, 
 
 const isContinuation = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
 
+/**
+ * Continuation bytes a character has at most. Past them a run of continuation bytes is not UTF-8:
+ * a boundary is not looked for further, so malformed bytes never pile up behind one.
+ */
+const MAX_CONTINUATION = 3;
+
 /** The first index at or after `at` that starts a character. */
 const charStartFrom = (bytes: Uint8Array, at: number, limit = bytes.length) => {
   let index = at;
-  while (index < limit && isContinuation(bytes[index])) index += 1;
+  while (index < limit && isContinuation(bytes[index])) {
+    if (index - at === MAX_CONTINUATION) return at;
+    index += 1;
+  }
   return index;
 };
 
 /** The last index at or before `at` that starts a character. */
 const charStartBefore = (bytes: Uint8Array, at: number, limit = 0) => {
   let index = at;
-  while (index > limit && isContinuation(bytes[index])) index -= 1;
+  while (index > limit && isContinuation(bytes[index])) {
+    if (at - index === MAX_CONTINUATION) return at;
+    index -= 1;
+  }
   return index;
 };
 
@@ -90,18 +104,111 @@ const LOWER_ASCII = Uint8Array.from({ length: 256 }, (_, byte) =>
   byte >= 0x41 && byte <= 0x5a ? byte + 0x20 : byte,
 );
 
-const foldAscii = (bytes: Uint8Array) => {
-  const folded = new Uint8Array(bytes.length);
-  for (let index = 0; index < bytes.length; index += 1) {
-    folded[index] = LOWER_ASCII[bytes[index] ?? 0] ?? 0;
+/** Past this, no code point has a lowercase (Unicode 16 ends cased letters at U+1E921). */
+const CASED_END = 0x2_0000;
+
+/**
+ * Characters that fold otherwise one at a time than in a whole string's lowercase: those whose
+ * lowercase has another UTF-8 length (`İ`, `ẞ`, `K`), and `Σ`, lowercased by its place in a word.
+ * Built on the first case-insensitive search.
+ */
+let unfolded: RegExp | undefined;
+const unfoldedOf = () => {
+  if (unfolded !== undefined) return unfolded;
+  const chars = ["Σ"];
+  for (let point = 0x80; point < CASED_END; point += 1) {
+    if (point >= 0xd800 && point <= 0xdfff) continue;
+    const char = String.fromCodePoint(point);
+    const lower = char.toLowerCase();
+    if (lower !== char && encoder.encode(lower).length !== encoder.encode(char).length) {
+      chars.push(char);
+    }
+  }
+  unfolded = new RegExp(`[${chars.join("")}]`, "u");
+  return unfolded;
+};
+
+/** Each character's lowercase where it is as long in UTF-8, by code point. */
+const folds = new Map<number, Uint8Array | null>();
+const foldOf = (point: number) => {
+  let folded = folds.get(point);
+  if (folded === undefined) {
+    const char = String.fromCodePoint(point);
+    const lower = encoder.encode(char.toLowerCase());
+    folded = lower.length === encoder.encode(char).length ? lower : null;
+    folds.set(point, folded);
   }
   return folded;
 };
 
-/** Unicode lowercase where it keeps the length in bytes; ASCII only where it would not. */
-const foldUnicode = (bytes: Uint8Array) => {
-  const folded = encoder.encode(decoder.decode(bytes).toLowerCase());
+/** The code point of the well-formed character at `at`, `length` bytes long, or `null`. */
+const pointAt = (bytes: Uint8Array, at: number, length: number) => {
+  if (at + length > bytes.length) return null;
+  let point = (bytes[at] ?? 0) & (0x7f >> length);
+  for (let index = at + 1; index < at + length; index += 1) {
+    const byte = bytes[index] ?? 0;
+    if (!isContinuation(byte)) return null;
+    point = (point << 6) | (byte & 0x3f);
+  }
+  const least = length === 2 ? 0x80 : length === 3 ? 0x800 : 0x1_0000;
+  const surrogate = point >= 0xd800 && point <= 0xdfff;
+  return point < least || point > 0x10_ffff || surrogate ? null : point;
+};
+
+/** Folds character by character: anything not UTF-8 stays as it is. */
+const foldEach = (bytes: Uint8Array) => {
+  const folded = new Uint8Array(bytes.length);
+  let at = 0;
+  while (at < bytes.length) {
+    const lead = bytes[at] ?? 0;
+    if (lead < 0x80) {
+      folded[at] = LOWER_ASCII[lead] ?? lead;
+      at += 1;
+      continue;
+    }
+    const length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+    const point = length === 1 ? null : pointAt(bytes, at, length);
+    if (point === null) {
+      folded[at] = lead;
+      at += 1;
+      continue;
+    }
+    folded.set(foldOf(point) ?? bytes.subarray(at, at + length), at);
+    at += length;
+  }
+  return folded;
+};
+
+/**
+ * Folds as {@link foldEach} does, through V8's string lowercasing (several times faster than a
+ * loop in JS); `null` unless the bytes are UTF-8 and hold no character it would fold otherwise.
+ */
+const foldFast = (bytes: Uint8Array) => {
+  let text: string;
+  try {
+    text = strict.decode(bytes);
+  } catch {
+    return null;
+  }
+  if (unfoldedOf().test(text)) return null;
+  const folded = encoder.encode(text.toLowerCase());
   return folded.length === bytes.length ? folded : null;
+};
+
+/** Folds a block; line by line when one cannot fold fast, so only those lines fold slowly. */
+const foldLines = (bytes: Uint8Array) => {
+  const whole = foldFast(bytes);
+  if (whole !== null) return whole;
+  const folded = new Uint8Array(bytes.length);
+  let start = 0;
+  while (start < bytes.length) {
+    const newline = bytes.indexOf(NEWLINE, start);
+    const end = newline === -1 ? bytes.length : newline + 1;
+    const line = bytes.subarray(start, end);
+    folded.set(foldFast(line) ?? foldEach(line), start);
+    start = end;
+  }
+  return folded;
 };
 
 const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.length);
@@ -129,7 +236,7 @@ const countNewlines = (bytes: Buffer, from: number, to: number) => {
  */
 export class Scanner {
   readonly #needle: Buffer;
-  readonly #fold: ((bytes: Uint8Array) => Uint8Array) | null;
+  readonly #fold: boolean;
   readonly #limit: number;
   readonly #matches: Match[] = [];
   #truncated = false;
@@ -148,11 +255,15 @@ export class Scanner {
   #after = 0;
 
   constructor({ query, caseSensitive, limit }: Options) {
-    const needle = encoder.encode(caseSensitive ? query : query.toLowerCase());
-    this.#needle = asBuffer(needle);
-    // Folding through V8's string lowercasing is several times faster than a byte loop in JS.
-    this.#fold = caseSensitive ? null : (bytes) => foldUnicode(bytes) ?? this.#foldLines(bytes);
+    const needle = encoder.encode(query);
+    this.#needle = asBuffer(caseSensitive ? needle : foldEach(needle));
+    this.#fold = !caseSensitive;
     this.#limit = limit;
+  }
+
+  /** Bytes held back to search with the next chunk: a line's start, or a cut line's end. */
+  get held() {
+    return this.#pending.length;
   }
 
   get done() {
@@ -189,30 +300,13 @@ export class Scanner {
   }
 
   /**
-   * Folds a block line by line, for a block where folding all of it at once changes its length:
-   * the lines that would keep theirs still fold as Unicode does.
-   */
-  #foldLines(bytes: Uint8Array) {
-    const folded = new Uint8Array(bytes.length);
-    let start = 0;
-    while (start < bytes.length) {
-      const newline = bytes.indexOf(NEWLINE, start);
-      const end = newline === -1 ? bytes.length : newline + 1;
-      const line = bytes.subarray(start, end);
-      folded.set(foldUnicode(line) ?? foldAscii(line), start);
-      start = end;
-    }
-    return folded;
-  }
-
-  /**
    * Searches `#pending` up to `end`. `ended`: `end` closes a line (after a newline, or at the
    * file's end); otherwise it cuts a long line, and the bytes before it that a match across the cut
    * could start in stay pending.
    */
   #scan(end: number, ended: boolean) {
     const original = asBuffer(this.#pending.subarray(0, end));
-    const hay = this.#fold === null ? original : asBuffer(this.#fold(original));
+    const hay = this.#fold ? asBuffer(foldLines(original)) : original;
     const needle = this.#needle;
     let counted = 0;
     let line = this.#line;

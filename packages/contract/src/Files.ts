@@ -128,7 +128,7 @@ export const FileSearch = Schema.Struct({
 }).annotate({
   identifier: "FileSearch",
   description:
-    "Every match of a literal text in a file, in order, read from disk as it is now. `size` is the file's size when the search began; bytes written after it are not searched. `truncated`: the search stopped at `limit` matches, and there may be more. Case-insensitive searches fold letter case as Unicode does, except where folding would change a text's length in UTF-8 (ASCII letters always fold).",
+    "Every match of a literal text in a file, in order, read from disk as it is now. `size` is the file's size when the search began; bytes written after it are not searched. `truncated`: the search stopped at `limit` matches, and there may be more. Case-insensitive searches fold each character of the query and the file alike, to its Unicode lowercase where that keeps its length in UTF-8 (ASCII letters always fold); a character that would change length (`İ`, `ẞ`, the Kelvin sign) matches only itself.",
 });
 export type FileSearch = typeof FileSearch.Type;
 
