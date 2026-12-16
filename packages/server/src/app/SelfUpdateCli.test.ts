@@ -182,6 +182,7 @@ describe("alloco self-update", () => {
       const ran = yield* cli.run(Cli.run(["self-update"]), { standalone: false });
       assert.strictEqual(ran.code, 1);
       assert.match(ran.err, /not a standalone binary/u);
+      assert.match(ran.err, /nix profile upgrade/u);
       assert.deepStrictEqual(cli.asked, []);
       yield* cli.untouched;
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
