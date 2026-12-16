@@ -17,6 +17,16 @@ export class BuildsGroup extends HttpApiGroup.make("builds")
   .add(
     HttpApiEndpoint.get("listBuilds", "/projects/:projectId/builds", {
       params: ProjectParams,
+      query: {
+        before: Schema.optional(Ids.BuildId),
+        limit: Schema.optional(Query.pageLimit),
+        deployable: Schema.optional(
+          Query.flag.annotate({
+            description:
+              "`true` lists only builds a server can run: succeeded, their image still on the node.",
+          }),
+        ),
+      },
       success: Builds.BuildList,
       error: Refusals,
     }),

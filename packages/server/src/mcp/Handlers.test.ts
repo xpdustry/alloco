@@ -13,7 +13,14 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as Handlers from "./Handlers.ts";
-import { CHECK_BOUNDS, MAX_LOG_LINES, MAX_TEXT_CHARS, type Refused, tools } from "./Tools.ts";
+import {
+  BUILD_PAGE,
+  CHECK_BOUNDS,
+  MAX_LOG_LINES,
+  MAX_TEXT_CHARS,
+  type Refused,
+  tools,
+} from "./Tools.ts";
 
 const ORIGIN = "http://127.0.0.1:4180";
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
@@ -1406,9 +1413,17 @@ describe("mcp/Handlers", () => {
               metrics: { unitId: UNIT, samples: Arr.makeBy(100, () => sample), rollups: [] },
             },
           ],
-          [`GET /v1/projects/${PROJECT}/builds`]: [
+          [`GET /v1/projects/${PROJECT}/builds?limit=${BUILD_PAGE}`]: [
             200,
-            { cursor: "boot1:7", builds: [BUILT, BUILT, BUILT] },
+            { cursor: "boot1:7", builds: [BUILT], nextBefore: BUILD },
+          ],
+          [`GET /v1/projects/${PROJECT}/builds?limit=${BUILD_PAGE}&deployable=true`]: [
+            200,
+            { cursor: "boot1:7", builds: [BUILT], nextBefore: null },
+          ],
+          [`GET /v1/projects/${PROJECT}/builds?before=${BUILD}&limit=2`]: [
+            200,
+            { cursor: "boot1:7", builds: [BUILT, BUILT], nextBefore: null },
           ],
         });
         yield* node.handle("alloco_unit_runs", { unitId: UNIT, limit: 5 });
@@ -1430,8 +1445,24 @@ describe("mcp/Handlers", () => {
         const hourAgo = new URLSearchParams({ since: "1969-12-31T23:00:00.000Z" }).toString();
         assert.include(node.sent.at(-1)?.route, hourAgo, "the window defaults to the last hour");
 
-        const [builds] = yield* node.handle("alloco_builds_list", { projectId: PROJECT, limit: 2 });
-        assert.deepInclude(builds, { more: true });
+        const [newest] = yield* node.handle("alloco_builds_list", { projectId: PROJECT });
+        assert.deepInclude(newest, { nextBefore: BUILD });
+        const [usable] = yield* node.handle("alloco_builds_list", {
+          projectId: PROJECT,
+          deployable: true,
+        });
+        assert.deepInclude(usable, { nextBefore: null });
+        const [any] = yield* node.handle("alloco_builds_list", {
+          projectId: PROJECT,
+          deployable: false,
+        });
+        assert.deepInclude(any, { nextBefore: BUILD }, "`false` filters nothing and is not sent");
+        const [builds] = yield* node.handle("alloco_builds_list", {
+          projectId: PROJECT,
+          before: BUILD,
+          limit: 2,
+        });
+        assert.deepInclude(builds, { nextBefore: null });
         assert.nestedPropertyVal(builds, "builds.length", 2);
         assert.isFalse(Exit.isSuccess(takes.metrics({ unitId: UNIT, points: 10_000 })));
       }),

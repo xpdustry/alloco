@@ -36,6 +36,7 @@ export const VOLUMES = "/srv/alloco/volumes";
 export const built = Effect.fn("TestBuilds.built")(function* (
   project: Ids.ProjectId,
   outcome?: "succeeded",
+  createdAt = 0,
 ) {
   const id = yield* Ids.make("bld");
   const operation = yield* Ids.make("op");
@@ -50,7 +51,8 @@ export const built = Effect.fn("TestBuilds.built")(function* (
               image_bytes, outcome, created_at, finished_at)
           VALUES (${id}, ${project}, ${REPOSITORY}, 'main', ${operation}, 'system',
             ${done ? "a".repeat(40) : null}, ${done ? `sha256:${"b".repeat(64)}` : null},
-            ${done ? 1024 : null}, ${done ? "succeeded" : null}, 0, ${done ? 1 : null})
+            ${done ? 1024 : null}, ${done ? "succeeded" : null}, ${createdAt},
+            ${done ? createdAt + 1 : null})
         `,
         { result: undefined },
       ),

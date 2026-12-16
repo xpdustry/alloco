@@ -2,6 +2,7 @@ import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import * as NodeProcess from "node:process";
 
 import { Ids } from "@alloco/contract";
 import { afterEach, assert, describe, it } from "@effect/vitest";
@@ -105,7 +106,8 @@ const run = (
     {
       env: {
         ...env,
-        PATH: `${bin}:/usr/local/bin:/usr/bin:/bin`,
+        // oxlint-disable-next-line effecttsgo/process-env -- prefer our stubs, then the host’s shell tools
+        PATH: `${bin}:${NodeProcess.env["PATH"]}`,
         FAKE_LOG: log,
         FAKE_COMMIT: COMMIT,
         FAKE_TREE: options.tree ?? "",

@@ -696,7 +696,8 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         }).pipe(Effect.flatMap((sent) => decodeAccepted(sent.json)));
         const finished = yield* ended(built.operationId);
         assert.strictEqual(finished.state, "done");
-        const [build] = (yield* (yield* Builds).list(node.admin, node.project.id)).value;
+        const [build] = (yield* (yield* Builds).list(node.admin, node.project.id, { limit: 50 }))
+          .value.builds;
         const kinds = [
           {
             name: "game",

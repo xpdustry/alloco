@@ -69,14 +69,41 @@ export const buildOf = (row: Row): Wire.Build => ({
 export const isOver = (build: Wire.Build) =>
   build.state !== "running" && build.state !== "needs_attention";
 
+/**
+ * At most `limit` builds older than `before`, which must be one of the project's own; with
+ * `deployable`, only those whose image a server can run.
+ */
+export interface Page {
+  readonly before?: Ids.BuildId | undefined;
+  readonly limit: number;
+  readonly deployable?: boolean | undefined;
+}
+
 type Of =
-  | { readonly project: Ids.ProjectId }
+  | { readonly project: Ids.ProjectId; readonly page?: Page }
   | { readonly build: Ids.BuildId }
   | { readonly operation: Ids.OperationId };
 
+// Ordered by time, the ID only breaking ties: through `build_project (project_id, created_at, id)`,
+// or `build_deployable` with the same columns, whose condition these terms repeat word for word.
+const pageOf = (sql: SqlClient.SqlClient, project: Ids.ProjectId, page: Page | undefined) =>
+  sql.and([
+    sql`b.project_id = ${project}`,
+    ...(page?.deployable === true
+      ? [sql`b.outcome = 'succeeded' AND b.image_removed_at IS NULL`]
+      : []),
+    ...(page?.before === undefined
+      ? []
+      : [
+          sql`(b.created_at, b.id) < (
+            SELECT created_at, id FROM build WHERE id = ${page.before} AND project_id = ${project}
+          )`,
+        ]),
+  ]);
+
 const whereOf = (sql: SqlClient.SqlClient, of: Of) =>
   "project" in of
-    ? sql`b.project_id = ${of.project}`
+    ? pageOf(sql, of.project, of.page)
     : "build" in of
       ? sql`b.id = ${of.build}`
       : sql`b.operation_id = ${of.operation}`;
@@ -93,6 +120,7 @@ export const selectRows = (of: Of) =>
       FROM build b LEFT JOIN operation o ON o.id = b.operation_id
       WHERE ${whereOf(sql, of)}
       ORDER BY b.created_at DESC, b.id DESC
+      ${"page" in of && of.page !== undefined ? sql`LIMIT ${of.page.limit}` : sql``}
     `.pipe(Rows.all(Row)),
   );
 

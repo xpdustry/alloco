@@ -34,12 +34,18 @@ import * as BuildSteps from "./BuildSteps.ts";
 
 type Refused = Forbidden | NotFound;
 
+interface ListPage {
+  readonly builds: ReadonlyArray<Wire.Build>;
+  readonly nextBefore: Ids.BuildId | null;
+}
+
 interface Shape {
-  /** Lists builds for `project`, newest first. */
+  /** Lists a page of builds for `project`, newest first. */
   readonly list: (
     principal: PrincipalLoader.Principal,
     project: Ids.ProjectId,
-  ) => Effect.Effect<Seen<ReadonlyArray<Wire.Build>>, ReadFailure<Refused>>;
+    page: BuildRows.Page,
+  ) => Effect.Effect<Seen<ListPage>, ReadFailure<Refused>>;
   readonly get: (
     principal: PrincipalLoader.Principal,
     build: Ids.BuildId,
@@ -138,11 +144,21 @@ const make = Effect.gen(function* () {
   const buildKit = yield* BuildKit;
   const logs = yield* BuildLogs;
 
-  const list: Shape["list"] = (principal, project) =>
+  const list: Shape["list"] = (principal, project, page) =>
     authorizer.read(principal, (viewer) =>
       Effect.andThen(
         viewer.require("build.list", { project }),
-        Effect.map(BuildRows.selectRows({ project }), Arr.map(BuildRows.buildOf)),
+        Effect.map(
+          BuildRows.selectRows({ project, page: { ...page, limit: page.limit + 1 } }),
+          (rows) => {
+            const builds = Arr.map(Arr.take(rows, page.limit), BuildRows.buildOf);
+            const last = Arr.last(builds);
+            return {
+              builds,
+              nextBefore: rows.length > page.limit && Option.isSome(last) ? last.value.id : null,
+            };
+          },
+        ),
       ),
     );
 
@@ -205,6 +221,11 @@ const make = Effect.gen(function* () {
             locks: [Locks.nodeBuildsLock],
             input: { buildId: build },
             beforeInsert: recordBuild(project, source, build),
+            // Lists elsewhere learn of the build as it starts, not once it ends.
+            afterInsert: () =>
+              Effect.map(Clock.currentTimeMillis, (now) => [
+                BuildRows.changed({ id: build, project_id: project }, now),
+              ]),
           },
         )
         .pipe(Effect.map((operationId): Wire.BuildAccepted => ({ operationId, buildId: build })));

@@ -5,6 +5,8 @@ import { remoteOf } from "../api/remote.ts";
 import { useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { paths, type ProjectTab } from "../navigation/router.ts";
 import { JumpButton, WorkspaceDock } from "../navigation/ServerJump.tsx";
+import { shown } from "../org/tabs.ts";
+import { useProjectTabGates } from "./tabs.ts";
 
 export const LABELS: Readonly<Record<ProjectTab, string>> = {
   servers: "Servers",
@@ -17,11 +19,11 @@ export const LABELS: Readonly<Record<ProjectTab, string>> = {
 };
 
 export const SECONDARY = {
-  builds: Hammer,
   volumes: HardDrive,
   variables: CodeXml,
   network: Globe,
   access: Users,
+  history: Activity,
 };
 
 export const secondary = (id: ProjectTab): id is keyof typeof SECONDARY => id in SECONDARY;
@@ -37,6 +39,7 @@ export function ProjectDock({
 }) {
   const navigation = useSectionNavigation(tab, true, (id) => paths.project(org, project, id));
   const { moreOpen, select } = navigation;
+  const gates = useProjectTabGates(project);
   const snapshot = useProject(org, project);
   const { state } = remoteOf(snapshot, (data) => data.project);
   if (state === "loading") return null;
@@ -47,7 +50,7 @@ export function ProjectDock({
   const active = moreOpen || secondary(tab) ? "more" : tab;
   const items = [
     { id: "servers", label: LABELS.servers, icon: Box },
-    { id: "history", label: LABELS.history, icon: Activity },
+    ...(shown(gates.builds) ? [{ id: "builds", label: LABELS.builds, icon: Hammer } as const] : []),
     {
       id: "more",
       label: section ?? "More",

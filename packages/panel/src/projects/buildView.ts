@@ -1,3 +1,5 @@
+import { OperationSteps } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
 import { stripAnsi } from "../console/ansi.ts";
 import type { BadgeTone } from "../ui/Badge.tsx";
@@ -12,6 +14,40 @@ export const BUILD_STATES: Readonly<
   succeeded: { label: "Succeeded", tone: "success" },
   failed: { label: "Failed", tone: "danger" },
   cancelled: { label: "Cancelled", tone: "neutral" },
+};
+
+const STAGES: Readonly<Record<string, string>> = {
+  [OperationSteps.BUILD.prepare]: "Preparing",
+  [OperationSteps.BUILD.fetch]: "Fetching",
+  [OperationSteps.BUILD.build]: "Building",
+  [OperationSteps.BUILD.load]: "Loading",
+  [OperationSteps.BUILD.cleanup]: "Finishing",
+};
+
+/** Every word a running build can show, so the widest holds its place while they change. */
+export const STAGE_WORDS: ReadonlyArray<string> = ["Queued", ...Object.values(STAGES)];
+
+const UNFINISHED: ReadonlySet<Schemas["StepState"]> = new Set([
+  "waiting",
+  "running",
+  "needs_attention",
+]);
+
+/**
+ * What a running build is doing, from its operation's steps: queued until one starts, then the
+ * first one left to finish, so the word moves on between steps. "Building" while they are unknown;
+ * once a step failed or was cancelled, only cleaning up is left.
+ */
+export const stageOf = (
+  steps: ReadonlyArray<Pick<Schemas["OperationStep"], "tag" | "state">> | undefined,
+) => {
+  if (steps === undefined || steps.length === 0) return BUILD_STATES.running.label;
+  if (steps.some((step) => step.state === "failed" || step.state === "cancelled")) {
+    return "Finishing";
+  }
+  if (steps.every((step) => step.state === "waiting")) return "Queued";
+  const step = steps.find((each) => UNFINISHED.has(each.state));
+  return step === undefined ? "Finishing" : (STAGES[step.tag] ?? BUILD_STATES.running.label);
 };
 
 export const repoLabel = (repository: string) =>

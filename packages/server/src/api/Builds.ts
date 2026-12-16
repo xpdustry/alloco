@@ -7,6 +7,7 @@ import { Builds } from "#builds/Builds.ts";
 import { asCaller, call, snapshot } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
 import { referenced } from "./Named.ts";
+import { DEFAULT_PAGE_LIMIT } from "./Operations.ts";
 import { concealed } from "./ProblemMap.ts";
 
 export const layer = HttpApiBuilder.group(
@@ -17,8 +18,15 @@ export const layer = HttpApiBuilder.group(
     const engine = yield* EngineGate.make;
 
     return handlers
-      .handle("listBuilds", ({ params }) =>
-        snapshot("builds", builds.list, params.projectId).pipe(concealed(params.projectId)),
+      .handle("listBuilds", ({ params, query }) =>
+        call(builds.list, params.projectId, {
+          before: query.before,
+          limit: query.limit ?? DEFAULT_PAGE_LIMIT,
+          deployable: query.deployable,
+        }).pipe(
+          Effect.map(({ cursor, value }) => ({ cursor, ...value })),
+          concealed(params.projectId),
+        ),
       )
       .handle("createBuild", ({ params, payload }) =>
         asCaller((principal) =>

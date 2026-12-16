@@ -89,7 +89,8 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.deepInclude(busy, { _tag: "Conflict", code: "build_busy" });
             const finished = yield* (yield* OperationRunner).awaitOperation(operationId);
             assert.strictEqual(finished.state, "done", finished.error ?? "");
-            const [build] = (yield* builds.list(scene.admin, scene.project.id)).value;
+            const [build] = (yield* builds.list(scene.admin, scene.project.id, { limit: 50 })).value
+              .builds;
             assert.isDefined(build);
             if (build === undefined) return;
             const log = yield* builds.log(scene.admin, build.id, undefined);
@@ -152,7 +153,8 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const missed = yield* operationRunner.awaitOperation(absent);
             assert.strictEqual(missed.state, "failed");
             assert.strictEqual(
-              (yield* builds.list(scene.admin, scene.project.id)).value[0]?.state,
+              (yield* builds.list(scene.admin, scene.project.id, { limit: 50 })).value.builds[0]
+                ?.state,
               "failed",
             );
             yield* clean;
@@ -176,7 +178,8 @@ layer(TestStore.platform, { excludeTestServices: true })(
                   ),
                 ),
             );
-            const [build] = (yield* builds.list(scene.admin, scene.project.id)).value;
+            const [build] = (yield* builds.list(scene.admin, scene.project.id, { limit: 50 })).value
+              .builds;
             if (build === undefined) return yield* Effect.die("no active build");
             yield* builds.cancel(scene.admin, build.id);
             assert.strictEqual((yield* operationRunner.awaitOperation(active)).state, "done");

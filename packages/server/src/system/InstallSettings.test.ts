@@ -1,8 +1,20 @@
 import * as NodeChildProcess from "node:child_process";
+import * as NodeProcess from "node:process";
 
 import { assert, describe, it } from "@effect/vitest";
 
 import * as InstallSettings from "./InstallSettings.ts";
+
+const pasteCommand = (command: string) =>
+  NodeChildProcess.spawnSync(
+    "bash",
+    ["-euo", "pipefail", "-c", `docker() { printf '%s\\n' "$@"; }\n${command}`],
+    {
+      encoding: "utf8",
+      // oxlint-disable-next-line effecttsgo/process-env -- locate Bash without inheriting shell startup settings
+      env: { PATH: NodeProcess.env["PATH"] },
+    },
+  );
 
 const VALUES: InstallSettings.Values = {
   root: "/srv/alloco",
@@ -247,11 +259,7 @@ describe("install settings", () => {
       .slice(words.findIndex((line) => line.includes("Recovery:")))
       .join("\n")
       .replace(/^\s*Recovery:/u, "");
-    const pasted = NodeChildProcess.spawnSync(
-      "bash",
-      ["-euo", "pipefail", "-c", `docker() { printf '%s\\n' "$@"; }\n${recovery}`],
-      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
-    );
+    const pasted = pasteCommand(recovery);
     assert.strictEqual(pasted.status, 0, pasted.stderr);
     const args = pasted.stdout.trimEnd().split("\n");
     // Interactive, so `recover reset-password` reads a password piped into it.
@@ -304,11 +312,7 @@ describe("install settings", () => {
       .replace("/path/to/manifest.json", "'/tmp/my manifest.json'")
       .replace("REPLACE_WITH_ITS_IMAGES_ALLOCO", image);
     // Pasted into a shell, with `docker` saying what it was given, one argument a line.
-    const pasted = NodeChildProcess.spawnSync(
-      "bash",
-      ["-euo", "pipefail", "-c", `docker() { printf '%s\\n' "$@"; }\n${update}`],
-      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
-    );
+    const pasted = pasteCommand(update);
     assert.strictEqual(pasted.status, 0, pasted.stderr);
     assert.deepStrictEqual(pasted.stdout.trimEnd().split("\n"), [
       "run",
@@ -347,11 +351,7 @@ describe("the install's closing words", () => {
     );
     const command = InstallSettings.logsCommand(layout, "registry.example/alloco:1");
     assert.include(words, `               ${command}`);
-    const pasted = NodeChildProcess.spawnSync(
-      "bash",
-      ["-euo", "pipefail", "-c", `docker() { printf '%s\\n' "$@"; }\n${command}`],
-      { encoding: "utf8", env: { PATH: "/usr/bin:/bin" } },
-    );
+    const pasted = pasteCommand(command);
     assert.strictEqual(pasted.status, 0, pasted.stderr);
     assert.deepStrictEqual(pasted.stdout.trimEnd().split("\n"), [
       "run",

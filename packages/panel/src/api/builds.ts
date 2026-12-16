@@ -1,14 +1,22 @@
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  infiniteQueryOptions,
+  queryOptions,
+  useQueries,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import { useEffect } from "react";
 
 import { toast } from "../ui/Toaster.tsx";
-import { api, read, send, useAction, type Schemas } from "./client.ts";
+import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { roots } from "./keys.ts";
 
 type Build = Schemas["Build"];
 type BuildLog = Schemas["BuildLog"];
 
-/** Keyed under roots.builds so SSE build events invalidate this query. */
+/** Keyed under roots.builds so SSE build events invalidate these queries. */
 const buildsKey = (project: string) => [...roots.builds, project];
+const buildKey = (build: string) => [...roots.builds, "one", build];
 const buildLogKey = (build: string) => ["buildLog", build];
 
 const POLL_MS = 2_000;
@@ -20,6 +28,10 @@ export const isActive = (state: Schemas["BuildState"]) =>
 export const isDeployable = (build: Pick<Build, "state" | "imageAvailable">) =>
   build.state === "succeeded" && build.imageAvailable;
 
+const anyActive = (builds: ReadonlyArray<Build> | undefined) =>
+  builds?.some((build) => isActive(build.state)) === true;
+
+/** The newest page of `project`'s builds: where a running build always is. */
 export const buildsQuery = (project: string) =>
   queryOptions({
     queryKey: buildsKey(project),
@@ -30,9 +42,90 @@ export const buildsQuery = (project: string) =>
           signal,
         }),
       ),
-    refetchInterval: (query) =>
-      query.state.data?.builds.some((build) => isActive(build.state)) === true ? POLL_MS : false,
+    refetchInterval: (query) => (anyActive(query.state.data?.builds) ? POLL_MS : false),
   });
+
+/**
+ * `project`'s builds, older pages as asked. A refetch reads as many pages as are loaded, each
+ * from where the one before ended, so new builds push rows down without dropping or repeating any.
+ * It never polls: `useActiveBuilds` watches the builds still going.
+ */
+export const buildPagesQuery = (project: string) =>
+  infiniteQueryOptions({
+    queryKey: [...buildsKey(project), "pages"],
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) =>
+      read(
+        api.GET("/v1/projects/{projectId}/builds", {
+          params: {
+            path: { projectId: project },
+            query: { limit: "25", ...(pageParam === "" ? {} : { before: pageParam }) },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (page) => page.nextBefore ?? undefined,
+  });
+
+/**
+ * The builds of `project` a server can run, newest first, older pages as asked. Five are kept
+ * beside those a server runs, and every build of an image a server runs stays: no bound but time.
+ */
+export const deployableBuildsQuery = (project: string) =>
+  infiniteQueryOptions({
+    queryKey: [...buildsKey(project), "deployable"],
+    initialPageParam: "",
+    queryFn: ({ signal, pageParam }) =>
+      read(
+        api.GET("/v1/projects/{projectId}/builds", {
+          params: {
+            path: { projectId: project },
+            query: {
+              deployable: "true",
+              limit: "50",
+              ...(pageParam === "" ? {} : { before: pageParam }),
+            },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (page) => page.nextBefore ?? undefined,
+  });
+
+/** Every build the loaded pages hold, newest first. */
+export const buildsOf = (
+  data: { readonly pages: ReadonlyArray<Schemas["BuildList"]> } | undefined,
+) => data?.pages.flatMap((page) => page.builds) ?? [];
+
+export const buildQuery = (build: string) =>
+  readQuery(buildKey(build), (signal) =>
+    api.GET("/v1/builds/{buildId}", { params: { path: { buildId: build } }, signal }),
+  );
+
+// A build ends with its state: `finishedAt` never moves alone.
+const moved = (shown: Build, now: Build | undefined) =>
+  now !== undefined && (now.state !== shown.state || now.commit !== shown.commit);
+
+/**
+ * Polls each build `builds` shows still going, alone, and refreshes `project`'s lists while one
+ * reads otherwise: rereading every loaded page each tick would cost a request per page. A refresh
+ * that fails, or brings an answer already old, is tried again after the next poll, at most once a
+ * poll, joining one still under way rather than cancel it.
+ */
+export const useActiveBuilds = (project: string, builds: ReadonlyArray<Build>) => {
+  const client = useQueryClient();
+  const active = builds.filter((build) => isActive(build.state));
+  const polled = useQueries({
+    queries: active.map((build) => ({ ...buildQuery(build.id), refetchInterval: POLL_MS })),
+  });
+  const stale = active.some((build, index) => moved(build, polled[index]?.data?.build));
+  const polledAt = Math.max(0, ...polled.map((each) => each.dataUpdatedAt));
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- a build read alone has moved on: the lists showing it refetch, once per poll until they agree.
+  useEffect(() => {
+    if (stale && polledAt > 0)
+      void client.invalidateQueries({ queryKey: buildsKey(project) }, { cancelRefetch: false });
+  }, [stale, polledAt, client, project]);
+};
 
 export const LOG_PAGE = 1_000;
 /** Maximum consecutive full pages fetched per poll before yielding to the next tick. */
@@ -131,6 +224,6 @@ export const useCancelBuild = (project: string) =>
     {
       after: (result) =>
         toast("info", isActive(result.state) ? "Cancellation requested" : "Build already finished"),
-      invalidates: (build) => [buildsKey(project), buildLogKey(build)],
+      invalidates: (build) => [buildsKey(project), buildKey(build), buildLogKey(build)],
     },
   );
