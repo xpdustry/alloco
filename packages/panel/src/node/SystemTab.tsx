@@ -23,6 +23,7 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { DockerHubCard } from "./DockerHubCard.tsx";
+import { NodeSettingsCard } from "./NodeSettingsCard.tsx";
 import { RunSettings } from "./RunSettings.tsx";
 import { UpdatesCard } from "./UpdatesCard.tsx";
 
@@ -260,6 +261,7 @@ export function SystemTab() {
     <div className="contents max-md:node-settings">
       <UpdatesCard />
       <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
+      <NodeSettingsCard />
       <RunSettings />
       <DockerHubCard />
       <Backups />

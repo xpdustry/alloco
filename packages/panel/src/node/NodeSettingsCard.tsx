@@ -1,0 +1,492 @@
+import { useQuery } from "@tanstack/react-query";
+import { type ReactNode, useState } from "react";
+
+import { type Capability, useCapability } from "../api/capabilities.ts";
+import type { Schemas } from "../api/client.ts";
+import { useEdit } from "../api/seen.ts";
+import {
+  nodeSettingsQuery,
+  type StartedUpdate,
+  systemUpdateQuery,
+  useRestartSystem,
+  useUpdateNodeSettings,
+  useUpdateProgress,
+} from "../api/system.ts";
+import { PasswordInput } from "../auth/PasswordInput.tsx";
+import { Badge } from "../ui/Badge.tsx";
+import { Button } from "../ui/Button.tsx";
+import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { ChangedSince } from "../ui/ChangedSince.tsx";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { CopyableValue } from "../ui/CopyButton.tsx";
+import { Field, Input, Select } from "../ui/Field.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
+import { Icon } from "../ui/Icons.tsx";
+import { Loaded } from "../ui/Loaded.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import {
+  type Draft,
+  draftOf,
+  editOf,
+  type Level,
+  listed,
+  problemsOf,
+  SETTING_LABELS,
+} from "./nodeSettingsDraft.ts";
+import { Notice } from "./UpdatesCard.tsx";
+
+type Settings = Schemas["NodeSettings"];
+
+const LEVELS: ReadonlyArray<{ readonly value: Level; readonly label: string }> = [
+  { value: "error", label: "Error" },
+  { value: "warn", label: "Warning" },
+  { value: "info", label: "Info" },
+  { value: "debug", label: "Debug" },
+  { value: "trace", label: "Trace" },
+];
+
+function Section({
+  title,
+  hint,
+  children,
+}: {
+  readonly title: string;
+  readonly hint: string;
+  readonly children: ReactNode;
+}) {
+  return (
+    <section className="flex flex-col gap-3">
+      <header>
+        <h3 className="text-sm font-medium">{title}</h3>
+        <p className="text-xs text-muted-foreground">{hint}</p>
+      </header>
+      <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">{children}</div>
+    </section>
+  );
+}
+
+/** A field's label, marked while its saved value waits for a restart. */
+function Label({ text, waiting }: { readonly text: string; readonly waiting: boolean }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      {text}
+      {waiting ? <Badge tone="warning">Waiting for restart</Badge> : null}
+    </span>
+  );
+}
+
+/** The write-only headers: what is stored, and replacing or removing it. */
+function HeadersField({
+  settings,
+  draft,
+  error,
+  disabled,
+  waiting,
+  onChange,
+}: {
+  readonly settings: Settings;
+  readonly draft: Draft["headers"];
+  readonly error: string | undefined;
+  readonly disabled: boolean;
+  readonly waiting: boolean;
+  readonly onChange: (headers: Draft["headers"]) => void;
+}) {
+  const stored = settings.hasOtlpHeaders;
+  if (draft.mode === "replace") {
+    return (
+      <Field
+        label={<Label text={stored ? "New OTLP headers" : "OTLP headers"} waiting={waiting} />}
+        hint="Key=Value pairs, separated by commas. Stored encrypted and never shown again."
+        error={error ?? null}
+      >
+        {(id, hint) => (
+          <div className="flex items-start gap-2">
+            <PasswordInput
+              id={id}
+              data-autofocus
+              autoComplete="off"
+              spellCheck={false}
+              aria-describedby={hint}
+              aria-invalid={error !== undefined}
+              className="font-mono"
+              toggleSubject="headers"
+              placeholder="Authorization=Bearer …"
+              disabled={disabled}
+              value={draft.text}
+              onChange={(event) => onChange({ mode: "replace", text: event.target.value })}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="pointer-coarse:min-h-10"
+              onClick={() => onChange({ mode: "keep" })}
+            >
+              {stored ? "Keep current" : "Cancel"}
+            </Button>
+          </div>
+        )}
+      </Field>
+    );
+  }
+  const removing = draft.mode === "remove";
+  return (
+    <Field
+      label={<Label text="OTLP headers" waiting={waiting} />}
+      hint={
+        removing
+          ? "Removed when you save."
+          : stored
+            ? "Sent with every export. Write-only."
+            : "Optional, such as a collector's API key."
+      }
+    >
+      {() => (
+        <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1">
+          {stored && !removing ? (
+            <span className="inline-flex items-center gap-1 text-sm">
+              <Icon name="lock" className="size-3" />
+              Headers stored
+            </span>
+          ) : (
+            <span className="text-sm text-muted-foreground">
+              {removing ? "Headers will be removed" : "None"}
+            </span>
+          )}
+          <span className="inline-flex gap-1">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="pointer-coarse:min-h-10"
+              disabled={disabled}
+              onClick={() => onChange({ mode: "replace", text: "" })}
+            >
+              {stored ? "Replace" : "Add headers"}
+            </Button>
+            {stored ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="pointer-coarse:min-h-10"
+                disabled={disabled}
+                onClick={() => onChange(removing ? { mode: "keep" } : { mode: "remove" })}
+              >
+                {removing ? "Undo" : "Remove"}
+              </Button>
+            ) : null}
+          </span>
+        </div>
+      )}
+    </Field>
+  );
+}
+
+function SettingsForm({
+  settings,
+  gate,
+}: {
+  readonly settings: Settings;
+  readonly gate: Capability;
+}) {
+  const save = useUpdateNodeSettings();
+  const edit = useEdit(settings, draftOf);
+  const draft = edit.value;
+  const set = (patch: Partial<Draft>) => edit.set({ ...draft, ...patch });
+  const problems = problemsOf(draft);
+  const invalid = Object.keys(problems).length > 0;
+  const changes = invalid ? {} : editOf(draft, edit.base);
+  const changed = Object.keys(changes).length > 0;
+  const disabled = !gate.allowed;
+  const waiting = new Set(settings.pendingRestart);
+  return (
+    <form
+      className="flex flex-col"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!invalid && changed) {
+          save.mutate({ ...changes, revision: edit.revision }, { onSuccess: edit.restart });
+        }
+      }}
+    >
+      <CardBody className="flex flex-col gap-6">
+        <Section title="Applies now" hint="Changes take effect as soon as you save.">
+          <Field label="Log level" hint="The least severe line alloco logs and exports.">
+            {(id, hint) => (
+              <Select
+                id={id}
+                aria-describedby={hint}
+                options={LEVELS}
+                value={draft.logLevel}
+                disabled={disabled}
+                onValueChange={(value) => {
+                  const level = LEVELS.find((each) => each.value === value);
+                  if (level !== undefined) set({ logLevel: level.value });
+                }}
+              />
+            )}
+          </Field>
+          <Field
+            label="Database backups kept"
+            hint="Scheduled backups of alloco.db. Manual ones stay until deleted."
+            error={problems.keepSystemBackups ?? null}
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                inputMode="numeric"
+                aria-describedby={hint}
+                aria-invalid={problems.keepSystemBackups !== undefined}
+                disabled={disabled}
+                value={draft.keepSystemBackups}
+                onChange={(event) => set({ keepSystemBackups: event.target.value })}
+              />
+            )}
+          </Field>
+          <Field
+            label="Node name"
+            hint={`Leave empty to use the host's name, ${settings.hostName}.`}
+            error={problems.nodeName ?? null}
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder={settings.hostName}
+                aria-describedby={hint}
+                aria-invalid={problems.nodeName !== undefined}
+                disabled={disabled}
+                value={draft.nodeName}
+                onChange={(event) => set({ nodeName: event.target.value })}
+              />
+            )}
+          </Field>
+        </Section>
+        <Section
+          title="Applies on restart"
+          hint="Saved changes wait for a restart of alloco. Restarting recreates the gateway, which drops traffic for a few seconds."
+        >
+          <Field
+            label={<Label text="OTLP endpoint" waiting={waiting.has("otlpEndpoint")} />}
+            hint="Where alloco exports traces, metrics and logs. Leave empty to export nothing."
+            error={problems.otlpEndpoint ?? null}
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                type="url"
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="https://otel.example.com:4318"
+                className="font-mono"
+                aria-describedby={hint}
+                aria-invalid={problems.otlpEndpoint !== undefined}
+                disabled={disabled}
+                value={draft.otlpEndpoint}
+                onChange={(event) => set({ otlpEndpoint: event.target.value })}
+              />
+            )}
+          </Field>
+          <HeadersField
+            settings={settings}
+            draft={draft.headers}
+            error={problems.headers}
+            disabled={disabled}
+            waiting={waiting.has("otlpHeaders")}
+            onChange={(headers) => set({ headers })}
+          />
+          <div className="grid grid-cols-2 gap-4">
+            <Field
+              label={<Label text="Gateway CPU" waiting={waiting.has("gatewayCpuMillis")} />}
+              hint="Cores"
+              error={problems.gatewayCores ?? null}
+            >
+              {(id, hint) => (
+                <Input
+                  id={id}
+                  inputMode="decimal"
+                  aria-describedby={hint}
+                  aria-invalid={problems.gatewayCores !== undefined}
+                  disabled={disabled}
+                  value={draft.gatewayCores}
+                  onChange={(event) => set({ gatewayCores: event.target.value })}
+                />
+              )}
+            </Field>
+            <Field
+              label={<Label text="Gateway memory" waiting={waiting.has("gatewayMemoryMib")} />}
+              hint="MiB"
+              error={problems.gatewayMemoryMib ?? null}
+            >
+              {(id, hint) => (
+                <Input
+                  id={id}
+                  inputMode="numeric"
+                  aria-describedby={hint}
+                  aria-invalid={problems.gatewayMemoryMib !== undefined}
+                  disabled={disabled}
+                  value={draft.gatewayMemoryMib}
+                  onChange={(event) => set({ gatewayMemoryMib: event.target.value })}
+                />
+              )}
+            </Field>
+          </div>
+        </Section>
+        <ChangedSince moved={edit.moved} onRestart={edit.restart} />
+        <ProblemBanner error={save.error} />
+      </CardBody>
+      {gate.state === "denied" ? null : (
+        <div className="flex flex-wrap items-center justify-end gap-3 border-t bg-muted/30 px-4 py-3">
+          <GatedButton
+            gate={gate}
+            type="submit"
+            variant="default"
+            loading={save.isPending}
+            disabled={invalid || !changed || edit.moved}
+          >
+            Save
+          </GatedButton>
+        </div>
+      )}
+    </form>
+  );
+}
+
+/** Saved settings that wait for a restart, the restart itself, and how it went. */
+function Restart({ settings }: { readonly settings: Settings }) {
+  const shown = <RestartState settings={settings} />;
+  return <div className="px-4 pt-4 empty:hidden">{shown}</div>;
+}
+
+function RestartState({ settings }: { readonly settings: Settings }) {
+  const gate = useCapability({ action: "system.update", targets: {} });
+  const status = useQuery(systemUpdateQuery);
+  const restart = useRestartSystem();
+  const [confirming, setConfirming] = useState(false);
+  const [started, setStarted] = useState<StartedUpdate | null>(null);
+  const progress = useUpdateProgress(started).data;
+  const version = status.data?.version ?? null;
+  const pending = listed(settings.pendingRestart.map((key) => SETTING_LABELS[key]));
+  if (started !== null) {
+    switch (progress?.kind ?? "working") {
+      case "working":
+        return (
+          <Notice tone="info" busy>
+            {progress?.kind === "working" ? progress.label : "Starting the restart"}… The panel
+            reconnects once alloco answers again.
+          </Notice>
+        );
+      case "done":
+        return <Notice tone="success">alloco restarted with its new settings.</Notice>;
+      case "rolled_back":
+        return (
+          <Notice tone="danger">
+            The restarted node did not stay ready, so alloco runs as it did before. Its saved
+            settings still wait for a restart.
+            {progress?.kind === "rolled_back" && progress.failure !== null ? (
+              <p className="mt-1">{progress.failure}</p>
+            ) : null}
+          </Notice>
+        );
+      default:
+        return (
+          <Notice tone="warning">
+            <p>The restart has not finished. Read the updater's log on the host.</p>
+            <CopyableValue
+              text="docker logs --tail 50 alloco-updater"
+              what="Updater log command"
+              className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
+            />
+          </Notice>
+        );
+    }
+  }
+  if (settings.pendingRestart.length === 0) return null;
+  const busy = status.data?.inProgress === true || status.data?.needsRecovery === true;
+  return (
+    <>
+      <Notice tone="warning">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+          <p>
+            Saved, waiting for a restart: {pending}.
+            {settings.restart.supported ? null : (
+              <>
+                {" "}
+                Restart the node container on the host to apply them.{" "}
+                {settings.restart.unsupportedReason}
+              </>
+            )}
+          </p>
+          {settings.restart.supported ? (
+            <GatedButton
+              gate={gate}
+              size="sm"
+              variant="outline"
+              className="pointer-coarse:min-h-10"
+              disabled={busy || version === null}
+              onClick={() => setConfirming(true)}
+            >
+              <Icon name="refresh" />
+              Restart alloco
+            </GatedButton>
+          ) : null}
+        </div>
+      </Notice>
+      {confirming && version !== null ? (
+        <ConfirmDialog
+          title="Restart alloco?"
+          confirmLabel="Restart"
+          pending={restart.isPending}
+          error={restart.error}
+          onClose={() => {
+            restart.reset();
+            setConfirming(false);
+          }}
+          onConfirm={() =>
+            restart.mutate(undefined, {
+              onSuccess: (begun) => {
+                setStarted({
+                  updateId: begun.restartId,
+                  kind: "restart",
+                  targetVersion: version,
+                  fromVersion: version,
+                  at: Date.now(),
+                });
+                setConfirming(false);
+              },
+            })
+          }
+        >
+          <p>
+            alloco stops and starts again with {pending}. The panel and API are unreachable for
+            about 15 to 60 seconds, and the gateway is recreated, so sites drop traffic for a few
+            seconds. Servers keep running.
+          </p>
+          <p>If alloco does not stay ready, it comes back as it ran before, on its own.</p>
+        </ConfirmDialog>
+      ) : null}
+    </>
+  );
+}
+
+/** How alloco itself runs; shown only to those who may change it, as reading needs the same. */
+export function NodeSettingsCard() {
+  const gate = useCapability({ action: "node.settings.update", targets: {} });
+  const read = useQuery({ ...nodeSettingsQuery, enabled: gate.allowed });
+  if (!gate.allowed) return null;
+  return (
+    <Card>
+      <CardHeader title="Node settings" description="How alloco itself runs on this node." />
+      <Loaded query={read} className="m-4">
+        {(settings) => (
+          <>
+            <Restart settings={settings} />
+            <SettingsForm settings={settings} gate={gate} />
+          </>
+        )}
+      </Loaded>
+    </Card>
+  );
+}

@@ -98,6 +98,17 @@ const waitedOut = (detail: Detail) => {
     : `without ${late} dependencies that were not ready in time`;
 };
 
+/** The node settings a `system.settings.changed` entry names, as Node › System labels them. */
+const NODE_SETTINGS: Readonly<Record<string, string>> = {
+  logLevel: "log level",
+  keepSystemBackups: "backups kept",
+  nodeName: "node name",
+  otlpEndpoint: "OTLP endpoint",
+  otlpHeaders: "OTLP headers",
+  gatewayCpuMillis: "gateway CPU",
+  gatewayMemoryMib: "gateway memory",
+};
+
 const said = (
   before: string,
   after: string,
@@ -320,6 +331,19 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       "recover",
       "plain",
     ),
+  "system.restart.started": () => said("Restarted alloco", "", "restart", "plain"),
+  "system.settings.changed": (detail) => {
+    const names = (text(detail["settings"]) ?? "")
+      .split(",")
+      .filter(Boolean)
+      .map((name) => NODE_SETTINGS[name] ?? name);
+    return said(
+      names.length === 0 ? "Changed node settings" : `Changed node settings: ${names.join(", ")}`,
+      "",
+      "other",
+      "plain",
+    );
+  },
   "system.restore.credentialsRevoked": () =>
     said(
       "Revoked every session, API token and invite as the database was restored",
@@ -435,6 +459,8 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "system.backup.created": null,
   "system.backup.deleted": null,
   "system.update.started": null,
+  "system.restart.started": null,
+  "system.settings.changed": null,
   "system.restore.credentialsRevoked": null,
   "secret.revealed": times((detail) => ({
     before: `Revealed secret ${text(detail["key"]) ?? ""}`.trim(),

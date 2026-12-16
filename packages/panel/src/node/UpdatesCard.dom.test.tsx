@@ -54,6 +54,7 @@ const node = (state: { status: Status; offline?: boolean }) => {
         needsRecovery: false,
         record: {
           updateId: "u1",
+          kind: "update",
           stage: "running",
           targetVersion: RELEASE.version,
           failure: null,
@@ -207,6 +208,7 @@ describe("UpdatesCard", () => {
         available: RELEASE,
         record: {
           updateId: "u0",
+          kind: "update",
           stage: "running",
           targetVersion: RELEASE.version,
           failure: null,
@@ -233,6 +235,7 @@ describe("UpdatesCard", () => {
         needsRecovery: true,
         record: {
           updateId: "u0",
+          kind: "update",
           stage: "awaiting_previous",
           targetVersion: RELEASE.version,
           failure: null,
@@ -252,6 +255,7 @@ describe("UpdatesCard", () => {
         ...IDLE,
         record: {
           updateId: "u0",
+          kind: "update",
           stage: "rolled_back",
           targetVersion: "1.1.0",
           failure: "1.1.0 failed to start: it never answered",

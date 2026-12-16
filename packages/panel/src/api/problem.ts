@@ -157,9 +157,10 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   unit_not_startable: "This server cannot start in its current state.",
   image_unresolved: "The image could not be read from its registry. Nothing was changed.",
   unit_not_waiting: "The server is not waiting on its dependencies.",
-  update_in_progress: "An update is already under way. Wait for it to finish or roll back.",
+  update_in_progress:
+    "An update or restart is already under way. Wait for it to finish or roll back.",
   update_unavailable: "There is no newer release to update to. Check for updates first.",
-  update_unsupported: "This node cannot update itself.",
+  update_unsupported: "This node cannot update or restart itself.",
   upload_in_progress:
     "An archive is already uploading into this volume. Wait for it, or cancel it.",
   upload_rejected: "The upload was rejected.",
@@ -194,6 +195,7 @@ const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   invalid_domain: "This hostname cannot be used.",
   invalid_integration: "The integration could not be saved.",
   invalid_limits: "Resource limits are out of range.",
+  invalid_node_settings: "These node settings cannot be saved.",
   invalid_recipe: "This recipe is not valid.",
   invalid_share: "Invalid share target or receiving organisation.",
   invalid_token_grants: "This token follows your account: it has no grants to change.",

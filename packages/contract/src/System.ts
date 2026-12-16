@@ -9,6 +9,7 @@ import { Cursor } from "./Events.ts";
 import { GatewayStatus } from "./Gateway.ts";
 import * as Ids from "./Ids.ts";
 import { GiB } from "./pure/Bytes.ts";
+import { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS } from "./pure/NodeSettings.ts";
 import { Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -369,6 +370,8 @@ export const SystemUpdateStarted = Schema.Struct({
 });
 export type SystemUpdateStarted = typeof SystemUpdateStarted.Type;
 
+export { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS };
+
 export const NodeLogLevel = Schema.Literals(["trace", "debug", "info", "warn", "error"])
   .annotate({
     identifier: "NodeLogLevel",
@@ -376,23 +379,6 @@ export const NodeLogLevel = Schema.Literals(["trace", "debug", "info", "warn", "
   })
   .pipe(listingChoices);
 export type NodeLogLevel = typeof NodeLogLevel.Type;
-
-/** Bounds of the node settings, shared by the server, the CLI and the panel. */
-export const NODE_SETTINGS_BOUNDS = {
-  keepSystemBackups: { minimum: 1, maximum: 365 },
-  nodeName: { maxLength: 63 },
-  otlpEndpoint: { maxLength: 2048 },
-  otlpHeaders: { maxLength: 8192 },
-  gatewayCpuMillis: { minimum: 100, maximum: 64_000 },
-  gatewayMemoryMib: { minimum: 128, maximum: 65_536 },
-} as const;
-
-export const DEFAULT_NODE_SETTINGS = {
-  logLevel: "info",
-  keepSystemBackups: 7,
-  gatewayCpuMillis: 2000,
-  gatewayMemoryMib: 1024,
-} as const;
 
 /** Settings the running node only takes on at its next start. */
 export const NodeRestartSetting = Schema.Literals([

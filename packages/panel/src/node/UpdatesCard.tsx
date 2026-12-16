@@ -36,6 +36,14 @@ const STAGES: Readonly<
   rolled_back: { label: "Rolled back", tone: "danger" },
 };
 
+const RESTARTS: typeof STAGES = {
+  running: { label: "Restarting", tone: "info" },
+  rolling_back: { label: "Rolling back", tone: "warning" },
+  awaiting_previous: { label: "Restoring previous", tone: "warning" },
+  done: { label: "Restarted", tone: "success" },
+  rolled_back: { label: "Restart rolled back", tone: "danger" },
+};
+
 type NoticeTone = "muted" | "info" | "success" | "warning" | "danger";
 
 const NOTICE_ICONS: Readonly<Record<NoticeTone, IconName>> = {
@@ -46,7 +54,7 @@ const NOTICE_ICONS: Readonly<Record<NoticeTone, IconName>> = {
   danger: "error",
 };
 
-function Notice({
+export function Notice({
   tone,
   children,
   busy = false,
@@ -99,7 +107,9 @@ function LastUpdate({ status }: { readonly status: Status }) {
   if (record === null) return <span className="text-muted-foreground">None yet</span>;
   const stage = status.needsRecovery
     ? ({ tone: "warning", label: "Interrupted" } as const)
-    : STAGES[record.stage];
+    : record.kind === "restart"
+      ? RESTARTS[record.stage]
+      : STAGES[record.stage];
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       <Badge tone={stage.tone}>{stage.label}</Badge>
@@ -276,7 +286,7 @@ function Body({
         <Detail label="Latest release">
           <LatestRelease status={status} />
         </Detail>
-        <Detail label="Last update">
+        <Detail label="Last update or restart">
           <LastUpdate status={status} />
         </Detail>
       </dl>
