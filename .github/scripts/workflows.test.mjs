@@ -336,10 +336,18 @@ await NodeTest.test("recipe shards cover every recipe test file and every shippe
     files.toSorted((a, b) => a.localeCompare(b)),
   );
 
-  // A recipe shipped without a live check would pass this gate unseen.
+  // A recipe shipped without a live check would pass this gate unseen, and so would a skipped one.
   const sources = files.map((file) => NodeFS.readFileSync(file, "utf8")).join("\n");
-  for (const recipe of NodeFS.globSync("recipes/*.yaml")) {
-    const slug = NodePath.basename(recipe, ".yaml");
+  for (const file of files) {
+    NodeAssert.doesNotMatch(
+      NodeFS.readFileSync(file, "utf8"),
+      /\.(?:skip|todo|only|skipIf|runIf)\b/u,
+      `${file} skips or narrows its live recipe cases`,
+    );
+  }
+  // BuiltinRecipes seeds .yaml and .yml alike.
+  for (const recipe of NodeFS.globSync("recipes/*.{yaml,yml}")) {
+    const slug = NodePath.basename(recipe).replace(/\.ya?ml$/u, "");
     NodeAssert.ok(sources.includes(`"${slug}"`), `no recipe test makes ${slug}`);
   }
 });
