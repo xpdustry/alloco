@@ -76,13 +76,12 @@ const serverOf = (name: string) => `require("node:http").createServer((request, 
 
 /** A unit answering HTTP on 8080, its one port, as a plan makes it. */
 const httpUnit = Effect.fn("GatewayLab.httpUnit")(function* (scene: Lab.Scene, name: string) {
-  const { nodeImage } = yield* Lab.settings;
-  yield* Lab.imageId(nodeImage);
+  const image = yield* Lab.nodeRuntime;
   const unit = yield* Lab.created(scene, {
     name,
     kind: "app",
     process: {
-      image: nodeImage,
+      image,
       user: { uid: 1000, gid: 1000 },
       entrypoint: ["node"],
       cmd: ["-e", serverOf(name)],

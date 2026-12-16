@@ -79,11 +79,12 @@ layer(TestStore.platform, { excludeTestServices: true })("Storage failure qualif
       Effect.gen(function* () {
         const scene = yield* Lab.setUp("/etc/eula.txt");
         const unit = yield* Lab.created(scene, Lab.echoGame(scene));
+        const image = yield* Lab.alpineRuntime;
         yield* Lab.created(scene, {
           name: "web",
           kind: "app",
           process: {
-            image: "alpine:3.21",
+            image,
             user: { uid: 1000, gid: 1000 },
             cmd: ["sleep", "3600"],
           },

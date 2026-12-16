@@ -56,15 +56,14 @@ const httpUnit = Effect.fn("FenceLab.httpUnit")(function* (
   project: Ids.ProjectId,
   name: string,
 ) {
-  const { nodeImage } = yield* Lab.settings;
-  yield* Lab.imageId(nodeImage);
+  const image = yield* Lab.nodeRuntime;
   const unit = yield* TestNode.created(
     node,
     {
       name,
       kind: "app",
       process: {
-        image: nodeImage,
+        image,
         user: { uid: 1000, gid: 1000 },
         entrypoint: ["node"],
         cmd: ["-e", serverOf(name)],

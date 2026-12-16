@@ -265,14 +265,12 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: container hardeni
 
         // A custom app starting as root gets back only the capabilities it asked for, enough to
         // chown its data and drop to its own user, and the /dev/shm it asked for.
-        // The API takes registry images only, so not the probe the labs build.
-        const { nodeImage } = yield* Lab.settings;
-        yield* Lab.imageId(nodeImage);
+        const image = yield* Lab.nodeRuntime;
         const dropping = yield* TestNode.created(scene, {
           name: "dropping",
           kind: "app",
           process: {
-            image: nodeImage,
+            image,
             user: { uid: 0, gid: 0 },
             entrypoint: ["sleep"],
             cmd: ["3600"],
