@@ -85,15 +85,27 @@ const template = Effect.suspend(() =>
     : Effect.succeed(migrated),
 );
 
-// Copy a once-per-worker migrated template DB to skip ~20 ms of schema DDL per test.
-const seeded = (directory: string) =>
-  Layer.effectDiscard(
+// Copy a once-per-worker migrated template DB to skip ~20 ms of schema DDL per test,
+// then stamp a fresh installation id so concurrent labs in one worker never collide on Docker labels.
+const writeLayer = (directory: string) =>
+  Layer.unwrap(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const file = databaseFile(directory);
-      if (!(yield* fs.exists(directory)) || (yield* fs.exists(file))) return;
-      const bytes = yield* template;
-      yield* fs.writeFile(file, bytes, { flag: "wx", mode: PRIVATE_FILE });
+      const created = (yield* fs.exists(directory)) && !(yield* fs.exists(file));
+      if (created) {
+        const bytes = yield* template;
+        yield* fs.writeFile(file, bytes, { flag: "wx", mode: PRIVATE_FILE });
+      }
+      const write = WriteDb.layer({ filename: file });
+      if (!created) return write;
+      return Layer.effectDiscard(
+        Effect.gen(function* () {
+          const db = yield* WriteDb.WriteDb;
+          const id = yield* Ids.random("ins");
+          yield* db.sql`UPDATE installation SET id = ${id} WHERE singleton = 1`;
+        }).pipe(Effect.orDie),
+      ).pipe(Layer.provideMerge(write));
     }).pipe(Effect.orDie),
   );
 
@@ -103,9 +115,7 @@ export const database = (
 ) =>
   Commit.layer.pipe(
     Layer.provideMerge(ReadDb.layer),
-    Layer.provideMerge(
-      WriteDb.layer({ filename: databaseFile(directory) }).pipe(Layer.provide(seeded(directory))),
-    ),
+    Layer.provideMerge(writeLayer(directory)),
     Layer.provideMerge(Failpoints.layerTest),
     Layer.provide(hooks),
   );

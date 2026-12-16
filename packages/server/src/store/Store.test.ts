@@ -15,7 +15,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
 import { CommitCoordinator } from "./Commit.ts";
-import { ReadDb } from "./ReadDb.ts";
+import { installationId, ReadDb } from "./ReadDb.ts";
 import * as Rows from "./Rows.ts";
 import * as StoreSchema from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
@@ -749,5 +749,19 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
           assert.deepStrictEqual(filesAndPatches, [true, true, true, true, false, false]);
         }),
       ),
+  );
+
+  it.effect(
+    "gives each fresh TestStore database a unique installation id while preserving it on reopen",
+    () =>
+      Effect.gen(function* () {
+        const firstDir = yield* TestStore.dataDir;
+        const secondDir = yield* TestStore.dataDir;
+        const first = yield* installationId.pipe(TestStore.boot(TestStore.database(firstDir)));
+        const second = yield* installationId.pipe(TestStore.boot(TestStore.database(secondDir)));
+        const reopened = yield* installationId.pipe(TestStore.boot(TestStore.database(firstDir)));
+        assert.notStrictEqual(first, second);
+        assert.strictEqual(reopened, first);
+      }),
   );
 });
