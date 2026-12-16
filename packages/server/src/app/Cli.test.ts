@@ -15,6 +15,7 @@ import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -43,7 +44,9 @@ const node = Layer.effect(
   Effect.gen(function* () {
     const port = yield* freePort;
     const dataDir = yield* FakeNode.tempDataDir;
-    yield* Layer.build(FakeNode.layer({ port, dataDir, panelDir: dataDir }));
+    yield* Layer.build(
+      FakeNode.layer({ port, dataDir, panelDir: dataDir, slow: Duration.millis(400) }),
+    );
     return `http://127.0.0.1:${port}`;
   }),
 ).pipe(Layer.provide(TestStore.platform));
@@ -664,9 +667,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const refused = yield* expect(5, ["system", "update", "start"], env);
           assert.include(refused.err, "already");
           // The node takes no changes until it settles: the tests after this one make some.
-          const settled = yield* Effect.sleep("25 millis").pipe(
-            Effect.andThen(answer(System.SystemUpdateStatus)(["system", "update", "status"], env)),
-            Effect.repeat({ until: (status) => status.record?.stage === "done", times: 400 }),
+          const settled = yield* answer(System.SystemUpdateStatus)(
+            ["system", "update", "status"],
+            env,
+          ).pipe(
+            Effect.repeat({ until: (status) => status.record?.stage === "done", times: 2000 }),
           );
           assert.strictEqual(settled.record?.stage, "done");
         }).pipe(Effect.scoped),
