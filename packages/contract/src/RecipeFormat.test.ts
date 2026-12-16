@@ -266,7 +266,10 @@ describe("RecipeFormat", () => {
       "Recipe.description": "A recipe's YAML document, before the node's checks across fields.",
     });
     const kind = field(field(field(definitions, "Recipe"), "properties"), "kind");
-    assert.include(String(field(kind, "description")), "A server keeps its kind for good");
+    assert.include(
+      String(field(kind, "description")),
+      "A server can only switch to revisions of the same kind",
+    );
   });
 
   it("titles a variable's default beside the shared value rules", () => {

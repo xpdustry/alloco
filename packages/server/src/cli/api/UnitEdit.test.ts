@@ -114,7 +114,7 @@ describe("cli/api unit edit", () => {
         );
         assert.strictEqual(staged.code, EXIT.ok);
         assert.deepStrictEqual(staged.out, [
-          `accepted, not saved yet: ${operationId} saves it; a running server then needs alloco unit restart ${UNIT}`,
+          `edit pending. Once saved, restart a running server with alloco unit restart ${UNIT}`,
           `operation: ${operationId}; follow it with: alloco operation wait ${operationId}`,
         ]);
         // New limits are saved at once and applied to the running server by the operation.

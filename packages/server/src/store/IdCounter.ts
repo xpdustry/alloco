@@ -1,17 +1,14 @@
 /**
- * The node's ID counter: one for every prefix, reserved in blocks in `ids.next` beside the
- * database, never in it. `Ids.make` runs inside commit bodies and outside them: a reservation
- * written in the caller's transaction would roll back with it while its block stays in use, and
- * one committed on its own would nest commits. A file write needs neither lock, and `restore-db`
- * and an update's rollback replace `alloco.db` only, so neither takes the counter back.
+ * All ID prefixes share one counter. Reserve a block by durably writing its exclusive upper
+ * bound to `ids.next` before issuing any ID. A crash wastes the unused part of the block.
  *
- * A value is handed out only once `ids.next` durably holds a bound past it. A crash or restart
- * abandons the rest of its block: gaps, never repeats.
+ * `Ids.make` can run inside an existing transaction. A reservation in that transaction could
+ * roll back while its block remained in use. Keeping the counter beside SQLite also means
+ * that restoring or rolling back `alloco.db` leaves the counter intact.
  *
- * `ids.next` also says when the counter skipped the gap without having looked at Docker or every
- * folder (`4195328 unchecked`): further boots that cannot look either skip nothing more, so a node
- * looping with Docker down spends one gap, not one per boot. A boot or a check that saw it all
- * clears it.
+ * If Docker or a folder is unavailable during the scan, skip a range once and mark the
+ * reservation unchecked (e.g. `4195328 unchecked`). A restart loop during the same outage
+ * must not spend another range on each boot. A complete scan clears the marker.
  */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- SHA-256 of the installation, synchronously, for the salt.
 import * as NodeCrypto from "node:crypto";

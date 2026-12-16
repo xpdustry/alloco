@@ -142,6 +142,26 @@ describe("alloco mcp setup", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.live("shows each client the HTTP address, with the token read from a variable", () =>
+    Effect.gen(function* () {
+      const ran = yield* setup(["--url", NODE, "--http"], []);
+      assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+      const shown = ran.out.join("\n");
+      const url = `${NODE}/v1/mcp`;
+      assert.include(shown, `claude mcp add --transport http alloco '${url}'`);
+      assert.include(shown, "VS Code asks for the token");
+      assert.include(shown, `'Authorization: Bearer \${${McpSetup.BEARER_VARIABLE}}'`);
+      assert.include(shown, `bearer_token_env_var = "${McpSetup.BEARER_VARIABLE}"`);
+      assert.include(shown, `"Bearer \${env:${McpSetup.BEARER_VARIABLE}}"`);
+      assert.include(shown, '"type":"http"');
+      assert.include(shown, "alloco mcp setup without --http");
+      assert.lengthOf(ran.fake.sent, 0);
+      assert.isUndefined(ran.stored);
+      const answer = yield* parsed((yield* setup(["--url", NODE, "--http", "--json"], [])).out[0]);
+      assert.deepStrictEqual(answer, { ok: true, url, variable: McpSetup.BEARER_VARIABLE });
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.live("refuses an address it cannot use before asking for a code", () =>
     Effect.gen(function* () {
       const ran = yield* setup(["--url", "panel.example.com"], []);

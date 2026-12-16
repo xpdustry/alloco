@@ -56,9 +56,7 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   const minting = page.getByRole("dialog", { name: "New token" });
   await minting.getByLabel("Name", { exact: true }).fill(name);
   // It starts read-only: Viewer where the person is.
-  await expect(
-    minting.getByText(/^Viewer on .+: it can look, and change nothing\.$/u),
-  ).toBeVisible();
+  await expect(minting.getByText(/^Viewer on .+ \(read-only\)\.$/u)).toBeVisible();
   await minting.getByRole("button", { name: "Create token" }).click();
   await page
     .getByRole("dialog", { name: "Token created" })
@@ -88,7 +86,7 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await page.getByRole("button", { name: `Actions for ${name}` }).click();
   await page.getByRole("menuitem", { name: "Edit" }).click();
   await cell(page, "Console", "None").click();
-  await expect(editing.getByRole("note")).toHaveText("Set by hand instead of Viewer.");
+  await expect(editing.getByRole("note")).toHaveText("No longer following Viewer.");
   await editing.getByRole("button", { name: "Cancel", exact: true }).click();
 });
 
@@ -103,7 +101,7 @@ test("mints a token the same as the account, until a date, and lists it so", asy
   await minting.getByLabel("Name", { exact: true }).fill(name);
   await minting.getByRole("button", { name: "Same as my account" }).click();
   await expect(minting.getByRole("note")).toContainText(
-    /^Whoever holds this token can do nearly everything you can until \d.*\. People it invites, and access it gives, stay after that\.$/u,
+    /^Anyone with this token can do nearly everything you can until \d.*\. Invitations and permissions granted with it survive expiry\.$/u,
   );
   await expect(minting.getByRole("button", { name: "Never" })).toBeDisabled();
   await minting.getByRole("button", { name: "Create token" }).click();
@@ -154,9 +152,7 @@ test("connects an agent on the Viewer role", async ({ page, node }) => {
   await page.getByLabel("Code from the terminal").fill(code);
   await page.getByRole("button", { name: "Continue" }).click();
   const asking = page.getByRole("dialog", { name: `Connect ${name}?` });
-  await expect(
-    asking.getByText(/^Viewer on .+: it can look, and change nothing\.$/u),
-  ).toBeVisible();
+  await expect(asking.getByText(/^Viewer on .+ \(read-only\)\.$/u)).toBeVisible();
   await expect(asking.getByRole("button", { name: "Same as my account" })).toHaveCount(0);
   await asking.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByText(`${name} is approved`)).toBeVisible();

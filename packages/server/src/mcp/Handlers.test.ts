@@ -555,7 +555,7 @@ describe("mcp/Handlers", () => {
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
         assert.include(refused.hint, `Missing Power write on server ${UNIT}.`);
         assert.include(refused.hint, "token's owner");
-        assert.include(refused.hint, "Retrying before they have is pointless");
+        assert.include(refused.hint, "Retry only after they approve it");
         assert.notProperty(refused.problem, "missing");
         assert.notProperty(refused.problem, "extendUrl");
         assert.strictEqual(node.sent.length, 1, "the tool does not retry");
@@ -571,12 +571,12 @@ describe("mcp/Handlers", () => {
         assert.deepStrictEqual(ownerLacks.missing, [NODE_WRITE]);
         assert.isUndefined(ownerLacks.extendUrl);
         assert.include(ownerLacks.hint, "Missing Node write on the node.");
-        assert.include(ownerLacks.hint, "no link can help");
+        assert.include(ownerLacks.hint, "owner needs these permissions first");
         const personOnly = yield* over({
           [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],
         }).refused("alloco_project_create", { orgId: ORG, name: "survival" });
-        assert.include(personOnly.hint, "Only a person signed in");
-        assert.include(personOnly.hint, "no link can help");
+        assert.include(personOnly.hint, "sign in");
+        assert.include(personOnly.hint, "Tokens cannot perform this action");
       }),
     );
 
@@ -1757,7 +1757,10 @@ describe("mcp/Handlers", () => {
       for (const name of ["alloco_unit_create", "alloco_unit_edit"] as const) {
         const { description } = tools.tools[name];
         assert.include(description, "process.readiness");
-        assert.include(description, "not merely running");
+        assert.include(
+          description,
+          "waits for each dependency in its `startsAfter` list to be ready",
+        );
       }
       assert.include(tools.tools.alloco_unit_get.description, "readinessProbe");
       assert.include(tools.tools.alloco_unit_get.description, "Waiting for its turn");

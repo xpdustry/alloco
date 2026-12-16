@@ -61,7 +61,7 @@ export const root = <
 ) =>
   Command.make("alloco").pipe(
     Command.withDescription(
-      "Control an alloco node over /v1. A command that starts an operation waits for its end, each help saying what that end is; --no-wait returns once the node accepted it, --timeout 5m stops waiting after that long. Exit codes: 0 ok, 1 error, 2 usage, 3 denied, 4 not found, 5 conflict, 7 operation failed, 8 accepted but stopped waiting before the end was known (timed out, lost the node, or a read was refused; the operation keeps running), 130 interrupted.",
+      "Manage an alloco node over /v1. Commands wait by default. Use --no-wait to return on acceptance or --timeout 5m to wait up to five minutes. Stopping the wait leaves the work running. Exit codes are 0 success, 1 error, 2 invalid input, 3 denied, 4 not found, 5 conflict, 7 operation failed, 8 outcome unknown, 130 interrupted.",
     ),
     Command.withSubcommands([...commands, recipe(recipeExtras ?? []), ...others]),
     Command.withGlobalFlags(Settings.all),

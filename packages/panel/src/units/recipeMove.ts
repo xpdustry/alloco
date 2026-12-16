@@ -1,7 +1,6 @@
 /**
- * What differs between the revision a server is set to and another one, in words, and the values
- * a move there would be refused without. It does not replay the node's move: the node decides,
- * and its refusal lands on the field it names.
+ * Compare recipe revisions and prompt for missing or incompatible values. The node validates
+ * the switch and reports any remaining problems against the relevant fields.
  */
 import { RecipeVariables } from "@alloco/contract/pure";
 
@@ -41,10 +40,10 @@ export interface MovingServer {
   readonly files: ReadonlyArray<HeldFile>;
 }
 
-/** A variable the move would be refused without a value for. */
+/** A variable that may need a new value before switching. */
 export interface Asked {
   readonly variable: RecipeVariable;
-  /** Why the value the server goes by would be refused, or `null` when it has none. */
+  /** Why the effective value is invalid, or `null` if no value is set. */
   readonly problem: string | null;
   /** The project's variables cannot be read, and it may set this one: it may be left empty. */
   readonly optional: boolean;
@@ -277,7 +276,7 @@ const stepWords = (from: Fields, to: Fields) =>
 /** The value the node judges a variable by: the server's own, else its project's. */
 const heldFor = (variable: RecipeVariable, server: MovingServer) => {
   const own = server.own.find((held) => held.key === variable.key);
-  // An empty plain value for a secret the recipe makes up is made up again.
+  // An empty plain value permits a project value or a newly generated secret.
   const mine = variable.generated && own?.kind === "value" && own.value === "" ? undefined : own;
   return mine ?? server.project?.find((held) => held.key === variable.key);
 };

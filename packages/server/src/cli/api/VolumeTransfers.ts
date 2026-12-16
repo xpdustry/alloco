@@ -1,5 +1,6 @@
 /** `alloco volume export` and `alloco volume import`: a volume's data as one `.tar.zst`. */
 import { Api, Backups, Ids } from "@alloco/contract";
+import { Retention } from "@alloco/contract/pure";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -83,7 +84,7 @@ const volumeExport = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Download a volume's files as a .tar.zst, pausing the servers writing it for the copy; managed files are left out. Waits for the copy, then downloads it; --no-wait only starts the copy, kept a few hours for alloco backup download",
+    `Download a .tar.zst archive without managed files. During the copy, alloco stops game servers and pauses apps that write to the volume. With --no-wait, use alloco backup download within ${Retention.EXPORT_KEPT_HOURS} hours. A new export replaces the previous one`,
   ),
 );
 
@@ -157,7 +158,7 @@ const volumeImport = Command.make(
       : usage("import replaces the volume's contents; pass --replace"),
 ).pipe(
   Command.withDescription(
-    "Replace a volume's files with an archive: stops the servers mounting it, takes a safety backup, lands the files, and starts them again. Waits until the files landed and those servers were asked to start: not until they are ready",
+    "Stop servers using the volume, take a safety backup and replace its contents with the archive. Unless you pass --keep-stopped, request a restart without waiting for readiness",
   ),
 );
 

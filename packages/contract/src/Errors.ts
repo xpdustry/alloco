@@ -23,7 +23,7 @@ export class Forbidden extends HttpApiError.Problem<Forbidden>()(
     missing: Schema.Array(MissingRight),
     extendUrl: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Sent to a token denied what its owner may do: the page where the owner adds what `missing` names to the token. Absolute when the node knows its public address.",
+        "If the owner has the permissions listed in `missing`, this link lets them review and approve adding those permissions to the token. Absolute when the node knows its public address.",
     }),
   },
 ) {}

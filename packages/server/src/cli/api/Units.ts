@@ -146,7 +146,7 @@ const showEdited = (sent: number | null) =>
     ended !== null || change.operationId === null || change.unit.revision !== sent
       ? changeLines(change, ended, now)
       : [
-          `accepted, not saved yet: ${change.operationId} saves it; a running server then needs alloco unit restart ${change.unit.id}`,
+          `edit pending. Once saved, restart a running server with alloco unit restart ${change.unit.id}`,
           `operation: ${change.operationId}; follow it with: alloco operation wait ${change.operationId}`,
         ],
   );
@@ -185,7 +185,7 @@ const unitCreate = Command.make(
     project: Args.projectFlag,
     file: Input.fileArgument(
       "unit.json",
-      "Path to the server as JSON: name, kind, process (with its readiness) or recipeRevisionId, mounts, ports, variables, startsAfter, start",
+      "Server JSON file with name, kind, process or recipeRevisionId, and optional values, limits, mounts, ports, variables, startsAfter and start",
     ),
     ...Readiness.flags,
   },
@@ -201,7 +201,7 @@ const unitCreate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Create a server, all of it at once, and wait for its operation (--no-wait returns once accepted). Done once its image is pinned, its volumes prepared and its recipe installed, and with start once it was asked to start: not once it is ready. --ready says when it counts as ready, which the servers listing it in startsAfter wait for",
+    "Create a server from JSON. Waits for image pinning, volume setup and recipe installation. With start enabled, the operation finishes once startup is requested. Check readiness with alloco unit get. Use --ready to set the check that dependent servers wait for",
   ),
   Command.withExamples(({ commandPath }) => [
     {
@@ -210,7 +210,7 @@ const unitCreate = Command.make(
     },
     {
       command: `${Arr.join(commandPath, " ")} --project prj_k7m4t9 api.json`,
-      description: `api.json runs a build's image, not an image name: ${EXAMPLES.build}`,
+      description: `Deploy a build with api.json: ${EXAMPLES.build}`,
     },
   ]),
 );
@@ -348,12 +348,13 @@ const unitEdit = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Change a server's name, limits, process, recipe revision, start order or mounts, from a file, flags or both (flags win), and wait for its operation (--no-wait returns once accepted). Done once saved, which for a new image or mounts comes after pinning and preparing, and once new limits reach a running server; restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has. Values sent with a move to another recipe revision replace the server's own values for those keys",
+    "Edit a server's name, limits, process, recipe revision, start order or mounts. Flags override the JSON file. The CLI reads the current revision unless you supply one. Saving waits for image and volume preparation and applies live limits. Restart to apply pending changes. --ready replaces the check for the next start. --ready-timeout alone keeps the check. Switching recipe revisions replaces only the server variables supplied in values",
   ),
   Command.withExamples(({ commandPath }) => [
     {
       command: `${Arr.join(commandPath, " ")} unt_k7m4t9 --build bld_k7m4t9`,
-      description: "Run a build's image, keeping the rest of the process",
+      description:
+        "Switch to a build's image and keep other process settings. Restart a running server to apply",
     },
     {
       command: `${Arr.join(commandPath, " ")} unt_k7m4t9 edit.json`,
@@ -403,15 +404,15 @@ const unitDelete = Command.make("delete", { unit: Args.unit }, ({ unit }) =>
     if (mounts.length === 0) return;
     const kept = Arr.dedupeWith(mounts, (one, other) => one.volumeId === other.volumeId);
     yield* Render.out(
-      `volumes that stay: ${Arr.join(
+      `mounted volumes: ${Arr.join(
         Arr.map(kept, (mount) => `${mount.volumeName} (${mount.volumeId})`),
         ", ",
-      )}; once the server is gone, alloco volume delete VOLUME deletes one`,
+      )}. After deletion, use alloco volume delete VOLUME to remove a remaining volume`,
     );
   }),
 ).pipe(
   Command.withDescription(
-    "Stop and delete a server, and wait until it is gone (--no-wait returns once accepted); its volumes stay",
+    "Stop and delete a server. Volumes stay unless setup never finished. In that case alloco also removes volumes created during setup if no other server or backup needs them",
   ),
 );
 
@@ -437,7 +438,7 @@ const recipeRun = (phase: "install" | "update" | "reinstall", description: strin
     ),
   ).pipe(
     Command.withDescription(
-      `${description}, and wait until its steps ran and the servers it stopped were asked to start again: not until they are ready`,
+      `${description}. Waits for the steps to finish and requests restarts without waiting for readiness`,
     ),
   );
 
@@ -467,7 +468,7 @@ const unitRedeploy = Command.make(
     ).pipe(Effect.flatMap(showRedeploy)),
 ).pipe(
   Command.withDescription(
-    "Ask the registry for a unit's image tag again and restart it on the new digest, if it moved. Waits until the digest is saved and a running server was restarted on it: not until it is ready",
+    "Check the image tag again. If the digest changed, save it and restart a running server without waiting for readiness",
   ),
 );
 
@@ -494,7 +495,7 @@ const unitRecipeDraft = Command.make("recipe-draft", { unit: Args.unit }, ({ uni
   Calls.read((api) => api.catalog.draftUnitRecipe({ params: { unitId: unit } }), showDraft),
 ).pipe(
   Command.withDescription(
-    "Print a draft recipe of a unit to review and save, without its secrets, host ports or data",
+    "Draft a recipe from a server without encrypted secrets, host ports or volume data. Review plain values before sharing",
   ),
 );
 
@@ -682,22 +683,21 @@ export const unit = Command.make("unit").pipe(
     unitRename,
     unitDelete,
     unitRecipeDraft,
-    recipeRun("install", "Run a unit's recipe install onto its volumes"),
-    recipeRun("update", "Back up a unit's volumes, then run its recipe update"),
-    recipeRun("reinstall", "Back up a unit's volumes, wipe its recipe's wipe set, then reinstall"),
+    recipeRun("install", "Install the server's recipe or retry failed setup"),
+    recipeRun("update", "Back up writable volumes and run the recipe's update steps"),
+    recipeRun(
+      "reinstall",
+      "Back up writable volumes, delete the paths listed in the recipe's wipe section and reinstall",
+    ),
     unitRedeploy,
-    Power.command(
-      "start",
-      "Start a unit, and wait until its run is ready or its start failed",
-      "start",
-    ),
-    Power.command("stop", "Stop a unit, and wait until nothing of it runs", "stop"),
+    Power.command("start", "Start a server and wait for it to become ready or fail", "start"),
+    Power.command("stop", "Stop a server and wait for shutdown", "stop"),
     Power.command(
       "restart",
-      "Restart a unit, and wait until its new run is ready or its start failed",
+      "Restart a server and wait for the new run to become ready or fail",
       "restart",
     ),
-    Power.command("cancel-wait", "Cancel a unit's wait on startup dependencies", "cancel_wait"),
+    Power.command("cancel-wait", "Cancel a server's wait on startup dependencies", "cancel_wait"),
     consoleCommand,
     unitExec,
     unitForward,

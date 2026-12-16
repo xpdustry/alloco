@@ -58,12 +58,12 @@ const refusal = Effect.fn("Cli.refusal")(function* (
   if (credential.value.kind === "token") return Option.none<ReadonlyArray<string>>();
   if (personSession) {
     yield* Console.error(
-      `warning: alloco mcp is serving on your person session (--${SESSION_FLAG}): the agent holds all of your rights, not only what a token would grant it.`,
+      `warning: alloco mcp is using your personal login (--${SESSION_FLAG}): the agent has all your permissions.`,
     );
     return Option.none<ReadonlyArray<string>>();
   }
   return Option.some([
-    "error: alloco mcp refuses to serve on your person session: the agent would hold all of your rights, whereas a token holds only what you grant it.",
+    "error: alloco mcp requires an agent token. Using your personal login would give the agent all your permissions.",
     ...MINT_A_TOKEN,
     OPT_IN,
   ]);
@@ -118,7 +118,7 @@ const mcp = Command.make(
   {
     personSession: Flag.Boolean(SESSION_FLAG).pipe(
       Flag.withDescription(
-        "Serve on a stored person session instead of an agent token: the agent gets all of your rights instead of only a token's grants",
+        "Use your stored personal session and give the agent all your permissions",
       ),
       Flag.withDefault(false),
     ),

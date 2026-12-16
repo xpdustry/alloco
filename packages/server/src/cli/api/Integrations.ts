@@ -38,7 +38,7 @@ const AccessKeyId = Gateway.IntegrationCreate.fields.accessKeyId.schema;
 const Username = Gateway.IntegrationCreate.fields.username.schema;
 
 const ADDRESS =
-  "cloudflare: the zone its token edits; git: https://host[/path] its repositories lie under; s3: the endpoint origin; registry: its host[:port], docker.io for Docker Hub; discord takes none";
+  "Cloudflare zone, Git URL prefix (https://host[/path]), S3 endpoint origin or registry host[:port] (docker.io for Docker Hub). Omit for Discord";
 
 const credential = Input.secretFlags(
   "credential",
@@ -47,14 +47,14 @@ const credential = Input.secretFlags(
 
 const switched = (name: string, what: string) =>
   Flag.Literals(name, ["on", "off"]).pipe(
-    Flag.withDescription(`Also send ${what} (discord only; off unless turned on)`),
+    Flag.withDescription(`Also report ${what} to Discord (off by default)`),
     Flag.optional,
   );
 
 const pinged = (name: string, who: "user" | "role") =>
   Flag.String(name).pipe(
     Flag.withMetavar("ID"),
-    Flag.withDescription(`Discord ${who} ID a new problem pings (discord only; repeat for more)`),
+    Flag.withDescription(`Ping this Discord ${who} ID for new problems. Repeat for more IDs`),
     Flag.mapEffect(
       Args.parse(
         Gateway.DiscordSnowflake,
@@ -66,8 +66,8 @@ const pinged = (name: string, who: "user" | "role") =>
   );
 
 const sends = {
-  startsAndStops: switched("starts-and-stops", "the servers' starts and stops"),
-  deploys: switched("deploys", "the servers' deploys"),
+  startsAndStops: switched("starts-and-stops", "server starts and stops"),
+  deploys: switched("deploys", "deployments"),
   pingUsers: pinged("ping-user", "user"),
   pingRoles: pinged("ping-role", "role"),
 };
@@ -180,7 +180,9 @@ const integrationUpdate = Command.make(
     ),
     ...sends,
     clearPings: Flag.Boolean("clear-pings").pipe(
-      Flag.withDescription("Ping nobody but the users and roles given with it (discord only)"),
+      Flag.withDescription(
+        "Clear both Discord ping lists before applying --ping-user and --ping-role",
+      ),
       Flag.withDefault(false),
     ),
     ...credential,
@@ -233,7 +235,7 @@ const integrationUpdate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Rename an integration, replace its address, access key, username, or credential, or change what a Discord one sends and whom it pings: --ping-user and --ping-role each replace what was there",
+    "Change an integration's name, address, access key, username, credential or Discord notifications. Each of --ping-user and --ping-role replaces its entire list. Omitted lists stay unchanged unless you pass --clear-pings",
   ),
 );
 

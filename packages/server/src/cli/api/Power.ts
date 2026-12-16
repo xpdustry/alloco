@@ -1,9 +1,8 @@
 /**
- * Power commands. The node answers a start as soon as it is admitted and goes on in the
- * background, so the command reads the server until what was asked landed: the run it leads to is
- * ready, or no run is left at all; `--no-wait` returns with the node's answer. `--timeout` counts
- * from before the action is sent, since a stop or restart is answered only once it stopped. No
- * operation runs: under --json, `operation` is always null.
+ * Power commands poll the server directly. They have no operation ID and `operation` is null
+ * in JSON. A start or restart waits for its run to become ready. A stop waits for all runs to end.
+ * Count the initial request against `--timeout` because the node waits for shutdown before it
+ * answers a stop or restart. With `--no-wait` the CLI returns that first response.
  */
 import { type Catalog, type Ids, Runtime } from "@alloco/contract";
 import { Command } from "effect/cli";

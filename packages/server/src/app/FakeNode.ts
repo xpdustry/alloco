@@ -114,8 +114,11 @@ export interface Options {
   readonly slow?: Duration.Duration | undefined;
   /** When true (`pnpm dev`), mints a fake-admin session on unauthenticated `GET /v1/me` requests. */
   readonly autoLogin?: boolean | undefined;
-  /** `showcase` seeds an organisation shaped like xpdustry's in place of the small default one. */
-  readonly seed?: "default" | "showcase" | undefined;
+  /**
+   * `showcase` seeds an organisation shaped like xpdustry's in place of the small default one;
+   * `none` keeps what `dataDir` holds, as a node does when it restarts.
+   */
+  readonly seed?: "default" | "showcase" | "none" | undefined;
 }
 
 const PASSWD = `root:x:0:0:root:/root:/bin/bash
@@ -564,20 +567,25 @@ const devAutoLoginLayer = HttpRouter.middleware(
 );
 
 export const layer = (options: Options) => {
-  const router = Router.layer(
+  const router = Assembly.buildRouter(
     { port: options.port, origins: options.origins ?? [] },
     { dir: options.panelDir },
   );
   // Register devAutoLoginLayer after Router.layer so Security.layer stays outermost (Host/Origin checks run first).
   const routes = HttpRouter.serve(
     options.autoLogin === true ? devAutoLoginLayer.pipe(Layer.provide(router)) : router,
-    { disableLogger: true },
+    Router.SERVE,
   );
   // The showcase writes months of history, so its clock starts in the past and catches up.
   const showcase = options.seed === "showcase" ? FakeShowcase.makeClock() : undefined;
-  const seeded = Layer.effectDiscard(
-    Effect.flatMap(seed(showcase?.travel), (made) => announce(options, made)).pipe(Effect.orDie),
-  );
+  const seeded =
+    options.seed === "none"
+      ? Layer.empty
+      : Layer.effectDiscard(
+          Effect.flatMap(seed(showcase?.travel), (made) => announce(options, made)).pipe(
+            Effect.orDie,
+          ),
+        );
   const server = NodeHttpServer.layer(NodeHttp.createServer, {
     host: "127.0.0.1",
     port: options.port,

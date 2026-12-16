@@ -115,7 +115,7 @@ const backupRestore = Command.make(
     ).pipe(Effect.flatMap(showRestored(backup))),
 ).pipe(
   Command.withDescription(
-    "Restore a backup: stops the servers mounting the volume, takes a safety backup, and starts them again. Waits until the files are back and those servers were asked to start: not until they are ready",
+    "Stop servers using the volume, take a safety backup and restore the files. Unless you pass --keep-stopped, request a restart without waiting for readiness",
   ),
 );
 

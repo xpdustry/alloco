@@ -216,7 +216,7 @@ describe("alloco update shorten-ids", () => {
       yield* fs.writeFileString(`${dirs.backups}/system`, "");
       const before = yield* shorten(["--yes"]);
       assert.strictEqual(before.code, 1);
-      assert.include(before.err, "The IDs were not changed. alloco runs again");
+      assert.include(before.err, "IDs are unchanged. alloco has restarted");
       assert.isTrue(node()?.running);
       assert.strictEqual(node()?.restartPolicy, "unless-stopped");
       yield* longLeft(2);
@@ -226,7 +226,7 @@ describe("alloco update shorten-ids", () => {
       yield* fs.writeFileString(`${dataDir}/console`, "");
       const after = yield* shorten(["--yes"]);
       assert.strictEqual(after.code, 1);
-      assert.include(after.err, "folders are still to move: alloco stays stopped");
+      assert.include(after.err, "some folders still need to move. alloco stays stopped");
       assert.isFalse(node()?.running);
       assert.strictEqual(node()?.restartPolicy, "no");
       yield* longLeft(0);
@@ -234,7 +234,7 @@ describe("alloco update shorten-ids", () => {
       // Still not: nothing it knows of the moves is lost, and it claims no IDs unchanged.
       const again = yield* shorten([]);
       assert.strictEqual(again.code, 1);
-      assert.include(again.err, "folders are still to move: alloco stays stopped");
+      assert.include(again.err, "some folders still need to move. alloco stays stopped");
       assert.isFalse(node()?.running);
 
       // Nor does it guess when the file that knows cannot be read.
@@ -248,7 +248,7 @@ describe("alloco update shorten-ids", () => {
       yield* fs.remove(`${dataDir}/console`);
       const finished = yield* shorten([]);
       assert.strictEqual(finished.code, 0, finished.err);
-      assert.include(finished.out, "finished the moves of the last run");
+      assert.include(finished.out, "finished moving folders from the previous run");
       // The policy the node had before the first run, which the leftover file kept.
       assert.isTrue(node()?.running);
       assert.strictEqual(node()?.restartPolicy, "unless-stopped");
@@ -265,7 +265,7 @@ describe("alloco update shorten-ids", () => {
       yield* fs.writeFileString(`${dataDir}/ids.shortening`, `{"policy":"on-failure","ids":{}}`);
       const declined = yield* shorten([], "no\n");
       assert.strictEqual(declined.code, 0, declined.err);
-      assert.include(declined.err, "The IDs were not changed. alloco runs again");
+      assert.include(declined.err, "IDs are unchanged. alloco has restarted");
       assert.isTrue(node()?.running);
       assert.strictEqual(node()?.restartPolicy, "on-failure");
       yield* longLeft(2);
@@ -285,7 +285,7 @@ describe("alloco update shorten-ids", () => {
       assert.notStrictEqual(unstarted.code, 0);
       assert.include(
         unstarted.err,
-        "The IDs are shortened and every folder moved, but alloco could not be started as it was: docker update --restart unless-stopped alloco && docker start alloco",
+        "ID conversion finished, but alloco could not resume normal operation. Run docker update --restart unless-stopped alloco && docker start alloco",
       );
       assert.notInclude(unstarted.err, "not changed");
       yield* longLeft(0);

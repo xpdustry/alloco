@@ -1,4 +1,5 @@
 import { Api } from "@alloco/contract";
+import { FindMyWay } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
 
@@ -32,6 +33,14 @@ import * as Security from "./Security.ts";
 import * as Storage from "./Storage.ts";
 import * as System from "./System.ts";
 import * as Undeclared from "./Undeclared.ts";
+
+/**
+ * How every server serves the router. One spelling per path: `/V1/units`, `//v1/mcp` or
+ * `/v1/mcp/` would otherwise reach a route that `Security`'s path rules (no-store, the MCP
+ * exemptions) did not recognise. No Effect request logger: it logs full URLs, invite codes
+ * included; `Security` logs `http.request` instead.
+ */
+export const SERVE = { disableLogger: true, routerConfig: FindMyWay.strictConfig } as const;
 
 export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
   Layer.mergeAll(

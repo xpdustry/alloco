@@ -48,8 +48,8 @@ interface Shape {
   readonly passes: Effect.Effect<number>;
   readonly reconciles: Effect.Effect<number>;
   /**
-   * Starts periodic engine pings, event-stream drop recovery (with exponential backoff), periodic
-   * reconciliations, and wake detection for the lifetime of the scope.
+   * Starts periodic engine pings, event-stream drop recovery (with exponential backoff) and
+   * periodic reconciliations for the lifetime of the scope.
    */
   readonly start: Effect.Effect<void, never, Scope.Scope>;
 }

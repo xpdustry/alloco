@@ -1,13 +1,14 @@
 import { Access, Ids, Refusals, SESSION_COOKIE } from "@alloco/contract";
 import { MissingRights } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
-import { Command, Flag } from "effect/cli";
+import { Command, Flag, Prompt } from "effect/cli";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import { Cookies } from "effect/http";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
+import * as Terminal from "effect/Terminal";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
@@ -88,6 +89,25 @@ const storeToken = Effect.fn("Auth.storeToken")(function* (connection: Credentia
   yield* showMe(me);
 });
 
+const promptPassword = Effect.gen(function* () {
+  if (!(yield* Render.InteractiveIn) || !(yield* Render.InteractiveErr)) {
+    return yield* usage("set ALLOCO_PASSWORD to sign in without a terminal");
+  }
+  // Keep the prompt out of redirected output and JSON responses.
+  const terminal = yield* Terminal.Terminal;
+  return yield* Prompt.Hidden({ message: "Password" }).pipe(
+    Effect.provideService(Terminal.Terminal, {
+      ...terminal,
+      columns: Effect.sync(() => process.stderr.columns ?? 80),
+      display: (text) =>
+        Effect.sync(() => {
+          process.stderr.write(text);
+        }),
+    }),
+    Effect.catch(() => Effect.interrupt),
+  );
+});
+
 const login = Command.make(
   "login",
   {
@@ -96,7 +116,7 @@ const login = Command.make(
       Flag.optional,
     ),
     password: Flag.Redacted("password").pipe(
-      Flag.withDescription("Account password (or ALLOCO_PASSWORD)"),
+      Flag.withDescription("Account password (defaults to ALLOCO_PASSWORD or a hidden prompt)"),
       Flag.withFallbackConfig(Config.Redacted("ALLOCO_PASSWORD")),
       Flag.optional,
     ),
@@ -106,10 +126,8 @@ const login = Command.make(
       const connection = yield* Credentials.resolve;
       yield* Credentials.forgetElsewhere;
       if (Option.isNone(username)) return yield* storeToken(connection);
-      if (Option.isNone(password)) {
-        return yield* usage("--password (or ALLOCO_PASSWORD) is required");
-      }
-      yield* signIn(connection, username.value, password.value);
+      const secret = Option.isSome(password) ? password.value : yield* promptPassword;
+      yield* signIn(connection, username.value, secret);
     }),
 ).pipe(
   Command.withDescription(
@@ -165,7 +183,7 @@ const logout = Command.make("logout", {}, () =>
   }),
 ).pipe(
   Command.withDescription(
-    "End the stored session or token on its node (a token revokes itself) and remove local credentials",
+    "Remove local credentials and end the stored session or revoke the stored token everywhere",
   ),
 );
 
@@ -259,6 +277,6 @@ export const check = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Check whether you can run an action without running it (exits 0 allow, 3 deny). A token is allowed only what both it and its owner hold; denied what its owner holds, it is given the link its owner opens to add it.",
+    "Check permissions without running the action (exit 0 if allowed, 3 if denied). If only the token lacks permission, the owner can review the request at the printed link.",
   ),
 );

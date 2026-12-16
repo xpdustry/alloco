@@ -50,6 +50,7 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { CHEAP_PASSWORD_HASH } from "#access/TestAccess.ts";
+import * as Router from "#api/Router.ts";
 import { as } from "#api/TestHttp.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
@@ -788,9 +789,7 @@ export const panelStandIn = Effect.acquireRelease(
  * all: what Caddy proxies the panel hostname to. Closed with the scope.
  */
 export const panelServer = Layer.build(
-  HttpRouter.serve(Assembly.buildRouter({ port: PANEL_PORT, origins: [] }), {
-    disableLogger: true,
-  }).pipe(
+  HttpRouter.serve(Assembly.buildRouter({ port: PANEL_PORT, origins: [] }), Router.SERVE).pipe(
     Layer.provide(
       NodeHttpServer.layer(NodeHttp.createServer, {
         host: "127.0.0.1",

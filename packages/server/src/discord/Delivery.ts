@@ -1,25 +1,18 @@
 /**
- * Brings each `discord` integration's channel up to date with its organisation's problems, and
- * with its servers' starts, stops and deploys when asked for them.
+ * Keep each Discord webhook in sync with its organisation's alerts and optional server
+ * activity. Compare alert rows with `discord_message` at boot, shortly after an alert or
+ * history change and every 30 seconds. Alert creation never waits for Discord.
  *
- * The alert rows and `discord_message` (what each message last showed) are the truth. A pass reads
- * what differs and sends it: at boot, a moment after an alert or history entry is written, and
- * every half minute. Nothing that raises an alert waits for Discord or fails with it.
- *
- * - A problem gets one message, edited as it is raised again, acknowledged or resolved. Only an
- *   open one nobody has acknowledged gets a new message, so a new webhook sends the problems open
- *   now, once, and never older ones. A message deleted in Discord comes back only if its problem
- *   is raised again.
- * - A new message pings the users and roles the integration names; no edit, test, start, stop or
- *   deploy pings anyone.
- * - More than `SUMMARY_AT` new problems in one pass make one message that follows them all.
- * - The message is saved after Discord answers: a node killed in between sends it again on its
- *   next pass, a duplicate rather than a lost problem.
- * - One send at a time per webhook, a test included, all through `deliver`. Its answer is written
- *   only while the integration still holds the URL it was sent to.
- * - A 429 waits as long as Discord asks, a failure backs off up to an hour, and a change older
- *   than a day (from when the URL was saved, at the earliest) is given up. A webhook Discord
- *   refuses (401, 403, 404) is stopped and says so on its integration, which raises no alert.
+ * - Post new messages only for open, unacknowledged problems. Edit the same message on
+ *   repeats, acknowledgement and resolution. A message deleted in Discord stays deleted
+ *   until the problem recurs.
+ * - Only a new problem message can ping users or roles. Group more than `SUMMARY_AT` new
+ *   problems in a single summary when possible.
+ * - Record delivery after Discord responds. A crash in between can cause a duplicate.
+ * - Serialise sends and tests per webhook. Discard results if the webhook URL changed.
+ * - Respect Discord's 429 delay. Back off other failures for up to an hour between attempts.
+ *   Skip changes older than a day, counting from the later of the change and URL update.
+ *   A 401, 403 or 404 disables delivery and updates the integration without raising an alert.
  */
 import { Access, Alerts, Gateway, Ids } from "@alloco/contract";
 import { IdSuffix } from "@alloco/contract/pure";

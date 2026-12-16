@@ -1,8 +1,7 @@
 /**
- * Drafts a recipe from a server, for its reader to review and save. The draft is built only from
- * what a recipe may hold: sealed secrets are never opened, so their values cannot reach it, and
- * host ports, domains, volume contents and IDs are named in `leftOut` instead. Plain values are
- * copied as written, and `copied` names each one that could hold something private.
+ * Build an editable recipe from the server configuration without decrypting secrets.
+ * List omitted settings in `leftOut`. Plain values can contain credentials too, so `copied`
+ * names the fields to review before sharing the YAML.
  */
 import { Access, type Catalog, type Ids } from "@alloco/contract";
 import { VariableValues } from "@alloco/contract/pure";

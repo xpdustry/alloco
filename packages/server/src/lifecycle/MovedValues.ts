@@ -1,6 +1,6 @@
 /**
- * The values a move to another recipe revision sets: what makes a retry the same request, and the
- * guard against a value someone saved while the move ran.
+ * Switching recipe revisions can replace server variables. Compare the submitted values to
+ * recognise retries, then check each variable's revision before committing the switch.
  */
 import type { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";

@@ -242,7 +242,7 @@ export const CapabilityDecision = Schema.Struct({
   missing: Schema.Array(MissingRight),
   extendUrl: Schema.NullOr(Schema.String).annotate({
     description:
-      "Set when a token is denied what its owner may do: the page where the owner adds what `missing` names to the token.",
+      "Link for the owner to review and grant the `missing` permissions. Present when the owner has the permissions the token lacks.",
   }),
 }).annotate({
   identifier: "CapabilityDecision",
@@ -481,7 +481,7 @@ export const AgentToken = Schema.Struct({
   grants: Schema.Array(TokenGrant),
   followsOwner: Schema.Boolean.annotate({
     description:
-      "The token holds no grants of its own: it may do whatever its owner may do now, until it expires.",
+      "If true, the token inherits its owner's current permissions until it expires. It has no separate grants. Actions that require a signed-in person remain unavailable.",
   }),
   createdAt: Schema.DateTimeUtcFromString,
   lastUsedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -604,7 +604,7 @@ export const Me = Schema.Struct({
   tokenId: Schema.NullOr(Ids.TokenId),
   followsOwner: Schema.Boolean.annotate({
     description:
-      "True for a token that does whatever its owner may: nothing to extend. False for a session or a token with grants of its own.",
+      "True if the token inherits its owner's current permissions. False for a session or a token with explicit grants.",
   }),
   node: Levels.annotate({
     description:
@@ -729,11 +729,11 @@ export const TokenMint = Schema.Struct({
   grants: Schema.Array(TokenGrant),
   followsOwner: Schema.optionalKey(Schema.Boolean).annotate({
     description:
-      "When true, the token may do whatever its owner may do at the time, read live, with `grants` empty. It needs an expiry date. Only set at mint.",
+      "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list and a future `expiresAt`. Actions that require a signed-in person remain unavailable.",
   }),
   expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
     description:
-      "When the token stops working, in the future; null for never, except for a token that follows its owner. Always given.",
+      "Required. Use a future date, or `null` for no expiry if the token has explicit grants.",
   }),
 })
   .check(
@@ -760,7 +760,7 @@ export const TokenUpdate = Schema.Struct({
   .annotate({
     identifier: "TokenUpdate",
     description:
-      "Renames a live token or replaces all its grants; new grants never exceed what its owner holds. A token that follows its owner can only be renamed.",
+      "Rename an active token or replace its grants within the owner's permissions. Tokens that follow their owner can only be renamed.",
   });
 export type TokenUpdate = typeof TokenUpdate.Type;
 

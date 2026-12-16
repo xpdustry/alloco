@@ -22,6 +22,7 @@ import { CONSOLE_PATH } from "./RouteNames.ts";
 import { problemResponse } from "./Security.ts";
 import { authenticate, queryOf } from "./StreamAdmission.ts";
 import { strayKeys } from "./Undeclared.ts";
+import * as WebSocketTransport from "./WebSocketTransport.ts";
 
 const decodeUnit = Schema.decodeUnknownOption(Ids.UnitId);
 const decodeAfter = Schema.decodeUnknownOption(
@@ -85,7 +86,7 @@ export const layer = HttpRouter.use(
       const signals = yield* bus.subscribe({});
       const lines = yield* broker.subscribe(unit);
       const first = yield* problems(stand(principal, unit)).pipe(concealed(unit));
-      const socket = yield* Effect.orDie(request.upgrade);
+      const socket = yield* WebSocketTransport.upgrade(request);
       yield* ConsoleSession.serve(broker, {
         unitId: unit,
         after: Option.getOrUndefined(after),

@@ -229,7 +229,7 @@ const fileDelete = Command.make("delete", { unit: Args.unit, path }, ({ unit, pa
     (api) => api.files.deleteFile({ params: { unitId: unit }, payload: { path: at } }),
     `deleted ${at}`,
   ),
-).pipe(Command.withDescription("Delete a file or directory, and wait until it is gone"));
+).pipe(Command.withDescription("Delete a file or directory"));
 
 const showRoots = Render.answer(Files.FileRoots, (roots) =>
   Render.table(
@@ -264,7 +264,7 @@ const fileRename = Command.make(
       (api) => api.files.renameFile({ params: { unitId: unit }, payload: { from, to } }),
       `moved ${from} to ${to}`,
     ),
-).pipe(Command.withDescription("Rename or move a file or directory, and wait until it moved"));
+).pipe(Command.withDescription("Rename or move a file or directory"));
 
 const fileExtract = Command.make(
   "extract",
@@ -283,11 +283,7 @@ const fileExtract = Command.make(
         }),
       `extracted ${archive} into ${into}`,
     ),
-).pipe(
-  Command.withDescription(
-    "Extract an archive inside a unit's volumes, and wait until all of it landed",
-  ),
-);
+).pipe(Command.withDescription("Extract an archive inside a server's volumes"));
 
 const fileCompress = Command.make(
   "compress",
@@ -309,11 +305,7 @@ const fileCompress = Command.make(
         }),
       `compressed ${source} into ${archive}`,
     ),
-).pipe(
-  Command.withDescription(
-    "Compress a file or directory inside a unit's volumes, and wait until the archive is written",
-  ),
-);
+).pipe(Command.withDescription("Create an archive from a file or directory in a server's volumes"));
 
 /** Exactly `length` bytes of `local` from `offset`, read without holding the rest of the file. */
 const chunkOf = Effect.fn("Files.chunkOf")(function* (
@@ -399,7 +391,7 @@ const fileUpload = Command.make(
   ({ unit, path: at, local, version: base }) => upload(unit, at, local, base),
 ).pipe(
   Command.withDescription(
-    "Upload a local file of any size, one chunk at a time, and wait until the node wrote it in place",
+    "Upload a local file of any size in chunks and wait for the node to save it",
   ),
 );
 

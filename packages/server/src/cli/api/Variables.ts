@@ -199,13 +199,13 @@ const variableSet = Command.make(
     dotenv: Flag.String("dotenv").pipe(
       Flag.withMetavar("FILE"),
       Flag.withDescription(
-        "Set every KEY=VALUE of this .env file (- for stdin) in one change, all or none, in place of KEY and its value",
+        "Apply all KEY=VALUE pairs in one change. Use - for stdin. Omit KEY, VALUE and --revision",
       ),
       Flag.optional,
     ),
     secret: Flag.Boolean("secret").pipe(
       Flag.withDescription(
-        "Store it as a secret, or with --dotenv all of them: listed hidden, read back only by an explicit reveal. Without it, a variable that is a secret already stays one",
+        "Encrypt and hide the value, or every value with --dotenv. Existing secrets stay secret even without this flag. Use reveal to read them",
       ),
       Flag.withDefault(false),
     ),
@@ -270,7 +270,7 @@ const variableSet = Command.make(
       yield* Restarts.note(holder, "variables");
     }),
 ).pipe(
-  Command.withDescription("Create or change a variable, or every variable of a .env file at once"),
+  Command.withDescription("Set one variable or import a .env file in one change"),
   Command.withExamples(({ commandPath }) => [
     {
       command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 MOTD "Welcome"`,
@@ -278,8 +278,7 @@ const variableSet = Command.make(
     },
     {
       command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 --dotenv .env.secrets --secret`,
-      description:
-        "Set each KEY=VALUE of a file as a secret, without putting a value on the command line",
+      description: "Import every value in the file as a secret",
     },
   ]),
 );

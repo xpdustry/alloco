@@ -3,6 +3,8 @@
  * Effect's writer forwards frames straight to `ws.send` without backpressure, so a stalled peer
  * would otherwise buffer outbound frames in memory without limit.
  */
+import * as Effect from "effect/Effect";
+import { HttpEffect, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import * as Predicate from "effect/Predicate";
 import * as Ws from "ws";
 
@@ -158,3 +160,16 @@ export const serverOptionsWith = ({ pingIntervalMs }: { readonly pingIntervalMs:
 };
 
 export const serverOptions = serverOptionsWith({ pingIntervalMs: PING_INTERVAL_MS });
+
+/**
+ * Upgrades `request`. The peer has its 101 from here on, so that is what the request is logged as,
+ * whatever ends the session: a node that stops would otherwise log each open one as an error.
+ */
+export const upgrade = (request: HttpServerRequest.HttpServerRequest) =>
+  Effect.orDie(request.upgrade).pipe(
+    Effect.tap(() =>
+      HttpEffect.appendPreResponseHandler(() =>
+        Effect.succeed(HttpServerResponse.empty({ status: 101 })),
+      ),
+    ),
+  );

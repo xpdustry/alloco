@@ -63,7 +63,7 @@ const PairedTokenMint = Schema.Struct({
   ...TokenMint.fields,
   followsOwner: Schema.optionalKey(Schema.Literal(false)).annotate({
     description:
-      "A paired CLI's token holds only its `grants`: one that follows its owner's account is minted in the panel or with `alloco token create --as-me`.",
+      "Pairing creates a token with explicit grants. To follow your account permissions, create a token in the panel or run `alloco token mint --name agent --as-me --expires-at 30d`.",
   }),
 }).annotate({ identifier: "PairedTokenMint" });
 

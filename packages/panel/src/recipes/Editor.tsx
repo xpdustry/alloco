@@ -405,12 +405,12 @@ function ReviewDialog({
 }) {
   const editor = useEditor();
   const fixing = editor.problems.length > 0;
-  // The node's answer for this very text holds saving back; a late or failed one never does,
-  // since the node checks again when it saves.
+  // Only validation errors for the current YAML block saving. If the check failed or is
+  // still pending, the node validates the document again on save.
   const checking = editor.check === "checking";
-  // A recipe being made is not edited on: what is sent is what was reviewed.
+  // Keep the reviewed draft unchanged during creation.
   const sending = saving.pending;
-  // Show hands focus to the field it opens, rather than back to what opened the review.
+  // Show moves focus to the invalid field when the review closes.
   const showing = useRef(false);
   return (
     <Dialog
@@ -617,10 +617,10 @@ class FormBoundary extends Component<
 function Copied({ copied }: { readonly copied: ReadonlyArray<string> }) {
   return (
     <div className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm">
-      <p className="font-medium">Check these before you share the recipe</p>
+      <p className="font-medium">Check for secrets before sharing</p>
       <p className="text-xs text-muted-foreground">
-        They were copied as written, and a plain value can hold a password, such as one inside a
-        URL.
+        These fields were copied directly. Remove passwords and other secrets, including those in
+        URLs.
       </p>
       <ul aria-label="Copied as written" className="list-inside list-disc text-xs wrap-anywhere">
         {copied.map((item) => (
@@ -641,9 +641,7 @@ export function DraftNotice({
 }) {
   return (
     <div className="flex flex-col gap-3 rounded-lg border border-info/30 bg-info/5 px-4 py-3 text-sm">
-      <p className="text-muted-foreground">
-        Once you create the recipe, anyone who may use recipes can read it.
-      </p>
+      <p className="text-muted-foreground">Anyone who can use the recipe can read its YAML.</p>
       {copied.length === 0 ? null : <Copied copied={copied} />}
       {leftOut.length === 0 ? null : (
         <Disclosure.Root className="flex flex-col">
@@ -652,7 +650,7 @@ export function DraftNotice({
               name="chevronRight"
               className="size-4 shrink-0 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
             />
-            {plural(leftOut.length, "thing was", "things were")} left out
+            {plural(leftOut.length, "item", "items")} left out
           </Disclosure.Trigger>
           <Disclosure.Panel className="overflow-hidden">
             <ul className="list-inside list-disc pt-1 text-xs wrap-anywhere text-muted-foreground">

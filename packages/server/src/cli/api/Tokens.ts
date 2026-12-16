@@ -36,7 +36,7 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
     : `expires ${Render.when(created.token.expiresAt)}`,
   ...(created.token.followsOwner
     ? [
-        "Whoever holds it can do nearly everything you can until then. People it invites, and access it gives, stay after that.",
+        "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
       ]
     : []),
   ...(created.token.followsOwner ||
@@ -142,23 +142,26 @@ const tokensMint = Command.make(
   "mint",
   {
     name: Args.name("Token label"),
-    grants: grantsFlag(0, "What the token may do, within what you hold (this or --as-me)"),
+    grants: grantsFlag(
+      0,
+      "Grant a subset of your permissions. Repeat for more grants or use --as-me",
+    ),
     asMe: Flag.Boolean("as-me").pipe(
       Flag.withDescription(
-        "Let the token do whatever you can, as your rights stand when it is used, until --expires-at",
+        "Follow your current permissions until --expires-at. Actions requiring a signed-in person are excluded",
       ),
       Flag.withDefault(false),
     ),
     expiresAt: Flag.String("expires-at").pipe(
       Flag.withMetavar("WHEN"),
       Flag.withDescription(
-        "When it stops working: an ISO-8601 UTC date, or a number of days such as 30d (this or --never is required)",
+        "Expiry as an ISO-8601 UTC date or a duration in days (e.g. 30d). Required unless you pass --never",
       ),
       Flag.mapEffect(expiryOf),
       Flag.optional,
     ),
     never: Flag.Boolean("never").pipe(
-      Flag.withDescription("Keep the token valid until revoked (this or --expires-at is required)"),
+      Flag.withDescription("Keep the token valid until revoked. Unavailable with --as-me"),
       Flag.withDefault(false),
     ),
     store: Flag.Boolean("store").pipe(
@@ -171,7 +174,7 @@ const tokensMint = Command.make(
       if (asMe && grants.length > 0) return yield* usage("choose either --as-me or --grant");
       if (asMe && Option.isNone(expiresAt)) {
         return yield* usage(
-          "a token --as-me can do nearly everything you can, so it needs --expires-at (a date, or days such as 30d), never --never",
+          "--as-me needs --expires-at (e.g. 30d). You cannot combine it with --never",
         );
       }
       if (!asMe && grants.length === 0) {
@@ -202,7 +205,7 @@ const tokensMint = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Mint an agent token (the secret is shown once). It is allowed only what both it and you hold.",
+    "Mint an agent token. Choose --grant or --as-me and set an expiry. Copy the secret now as it is shown only once.",
   ),
 );
 
@@ -336,7 +339,7 @@ const tokensExtendUrl = Command.make(
 );
 
 export const token = Command.make("token").pipe(
-  Command.withDescription("Manage your agent tokens and ask for more on them"),
+  Command.withDescription("Manage agent tokens and request additional permissions"),
   Command.withSubcommands([
     tokensList,
     tokensShow,

@@ -3,9 +3,8 @@
 slug: uptime-kuma
 name: Uptime Kuma
 description: >-
-  Uptime Kuma 2, a status page that watches your sites and servers. Make its admin over alloco
-  unit forward before you give it a domain: until then, whoever opens it first can. HTTP and TCP
-  monitors work here; ping monitors do not.
+  Use alloco unit forward to create the admin account before adding a domain. The first
+  visitor can claim it. Uptime Kuma 2 monitors HTTP and TCP services. Ping is unavailable.
 kind: app
 runtime:
   image: louislam/uptime-kuma:2-rootless

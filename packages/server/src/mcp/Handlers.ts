@@ -59,13 +59,13 @@ const STALE_HINT =
   "This changed since you read it. Read it again and review your change before retrying.";
 
 const RECIPE_HINT =
-  "This organisation does not run that recipe: pick one alloco_recipes_list returns for its `orgId`, or ask someone holding Node write on the node to allow it.";
+  "This organisation disallows that recipe. Call alloco_recipes_list with its `orgId` to choose another, or ask someone with Node write to allow it.";
 
 const REPORT_HINT =
   "alloco_node_status still says whether the engine and gateway are up and how much room the node has.";
 
 const RECIPES_ONLY_HINT =
-  "This organisation only runs recipe servers: create it from a `recipeRevisionId` alloco_recipes_list returns for its `orgId`, not from an image, process or build. Only someone holding Node write on the node can change that.";
+  "This organisation only runs recipe servers. Call alloco_recipes_list with its `orgId`, then use `latestRevision.id` as `recipeRevisionId`. Changing this policy requires Node write.";
 
 /** The node's reason for refusing a custom workload in an organisation that only runs recipes. */
 const RECIPES_ONLY = "This organisation only runs recipes.";
@@ -89,12 +89,12 @@ const missingHint = (
 ) => {
   const lacks = MissingRights.sentence(missing);
   if (extendUrl !== undefined) {
-    return `${lacks} Hand \`extendUrl\` to the token's owner: opening it adds exactly these grants. Retrying before they have is pointless.`;
+    return `${lacks} Send the token's owner \`extendUrl\` to review the request. Retry only after they approve it.`;
   }
   if (missing.some((right) => right.kind === "person")) {
-    return `${lacks} Only a person signed in may do this, so no link can help: ask the token's owner to do it.`;
+    return `${lacks} Ask the token's owner to sign in and do this. Tokens cannot perform this action.`;
   }
-  return `${lacks} The token's owner lacks it too, so no link can help: someone with Access there must grant the owner first.`;
+  return `${lacks} The token's owner needs these permissions first. Ask someone with Access to grant them.`;
 };
 
 const refused = (status: number, title: string, problem: Readonly<Record<string, unknown>>) => {
@@ -117,9 +117,9 @@ const refused = (status: number, title: string, problem: Readonly<Record<string,
 
 const DETAIL_CHARS = 500;
 
-/** The node the tools call, set by {@link layer}. */
-const NodeOrigin = Context.Reference<string>("alloco/mcp/Handlers/NodeOrigin", {
-  defaultValue: () => "",
+/** The node the tools call, as the client reached it, set by {@link layer}. */
+const NodeOrigin = Context.Reference<Effect.Effect<string>>("alloco/mcp/Handlers/NodeOrigin", {
+  defaultValue: () => Effect.succeed(""),
 });
 
 /**
@@ -130,7 +130,7 @@ const withAbsoluteLink = Effect.fn("Handlers.withAbsoluteLink")(function* (
   problem: Readonly<Record<string, unknown>>,
 ) {
   const extendUrl = problem["extendUrl"];
-  const origin = yield* NodeOrigin;
+  const origin = yield* yield* NodeOrigin;
   return Predicate.isString(extendUrl) && extendUrl.startsWith("/") && origin !== ""
     ? { ...problem, extendUrl: new URL(extendUrl, origin).href }
     : problem;
@@ -172,9 +172,9 @@ const change = <A, E, R>(request: Effect.Effect<A, E, R>) =>
 const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
 
 /**
- * The operation as last read, once it ended or `waitMs` passed, whatever the reads took: `None`
- * when the deadline came before the first. A read failing mid-wait, as when the node restarts,
- * leaves the last one; the first failing fails.
+ * Return the last successful read on timeout or a later polling failure. If no read succeeded,
+ * distinguish a timeout (`None`) from a failed first request so the caller can explain which
+ * happened without resubmitting the change.
  */
 const operationWithin = Effect.fn("Handlers.operationWithin")(function* (
   api: V1,
@@ -923,25 +923,26 @@ const tokenOf = (api: V1, tokenId: Ids.TokenId | undefined) =>
 
 const extendUrl = Effect.fn("Handlers.extendUrl")(function* (
   api: V1,
-  origin: string,
+  origin: Effect.Effect<string>,
   { add, reason, tokenId }: Params<"alloco_token_extend_url">,
 ) {
   const additions = yield* additionsOf(add);
   const token = yield* tokenOf(api, tokenId);
+  const reached = yield* origin;
   const url = TokenExtension.build(
     { tokenId: token, add: additions, reason: reason ?? null },
-    origin,
+    reached,
   );
   if (url === undefined) {
     return yield* Effect.fail(refused(400, "These grants make no valid link.", {}));
   }
   return {
     url,
-    next: "Ask the token's owner to open this link to add the grants, then retry once they have.",
+    next: "Ask the token's owner to review the permissions at this link. Retry after approval.",
   };
 });
 
-const handlers = (api: V1, origin: string) =>
+const handlers = (api: V1, origin: Effect.Effect<string>) =>
   tools.toLayer({
     alloco_overview: () => call(overview(api)),
     alloco_recipes_list: ({ orgId }) =>
@@ -1172,6 +1173,8 @@ const handlers = (api: V1, origin: string) =>
     alloco_system_starts_set: (payload) => change(api.system.updateStartSettings({ payload })),
   });
 
-/** The tools over `api`, a client of the node at `origin`. */
-export const layer = (api: V1, origin: string) =>
-  Layer.provide(handlers(api, origin), Layer.succeed(NodeOrigin)(origin));
+/** The tools over `api`, a client of the node at `origin`, or the one each request reached. */
+export const layer = (api: V1, origin: string | Effect.Effect<string>) => {
+  const reached = Predicate.isString(origin) ? Effect.succeed(origin) : origin;
+  return Layer.provide(handlers(api, reached), Layer.succeed(NodeOrigin)(reached));
+};

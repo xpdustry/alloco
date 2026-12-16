@@ -1296,26 +1296,34 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
     }),
   );
 
-  it.effect("stops looking into a backup folder that never answered, until a restart", () =>
+  it.effect("keeps one look at most into a backup folder that does not answer", () =>
     onNode(function* (scene, backups) {
       yield* takeBackup(scene, "scheduled");
       const looks = yield* Ref.make(0);
+      const answers = yield* Deferred.make<void>();
       yield* Ref.set(
         scene.script.intoBackupsDir,
         Effect.andThen(
           Ref.update(looks, (n) => n + 1),
-          Effect.never,
+          // Opening a folder cannot be interrupted.
+          Effect.uninterruptible(Deferred.await(answers)),
         ),
       );
       // The scheduler gives each part of its pass five minutes.
       const check = backups.checkArchives.pipe(Effect.timeoutOption("5 minutes"), Effect.forkChild);
       const hung = yield* check;
       yield* TestClock.adjust("5 minutes");
-      assert.isTrue(Option.isNone(yield* Fiber.join(hung)), "the first look never came back");
-      const next = yield* check;
-      yield* TestClock.adjust("5 minutes");
-      assert.deepStrictEqual(yield* Fiber.join(next), Option.some({ missing: [], found: [] }));
+      assert.isTrue(Option.isNone(yield* Fiber.join(hung)), "the check gave up on time");
+      const nothing = Option.some({ missing: [], found: [] });
+      assert.deepStrictEqual(yield* Fiber.join(yield* check), nothing, "the next one skips it");
       assert.strictEqual(yield* Ref.get(looks), 1, "one file thread at most");
+
+      yield* Deferred.succeed(answers, undefined);
+      // A slow folder is looked into again once its first answer is in.
+      yield* Effect.flatMap(check, Fiber.join).pipe(
+        Effect.andThen(Ref.get(looks)),
+        Effect.repeat({ until: (n) => n >= 3 }),
+      );
     }),
   );
 

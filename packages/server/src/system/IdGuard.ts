@@ -1,8 +1,7 @@
 /**
- * The rewind guard: before the node mints, its counter moves past every ID of this installation
- * found outside SQLite, so a database put back from a backup, or a whole data root rolled back,
- * never mints again an ID that Docker, a folder or a backup still carries. `restore-db` runs it on
- * the folders it can see; boot runs it on Docker too.
+ * After a restore, Docker objects, directories and backups may still reference IDs newer
+ * than the database. Advance the counter past any IDs we find for this installation before
+ * issuing new ones. `restore-db` scans the folders it can access. Boot also checks Docker.
  */
 import type { ShortIds } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";

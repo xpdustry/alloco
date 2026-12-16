@@ -1,16 +1,13 @@
 /**
- * Reads a `.env` file for `variable set --dotenv`, whole or not at all. Where Docker Compose and the
- * `dotenv` package read a line differently, it is refused rather than guessed. A problem names its
- * line by number, never by its text, which may hold a secret.
+ * Parse the entire file before sending a single batch. Reject ambiguous syntax instead of
+ * guessing how Compose or dotenv would read it. Report line numbers without quoting secrets.
  *
- * - Only space and tab are blanks; a line is blank, a `#` comment, or `[export] KEY=VALUE`.
- * - Unquoted, a value ends at the line's end, or at a `#` after a space or tab: `hunter#2` stays
- *   whole. One that starts with `#`, or holds `$`, which Compose expands, is refused.
- * - `'…'` and `` `…` `` take their content as written; `"…"` knows `\n \r \t \" \\`, refuses any
- *   other escape, and `$`. Quoted values may span lines; a line inside one sets nothing.
- * - After a closing quote only blanks and a comment may follow, and a quote must close.
- * - Lines end with `\n` or `\r\n`. A `\r` alone, which some readers take as a line end, and a NUL
- *   byte, which no environment holds, are refused wherever they stand, comments included.
+ * - Accept blank lines, # comments and `[export] KEY=VALUE`. Only spaces and tabs count as blanks.
+ * - An unquoted # starts a comment after a blank. Keep `hunter#2` intact. Require quotes for
+ *   values starting with #. Reject $ in unquoted and double-quoted values to avoid expansion.
+ * - Single quotes and backticks preserve literal text. Double quotes support only the escapes
+ *   \n, \r, \t, \" and \\. Quoted values may span lines. Only blanks and a comment can follow.
+ * - Accept LF and CRLF. Reject lone carriage returns and NUL bytes even in comments.
  */
 import { Catalog } from "@alloco/contract";
 import * as Option from "effect/Option";

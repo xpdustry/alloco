@@ -1,7 +1,7 @@
 /**
- * Pins recipe edits to their starting revision. Metadata-only changes (rename, share groups)
- * rebase transparently; newer YAML marks the edit stale so Save sends the pinned revision and
- * triggers 409.
+ * Keep the starting revision with the draft. Renames and share group changes can use the
+ * latest metadata revision. If newer YAML arrives, block saving until the user reloads it.
+ * The pinned revision also protects against a concurrent edit that the panel hasn't seen.
  */
 import type { Schemas } from "../api/client.ts";
 import { seenIn, type SeenRevision } from "../api/seen.ts";

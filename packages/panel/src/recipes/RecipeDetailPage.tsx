@@ -142,7 +142,7 @@ function RecipeTab({
     nodeChecks: gate.allowed,
     extra: slug,
     onDraft: (next) => {
-      // A refusal was about the text sent then, not this one.
+      // Clear errors from the previous draft.
       update.reset();
       onEdit((now) => editYaml(now, recipe, next));
     },
@@ -155,8 +155,8 @@ function RecipeTab({
       ? `Revision #${recipe.latestRevision.number} was saved while you were editing. Copy your changes from the YAML, then load it.`
       : null,
     description: recipe.builtIn
-      ? "Servers made from this recipe stay on their revision until you move them. Once you change a built-in recipe, alloco's updates no longer touch it."
-      : "Servers made from this recipe stay on their revision until you move them.",
+      ? "Existing servers keep their current revision. This built-in recipe receives updates only while its YAML matches the version shipped with alloco."
+      : "Existing servers keep their current revision until you switch them.",
     save: (done) => {
       if (edit === null || behind || update.isPending) return;
       const sent = yamlUpdateOf(edit, recipe);

@@ -19,6 +19,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
+import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
@@ -211,6 +212,18 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
               title: "Sign in or use a valid token",
             },
           });
+        }).pipe(Effect.scoped),
+      );
+
+      it.effect("requires a password without a terminal and accepts ALLOCO_PASSWORD", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const login = ["auth", "login", "--username", "admin"];
+          const missing = yield* expect(2, login, env);
+          assert.include(missing.err, "ALLOCO_PASSWORD");
+          const result = yield* expect(0, login, { ...env, ALLOCO_PASSWORD: "alloco-fake-admin" });
+          assert.include(result.out, "signed in as admin");
+          assert.notInclude(result.out + result.err, "alloco-fake-admin");
         }).pipe(Effect.scoped),
       );
 
@@ -1012,14 +1025,14 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const refused = yield* alloco(["mcp"], env);
           assert.strictEqual(refused.code, 3);
           assert.strictEqual(refused.out, "");
-          assert.include(refused.err, "refuses to serve on your person session");
+          assert.include(refused.err, "requires an agent token");
           assert.include(refused.err, "alloco token mint --name agent");
           assert.include(refused.err, "--unsafe-person-session");
 
           // An MCP client hears why, and how to get a token, but never how to take the session.
           const client = yield* session(env);
           const why = yield* client.call("alloco_not_connected", {});
-          assert.include(why.text, "refuses to serve on your person session");
+          assert.include(why.text, "requires an agent token");
           assert.notInclude(why.text, "--unsafe-person-session");
           const closed = yield* client.close;
           assert.include(closed.err, "--unsafe-person-session");
@@ -1030,7 +1043,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const ran = yield* mcp.close;
           assert.strictEqual(ran.code, 0);
           assert.strictEqual(ran.out, "");
-          assert.include(ran.err, "warning: alloco mcp is serving on your person session");
+          assert.include(ran.err, "warning: alloco mcp is using your personal login");
         }).pipe(Effect.scoped),
       );
 
@@ -1051,6 +1064,64 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* mcp.close;
           yield* expect(0, ["variable", "delete", "--unit", paper, "E1_NEXT"], env);
         }).pipe(Effect.scoped),
+      );
+
+      it.effect("serves the same tools and refusals over HTTP at /v1/mcp as over stdio", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { project, paper } = yield* signedIn(env);
+          const { secret } = yield* viewerToken(env, project);
+          const write = { unitId: paper, path: "/data/same.txt", version: "new", content: "x" };
+          const stdio = yield* session({ ...env, ALLOCO_TOKEN: secret });
+          const listedStdio = yield* stdio.request("tools/list");
+          const refusedStdio = yield* stdio.call("alloco_files_write", write);
+          yield* stdio.close;
+
+          const client = yield* HttpClient.HttpClient;
+          const origin = yield* Origin;
+          let sessionId = "";
+          const post = Effect.fn("post")(function* (message: object) {
+            const body = yield* encodeJson({ jsonrpc: "2.0", ...message });
+            const response = yield* client.execute(
+              HttpClientRequest.post(`${origin}/v1/mcp`).pipe(
+                HttpClientRequest.setHeaders({
+                  accept: "application/json, text/event-stream",
+                  authorization: `Bearer ${secret}`,
+                  ...(sessionId === "" ? {} : { "mcp-session-id": sessionId }),
+                }),
+                HttpClientRequest.bodyText(body, "application/json"),
+              ),
+            );
+            sessionId = response.headers["mcp-session-id"] ?? sessionId;
+            const text = yield* response.text;
+            return yield* decodeMessage(text === "" ? "{}" : text);
+          });
+          yield* post({
+            id: 1,
+            method: "initialize",
+            params: {
+              protocolVersion: "2025-06-18",
+              capabilities: {},
+              clientInfo: { name: "Cli.test", version: "1" },
+            },
+          });
+          yield* post({ method: "notifications/initialized" });
+          const listedHttp = yield* post({ id: 2, method: "tools/list" });
+          assert.deepStrictEqual(listedHttp.result, listedStdio.result);
+          const called = yield* post({
+            id: 3,
+            method: "tools/call",
+            params: { name: "alloco_files_write", arguments: write },
+          });
+          const refusedHttp = yield* decodeToolResult(called.result);
+          const sameRequest = (text: string) =>
+            text.replaceAll(/urn:alloco:request:[0-9a-z]+/gu, "urn:alloco:request:<id>");
+          assert.isTrue(refusedHttp.isError);
+          assert.strictEqual(
+            sameRequest(refusedHttp.content[0]?.text ?? ""),
+            sameRequest(refusedStdio.text),
+          );
+        }).pipe(Effect.scoped, Effect.provide(NodeHttpClient.layerNodeHttp)),
       );
 
       it.effect("answers an MCP client without a token with one tool saying why", () =>

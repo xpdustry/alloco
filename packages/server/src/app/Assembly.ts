@@ -1,3 +1,4 @@
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type { HttpClient } from "effect/http";
@@ -5,6 +6,7 @@ import * as Layer from "effect/Layer";
 
 import * as AccessLayer from "#access/AccessLayer.ts";
 import type * as Credentials from "#access/Credentials.ts";
+import * as McpHttp from "#api/McpHttp.ts";
 import type * as PanelAssets from "#api/PanelAssets.ts";
 import * as Router from "#api/Router.ts";
 import type * as Security from "#api/Security.ts";
@@ -45,6 +47,7 @@ import * as UnitContainers from "#lifecycle/UnitContainers.ts";
 import type * as UnitProbes from "#lifecycle/UnitProbes.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import * as UnitSteps from "#lifecycle/UnitSteps.ts";
+import * as McpServer from "#mcp/Server.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as Files from "#storage/Files.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
@@ -257,8 +260,24 @@ export const buildDomain = <
   );
 };
 
+/**
+ * The MCP tools at `/v1/mcp`, the same as `alloco mcp` serves on stdio. They call the node on
+ * loopback with each request's own bearer, through every check `/v1` makes of any client.
+ */
+const mcpRoute = (options: Security.Options) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const api = yield* McpHttp.client(options.port);
+      const origin = yield* McpHttp.originOf(options.origins);
+      const maxSessions = yield* McpHttp.MaxSessions;
+      return McpServer.http({ api, origin, path: McpHttp.PATH, maxSessions }).pipe(
+        Layer.provide(McpHttp.guard),
+      );
+    }),
+  ).pipe(Layer.provide(Layer.fresh(NodeHttpClient.layerNodeHttp)));
+
 export const buildRouter = (options: Security.Options, panel?: PanelAssets.Options) =>
-  Router.layer(options, panel);
+  Layer.merge(Router.layer(options, panel), mcpRoute(options));
 
 const DNS_CHECK_EVERY = Duration.minutes(1);
 

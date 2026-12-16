@@ -1,9 +1,7 @@
 /**
- * How a command used wrongly is answered: its usage line, what was wrong and, where alloco can tell,
- * the command to run instead, all on stderr. What alloco says comes from the command's own words:
- * a stray argument is not repeated, and an unknown flag is named only when it looks like one, since
- * a value given in the wrong place may be a secret. A refused value may be quoted by its own flag's
- * check (`--timeout`, `--cpu`), never one that takes a secret.
+ * Print usage errors and suggested corrections on stderr. Derive suggestions from command
+ * definitions. A misplaced argument can contain a secret, so never echo it. Only name unknown
+ * flags that look like flags. Individual validators may quote public values such as `--cpu`.
  */
 import { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";

@@ -10,6 +10,8 @@ import * as Str from "effect/String";
 export const EVENTS_PATH = "/v1/events";
 export const CONSOLE_PATH = "/v1/units/:unitId/console";
 export const FORWARD_PATH = "/v1/units/:unitId/ports/:containerPort/forward";
+/** Effect's MCP endpoint (`McpHttp.ts`): bearer tokens only, errors in JSON-RPC as Effect wrote them. */
+export const MCP_PATH = "/v1/mcp";
 
 /** Fallback metric label for unmatched `/v1` paths so scans stay bounded to one series. */
 export const UNMATCHED = "unmatched";
@@ -42,6 +44,8 @@ const reflected = (): ReadonlyArray<Template> => {
     templateOf("GET", EVENTS_PATH),
     templateOf("GET", CONSOLE_PATH),
     templateOf("GET", FORWARD_PATH),
+    templateOf("POST", MCP_PATH),
+    templateOf("DELETE", MCP_PATH),
   ];
   HttpApi.reflect(Api, {
     onGroup: () => undefined,
