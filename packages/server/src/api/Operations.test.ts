@@ -378,6 +378,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const tokenOf = (owner: string) =>
           send
             .post("/v1/me/tokens", owner, {
+              expiresAt: null,
               name: "agent",
               grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
             })
@@ -404,6 +405,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
       withOperations(function* ({ send, cookie, first, stuck }) {
         const token = yield* send
           .post("/v1/me/tokens", cookie, {
+            expiresAt: null,
             name: "deploy-bot",
             grants: [{ scope: Access.unitScope(first.id), roleId: Access.OWNER_ROLE_ID }],
           })
@@ -434,6 +436,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const bob = yield* signIn(send, "bob");
         const token = yield* send
           .post("/v1/me/tokens", bob, {
+            expiresAt: null,
             name: "bob-bot",
             grants: [{ scope: Access.projectScope(project.id), roleId: Access.OWNER_ROLE_ID }],
           })

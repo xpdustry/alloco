@@ -277,6 +277,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
     withAlerts(function* ({ send, cookie, org, late, node, idsOf }) {
       const minted = yield* send
         .post("/v1/me/tokens", cookie, {
+          expiresAt: null,
           name: "agent",
           grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
         })

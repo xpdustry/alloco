@@ -294,7 +294,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         const bob = yield* createBob(send, cookie);
         const bobCookie = yield* signIn(send, "bob");
         const minted = yield* send
-          .post("/v1/me/tokens", bobCookie, { name: "agent", grants: [] })
+          .post("/v1/me/tokens", bobCookie, { expiresAt: null, name: "agent", grants: [] })
           .pipe(bodyAs(Created));
         yield* answers(meAs(send, { bearer: minted.secret }), 200);
 

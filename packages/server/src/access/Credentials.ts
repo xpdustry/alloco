@@ -14,8 +14,16 @@ import { KeyRing } from "#store/KeyRing.ts";
 /** Secret domain separator; HMAC digests for one kind never verify as another. */
 type Kind = "session" | "token" | "invite" | "bootstrap";
 
+/**
+ * Put before an API token's secret, so it reads as alloco's wherever it leaks:
+ * `alloco_tok_k7m4t9.<43 base64url characters>`. Tokens minted before have no prefix and verify
+ * as they were minted, since the digest covers the whole secret. A secret scanner can match both:
+ * `\b(?:alloco_)?tok_[0-9a-z]{6,26}\.[A-Za-z0-9_-]{43}` (no lookaround: most have none).
+ */
+export const TOKEN_PREFIX = "alloco_";
+
 interface Minted {
-  /** Formatted as `<id>.<random>`; shown once and never stored. */
+  /** `<id>.<random>`, `alloco_<id>.<random>` for a token; shown once and never stored. */
   readonly secret: Redacted.Redacted<string>;
   /** Keyed HMAC digest stored in SQLite so a database dump alone cannot authenticate. */
   readonly hash: string;
@@ -44,6 +52,15 @@ export class Credentials extends Context.Service<Credentials, Shape>()(
 /** Extracts the unverified row ID prefix from a `<id>.<random>` secret. */
 export const idOf = (secret: Redacted.Redacted<string>): string =>
   Str.split(Redacted.value(secret), ".")[0];
+
+/**
+ * The unverified token ID of a bearer secret, with or without `TOKEN_PREFIX`. Which form a token
+ * was minted in is for its digest to say: a prefix added or dropped fails it like any wrong secret.
+ */
+export const tokenIdOf = (secret: Redacted.Redacted<string>): string => {
+  const id = idOf(secret);
+  return Str.startsWith(TOKEN_PREFIX)(id) ? id.slice(TOKEN_PREFIX.length) : id;
+};
 
 /** RFC 9106 Argon2id cost parameters. */
 export interface PasswordHash {
@@ -151,7 +168,8 @@ const make = Effect.fn("Credentials.make")(function* (options: Options = {}) {
   const domain = (kind: Kind) => `access/${kind}`;
 
   const mint: Shape["mint"] = Effect.fn("Credentials.mint")(function* (kind, id) {
-    const secret = `${id}.${NodeCrypto.randomBytes(SECRET_BYTES).toString("base64url")}`;
+    const prefix = kind === "token" ? TOKEN_PREFIX : "";
+    const secret = `${prefix}${id}.${NodeCrypto.randomBytes(SECRET_BYTES).toString("base64url")}`;
     return { secret: Redacted.make(secret), hash: yield* keyRing.hmac(domain(kind), secret) };
   });
 

@@ -213,7 +213,7 @@ export const agent = Effect.fn("TestAccess.agent")(function* (
   grants: ReadonlyArray<Access.TokenGrant>,
 ) {
   const tokens = yield* Tokens;
-  const { token } = yield* tokens.mint(owner, { name: "agent", grants });
+  const { token } = yield* tokens.mint(owner, { expiresAt: null, name: "agent", grants });
   const principal: Principal = { kind: "token", id: token.id };
   return principal;
 });

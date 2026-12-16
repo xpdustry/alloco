@@ -9,7 +9,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 
-import { NotFound } from "#store/Errors.ts";
+import { Invalid, NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
 import { append } from "./AccessHistory.ts";
@@ -32,7 +32,7 @@ interface Shape {
   readonly mint: (
     principal: PrincipalLoader.Principal,
     input: Access.TokenMint,
-  ) => Effect.Effect<Access.AgentTokenCreated, RunFailure>;
+  ) => Effect.Effect<Access.AgentTokenCreated, RunFailure<Invalid>>;
   readonly list: (
     principal: PrincipalLoader.Principal,
   ) => Effect.Effect<Seen<ReadonlyArray<Access.AgentToken>>, ReadFailure<Forbidden | NotFound>>;
@@ -141,13 +141,21 @@ const make = Effect.gen(function* () {
       { grants: input.grants },
       Effect.fn("Tokens.mint")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
-        const id = yield* Ids.make("tok");
         const now = yield* Clock.currentTimeMillis;
+        const expiresAt = input.expiresAt === null ? null : input.expiresAt.epochMilliseconds;
+        if (expiresAt !== null && expiresAt <= now) {
+          return yield* Invalid.make({
+            code: "invalid_expiry",
+            detail:
+              "The expiry is in the past: give a later date, or null for a token that never expires.",
+          });
+        }
+        const id = yield* Ids.make("tok");
         const minted = yield* credentials.mint("token", id);
         yield* sql`
           INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
           VALUES (${id}, ${proof.actor.personId}, ${input.name}, ${minted.hash}, ${now},
-            ${input.expiresAt?.epochMilliseconds ?? null})
+            ${expiresAt})
         `;
         yield* insertGrants(id, proof.targets.grants, now);
         const [token] = yield* fetchTokens(sql`t.id = ${id}`);

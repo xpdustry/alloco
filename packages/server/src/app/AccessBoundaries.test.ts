@@ -71,6 +71,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
             method: "POST",
             cookie,
             json: {
+              expiresAt: null,
               name: "watcher",
               grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
             },

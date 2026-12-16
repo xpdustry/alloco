@@ -253,6 +253,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/SecretEntries", (it) => {
       const scene: Scene = { org, project: project.id, unit: first.id, recipe: recipe.id };
       const agent = yield* send
         .post("/v1/me/tokens", admin, {
+          expiresAt: null,
           name: "agent",
           grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
         })

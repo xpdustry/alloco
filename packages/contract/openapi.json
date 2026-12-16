@@ -24326,6 +24326,7 @@
           "dependency_cycle",
           "files_command_failed",
           "invalid_exec",
+          "invalid_expiry",
           "invalid_backup_policy",
           "invalid_build_args",
           "invalid_build_source",
@@ -33250,12 +33251,21 @@
             }
           },
           "expiresAt": {
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the token stops working, in the future; null for never. Always given."
           }
         },
         "required": [
           "name",
-          "grants"
+          "grants",
+          "expiresAt"
         ],
         "additionalProperties": false
       },

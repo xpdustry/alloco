@@ -107,6 +107,7 @@ const fixture = Effect.fn("NamedIds.fixture")(function* (send: Send, org: Ids.Or
   const bob = yield* signIn(send, "bob");
   const token = yield* send
     .post("/v1/me/tokens", bob, {
+      expiresAt: null,
       name: "agent",
       grants: [{ scope: `org:${org}`, roleId: Access.VIEWER_ROLE_ID }],
     })

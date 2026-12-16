@@ -197,7 +197,7 @@ const make = Effect.gen(function* () {
   };
 
   const authenticateBearer: Shape["authenticateBearer"] = (secret) => {
-    const id = Credentials.idOf(secret);
+    const id = Credentials.tokenIdOf(secret);
     return isTokenId(id)
       ? authenticate({ kind: "token", id }, secret)
       : Effect.fail(Unauthenticated.make({}));

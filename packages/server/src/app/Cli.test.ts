@@ -159,7 +159,19 @@ const signedIn = Effect.fn("signedIn")(function* (env: Readonly<Record<string, s
 
 /** A Viewer token on `project`: it may read, and every change it makes is refused. */
 const viewerToken = (env: Readonly<Record<string, string>>, project: string) =>
-  minted(["token", "mint", "--name", "agent", "--grant", `project:${project}=viewer`], env);
+  minted(
+    [
+      "token",
+      "mint",
+      "--name",
+      "agent",
+      "--grant",
+      `project:${project}=viewer`,
+      "--expires-at",
+      "30d",
+    ],
+    env,
+  );
 
 /** The additions a grant-extension link asks for, once it names `token`. */
 const extensionOf = (link: string, token: string) => {
@@ -381,7 +393,16 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.include(shown.out, `power:write:${paper}`);
           const mints = yield* expect(
             3,
-            ["token", "mint", "--name", "wider", "--grant", `project:${project}=viewer`],
+            [
+              "token",
+              "mint",
+              "--name",
+              "wider",
+              "--grant",
+              `project:${project}=viewer`,
+              "--expires-at",
+              "30d",
+            ],
             asToken,
           );
           assert.include(mints.err, "missing: a signed-in user (not an agent token)");
@@ -409,7 +430,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             assert.include(status.out, "engine:      up");
 
             const reader = yield* minted(
-              ["token", "mint", "--name", "ops", "--grant", "node:read"],
+              ["token", "mint", "--name", "ops", "--grant", "node:read", "--expires-at", "30d"],
               env,
             );
             assert.deepStrictEqual(reader.token.grants, [

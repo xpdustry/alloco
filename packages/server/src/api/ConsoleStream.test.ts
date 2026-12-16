@@ -208,6 +208,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
             method: "POST",
             cookie: scene.cookie,
             json: {
+              expiresAt: null,
               name: "agent",
               grants: [{ scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID }],
             },
@@ -255,6 +256,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
               method: "POST",
               cookie: scene.cookie,
               json: {
+                expiresAt: null,
                 name: "agent",
                 grants: [grant],
                 ...(expiresAt === undefined ? {} : { expiresAt }),

@@ -1,4 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
 import { useCapabilities } from "../api/capabilities.ts";
@@ -28,6 +29,8 @@ export interface GrantDirectory {
   readonly orgs: ReadonlyArray<Schemas["Organisation"]>;
   readonly failure: Failure | null;
   readonly places: ReadonlyArray<Place>;
+  /** True until the organisations have answered. */
+  readonly orgsLoading: boolean;
   /** True while scopes or readable role lists needed to expand custom roles are still loading. */
   readonly rolesLoading: boolean;
   readonly roleName: (scope: string, role: string) => string;
@@ -36,6 +39,16 @@ export interface GrantDirectory {
   /** The roles `scope` lives under, in role order: the node's, or its organisation's built-ins and the custom ones this person can list. */
   readonly rolesOn: (scope: string) => ReadonlyArray<ScopeRole>;
 }
+
+/**
+ * Whether the directory has loaded once. A form freezes what it opens with, so it waits for the
+ * first load; a later reload, such as a project appearing elsewhere, must not close it.
+ */
+export const useLoadedOnce = (loading: boolean) => {
+  const [loaded, setLoaded] = useState(!loading);
+  if (!loading && !loaded) setLoaded(true);
+  return loaded;
+};
 
 export type ScopeRole = Pick<Schemas["Role"], "id" | "name" | "levels">;
 
@@ -60,7 +73,8 @@ export const useGrantDirectory = (): GrantDirectory => {
     ...rolesQuery(NODE_SCOPE),
     enabled: onNode && nodeGate?.allowed === true,
   });
-  const nodeRoles = nodeRolesQuery.data?.roles;
+  // A list is used only while its gate allows it: a cached one would show a role as it was.
+  const nodeRoles = nodeGate?.allowed === true ? nodeRolesQuery.data?.roles : undefined;
   const roleLists = useQueries({
     queries: orgs.map((org, index) => ({
       ...rolesQuery(org.id),
@@ -86,7 +100,8 @@ export const useGrantDirectory = (): GrantDirectory => {
   const orgRoles = (scope: string) => {
     if (scope === NODE_SCOPE) return nodeRoles;
     const org = places.find((place) => place.scope === scope)?.org;
-    return roleLists[orgs.findIndex((each) => each.id === org)]?.data?.roles;
+    const at = orgs.findIndex((each) => each.id === org);
+    return roleGates[at]?.allowed === true ? roleLists[at]?.data?.roles : undefined;
   };
   const rolesOn = (scope: string): ReadonlyArray<ScopeRole> => {
     const home =
@@ -99,6 +114,7 @@ export const useGrantDirectory = (): GrantDirectory => {
     orgs,
     failure: failureOf([orgsRead, ...projectReads, ...unitReads]),
     places,
+    orgsLoading: orgsRead.state === "loading",
     rolesLoading,
     roleName: (scope, role) => roleNameOf(orgRoles(scope), role),
     levelsOfRole: (scope, role) =>

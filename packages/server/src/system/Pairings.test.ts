@@ -23,7 +23,7 @@ const CREATED: Access.AgentTokenCreated = {
     expiresAt: null,
     revokedAt: null,
   },
-  secret: "tok_01m83gn9e8ef7bz15dxksj99sv.secret",
+  secret: "alloco_tok_k7m4t9.secret",
 };
 
 const run = <A, E>(body: (pairings: Pairings["Service"]) => Effect.Effect<A, E>) =>

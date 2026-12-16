@@ -83,7 +83,7 @@ const mint = (scene: Scene, org: Access.Scope, roleId: typeof Access.OWNER_ROLE_
     .send("/v1/me/tokens", {
       method: "POST",
       cookie: scene.cookie,
-      json: { name: "agent", grants: [{ scope: org, roleId }] },
+      json: { expiresAt: null, name: "agent", grants: [{ scope: org, roleId }] },
     })
     .pipe(bodyAs(Created));
 

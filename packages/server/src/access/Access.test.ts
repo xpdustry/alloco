@@ -12,11 +12,13 @@ import { SqlClient } from "effect/sql";
 import * as TestClock from "effect/testing/TestClock";
 
 import { CommitCoordinator } from "#store/Commit.ts";
+import { KeyRing } from "#store/KeyRing.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as AuthenticatorModule from "./Authenticator.ts";
 import { Authenticator } from "./Authenticator.ts";
 import { Authorizer } from "./Authorizer.ts";
+import * as Credentials from "./Credentials.ts";
 import { Memberships } from "./Memberships.ts";
 import { Organisations } from "./Organisations.ts";
 import type { Principal } from "./PrincipalLoader.ts";
@@ -642,6 +644,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         });
         const sam = yield* TestAccess.join(admin, "sam", Access.unitScope(paper), caretaker.id);
         const holder = yield* tokens.mint(admin, {
+          expiresAt: null,
           name: "lobby keeper",
           grants: [{ scope: Access.unitScope(lobby), roleId: caretaker.id }],
         });
@@ -1297,6 +1300,17 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [
             refusal(authenticator.authenticateBearer(Redacted.make(`${created.token.id}.forged`))),
             refusal(authenticator.authenticateCookie(secret)),
+            // The prefix is part of the secret: without it, a new token is a wrong one.
+            refusal(
+              authenticator.authenticateBearer(
+                Redacted.make(created.secret.slice(Credentials.TOKEN_PREFIX.length)),
+              ),
+            ),
+            refusal(
+              authenticator.authenticateBearer(
+                Redacted.make(`${Credentials.TOKEN_PREFIX}${created.secret}`),
+              ),
+            ),
           ],
           { concurrency: 1 },
         );
@@ -1305,11 +1319,16 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const beyond = yield* Effect.all(
           [
             refusal(
-              tokens.mint(lena, { name: "wide", grants: [grant(Access.orgScope(org), VIEWER)] }),
+              tokens.mint(lena, {
+                expiresAt: null,
+                name: "wide",
+                grants: [grant(Access.orgScope(org), VIEWER)],
+              }),
             ),
-            refusal(tokens.mint(rook, { name: "theirs", grants: [operator] })),
+            refusal(tokens.mint(rook, { expiresAt: null, name: "theirs", grants: [operator] })),
             refusal(
               tokens.mint(lena, {
+                expiresAt: null,
                 name: "unknown role",
                 grants: [
                   grant(Access.unitScope(paper), Ids.RoleId.make(`rol_${TestAccess.NOWHERE}`)),
@@ -1322,11 +1341,13 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
 
         const byToken = yield* Effect.flip(
           tokens.mint(bearer, {
+            expiresAt: null,
             name: "watcher",
             grants: [grant(Access.unitScope(paper), VIEWER)],
           }),
         );
         const child = yield* tokens.mint(lena, {
+          expiresAt: null,
           name: "watcher",
           grants: [{ scope: Access.unitScope(paper), category: "console", level: "read" }],
         });
@@ -1345,9 +1366,17 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         yield* TestClock.adjust("1 hour");
         const expired = yield* refusal(authenticator.authenticateBearer(secret));
 
-        assert.match(created.secret, new RegExp(`^tok_${Ids.SUFFIX_PATTERN}\\.[\\w-]{43}$`, "u"));
+        assert.match(
+          created.secret,
+          new RegExp(`^alloco_tok_${Ids.SUFFIX_PATTERN}\\.[\\w-]{43}$`, "u"),
+        );
         assert.deepStrictEqual(bearer, { kind: "token", id: created.token.id });
-        assert.deepStrictEqual(badSecrets, ["Unauthenticated", "Unauthenticated"]);
+        assert.deepStrictEqual(badSecrets, [
+          "Unauthenticated",
+          "Unauthenticated",
+          "Unauthenticated",
+          "Unauthenticated",
+        ]);
         assert.notInclude(String(stored[0]?.[0]), created.secret);
         assert.deepStrictEqual(beyond, ["GrantCeilingExceeded", "NotFound", "NotFound"]);
         assert.deepStrictEqual(
@@ -1397,6 +1426,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           role: VIEWER,
         });
         const created = yield* tokens.mint(rook, {
+          expiresAt: null,
           name: "agent",
           grants: [grant(Access.orgScope(beta), OWNER)],
         });
@@ -1465,6 +1495,67 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
+  it.effect(
+    "keeps a token minted before the prefix working as minted, and refuses it prefixed",
+    () =>
+      TestAccess.world((world) =>
+        Effect.gen(function* () {
+          const tokens = yield* Tokens;
+          const authenticator = yield* Authenticator;
+          const keyRing = yield* KeyRing;
+          const { games, lena } = yield* scene(world);
+          const created = yield* tokens.mint(lena, {
+            name: "old",
+            grants: [{ scope: Access.projectScope(games), roleId: OPERATOR }],
+            expiresAt: null,
+          });
+          // As v2026.12.6 left it: the secret without the prefix, and the digest of exactly that.
+          const old = created.secret.slice(Credentials.TOKEN_PREFIX.length);
+          const digest = yield* keyRing.hmac("access/token", old);
+          yield* TestStore.write(
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE token SET secret_hash = ${digest} WHERE id = ${created.token.id}`,
+            ),
+          );
+          const kept = yield* authenticator.authenticateBearer(Redacted.make(old));
+          assert.deepStrictEqual(kept, { kind: "token", id: created.token.id });
+          const prefixed = yield* refusal(
+            authenticator.authenticateBearer(Redacted.make(created.secret)),
+          );
+          assert.strictEqual(prefixed, "Unauthenticated");
+        }),
+      ),
+  );
+
+  it.effect("refuses a token expiry in the past", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const tokens = yield* Tokens;
+        const { games, lena } = yield* scene(world);
+        const now = yield* Clock.currentTimeMillis;
+        const grants = [{ scope: Access.projectScope(games), roleId: OPERATOR }];
+        const at = (millis: number) => DateTime.makeUnsafe(millis);
+        const refused = yield* Effect.all(
+          [
+            refusal(tokens.mint(lena, { name: "late", grants, expiresAt: at(now - 1) })),
+            refusal(tokens.mint(lena, { name: "now", grants, expiresAt: at(now) })),
+          ],
+          { concurrency: 1 },
+        );
+        assert.deepStrictEqual(refused, ["Invalid", "Invalid"]);
+        const soon = yield* tokens.mint(lena, { name: "soon", grants, expiresAt: at(now + 1000) });
+        assert.isNotNull(soon.token.expiresAt);
+        const never = yield* tokens.mint(lena, { name: "never", grants, expiresAt: null });
+        assert.isNull(never.token.expiresAt);
+        const { value: listed } = yield* tokens.list(lena);
+        assert.sameMembers(
+          Arr.map(listed, (token) => token.name),
+          ["soon", "never"],
+        );
+      }),
+    ),
+  );
+
   it.effect("checks a token edit only on the caller's own live token, as the edit lands", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {
@@ -1478,7 +1569,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             tokens.mint(rook, {
               name,
               grants,
-              ...(expiresAt === undefined ? {} : { expiresAt: DateTime.makeUnsafe(expiresAt) }),
+              expiresAt: expiresAt === undefined ? null : DateTime.makeUnsafe(expiresAt),
             }),
             (created) => created.token.id,
           );

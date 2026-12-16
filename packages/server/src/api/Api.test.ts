@@ -229,6 +229,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
 
         const minted = yield* send
           .post("/v1/me/tokens", cookie, {
+            expiresAt: null,
             name: "ci",
             grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
           })
@@ -254,6 +255,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           );
         const minted = yield* send
           .post("/v1/me/tokens", cookie, {
+            expiresAt: null,
             name: "narrow",
             grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
           })
@@ -723,6 +725,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const carol = yield* signIn(send, "carol");
         yield* answers(
           send.post("/v1/me/tokens", carol, {
+            expiresAt: null,
             name: "ops-bot",
             grants: [{ scope: Access.NODE_SCOPE, roleId: ops.id }],
           }),
@@ -1935,6 +1938,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           .pipe(bodyAs(Access.Organisation));
         const token = yield* send
           .post("/v1/me/tokens", samCookie, {
+            expiresAt: null,
             name: "sam-bot",
             grants: [{ scope: `org:${org2.id}`, roleId: Access.VIEWER_ROLE_ID }],
           })

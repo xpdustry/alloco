@@ -203,7 +203,11 @@ describe("cli/api token grants", () => {
       ];
       const minted = yield* alloco(["token", "mint", "--name", "agent", "--never", ...flags], fake);
       assert.strictEqual(minted.code, EXIT.ok);
-      assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants: GRANTS });
+      assert.deepStrictEqual(fake.sent[0]?.body, {
+        name: "agent",
+        grants: GRANTS,
+        expiresAt: null,
+      });
       const shown = `project:${PROJECT}=viewer, node:read, power:write:${UNIT}`;
       assert.deepStrictEqual(minted.out, [
         `minted ${TOKEN} (agent): ${shown}`,
@@ -220,26 +224,42 @@ describe("cli/api token grants", () => {
     }),
   );
 
-  it.effect("defaults to 30 days without expanding the grants or annotating JSON", () =>
-    Effect.gen(function* () {
-      const flags = ["token", "mint", "--name", "agent", "--grant", `project:${PROJECT}=viewer`];
-      const grants = GRANTS.slice(0, 1);
-      const now = yield* DateTime.now;
-      const expiresAt = DateTime.formatIso(DateTime.add(now, { days: 30 }));
-      const token = { ...tokenWire(grants), expiresAt };
-      const fake = node(() => ({ status: 201, json: { token, secret: "example" } }));
-      const ran = yield* alloco(flags, fake);
-      assert.strictEqual(ran.code, EXIT.ok);
-      assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants, expiresAt });
-      assert.include(ran.out.join("\n"), "node:read");
-      const json = yield* alloco([...flags, "--expires-at", AT, "--json"], fake);
-      assert.deepStrictEqual(fake.sent[1]?.body, { name: "agent", grants, expiresAt: AT });
-      const printed = yield* parsed(json.out[0]);
-      assert.deepStrictEqual(printed, { token, secret: "example" });
-      const invalid = yield* alloco([...flags, "--expires-at", AT, "--never"], fake);
-      assert.strictEqual(invalid.code, EXIT.invalid);
-      assert.lengthOf(fake.sent, 2);
-    }),
+  it.effect(
+    "asks for an expiry, takes a date or days, without expanding the grants or annotating JSON",
+    () =>
+      Effect.gen(function* () {
+        const flags = ["token", "mint", "--name", "agent", "--grant", `project:${PROJECT}=viewer`];
+        const grants = GRANTS.slice(0, 1);
+        const now = yield* DateTime.now;
+        const expiresAt = DateTime.formatIso(DateTime.add(now, { days: 30 }));
+        const token = { ...tokenWire(grants), expiresAt };
+        const fake = node(() => ({ status: 201, json: { token, secret: "example" } }));
+        // No expiry is no longer 30 days without a word: both choices are named, nothing is sent.
+        const unsaid = yield* alloco(flags, fake);
+        assert.strictEqual(unsaid.code, EXIT.invalid);
+        assert.include(unsaid.err.join("\n"), "--expires-at 30d");
+        assert.include(unsaid.err.join("\n"), "--never");
+        assert.lengthOf(fake.sent, 0);
+        const ran = yield* alloco([...flags, "--expires-at", "30d"], fake);
+        assert.strictEqual(ran.code, EXIT.ok);
+        assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants, expiresAt });
+        assert.include(ran.out.join("\n"), "node:read");
+        const json = yield* alloco([...flags, "--expires-at", AT, "--json"], fake);
+        assert.deepStrictEqual(fake.sent[1]?.body, { name: "agent", grants, expiresAt: AT });
+        const printed = yield* parsed(json.out[0]);
+        assert.deepStrictEqual(printed, { token, secret: "example" });
+        // A bare number would be read as a year: 3650 is ten years without its `d`.
+        for (const when of ["3650", " 3650 ", "30", "0d", "2w"]) {
+          const sent = fake.sent.length;
+          const refused = yield* alloco([...flags, "--expires-at", when], fake);
+          assert.strictEqual(refused.code, 2, when);
+          assert.lengthOf(fake.sent, sent, when);
+          assert.include(refused.err.join("\n"), "or days such as 30d", when);
+        }
+        const invalid = yield* alloco([...flags, "--expires-at", AT, "--never"], fake);
+        assert.strictEqual(invalid.code, EXIT.invalid);
+        assert.lengthOf(fake.sent, 2);
+      }),
   );
 
   it.effect("explains an absent node grant for a token without promising the owner holds it", () =>

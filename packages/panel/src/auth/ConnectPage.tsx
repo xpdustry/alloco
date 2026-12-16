@@ -8,14 +8,13 @@ import { paths } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { CopyField } from "../ui/CopyButton.tsx";
-import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
-import { TokenForm, useNewToken } from "./TokenDialog.tsx";
+import { LoadingForm, TokenForm, useNewToken } from "./TokenDialog.tsx";
 
 interface Request {
   readonly code: string;
@@ -111,18 +110,11 @@ function ApproveDialog({
   readonly onApproved: (token: Schemas["AgentToken"]) => void;
   readonly onClose: () => void;
 }) {
-  const { directory, start } = useNewToken(org, preview.name);
+  const { directory, start, loaded } = useNewToken(org, preview.name);
   const approve = useApprovePairing();
   const deny = useDenyPairing();
   const title = `Connect ${preview.name}?`;
-  // The form keeps the scope it opens with, so it waits for the organisations.
-  if (directory.rolesLoading) {
-    return (
-      <Dialog open side="wide" onClose={onClose} title={title}>
-        <p className="text-sm text-muted-foreground">Loading permissions…</p>
-      </Dialog>
-    );
-  }
+  if (!loaded) return <LoadingForm title={title} onClose={onClose} />;
   return (
     <TokenForm
       token={null}
@@ -139,7 +131,7 @@ function ApproveDialog({
         approve.mutate(
           {
             code,
-            token: { name, grants: [...grants], ...(expiresAt === null ? {} : { expiresAt }) },
+            token: { name, grants: [...grants], expiresAt },
           },
           { onSuccess: onApproved },
         )

@@ -219,6 +219,7 @@ const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   dependency_cycle: "This start order would create a circular dependency.",
   files_command_failed: "The file operation failed.",
   invalid_exec: "Invalid command.",
+  invalid_expiry: "This expiry is in the past.",
   invalid_backup_policy: "Invalid backup policy.",
   invalid_build_args: "Invalid build arguments.",
   invalid_build_source: "Invalid build repository, ref, or path.",

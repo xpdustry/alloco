@@ -500,7 +500,7 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
               .send("/v1/me/tokens", {
                 method: "POST",
                 cookie: node.cookie,
-                json: { name, grants: [{ scope, roleId }] },
+                json: { expiresAt: null, name, grants: [{ scope, roleId }] },
               })
               .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
           const reader = () => token("agent", Access.orgScope(node.org), Access.VIEWER_ROLE_ID);
