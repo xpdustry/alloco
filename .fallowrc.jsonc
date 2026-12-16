@@ -25,6 +25,8 @@
     "vitest.recipes.config.ts",
     // Subprocess for IdCounter.crash.test.ts, which runs it by path.
     "packages/server/src/store/IdCounterChild.ts",
+    // Subprocess for CliArgv.test.ts, which runs it by path.
+    "packages/server/src/app/McpServedChild.ts",
     // Vitest setup: what tests mint IDs with.
     "packages/contract/src/TestIdsSetup.ts",
     // `pnpm screenshots`: the README's screenshots, shot on the showcase fake node.

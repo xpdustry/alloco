@@ -111,6 +111,26 @@ const ManagedFileId = Ids.ManagedFileId.annotate({
 
 const UnitParams = { unitId: UnitId };
 
+/** Where a list looks, as the other tools name it: one of these IDs, or `node`. */
+const PlaceParams = {
+  orgId: Schema.optionalKey(
+    OrgId.annotate({
+      description: "Only this organisation's, its projects' and units' (like org_k7m4t9).",
+    }),
+  ),
+  projectId: Schema.optionalKey(
+    ProjectId.annotate({ description: "Only this project's and its units' (like prj_k7m4t9)." }),
+  ),
+  unitId: Schema.optionalKey(UnitId),
+  node: Schema.optionalKey(
+    Schema.Literal(true).annotate({
+      description:
+        "Only what belongs to no organisation. Lists only for a caller holding Node read on the node: for any other it is empty, not refused.",
+    }),
+  ),
+};
+const AT_MOST_ONE_PLACE = "At most one of `orgId`, `projectId`, `unitId` or `node`";
+
 const OverviewUnit = Schema.Struct({
   id: Ids.UnitId,
   name: Schema.String,
@@ -308,22 +328,67 @@ const OperationDetail = Schema.Struct({
 
 const BuildParams = { buildId: BuildId };
 
-const tool = <Name extends string, S extends Schema.Top, P extends Schema.Top = Tool.EmptyParams>(
+/**
+ * What a tool says of an argument it does not take, beside where it was: the arguments it does.
+ * Never the value, which may be a secret sent under the wrong name.
+ */
+const unknownArgument = (name: string, known: ReadonlyArray<string>) =>
+  known.length === 0
+    ? `Unknown argument: ${name} takes none`
+    : `Unknown argument: ${name} takes ${known.join(", ")}`;
+
+/**
+ * A tool that refuses any argument it does not take, nested ones included: a misspelled filter
+ * would otherwise be dropped and answer as if it was not sent. Its input schema says so with
+ * `additionalProperties: false` (Effect's strict mode).
+ */
+const tool = <
+  Name extends string,
+  S extends Schema.Top,
+  P extends Schema.Struct<Schema.Struct.Fields>,
+>(
   name: Name,
   annotations: Context.Context<never>,
-  options: { readonly description: string; readonly parameters?: P; readonly success: S },
-) => Tool.make(name, { ...options, failure: Refused }).annotateMerge(annotations);
+  options: { readonly description: string; readonly parameters: P; readonly success: S },
+) =>
+  Tool.make(name, {
+    ...options,
+    parameters: options.parameters.annotate({
+      messageUnexpectedKey: unknownArgument(name, Object.keys(options.parameters.fields)),
+    }),
+    failure: Refused,
+  })
+    .annotateMerge(annotations)
+    .annotate(Tool.Strict, true);
 
-export const tools = Toolkit.make(
-  tool("alloco_overview", READS, {
+/** A tool that takes no argument, and refuses any: Effect's own `EmptyParams`, saying so in words. */
+const bare = <Name extends string, S extends Schema.Top>(
+  name: Name,
+  annotations: Context.Context<never>,
+  options: { readonly description: string; readonly success: S },
+) =>
+  Tool.make(name, {
+    ...options,
+    parameters: Schema.Record(
+      Schema.String,
+      Schema.Never.annotate({ message: unknownArgument(name, []) }),
+    ),
+    failure: Refused,
+  })
+    .annotateMerge(annotations)
+    .annotate(Tool.Strict, true);
+
+/** Every tool, in the order clients list them; `Toolkit.make` keeps one tool of a repeated name. */
+export const definitions = [
+  bare("alloco_overview", READS, {
     description:
-      "List all visible organisations, projects, and units with wanted/observed states, plus running or needs_attention operations. Call this first to discover IDs. Each organisation's `recipePolicy` says what its servers may run: with `recipesOnly`, only recipe servers (no image, process or build); `allowedRecipeIds` null means every recipe (alloco_recipes_list with its `organisationId` lists them). `dnsIntegrations` are its Cloudflare integrations (null if unreadable), whose `id` domains take as `dnsIntegrationId`. `openAlerts` counts the open alerts the caller can see, `critical` of them critical (null if unreadable): when it is not 0, read them with alloco_alerts_list.",
+      "List all visible organisations, projects, and units with wanted/observed states, plus running or needs_attention operations. Call this first to discover IDs. Each organisation's `recipePolicy` says what its servers may run: with `recipesOnly`, only recipe servers (no image, process or build); `allowedRecipeIds` null means every recipe (alloco_recipes_list with its `orgId` lists them). `dnsIntegrations` are its Cloudflare integrations (null if unreadable), whose `id` domains take as `dnsIntegrationId`. `openAlerts` counts the open alerts the caller can see, `critical` of them critical (null if unreadable): when it is not 0, read them with alloco_alerts_list.",
     success: Overview,
   }),
   tool("alloco_recipes_list", READS, {
     description:
-      "List the recipes servers can be created from, without their YAML; with `organisationId`, only those that organisation may run. Pass a recipe's `latestRevision.id` as `recipeRevisionId` to alloco_unit_create; read its YAML (variables, ports, volumes it expects) with alloco_recipe_get.",
-    parameters: Schema.Struct({ organisationId: Schema.optionalKey(OrgId) }),
+      "List the recipes servers can be created from, without their YAML; with `orgId`, only those that organisation may run. Pass a recipe's `latestRevision.id` as `recipeRevisionId` to alloco_unit_create; read its YAML (variables, ports, volumes it expects) with alloco_recipe_get.",
+    parameters: Schema.Struct({ orgId: Schema.optionalKey(OrgId) }),
     success: Schema.Struct({ recipes: Schema.Array(RecipeSummary) }),
   }),
   tool("alloco_recipe_get", READS, {
@@ -523,7 +588,7 @@ export const tools = Toolkit.make(
     success: changed(Schema.NullOr(ManagedFileSummary)),
   }),
   tool("alloco_unit_create", CREATES, {
-    description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order (\`startsAfter\`), all or nothing; \`start\` starts it once ready. ${READINESS} Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; a server made from a recipe takes a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`organisationId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else) and the \`kind\` its YAML names, \`game\` when it names none. Returns the unit and the \`operationId\` preparing it (null when nothing runs). ${WAITS}`,
+    description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order (\`startsAfter\`), all or nothing; \`start\` starts it once ready. ${READINESS} Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; a server made from a recipe takes a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`orgId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else) and the \`kind\` its YAML names, \`game\` when it names none. Returns the unit and the \`operationId\` preparing it (null when nothing runs). ${WAITS}`,
     parameters: awaitable({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
     success: started(Catalog.UnitChange),
   }),
@@ -604,14 +669,9 @@ export const tools = Toolkit.make(
     success: changed(Schema.NullOr(Runtime.Volume)),
   }),
   tool("alloco_operations_list", READS, {
-    description:
-      "List visible operations, newest first, optionally filtered by scope and state. Pass `nextBefore` as `before` to paginate. The `node` scope lists only for a caller holding Node read on the node: for any other it is empty, not refused.",
+    description: `List visible operations, newest first, optionally only those of one place and in one state. ${AT_MOST_ONE_PLACE}; none lists all. Pass \`nextBefore\` as \`before\` to paginate.`,
     parameters: Schema.Struct({
-      scope: Schema.optionalKey(
-        Runtime.Place.annotate({
-          description: "Scope filter: org:<id>, project:<id>, unit:<id>, or node.",
-        }),
-      ),
+      ...PlaceParams,
       state: Schema.optionalKey(Events.OperationState),
       before: Schema.optionalKey(
         Ids.OperationId.annotate({ description: "Pagination cursor from nextBefore (op_...)." }),
@@ -710,11 +770,9 @@ export const tools = Toolkit.make(
   }),
   tool("alloco_history_list", READS, {
     description:
-      "List activity (the audit log) for a scope (`org:<id>`, `project:<id>`, `unit:<id>`, or `node`), newest first. Pass `nextBefore` as `before` to paginate. The `node` scope lists only for a caller holding Node read on the node: for any other it is empty, not refused.",
+      "List activity (the audit log) of one place, newest first: exactly one of `orgId`, `projectId`, `unitId` or `node`. Pass `nextBefore` as `before` to paginate.",
     parameters: Schema.Struct({
-      scope: Runtime.Place.annotate({
-        description: "Scope: org:<id>, project:<id>, unit:<id>, or node.",
-      }),
+      ...PlaceParams,
       category: Schema.optionalKey(History.HistoryCategory),
       search: Schema.optionalKey(History.HistorySearch),
       before: Schema.optionalKey(
@@ -756,16 +814,16 @@ export const tools = Toolkit.make(
     }),
     success: Schema.Struct({ url: Schema.String, next: Schema.String }),
   }),
-  tool("alloco_node_status", READS, {
+  bare("alloco_node_status", READS, {
     description:
       "Get whether the node can run things: `engineUp`, `gatewayUp`, `degraded`, and the CPU (millicores), memory (MiB) and disk (MiB) `headroom` left for new servers, backups and builds (null where unknown; each rounded down to a doubling step, so read each as a least amount), as of `observedAt`. For any member of the node; it names no path, finding or organisation. An organisation's budget may allow less. Use alloco_node_health for the findings, with Node read.",
     success: NodeStatusSnapshot,
   }),
-  tool("alloco_node_health", READS, {
+  bare("alloco_node_health", READS, {
     description: `Get the full node health report: each check's status, findings, and fixes. ${needsNode("read")} A caller refused it can still read alloco_node_status.`,
     success: Catalog.NodeHealthSnapshot,
   }),
-  tool("alloco_system_builds_get", READS, {
+  bare("alloco_system_builds_get", READS, {
     description: `Get what each Git build gets on this node (CPU, memory, disk, timeout), with its \`revision\`. ${needsNode("read")}`,
     success: System.RevisedBuildSettings,
   }),
@@ -774,7 +832,7 @@ export const tools = Toolkit.make(
     parameters: Schema.Struct(System.RevisedBuildSettings.fields),
     success: changed(System.RevisedBuildSettings),
   }),
-  tool("alloco_system_domains_get", READS, {
+  bare("alloco_system_domains_get", READS, {
     description: `Get the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` alloco_system_domains_set takes. ${needsNode("full")}`,
     success: Gateway.DomainSettings,
   }),
@@ -784,13 +842,9 @@ export const tools = Toolkit.make(
     success: changed(Gateway.DomainSettings),
   }),
   tool("alloco_alerts_list", READS, {
-    description: `List alerts, conditions alloco noticed that a person should look at: a unit that started without its dependency ready (\`dependency_ready_timeout\`), a crash loop alloco halted (\`crash_loop_halted\`), a failed backup or certificate. Only those on scopes the caller can read, newest first; \`state\` is \`open\` unless you ask for \`resolved\` or \`all\`. An open alert counts repeats in \`occurrences\`; \`acknowledgedAt\` says someone saw it. Returns the newest \`limit\` (default ${ALERT_PAGE.default}, at most ${ALERT_PAGE.max}); pass \`nextBefore\` as \`before\` to read older ones. Check it after a start or a node reboot. Act on one with alloco_alert_update.`,
+    description: `List alerts, conditions alloco noticed that a person should look at: a unit that started without its dependency ready (\`dependency_ready_timeout\`), a crash loop alloco halted (\`crash_loop_halted\`), a failed backup or certificate. Only those on scopes the caller can read, newest first; \`state\` is \`open\` unless you ask for \`resolved\` or \`all\`. An open alert counts repeats in \`occurrences\`; \`acknowledgedAt\` says someone saw it. Returns the newest \`limit\` (default ${ALERT_PAGE.default}, at most ${ALERT_PAGE.max}); pass \`nextBefore\` as \`before\` to read older ones. Check it after a start or a node reboot. Act on one with alloco_alert_update. ${AT_MOST_ONE_PLACE} narrows them to one place.`,
     parameters: Schema.Struct({
-      scope: Schema.optionalKey(
-        Runtime.Place.annotate({
-          description: "Scope filter: org:<id>, project:<id>, unit:<id>, or node.",
-        }),
-      ),
+      ...PlaceParams,
       state: Schema.optionalKey(
         Schema.Literals(["open", "resolved", "all"]).annotate({
           description: "`open` (default), `resolved` or `all`.",
@@ -811,7 +865,7 @@ export const tools = Toolkit.make(
     }),
     success: changed(Alerts.Alert),
   }),
-  tool("alloco_system_starts_get", READS, {
+  bare("alloco_system_starts_get", READS, {
     description: `Get how alloco paces the starts it makes on its own, after a reboot, a crash or finding a server stopped that should run: \`maxConcurrentStarts\` servers at once, each holding its turn until ready (a start you ask for never waits), and \`readyTimeoutSeconds\`, how long a start may take to become ready unless the server's own readiness says otherwise. Servers waiting for a turn are \`waiting\` in alloco_unit_get. Returns the \`revision\` alloco_system_starts_set takes. ${needsNode("full")}`,
     success: System.RevisedStartSettings,
   }),
@@ -820,4 +874,6 @@ export const tools = Toolkit.make(
     parameters: Schema.Struct(System.RevisedStartSettings.fields),
     success: changed(System.RevisedStartSettings),
   }),
-);
+] as const;
+
+export const tools = Toolkit.make(...definitions);

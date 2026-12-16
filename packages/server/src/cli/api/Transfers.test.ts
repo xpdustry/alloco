@@ -215,7 +215,7 @@ describe("cli/api transfers", () => {
       assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
       assert.isFalse(ran.aborted);
       const lost = yield* uploading(local, undefined, [{ status: 404 }]);
-      assert.strictEqual(lost.code, EXIT.notFound);
+      assert.strictEqual(lost.code, EXIT.waitTimedOut, "accepted, its end unknown");
       assert.isFalse(lost.aborted);
     }),
   );
@@ -254,7 +254,7 @@ const UPLOADED = {
 };
 
 const accepted = { status: 202, json: { operationId: OPERATION } };
-const importing = (restore: Answer, operation?: Answer) =>
+const importing = (restore: Answer, operation: Answer = operationAt(OPERATION, "done")) =>
   node(({ method, path }) => {
     if (method === "POST" && path === `/v1/volumes/${VOLUME}/uploads`) {
       return { status: 201, json: UPLOADED };
@@ -292,7 +292,7 @@ describe("cli/api volume transfers", () => {
       const written = yield* fs.readFileString(out);
       assert.strictEqual(written, "tar-head|tar-body|tar-end");
       const printed = yield* parsed(ran.out.join("\n"));
-      assert.deepStrictEqual(printed, {
+      assert.deepInclude(printed, {
         ok: true,
         volumeId: VOLUME,
         operationId: OPERATION,
@@ -300,6 +300,15 @@ describe("cli/api volume transfers", () => {
         path: out,
         bytes: 25,
       });
+      assert.nestedPropertyVal(printed, "operation.state", "done");
+      const sent = fake.sent.length;
+      const started = yield* alloco(["volume", "export", VOLUME, "-o", out, "--no-wait"], fake);
+      assert.strictEqual(started.code, EXIT.ok);
+      assert.deepStrictEqual(started.out, [
+        `copying into ${BACKUP}; started ${OPERATION}; follow it with: alloco operation wait ${OPERATION}`,
+        `then download it with: alloco backup download ${BACKUP} --out ${out}`,
+      ]);
+      assert.strictEqual(fake.sent.length, sent + 1, "the copy starts, nothing is read");
     }),
   );
 
@@ -334,7 +343,7 @@ describe("cli/api volume transfers", () => {
       assert.strictEqual(fake.headers[0]?.["content-length"], "10");
       assert.deepStrictEqual(upload?.body, encoder.encode("0123456789"));
       assert.deepStrictEqual(restore?.body, { keepStopped: true });
-      assert.include(ran.out.join("\n"), OPERATION);
+      assert.deepStrictEqual(ran.out, [`imported ${local} into ${VOLUME} (${OPERATION})`]);
     }),
   );
 
@@ -367,7 +376,7 @@ describe("cli/api volume transfers", () => {
       const local = yield* archive("world.tar");
       const error = `backup ${BACKUP} was refused: a/../b: ".." is refused`;
       const fake = importing(accepted, operationAt(OPERATION, "failed", { error }));
-      const command = ["volume", "import", VOLUME, local, "--replace", "--wait"];
+      const command = ["volume", "import", VOLUME, local, "--replace"];
       const ran = yield* alloco(command, fake);
       assert.strictEqual(ran.code, EXIT.operationFailed, ran.err.join("\n"));
       assert.include(ran.err.join("\n"), '".." is refused');

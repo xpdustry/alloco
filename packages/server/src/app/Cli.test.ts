@@ -732,6 +732,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           Schema.Struct({
             name: Schema.String,
             description: Schema.String,
+            inputSchema: Schema.Unknown,
             annotations: Schema.Struct({ readOnlyHint: Schema.Boolean }),
           }),
         ),
@@ -871,6 +872,50 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             arguments: { unitId: "paper" },
           });
           assert.strictEqual(errorCode(invalid), -32602);
+
+          // An argument a tool does not take is refused by name, nested too, never echoed.
+          const refusedWith = Effect.fn("refusedWith")(function* (name: string, args: object) {
+            const answered = yield* mcp.request("tools/call", { name, arguments: args });
+            assert.strictEqual(errorCode(answered), -32602, name);
+            const message = answered.error?.message ?? "";
+            assert.notInclude(message, "s3cret");
+            return message;
+          });
+          const misnamed = yield* refusedWith("alloco_unit_get", {
+            unitId: paper,
+            unitID: "s3cret",
+          });
+          assert.include(
+            misnamed,
+            'Unknown argument: alloco_unit_get takes unitId\n  at ["unitID"]',
+          );
+          const none = yield* refusedWith("alloco_overview", { verbose: "s3cret" });
+          assert.include(none, 'Unknown argument: alloco_overview takes none\n  at ["verbose"]');
+          const nested = yield* refusedWith("alloco_ports_edit", {
+            unitId: paper,
+            edit: { op: "add", containerPort: 80, protocol: "tcp", htpp: "s3cret" },
+          });
+          assert.include(nested, '["edit"]["htpp"]');
+          const listing = yield* mcp.request("tools/list");
+          const listedTools = yield* decodeToolList(listing.result);
+          // Every object a client sees, nested and in $defs, says it takes nothing else.
+          const open = (schema: unknown, at: string): ReadonlyArray<string> => {
+            if (Array.isArray(schema)) return schema.flatMap((each, i) => open(each, `${at}/${i}`));
+            if (typeof schema !== "object" || schema === null) return [];
+            const node: Readonly<Record<string, unknown>> = Object(schema);
+            // A record, such as a recipe's values, has no properties: it takes keys of its own.
+            const here =
+              node["properties"] !== undefined && node["additionalProperties"] !== false
+                ? [at]
+                : [];
+            return [
+              ...here,
+              ...Object.entries(node).flatMap(([key, value]) => open(value, `${at}/${key}`)),
+            ];
+          };
+          const opened = listedTools.tools.flatMap((each) => open(each.inputSchema, each.name));
+          assert.deepStrictEqual(opened, []);
+          assert.isAbove(listedTools.tools.length, 60);
 
           yield* mcp.send("this is not json");
           const parse = yield* mcp.next;

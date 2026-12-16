@@ -1,6 +1,7 @@
 import { Access, Ids, Refusals, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -14,6 +15,7 @@ import * as Credentials from "./Credentials.ts";
 import { CliExit, EXIT, type ExitCode, ofStatus, pathOf } from "./Exit.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
+import { waits } from "./Waits.ts";
 
 export interface Refusal {
   readonly code: ExitCode;
@@ -206,6 +208,12 @@ const transient = (error: unknown) =>
         TRANSIENT_STATUSES.has(refused.status)),
   );
 
+/** One refusal of a transient kind in a few words: the node unreachable, or a proxy's status. */
+const messageOf = (refused: Refusals.Refusal) =>
+  refused._tag === "unreachable" || refused._tag === "unreadable"
+    ? refused.message
+    : `HTTP ${refused.status}`;
+
 /** IDs a wait that ends badly still has to hand over, beside the operation's own. */
 type Handles = Readonly<Record<string, string>>;
 
@@ -215,16 +223,62 @@ const handleLines = (handles: Handles) =>
 const followUp = (operationId: Ids.OperationId) =>
   `follow it with: alloco operation wait ${operationId}`;
 
+/**
+ * A change the node accepted: once a wait for it breaks off, for any reason, the command says that
+ * it was accepted, what it is, where it stood and how to follow it, exit 8, never as a refusal.
+ */
+export interface Accepted<A> {
+  /** The operation, and the server or build it acts on. */
+  readonly handles: Handles;
+  readonly stateOf: (last: A | null) => string | null;
+}
+
 /** When what a command reads again and again has settled, and what it says when it stops short. */
 export interface Watch<A> {
   readonly settled: (seen: A) => boolean;
-  /** Said once on stderr when the first read has not settled. */
-  readonly waitingFor: string;
+  /** Said once on stderr, on a terminal, when the first read has not settled. */
+  readonly waitingFor: (first: A) => string;
   /** What goes on without the command, and how to pick the wait up again. */
   readonly keepsGoing: string;
   readonly followUp: string;
-  readonly timedOut: (last: A | null) => Refusal;
+  /** For a wait whose subject the node accepted; without it a failed read is the command's own. */
+  readonly accepted?: Accepted<A>;
+  /** For a wait without `accepted`: what `--json` names when it breaks off. */
+  readonly about?: (last: A | null) => Readonly<Record<string, unknown>>;
+  /** For a wait without `accepted`: what `--timeout` says. */
+  readonly timedOut?: (last: A | null) => Refusal;
+  /** For a wait without `accepted`: what is not known once the node stays out of reach. */
+  readonly unknown?: string;
 }
+
+/** The one way a wait for an accepted change breaks off, whatever broke it. */
+const endUnknown = <A>(
+  watch: Watch<A>,
+  accepted: Accepted<A>,
+  reason: string,
+  last: A | null,
+): Refusal => {
+  const state = accepted.stateOf(last);
+  return {
+    code: EXIT.waitTimedOut,
+    wire: { title: "accepted, end unknown", reason, ...accepted.handles, state },
+    lines: [
+      `error: accepted, but its end is unknown: ${reason}`,
+      ...(state === null ? [] : [`  state: ${state}`]),
+      ...handleLines(accepted.handles),
+      `  ${watch.followUp}`,
+    ],
+  };
+};
+
+/** Prints a refusal as `refuseWith` does, without ending the command: for an interrupt. */
+const say = Effect.fn("Calls.say")(function* (refusal: Refusal) {
+  if (yield* Settings.Json) return yield* Render.json({ error: refusal.wire });
+  for (const line of refusal.lines) yield* Render.err(line);
+});
+
+/** A refusal's first line, as a reason inside another: `Sign in or use a valid token (401)`. */
+const reasonOf = (refusal: Refusal) => (refusal.lines[0] ?? "").replace(/^error: /u, "");
 
 /**
  * Reads until `watch.settled`, retrying transient failures with capped backoff. `--timeout` or
@@ -238,29 +292,51 @@ export const watched = Effect.fn("Calls.watched")(function* <A, E, R>(
   const patience = yield* PollPatience;
   const limit = yield* Settings.Timeout;
   const seen = yield* Ref.make<Option.Option<A>>(Option.none());
-  const poll = call(
-    read.pipe(
-      Effect.retry({
-        while: transient,
-        schedule: Schedule.exponential(interval).pipe(
-          Schedule.modifyDelay(({ duration }) =>
-            Effect.succeed(Duration.min(duration, Duration.seconds(5))),
-          ),
-          Schedule.upTo({ duration: patience }),
+  const last = Effect.map(Ref.get(seen), Option.getOrNull);
+  // A read that failed for good: for an accepted change its end is unknown, whatever the reason.
+  const failed = Effect.fn("Calls.failed")(function* (error: unknown) {
+    const gone = yield* transient(error);
+    const refused = yield* Refusals.read(error);
+    if (watch.accepted !== undefined) {
+      const own = yield* refusalOf(error, {});
+      const reason = gone ? `lost the node (${messageOf(refused)})` : reasonOf(own);
+      const seenLast = yield* last;
+      return yield* refuseWith(endUnknown(watch, watch.accepted, reason, seenLast));
+    }
+    if (!gone) return yield* refuse(error, {});
+    const seenLast = yield* last;
+    return yield* refuseWith({
+      code: EXIT.waitTimedOut,
+      wire: {
+        title: "lost the node while waiting",
+        detail: messageOf(refused),
+        ...watch.about?.(seenLast),
+      },
+      lines: [
+        `error: lost the node while waiting (${messageOf(refused)}); ${watch.unknown ?? "its end is unknown"}`,
+        `  ${watch.followUp}`,
+      ],
+    });
+  });
+  const poll = read.pipe(
+    Effect.retry({
+      while: transient,
+      schedule: Schedule.exponential(interval).pipe(
+        Schedule.modifyDelay(({ duration }) =>
+          Effect.succeed(Duration.min(duration, Duration.seconds(5))),
         ),
-      }),
-    ),
-  ).pipe(
-    Effect.tapError((error) =>
-      isCliExit(error) && error.code === EXIT.failed
-        ? Render.err(`  ${watch.followUp}`)
-        : Effect.void,
-    ),
+        Schedule.upTo({ duration: patience }),
+      ),
+    }),
+    Effect.catchIf((error) => !isCliExit(error), failed),
     Effect.tap((value) => Ref.set(seen, Option.some(value))),
   );
   const polling = Effect.gen(function* () {
     let value = yield* poll;
-    if (!watch.settled(value) && !(yield* Settings.Json)) yield* Render.err(watch.waitingFor);
+    // Progress is for a person watching: on stderr, and only when it is a terminal.
+    if (!watch.settled(value) && (yield* Render.InteractiveErr)) {
+      yield* Render.err(watch.waitingFor(value));
+    }
     while (!watch.settled(value)) {
       yield* Effect.sleep(interval);
       value = yield* poll;
@@ -274,23 +350,48 @@ export const watched = Effect.fn("Calls.watched")(function* <A, E, R>(
         Effect.timeoutOption(polling, duration),
         Option.match({
           onNone: () =>
-            Effect.flatMap(Ref.get(seen), (last) =>
-              refuseWith(watch.timedOut(Option.getOrNull(last))),
+            Effect.flatMap(last, (seenLast) =>
+              refuseWith(
+                watch.accepted === undefined
+                  ? (watch.timedOut?.(seenLast) ?? {
+                      code: EXIT.waitTimedOut,
+                      wire: { title: "wait timed out" },
+                      lines: [`error: stopped waiting; ${watch.keepsGoing}`, `  ${watch.followUp}`],
+                    })
+                  : endUnknown(watch, watch.accepted, "--timeout passed", seenLast),
+              ),
             ),
           onSome: Effect.succeed,
         }),
       ),
   });
+  const accepted = watch.accepted;
   return yield* Effect.onInterrupt(bounded, () =>
-    Render.err(`interrupted: ${watch.keepsGoing}; ${watch.followUp}`),
+    accepted === undefined
+      ? Effect.flatMap(last, (seenLast) =>
+          say({
+            code: EXIT.waitTimedOut,
+            wire: { title: "interrupted", ...watch.about?.(seenLast) },
+            lines: [`interrupted: ${watch.keepsGoing}; ${watch.followUp}`],
+          }),
+        )
+      : Effect.flatMap(last, (seenLast) =>
+          say(endUnknown(watch, accepted, "interrupted; it keeps going", seenLast)),
+        ),
   );
 });
 
 /**
  * Reads `operationId` until it ended or needs attention. Stopping the wait never stops the
- * operation, and names its ID.
+ * operation, and names its ID. For a change the command made (`accepted`), any way the wait
+ * breaks off says so; `operation wait` reads one it did not make.
  */
-export const operationEnd = (api: Client.V1, operationId: Ids.OperationId, handles: Handles = {}) =>
+export const operationEnd = (
+  api: Client.V1,
+  operationId: Ids.OperationId,
+  handles: Handles = {},
+  accepted = true,
+) =>
   watched(
     Effect.map(
       api.operations.getOperation({ params: { operationId } }),
@@ -298,21 +399,37 @@ export const operationEnd = (api: Client.V1, operationId: Ids.OperationId, handl
     ),
     {
       settled: (operation) => FINISHED.has(operation.state),
-      waitingFor: `Waiting for operation ${operationId}…`,
+      waitingFor: (operation) =>
+        `Waiting for ${operation.kind} ${operationId} to end; Ctrl-C stops waiting, not the operation.`,
       keepsGoing: `operation ${operationId} keeps going`,
       followUp: followUp(operationId),
-      timedOut: (last) => {
-        const state = last?.state ?? null;
-        return {
-          code: EXIT.waitTimedOut,
-          wire: { title: "wait timed out", operationId, state, ...handles },
-          lines: [
-            `error: stopped waiting; operation ${operationId} is ${state ?? "unread"} and keeps going`,
-            ...handleLines(handles),
-            `  ${followUp(operationId)}`,
-          ],
-        };
-      },
+      ...(accepted
+        ? {
+            accepted: {
+              handles: { operationId, ...handles },
+              stateOf: (last: Runtime.Operation | null) => last?.state ?? null,
+            },
+          }
+        : {
+            about: (last: Runtime.Operation | null) => ({
+              operationId,
+              state: last?.state ?? null,
+              ...handles,
+            }),
+            unknown: `whether operation ${operationId} ended is unknown, and it keeps going if not`,
+            timedOut: (last: Runtime.Operation | null) => {
+              const state = last?.state ?? null;
+              return {
+                code: EXIT.waitTimedOut,
+                wire: { title: "wait timed out", operationId, state, ...handles },
+                lines: [
+                  `error: stopped waiting; operation ${operationId} is ${state ?? "unread"} and keeps going`,
+                  ...handleLines(handles),
+                  `  ${followUp(operationId)}`,
+                ],
+              };
+            },
+          }),
     },
   );
 
@@ -371,18 +488,22 @@ export const ended = Effect.fn("Calls.ended")(function* (
  * Follows an operation the node accepted until it ends: done returns, a refusal exits as the same
  * request refused at once would have, any other end exits 7 saying how it ended, then `hint`.
  */
-export const awaitOperation = (api: Client.V1, operationId: Ids.OperationId, hint?: string) =>
-  Effect.flatMap(operationEnd(api, operationId), (operation) => ended(operation, {}, DONE, hint));
+export const awaitOperation = (
+  api: Client.V1,
+  operationId: Ids.OperationId,
+  hint?: string,
+  handles: Handles = {},
+) =>
+  Effect.flatMap(operationEnd(api, operationId, handles), (operation) =>
+    ended(operation, handles, DONE, hint),
+  );
 
-/** Whether `--wait` or `--timeout` asks to follow the operation a command starts. */
-export const waiting = Effect.gen(function* () {
-  const asked = yield* Settings.Wait;
-  const timeout = yield* Settings.Timeout;
-  return asked || Option.isSome(timeout);
-});
+/** Whether this command waits for what it starts: always, unless `--no-wait`. */
+export const waiting = waits;
 
 const isOperationId = Schema.is(Ids.OperationId);
 const isBuildId = Schema.is(Ids.BuildId);
+const isUnitId = Schema.is(Ids.UnitId);
 
 /** The operation an answer names: its `operationId`, or its own `id` when it is one. */
 const operationNamed = (answer: unknown) => {
@@ -394,15 +515,36 @@ const operationNamed = (answer: unknown) => {
     : Option.none();
 };
 
-const handlesOf = (answer: unknown): Handles =>
-  Predicate.hasProperty(answer, "buildId") && isBuildId(answer.buildId)
-    ? { buildId: answer.buildId }
-    : {};
+/** The server or build an answer acts on, to name when its wait ends badly. */
+const handlesOf = (answer: unknown): Handles => {
+  const unit =
+    Predicate.hasProperty(answer, "unit") && Predicate.hasProperty(answer.unit, "id")
+      ? answer.unit.id
+      : Predicate.hasProperty(answer, "unitId")
+        ? answer.unitId
+        : undefined;
+  return {
+    ...(isUnitId(unit) ? { unitId: unit } : {}),
+    ...(Predicate.hasProperty(answer, "buildId") && isBuildId(answer.buildId)
+      ? { buildId: answer.buildId }
+      : {}),
+  };
+};
 
-/** How `--wait` treats one command's operation. */
+/** How a command treats the operation it starts. */
 export interface Follow<A, E, R> {
   /** `stopped`: the command asked the operation to end, so ending short of `done` is success. */
   readonly until?: "done" | "stopped";
+  /** Whether the answer says nothing is left to wait for, whatever operation it names. */
+  readonly over?: (answer: A) => boolean;
+  /** IDs to name if the wait ends badly, beside those the answer names. */
+  readonly handles?: Handles;
+  /** Advice for the refusals of the request itself, by status. */
+  readonly hints?: Hints;
+  /** Advice for an operation that ended badly. */
+  readonly hint?: string;
+  /** Said once the node accepted it, before the wait: what a person needs before it ends. */
+  readonly accepted?: (answer: A) => Effect.Effect<void>;
   /** What to answer once it ended, for an answer that described the state before. */
   readonly reread?: (
     api: Client.V1,
@@ -411,40 +553,136 @@ export interface Follow<A, E, R> {
   ) => Effect.Effect<A, E, R>;
 }
 
-const followed = Effect.fn("Calls.followed")(function* <A, E, R>(
+/** An answer, and its operation as it ended: null when not waited on or when none ran. */
+interface Outcome<A> {
+  readonly answer: A;
+  readonly operation: Runtime.Operation | null;
+}
+
+/** What a command not waiting says of the operation it started. */
+export const startedLine = (operationId: Ids.OperationId) =>
+  `started ${operationId}; ${followUp(operationId)}`;
+
+const encodeOperation = Schema.encodeEffect(Schema.toCodecJson(Schema.NullOr(Runtime.Operation)));
+
+const asFields = Schema.decodeUnknownOption(Schema.Record(Schema.String, Schema.Unknown));
+
+/** An operation as `--json` shows it beside an answer. */
+export const operationWire = (operation: Runtime.Operation | null) =>
+  Effect.orDie(encodeOperation(operation));
+
+/**
+ * Prints what a command that starts an operation answers, in one shape waited on or not: the
+ * node's answer and, under `operation`, the operation as it ended (null when not waited on, or
+ * when none ran). `human` gets the same.
+ */
+export const outcome = <S extends Schema.Codec<unknown, unknown>>(
+  answer: S,
+  human: (
+    value: S["Type"],
+    operation: Runtime.Operation | null,
+    now: DateTime.Utc,
+  ) => ReadonlyArray<Render.Line>,
+) => {
+  const encode = Schema.encodeEffect(Schema.toCodecJson(answer));
+  return Effect.fn("Calls.outcome")(function* (given: Outcome<S["Type"]>) {
+    if (!(yield* Settings.Json)) {
+      const now = yield* DateTime.now;
+      for (const line of human(given.answer, given.operation, now)) yield* Render.out(line);
+      return;
+    }
+    const wire = yield* Effect.orDie(encode(given.answer));
+    const operation = yield* operationWire(given.operation);
+    return yield* Render.json(
+      Option.match(asFields(wire), {
+        onNone: () => ({ answer: wire, operation }),
+        onSome: (fields) => ({ ...fields, operation }),
+      }),
+    );
+  });
+};
+
+/** How often an answer is read again after its operation ended, before the one held is shown. */
+const REREADS = 3;
+
+/**
+ * Follows the operation `answer` names until it ends, unless `--no-wait`, which `Client.connect`
+ * already checked before anything was sent.
+ */
+export const followed = Effect.fn("Calls.followed")(function* <A, E = never, R = never>(
   api: Client.V1,
   answer: A,
-  follow: Follow<A, E, R>,
+  follow: Follow<A, E, R> = {},
 ) {
   const named = operationNamed(answer);
-  if (Option.isNone(named) || !(yield* waiting)) return answer;
-  const handles = handlesOf(answer);
+  if (Option.isNone(named) || follow.over?.(answer) === true || !(yield* waits)) {
+    const unfollowed: Outcome<A> = { answer, operation: null };
+    return unfollowed;
+  }
+  const handles = { ...handlesOf(answer), ...follow.handles };
+  if (follow.accepted !== undefined) yield* follow.accepted(answer);
   const operation = yield* operationEnd(api, named.value, handles);
-  yield* ended(operation, handles, follow.until === "stopped" ? STOPPED : DONE);
-  return follow.reread === undefined ? answer : yield* call(follow.reread(api, answer, operation));
+  yield* ended(operation, handles, follow.until === "stopped" ? STOPPED : DONE, follow.hint);
+  // Done is done: a read after it that keeps failing shows the answer already held.
+  const interval = yield* PollInterval;
+  const reread =
+    follow.reread === undefined
+      ? answer
+      : yield* follow.reread(api, answer, operation).pipe(
+          Effect.retry({ times: REREADS, schedule: Schedule.spaced(interval) }),
+          Effect.catch((error) =>
+            Effect.flatMap(refusalOf(error, {}), (refusal) =>
+              Effect.as(
+                Render.err(
+                  `note: ${named.value} is ${operation.state}, but reading the result again failed (${reasonOf(refusal)}); this is the answer from before it`,
+                ),
+                answer,
+              ),
+            ),
+          ),
+        );
+  const outcome: Outcome<A> = { answer: reread, operation };
+  return outcome;
 });
 
-/** Sends a request on a fresh connection and follows its operation with `--wait`. */
-export const send = <A, E, R, E2 = never, R2 = never>(
+/**
+ * Sends a request on a fresh connection and follows the operation it starts, unless `--no-wait`:
+ * decided before anything is sent. Every command that changes something goes through here, so
+ * one that starts an operation waits for it without asking.
+ */
+export const sendFollowed = <A, E, R, E2 = never, R2 = never>(
   request: (api: Client.V1) => Effect.Effect<A, E, R>,
   follow: Follow<A, E2, R2> = {},
 ) =>
   Effect.flatMap(Client.connect, (api) =>
-    Effect.flatMap(call(request(api)), (answer) => followed(api, answer, follow)),
+    Effect.flatMap(call(request(api), follow.hints), (answer) => followed(api, answer, follow)),
   );
+
+/** {@link sendFollowed}, for a command that prints only the answer. */
+export const send = <A, E, R, E2 = never, R2 = never>(
+  request: (api: Client.V1) => Effect.Effect<A, E, R>,
+  follow: Follow<A, E2, R2> = {},
+) => Effect.map(sendFollowed(request, follow), (outcome) => outcome.answer);
 
 /**
  * Sends `request` based on the revision given, or on the one `read` finds right before; refused as
  * stale, it exits 5 and is never retried.
  */
-export const revise = <A, E, R, E2, R2>(
+export const reviseFollowed = <A, E, R, E2, R2>(
   revision: Option.Option<number>,
   read: (api: Client.V1) => Effect.Effect<number, E2, R2>,
   request: (api: Client.V1, revision: number) => Effect.Effect<A, E, R>,
 ) =>
-  send((api) =>
+  sendFollowed((api) =>
     Effect.flatMap(
       Option.match(revision, { onNone: () => read(api), onSome: Effect.succeed }),
       (based) => request(api, based),
     ),
   );
+
+/** {@link reviseFollowed}, for a command that prints only the answer. */
+export const revise = <A, E, R, E2, R2>(
+  revision: Option.Option<number>,
+  read: (api: Client.V1) => Effect.Effect<number, E2, R2>,
+  request: (api: Client.V1, revision: number) => Effect.Effect<A, E, R>,
+) => Effect.map(reviseFollowed(revision, read, request), (outcome) => outcome.answer);

@@ -61,10 +61,21 @@ const strayId = (argv: ReadonlyArray<string>, invalid: Invalid) => {
   return ID_FLAGS.find(([flag, is]) => flags.has(flag) && argv.some(is))?.[0];
 };
 
+/** Commands a release took away, by their words, with what does it now. Only these are repeated. */
+const RETIRED: Readonly<Record<string, string>> = {
+  "alloco unit run":
+    "alloco unit run is gone: alloco unit runs UNIT lists the runs, alloco unit logs UNIT [RUN] prints one",
+};
+
 const meant = (suggestions: ReadonlyArray<string>) =>
   suggestions.length === 0 ? "" : ` (did you mean ${Arr.join(suggestions, " or ")}?)`;
 
 /** A word taken for a flag is named only when it is spelled as alloco spells its own. */
+/** Flags that went away, and what to do instead. */
+const RETIRED_FLAGS: Readonly<Record<string, string>> = {
+  wait: "--wait is gone: waiting is the default now (--no-wait returns once the node accepted the change)",
+};
+
 const unknownFlag = (
   command: string,
   error: CliError.UnrecognizedOption,
@@ -74,6 +85,8 @@ const unknownFlag = (
     return { problem: `unknown flag for ${command} (a value that starts with - goes after --)` };
   }
   const name = nameOf(error.option);
+  const retired = RETIRED_FLAGS[name];
+  if (retired !== undefined) return { problem: retired };
   return (invalid.helpDoc.args ?? []).some((arg) => arg.name === name)
     ? { problem: `${command} takes the ${name} as an argument, not as ${error.option}`, add: [] }
     : { problem: `${command} has no flag ${error.option}${meant(error.suggestions)}` };
@@ -121,10 +134,13 @@ const fixOf = (
         problem: `invalid ${error.kind === "flag" ? `--${error.option}` : `<${error.option}>`}: ${expected}`,
       };
     }
-    case "UnknownSubcommand":
-      return {
-        problem: `unknown command for ${Arr.join(error.parent ?? invalid.commandPath, " ")}${meant(error.suggestions)}`,
-      };
+    case "UnknownSubcommand": {
+      const parent = Arr.join(error.parent ?? invalid.commandPath, " ");
+      const moved = RETIRED[`${parent} ${error.subcommand}`];
+      return moved === undefined
+        ? { problem: `unknown command for ${parent}${meant(error.suggestions)}` }
+        : { problem: moved };
+    }
     case "DuplicateOption":
     case "UserError":
     case "ValidationError":

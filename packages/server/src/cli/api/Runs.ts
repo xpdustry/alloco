@@ -8,7 +8,6 @@ import * as Schema from "effect/Schema";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
-import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 
 const exitText = (run: Runtime.UnitRun) =>
@@ -38,18 +37,16 @@ const logLines = (logs: Runtime.RunLogs) => [
   ),
 ];
 
-const showRunLogs = Render.answer(Runtime.RunLogs, logLines);
-
 const UnitLogs = Schema.Struct({ runId: Schema.NullOr(Ids.RunId), ...Runtime.RunLogs.fields });
 
 const showUnitLogs = Render.answer(UnitLogs, (logs) =>
   logs.runId === null ? ["(this unit has not run yet)"] : logLines(logs),
 );
 
-const runList = Command.make(
-  "list",
+export const runsCommand = Command.make(
+  "runs",
   {
-    unit: Args.unitFlag,
+    unit: Args.unit,
     before: Args.flag("before", Ids.RunId, "Pagination cursor (run_...)").pipe(Flag.optional),
     limit: Args.limit,
   },
@@ -62,26 +59,11 @@ const runList = Command.make(
         }),
       showRuns,
     ),
-).pipe(Command.withDescription("List a unit's container runs and how each ended, newest first"));
-
-const runLogs = Command.make(
-  "logs",
-  {
-    run: Args.argument("run", Ids.RunId, "Run ID (run_...)"),
-    limit: Args.outputLimit("Newest lines to return"),
-  },
-  ({ run, limit }) =>
-    Calls.read(
-      (api) =>
-        Effect.flatMap(Parents.unitOf(api, run), (unitId) =>
-          api.runtime.readRunLogs({
-            params: { unitId, runId: run },
-            query: Args.some("limit", limit),
-          }),
-        ),
-      showRunLogs,
-    ),
-).pipe(Command.withDescription("Print one run's console output, as the console still keeps it"));
+).pipe(
+  Command.withDescription(
+    "List a unit's container runs and how each ended, newest first; alloco unit logs UNIT RUN prints one",
+  ),
+);
 
 /** `unit logs`: the place people look first. Without a run it reads the newest one that kept output. */
 export const logsCommand = Command.make(
@@ -149,13 +131,8 @@ export const logsCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Print a unit's console output from its newest run, or from RUN (same as `unit run logs`)",
+    "Print a unit's console output from its newest run, or from RUN (alloco unit runs UNIT lists them)",
   ),
-);
-
-export const runCommand = Command.make("run").pipe(
-  Command.withDescription("Inspect a unit's past and current container runs"),
-  Command.withSubcommands([runList, runLogs]),
 );
 
 const sampleLines = (sample: Runtime.MetricSample) =>

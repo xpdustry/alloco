@@ -28,10 +28,14 @@ export const Json = GlobalFlag.Setting("json")({
   ),
 });
 
-export const Wait = GlobalFlag.Setting("wait")({
-  flag: Flag.Boolean("wait").pipe(
+/**
+ * `--no-wait`: return once the node accepted what a command starts. Every command that starts an
+ * operation, or a server's start, stop or restart, waits for its end otherwise.
+ */
+export const NoWait = GlobalFlag.Setting("no-wait")({
+  flag: Flag.Boolean("no-wait").pipe(
     Flag.withDescription(
-      "Wait for the operation a command starts to end, or for a unit start, restart or stop to land",
+      "Return once the node accepted the change; without it, a command that starts an operation waits for its end",
     ),
     Flag.withDefault(false),
   ),
@@ -52,7 +56,7 @@ export const Timeout = GlobalFlag.Setting("timeout")({
   flag: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
     Flag.withDescription(
-      "Stop waiting after this long, such as 30s, 5m or 1h30m (implies --wait; what is waited on keeps going)",
+      "Stop waiting after this long, such as 30s, 5m or 1h30m; what is waited on keeps going",
     ),
     Flag.mapEffect(spanOf),
     Flag.optional,
@@ -74,4 +78,4 @@ export const Resolved = Context.Reference<Resolved | undefined>(
   },
 );
 
-export const all = [Server, Token, Json, Wait, Timeout] as const;
+export const all = [Server, Token, Json, NoWait, Timeout] as const;

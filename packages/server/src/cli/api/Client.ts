@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import * as Credentials from "./Credentials.ts";
+import { waits } from "./Waits.ts";
 
 export type V1 = HttpApiClient.ForApi<typeof Api>;
 
@@ -44,10 +45,12 @@ export const make = (connection: Credentials.Connection) =>
     transformClient: transformFor(connection),
   });
 
-export const connect = Effect.flatMap(Credentials.resolve, make);
+/** A client of the node; flags that contradict each other are refused before it sends anything. */
+export const connect = Effect.andThen(waits, Effect.flatMap(Credentials.resolve, make));
 
 /** The same connection as a plain client, for a request body the typed client would buffer. */
 export const connectRaw = Effect.gen(function* () {
+  yield* waits;
   const connection = yield* Credentials.resolve;
   const client = yield* HttpClient.HttpClient;
   return transformFor(connection)(client).pipe(

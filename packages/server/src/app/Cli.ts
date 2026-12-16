@@ -2,9 +2,11 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import { Command, Flag } from "effect/cli";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as EffectExit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
@@ -92,6 +94,25 @@ const refuse = Effect.fn("Cli.refuse")(function* (why: ReadonlyArray<string>) {
  * Forks the stdio MCP server as a child fiber because closing stdin ends the transport by
  * interrupting its fiber; routes logs to stderr so stdout carries only protocol frames.
  */
+/**
+ * Serves `server` until stdin closes, which interrupts it: exit 0. One that stops on its own exits
+ * 1 with its cause on stderr, reported here so nothing but protocol ever reaches stdout.
+ */
+export const served = <E, R>(server: Layer.Layer<never, E, R>) =>
+  Layer.launch(server).pipe(
+    Effect.forkChild,
+    Effect.flatMap(Fiber.await),
+    Effect.flatMap((exit) =>
+      EffectExit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
+        ? Effect.andThen(
+            Effect.logError("alloco mcp stopped", exit.cause),
+            Exit.CliExit.make({ code: Exit.EXIT.failed }),
+          )
+        : Effect.void,
+    ),
+    Effect.provideService(Logger.LogToStderr, true),
+  );
+
 const mcp = Command.make(
   "mcp",
   {
@@ -112,11 +133,9 @@ const mcp = Command.make(
       ),
       Effect.flatMap((connection) =>
         Effect.flatMap(Client.make(connection), (api) =>
-          McpServer.stdio(api, connection.server.origin).pipe(Layer.launch, Effect.forkChild),
+          served(McpServer.stdio(api, connection.server.origin)),
         ),
       ),
-      Effect.flatMap(Fiber.await),
-      Effect.asVoid,
       Effect.provideService(Logger.LogToStderr, true),
     ),
 ).pipe(

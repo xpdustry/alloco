@@ -279,9 +279,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/AccessBoundaries", (it) =
           );
           const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api, ORIGIN)));
           const unitTool = yield* kit.handle("alloco_unit_get", { unitId: first.id });
-          const historyTool = yield* kit.handle("alloco_history_list", {
-            scope: Access.unitScope(first.id),
-          });
+          const historyTool = yield* kit.handle("alloco_history_list", { unitId: first.id });
           const operationTool = yield* kit.handle("alloco_operation_get", { operationId });
           const mcp = [
             (yield* Stream.runCollect(unitTool)).map(({ encodedResult }) => encodedResult),

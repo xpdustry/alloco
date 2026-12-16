@@ -67,16 +67,16 @@ const buildLines = (build: Wire.Build) =>
   ]);
 
 const showBuild = Render.answer(Wire.BuildSnapshot, (snapshot) => buildLines(snapshot.build));
-const showCancelled = Render.answer(Wire.Build, buildLines);
 
-const showQueued = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
-  `started ${buildId} (${operationId}); stream logs with: alloco build log ${buildId} --follow`,
+const logHint = (buildId: Ids.BuildId) =>
+  `stream its log with: alloco build log ${buildId} --follow`;
+
+const showStarted = Calls.outcome(Wire.BuildAccepted, ({ operationId, buildId }, ended) => [
+  ended === null
+    ? `started ${buildId} (${operationId}); ${logHint(buildId)}`
+    : `built ${buildId} (${operationId})`,
 ]);
-const showBuilt = Render.answer(Wire.BuildAccepted, ({ operationId, buildId }) => [
-  `built ${buildId} (${operationId})`,
-]);
-const showStarted = (accepted: Wire.BuildAccepted) =>
-  Effect.flatMap(Calls.waiting, (waited) => (waited ? showBuilt : showQueued)(accepted));
+const showCancelled = Calls.outcome(Wire.Build, (build) => buildLines(build));
 
 const buildId = Args.argument("build", Ids.BuildId, "Build ID (bld_...)");
 
@@ -273,23 +273,31 @@ const buildCreate = Command.make(
   ({ project, repository, ref, context, dockerfile, integration, arg, secretArg, argsFrom }) =>
     Effect.gen(function* () {
       const args = yield* argsOf(arg, secretArg);
-      return yield* Calls.send((api) =>
-        api.builds.createBuild({
-          params: { projectId: project },
-          payload: {
-            repository,
-            ref,
-            ...Args.some("context", context),
-            ...Args.some("dockerfile", dockerfile),
-            ...Args.some("integrationId", integration),
-            ...Args.some("args", args),
-            ...Args.some("argsFrom", argsFrom),
-          },
-        }),
+      return yield* Calls.sendFollowed(
+        (api) =>
+          api.builds.createBuild({
+            params: { projectId: project },
+            payload: {
+              repository,
+              ref,
+              ...Args.some("context", context),
+              ...Args.some("dockerfile", dockerfile),
+              ...Args.some("integrationId", integration),
+              ...Args.some("args", args),
+              ...Args.some("argsFrom", argsFrom),
+            },
+          }),
+        {
+          // A build takes minutes: its ID comes first, for its log, or to pick it up again.
+          accepted: ({ buildId, operationId }) =>
+            Render.err(`building ${buildId} (${operationId}); ${logHint(buildId)}`),
+        },
       );
     }).pipe(Effect.flatMap(showStarted)),
 ).pipe(
-  Command.withDescription("Build an image from a Git repository Dockerfile (does not deploy)"),
+  Command.withDescription(
+    "Build an image from a Git repository Dockerfile, and wait until the image is stored; prints the build's ID on stderr first. Does not deploy",
+  ),
 );
 
 const showPage = Render.answer(Wire.BuildLog, (log) => [
@@ -384,12 +392,15 @@ const buildLog = Command.make(
 ).pipe(Command.withDescription("Show build logs (or stream live with --follow)"));
 
 const buildCancel = Command.make("cancel", { id: buildId }, ({ id }) =>
-  Calls.send((api) => api.builds.cancelBuild({ params: { buildId: id } }), {
+  Calls.sendFollowed((api) => api.builds.cancelBuild({ params: { buildId: id } }), {
     until: "stopped",
+    handles: { buildId: id },
+    // Its operation is the one that built it: long over, and pruned in time.
+    over: (build) => build.finishedAt !== null,
     reread: (api) =>
       Effect.map(api.builds.getBuild({ params: { buildId: id } }), (read) => read.build),
   }).pipe(Effect.flatMap(showCancelled)),
-).pipe(Command.withDescription("Cancel a running build"));
+).pipe(Command.withDescription("Cancel a running build, and wait until it stopped"));
 
 const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
   Render.fields([

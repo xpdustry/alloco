@@ -1,8 +1,9 @@
 /**
  * Power commands. The node answers a start as soon as it is admitted and goes on in the
- * background, so `--wait` reads the server until what was asked landed: the run it leads to is
- * ready, or no run is left at all. `--timeout` counts from before the action is sent, since a stop
- * or restart is answered only once it stopped.
+ * background, so the command reads the server until what was asked landed: the run it leads to is
+ * ready, or no run is left at all; `--no-wait` returns with the node's answer. `--timeout` counts
+ * from before the action is sent, since a stop or restart is answered only once it stopped. No
+ * operation runs: under --json, `operation` is always null.
  */
 import { type Catalog, type Ids, Runtime } from "@alloco/contract";
 import { Command } from "effect/cli";
@@ -31,13 +32,14 @@ interface Observed {
   readonly followed: Followed;
 }
 
-const showPower = Render.answer(Runtime.PowerActionResult, (result) => [
-  `${result.action}: ${result.unitId} is ${Render.orDash(result.state)}`,
-]);
-
-const showLanded = Render.answer(Runtime.PowerActionResult, (result) => [
-  `${result.action}: ${result.unitId} is ${Render.orDash(result.state)}${result.action === "stop" ? "" : ", ready"}`,
-]);
+const powerShown = (landed: boolean) =>
+  Calls.outcome(Runtime.PowerActionResult, (result) => [
+    `${result.action}: ${result.unitId} is ${Render.orDash(result.state)}${landed && result.action !== "stop" ? ", ready" : ""}`,
+  ]);
+const showPower = (result: Runtime.PowerActionResult) =>
+  powerShown(false)({ answer: result, operation: null });
+const showLanded = (result: Runtime.PowerActionResult) =>
+  powerShown(true)({ answer: result, operation: null });
 
 const endpointOf = (api: Client.V1, action: Runtime.PowerAction) =>
   ({
@@ -142,10 +144,15 @@ const landed = Effect.fn("Power.landed")(function* (
   });
   const last = yield* Calls.watched(reading, {
     settled: (read) => standing(action, read) !== "pending",
-    waitingFor: `Waiting for ${unitId} to ${GOAL[action]}…`,
+    waitingFor: () =>
+      `Waiting for ${unitId} to ${GOAL[action]}; Ctrl-C stops waiting, not the ${action}.`,
     keepsGoing: `the ${action} of ${unitId} keeps going`,
     followUp,
-    timedOut: (read) => timedOut(unitId, action, read?.unit ?? null),
+    // The node took the action: a wait that breaks off says so, as for an operation.
+    accepted: {
+      handles: { unitId, action },
+      stateOf: (read) => read?.unit.observedState ?? null,
+    },
   });
   const { unit } = last;
   const where = standing(action, last);

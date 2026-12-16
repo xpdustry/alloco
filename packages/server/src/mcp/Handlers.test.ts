@@ -766,6 +766,40 @@ describe("mcp/Handlers", () => {
     }),
   );
 
+  it.effect("takes a list's place as the IDs every other tool takes, never a scope string", () =>
+    Effect.gen(function* () {
+      const page = { cursor: "boot1:7", operations: [], nextBefore: null };
+      const history = { cursor: "boot1:7", entries: [], nextBefore: null };
+      const node = over({
+        [`GET /v1/operations?scope=project%3A${PROJECT}`]: [200, page],
+        "GET /v1/operations?scope=node": [200, page],
+        "GET /v1/operations": [200, page],
+        [`GET /v1/history?scope=unit%3A${UNIT}`]: [200, history],
+        [`GET /v1/history?scope=org%3A${ORG}`]: [200, history],
+      });
+      yield* node.handle("alloco_operations_list", { projectId: PROJECT });
+      yield* node.handle("alloco_operations_list", { node: true });
+      yield* node.handle("alloco_operations_list", {});
+      yield* node.handle("alloco_history_list", { unitId: UNIT });
+      yield* node.handle("alloco_history_list", { orgId: ORG });
+      assert.deepStrictEqual(
+        node.sent.map((one) => one.route),
+        [
+          `GET /v1/operations?scope=project%3A${PROJECT}`,
+          "GET /v1/operations?scope=node",
+          "GET /v1/operations",
+          `GET /v1/history?scope=unit%3A${UNIT}`,
+          `GET /v1/history?scope=org%3A${ORG}`,
+        ],
+      );
+      const none = yield* node.refused("alloco_history_list", {});
+      assert.include(none.title, "exactly one of `orgId`, `projectId`, `unitId` or `node`");
+      const two = yield* node.refused("alloco_operations_list", { unitId: UNIT, node: true });
+      assert.include(two.title, "at most one of");
+      assert.strictEqual(node.sent.length, 5, "a refused place asks the node nothing");
+    }),
+  );
+
   describe("boundaries", () => {
     it.effect("never returns a secret value, whatever the node answers", () =>
       Effect.gen(function* () {
@@ -908,6 +942,12 @@ describe("mcp/Handlers", () => {
           ],
         });
         const [listed] = yield* node.handle("alloco_recipes_list", {});
+        yield* node.handle("alloco_recipes_list", { orgId: ORG }).pipe(Effect.ignore);
+        assert.include(
+          node.sent.map((one) => one.route),
+          `GET /v1/recipes?organisationId=${ORG}`,
+          "the organisation is orgId here as in every other tool",
+        );
         const summaries = yield* encodeJson(listed);
         assert.notInclude(summaries, "steps");
         assert.nestedPropertyVal(listed, "recipes[0].latestRevision.id", REVISION);
@@ -1573,7 +1613,7 @@ describe("mcp/Handlers", () => {
         const [open] = yield* node.handle("alloco_alerts_list", {});
         assert.deepNestedInclude(open, { "alerts[0].id": ALERT, nextBefore: null });
         yield* node.handle("alloco_alerts_list", {
-          scope: `unit:${UNIT}`,
+          unitId: UNIT,
           state: "resolved",
           before: ALERT,
           limit: 5,
