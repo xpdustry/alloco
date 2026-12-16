@@ -220,6 +220,7 @@ jobs:
         image: [alloco, gateway]
     env:
       BUILD_IMAGE: ${{ needs.plan.outputs[format('image_{0}', matrix.image)] }}
+      DOCKERHUB_LOGIN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - name: Checkout
         if: env.BUILD_IMAGE == 'true'
@@ -250,6 +251,14 @@ jobs:
           [ -n "$version" ]
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # Hosted runners come signed in to Docker Hub as a shared account that can get locked out.
+      - name: Log in to Docker Hub
+        if: env.BUILD_IMAGE == 'true' && env.DOCKERHUB_LOGIN == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
       - name: Setup Buildx
         if: env.BUILD_IMAGE == 'true'
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -276,6 +285,8 @@ jobs:
     if: needs.plan.outputs.docker == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      DOCKERHUB_LOGIN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -291,6 +302,14 @@ jobs:
           test "$(docker info --format '{{.LiveRestoreEnabled}}')" = false
           running=$(docker ps -q)
           test -z "$running"
+
+      # Hosted runners come signed in to Docker Hub as a shared account that can get locked out.
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_LOGIN == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Overlap the nested engine build with setup. The harness verifies the build again.
       - name: Warm Docker-in-Docker
