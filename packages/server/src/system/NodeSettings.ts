@@ -1,0 +1,481 @@
+/**
+ * How the node runs, as admins set it in the app: `installation.node_settings_json`, with the OTLP
+ * headers sealed in their own column. The log level, backups kept and node name apply live; the
+ * OTLP exporter and the gateway's limits only at the next boot, which `pendingRestart` tracks.
+ *
+ * These were env in `launch.json` once. The first boot that finds no settings stored imports
+ * them from there; from then on the env is ignored, with a warning naming what to remove.
+ */
+import { Ids, System as Wire } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import type * as LogLevel from "effect/LogLevel";
+import * as Option from "effect/Option";
+import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
+import * as Result from "effect/Result";
+import * as Schema from "effect/Schema";
+import { SqlClient, type SqlError } from "effect/sql";
+
+import * as GatewayLimits from "#gateway/Limits.ts";
+import * as Logger from "#observability/Logger.ts";
+import * as Telemetry from "#observability/Telemetry.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import { Conflict, Invalid } from "#store/Errors.ts";
+import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
+import { Secrets } from "#store/Secrets.ts";
+
+const BOUNDS = Wire.NODE_SETTINGS_BOUNDS;
+const DEFAULTS = Wire.DEFAULT_NODE_SETTINGS;
+
+/** The env each setting was read from before it moved into the app. */
+export const MOVED_ENV = {
+  logLevel: "ALLOCO_LOG_LEVEL",
+  keepSystemBackups: "ALLOCO_SYSTEM_BACKUPS_KEEP",
+  nodeName: "ALLOCO_NODE_NAME",
+  otlpEndpoint: "ALLOCO_OTLP_ENDPOINT",
+  otlpHeaders: "ALLOCO_OTLP_HEADERS",
+  gatewayCpuMillis: GatewayLimits.CPU_MILLIS.variable,
+  gatewayMemoryMib: GatewayLimits.MEMORY_MIB.variable,
+} as const;
+
+type Name = keyof typeof MOVED_ENV;
+
+const Level = Wire.NodeLogLevel;
+
+/** `node_settings_json`; a key a later release adds reads as its default here. */
+const Stored = Schema.Struct({
+  logLevel: Level,
+  keepSystemBackups: Schema.Int,
+  nodeName: Schema.NullOr(Schema.String),
+  otlpEndpoint: Schema.NullOr(Schema.String),
+  gatewayCpuMillis: Schema.Int,
+  gatewayMemoryMib: Schema.Int,
+});
+export type Stored = typeof Stored.Type;
+
+/** The settings that apply on restart: `node_applied_json` keeps those a boot took on. */
+const Applied = Schema.Struct({
+  otlpEndpoint: Schema.NullOr(Schema.String),
+  otlpHeaders: Schema.NullOr(Ids.SecretVersionId),
+  gatewayCpuMillis: Schema.Int,
+  gatewayMemoryMib: Schema.Int,
+});
+export type Applied = typeof Applied.Type;
+
+export interface Settings extends Stored {
+  readonly otlpHeaders: Ids.SecretVersionId | null;
+}
+
+export const DEFAULT_STORED: Stored = {
+  logLevel: DEFAULTS.logLevel,
+  keepSystemBackups: DEFAULTS.keepSystemBackups,
+  nodeName: null,
+  otlpEndpoint: null,
+  gatewayCpuMillis: DEFAULTS.gatewayCpuMillis,
+  gatewayMemoryMib: DEFAULTS.gatewayMemoryMib,
+};
+
+const RESTART_KEYS: ReadonlyArray<Wire.NodeRestartSetting> = [
+  "otlpEndpoint",
+  "otlpHeaders",
+  "gatewayCpuMillis",
+  "gatewayMemoryMib",
+];
+
+const LOG_LEVELS: Readonly<Record<Wire.NodeLogLevel, LogLevel.LogLevel>> = {
+  trace: "Trace",
+  debug: "Debug",
+  info: "Info",
+  warn: "Warn",
+  error: "Error",
+};
+
+export const logLevelOf = (level: Wire.NodeLogLevel) => LOG_LEVELS[level];
+
+export const appliedOf = (settings: Settings): Applied => ({
+  otlpEndpoint: settings.otlpEndpoint,
+  otlpHeaders: settings.otlpHeaders,
+  gatewayCpuMillis: settings.gatewayCpuMillis,
+  gatewayMemoryMib: settings.gatewayMemoryMib,
+});
+
+/** The settings that apply on restart and differ between what a boot runs with and `settings`. */
+export const pendingOf = (boot: Applied, settings: Settings): Array<Wire.NodeRestartSetting> =>
+  Arr.filter(RESTART_KEYS, (key) => boot[key] !== appliedOf(settings)[key]);
+
+const isControl = (text: string) => {
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+};
+
+const within = (name: "keepSystemBackups" | "gatewayCpuMillis" | "gatewayMemoryMib") => {
+  const { minimum, maximum } = BOUNDS[name];
+  return (value: number) =>
+    Number.isInteger(value) && value >= minimum && value <= maximum
+      ? undefined
+      : `is not a whole number from ${minimum} to ${maximum}`;
+};
+
+/** Why each value would not do, never quoting it: endpoints and headers may hold credentials. */
+const PROBLEMS = {
+  nodeName: (text: string) => {
+    if (text.trim() === "") return "cannot be blank: send null for the host's name";
+    if (text.trim().length > BOUNDS.nodeName.maxLength) {
+      return `is longer than ${BOUNDS.nodeName.maxLength} characters`;
+    }
+    return isControl(text) ? "holds a control character" : undefined;
+  },
+  otlpEndpoint: (text: string) =>
+    text.length > BOUNDS.otlpEndpoint.maxLength
+      ? `is longer than ${BOUNDS.otlpEndpoint.maxLength} characters`
+      : Telemetry.endpointProblem(text),
+  otlpHeaders: (text: string) =>
+    text.length > BOUNDS.otlpHeaders.maxLength
+      ? `is longer than ${BOUNDS.otlpHeaders.maxLength} characters`
+      : Result.match(Telemetry.parseHeadersStrictly(text), {
+          onFailure: (reason) => reason,
+          onSuccess: () => undefined,
+        }),
+  keepSystemBackups: within("keepSystemBackups"),
+  gatewayCpuMillis: within("gatewayCpuMillis"),
+  gatewayMemoryMib: within("gatewayMemoryMib"),
+};
+
+const invalid = (name: Name, problem: string) =>
+  Invalid.make({
+    code: "invalid_node_settings",
+    detail: `${name} ${problem}.`,
+    pointer: `/${name}`,
+  });
+
+/** What `launch.json` held: each moved setting it set and could be read, and why the others not. */
+export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
+  const given = Arr.filter(
+    Object.entries(MOVED_ENV) as ReadonlyArray<readonly [Name, string]>,
+    ([, variable]) => (env[variable] ?? "").trim() !== "",
+  );
+  const stored: { -readonly [K in keyof Stored]: Stored[K] } = { ...DEFAULT_STORED };
+  let headers: string | undefined;
+  const refused: Array<string> = [];
+  for (const [name, variable] of given) {
+    const text = (env[variable] ?? "").trim();
+    const problem = ((): string | undefined => {
+      switch (name) {
+        case "logLevel": {
+          const level = text.toLowerCase() === "warning" ? "warn" : text.toLowerCase();
+          if (!Schema.is(Level)(level)) return "is not one of trace, debug, info, warn or error";
+          stored.logLevel = level;
+          return undefined;
+        }
+        case "nodeName": {
+          const problem = PROBLEMS.nodeName(text);
+          if (problem === undefined) stored.nodeName = text;
+          return problem;
+        }
+        case "otlpEndpoint": {
+          const problem = PROBLEMS.otlpEndpoint(text);
+          if (problem === undefined) stored.otlpEndpoint = text;
+          return problem;
+        }
+        case "otlpHeaders": {
+          const problem = PROBLEMS.otlpHeaders(text);
+          if (problem === undefined) headers = text;
+          return problem;
+        }
+        case "keepSystemBackups":
+        case "gatewayCpuMillis":
+        case "gatewayMemoryMib": {
+          const value = /^\d+$/u.test(text) ? Number(text) : Number.NaN;
+          const problem = PROBLEMS[name](value);
+          if (problem === undefined) stored[name] = value;
+          return problem;
+        }
+      }
+    })();
+    if (problem !== undefined) refused.push(`${variable} ${problem}`);
+  }
+  return {
+    variables: Arr.map(given, ([, variable]) => variable),
+    stored,
+    headers,
+    refused,
+  };
+};
+
+const Row = Schema.Struct({
+  settings: Schema.NullOr(Schema.String),
+  applied: Schema.NullOr(Schema.String),
+  headers: Schema.NullOr(Ids.SecretVersionId),
+  revision: Schema.Int,
+});
+
+const readRow = SqlClient.SqlClient.use((sql) =>
+  sql`
+    SELECT node_settings_json AS settings, node_applied_json AS applied,
+      otlp_headers_secret_version_id AS headers, node_settings_revision AS revision
+    FROM installation WHERE singleton = 1
+  `.pipe(Rows.one(Row)),
+);
+
+const decodeStored = Schema.decodeUnknownOption(Stored);
+const decodeApplied = Schema.decodeUnknownOption(Schema.fromJsonString(Applied));
+const encodeStored = Schema.encodeEffect(Schema.fromJsonString(Stored));
+const encodeApplied = Schema.encodeEffect(Schema.fromJsonString(Applied));
+
+const parseJson = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return {};
+  }
+};
+
+/** Stored settings over the defaults, so a key this release does not know or lacks never stops a boot. */
+const storedOf = (text: string | null): Stored => {
+  const parsed = text === null ? {} : parseJson(text);
+  const found = typeof parsed === "object" && parsed !== null ? parsed : {};
+  return Option.getOrElse(decodeStored({ ...DEFAULT_STORED, ...found }), () => DEFAULT_STORED);
+};
+
+const settingsOf = (row: typeof Row.Type): Settings => ({
+  ...storedOf(row.settings),
+  otlpHeaders: row.headers,
+});
+
+const KEYS: ReadonlyArray<Name> = Object.keys(MOVED_ENV) as ReadonlyArray<Name>;
+
+interface Shape {
+  /** The settings that apply on restart as this boot took them on. */
+  readonly boot: Applied;
+  /** The saved settings, as of the last commit. */
+  readonly current: Effect.Effect<Settings>;
+  readonly keepSystemBackups: Effect.Effect<number>;
+  /** The node's name, or the host's while none is set. */
+  readonly nodeName: Effect.Effect<string>;
+  /** The OTLP headers this boot exports with, opened from their sealed copy. */
+  readonly bootHeaders: Effect.Effect<Option.Option<Redacted.Redacted<Telemetry.Headers>>>;
+  /** The settings as the API shows them, inside a read; `restart` is the caller's. */
+  readonly read: Effect.Effect<
+    Omit<Wire.NodeSettings, "restart">,
+    SqlError.SqlError,
+    SqlClient.SqlClient
+  >;
+  /**
+   * Saves `edit` on `revision` inside the caller's commit: the result, the names of the settings
+   * it changed, and the in-memory update that applies the live ones once the commit lands.
+   */
+  readonly write: (
+    edit: Wire.NodeSettingsUpdate,
+    now: number,
+  ) => Effect.Effect<
+    {
+      readonly result: Omit<Wire.NodeSettings, "restart">;
+      readonly changed: ReadonlyArray<Name>;
+      readonly hotUpdates: ReadonlyArray<Effect.Effect<void>>;
+    },
+    Conflict | Invalid | SqlError.SqlError,
+    SqlClient.SqlClient
+  >;
+}
+
+export class NodeSettings extends Context.Service<NodeSettings, Shape>()(
+  "alloco/system/NodeSettings",
+) {}
+
+export interface Options {
+  /** The node's own env: where the settings were read from before they moved here. */
+  readonly env: Readonly<Record<string, string | undefined>>;
+  /** The default node name. */
+  readonly hostName: string;
+  /** This boot is the previous node an update or restart rolled back to. */
+  readonly previous?: boolean | undefined;
+}
+
+const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
+  const readDb = yield* ReadDb;
+  const commits = yield* CommitCoordinator;
+  const secrets = yield* Secrets;
+  // Absent where the node's log level does not change, as in tests.
+  const level = Option.getOrElse(yield* Effect.serviceOption(Logger.LiveLevel), () =>
+    Logger.LiveLevel.of({ get: () => "Info", set: () => Effect.void }),
+  );
+  const logger = yield* Logger.Logger;
+
+  const found = yield* readDb.read(readRow);
+  const imported = importOf(options.env);
+  if (found.settings === null) {
+    const json = yield* Effect.orDie(encodeStored(imported.stored));
+    yield* commits.commit(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const headers =
+          imported.headers === undefined
+            ? null
+            : yield* secrets.createVersion({
+                scope: "node",
+                keyName: "otlp:headers",
+                plaintext: Redacted.make(imported.headers),
+              });
+        yield* sql`
+          UPDATE installation
+          SET node_settings_json = ${json}, otlp_headers_secret_version_id = ${headers}
+          WHERE singleton = 1 AND node_settings_json IS NULL
+        `;
+        return { result: undefined };
+      }),
+    );
+  }
+  if (imported.variables.length > 0) {
+    const imports = found.settings === null;
+    yield* logger.emit(
+      "node.settings.env_ignored",
+      {
+        remove: imported.variables.join(", "),
+        detail: imports
+          ? "These settings moved into the app and were imported once; remove them from launch.json. Change them in Node › System, with `alloco system settings set` or alloco_system_settings_set."
+          : "These settings moved into the app; remove them from launch.json. Change them in Node › System, with `alloco system settings set` or alloco_system_settings_set.",
+        ...(imports && imported.refused.length > 0
+          ? { notImported: imported.refused.join("; ") }
+          : {}),
+      },
+      "warn",
+    );
+  }
+
+  const row = yield* readDb.read(readRow);
+  const settings = settingsOf(row);
+  const lastApplied = row.applied === null ? Option.none() : decodeApplied(row.applied);
+  // A rolled-back node keeps what it ran with, not settings saved since that it may have failed on.
+  const boot =
+    options.previous === true && Option.isSome(lastApplied)
+      ? lastApplied.value
+      : appliedOf(settings);
+  const bootJson = yield* Effect.orDie(encodeApplied(boot));
+  if (row.applied !== bootJson) {
+    yield* commits.commit(
+      SqlClient.SqlClient.use((sql) =>
+        sql`UPDATE installation SET node_applied_json = ${bootJson} WHERE singleton = 1`.pipe(
+          Effect.as({ result: undefined }),
+        ),
+      ),
+    );
+  }
+  const live = yield* Ref.make(settings);
+  yield* level.set(logLevelOf(settings.logLevel));
+
+  const viewOf = (saved: Settings, revision: number): Omit<Wire.NodeSettings, "restart"> => ({
+    logLevel: saved.logLevel,
+    keepSystemBackups: saved.keepSystemBackups,
+    nodeName: saved.nodeName,
+    hostName: options.hostName,
+    otlpEndpoint: saved.otlpEndpoint,
+    hasOtlpHeaders: saved.otlpHeaders !== null,
+    gatewayCpuMillis: saved.gatewayCpuMillis,
+    gatewayMemoryMib: saved.gatewayMemoryMib,
+    pendingRestart: pendingOf(boot, saved),
+    revision,
+  });
+
+  const read: Shape["read"] = Effect.map(readRow, (found) =>
+    viewOf(settingsOf(found), found.revision),
+  );
+
+  const write: Shape["write"] = Effect.fn("NodeSettings.write")(function* (edit, now) {
+    const sql = yield* SqlClient.SqlClient;
+    const current = yield* readRow;
+    if (current.revision !== edit.revision) {
+      return yield* Conflict.make({
+        code: "stale_revision",
+        detail: `The node settings changed since revision ${edit.revision}. Reload and retry.`,
+      });
+    }
+    const { revision: _, ...given } = edit;
+    for (const name of ["nodeName", "otlpEndpoint", "otlpHeaders"] as const) {
+      const text = given[name];
+      const problem = typeof text === "string" ? PROBLEMS[name](text) : undefined;
+      if (problem !== undefined) return yield* invalid(name, problem);
+    }
+    for (const name of ["keepSystemBackups", "gatewayCpuMillis", "gatewayMemoryMib"] as const) {
+      const value = given[name];
+      const problem = value === undefined ? undefined : PROBLEMS[name](value);
+      if (problem !== undefined) return yield* invalid(name, problem);
+    }
+    const before = settingsOf(current);
+    const stored: Stored = {
+      logLevel: given.logLevel ?? before.logLevel,
+      keepSystemBackups: given.keepSystemBackups ?? before.keepSystemBackups,
+      nodeName: given.nodeName === undefined ? before.nodeName : (given.nodeName?.trim() ?? null),
+      otlpEndpoint: given.otlpEndpoint === undefined ? before.otlpEndpoint : given.otlpEndpoint,
+      gatewayCpuMillis: given.gatewayCpuMillis ?? before.gatewayCpuMillis,
+      gatewayMemoryMib: given.gatewayMemoryMib ?? before.gatewayMemoryMib,
+    };
+    const headers =
+      given.otlpHeaders === undefined
+        ? before.otlpHeaders
+        : given.otlpHeaders === null
+          ? null
+          : yield* secrets.createVersion({
+              scope: "node",
+              keyName: "otlp:headers",
+              plaintext: Redacted.make(given.otlpHeaders),
+            });
+    const saved: Settings = { ...stored, otlpHeaders: headers };
+    const changed = Arr.filter(KEYS, (key) =>
+      key === "otlpHeaders" ? given.otlpHeaders !== undefined : before[key] !== saved[key],
+    );
+    const json = yield* Effect.orDie(encodeStored(stored));
+    yield* sql`
+      UPDATE installation
+      SET node_settings_json = ${json}, otlp_headers_secret_version_id = ${headers},
+        node_settings_revision = node_settings_revision + 1, updated_at = ${now}
+      WHERE singleton = 1
+    `;
+    return {
+      result: viewOf(saved, current.revision + 1),
+      changed,
+      hotUpdates: [Ref.set(live, saved), level.set(logLevelOf(saved.logLevel))],
+    };
+  });
+
+  const bootHeaders: Shape["bootHeaders"] =
+    boot.otlpHeaders === null
+      ? Effect.succeedNone
+      : secrets.decryptVersion(boot.otlpHeaders).pipe(
+          Effect.map((text) =>
+            Result.match(Telemetry.parseHeadersStrictly(Redacted.value(text)), {
+              onFailure: () => Option.none<Redacted.Redacted<Telemetry.Headers>>(),
+              onSuccess: (headers) => Option.some(Redacted.make(headers)),
+            }),
+          ),
+          Effect.catch((error) =>
+            Effect.as(
+              Effect.logWarning("node.settings.otlp_headers_unreadable").pipe(
+                Effect.annotateLogs({ reason: error._tag }),
+              ),
+              Option.none(),
+            ),
+          ),
+        );
+
+  return NodeSettings.of({
+    boot,
+    current: Ref.get(live),
+    keepSystemBackups: Effect.map(Ref.get(live), (saved) => saved.keepSystemBackups),
+    nodeName: Effect.map(Ref.get(live), (saved) => saved.nodeName ?? options.hostName),
+    bootHeaders,
+    read,
+    write,
+  });
+});
+
+export const layer = (options: Options) => Layer.effect(NodeSettings, make(options));
+
+/** A node whose launch.json set none of them, as tests and the fake node run. */
+export const defaults = layer({ env: {}, hostName: "alloco" });

@@ -1,9 +1,13 @@
 /**
- * One-click updates from Node › System. The node checks its release feed, then starts the offline
+ * One-click updates and restarts from Node › System. The node checks its release feed, then starts the offline
  * updater (`alloco update run`, `Updater.ts`) from the new release's image in a sibling container
  * (`alloco-updater`): the updater stops and replaces this very container, so it never runs in the
  * node process. The sibling gets only what `alloco update run` needs, as `install.sh` prints it:
  * host networking, `/data`, and the Docker socket's directory, all taken from `launch.json`.
+ *
+ * A restart is the same swap to the image the node already runs (`alloco update run --restart`):
+ * it never leans on the container's restart policy, which the operator may have changed, and it
+ * rolls back like an update when the restarted node does not stay ready.
  */
 import { FileMode, Ids, type System as Wire, VERSION } from "@alloco/contract";
 import * as Clock from "effect/Clock";
@@ -68,6 +72,12 @@ interface Shape {
     principal: Principal,
     input?: Wire.SystemUpdateStart,
   ) => Effect.Effect<Wire.SystemUpdateStarted, RunFailure | Conflict | OperationBusy | Failure>;
+  /** Whether this node can restart itself, and why not; callers authorize the read. */
+  readonly restartable: Effect.Effect<Wire.NodeRestart>;
+  /** Starts the updater recreating the node with its current image, like `start` does an update. */
+  readonly restart: (
+    principal: Principal,
+  ) => Effect.Effect<Wire.SystemRestartStarted, RunFailure | Conflict | OperationBusy | Failure>;
 }
 
 export class SelfUpdate extends Context.Service<SelfUpdate, Shape>()("alloco/system/SelfUpdate") {}
@@ -78,11 +88,24 @@ interface Checked extends Releases.Release {
 
 const decodeSettings = Schema.decodeUnknownEffect(UpdateRecord.LaunchSettingsJson);
 
+/** What the updater does: an update to the release in its manifest, or a restart onto `target`. */
+export type UpdaterTask =
+  | { readonly kind: "update" }
+  | {
+      readonly kind: "restart";
+      readonly target: {
+        readonly image: string;
+        readonly version: string;
+        readonly digest: string;
+      };
+    };
+
 /** The sibling container that runs `alloco update run` from `image`, built solely from `launch.json`. */
 export const updaterSpec = (
   settings: UpdateRecord.LaunchSettings,
   image: SelfSpec["image"],
   updateId: string,
+  task: UpdaterTask = { kind: "update" },
 ): SelfSpec | string => {
   const mounts = updaterMounts(settings);
   if (typeof mounts === "string") return mounts;
@@ -99,8 +122,17 @@ export const updaterSpec = (
       "alloco",
       "update",
       "run",
-      "--manifest",
-      `${DATA_MOUNT}/${MANIFEST_FILE}`,
+      ...(task.kind === "update"
+        ? ["--manifest", `${DATA_MOUNT}/${MANIFEST_FILE}`]
+        : [
+            "--restart",
+            "--target-image",
+            task.target.image,
+            "--target-version",
+            task.target.version,
+            "--target-digest",
+            task.target.digest,
+          ]),
       "--data-dir",
       DATA_MOUNT,
       "--container",
@@ -111,11 +143,15 @@ export const updaterSpec = (
   };
 };
 
-const UNMANAGED =
-  "This node was not installed with install.sh (no launch.json), so it cannot update itself.";
+type Verb = "update" | "restart";
+
+const unmanaged = (verb: Verb) =>
+  `This node was not installed with install.sh (no launch.json), so it cannot ${verb} itself.`;
+const UNMANAGED = unmanaged("update");
 
 const recordOf = (record: UpdateRecord.UpdateRecord): Wire.SystemUpdateRecord => ({
   updateId: record.updateId,
+  kind: record.kind ?? "update",
   stage: record.stage,
   targetVersion: record.to.version,
   failure: record.failure,
@@ -144,22 +180,24 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const engineDown = (error: { readonly message: string }) =>
     UpdaterUnavailable.make({ detail: `Docker refused: ${error.message}`, cause: error });
 
-  /** `launch.json`, or why this node cannot update itself. */
-  const launch = Effect.gen(function* () {
-    if (dataDir === undefined) return UNMANAGED;
-    const found = yield* host.readFile(dataDir, LAUNCH_FILE, { maxBytes: MAX_LAUNCH_BYTES }).pipe(
-      Effect.map(Option.map((read) => new TextDecoder().decode(read.content))),
-      Effect.orElseSucceed(() => Option.some("")),
-    );
-    if (Option.isNone(found)) return UNMANAGED;
-    const settings = yield* decodeSettings(found.value).pipe(Effect.option);
-    if (Option.isNone(settings)) {
-      return "launch.json is unreadable, so this node cannot update itself.";
-    }
-    const mounts = updaterMounts(settings.value);
-    if (typeof mounts === "string") return `${mounts}, so this node cannot update itself.`;
-    return settings.value;
-  });
+  /** `launch.json`, or why this node cannot update or restart itself. */
+  const launchFor = (verb: Verb) =>
+    Effect.gen(function* () {
+      if (dataDir === undefined) return unmanaged(verb);
+      const found = yield* host.readFile(dataDir, LAUNCH_FILE, { maxBytes: MAX_LAUNCH_BYTES }).pipe(
+        Effect.map(Option.map((read) => new TextDecoder().decode(read.content))),
+        Effect.orElseSucceed(() => Option.some("")),
+      );
+      if (Option.isNone(found)) return unmanaged(verb);
+      const settings = yield* decodeSettings(found.value).pipe(Effect.option);
+      if (Option.isNone(settings)) {
+        return `launch.json is unreadable, so this node cannot ${verb} itself.`;
+      }
+      const mounts = updaterMounts(settings.value);
+      if (typeof mounts === "string") return `${mounts}, so this node cannot ${verb} itself.`;
+      return settings.value;
+    });
+  const launch = launchFor("update");
 
   const updater = containers.inspect(UPDATER_NAME).pipe(Effect.mapError(engineDown));
 
@@ -295,12 +333,8 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     yield* containers.remove(found.value.id).pipe(Effect.mapError(engineDown));
   });
 
-  const prepareUpdater = Effect.fn("SelfUpdate.prepareUpdater")(function* (
-    dir: string,
-    settings: UpdateRecord.LaunchSettings,
-    release: Releases.Release,
-  ) {
-    yield* refuseRunning;
+  /** Refuses while the node is busy: the updater stops it, and would wait on them anyway. */
+  const refuseBusy = Effect.gen(function* () {
     const busy = yield* readDb.read(unfinishedOperations);
     if (busy.length > 0) {
       return yield* OperationBusy.make({
@@ -308,6 +342,15 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
         operations: busy.map((operation) => operation.id),
       });
     }
+  });
+
+  const prepareUpdater = Effect.fn("SelfUpdate.prepareUpdater")(function* (
+    dir: string,
+    settings: UpdateRecord.LaunchSettings,
+    release: Releases.Release,
+  ) {
+    yield* refuseRunning;
+    yield* refuseBusy;
     const image = yield* releaseImage(release);
     const updateId = yield* Ids.unprefixed();
     const spec = updaterSpec(settings, image.id, updateId);
@@ -396,7 +439,95 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     );
   });
 
-  return SelfUpdate.of({ status, check, start });
+  /**
+   * The image the node container runs, as the updater pins it: by the digest it was installed by
+   * when the image still carries it, else by its ID.
+   */
+  const runningImage = Effect.fn("SelfUpdate.runningImage")(function* (
+    settings: UpdateRecord.LaunchSettings,
+  ) {
+    const node = yield* containers.inspect(settings.name).pipe(Effect.mapError(engineDown));
+    if (Option.isNone(node) || !node.value.running) {
+      return yield* conflict("update_unsupported")(
+        `Container ${settings.name} is not running, so the updater cannot replace it.`,
+      );
+    }
+    const image = yield* containers.inspectImage(node.value.imageId).pipe(
+      Effect.mapError(engineDown),
+      Effect.flatMap(
+        Option.match({
+          onNone: () =>
+            Effect.fail(
+              UpdaterUnavailable.make({
+                detail: `The image ${node.value.imageId} the node runs is gone from Docker.`,
+              }),
+            ),
+          onSome: Effect.succeed,
+        }),
+      ),
+    );
+    const claimed = node.value.env["ALLOCO_IMAGE_DIGEST"] ?? running.digest;
+    const pinned =
+      claimed !== undefined &&
+      (image.id === claimed || image.repoDigests.some((ref) => ref.endsWith(`@${claimed}`)));
+    return { id: image.id, digest: pinned ? claimed : image.id };
+  });
+
+  const restartable: Shape["restartable"] = Effect.gen(function* () {
+    const settings = yield* launchFor("restart");
+    return typeof settings === "string"
+      ? { supported: false, unsupportedReason: settings }
+      : { supported: true, unsupportedReason: null };
+  });
+
+  const restart: Shape["restart"] = Effect.fn("SelfUpdate.restart")(function* (principal) {
+    return yield* starting.withPermit(
+      Effect.gen(function* () {
+        const proof = yield* authorizer.authorize(principal, "system.update", {});
+        const settings = yield* launchFor("restart");
+        if (typeof settings === "string" || dataDir === undefined) {
+          return yield* conflict("update_unsupported")(
+            typeof settings === "string" ? settings : unmanaged("restart"),
+          );
+        }
+        yield* refuseRunning;
+        yield* refuseBusy;
+        const image = yield* runningImage(settings);
+        const restartId = yield* Ids.unprefixed();
+        const spec = updaterSpec(settings, image.id, restartId, {
+          kind: "restart",
+          target: { image: image.id, version: VERSION, digest: image.digest },
+        });
+        if (typeof spec === "string") return yield* conflict("update_unsupported")(spec);
+        yield* dropLeftover;
+        const containerId = yield* containers.create(spec).pipe(Effect.mapError(engineDown));
+        const started: Wire.SystemRestartStarted = { restartId, containerId };
+        // Commit actor history before starting the sibling so a SQLite failure never leaves an unrecorded node restart.
+        yield* authorizer
+          .record(
+            proof,
+            Effect.fn("SelfUpdate.recordRestart")(function* (recorded) {
+              const appended = yield* appendNodeHistory({
+                actor: recorded.actor,
+                verb: "system.restart.started",
+                detail: { restartId, containerId },
+                at: yield* Clock.currentTimeMillis,
+              });
+              return { result: started, events: [appended] };
+            }),
+          )
+          .pipe(Effect.tapError(() => Effect.ignore(containers.remove(containerId))));
+        yield* containers.start(containerId).pipe(
+          Effect.mapError(engineDown),
+          Effect.tapError(() => Effect.ignore(containers.remove(containerId))),
+        );
+        yield* logger.emit("restart.launched", { restartId, containerId });
+        return started;
+      }),
+    );
+  });
+
+  return SelfUpdate.of({ status, check, start, restartable, restart });
 });
 
 /**

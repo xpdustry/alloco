@@ -2,7 +2,6 @@ import * as NodeHttp from "node:http";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, describe, it } from "@effect/vitest";
-import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as UrlParams from "effect/http/UrlParams";
 import * as Layer from "effect/Layer";
@@ -70,20 +69,31 @@ describe("Telemetry", () => {
     );
   });
 
-  it.effect("refuses malformed headers without echoing them", () =>
-    Effect.gen(function* () {
-      const failed = yield* Telemetry.headersConfig("ALLOCO_OTLP_HEADERS").pipe(
-        Effect.provide(
-          ConfigProvider.layer(
-            ConfigProvider.fromUnknown({ ALLOCO_OTLP_HEADERS: `token=fine,${SECRET}` }),
-          ),
-        ),
-        Effect.flip,
-      );
-      assert.include(failed.message, "pair 2 is not Key=Value");
-      assert.notInclude(failed.message, SECRET);
-    }),
-  );
+  it("refuses malformed headers and endpoints without echoing them", () => {
+    const failed = Telemetry.parseHeadersStrictly(`token=fine,${SECRET}`);
+    assert.deepStrictEqual(failed, Result.fail("pair 2 is not Key=Value"));
+    for (const [text, reason] of [
+      [`Authorization=${SECRET}\r\nX-Injected: 1`, "pair 1 holds a control character"],
+      [`bad name=${SECRET}`, "pair 1 has no valid header name"],
+      [" , ", "no Key=Value pair"],
+    ] as const) {
+      assert.deepStrictEqual(Telemetry.parseHeadersStrictly(text), Result.fail(reason));
+    }
+    assert.deepStrictEqual(
+      Telemetry.parseHeadersStrictly("Authorization=Bearer a b,X-Scope=1"),
+      Result.succeed({ Authorization: "Bearer a b", "X-Scope": "1" }),
+    );
+    assert.strictEqual(
+      Telemetry.endpointProblem(`https://user:${SECRET}@otel.example`),
+      "must not hold credentials: send them as OTLP headers",
+    );
+    assert.strictEqual(Telemetry.endpointProblem(SECRET), "is not a URL");
+    assert.strictEqual(
+      Telemetry.endpointProblem("ftp://otel.example"),
+      "must be http:// or https://",
+    );
+    assert.strictEqual(Telemetry.endpointProblem("http://127.0.0.1:4318"), undefined);
+  });
 
   // A real collector on loopback: the exporter's own HTTP client sends to it.
   it.live(

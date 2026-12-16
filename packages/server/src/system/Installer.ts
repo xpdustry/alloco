@@ -50,8 +50,6 @@ export interface InstallOptions {
   readonly s3LoopbackOrigins: string;
   readonly addressPool: string;
   readonly usernsOffset: string | undefined;
-  readonly gatewayCpuMillis: string | undefined;
-  readonly gatewayMemoryMib: string | undefined;
   readonly root: string;
   /** Host directory for the gateway's logs; `${root}/logs` when undefined. */
   readonly logDir: string | undefined;

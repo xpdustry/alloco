@@ -49,6 +49,8 @@ export type Verb =
   | "system.backup.created"
   | "system.backup.deleted"
   | "system.update.started"
+  | "system.restart.started"
+  | "system.settings.changed"
   | "system.restore.credentialsRevoked"
   | "secret.revealed"
   | "volume.export"
@@ -126,7 +128,13 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
   ],
   commands: ["unit.exec", "unit.forward"],
   storage: ["system.backup.created", "system.backup.deleted", "volume.export", "volume.import"],
-  system: ["system.update.started", "system.restore.credentialsRevoked", "operation.recovered"],
+  system: [
+    "system.update.started",
+    "system.restart.started",
+    "system.settings.changed",
+    "system.restore.credentialsRevoked",
+    "operation.recovered",
+  ],
 };
 
 export const SEARCH_LIMIT = 128;

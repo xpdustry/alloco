@@ -472,25 +472,12 @@ describe("alloco install", () => {
         assert.include(launch.binds, "/etc/subuid:/host/etc/subuid:ro");
         const given = yield* w.alloco(["--image", IMAGE, "--dry-run", "--userns-offset", "5"]);
         assert.strictEqual((yield* decodeLaunch(given.out)).env["ALLOCO_USERNS_OFFSET"], "5");
-        const sized = yield* w.alloco([
-          "--image",
-          IMAGE,
-          "--dry-run",
-          "--gateway-cpu-millis",
-          "4000",
-          "--gateway-memory-mib",
-          "3072",
-        ]);
-        assert.deepInclude((yield* decodeLaunch(sized.out)).env, {
-          ALLOCO_GATEWAY_CPU_MILLIS: "4000",
-          ALLOCO_GATEWAY_MEMORY_MIB: "3072",
-        });
-        const starved = yield* w.alloco(["--image", IMAGE, "--gateway-memory-mib", "64"]);
-        expect(starved, 2);
-        assert.include(
-          starved.err,
-          "--gateway-memory-mib is not a whole number from 128 to 65536: 64",
-        );
+        // The gateway's limits are node settings now, changed in the app: no install flag sets them.
+        for (const flag of ["--gateway-cpu-millis", "--gateway-memory-mib"]) {
+          const moved = yield* w.alloco(["--image", IMAGE, "--dry-run", flag, "4000"]);
+          expect(moved, 2);
+          assert.include(moved.err, flag.slice(2));
+        }
 
         // Past the 32-bit id space, Storage would refuse it at boot: never written down.
         yield* fs.writeFileString(w.at("/etc/subuid"), "dockremap:4294901760:65536\n");

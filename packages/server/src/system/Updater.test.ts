@@ -138,6 +138,40 @@ describe("Updater", () => {
     }).pipe(Effect.provide(world)),
   );
 
+  /** A restart: the node recreated with the image it runs, as `alloco system restart` asks. */
+  const RESTART = {
+    image: OLD_IMAGE,
+    version: TARGET.version,
+    digest: "sha256:old",
+    restart: true,
+  };
+
+  it.effect("restarts the node with the image it runs, recording a restart", () =>
+    Effect.gen(function* () {
+      const record = yield* finishes(runOnce({ target: RESTART }), "done");
+      assert.strictEqual(record.kind, "restart");
+      assert.strictEqual(record.imageId, OLD_IMAGE_ID);
+      assert.strictEqual(record.from.imageId, OLD_IMAGE_ID);
+      const containers = yield* FakeSelfContainersControl;
+      const node = containers.byName("alloco");
+      assert.strictEqual(node?.image, OLD_IMAGE_ID);
+      assert.isTrue(node?.running);
+      assert.notStrictEqual(node?.id, "old-1");
+      assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], "sha256:old");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("rolls a restart back when the restarted node does not answer", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.newNode = "down";
+      const record = yield* finishes(runOnce({ target: RESTART }), "rolled_back");
+      assert.strictEqual(record.kind, "restart");
+      assert.include(record.failure, "check: The restarted node failed to start");
+      yield* restored(record);
+    }).pipe(Effect.provide(world)),
+  );
+
   it.effect("counts an update unsettled until it is done, and an unreadable record as one", () =>
     Effect.gen(function* () {
       const node = yield* UpdateWorld;

@@ -84,7 +84,7 @@ export interface NodeOptions {
   /** Port alloco listens on; excluded from organisation port ranges. */
   readonly allocoPort?: number | undefined;
   readonly systemBackupsDir?: string | undefined;
-  readonly keepSystemBackups?: number | undefined;
+  readonly keepSystemBackups?: number | Effect.Effect<number> | undefined;
   readonly gateway?: CaddyContainerOptions.Options | undefined;
   readonly loginThrottle?: LoginThrottle.Options | undefined;
   /** Directory holding `update.json`; scheduled backups pause while an update is unsettled. */

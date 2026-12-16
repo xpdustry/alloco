@@ -7,7 +7,6 @@
 import { FileMode, Ownership, type System } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -19,7 +18,6 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -82,16 +80,14 @@ export const DEFAULT_RESOURCES: Resources = {
   memoryBytes: Limits.MEMORY_MIB.fallback * MiB,
 };
 
-const bounded = ({ variable, minimum, maximum, fallback }: Limits.Limit) =>
-  Config.schema(Schema.Int.check(Schema.isBetween({ minimum, maximum })), variable).pipe(
-    Config.withDefault(fallback),
-  );
-
-/** Reads `ALLOCO_GATEWAY_CPU_MILLIS` and `ALLOCO_GATEWAY_MEMORY_MIB`, refusing values Caddy cannot run in. */
-export const resourcesConfig: Config.Config<Resources> = Config.all({
-  cpuMillis: bounded(Limits.CPU_MILLIS),
-  memoryMib: bounded(Limits.MEMORY_MIB),
-}).pipe(Config.map(({ cpuMillis, memoryMib }) => ({ cpuMillis, memoryBytes: memoryMib * MiB })));
+/** The container's limits from the node settings' `gatewayCpuMillis` and `gatewayMemoryMib`. */
+export const resourcesOf = (limits: {
+  readonly gatewayCpuMillis: number;
+  readonly gatewayMemoryMib: number;
+}): Resources => ({
+  cpuMillis: limits.gatewayCpuMillis,
+  memoryBytes: limits.gatewayMemoryMib * MiB,
+});
 
 const GATEWAY = { [Label.kind]: "gateway" } as const;
 const ROOT_UID = Ownership.containerUid(0);

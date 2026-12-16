@@ -68,6 +68,7 @@ import * as ReadDb from "#store/ReadDb.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as WriteDb from "#store/WriteDb.ts";
+import * as NodeSettings from "#system/NodeSettings.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 
@@ -596,8 +597,9 @@ export const layer = (options: Options) => {
     Layer.provide(Assembly.background),
     Layer.provideMerge(server),
     Layer.provideMerge(domainOf(options)),
+    Layer.provideMerge(NodeSettings.defaults),
     Layer.provideMerge(store),
-    Layer.provide(Logger.keepingLayer(LogFile.writer(logDirOf(options)).write)),
+    Layer.provide(Logger.liveKeepingLayer(LogFile.writer(logDirOf(options)).write, "Info")),
     Layer.provideMerge(NodeFileSystem.layer),
     Layer.provideMerge(NodePath.layer),
     Layer.provide(

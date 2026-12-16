@@ -68,6 +68,8 @@ export interface Target {
   readonly digest: string;
   readonly gatewayImage?: string | undefined;
   readonly builderImage?: string | undefined;
+  /** Recreates the node with the image it runs: a restart, recorded as one. */
+  readonly restart?: boolean | undefined;
 }
 
 export interface RunOptions {
@@ -215,6 +217,7 @@ const begin = Effect.fn("Updater.begin")(function* (options: RunOptions, target:
   const now = yield* Clock.currentTimeMillis;
   const record: Record = {
     updateId,
+    ...(target.restart === true ? { kind: "restart" as const } : {}),
     stage: "running",
     from: {
       containerId: old.value.id,
@@ -367,9 +370,10 @@ const check = Effect.fn("Updater.check")(function* (run: Run, record: Record) {
       : `the node answering runs ${version} (${buildId})`,
   );
   if (failed === undefined) return;
+  const what = record.kind === "restart" ? "The restarted node" : record.to.version;
   return yield* refuse(
     "check",
-    `${record.to.version} failed to start: ${failed}. Read its log: docker logs ${FAILED_NAME}`,
+    `${what} failed to start: ${failed}. Read its log: docker logs ${FAILED_NAME}`,
   );
 });
 
@@ -570,6 +574,7 @@ const forward = (run: Run, record: Record) => {
 };
 
 const sameTarget = (record: Record, target: Target) =>
+  (record.kind === "restart") === (target.restart === true) &&
   record.to.image === target.image &&
   record.to.version === target.version &&
   record.to.digest === target.digest &&

@@ -1,4 +1,9 @@
-/** The gateway container's CPU and memory limits: read at boot, checked by `alloco install`. */
+/**
+ * The gateway container's CPU and memory limits: node settings that apply on restart. `variable`
+ * is the env `launch.json` set them in before, read once to import them.
+ */
+import { System } from "@alloco/contract";
+
 export interface Limit {
   readonly variable: string;
   readonly minimum: number;
@@ -8,18 +13,12 @@ export interface Limit {
 
 export const CPU_MILLIS: Limit = {
   variable: "ALLOCO_GATEWAY_CPU_MILLIS",
-  minimum: 100,
-  maximum: 64_000,
-  fallback: 2000,
+  ...System.NODE_SETTINGS_BOUNDS.gatewayCpuMillis,
+  fallback: System.DEFAULT_NODE_SETTINGS.gatewayCpuMillis,
 };
 
 export const MEMORY_MIB: Limit = {
   variable: "ALLOCO_GATEWAY_MEMORY_MIB",
-  minimum: 128,
-  maximum: 65_536,
-  fallback: 1024,
+  ...System.NODE_SETTINGS_BOUNDS.gatewayMemoryMib,
+  fallback: System.DEFAULT_NODE_SETTINGS.gatewayMemoryMib,
 };
-
-/** Whether `text` is a whole number `limit` allows. */
-export const allows = (limit: Limit, text: string) =>
-  /^\d+$/u.test(text) && Number(text) >= limit.minimum && Number(text) <= limit.maximum;

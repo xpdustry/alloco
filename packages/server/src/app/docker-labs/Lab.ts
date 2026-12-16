@@ -75,6 +75,7 @@ import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as NodeSettings from "#system/NodeSettings.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
@@ -592,6 +593,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   );
   const node = Assembly.background.pipe(
     Layer.provideMerge(domain),
+    Layer.provideMerge(NodeSettings.defaults),
     Layer.provideMerge(stored),
     Layer.provideMerge(logged),
   );

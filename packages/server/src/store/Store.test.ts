@@ -80,6 +80,8 @@ const SECRET_REF_SCANNED = [
   "build_arg.secret_version_id",
   "effective_spec.spec_json",
   "installation.docker_hub_secret_version_id",
+  "installation.node_applied_json",
+  "installation.otlp_headers_secret_version_id",
   "integration.credential_secret_version_id",
   "operation_step.checkpoint_json",
   "operation.input_json",
@@ -99,6 +101,8 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "history_entry.detail_json": "history redacts secret values before it records",
   "history_entry.targets_json": "the ids an entry names",
   "installation.health_checks_json": "check results",
+  "installation.node_settings_json":
+    "log level, names and limits; the OTLP headers have their own column",
   "installation.settings_json": "gateway and build settings, no credentials",
   "invite.additional_scopes_json": "scopes an invite joins beside its first",
   "key_patch.entries_json": "key patches fill no secret into a file",
