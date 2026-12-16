@@ -20,6 +20,7 @@ import { NodeArchitecture } from "#host/Architecture.ts";
 import * as RecipeCompile from "#recipe-core/Steps.ts";
 import { madeUpSecret } from "#recipe-format/Generated.ts";
 import { readinessOfRecipe } from "#recipe-format/Readiness.ts";
+import * as Templates from "#storage/Templates.ts";
 import { Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
@@ -48,6 +49,48 @@ export const refuseRecipeMisfit = Effect.fn("UnitSpecs.refuseRecipeMisfit")(func
   const architecture = yield* NodeArchitecture;
   const problem = RecipeFormat.architectureProblem(recipe, architecture);
   if (problem !== undefined) return yield* invalid(problem);
+});
+
+/** Every `{{NAME}}` the recipe's templated files and key patches name. */
+const templateNames = (recipe: Recipe): ReadonlySet<string> => {
+  const texts: ReadonlyArray<string> = [
+    ...Arr.filterMap(recipe.managedFiles, (file) =>
+      file.templated === true ? Result.succeed(file.content) : Result.failVoid,
+    ),
+    ...Arr.flatMap(recipe.keyPatches, (patch) =>
+      Arr.filterMap(patch.entries, (entry) =>
+        typeof entry.value === "string" ? Result.succeed(entry.value) : Result.failVoid,
+      ),
+    ),
+  ];
+  return new Set(
+    Arr.flatMap(texts, (text) =>
+      Result.getOrElse(Templates.namesOf(text), (): ReadonlyArray<string> => []),
+    ),
+  );
+};
+
+/**
+ * Refuses a new server that keeps private a port whose host number its recipe writes into a file:
+ * it would install, then never start.
+ */
+export const refuseUnpublishedPorts = Effect.fn("UnitSpecs.refuseUnpublishedPorts")(function* (
+  recipe: Recipe,
+  ports: ReadonlyArray<Catalog.PortCreate>,
+) {
+  const named = templateNames(recipe);
+  for (const port of recipe.ports) {
+    const builtin = Templates.portBuiltin(port.name);
+    if (!named.has(builtin)) continue;
+    const asked = Arr.findFirst(
+      ports,
+      (each) => each.containerPort === port.containerPort && each.protocol === port.protocol,
+    );
+    if (Option.isSome(asked) && (asked.value.hostPort ?? null) !== null) continue;
+    return yield* invalid(
+      `${recipe.name} needs its ${port.name} port (${port.containerPort}/${port.protocol}) published: it writes {{${builtin}}} into its files. Publish that port.`,
+    );
+  }
 });
 
 export const StoredVariable = Schema.Union([

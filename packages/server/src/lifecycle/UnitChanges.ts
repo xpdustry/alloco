@@ -63,6 +63,7 @@ import {
   recipeOf,
   refuseMisfit,
   refuseRecipeMisfit,
+  refuseUnpublishedPorts,
   runningRecipe,
   specOfProcess,
   specOfRecipe,
@@ -525,6 +526,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         protocol: port.protocol,
         ...(port.http ? { http: true } : {}),
       }));
+    if (recipe !== undefined) yield* refuseUnpublishedPorts(recipe, ports);
     const publishes = Arr.some(ports, (port) => (port.hostPort ?? null) !== null);
     // Only a server started at once must find its ports free now; a stopped one is checked at start.
     const inUse = publishes && input.start === true ? yield* hostPorts.inUse : undefined;

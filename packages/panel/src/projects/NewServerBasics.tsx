@@ -206,6 +206,7 @@ export function BasicsStep({
   usage,
   recipeVariables,
   recipeKind,
+  recipeDescription,
   build,
   onCustomize,
 }: {
@@ -215,12 +216,19 @@ export function BasicsStep({
   readonly usage: Schemas["OrganisationUsage"] | undefined;
   readonly recipeVariables: ReadonlyArray<RecipeVariable>;
   readonly recipeKind: RecipeFacts["kind"] | undefined;
+  /** The picked recipe's description: what to do first, and what it does not do here. */
+  readonly recipeDescription?: string | undefined;
   readonly build: Schemas["Build"] | undefined;
   readonly onCustomize: () => void;
 }) {
   const recipe = fromRecipe(draft);
   return (
     <div className="grid gap-4 sm:grid-cols-3">
+      {recipe && recipeDescription ? (
+        <p className="text-sm wrap-anywhere text-muted-foreground sm:col-span-3">
+          {recipeDescription}
+        </p>
+      ) : null}
       {draft.source === "image" ? <ImageField draft={draft} set={set} /> : null}
       <Field
         label="Name"

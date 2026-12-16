@@ -352,7 +352,7 @@ export const Recipe = Schema.Struct({
   shareGroups: Schema.Array(ShareGroup),
   builtIn: Schema.Boolean.annotate({
     description:
-      "Shipped with alloco. It still is once edited, but an edit stops the node from bringing it up to newer shipped versions.",
+      "Shipped with alloco. Its shipped updates apply while its latest YAML is still the version alloco shipped: a rename alone, or an edit undone back to the same YAML, does not stop them. It stays shipped once edited.",
   }),
   latestRevision: RecipeRevision,
   revision: Revision,

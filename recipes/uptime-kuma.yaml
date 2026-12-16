@@ -2,7 +2,10 @@
 # pulls the newest 2.x, which moves its database forward on start.
 slug: uptime-kuma
 name: Uptime Kuma
-description: Uptime Kuma 2, a status page that watches your sites and servers. Open it to make its admin.
+description: >-
+  Uptime Kuma 2, a status page that watches your sites and servers. Make its admin over alloco
+  unit forward before you give it a domain: until then, whoever opens it first can. HTTP and TCP
+  monitors work here; ping monitors do not.
 kind: app
 runtime:
   image: louislam/uptime-kuma:2-rootless
@@ -13,9 +16,6 @@ ports:
   - { name: web, containerPort: 3001, http: true }
 volumes:
   - { name: data, target: /app/data, sizeGiB: 2 }
-# SQLite rewrites tables through temporary files: without /tmp its first migration fails.
-tmpfs:
-  - { path: /tmp, sizeMiB: 64 }
 # Its first start would otherwise ask which database to use.
 managedFiles:
   - { target: /app/data/db-config.json, content: "{ \"type\": \"sqlite\" }\n" }

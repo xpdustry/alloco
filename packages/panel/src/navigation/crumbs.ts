@@ -51,5 +51,6 @@ export const usePlaceCrumbs = (route: Route): ReadonlyArray<Crumb> => {
   const project = useProject(projectOfRoute(route) ?? unit?.projectId);
   const recipe = useRecipe(route);
   if (route.page === "node") return [{ label: "Node" }, { label: NODE_TAB_LABELS[route.tab] }];
+  if (route.page === "new-recipe") return [...recipeCrumbs(undefined), { label: "New recipe" }];
   return route.page === "recipe" ? recipeCrumbs(recipe) : placeCrumbs(route, project, unit);
 };

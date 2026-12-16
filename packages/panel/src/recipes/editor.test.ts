@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import { seenIn } from "../api/seen.ts";
+import { draftOf } from "./draft.ts";
 import {
   baseOf,
   copyYamlOf,
@@ -14,9 +15,9 @@ import {
   savedEdit,
   shareGroupsText,
   shortHash,
-  yamlOf,
-  yamlProblemOf,
+  slugProblemOf,
   yamlUpdateOf,
+  type YamlEdit,
 } from "./editor.ts";
 
 const revisionOf = (number: number, yaml: string): Schemas["RecipeRevision"] => ({
@@ -39,38 +40,44 @@ const recipeAt = (revision: number, latest: number, yaml: string): Schemas["Reci
   latestRevision: revisionOf(latest, yaml),
 });
 
-describe("recipe YAML editor", () => {
-  it("follows the latest YAML while untouched, and is clean again once typed back", () => {
+const edit = (base: YamlEdit, fresh: Schemas["Recipe"], text: string) =>
+  editYaml(base, fresh, draftOf(text));
+const textOf = (current: YamlEdit) => current && { base: current.base, yaml: current.draft.text };
+
+describe("recipe editor", () => {
+  it("is clean again once the latest YAML is typed back", () => {
     const fresh = recipeAt(3, 2, "old: true");
-    expect(yamlOf(null, fresh)).toBe("old: true");
-    const edit = editYaml(null, fresh, "new: true");
-    expect(yamlOf(edit, recipeAt(4, 3, "theirs: true"))).toBe("new: true");
-    expect(editYaml(edit, fresh, "old: true")).toBeNull();
+    const changed = edit(null, fresh, "new: true");
+    expect(changed?.draft.text).toBe("new: true");
+    expect(edit(changed, fresh, "old: true")).toBeNull();
   });
 
   it("saves over a rename, but pins its revision once the YAML moved on", () => {
     const start = recipeAt(3, 2, "old: true");
-    const edit = editYaml(null, start, "new: true");
-    if (edit === null) throw new Error("expected an edit");
+    const changed = edit(null, start, "new: true");
+    if (changed === null) throw new Error("expected an edit");
     const renamed = recipeAt(4, 2, "old: true");
-    expect(isBehind(edit, renamed)).toBe(false);
-    expect(yamlUpdateOf(edit, renamed)).toEqual({ yaml: "new: true", revision: 4 });
+    expect(isBehind(changed, renamed)).toBe(false);
+    expect(yamlUpdateOf(changed, renamed)).toEqual({ yaml: "new: true", revision: 4 });
     const newer = recipeAt(5, 3, "theirs: true");
-    expect(isBehind(edit, newer)).toBe(true);
-    expect(yamlUpdateOf(edit, newer)).toEqual({ yaml: "new: true", revision: 3 });
-    expect(editYaml(edit, newer, "theirs: true")).toEqual({ base: start, yaml: "theirs: true" });
+    expect(isBehind(changed, newer)).toBe(true);
+    expect(yamlUpdateOf(changed, newer)).toEqual({ yaml: "new: true", revision: 3 });
+    expect(textOf(edit(changed, newer, "theirs: true"))).toEqual({
+      base: start,
+      yaml: "theirs: true",
+    });
   });
 
   it("keeps text typed while a save was in flight, against what was saved", () => {
     const start = recipeAt(3, 2, "old: true");
-    const sent = editYaml(null, start, "new: true");
+    const sent = edit(null, start, "new: true");
     if (sent === null) throw new Error("expected an edit");
     const saved = recipeAt(4, 3, "new: true");
     expect(savedEdit(sent, "new: true", saved)).toBeNull();
     expect(savedEdit(null, "new: true", saved)).toBeNull();
-    const typing = editYaml(sent, start, "new: true\nmore: true");
+    const typing = edit(sent, start, "new: true\nmore: true");
     const kept = savedEdit(typing, "new: true", saved);
-    expect(kept).toEqual({ base: saved, yaml: "new: true\nmore: true" });
+    expect(textOf(kept)).toEqual({ base: saved, yaml: "new: true\nmore: true" });
     expect(isBehind(kept, start)).toBe(false);
     expect(isBehind(kept, saved)).toBe(false);
     if (kept === null) throw new Error("expected the newer text kept");
@@ -78,36 +85,46 @@ describe("recipe YAML editor", () => {
     expect(yamlUpdateOf(kept, saved)).toEqual({ yaml: "new: true\nmore: true", revision: 4 });
     expect(isBehind(kept, recipeAt(5, 4, "theirs: true"))).toBe(true);
   });
-
-  it("refuses empty, oversized and tab-indented YAML before the node does", () => {
-    expect(yamlProblemOf("image: one\nports:\n  - 25565\n")).toBeNull();
-    expect(yamlProblemOf("  \n")).toBe("Recipe YAML cannot be empty.");
-    expect(yamlProblemOf("a".repeat(262_145))).toBe("Recipe YAML must be 256 KiB or smaller.");
-    expect(yamlProblemOf("ports:\n\t- 25565\n")).toBe(
-      "Line 2 uses a tab for indentation. YAML requires spaces.",
-    );
-    expect(yamlProblemOf("motd: 'a\tb'\n")).toBeNull();
-  });
 });
 
-describe("recipe imports and copies", () => {
-  it("uses the parsed name and slug and preserves the exact file", () => {
-    const yaml = "# example\r\nname: 'Saves: West'\r\nslug: west\r\n";
-    expect(creationOf(yaml)).toEqual({ name: "Saves: West", slug: "west", yaml });
-    expect(creationOf(yaml, "west")).toContain("new slug");
-    expect(creationOf("slug: UP\nname: Test")).toContain("lowercase");
-    expect(creationOf("slug: a\nslug: b")).toContain("unique");
-    expect(creationOf("slug: a\n---\nname: b")).toContain("single YAML document");
-    expect(creationOf("é".repeat(131073))).toContain("256 KiB");
-    expect(yamlProblemOf("script: |\n  cat <<-END\n  \tmessage\n  \tEND\n")).toBeNull();
+describe("recipe copies", () => {
+  it("reads the catalogue entry from the YAML", () => {
+    expect(creationOf({ name: " Saves: West ", slug: "west" })).toEqual({
+      entry: { name: "Saves: West", slug: "west" },
+    });
+  });
+
+  it("names every reason Create cannot make the entry, at its field", () => {
+    const problems = (root: Record<string, string>) => {
+      const made = creationOf(root);
+      return "problems" in made
+        ? made.problems.map((each) => `${each.path[0]}: ${each.message}`)
+        : [];
+    };
+    expect(problems({ name: "Test", slug: "Bad ID" })).toEqual([
+      "slug: Use lowercase letters, digits and dashes, starting with a letter or digit, 63 at most.",
+    ]);
+    expect(problems({ name: "", slug: "" })).toEqual([
+      "slug: Fill this in.",
+      "name: Fill this in.",
+    ]);
+    expect(problems({ name: "   ", slug: "a" })).toEqual([
+      "name: Use letters or digits in the name, not only spaces.",
+    ]);
+    expect(problems({ name: "x".repeat(65), slug: "a" })).toEqual([
+      "name: Keep the name to 64 characters.",
+    ]);
   });
 
   it("copies the current display name while preserving scripts and comments", () => {
     const source = recipeAt(3, 2, "name: Old # keep\nslug: paper\nscript: |\n  name: Old\n");
     const copy = copyYamlOf(source);
-    expect(copy).toBe('name: "Paper copy" # keep\nslug: paper-copy\nscript: |\n  name: Old\n');
-    expect(creationOf(copy, source.slug)).toMatchObject({ name: "Paper copy", slug: "paper-copy" });
-    expect(yamlProblemOf(copy, source)).toContain("Duplicate");
+    expect(copy).toBe("name: Paper copy # keep\nslug: paper-copy\nscript: |\n  name: Old\n");
+    expect(creationOf(draftOf(copy).root)).toEqual({
+      entry: { name: "Paper copy", slug: "paper-copy" },
+    });
+    expect(slugProblemOf("paper-copy", source)).toContain("Duplicate");
+    expect(slugProblemOf("paper", source)).toBeNull();
   });
 });
 

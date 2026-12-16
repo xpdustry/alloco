@@ -182,7 +182,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   registry_taken: "That registry is already connected.",
   restore_refused: "This backup cannot be restored right now.",
   role_in_use: "This role is still assigned to members, tokens, or invites.",
-  slug_taken: "That slug is already in use.",
+  slug_taken: "That ID is already in use.",
   stale_revision: "This resource changed since you loaded it. Reload and try again.",
   start_safety_failed: "This server failed the pre-start safety check.",
   subnet_exhausted: "No available project subnets remain on this node.",

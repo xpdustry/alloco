@@ -85,4 +85,32 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
       }),
     ),
   );
+
+  it.effect("says a declared port it cannot fill is not published, naming it", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
+        const units = yield* Units;
+        const unit = yield* units.create(world.admin, project.id, {
+          name: "arena",
+          kind: "game",
+          limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
+        });
+        yield* units.addPort(world.admin, unit.id, { containerPort: 25_565, protocol: "udp" });
+        const revision = yield* TestLifecycle.recipeRevision(RECIPE);
+        yield* TestLifecycle.desire(unit.id, revision);
+        yield* (yield* ManagedFiles).create(world.admin, unit.id, {
+          target: "/srv/query.txt",
+          content: "query={{ALLOCO_PORT_QUERY}}\n",
+          templated: true,
+        });
+        yield* (yield* UnitReconciler).start(world.admin, unit.id);
+        const refused = yield* TestLifecycle.unitIs(unit.id, (view) => view.cause !== null);
+        assert.include(
+          refused.cause,
+          "ALLOCO_PORT_QUERY has no value: the server's port query (25565/udp) is not published. Publish it.",
+        );
+      }),
+    ),
+  );
 });

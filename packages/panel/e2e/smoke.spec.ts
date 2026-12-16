@@ -1469,13 +1469,15 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
   await page.goto("/recipes");
   const main = page.getByRole("main");
   await main.getByRole("button", { name: "New recipe" }).click();
-  const dialog = page.getByRole("dialog", { name: "New recipe" });
-  await dialog
+  await main.getByRole("button", { name: "YAML", exact: true }).click();
+  await main
     .getByLabel("Recipe file")
     .setInputFiles({ name: "relay.yaml", mimeType: "application/yaml", buffer: Buffer.from(yaml) });
-  const add = dialog.getByRole("button", { name: "Add recipe" });
-  await expect(add).toBeEnabled();
-  await page.keyboard.press("Escape");
+  await page.getByRole("alertdialog").getByRole("button", { name: "Replace draft" }).click();
+  await main.getByRole("button", { name: "Form", exact: true }).click();
+  await expect(main.getByRole("button", { name: /^Port game 6567\/tcp/u })).toBeVisible();
+  // Leaving asks first; staying keeps the draft.
+  await page.getByRole("link", { name: "Recipes" }).first().click();
   await page.getByRole("button", { name: "Keep editing" }).click();
   const creation = () =>
     page.waitForResponse(
@@ -1483,27 +1485,30 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
         response.request().method() === "POST" && response.url().endsWith("/v1/recipes"),
     );
   const created = creation();
-  await add.click();
+  await main.getByRole("button", { name: "Review and create" }).click();
+  await page.getByRole("button", { name: "Create recipe" }).click();
   const { id } = (await (await created).json()) as { id: string };
   try {
     await expect(main.getByRole("heading", { level: 1, name })).toBeVisible();
-    await expect(main.getByText("TCP + UDP", { exact: true })).toBeVisible();
-    await main.getByRole("tab", { name: "YAML" }).click();
+    await expect(main.getByRole("button", { name: /^Port udp 6567\/udp/u })).toBeVisible();
+    await main.getByRole("button", { name: "YAML", exact: true }).click();
     const editor = main.getByRole("textbox", { name: `YAML of ${name}` });
     await editor.press("Control+End");
     await page.keyboard.insertText("[");
-    const save = main.getByRole("button", { name: "Save", exact: true });
-    await expect(save).toBeDisabled();
     await expect(main.getByRole("alert")).toBeVisible();
+    await expect(main.getByRole("button", { name: "Form", exact: true })).toBeDisabled();
     await editor.press("Backspace");
     await page.keyboard.insertText(" # stable");
-    await expect(save).toBeEnabled();
     await main.getByRole("tab", { name: "Revisions" }).click();
     await expect(page).toHaveURL(/\?tab=revisions$/u);
     await expect(main.getByRole("button", { name: `Deploy ${name}` })).toBeDisabled();
-    await main.getByRole("tab", { name: /YAML/u }).click();
+    await main.getByRole("tab", { name: /Recipe/u }).click();
+    await main.getByRole("button", { name: "YAML", exact: true }).click();
     await expect(editor).toContainText("stable");
-    await save.click();
+    await main.getByRole("button", { name: "Review and save" }).click();
+    const review = page.getByRole("dialog", { name: "Review changes" });
+    await expect(review).toContainText("Only comments or formatting changed.");
+    await review.getByRole("button", { name: "Save revision 2" }).click();
     await expect(main.getByText("Revision 2", { exact: true })).toBeVisible();
     await main.getByRole("tab", { name: "Revisions" }).click();
     await main.getByRole("button", { name: /#1/u }).click();
@@ -1517,12 +1522,16 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
     await expect(main.getByText("Revision 3", { exact: true })).toBeVisible();
     await main.getByRole("button", { name: `Actions for ${name}` }).click();
     await page.getByRole("menuitem", { name: "Duplicate" }).click();
+    await expect(
+      main.getByRole("button", { name: new RegExp(`^Name ${name} copy`, "u") }),
+    ).toBeVisible();
     const copied = creation();
-    await page.getByRole("button", { name: "Create copy" }).click();
-    const copy = (await (await copied).json()) as { id: string };
+    await main.getByRole("button", { name: "Review and create" }).click();
+    await page.getByRole("button", { name: "Create recipe" }).click();
+    const copy = (await (await copied).json()) as { id: string; slug: string };
     try {
+      expect(copy.slug).toBe(`${slug}-copy`);
       await expect(main.getByRole("heading", { level: 1, name: `${name} copy` })).toBeVisible();
-      await expect(main.getByText(`${slug}-copy`, { exact: true })).toBeVisible();
     } finally {
       await page.goto("about:blank");
       await node.call("DELETE", `/v1/recipes/${copy.id}`);
@@ -1535,6 +1544,8 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
     await main.getByRole("button", { name: `Deploy ${name}` }).click();
     await expect(main.getByRole("heading", { level: 2, name: "Basics" })).toBeVisible();
     await expect(main.getByText(name, { exact: true })).toBeVisible();
+    // What the recipe asks of its owner first is in its description: Basics shows it.
+    await expect(main.getByText("Example game relay", { exact: true })).toBeVisible();
   } finally {
     await node.call("DELETE", `/v1/recipes/${id}`);
   }

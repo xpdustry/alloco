@@ -2,6 +2,7 @@ import { Folder, Layers2, Server } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
 import type { VariableOwner } from "../api/variables.ts";
+import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
@@ -14,6 +15,22 @@ export interface VariableRow {
   readonly variable: Schemas["Variable"];
   readonly source: "Server" | "Project" | "Override";
   readonly owner: VariableOwner;
+  /** The server's recipe runs a fixed value of this name in its place. */
+  readonly hidden?: boolean;
+}
+
+/** Marks a variable the recipe's fixed value of the same name hides: its own value never runs. */
+function HiddenMark({ name }: { readonly name: string }) {
+  return (
+    <Tooltip
+      content={`The recipe runs a fixed value of ${name} instead, so this one has no effect.`}
+      className="shrink-0"
+    >
+      <Badge tone="warning" size="sm">
+        Hidden by recipe
+      </Badge>
+    </Tooltip>
+  );
 }
 
 function ValueCell({ row }: { readonly row: VariableRow }) {
@@ -138,13 +155,19 @@ export function VariableTable({
           className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:px-4 max-md:@max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
           <Td className="@max-xl:col-span-2 @max-xl:min-w-0">
-            <div className={cn(canEdit && "@max-xl:me-8 max-md:@max-xl:me-10")}>
+            <div
+              className={cn(
+                "flex min-w-0 items-center gap-2",
+                canEdit && "@max-xl:me-8 max-md:@max-xl:me-10",
+              )}
+            >
               <CopyableValue
-                className="max-md:min-h-10 max-md:font-semibold"
+                className="min-w-0 max-md:min-h-10 max-md:font-semibold"
                 text={row.variable.key}
                 what={`${row.variable.key} name`}
                 truncate
               />
+              {row.hidden === true ? <HiddenMark name={row.variable.key} /> : null}
             </div>
           </Td>
           <Td

@@ -125,6 +125,8 @@ interface Held {
   readonly unit: Catalog.Unit;
   readonly process: Catalog.UnitProcess;
   readonly environment: Environment.Environment;
+  /** The server's own variables a fixed value of the same name hides. */
+  readonly hidden: ReadonlyArray<Environment.Entry>;
   readonly ports: ReadonlyArray<Catalog.UnitPort>;
   readonly mounts: ReadonlyArray<Catalog.UnitMount>;
   readonly domains: number;
@@ -134,25 +136,34 @@ interface Held {
 const unless = (empty: boolean, line: string): ReadonlyArray<string> => (empty ? [] : [line]);
 
 /** What the draft copies as written that could hold something private: names, never values. */
-const copiedOf = (process: Catalog.UnitProcess, own: ReadonlyArray<Environment.Entry>) => [
+const copiedOf = (
+  process: Catalog.UnitProcess,
+  own: ReadonlyArray<Environment.Entry>,
+  fixed: Readonly<Record<string, string>>,
+) => [
   ...Arr.filterMap(own, ({ key, value }) =>
     value.kind === "secret"
       ? Result.failVoid
       : Result.succeed(`The value of ${key}, as its default.`),
   ),
+  ...Arr.map(Object.keys(fixed), (key) => `The fixed value of ${key}.`),
   ...unless(commandOf(process) === null, "The command."),
   ...unless(process.entrypoint === null, "The entrypoint."),
   ...unless(process.readiness.type !== "http", "The readiness check's path."),
   ...unless(process.readiness.type !== "console", "The readiness check's line."),
 ];
 
-const leftOutOf = ({ unit, process, environment, ports, mounts, domains, files }: Held) => [
+const leftOutOf = ({ unit, process, environment, hidden, ports, mounts, domains, files }: Held) => [
   ...Arr.filterMap(environment.own, ({ key, value }) =>
-    value.kind === "secret"
+    value.kind === "secret" && !Arr.some(hidden, (entry) => entry.key === key)
       ? Result.succeed(
           `The value of the secret ${key}: each server made from the recipe sets its own.`,
         )
       : Result.failVoid,
+  ),
+  ...Arr.map(
+    hidden,
+    ({ key }) => `The variable ${key}: its recipe's fixed value of that name runs in its place.`,
   ),
   ...unless(
     environment.project.length === 0,
@@ -223,6 +234,9 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
   const volumes = yield* volumesOf(writable);
   const domains = yield* domainsOf(unitId);
   const files = yield* filesOf(unitId);
+  const fixed = before?.env ?? {};
+  const hidden = Arr.filter(environment.own, (entry) => Object.hasOwn(fixed, entry.key));
+  const own = Arr.filter(environment.own, (entry) => !Object.hasOwn(fixed, entry.key));
   const recipe = {
     slug: slugOf(unit.name),
     name: unit.name,
@@ -232,13 +246,14 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
     ...(ports.length === 0 ? {} : { ports: portsOf(ports) }),
     ...(volumes.length === 0 ? {} : { volumes }),
     ...(process.tmpfs.length === 0 ? {} : { tmpfs: process.tmpfs }),
-    ...(environment.own.length === 0 ? {} : { variables: variablesOf(environment.own) }),
+    ...(own.length === 0 ? {} : { variables: variablesOf(own) }),
     ...(process.readiness.type === "running" ? {} : { readiness: process.readiness }),
   };
   const held: Held = {
     unit,
     process,
     environment,
+    hidden,
     ports,
     mounts,
     domains: domains.count,
@@ -248,7 +263,7 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
   const draft: Catalog.RecipeDraft = {
     yaml,
     leftOut: leftOutOf(held),
-    copied: copiedOf(process, environment.own),
+    copied: copiedOf(process, own, fixed),
     problems: Parser.problemsOf(yaml),
   };
   return draft;

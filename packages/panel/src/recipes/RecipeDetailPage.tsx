@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
+import { useState, type Dispatch, type ReactNode, type SetStateAction } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -13,7 +13,6 @@ import {
 } from "../api/orgAdmin.ts";
 import { usePinned } from "../api/seen.ts";
 import { Gone } from "../navigation/Gone.tsx";
-import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
 import {
   navigate,
@@ -26,8 +25,7 @@ import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
-import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
-import type { CodeHandle } from "../ui/CodeMirrorEditor.tsx";
+import { CodeArea } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input, Textarea } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -37,15 +35,15 @@ import { LoadMore } from "../ui/LoadMore.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { PageTabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
-import { CreateRecipeDialog } from "./CreateRecipe.tsx";
+import { BackToRecipes } from "./BackToRecipes.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
 import { DeployButton, DeployNotice, useDeploy } from "./Deploy.tsx";
 import { countsOf, diffLines, finalNewlineChange } from "./diff.ts";
 import { DiffLines } from "./DiffLines.tsx";
+import { draftOf } from "./draft.ts";
 import {
   baseOf,
   editYaml,
@@ -57,14 +55,14 @@ import {
   savedEdit,
   shareGroupsText,
   shortHash,
-  yamlOf,
-  yamlProblemOf,
+  slugProblemOf,
   yamlUpdateOf,
   type CompareTo,
   type YamlEdit,
 } from "./editor.ts";
+import { RecipeEditorView, type Saving } from "./Editor.tsx";
+import { useRecipeEditor } from "./model.ts";
 import { NodeStream } from "./NodeStream.tsx";
-import { Overview } from "./Overview.tsx";
 import { RecipeIcon } from "./RecipeIcon.tsx";
 
 type Recipe = Schemas["Recipe"];
@@ -91,7 +89,7 @@ function DiscardDialog({
       onConfirm={onDiscard}
       onClose={onKeep}
     >
-      Your changes to this recipe's YAML have not been saved.
+      Your changes to this recipe have not been saved.
     </ConfirmDialog>
   );
 }
@@ -110,7 +108,7 @@ function BehindBanner({
     >
       <span>
         Revision #{recipe.latestRevision.number} was saved while you were editing. Copy your changes
-        before loading it.
+        from the YAML before loading it.
       </span>
       <Button size="sm" variant="ghost" onClick={onLoadLatest}>
         Load latest
@@ -119,155 +117,87 @@ function BehindBanner({
   );
 }
 
-function YamlActions({
-  dirty,
-  problem,
+function RecipeTab({
+  recipe,
+  edit,
   gate,
-  saving,
-  behind,
-  onReset,
-  onSave,
+  onEdit,
 }: {
-  readonly dirty: boolean;
-  readonly problem: string | null;
-  readonly gate: Capability;
-  readonly saving: boolean;
-  readonly behind: boolean;
-  readonly onReset: () => void;
-  readonly onSave: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center justify-end gap-2 pointer-coarse:[&_button]:min-h-10">
-      {dirty && !behind ? (
-        <Button size="sm" variant="ghost" disabled={saving} onClick={onReset}>
-          Reset
-        </Button>
-      ) : null}
-      <GatedButton
-        gate={gate}
-        size="sm"
-        variant="default"
-        disabled={!dirty || behind || problem !== null || saving}
-        title="Save as a new revision (Ctrl or ⌘ + S)"
-        loading={saving}
-        onClick={onSave}
-      >
-        Save
-      </GatedButton>
-    </div>
-  );
-}
-
-interface YamlProps {
   readonly recipe: Recipe;
   readonly edit: YamlEdit;
   readonly gate: Capability;
   readonly onEdit: Dispatch<SetStateAction<YamlEdit>>;
-}
-
-// Keep a dirty editor mounted when the user checks another tab.
-function RecipeYaml({ active, ...props }: { readonly active: boolean } & YamlProps) {
-  if (!active && props.edit === null) return null;
-  return (
-    <div
-      hidden={!active}
-      className={active ? "max-md:flex max-md:grow max-md:flex-col" : undefined}
-    >
-      <YamlCard {...props} />
-    </div>
-  );
-}
-
-function YamlCard({ recipe, edit, gate, onEdit }: YamlProps) {
+}) {
   const update = useUpdateRecipe();
-  const yaml = yamlOf(edit, recipe);
+  const fresh = draftOf(recipe.latestRevision.yaml);
+  const draft = edit?.draft ?? fresh;
+  const base = edit?.base.latestRevision.yaml ?? recipe.latestRevision.yaml;
   const behind = isBehind(edit, recipe);
-  const problem = edit === null ? null : yamlProblemOf(yaml, edit.base);
-  const [reset, setReset] = useState(false);
-  // Reset leaves with the edit: hand focus to the editor rather than the page.
-  const editor = useRef<CodeHandle>(null);
-  const problemId = useId();
-  const save = () => {
-    if (edit === null || behind || problem !== null || update.isPending) return;
-    const sent = yamlUpdateOf(edit, recipe);
-    update.mutate(
-      { recipe: recipe.id, update: sent },
-      {
-        onSuccess: (data) => {
-          // Preserve text typed during the in-flight save as edits against the newly saved revision.
-          if (data === undefined) return;
-          onEdit((current) => savedEdit(current, sent.yaml, data));
+  const slugProblem = slugProblemOf(draft.root["slug"], edit?.base ?? recipe);
+  const slug = slugProblem === null ? [] : [{ path: ["slug"], message: slugProblem }];
+  const editor = useRecipeEditor({
+    base,
+    draft,
+    readOnly: !gate.allowed,
+    nodeChecks: gate.allowed,
+    extra: slug,
+    onDraft: (next) => {
+      // A refusal was about the text sent then, not this one.
+      update.reset();
+      onEdit((now) => editYaml(now, recipe, next));
+    },
+  });
+  const saving: Saving = {
+    label: `Save revision ${recipe.latestRevision.number + 1}`,
+    pending: update.isPending,
+    error: update.error,
+    blocked: behind
+      ? `Revision #${recipe.latestRevision.number} was saved while you were editing. Copy your changes from the YAML, then load it.`
+      : null,
+    description: "Servers made from this recipe stay on their revision until you move them.",
+    save: (done) => {
+      if (edit === null || behind || update.isPending) return;
+      const sent = yamlUpdateOf(edit, recipe);
+      const name = renamedOf(edit, recipe);
+      update.mutate(
+        { recipe: recipe.id, update: name === null ? sent : { ...sent, name } },
+        {
+          onSuccess: (data) => {
+            // Text typed during the save stays, as an edit of the revision just saved.
+            if (data !== undefined) onEdit((current) => savedEdit(current, sent.yaml, data));
+            done();
+          },
         },
-      },
-    );
+      );
+    },
   };
   return (
-    <Card className="max-md:grow">
-      <CardHeader
-        title="Recipe YAML"
-        description={gate.allowed ? "Use Edit details to change the catalogue name." : undefined}
-        stack={false}
-        className="px-4"
-        actions={
-          gate.allowed ? (
-            <YamlActions
-              dirty={edit !== null}
-              problem={problem}
-              gate={gate}
-              saving={update.isPending}
-              behind={behind}
-              onReset={() => setReset(true)}
-              onSave={save}
-            />
-          ) : (
-            <span className="text-xs text-muted-foreground">Read-only</span>
-          )
-        }
-      />
-      <div
-        className="flex min-w-0 flex-col max-md:grow"
-        onKeyDown={(event) => {
-          if (!isSaveShortcut(event)) return;
-          event.preventDefault();
-          if (gate.allowed) save();
-        }}
-      >
-        {behind ? <BehindBanner recipe={recipe} onLoadLatest={() => setReset(true)} /> : null}
-        {reset ? (
-          <DiscardDialog
-            onKeep={() => setReset(false)}
-            onDiscard={() => {
-              setReset(false);
-              onEdit(null);
-              editor.current?.focus();
-            }}
-          />
-        ) : null}
-        {problem === null ? null : (
-          <p
-            id={problemId}
-            role="alert"
-            className="border-b px-4 py-2 text-xs wrap-anywhere text-destructive-foreground"
-          >
-            {problem}
-          </p>
-        )}
-        <ProblemBanner error={update.error} />
-        <CodeArea
-          flush
-          className="h-80 editor-plain max-md:grow md:h-136"
-          ref={editor}
-          label={`YAML of ${recipe.name}`}
-          describedBy={problem === null ? undefined : problemId}
-          filename="recipe.yaml"
-          text={yaml}
-          readOnly={!gate.allowed}
-          onChange={(next) => onEdit(editYaml(edit, recipe, next))}
-        />
-      </div>
-    </Card>
+    <RecipeEditorView
+      editor={editor}
+      label={`YAML of ${recipe.name}`}
+      saving={saving}
+      onDiscard={() => {
+        update.reset();
+        onEdit(null);
+      }}
+      notices={
+        behind ? <BehindBanner recipe={recipe} onLoadLatest={() => onEdit(null)} /> : undefined
+      }
+    />
   );
 }
+
+/**
+ * The catalogue shows the YAML's name until someone renames the recipe in Edit details. While
+ * they agree, a new name in the YAML renames it too.
+ */
+const renamedOf = (edit: NonNullable<YamlEdit>, recipe: Recipe) => {
+  const before = draftOf(edit.base.latestRevision.yaml).root["name"];
+  const after = edit.draft.root["name"];
+  if (typeof after !== "string" || after === before || before !== recipe.name) return null;
+  const trimmed = after.trim();
+  return trimmed === "" || trimmed.length > MAX_NAME ? null : trimmed;
+};
 
 function Note({ children }: { readonly children: ReactNode }) {
   return <p className="px-3 py-6 text-center text-sm text-muted-foreground">{children}</p>;
@@ -346,7 +276,7 @@ function RevertDialog({
         {revision.number}. Earlier revisions stay in history, and existing servers remain on their
         current revision.
       </p>
-      {dirty ? <p>Your unsaved YAML edits will be discarded.</p> : null}
+      {dirty ? <p>Your unsaved changes will be discarded.</p> : null}
     </ConfirmDialog>
   );
 }
@@ -735,7 +665,6 @@ function DetailsDialog({
 }
 
 type Asking =
-  | { readonly kind: "duplicate" }
   | { readonly kind: "details" }
   | { readonly kind: "delete" }
   | { readonly kind: "revert"; readonly revision: Revision };
@@ -755,7 +684,6 @@ function AskDialog({
   readonly onDeleted: () => void;
   readonly onClose: () => void;
 }) {
-  if (asking.kind === "duplicate") return <CreateRecipeDialog source={recipe} onClose={onClose} />;
   if (asking.kind === "details") return <DetailsDialog recipe={recipe} onClose={onClose} />;
   if (asking.kind === "delete") {
     return <DeleteRecipeDialog recipe={recipe} onDeleted={onDeleted} onClose={onClose} />;
@@ -771,10 +699,9 @@ function AskDialog({
   );
 }
 
-type Tab = "overview" | "yaml" | "revisions";
+type Tab = "recipe" | "revisions";
 
-const tabOf = (view: string | null): Tab =>
-  view === "yaml" || view === "revisions" ? view : "overview";
+const tabOf = (view: string | null): Tab => (view === "revisions" ? view : "recipe");
 
 function Actions({
   recipe,
@@ -805,9 +732,9 @@ function Actions({
           key: "copy",
           icon: "copy",
           label: "Duplicate",
-          onSelect: () => ask({ kind: "duplicate" }),
+          onSelect: () => navigate(paths.newRecipe({ copy: recipe.id })),
           disabled: dirty || !gate.allowed,
-          reason: dirty ? "Save or discard your YAML edits first." : gate.reason,
+          reason: dirty ? "Save or discard your changes first." : gate.reason,
         },
         {
           key: "delete",
@@ -836,16 +763,15 @@ function RecipeTabs({
     <PageTabs<Tab>
       label="Recipe"
       items={[
-        { id: "overview", label: "Overview" },
         {
-          id: "yaml",
+          id: "recipe",
           label: dirty ? (
             <span className="flex items-center gap-1.5">
-              YAML <span className="size-1.5 rounded-full bg-warning-foreground" />
+              Recipe <span className="size-1.5 rounded-full bg-warning-foreground" />
               <span className="sr-only">Unsaved changes</span>
             </span>
           ) : (
-            "YAML"
+            "Recipe"
           ),
         },
         { id: "revisions", label: "Revisions" },
@@ -857,23 +783,11 @@ function RecipeTabs({
 }
 
 const deploymentBlocker = (edit: YamlEdit, shown: Summary | undefined, recipe: Recipe) => {
-  if (edit) return "Save or discard your YAML edits first.";
+  if (edit) return "Save or discard your changes first.";
   if (shown && shown.id !== recipe.latestRevision.id)
     return "Only the latest revision can be deployed.";
   return null;
 };
-
-function BackToRecipes() {
-  return (
-    <Link
-      to={paths.recipes}
-      aria-label="Back to recipes"
-      className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
-    >
-      <Icon name="chevronLeft" className="size-5" />
-    </Link>
-  );
-}
 
 function RecipeDetail({
   org,
@@ -974,19 +888,14 @@ function RecipeDetail({
           dirty={edit !== null}
           onChange={(next) => {
             setReturnTo(null);
-            replaceView("tab", next === "overview" ? null : next);
+            replaceView("tab", next === "recipe" ? null : next);
           }}
         />
       </div>
       <DeployNotice deploy={deploy} />
-      {tab === "overview" ? <Overview recipe={recipe} /> : null}
-      <RecipeYaml
-        active={tab === "yaml"}
-        recipe={recipe}
-        edit={edit}
-        gate={gate}
-        onEdit={setEdit}
-      />
+      {tab === "recipe" ? (
+        <RecipeTab recipe={recipe} edit={edit} gate={gate} onEdit={setEdit} />
+      ) : null}
       {tab === "revisions" ? revisionView() : null}
       {asking === null ? null : (
         <AskDialog

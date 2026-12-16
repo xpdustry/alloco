@@ -26,6 +26,7 @@ import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useSearchParam } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
+import { profileOf } from "../recipes/catalogue.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
@@ -561,6 +562,7 @@ function StepBody({
         usage={usage}
         recipeVariables={listOf(facts?.variables)}
         recipeKind={facts?.kind}
+        recipeDescription={recipe && profileOf(recipe.latestRevision).description}
         build={build}
         onCustomize={onCustomize}
       />

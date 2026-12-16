@@ -315,6 +315,7 @@ describe("a recipe's YAML", () => {
       limits: { cpuMillis: null, memoryMiB: null, pidsLimit: null },
       owner: null,
       installs: false,
+      fixed: [],
     };
     expect(recipeFactsOf("slug: [unclosed\n")).toEqual(nothing);
     expect(recipeFactsOf("slug: x\nslug: y\n")).toEqual(nothing);

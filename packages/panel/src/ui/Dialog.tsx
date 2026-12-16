@@ -1,5 +1,6 @@
 import { useRef, type ReactNode } from "react";
 
+import { autofocusIn } from "./autofocus.ts";
 import { BottomSheet, SheetBody, usePhoneSheet } from "./BottomSheet.tsx";
 import { ScrollArea } from "./ScrollArea.tsx";
 import {
@@ -27,7 +28,7 @@ const WIDTHS = { center: "sm:max-w-lg", wide: "sm:max-w-3xl" } as const;
  */
 const useInitialFocus = () => {
   const popup = useRef<HTMLDivElement>(null);
-  const initialFocus = () => popup.current?.querySelector<HTMLElement>("[data-autofocus]") ?? null;
+  const initialFocus = () => autofocusIn(popup.current);
   return { ref: popup, initialFocus };
 };
 
@@ -40,12 +41,15 @@ interface DialogProps {
   readonly footer?: ReactNode;
   readonly side?: keyof typeof WIDTHS | "right";
   readonly dismissible?: boolean;
+  /** Where focus lands on close, when the opener itself is gone or was not the right place. */
+  readonly finalFocus?: (() => HTMLElement | boolean) | undefined;
 }
 
-function Drawer({ title, description, children, footer, dismissible }: DialogProps) {
+function Drawer({ title, description, children, footer, dismissible, finalFocus }: DialogProps) {
   return (
     <SheetContent
       {...useInitialFocus()}
+      finalFocus={finalFocus}
       showCloseButton={dismissible !== false}
       className="gap-0 data-[side=right]:w-full data-[side=right]:sm:max-w-2xl"
     >
@@ -67,10 +71,19 @@ function Drawer({ title, description, children, footer, dismissible }: DialogPro
   );
 }
 
-function Modal({ title, description, children, footer, dismissible, side }: DialogProps) {
+function Modal({
+  title,
+  description,
+  children,
+  footer,
+  dismissible,
+  side,
+  finalFocus,
+}: DialogProps) {
   return (
     <DialogContent
       {...useInitialFocus()}
+      finalFocus={finalFocus}
       showCloseButton={dismissible !== false}
       className={`flex max-h-11/12 flex-col max-md:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
@@ -97,7 +110,13 @@ export function Dialog(props: DialogProps) {
   const { phone } = usePhoneSheet(open);
   if (phone && side !== "right") {
     return (
-      <BottomSheet open={open} title={props.title} onClose={onClose} dismissible={dismissible}>
+      <BottomSheet
+        open={open}
+        title={props.title}
+        onClose={onClose}
+        dismissible={dismissible}
+        finalFocus={props.finalFocus}
+      >
         <SheetBody description={props.description} footerless={props.footer == null}>
           {props.children}
         </SheetBody>

@@ -181,22 +181,32 @@ export const envValueOf = (
   return secret === undefined ? undefined : { secret, version: value.version };
 };
 
-/** Opens secret variables and rejects environments exceeding `MAX_SERVER_ENV_CHARS`. */
+/**
+ * Opens secret variables over which the recipe's `fixed` values run, and rejects the environment
+ * the container gets when it exceeds `MAX_SERVER_ENV_CHARS`: a variable a fixed value hides counts
+ * for nothing, and the fixed value in its place does.
+ */
 export const openEnv = (
   variables: ReadonlyArray<Environment.Entry>,
   secrets: ReadonlyMap<Ids.SecretVersionId, Redacted.Redacted<string>>,
+  fixed: Readonly<Record<string, string>> = {},
 ): Result.Result<Record<string, EnvValue>, string> => {
   const env: Record<string, EnvValue> = {};
   let total = 0;
   for (const variable of variables) {
+    if (Object.hasOwn(fixed, variable.key)) continue;
     const value = envValueOf(variable.value, secrets);
     if (value === undefined) continue;
     total += typeof value === "string" ? value.length : Redacted.value(value.secret).length;
     env[variable.key] = value;
   }
+  for (const [key, value] of Object.entries(fixed)) {
+    total += value.length;
+    env[key] = value;
+  }
   return total > Environment.MAX_SERVER_ENV_CHARS
     ? Result.fail(
-        `The variables are more than ${Environment.MAX_SERVER_ENV_CHARS} characters together once their secrets are opened.`,
+        `The variables and fixed values are more than ${Environment.MAX_SERVER_ENV_CHARS} characters together once their secrets are opened.`,
       )
     : Result.succeed(env);
 };
@@ -204,8 +214,9 @@ export const openEnv = (
 export const requireEnv = (
   variables: ReadonlyArray<Environment.Entry>,
   secrets: ReadonlyMap<Ids.SecretVersionId, Redacted.Redacted<string>>,
+  fixed: Readonly<Record<string, string>> = {},
 ) =>
-  Effect.mapError(Effect.fromResult(openEnv(variables, secrets)), (reason) =>
+  Effect.mapError(Effect.fromResult(openEnv(variables, secrets, fixed)), (reason) =>
     notStartable(`The variables do not fit: ${reason}`),
   );
 

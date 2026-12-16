@@ -21,7 +21,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const mount = async () => {
+const mount = async (recipe?: string) => {
   const value = "https://example.test/" + "a".repeat(300);
   const sample = "sample value " + "x".repeat(240) + "\nend";
   const reveal = vi.fn(() => Response.json({ value: sample }));
@@ -47,6 +47,9 @@ const mount = async () => {
       });
     }
     if (path === "/v1/units/hub/variables/SAMPLE/reveal") return reveal();
+    if (recipe !== undefined && path === "/v1/recipes/rcp_hub/revisions/rev_hub") {
+      return Response.json({ revision: { yaml: recipe } });
+    }
     throw new Error(path);
   });
   const host = document.body.appendChild(document.createElement("div"));
@@ -55,7 +58,11 @@ const mount = async () => {
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <TooltipProvider>
-          <VariablesPanel owner={{ kind: "unit", id: "hub" }} project="game" />
+          <VariablesPanel
+            owner={{ kind: "unit", id: "hub" }}
+            project="game"
+            recipe={recipe === undefined ? undefined : { id: "rcp_hub", revision: "rev_hub" }}
+          />
         </TooltipProvider>
       </QueryClientProvider>,
     ),
@@ -143,6 +150,41 @@ it("searches effective names only and copies a full value from the text", async 
     expect(input.value).toBe("");
     expect(host.textContent).toContain("REGION");
     expect(reveal).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("marks the variables its recipe's fixed values hide, and warns as one is added, never showing a value", async () => {
+  const { host, root } = await mount(
+    "runtime:\n  env: { REGION: dummy-fixed, WEB_PORT: dummy-fixed, EXTRA: dummy-fixed }\n",
+  );
+  try {
+    const row = (key: string) =>
+      host.querySelector(`button[aria-label="Copy ${key} name"]`)?.closest("tr")?.textContent ?? "";
+    await act(async () => {
+      await vi.waitFor(() => expect(row("REGION")).toContain("Hidden by recipe"));
+    });
+    expect(row("WEB_PORT"), "an inherited one too").toContain("Hidden by recipe");
+    expect(row("WEB_URL")).not.toContain("Hidden by recipe");
+    expect(row("SAMPLE")).not.toContain("Hidden by recipe");
+
+    const add = [...host.querySelectorAll("button")].find((each) =>
+      each.textContent?.includes("Add variable"),
+    );
+    await act(async () => add?.click());
+    const name = document.body.querySelector<HTMLInputElement>('input[placeholder="DATABASE_URL"]');
+    if (!name) throw new Error("Missing the new variable's name");
+    const type = (text: string) =>
+      act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(name, text);
+        name.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    await type("OTHER");
+    expect(document.body.textContent).not.toContain("The recipe fixes");
+    await type("EXTRA");
+    expect(document.body.textContent).toContain("The recipe fixes EXTRA");
+    expect(document.body.textContent).not.toContain("dummy-fixed");
   } finally {
     await act(async () => root.unmount());
   }

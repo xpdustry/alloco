@@ -12,7 +12,7 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import { as } from "#api/TestHttp.ts";
+import { as, jsonText } from "#api/TestHttp.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -40,11 +40,16 @@ const madeFrom = Effect.fn("Catalogue.madeFrom")(function* (
     readonly ports?: ReadonlyArray<Catalog.PortCreate>;
     readonly capGiB?: number;
     readonly within?: "15 minutes";
+    /** Secrets the project sets before the server is made, which it then inherits. */
+    readonly projectSecrets?: Readonly<Record<string, string>>;
   } = {},
 ) {
   const recipe = yield* Shipped.shipped(slug);
   yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
   const scene = yield* TestNode.signedIn(`catalogue-${slug}`);
+  if (options.projectSecrets !== undefined) {
+    yield* secretsSet(scene, `/v1/projects/${scene.project.id}/variables`, options.projectSecrets);
+  }
   const revision = yield* Shipped.seededRevision(scene, slug);
   yield* Lab.imageId(recipe.runtime.image);
   if (options.ports !== undefined) {
@@ -74,6 +79,29 @@ const madeFrom = Effect.fn("Catalogue.madeFrom")(function* (
   if (mount === undefined) return yield* Effect.die(`${slug} mounts no volume`);
   const made: Made = { unit, scene, volumeId: mount.volumeId };
   return made;
+});
+
+/** Sets each of `secrets` where none was set yet, at the project's or a server's `path`. */
+const secretsSet = Effect.fn("Catalogue.secretsSet")(function* (
+  scene: Made["scene"],
+  path: string,
+  secrets: Readonly<Record<string, string>>,
+) {
+  const sent = yield* scene.send(path, {
+    method: "POST",
+    cookie: scene.cookie,
+    json: {
+      edits: Arr.map(Object.entries(secrets), ([key, value]) => ({
+        op: "set",
+        kind: "secret",
+        key,
+        value,
+        revision: null,
+      })),
+    },
+  });
+  const body = yield* jsonText(sent.json);
+  assert.strictEqual(sent.status, 200, body);
 });
 
 /** Starts the server again, ready, and its new container. */
@@ -209,12 +237,28 @@ const mariadb = () =>
 
 // Valkey -------------------------------------------------------------------------------------
 
+/**
+ * Dummy passwords with what Valkey's config parser misreads: a space, quotes, a backslash, a tab and
+ * a line break, and one that starts like an option. Each holds `dummy-` so a log that shows one is
+ * easy to find.
+ */
+const INHERITED = `dummy-inherited pass "q" back\\slash it's\tend`;
+const EDITED = `--dummy-edited pass\nsecond 'line' "x"`;
+
+/** `container`'s log, which the node shows as the server's, holds no password: Valkey prints a config line it cannot read. */
+const keptQuiet = Effect.fn("Catalogue.keptQuiet")(function* (container: string) {
+  const logs = yield* Lab.dockerRun(["logs", container]);
+  assert.include(logs.output, "Ready to accept connections", "the log was read");
+  assert.notInclude(logs.output, "dummy-", "a password reached the log");
+});
+
 const valkey = () =>
   Lab.live(() =>
     Effect.gen(function* () {
-      const made = yield* madeFrom("valkey");
+      const made = yield* madeFrom("valkey", { projectSecrets: { VALKEY_PASSWORD: INHERITED } });
       const { scene, unit } = made;
-      const password = yield* Shipped.revealed(scene, unit.id, "VALKEY_PASSWORD");
+      // It sets none of its own: the project's is the one that lets a client in below.
+      const password = INHERITED;
       const cli = (container: string, secret: string, ...command: ReadonlyArray<string>) =>
         Lab.dockerRun([
           "exec",
@@ -243,6 +287,17 @@ const valkey = () =>
       container = yield* updated(made);
       const again = yield* cli(container, password, "GET", "kept");
       assert.strictEqual(Str.trim(again.output), "hello", "the key outlived the update");
+      yield* keptQuiet(container);
+
+      yield* secretsSet(scene, `/v1/units/${unit.id}/variables`, { VALKEY_PASSWORD: EDITED });
+      yield* TestNode.powered(scene, unit.id, "restart");
+      yield* Shipped.ready(scene, unit.id);
+      container = yield* Lab.serverOf(unit.id);
+      const edited = yield* cli(container, EDITED, "GET", "kept");
+      assert.strictEqual(Str.trim(edited.output), "hello", "the edited password lets a client in");
+      const old = yield* cli(container, INHERITED, "GET", "kept");
+      assert.notInclude(old.output, "hello", "the old password no longer does");
+      yield* keptQuiet(container);
       yield* Lab.noLockOrderViolations;
     }),
   );
@@ -473,7 +528,7 @@ const terraria = () =>
   Lab.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("terraria", {
-        values: { WORLD_SIZE: "1", JOIN_PASSWORD: "sesame" },
+        values: { WORLD_SIZE: "1" },
         within: "15 minutes",
       });
       const { scene, unit } = made;
@@ -481,8 +536,10 @@ const terraria = () =>
       const hello = yield* Lab.besideServer(container, TERRARIA_HELLO);
       assert.match(hello, /^\d+ 3$/u, "a client is given a player slot");
       const config = yield* Lab.docker(["exec", container, "cat", "/data/tshock/config.json"]);
-      assert.include(config, '"ServerPassword": "sesame"', "the join password reached TShock");
+      assert.include(config, '"ServerPassword": ""', "anyone may join until the owner says");
       assert.include(config, '"RestApiEnabled": false', "its REST API stays off");
+      // A plugin of the owner's, which an update keeps.
+      yield* Lab.docker(["exec", container, "sh", "-c", "echo mine > ServerPlugins/Mine.dll"]);
 
       const broker = yield* ConsoleBroker;
       const mark = (yield* broker.readAfter(unit.id, undefined, 1)).lastSeq;
@@ -505,6 +562,27 @@ const terraria = () =>
       container = yield* updated(made);
       const again = yield* Lab.besideServer(container, TERRARIA_HELLO);
       assert.match(again, /^\d+ 3$/u, "a client is given a slot after an update");
+      const plugin = yield* Lab.docker(["exec", container, "cat", "ServerPlugins/Mine.dll"]);
+      assert.strictEqual(plugin, "mine", "the owner's plugin outlived the update");
+
+      // Where the description says a join password goes.
+      yield* Lab.docker([
+        "exec",
+        container,
+        "sed",
+        "-i",
+        's/"ServerPassword": ""/"ServerPassword": "dummy-join"/',
+        "/data/tshock/config.json",
+      ]);
+      yield* TestNode.powered(scene, unit.id, "restart");
+      yield* Shipped.ready(scene, unit.id);
+      container = yield* Lab.serverOf(unit.id);
+      // TShock asks for it once a player asks for the world (GetDataHandlers.HandleConnecting),
+      // past what this client speaks: the start keeps it, and TShock still lets clients reach it.
+      const kept = yield* Lab.docker(["exec", container, "cat", "/data/tshock/config.json"]);
+      assert.include(kept, '"ServerPassword": "dummy-join"', "the start kept the owner's password");
+      const asked = yield* Lab.besideServer(container, TERRARIA_HELLO);
+      assert.match(asked, /^\d+ 3$/u, "it still answers");
       yield* Lab.noLockOrderViolations;
     }),
   );
@@ -587,6 +665,27 @@ const satisfactory = () =>
         within: "15 minutes",
       });
       const { scene, unit } = made;
+      // A second one keeping its reliable port private is refused before it installs anything.
+      const revision = yield* Shipped.seededRevision(scene, "satisfactory");
+      const refused = yield* scene.send(`/v1/projects/${scene.project.id}/units`, {
+        method: "POST",
+        cookie: scene.cookie,
+        json: {
+          name: "private",
+          kind: "game",
+          recipeRevisionId: revision,
+          ports: [
+            { containerPort: 7777, protocol: "udp", hostPort: 31_017 },
+            { containerPort: 7777, protocol: "tcp", hostPort: 31_017 },
+            { containerPort: 8888, protocol: "tcp" },
+          ],
+          mounts: [{ create: { name: "private-data", capBytes: GiB }, target: "/data" }],
+          start: true,
+        },
+      });
+      const said = yield* jsonText(refused.json);
+      assert.strictEqual(refused.status, 422, said);
+      assert.include(said, "needs its reliable port (8888/tcp) published");
       let container = yield* Lab.serverOf(unit.id);
       const started = yield* Lab.docker(["logs", container]);
       assert.include(

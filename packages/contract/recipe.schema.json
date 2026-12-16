@@ -356,7 +356,7 @@
               },
               "additionalProperties": false,
               "title": "Environment",
-              "description": "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables."
+              "description": "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables, and secrets never belong here: a recipe is readable wherever it is allowed."
             }
           },
           "required": [

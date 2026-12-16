@@ -1,4 +1,5 @@
 import * as NodeSqlite from "node:sqlite";
+import * as NodeURL from "node:url";
 
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
@@ -16,6 +17,9 @@ import * as Logger from "#observability/Logger.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BuiltinRecipes from "./BuiltinRecipes.ts";
+
+/** The built-in recipes v2026.12.6 shipped, kept as they were: today's files may move on. */
+const RELEASED = NodeURL.fileURLToPath(new URL("fixtures/v2026.12.6", import.meta.url));
 
 const slugsOf = (recipes: ReadonlyArray<{ readonly slug: string }>) =>
   Arr.map(recipes, (recipe) => recipe.slug);
@@ -73,10 +77,25 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
         yield* recipes.delete(admin, mindustry.value.id);
         const saved = yield* recipes.create(admin, { slug: "mine", name: "Mine", yaml: MINE });
         assert.isFalse(saved.builtIn, "a saved recipe was not shipped");
-        // A later alloco ships both again, changed: neither the edit nor the deletion moves.
+        // Renamed only, and edited then put back as shipped: neither stops shipped updates.
+        const shippedOf = (slug: string) =>
+          Option.getOrThrow(Arr.findFirst(seeded.value, (recipe) => recipe.slug === slug));
+        const valkey = shippedOf("valkey");
+        yield* recipes.update(admin, valkey.id, { name: "Our Valkey", revision: valkey.revision });
+        const velocity = shippedOf("velocity");
+        const shippedYaml = velocity.latestRevision.yaml;
+        const changed = yield* recipes.update(admin, velocity.id, {
+          yaml: `${shippedYaml}# mine\n`,
+          revision: velocity.revision,
+        });
+        yield* recipes.update(admin, velocity.id, {
+          yaml: shippedYaml,
+          revision: changed.revision,
+        });
+        // A later alloco ships them again, changed: neither the edit nor the deletion moves.
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-recipes-" });
-        for (const file of ["mindustry.yaml", "paper.yaml"]) {
+        for (const file of ["mindustry.yaml", "paper.yaml", "valkey.yaml", "velocity.yaml"]) {
           const shipped = yield* fs.readFileString(`${BuiltinRecipes.DEFAULT_DIR}/${file}`);
           yield* fs.writeFileString(`${dir}/${file}`, `${shipped}# changed\n`);
         }
@@ -94,6 +113,11 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
         const kept = Arr.findFirst(after.value, (recipe) => recipe.slug === "paper");
         assert.strictEqual(Option.getOrUndefined(kept)?.name, "Our Paper");
         assert.strictEqual(Option.getOrUndefined(kept)?.latestRevision.yaml, ours);
+        const updated = (slug: string) =>
+          Option.getOrUndefined(Arr.findFirst(after.value, (recipe) => recipe.slug === slug));
+        assert.include(updated("valkey")?.latestRevision.yaml, "# changed", "a rename alone");
+        assert.strictEqual(updated("valkey")?.name, "Our Valkey");
+        assert.include(updated("velocity")?.latestRevision.yaml, "# changed", "an edit put back");
       }),
     ).pipe(Effect.provide(Logger.silent)),
   );
@@ -104,10 +128,11 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* TestStore.dataDir;
-        // v2026.12.6 ran migrations 1 to 12 and had seeded Paper and Mindustry.
+        // v2026.12.6 ran migrations 1 to 12 and had seeded Paper and Mindustry, as it shipped them.
         yield* TestStore.builtThrough(directory, 12);
-        const paper = yield* fs.readFileString(`${BuiltinRecipes.DEFAULT_DIR}/paper.yaml`);
-        const mindustry = yield* fs.readFileString(`${BuiltinRecipes.DEFAULT_DIR}/mindustry.yaml`);
+        const paper = yield* fs.readFileString(`${RELEASED}/paper.yaml`);
+        const mindustry = yield* fs.readFileString(`${RELEASED}/mindustry.yaml`);
+        const shipped = yield* fs.readFileString(`${BuiltinRecipes.DEFAULT_DIR}/paper.yaml`);
         const edited = mindustry.replace("memoryMiB: 1024", "memoryMiB: 2048");
         const hash = (yaml: string) => `sha256:${Crypto.sha256Hex(yaml)}`;
         const rows: ReadonlyArray<readonly [string, string, ReadonlyArray<string>]> = [
@@ -154,7 +179,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
             assert.deepStrictEqual(seen, [
               fresh("mariadb", "MariaDB"),
               { slug: "mindustry", name: "Mindustry", builtIn: false, revision: 2 },
-              fresh("paper", "Paper"),
+              // Unedited: brought up to today's Paper once it differs from the released one.
+              { ...fresh("paper", "Paper"), revision: paper === shipped ? 1 : 2 },
               { slug: "postgresql", name: "Our database", builtIn: false, revision: 1 },
               fresh("satisfactory", "Satisfactory"),
               fresh("terraria", "Terraria"),

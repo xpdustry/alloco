@@ -28,6 +28,7 @@ import { isPresent, VolumeLost } from "#engine/VolumePresence.ts";
 import { Host } from "#host/Host.ts";
 import { hasPublicIpv6 } from "#host/Results.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
+import * as Templates from "#storage/Templates.ts";
 import type { TemplateInputs } from "#storage/TemplateSources.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Conflict } from "#store/Errors.ts";
@@ -39,27 +40,36 @@ import { NodeProbe } from "./NodeProbe.ts";
 import { recipeOfSpec } from "./RecipeRevisions.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
-const portKey = (name: string) => Str.replaceAll("-", "_")(Str.toUpperCase(name));
-
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
   inputs: ContainerSpec.SpecInputs,
 ) {
   const domain = yield* primaryDomain(inputs.unit.facts.unitId);
   const recipe = yield* recipeOfSpec(inputs.specId);
   const declared = Option.match(recipe, { onNone: () => [], onSome: (found) => found.ports });
+  const published = (port: (typeof declared)[number]) =>
+    Arr.findFirst(
+      inputs.ports,
+      (row) =>
+        row.container_port === port.containerPort &&
+        row.protocol === port.protocol &&
+        row.host_port !== null,
+    ).pipe(Option.flatMap((row) => Option.fromNullishOr(row.host_port)));
   const ports = Record.fromEntries(
     Arr.filterMap(declared, (port) =>
-      Arr.findFirst(
-        inputs.ports,
-        (row) =>
-          row.container_port === port.containerPort &&
-          row.protocol === port.protocol &&
-          row.host_port !== null,
-      ).pipe(
-        Option.flatMap((row) => Option.fromNullishOr(row.host_port)),
-        Option.map((hostPort) => [portKey(port.name), hostPort] as const),
+      published(port).pipe(
+        Option.map((hostPort) => [Templates.portKey(port.name), hostPort] as const),
         Result.fromOption(() => undefined),
       ),
+    ),
+  );
+  const unpublished = Record.fromEntries(
+    Arr.filterMap(declared, (port) =>
+      Option.isSome(published(port))
+        ? Result.failVoid
+        : Result.succeed([
+            Templates.portKey(port.name),
+            `${port.name} (${port.containerPort}/${port.protocol})`,
+          ] as const),
     ),
   );
   const templates: TemplateInputs = {
@@ -69,6 +79,7 @@ export const templateInputs = Effect.fn("StartContainer.templateInputs")(functio
       domain,
       url: domain === null || Str.startsWith("*.")(domain) ? null : `https://${domain}`,
       ports,
+      unpublished,
     },
     environment: inputs.environment,
   };
@@ -201,7 +212,7 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
     ipv6: boolean,
   ) {
     const opened = yield* decryptAll(inputs);
-    const env = yield* ContainerSpec.requireEnv(inputs.variables, opened);
+    const env = yield* ContainerSpec.requireEnv(inputs.variables, opened, inputs.spec.env);
     const templates = yield* readDb.read(templateInputs(inputs));
     const materialized = yield* managed.materialize(unitId, templates, {
       uid: inputs.spec.user.uid,

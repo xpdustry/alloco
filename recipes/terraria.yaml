@@ -4,7 +4,9 @@
 # moves the world to a newer Terraria: worlds do not go back.
 slug: terraria
 name: Terraria
-description: Terraria with TShock 6. Join, then type the /setup code from the console to become its admin.
+description: >-
+  Terraria with TShock 6. Join, then type the /setup code from the console to become its admin.
+  A join password goes in tshock/config.json, as ServerPassword.
 runtime:
   image: mcr.microsoft.com/dotnet/runtime:9.0
   user: { uid: 1000, gid: 1000 }
@@ -30,8 +32,6 @@ ports:
   - { name: game, containerPort: 7777 }
 volumes:
   - { name: data, target: /data, sizeGiB: 5 }
-tmpfs:
-  - { path: /tmp, sizeMiB: 64 }
 variables:
   WORLD_SIZE:
     description: The world's size when it is first made. 1 small, 2 medium, 3 large, which needs about 2 GiB of memory.
@@ -43,9 +43,6 @@ variables:
     type: choice
     options: ["0", "1", "2", "3"]
     default: "0"
-  JOIN_PASSWORD:
-    description: What players type to join. Left empty, anyone may join.
-    default: ""
 managedFiles:
   - target: /data/serverconfig.txt
     templated: true
@@ -55,10 +52,6 @@ managedFiles:
       difficulty={{DIFFICULTY}}
       worldname={{ALLOCO_SERVER}}
       port=7777
-keyPatches:
-  - target: /data/tshock/config.json
-    format: json
-    entries: [{ key: Settings.ServerPassword, value: "{{JOIN_PASSWORD}}" }]
 readiness: { type: console, doneLine: Server started, timeoutSeconds: 900 }
 lifecycle:
   save: { command: save, doneLine: Backing up world file }
@@ -84,14 +77,43 @@ install:
             // error("no linux-" + $arch + " build")')
         url=$(printf '%s' "$asset" | jq -er .browser_download_url)
         sha=$(printf '%s' "$asset" | jq -er '.digest | ltrimstr("sha256:")')
-        download="$TMPDIR/tshock"
-        rm -rf "$download" && mkdir -p "$download"
-        curl -fsSL -o "$download/tshock.zip" "$url"
-        printf '%s  %s\n' "$sha" "$download/tshock.zip" | sha256sum -c -
+        download="$ALLOCO_SCRATCH/tshock"
+        mkdir -p "$download"
+        curl -fsSL -o "$download/tshock.zip.part" "$url"
+        printf '%s  %s\n' "$sha" "$download/tshock.zip.part" | sha256sum -c -
+        mv -f "$download/tshock.zip.part" "$download/tshock.zip"
+  - name: Unpack TShock beside the old one, then swap them
+    shell:
+      script: |
+        export LC_ALL=C
+        download="$ALLOCO_SCRATCH/tshock"
+        mkdir -p worlds tshock
+        # A swap cut short leaves no server, and the old one beside: it goes back first.
+        if [ ! -d server ] && [ -d "$download/old" ]; then mv "$download/old" server; fi
+        rm -rf "$download/new" "$download/old" "$download/tar"
+        mkdir -p "$download/new" "$download/tar"
         # The zip holds one tar, which keeps the files' modes.
-        unzip -q "$download/tshock.zip" -d "$download"
-        mkdir -p server worlds tshock
-        tar -xf "$download"/*.tar -C server
+        unzip -q "$download/tshock.zip" -d "$download/tar"
+        tar -xf "$download"/tar/*.tar -C "$download/new"
+        if [ ! -x "$download/new/TShock.Server" ]; then
+          echo "TShock's download has no TShock.Server to run" >&2
+          exit 1
+        fi
+        (cd "$download/new" && find . ! -type d) | sort > "$download/files"
+        if [ -d server ]; then
+          # What the owner added, such as plugins, goes over to the new TShock. Files the old
+          # TShock had and the new one does not stay behind: .tshock-files lists them.
+          listed=server/.tshock-files
+          [ -e "$listed" ] || listed=/dev/null
+          (cd server && find . ! -type d ! -path ./.tshock-files) | sort > "$download/had"
+          comm -23 "$download/had" "$listed" | while IFS= read -r file; do
+            if [ ! -e "$download/new/$file" ]; then
+              mkdir -p "$download/new/$(dirname "$file")"
+              cp -a "server/$file" "$download/new/$file"
+            fi
+          done
+          mv server "$download/old"
+        fi
+        mv "$download/files" "$download/new/.tshock-files"
+        mv "$download/new" server
         rm -rf "$download"
-        # Its join password is set before the first start, which writes the rest.
-        [ -e tshock/config.json ] || echo '{}' > tshock/config.json
