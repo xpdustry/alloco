@@ -643,6 +643,8 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "operation_lock",
             "share",
             "integration",
+            // One row per Discord webhook and alert it posted, gone with either.
+            "discord_message",
             "effect_sql_migrations",
             // One row per kind of finding a loop reports, replaced in place.
             "health_finding",

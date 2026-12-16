@@ -23,6 +23,8 @@ import * as RegistryAuths from "#builds/RegistryAuths.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
+import * as DiscordDelivery from "#discord/Delivery.ts";
+import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import { Engine } from "#engine/Engine.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { type FakeExec, FakeEngineControl } from "#engine/FakeEngine.ts";
@@ -117,6 +119,7 @@ const zone = (directory: string, options: Options) => {
     BackupPolicies.layer,
     ConsoleAttach.layerWith({ recheckEvery: null }),
     RunLines.layer,
+    DiscordDelivery.layer.pipe(Layer.provide(FakeDiscord.client)),
   ).pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
@@ -167,6 +170,7 @@ const zone = (directory: string, options: Options) => {
     Layer.provideMerge(Layer.merge(FakeBuildKit.layer, BuildLogs.layer)),
     Layer.provideMerge(workersOf(options.helpers)),
     Layer.provideMerge(FakeHost.layer),
+    Layer.provideMerge(FakeDiscord.layer),
     Layer.provideMerge(silent),
   );
 };

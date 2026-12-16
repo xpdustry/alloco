@@ -57,6 +57,7 @@ import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import * as Engine from "#engine/Engine.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
 import { Label } from "#engine/Labels.ts";
@@ -553,6 +554,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
       }),
       selfContainers: FakeSelfContainers.layer,
       releases: TestSystem.releaseFeed(TestSystem.RELEASE),
+      discord: FakeDiscord.client.pipe(Layer.provide(FakeDiscord.layer)),
     },
   );
   const node = Assembly.background.pipe(

@@ -41,6 +41,13 @@ export const PROVIDERS: ReadonlyArray<Provider> = [
     noun: "registry",
     plural: "registries",
   },
+  {
+    kind: "discord",
+    name: "Discord",
+    purpose: "Problems posted to a channel.",
+    noun: "channel",
+    plural: "channels",
+  },
 ];
 
 export interface ProviderState {

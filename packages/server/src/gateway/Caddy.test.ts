@@ -201,6 +201,13 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/Caddy", (it) => {
     );
     assert.isUndefined(Caddy.lastIssuanceFailure([failed, obtained], "bad.example.com"));
     assert.isUndefined(Caddy.lastIssuanceFailure([other], "bad.example.com"));
+    // A renewal that worked clears an older failure too.
+    const renewed = line({
+      logger: "tls.renew",
+      msg: "certificate renewed successfully",
+      identifier: "bad.example.com",
+    });
+    assert.isUndefined(Caddy.lastIssuanceFailure([failed, renewed], "bad.example.com"));
   });
 
   it.effect("refuses to call Caddy from inside a write transaction", () =>

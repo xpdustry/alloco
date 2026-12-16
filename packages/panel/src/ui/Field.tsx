@@ -171,7 +171,7 @@ export function Field({
       <FormLabel htmlFor={id}>{label}</FormLabel>
       {children(id, noted ? noteId : undefined)}
       {failed ? (
-        <FieldError id={noteId} className="text-xs">
+        <FieldError id={noteId} className="text-xs wrap-anywhere">
           {error}
         </FieldError>
       ) : null}

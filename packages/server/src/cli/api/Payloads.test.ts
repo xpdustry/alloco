@@ -51,6 +51,7 @@ const INTEGRATION_WIRE = {
   accessKeyId: null,
   username: null,
   hasCredential: true,
+  discord: null,
   revision: 1,
   createdAt: AT,
   updatedAt: AT,
@@ -400,6 +401,39 @@ describe("cli/api payloads", () => {
         `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
         { name: "x", revision: 1 },
         reads,
+      );
+      yield* expectWrite(
+        `integration update ${INTEGRATION} --starts-and-stops on --deploys off`,
+        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+        { discord: { startsAndStops: true, deploys: false }, revision: 1 },
+        reads,
+      );
+      yield* expectWrite(
+        `integration update ${INTEGRATION} --ping-user 1188000000000000010 --ping-user 1188000000000000011`,
+        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+        {
+          discord: { pingUsers: ["1188000000000000010", "1188000000000000011"] },
+          revision: 1,
+        },
+        reads,
+      );
+      yield* expectWrite(
+        `integration update ${INTEGRATION} --clear-pings`,
+        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+        { discord: { pingUsers: [], pingRoles: [] }, revision: 1 },
+        reads,
+      );
+      yield* expectWrite(
+        `integration update ${INTEGRATION} --clear-pings --ping-role 1188000000000000020`,
+        `PATCH /v1/orgs/${ORG}/integrations/${INTEGRATION}`,
+        { discord: { pingUsers: [], pingRoles: ["1188000000000000020"] }, revision: 1 },
+        reads,
+      );
+      yield* expectWrite(
+        `integration test ${INTEGRATION}`,
+        `POST /v1/orgs/${ORG}/integrations/${INTEGRATION}/test`,
+        undefined,
+        { ...reads, [`/v1/orgs/${ORG}/integrations/${INTEGRATION}/test`]: INTEGRATION_WIRE },
       );
       for (const [command, path] of [
         [`integration delete ${INTEGRATION}`, `/v1/orgs/${ORG}/integrations/${INTEGRATION}`],

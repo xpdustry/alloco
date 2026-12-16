@@ -22,6 +22,7 @@ const minio: Schemas["Integration"] = {
   accessKeyId: "minioadmin",
   username: null,
   hasCredential: true,
+  discord: null,
   revision: 3,
   createdAt: "2026-11-24T00:00:00.000Z",
   updatedAt: "2026-11-24T00:00:00.000Z",
@@ -106,7 +107,12 @@ describe("integration drafts", () => {
       username: " octo ",
       secret: "ghp_token",
     };
-    expect(draftProblems(registry, "Access token")).toEqual({ username: null, secret: null });
+    expect(draftProblems(registry, "Access token")).toEqual({
+      username: null,
+      secret: null,
+      pingUsers: null,
+      pingRoles: null,
+    });
     expect(isReady(registry, "create")).toBe(true);
     expect(draftProblems({ ...registry, username: "octo cat" }, "Access token").username).toBe(
       "The username cannot contain spaces.",
@@ -115,6 +121,57 @@ describe("integration drafts", () => {
     expect(draftProblems({ ...registry, secret: "ghp token" }, "Access token").secret).toBe(
       "The access token cannot contain spaces.",
     );
+  });
+
+  it("takes the Discord IDs to ping however they are separated, and refuses what is none", () => {
+    const webhook = { ...blankDraft("discord"), name: "alerts", secret: "url" };
+    const user = "118800000000000010";
+    const role = "1188000000000000020";
+    const draft = { ...webhook, pingUsers: ` ${user},${role} ${user}\n`, pingRoles: role };
+    expect(createOf(draft).discord).toEqual({
+      startsAndStops: false,
+      deploys: false,
+      pingUsers: [user, role],
+      pingRoles: [role],
+    });
+    expect(isReady(draft, "create")).toBe(true);
+    for (const wrong of ["@phinner", "1234", `<@&${role}>`, "9223372036854775808"]) {
+      expect(isReady({ ...webhook, pingRoles: wrong }, "create")).toBe(false);
+      expect(draftProblems({ ...webhook, pingRoles: wrong }, "Webhook URL").pingRoles).toContain(
+        "is not a role ID",
+      );
+    }
+    const eleven = Array.from({ length: 11 }, (_, index) => `11880000000000000${index + 10}`);
+    expect(draftProblems({ ...webhook, pingUsers: eleven.join(" ") }, "URL").pingUsers).toBe(
+      "At most 10 user IDs.",
+    );
+  });
+
+  it("saves changed pings only, not the same IDs spaced otherwise", () => {
+    const saved: Schemas["Integration"] = {
+      ...minio,
+      kind: "discord",
+      accessKeyId: null,
+      discord: {
+        startsAndStops: true,
+        deploys: false,
+        pingUsers: ["1188000000000000010", "1188000000000000011"],
+        pingRoles: [],
+        lastDelivery: null,
+        stopped: false,
+      },
+    };
+    const same = { ...draftOf(saved), pingUsers: "1188000000000000010 1188000000000000011" };
+    expect(isChanged(saved, same)).toBe(false);
+    expect(updateOf(saved, same, seenIn(saved))).toEqual({ revision: 3 });
+    const cleared = { ...same, pingUsers: "" };
+    expect(isChanged(saved, cleared)).toBe(true);
+    expect(updateOf(saved, cleared, seenIn(saved)).discord).toEqual({
+      startsAndStops: true,
+      deploys: false,
+      pingUsers: [],
+      pingRoles: [],
+    });
   });
 
   it("sees no change in an untouched or only re-padded edit, so it is not saved", () => {

@@ -31,6 +31,7 @@ import * as AddressPool from "#catalog/AddressPool.ts";
 import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
+import * as DiscordWebhook from "#discord/Webhook.ts";
 import * as Engine from "#engine/Engine.ts";
 import * as SelfContainers from "#engine/SelfContainers.ts";
 import * as EventBus from "#events/EventBus.ts";
@@ -342,6 +343,7 @@ const Domain = Layer.unwrap(
         }),
         selfContainers: SelfContainers.layer({ socketPath: node.socketPath }),
         releases: PublicHttp,
+        discord: DiscordWebhook.layer().pipe(Layer.provide(PublicHttp)),
       },
     );
   }),

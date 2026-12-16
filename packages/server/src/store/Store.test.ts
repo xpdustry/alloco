@@ -29,6 +29,7 @@ const TABLES = [
   "build",
   "build_arg",
   "build_quota",
+  "discord_message",
   "dns_record",
   "domain_approval",
   "domain_claim",

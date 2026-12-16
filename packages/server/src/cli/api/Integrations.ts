@@ -38,12 +38,58 @@ const AccessKeyId = Gateway.IntegrationCreate.fields.accessKeyId.schema;
 const Username = Gateway.IntegrationCreate.fields.username.schema;
 
 const ADDRESS =
-  "cloudflare: the zone its token edits; git: https://host[/path] its repositories lie under; s3: the endpoint origin; registry: its host[:port], docker.io for Docker Hub";
+  "cloudflare: the zone its token edits; git: https://host[/path] its repositories lie under; s3: the endpoint origin; registry: its host[:port], docker.io for Docker Hub; discord takes none";
 
 const credential = Input.secretFlags(
   "credential",
-  "the credential (API token, Git token, S3 secret access key, or registry password or token)",
+  "the credential (API token, Git token, S3 secret access key, registry password or token, or Discord webhook URL)",
 );
+
+const switched = (name: string, what: string) =>
+  Flag.Literals(name, ["on", "off"]).pipe(
+    Flag.withDescription(`Also send ${what} (discord only; off unless turned on)`),
+    Flag.optional,
+  );
+
+const pinged = (name: string, who: "user" | "role") =>
+  Flag.String(name).pipe(
+    Flag.withMetavar("ID"),
+    Flag.withDescription(`Discord ${who} ID a new problem pings (discord only; repeat for more)`),
+    Flag.mapEffect(
+      Args.parse(
+        Gateway.DiscordSnowflake,
+        undefined,
+        `--${name}: expected the 17 to 19 digits Discord's Copy ${who === "user" ? "User" : "Role"} ID gives`,
+      ),
+    ),
+    Flag.atLeast(0),
+  );
+
+const sends = {
+  startsAndStops: switched("starts-and-stops", "the servers' starts and stops"),
+  deploys: switched("deploys", "the servers' deploys"),
+  pingUsers: pinged("ping-user", "user"),
+  pingRoles: pinged("ping-role", "role"),
+};
+
+interface Sends {
+  readonly startsAndStops: Option.Option<"on" | "off">;
+  readonly deploys: Option.Option<"on" | "off">;
+  readonly pingUsers: ReadonlyArray<string>;
+  readonly pingRoles: ReadonlyArray<string>;
+}
+
+/** What a `discord` integration is asked to send and ping, if anything was said. */
+const discordOf = (given: Sends, clearPings = false) => {
+  const isOn = (choice: "on" | "off") => choice === "on";
+  const choices = {
+    ...Args.some("startsAndStops", Option.map(given.startsAndStops, isOn)),
+    ...Args.some("deploys", Option.map(given.deploys, isOn)),
+    ...(clearPings || given.pingUsers.length > 0 ? { pingUsers: given.pingUsers } : {}),
+    ...(clearPings || given.pingRoles.length > 0 ? { pingRoles: given.pingRoles } : {}),
+  };
+  return Object.keys(choices).length === 0 ? {} : { discord: choices };
+};
 
 const integrationList = Command.make("list", { org: Args.orgFlag }, ({ org }) =>
   Calls.read((api) => api.gateway.listIntegrations({ params: { orgId: org } }), showIntegrations),
@@ -56,19 +102,20 @@ const integrationCreate = Command.make(
     name: Args.name("Integration name"),
     kind: Flag.Literals("kind", Gateway.IntegrationKind.literals).pipe(
       Flag.withDescription(
-        "cloudflare (DNS certificates), git (private builds), s3 (backups), or registry (private images)",
+        "cloudflare (DNS certificates), git (private builds), s3 (backups), registry (private images), or discord (problems in a channel)",
       ),
     ),
-    address: Args.flag("address", Address, ADDRESS),
+    address: Args.flag("address", Address.schema, ADDRESS).pipe(Flag.optional),
     accessKeyId: Args.flag("access-key-id", AccessKeyId, "S3 access key ID (s3 only)").pipe(
       Flag.optional,
     ),
     username: Args.flag("username", Username, "Registry username (registry only)").pipe(
       Flag.optional,
     ),
+    ...sends,
     ...credential,
   },
-  ({ org, name, kind, address, accessKeyId, username, file, env }) =>
+  ({ org, name, kind, address, accessKeyId, username, file, env, ...sends }) =>
     Effect.gen(function* () {
       const secret = yield* Input.requiredSecret("credential", { file, env });
       const created = yield* Calls.send((api) =>
@@ -77,9 +124,10 @@ const integrationCreate = Command.make(
           payload: {
             name,
             kind,
-            address,
+            ...Args.some("address", address),
             ...Args.some("accessKeyId", accessKeyId),
             ...Args.some("username", username),
+            ...discordOf(sends),
             credential: Redacted.value(secret),
           },
         }),
@@ -88,7 +136,7 @@ const integrationCreate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Connect an organisation to Cloudflare, a Git host, S3, or an image registry",
+    "Connect an organisation to Cloudflare, a Git host, S3, an image registry, or a Discord channel",
   ),
 );
 
@@ -123,28 +171,46 @@ const integrationUpdate = Command.make(
   {
     integration: integrationId,
     name: Args.name("New integration name").pipe(Flag.optional),
-    address: Args.flag("address", Address, ADDRESS).pipe(Flag.optional),
+    address: Args.flag("address", Address.schema, ADDRESS).pipe(Flag.optional),
     accessKeyId: Args.flag("access-key-id", AccessKeyId, "New S3 access key ID (s3 only)").pipe(
       Flag.optional,
     ),
     username: Args.flag("username", Username, "New registry username (registry only)").pipe(
       Flag.optional,
     ),
+    ...sends,
+    clearPings: Flag.Boolean("clear-pings").pipe(
+      Flag.withDescription("Ping nobody but the users and roles given with it (discord only)"),
+      Flag.withDefault(false),
+    ),
     ...credential,
     revision: Args.revision,
   },
-  ({ integration, name, address, accessKeyId, username, file, env, revision }) =>
+  ({
+    integration,
+    name,
+    address,
+    accessKeyId,
+    username,
+    clearPings,
+    file,
+    env,
+    revision,
+    ...sends
+  }) =>
     Effect.gen(function* () {
+      const discord = discordOf(sends, clearPings);
       const secret = yield* Input.secret("credential", { file, env });
       if (
         Option.isNone(name) &&
         Option.isNone(address) &&
         Option.isNone(accessKeyId) &&
         Option.isNone(username) &&
+        !("discord" in discord) &&
         Option.isNone(secret)
       ) {
         return yield* usage(
-          "pass --name, --address, --access-key-id, --username, --credential-file, or --credential-env",
+          "pass --name, --address, --access-key-id, --username, --starts-and-stops, --deploys, --ping-user, --ping-role, --clear-pings, --credential-file, or --credential-env",
         );
       }
       const updated = yield* Calls.send((api) =>
@@ -157,6 +223,7 @@ const integrationUpdate = Command.make(
               ...Args.some("address", address),
               ...Args.some("accessKeyId", accessKeyId),
               ...Args.some("username", username),
+              ...discord,
               ...Args.some("credential", Option.map(secret, Redacted.value)),
             },
           }),
@@ -166,7 +233,7 @@ const integrationUpdate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Rename an integration, or replace its address, access key, username, or credential",
+    "Rename an integration, replace its address, access key, username, or credential, or change what a Discord one sends and whom it pings: --ping-user and --ping-role each replace what was there",
   ),
 );
 
@@ -183,14 +250,35 @@ const integrationDelete = Command.make(
     ).pipe(Effect.andThen(Render.done(`deleted ${integration}`, { integrationId: integration }))),
 ).pipe(Command.withDescription("Delete an integration nothing uses"));
 
+const integrationTest = Command.make("test", { integration: integrationId }, ({ integration }) =>
+  Effect.gen(function* () {
+    const tested = yield* Calls.send((api) =>
+      Effect.flatMap(Parents.orgOf(api, integration), (orgId) =>
+        api.gateway.testIntegration({ params: { orgId, integrationId: integration } }),
+      ),
+    );
+    const delivery = tested.discord?.lastDelivery;
+    if (delivery?.ok === false) {
+      return yield* stop(
+        EXIT.failed,
+        `error: ${delivery.detail ?? "Discord did not take the test"}`,
+      );
+    }
+    yield* Render.done(`sent a test message through ${tested.name}`, {
+      integrationId: integration,
+    });
+  }),
+).pipe(Command.withDescription("Send a test message through a Discord integration"));
+
 export const integration = Command.make("integration").pipe(
   Command.withDescription(
-    "Manage an organisation's Cloudflare, Git, S3, and registry integrations; credentials come from a file, stdin, or the environment",
+    "Manage an organisation's Cloudflare, Git, S3, registry and Discord integrations; credentials come from a file, stdin, or the environment",
   ),
   Command.withSubcommands([
     integrationList,
     integrationCreate,
     integrationUpdate,
+    integrationTest,
     integrationDelete,
   ]),
 );

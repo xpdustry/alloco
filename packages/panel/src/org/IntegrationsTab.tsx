@@ -7,6 +7,7 @@ import {
   integrationsQuery,
   useCreateIntegration,
   useDeleteIntegration,
+  useTestIntegration,
   useUpdateIntegration,
 } from "../api/orgAdmin.ts";
 import { ProblemError } from "../api/problem.ts";
@@ -17,11 +18,12 @@ import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
-import { Field, Input, Select } from "../ui/Field.tsx";
+import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { FormDialog } from "./FormDialog.tsx";
@@ -35,6 +37,7 @@ import {
   isReady,
   isUnencrypted,
   type Kind,
+  lowerFirst,
   MAX_ACCESS_KEY_ID,
   MAX_ADDRESS,
   MAX_NAME,
@@ -51,9 +54,10 @@ const KIND_LABELS: Readonly<Record<Kind, string>> = {
   git: "Git",
   s3: "S3 storage",
   registry: "Image registry",
+  discord: "Discord",
 };
 
-const CREATABLE: ReadonlyArray<Kind> = ["cloudflare", "git", "s3", "registry"];
+const CREATABLE: ReadonlyArray<Kind> = ["cloudflare", "git", "s3", "registry", "discord"];
 
 interface KindCopy {
   readonly description: string;
@@ -147,6 +151,23 @@ const COPY: Readonly<Record<Kind, KindCopy>> = {
       "The stored token will be permanently deleted. Servers keep running what they pulled, but new deploys and redeploys of private images from this registry will be refused.",
     inUse: "Remove what uses it first.",
   },
+  discord: {
+    description:
+      "Post this organisation's problems to a Discord channel, one message each, updated as it changes.",
+    address: { label: "Webhook", hint: "", placeholder: "" },
+    secret: {
+      label: "Webhook URL",
+      keep: "Leave blank to keep the current webhook.",
+      create:
+        "In Discord, open the channel's settings, then Integrations › Webhooks › Copy Webhook URL. Only its ID is shown after saving.",
+    },
+    sealed: "URL stored",
+    missing: "Missing webhook URL. Nothing is posted.",
+    addSecret: "Add webhook URL",
+    removed:
+      "The stored webhook URL will be permanently deleted, and alloco will stop posting to this channel. Messages already posted stay.",
+    inUse: "Remove what uses it first.",
+  },
 };
 
 const problemsOf = (draft: Draft) => draftProblems(draft, COPY[draft.kind].secret.label);
@@ -154,7 +175,7 @@ const problemsOf = (draft: Draft) => draftProblems(draft, COPY[draft.kind].secre
 /** The first field problem, shown on the disabled submit button. */
 const blockedOf = (draft: Draft) => {
   const problems = problemsOf(draft);
-  return problems.username ?? problems.secret;
+  return problems.username ?? problems.secret ?? problems.pingUsers ?? problems.pingRoles;
 };
 
 const PLACEHOLDERS: Readonly<Record<Kind, string>> = {
@@ -162,6 +183,7 @@ const PLACEHOLDERS: Readonly<Record<Kind, string>> = {
   git: "Company repositories",
   s3: "Backups",
   registry: "GitHub Packages",
+  discord: "Alerts channel",
 };
 
 function IntegrationFields({
@@ -189,32 +211,34 @@ function IntegrationFields({
           />
         )}
       </Field>
-      <Field
-        label={copy.address.label}
-        hint={
-          isUnencrypted(draft) ? (
-            <span className="flex items-center gap-1.5 text-warning">
-              <Icon name="alert" className="size-3.5 shrink-0" />
-              Backups will be transferred unencrypted over HTTP to this endpoint.
-            </span>
-          ) : (
-            copy.address.hint
-          )
-        }
-      >
-        {(id, hint) => (
-          <Input
-            id={id}
-            spellCheck={false}
-            aria-describedby={hint}
-            maxLength={MAX_ADDRESS}
-            placeholder={copy.address.placeholder}
-            className="font-mono"
-            value={draft.address}
-            onChange={(event) => onChange({ ...draft, address: event.target.value })}
-          />
-        )}
-      </Field>
+      {draft.kind === "discord" ? null : (
+        <Field
+          label={copy.address.label}
+          hint={
+            isUnencrypted(draft) ? (
+              <span className="flex items-center gap-1.5 text-warning">
+                <Icon name="alert" className="size-3.5 shrink-0" />
+                Backups will be transferred unencrypted over HTTP to this endpoint.
+              </span>
+            ) : (
+              copy.address.hint
+            )
+          }
+        >
+          {(id, hint) => (
+            <Input
+              id={id}
+              spellCheck={false}
+              aria-describedby={hint}
+              maxLength={MAX_ADDRESS}
+              placeholder={copy.address.placeholder}
+              className="font-mono"
+              value={draft.address}
+              onChange={(event) => onChange({ ...draft, address: event.target.value })}
+            />
+          )}
+        </Field>
+      )}
       {draft.kind === "s3" ? (
         <Field label="Access key ID" hint="Displayed on the integration to help identify the key.">
           {(id, hint) => (
@@ -248,7 +272,7 @@ function IntegrationFields({
         </Field>
       ) : null}
       <Field
-        label={mode === "create" ? copy.secret.label : `New ${copy.secret.label.toLowerCase()}`}
+        label={mode === "create" ? copy.secret.label : `New ${lowerFirst(copy.secret.label)}`}
         hint={mode === "create" ? copy.secret.create : copy.secret.keep}
         error={problems.secret}
       >
@@ -261,13 +285,91 @@ function IntegrationFields({
             maxLength={MAX_SECRET}
             aria-invalid={problems.secret !== null}
             className="font-mono"
-            toggleSubject={copy.secret.label.toLowerCase()}
+            toggleSubject={lowerFirst(copy.secret.label)}
             value={draft.secret}
             onChange={(event) => onChange({ ...draft, secret: event.target.value })}
           />
         )}
       </Field>
+      {draft.kind === "discord" ? (
+        <>
+          <PingField
+            label="Ping people"
+            hint="User IDs a new problem pings, separated by commas. In Discord, turn on Developer Mode, then right-click someone › Copy User ID."
+            error={problems.pingUsers}
+            value={draft.pingUsers}
+            onChange={(pingUsers) => onChange({ ...draft, pingUsers })}
+          />
+          <PingField
+            label="Ping roles"
+            hint="Role IDs, separated by commas, from the server's settings › Roles › Copy Role ID."
+            error={problems.pingRoles}
+            value={draft.pingRoles}
+            onChange={(pingRoles) => onChange({ ...draft, pingRoles })}
+          />
+          <DiscordSends draft={draft} onChange={onChange} />
+        </>
+      ) : null}
     </>
+  );
+}
+
+function PingField({
+  label,
+  hint,
+  error,
+  value,
+  onChange,
+}: {
+  readonly label: string;
+  readonly hint: string;
+  readonly error: string | null;
+  readonly value: string;
+  readonly onChange: (value: string) => void;
+}) {
+  return (
+    <Field label={`${label} (optional)`} hint={hint} error={error}>
+      {(id, note) => (
+        <Input
+          id={id}
+          autoComplete="off"
+          spellCheck={false}
+          aria-describedby={note}
+          aria-invalid={error !== null}
+          className="font-mono"
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      )}
+    </Field>
+  );
+}
+
+/** Problems always go; starts, stops and deploys only when asked for. */
+function DiscordSends({
+  draft,
+  onChange,
+}: {
+  readonly draft: Draft;
+  readonly onChange: (draft: Draft) => void;
+}) {
+  return (
+    <fieldset className="flex flex-col gap-2">
+      <legend className="mb-1.5 text-xs text-muted-foreground">
+        Sends problems as they open and end. Everyone in the channel sees the names of the
+        organisation's servers and projects. Also send:
+      </legend>
+      <Checkbox
+        label="Starts and stops"
+        checked={draft.startsAndStops}
+        onCheckedChange={(checked) => onChange({ ...draft, startsAndStops: checked })}
+      />
+      <Checkbox
+        label="Deploys"
+        checked={draft.deploys}
+        onCheckedChange={(checked) => onChange({ ...draft, deploys: checked })}
+      />
+    </fieldset>
   );
 }
 
@@ -378,14 +480,108 @@ const KIND_ICONS: Readonly<Record<Kind, IconName>> = {
   git: "link",
   s3: "archive",
   registry: "package",
+  discord: "bell",
 };
 
+const LIST = new Intl.ListFormat("en", { type: "conjunction" });
+
+const SENDS = (discord: NonNullable<Integration["discord"]>) =>
+  LIST.format([
+    "problems",
+    ...(discord.startsAndStops ? ["starts", "stops"] : []),
+    ...(discord.deploys ? ["deploys"] : []),
+  ]);
+
+const counted = (count: number, one: string, many: string) =>
+  count === 0 ? [] : [`${count} ${count === 1 ? one : many}`];
+
+const PINGED = (discord: NonNullable<Integration["discord"]>) =>
+  LIST.format([
+    ...counted(discord.pingUsers.length, "person", "people"),
+    ...counted(discord.pingRoles.length, "role", "roles"),
+  ]);
+
+/** What a Discord webhook sends, and how its last message went. */
+function DiscordStatus({
+  org,
+  integration,
+  discord,
+  gate,
+  onEdit,
+}: {
+  readonly org: string;
+  readonly integration: Integration;
+  readonly discord: NonNullable<Integration["discord"]>;
+  readonly gate: Capability;
+  readonly onEdit: () => void;
+}) {
+  const test = useTestIntegration(org);
+  const last = discord.lastDelivery;
+  return (
+    <div className="mt-2 flex flex-col gap-2 text-sm">
+      <span className="text-xs text-muted-foreground">
+        Sends {SENDS(discord)}.
+        {PINGED(discord) === "" ? null : ` New problems ping ${PINGED(discord)}.`}
+      </span>
+      {discord.stopped ? (
+        <span className="flex items-start gap-1.5 text-warning">
+          <Icon name="alert" className="mt-0.5 shrink-0" />
+          <span className="min-w-0 wrap-anywhere">
+            Stopped. {last?.detail ?? "Discord refused the webhook."} Paste a new URL, or send a
+            test once it is fixed in Discord.
+          </span>
+        </span>
+      ) : last === null ? (
+        <span className="text-xs text-muted-foreground">Nothing sent yet.</span>
+      ) : last.ok ? (
+        <span className="inline-flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
+          <Icon name="check" className="size-3.5 text-success" />
+          Last message went through <Time at={last.at} />
+        </span>
+      ) : (
+        <span className="flex items-start gap-1.5 text-warning">
+          <Icon name="alert" className="mt-0.5 shrink-0" />
+          <span className="min-w-0 wrap-anywhere">
+            Last message failed <Time at={last.at} />: {last.detail}
+          </span>
+        </span>
+      )}
+      <ProblemBanner error={test.error} />
+      <span className="flex flex-wrap items-center gap-2">
+        <GatedButton
+          gate={gate}
+          size="xs"
+          variant="outline"
+          className="pointer-coarse:min-h-11"
+          loading={test.isPending}
+          onClick={() => test.mutate(integration.id)}
+        >
+          Send a test
+        </GatedButton>
+        {discord.stopped ? (
+          <GatedButton
+            gate={gate}
+            size="xs"
+            variant="outline"
+            className="pointer-coarse:min-h-11"
+            onClick={onEdit}
+          >
+            Replace URL
+          </GatedButton>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 function IntegrationItem({
+  org,
   integration,
   gate,
   onEdit,
   onRemove,
 }: {
+  readonly org: string;
   readonly integration: Integration;
   readonly gate: Capability;
   readonly onEdit: () => void;
@@ -396,7 +592,7 @@ function IntegrationItem({
     <li
       className={cn(
         "flex items-start gap-3 px-4 py-3",
-        !integration.hasCredential && "bg-warning/6",
+        (!integration.hasCredential || integration.discord?.stopped === true) && "bg-warning/6",
       )}
     >
       <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground">
@@ -410,11 +606,22 @@ function IntegrationItem({
           </span>
         </p>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-          <CopyableValue
-            what="Integration address"
-            text={integration.address}
-            className="pointer-coarse:min-h-9"
-          />
+          {integration.kind === "discord" ? (
+            <span className="text-xs">
+              Webhook{" "}
+              <CopyableValue
+                what="Webhook ID"
+                text={integration.address}
+                className="pointer-coarse:min-h-9"
+              />
+            </span>
+          ) : (
+            <CopyableValue
+              what="Integration address"
+              text={integration.address}
+              className="pointer-coarse:min-h-9"
+            />
+          )}
           {integration.accessKeyId === null ? null : (
             <span className="text-xs">
               Key <CopyableValue text={integration.accessKeyId} what="Access key ID" />
@@ -445,6 +652,15 @@ function IntegrationItem({
               {COPY[integration.kind].addSecret}
             </GatedButton>
           </div>
+        )}
+        {integration.discord === null || !integration.hasCredential ? null : (
+          <DiscordStatus
+            org={org}
+            integration={integration}
+            discord={integration.discord}
+            gate={gate}
+            onEdit={onEdit}
+          />
         )}
       </div>
       <span className="flex shrink-0 items-center gap-2">
@@ -559,6 +775,7 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
               {loaded.map((integration) => (
                 <IntegrationItem
                   key={integration.id}
+                  org={org}
                   integration={integration}
                   gate={gate}
                   onEdit={() => setAsking({ kind: "edit", integration: integration.id })}

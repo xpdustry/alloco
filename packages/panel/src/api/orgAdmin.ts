@@ -242,6 +242,18 @@ export const useUpdateIntegration = (org: string) =>
     { inline: true, success: "Integration saved", invalidates: () => [keys.integrations(org)] },
   );
 
+/** Posts a test message through a Discord integration; its answer says whether Discord took it. */
+export const useTestIntegration = (org: string) =>
+  useAction(
+    (integration: string) =>
+      send(
+        api.POST("/v1/orgs/{orgId}/integrations/{integrationId}/test", {
+          params: { path: { orgId: org, integrationId: integration } },
+        }),
+      ),
+    { inline: true, invalidates: () => [keys.integrations(org)] },
+  );
+
 export const useDeleteIntegration = (org: string) =>
   useAction(
     (integration: string) =>

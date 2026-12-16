@@ -14769,7 +14769,7 @@
         ],
         "responses": {
           "201": {
-            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. For `discord`, it is the webhook's id: its URL is the credential. `accessKeyId` applies only to `s3`, `username` only to `registry`, `discord` only to `discord`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
             "content": {
               "application/json": {
                 "schema": {
@@ -14902,7 +14902,7 @@
         ],
         "responses": {
           "200": {
-            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. For `discord`, it is the webhook's id: its URL is the credential. `accessKeyId` applies only to `s3`, `username` only to `registry`, `discord` only to `discord`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
             "content": {
               "application/json": {
                 "schema": {
@@ -15034,6 +15034,129 @@
         "responses": {
           "204": {
             "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orgs/{orgId}/integrations/{integrationId}/test": {
+      "post": {
+        "tags": [
+          "gateway"
+        ],
+        "operationId": "gateway.testIntegration",
+        "parameters": [
+          {
+            "name": "orgId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/OrgId"
+            },
+            "required": true
+          },
+          {
+            "name": "integrationId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/IntegrationId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. For `discord`, it is the webhook's id: its URL is the credential. `accessKeyId` applies only to `s3`, `username` only to `registry`, `discord` only to `discord`. Credentials are write-only and never returned (`hasCredential` reports whether one is set).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Integration"
+                }
+              }
+            }
           },
           "400": {
             "description": "Bad Request",
@@ -28063,6 +28186,16 @@
           "hasCredential": {
             "type": "boolean"
           },
+          "discord": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiscordState"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "revision": {
             "$ref": "#/components/schemas/Revision"
           },
@@ -28082,12 +28215,94 @@
           "accessKeyId",
           "username",
           "hasCredential",
+          "discord",
           "revision",
           "createdAt",
           "updatedAt"
         ],
         "additionalProperties": false,
-        "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. `accessKeyId` applies only to `s3`, `username` only to `registry`. Credentials are write-only and never returned (`hasCredential` reports whether one is set)."
+        "description": "An external service configured for the organisation. For `cloudflare`, `address` is the single zone its token manages (validated for `Zone:Read` on save; `DNS:Edit` is also required to write records). For `git`, it is the `https://host[/path]` prefix allowed for private builds. For `s3`, it is the `http://` or `https://` endpoint origin without a path. For `registry`, it is the registry's `host[:port]` as image references name it (`docker.io` for Docker Hub); an organisation holds at most one per registry. For `discord`, it is the webhook's id: its URL is the credential. `accessKeyId` applies only to `s3`, `username` only to `registry`, `discord` only to `discord`. Credentials are write-only and never returned (`hasCredential` reports whether one is set)."
+      },
+      "DiscordState": {
+        "type": "object",
+        "properties": {
+          "startsAndStops": {
+            "type": "boolean"
+          },
+          "deploys": {
+            "type": "boolean"
+          },
+          "pingUsers": {
+            "$ref": "#/components/schemas/DiscordPings"
+          },
+          "pingRoles": {
+            "$ref": "#/components/schemas/DiscordPings"
+          },
+          "lastDelivery": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DiscordDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "stopped": {
+            "type": "boolean",
+            "description": "Discord refused the webhook (deleted, or its URL is wrong): nothing is sent until a new URL is saved or a test goes through."
+          }
+        },
+        "required": [
+          "startsAndStops",
+          "deploys",
+          "pingUsers",
+          "pingRoles",
+          "lastDelivery",
+          "stopped"
+        ],
+        "additionalProperties": false
+      },
+      "DiscordDelivery": {
+        "type": "object",
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "ok": {
+            "type": "boolean"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "at",
+          "ok",
+          "detail"
+        ],
+        "additionalProperties": false,
+        "description": "The last message sent to the webhook: whether Discord took it, and why not."
+      },
+      "DiscordPings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/components/schemas/DiscordSnowflake"
+        },
+        "maxItems": 10,
+        "description": "Discord IDs to ping, at most 10."
+      },
+      "DiscordSnowflake": {
+        "type": "string",
+        "pattern": "^(?:[1-9]\\d{16,17}|[1-8]\\d{18})$",
+        "description": "The ID of a Discord user or role: 17 to 19 digits, as a string."
       },
       "IntegrationKind": {
         "type": "string",
@@ -28095,9 +28310,10 @@
           "cloudflare",
           "git",
           "s3",
-          "registry"
+          "registry",
+          "discord"
         ],
-        "description": "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry."
+        "description": "`cloudflare` issues DNS-01 certificates and manages DNS records; `git` lets builds fetch private repositories; `s3` connects to an S3-compatible object store for backups; `registry` lets the organisation's servers pull private images from an OCI registry; `discord` posts the organisation's problems to a Discord channel through a webhook."
       },
       "IntegrationUpdate": {
         "type": "object",
@@ -28111,7 +28327,8 @@
           "address": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 253
+            "maxLength": 253,
+            "description": "Required, except for `discord`, which takes none: its webhook URL is the credential."
           },
           "accessKeyId": {
             "type": "string",
@@ -28125,11 +28342,14 @@
             "maxLength": 256,
             "description": "The registry username: required for `registry`, refused for other kinds."
           },
+          "discord": {
+            "$ref": "#/components/schemas/DiscordChoices"
+          },
           "credential": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token."
+            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token; for `discord`, the webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, optionally with `?thread_id=`)."
           }
         },
         "required": [
@@ -28137,6 +28357,25 @@
         ],
         "additionalProperties": false,
         "description": "A new `credential`, `accessKeyId` or `username` replaces the old one; leaving it out keeps it."
+      },
+      "DiscordChoices": {
+        "type": "object",
+        "properties": {
+          "startsAndStops": {
+            "type": "boolean"
+          },
+          "deploys": {
+            "type": "boolean"
+          },
+          "pingUsers": {
+            "$ref": "#/components/schemas/DiscordPings"
+          },
+          "pingRoles": {
+            "$ref": "#/components/schemas/DiscordPings"
+          }
+        },
+        "additionalProperties": false,
+        "description": "What a `discord` integration sends besides problems, which it always sends: `startsAndStops` of the organisation's servers, and their `deploys`. Both start off. `pingUsers` and `pingRoles` are the Discord IDs a new problem's message pings, at most 10 of each and none at first; its later changes, starts, stops, deploys and tests ping nobody. One left out stays as it was; an empty list pings nobody."
       },
       "IntegrationCreate": {
         "type": "object",
@@ -28150,7 +28389,8 @@
           "address": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 253
+            "maxLength": 253,
+            "description": "Required, except for `discord`, which takes none: its webhook URL is the credential."
           },
           "accessKeyId": {
             "type": "string",
@@ -28164,17 +28404,19 @@
             "maxLength": 256,
             "description": "The registry username: required for `registry`, refused for other kinds."
           },
+          "discord": {
+            "$ref": "#/components/schemas/DiscordChoices"
+          },
           "credential": {
             "type": "string",
             "minLength": 1,
             "maxLength": 1024,
-            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token."
+            "description": "Write-only: sealed when stored, never returned. For `s3`, the secret access key; for `registry`, the password or access token; for `discord`, the webhook URL (`https://discord.com/api/webhooks/<id>/<token>`, optionally with `?thread_id=`)."
           }
         },
         "required": [
           "name",
           "kind",
-          "address",
           "credential"
         ],
         "additionalProperties": false

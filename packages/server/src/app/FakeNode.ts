@@ -34,6 +34,7 @@ import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Recipes } from "#catalog/Recipes.ts";
+import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import type { CreateBody } from "#engine/Hardening.ts";
@@ -232,6 +233,7 @@ const domainOf = (options: Options) =>
       buildKit: FakeBuildKit.layer,
       selfContainers: FakeUpdates.selfContainers(options.dataDir, slowOf(options)),
       releases: FakeUpdates.releases,
+      discord: FakeDiscord.client.pipe(Layer.provide(FakeDiscord.layer)),
       probe: UnitProbes.accepting,
     },
   );

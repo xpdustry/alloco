@@ -21,23 +21,49 @@ const integration = (id: string, address: string): Schemas["Integration"] => ({
   accessKeyId: null,
   username: null,
   hasCredential: true,
+  discord: null,
   revision: 1,
   createdAt: "2026-11-23T00:00:00Z",
   updatedAt: "2026-11-23T00:00:00Z",
 });
 
-const mount = async () => {
+const DISCORD = "int_01m83gn9e8ef7bz15dxksj99sx";
+
+const stoppedWebhook: Schemas["Integration"] = {
+  ...integration(DISCORD, "1188000000000000001"),
+  name: "alerts",
+  kind: "discord",
+  discord: {
+    startsAndStops: true,
+    deploys: false,
+    pingUsers: ["1188000000000000010"],
+    pingRoles: ["1188000000000000020", "1188000000000000021"],
+    stopped: true,
+    lastDelivery: {
+      at: "2026-11-23T00:00:00Z",
+      ok: false,
+      detail:
+        "Discord refused the webhook (404: Unknown Webhook). It was deleted, or its URL is wrong.",
+    },
+  },
+};
+
+const mount = async (
+  listed: ReadonlyArray<Schemas["Integration"]> = [
+    integration("int_01m83gn9e8ef7bz15dxksj99sv", "xpdustry.com"),
+    integration("int_01m83gn9e8ef7bz15dxksj99sw", "xpdustry.dev"),
+  ],
+  write: () => Response = () => json(listed[0]),
+) => {
+  const sent: Array<{ readonly method: string; readonly path: string; readonly body: string }> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
-    if (new URL(request.url).pathname === "/v1/checks") {
-      return answerChecks(request, () => true);
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/checks") return answerChecks(request, () => true);
+    if (request.method !== "GET") {
+      sent.push({ method: request.method, path, body: await request.text() });
+      return write();
     }
-    return json({
-      cursor: "c1",
-      integrations: [
-        integration("int_01m83gn9e8ef7bz15dxksj99sv", "xpdustry.com"),
-        integration("int_01m83gn9e8ef7bz15dxksj99sw", "xpdustry.dev"),
-      ],
-    });
+    return json({ cursor: "c1", integrations: listed });
   });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
@@ -57,7 +83,7 @@ const mount = async () => {
       expect(provider("Cloudflare DNS")?.getAttribute("aria-description")).toContain("connected"),
     );
   });
-  return { host, client, provider, unmount: () => act(async () => root.unmount()) };
+  return { host, client, provider, sent, unmount: () => act(async () => root.unmount()) };
 };
 
 describe("IntegrationsTab", () => {
@@ -71,7 +97,7 @@ describe("IntegrationsTab", () => {
     expect(tab.provider("Cloudflare DNS")?.getAttribute("aria-description")).toBe(
       "2 zones connected",
     );
-    for (const name of ["Git", "S3 storage", "Image registry"]) {
+    for (const name of ["Git", "S3 storage", "Image registry", "Discord"]) {
       expect(tab.provider(name)?.getAttribute("aria-description")).toBe("Not connected");
       expect(tab.provider(name)?.textContent).toBe(name);
     }
@@ -125,6 +151,85 @@ describe("IntegrationsTab", () => {
       }),
     );
     await until(() => expect(dialog()?.textContent).toContain(moved));
+    await tab.unmount();
+  });
+
+  it("says a Discord webhook stopped and why, and sends a test on request", async () => {
+    const tab = await mount([stoppedWebhook]);
+    expect(tab.provider("Discord")?.getAttribute("aria-description")).toBe("1 channel connected");
+    const row = tab.host.querySelector("li")?.textContent ?? "";
+    expect(row).toContain("Webhook 1188000000000000001");
+    expect(row).toContain(
+      "Sends problems, starts, and stops. New problems ping 1 person and 2 roles.",
+    );
+    expect(row).toContain("Stopped. Discord refused the webhook (404: Unknown Webhook).");
+    await press(
+      [...tab.host.querySelectorAll("button")].find((each) => each.textContent === "Send a test"),
+    );
+    await until(() =>
+      expect(tab.sent).toEqual([
+        { method: "POST", path: `/v1/orgs/${ORG}/integrations/${DISCORD}/test`, body: "" },
+      ]),
+    );
+    await tab.unmount();
+  });
+
+  it("says why a test could not be asked for, and keeps the webhook's buttons big enough to touch", async () => {
+    const refused = "You need the right to change this organisation's network.";
+    const tab = await mount([stoppedWebhook], () =>
+      json({ type: "about:blank", title: "Forbidden", status: 403, detail: refused }, 403),
+    );
+    const buttons = [...tab.host.querySelectorAll("button")];
+    const test = buttons.find((each) => each.textContent === "Send a test");
+    const replace = buttons.find((each) => each.textContent === "Replace URL");
+    for (const button of [test, replace]) {
+      expect(button?.className).toContain("pointer-coarse:min-h-11");
+    }
+    await press(test);
+    await until(() => expect(tab.host.textContent).toContain(refused));
+    await press(replace);
+    const dialog = () => document.body.querySelector("[role=dialog]");
+    await until(() => expect(dialog()?.textContent).toContain("New webhook URL"));
+    await tab.unmount();
+  });
+
+  it("asks a new Discord webhook for its URL and what to send, never an address", async () => {
+    const tab = await mount([]);
+    await press(tab.provider("Discord"));
+    const dialog = () => document.body.querySelector("[role=dialog]");
+    await until(() => expect(dialog()?.textContent).toContain("Webhook URL"));
+    expect(dialog()?.textContent).not.toContain("Address");
+    const name = dialog()?.querySelector<HTMLInputElement>("input[data-autofocus]");
+    const url = dialog()?.querySelector<HTMLInputElement>("input[type=password]");
+    if (!name || !url) throw new Error("the dialog lacks a field");
+    await typed(name, "alerts");
+    await typed(url, "https://discord.com/api/webhooks/1188000000000000001/token");
+    const roles = [...(dialog()?.querySelectorAll<HTMLInputElement>("input.font-mono") ?? [])].at(
+      -1,
+    );
+    if (roles === undefined) throw new Error("the dialog asks for no roles");
+    await typed(roles, "everyone");
+    expect(dialog()?.textContent).toContain("“everyone” is not a role ID.");
+    await typed(roles, "1188000000000000020");
+    const deploys = dialog()?.querySelectorAll<HTMLInputElement>("input[type=checkbox]")[1];
+    await act(async () => deploys?.click());
+    await press(
+      [...(dialog()?.querySelectorAll("button") ?? [])].find(
+        (each) => each.textContent === "Add integration",
+      ),
+    );
+    await until(() => expect(tab.sent).toHaveLength(1));
+    expect(JSON.parse(tab.sent[0]?.body ?? "")).toEqual({
+      name: "alerts",
+      kind: "discord",
+      discord: {
+        startsAndStops: false,
+        deploys: true,
+        pingUsers: [],
+        pingRoles: ["1188000000000000020"],
+      },
+      credential: "https://discord.com/api/webhooks/1188000000000000001/token",
+    });
     await tab.unmount();
   });
 });
