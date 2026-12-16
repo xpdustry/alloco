@@ -550,6 +550,25 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
     );
 
     it.effect(
+      "sends the whole file when the range is conditional, having no validator to match",
+      withMount(function* ({ send, cookie, base, directory }) {
+        yield* TestLifecycle.writeFile(`${directory}/clip.mp4`, PNG);
+        const seek = (headers: Readonly<Record<string, string>>) =>
+          send(`${base}/files/media?path=/data/clip.mp4`, { cookie, headers });
+        // RFC 9110 §13.1.5: an If-Range this route cannot match means the range is ignored.
+        for (const ifRange of ['"old"', 'W/"old"', "Wed, 21 Oct 2015 07:28:00 GMT"]) {
+          for (const range of ["bytes=1-2", "bytes=3000-"]) {
+            const whole = yield* seek({ range, "if-range": ifRange });
+            assert.strictEqual(whole.status, 200, `${range} if ${ifRange}`);
+            assert.strictEqual(whole.headers["content-length"], "3000");
+            assert.isUndefined(whole.headers["content-range"]);
+            assert.isTrue((yield* streamed(whole)).equals(Buffer.from(PNG)));
+          }
+        }
+      }),
+    );
+
+    it.effect(
       "keeps a preview from whoever may not read the unit's files, as a download does",
       withMount(function* ({ send, cookie, base, directory, unit }) {
         yield* TestLifecycle.writeFile(`${directory}/secret.png`, PNG);

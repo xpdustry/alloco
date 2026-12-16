@@ -24,7 +24,11 @@ interface Endpoint {
   readonly members: ReadonlyArray<Member>;
 }
 
-/** Every endpoint whose buffered success is a union, its members in declaration order. */
+/**
+ * Every endpoint whose buffered success is a union, its members in declaration order. Binary
+ * bodies are left out: bytes tell no member from another, so a handler answering them (a media
+ * range) sends its own response and status rather than encoding through the union.
+ */
 const unionsOf = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
 ) => {
@@ -40,6 +44,7 @@ const unionsOf = <Id extends string, Groups extends HttpApiGroup.Constraint>(
       const members = Arr.flatMap(Arr.fromIterable(endpoint.success), (schema) => {
         const status = statuses.get(schema);
         if (status === undefined) return [];
+        if (HttpApiSchema.getResponseEncodingSchema(schema)._tag === "Uint8Array") return [];
         const label = `${status} ${SchemaAST.resolveIdentifier(schema.ast) ?? schema.ast._tag}`;
         return [{ schema: Schema.make<Schema.Codec<unknown>>(schema.ast), status, label }];
       });

@@ -205,7 +205,12 @@ export const layer = HttpApiBuilder.group(
       .handle("previewFile", ({ headers, params, query }) =>
         call((principal) =>
           Effect.flatMap(files.download(principal, params.unitId, query.path), (download) =>
-            mediaOf(query.path, headers.range, download),
+            // RFC 9110 §13.1.5: with no validator offered, no `If-Range` can match.
+            mediaOf(
+              query.path,
+              headers["if-range"] === undefined ? headers.range : undefined,
+              download,
+            ),
           ),
         ).pipe(onUnit(params.unitId, query.path)),
       )
