@@ -3,6 +3,7 @@
  * Effect's writer forwards frames straight to `ws.send` without backpressure, so a stalled peer
  * would otherwise buffer outbound frames in memory without limit.
  */
+import * as Predicate from "effect/Predicate";
 import * as Ws from "ws";
 
 /** Maximum inbound WebSocket frame size accepted from clients. */
@@ -28,27 +29,90 @@ const sizeOf = (data: Data) => {
  */
 const PING_INTERVAL_MS = 30_000;
 
-/** Pings `ws` every `intervalMs` once it opens; a ping still unanswered at the next one ends it. */
-const keepAlive = (ws: Ws.WebSocket, intervalMs: number) => {
-  let answered = true;
-  let pinging: ReturnType<typeof setInterval> | undefined;
-  ws.on("pong", () => {
-    answered = true;
+/**
+ * Upgraded sockets whose reading may pause for as long as their peer likes, as a forwarded
+ * connection's does under backpressure: a paused `ws` reads no frame, pongs and pings included. Their
+ * silence is excused while they were paused; otherwise a ping from the peer counts as an answer,
+ * since a peer whose own reading is paused cannot pong but still pings. On any other socket it does
+ * not: a console whose reader is stuck is cut.
+ */
+const patient = new WeakSet<object>();
+
+/** Excuses the upgraded `socket`'s silence while paused; call it before or during the upgrade. */
+export const tolerateSilence = (socket: object) => {
+  patient.add(socket);
+};
+
+/** `ws` keeps the socket it was given on `_socket` (ws 8, pinned). */
+const socketOf = (ws: Ws.WebSocket): unknown =>
+  Predicate.hasProperty(ws, "_socket") ? ws._socket : undefined;
+
+const isPatient = (ws: Ws.WebSocket) => {
+  const socket = socketOf(ws);
+  return typeof socket === "object" && socket !== null && patient.has(socket);
+};
+
+/**
+ * Answers the peer's pings, the latest alone once an earlier pong is on its way (RFC 6455 5.5.3).
+ * `ws` on its own queues one for each, which for a peer that reads nothing ends in a cut after 60, or
+ * without that limit in memory the peer decides on.
+ */
+const answerPings = (ws: Ws.WebSocket) => {
+  let sending = false;
+  let latest: Buffer | undefined;
+  const answer = (data: Buffer) => {
+    sending = true;
+    ws.pong(data, false, () => {
+      sending = false;
+      const next = latest;
+      latest = undefined;
+      if (next !== undefined && ws.readyState === Ws.WebSocket.OPEN) answer(next);
+    });
+  };
+  ws.on("ping", (data: Buffer) => {
+    if (sending) latest = data;
+    else if (ws.readyState === Ws.WebSocket.OPEN) answer(data);
   });
+};
+
+/**
+ * Pings `ws` every `intervalMs` once it opens. It ends a peer from which nothing came since the last
+ * ping, no message or pong, and on a patient socket no ping, unless that one was paused meanwhile.
+ */
+const keepAlive = (ws: Ws.WebSocket, intervalMs: number) => {
+  let heard = true;
+  let held = false;
+  let pinging: ReturnType<typeof setInterval> | undefined;
+  const hear = () => {
+    heard = true;
+  };
+  // A pong waits behind what the peer sent before it, so its data counts too.
+  ws.on("pong", hear).on("message", hear);
+  ws.on("ping", () => {
+    if (isPatient(ws)) hear();
+  });
+  answerPings(ws);
   ws.once("open", () => {
     // oxlint-disable-next-line effecttsgo/global-timers -- ws calls this class from its own event loop callbacks, outside any Effect runtime.
     pinging = setInterval(() => {
-      if (!answered) {
+      if (!heard && !((held || ws.isPaused) && isPatient(ws))) {
         ws.terminate();
         return;
       }
-      answered = false;
+      heard = false;
+      held = ws.isPaused;
       ws.ping();
     }, intervalMs);
     pinging.unref();
   });
   ws.once("close", () => clearInterval(pinging));
-  return { intervalMs };
+  return {
+    intervalMs,
+    /** Notes that reading paused, so this interval's silence may be the pause's. */
+    hold: () => {
+      held = true;
+    },
+  };
 };
 
 const boundedWebSocket = (pingIntervalMs: number) =>
@@ -60,6 +124,11 @@ const boundedWebSocket = (pingIntervalMs: number) =>
   class BoundedWebSocket extends Ws.WebSocket {
     // Runs as the server builds the socket, before it opens it.
     readonly heartbeat = keepAlive(this, pingIntervalMs);
+
+    override pause(): void {
+      this.heartbeat.hold();
+      super.pause();
+    }
 
     override send(data: Data, cb?: Callback): void;
     override send(data: Data, options: SendOptions, cb?: Callback): void;
@@ -80,7 +149,12 @@ export const serverOptionsWith = ({ pingIntervalMs }: { readonly pingIntervalMs:
   if (!(Number.isFinite(pingIntervalMs) && pingIntervalMs > 0)) {
     throw new RangeError(`pingIntervalMs must be a positive number, got ${pingIntervalMs}`);
   }
-  return { maxPayload: MAX_INBOUND_BYTES, WebSocket: boundedWebSocket(pingIntervalMs) } as const;
+  return {
+    maxPayload: MAX_INBOUND_BYTES,
+    // `answerPings` does it, with one pong waiting at most.
+    autoPong: false,
+    WebSocket: boundedWebSocket(pingIntervalMs),
+  } as const;
 };
 
 export const serverOptions = serverOptionsWith({ pingIntervalMs: PING_INTERVAL_MS });

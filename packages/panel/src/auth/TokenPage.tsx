@@ -8,7 +8,7 @@ import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
-import { LEVEL_LABELS, permissionDetail } from "../org/grid.ts";
+import { LEVEL_LABELS, permissionDetail, permissionWarning } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
@@ -88,6 +88,7 @@ function ChangeRow({
   readonly onPick: (picked: boolean) => void;
 }) {
   const { addition, from } = row.change;
+  const warning = permissionWarning(addition.scope, addition.category, addition.level);
   const category = categoryLabel(addition.category);
   const level = LEVEL_LABELS[addition.level];
   const what = `${category} ${level.toLowerCase()} on ${place}`;
@@ -150,6 +151,9 @@ function ChangeRow({
         {row.kind === "add" ? (
           <span className="text-xs text-muted-foreground">
             {permissionDetail(addition.scope, addition.category, addition.level)}
+            {warning === undefined ? null : (
+              <span className="block text-warning-foreground">{warning}</span>
+            )}
           </span>
         ) : null}
         {row.kind === "above" ? (

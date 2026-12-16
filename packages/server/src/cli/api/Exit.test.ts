@@ -2,9 +2,10 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import { Argument, Command } from "effect/cli";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Runtime from "effect/Runtime";
 
-import { CliExit, EXIT, ofStatus, run } from "./Exit.ts";
+import { CliExit, EXIT, endsOnInterrupt, interrupt, ofStatus, run, teardown } from "./Exit.ts";
 import { exitCode } from "./TestOutput.ts";
 
 const greet = Command.make("greet", { code: Argument.Int("code") }, ({ code }) =>
@@ -47,5 +48,19 @@ describe("cli/api/Exit", () => {
       );
       assert.deepStrictEqual(exits.map(exitCode), [0, 0, 2, 2, 6]);
     }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("exits 130 on Ctrl-C, and 0 once the command is one Ctrl-C ends", () =>
+    Effect.gen(function* () {
+      const codes: Array<number> = [];
+      // Test files may share a process, and another may have run such a command before.
+      interrupt.ends = false;
+      const interrupted = Exit.interrupt(1);
+      teardown(interrupted, (code) => codes.push(code));
+      yield* endsOnInterrupt;
+      teardown(interrupted, (code) => codes.push(code));
+      teardown(Exit.fail(CliExit.make({ code: EXIT.denied })), (code) => codes.push(code));
+      assert.deepStrictEqual(codes, [130, 0, EXIT.denied]);
+    }),
   );
 });

@@ -10,4 +10,4 @@ const main = Exit.run(Commands.root([]), process.argv.slice(2)).pipe(
   Effect.provide([NodeServices.layer, NodeHttpClient.layerNodeHttp]),
 );
 
-NodeRuntime.runMain(main);
+NodeRuntime.runMain(main, { teardown: Exit.teardown });

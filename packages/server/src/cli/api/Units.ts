@@ -14,6 +14,7 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { CliExit, usage } from "./Exit.ts";
+import { unitForward } from "./Forward.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
 import * as Power from "./Power.ts";
@@ -560,6 +561,7 @@ export const unit = Command.make("unit").pipe(
     Power.command("cancel-wait", "Cancel a unit's wait on startup dependencies", "cancel_wait"),
     consoleCommand,
     unitExec,
+    unitForward,
     logsCommand,
     runCommand,
     metricsCommand,

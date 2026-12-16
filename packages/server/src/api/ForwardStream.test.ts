@@ -1,0 +1,1170 @@
+import * as NodeFS from "node:fs";
+import * as NodeHttp from "node:http";
+import * as NodeNet from "node:net";
+
+import { Access, Catalog, Forward, type Ids } from "@alloco/contract";
+import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
+import { assert, describe, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
+import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
+import { HttpRouter } from "effect/http";
+import * as Layer from "effect/Layer";
+import * as Predicate from "effect/Predicate";
+import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
+import * as Scope from "effect/Scope";
+import * as Socket from "effect/socket/Socket";
+import { SqlClient } from "effect/sql";
+import { TestClock } from "effect/testing";
+import * as Ws from "ws";
+
+import * as TestAccess from "#access/TestAccess.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { Logger } from "#observability/Logger.ts";
+import { CommitCoordinator } from "#store/Commit.ts";
+import * as TestStore from "#store/TestStore.ts";
+import * as TestSystem from "#system/TestSystem.ts";
+
+import * as ForwardStream from "./ForwardStream.ts";
+import {
+  answers,
+  answersProblem,
+  as,
+  asUnit,
+  bodyAs,
+  type Client,
+  Created,
+  elsewhere,
+  expectRefused,
+  harnessOf,
+  inviteBob,
+  PASSWORD,
+  type Request,
+  routes,
+  routesOn,
+  seed,
+  sessionOf,
+  signIn,
+} from "./TestHttp.ts";
+import * as WebSocketTransport from "./WebSocketTransport.ts";
+
+/** Fails unless `effect` succeeds with `expected`. */
+const yields = <A, E, R>(effect: Effect.Effect<A, E, R>, expected: A) =>
+  Effect.map(effect, (actual) => assert.deepStrictEqual(actual, expected));
+
+const PORT = 5432;
+const SESSION = "cli-run-one";
+
+const encoder = new TextEncoder();
+const textOf = (chunk: string | Uint8Array) =>
+  typeof chunk === "string" ? chunk : new TextDecoder().decode(chunk);
+
+const Problem = Schema.Struct({ detail: Schema.optionalKey(Schema.String) });
+const Coded = Schema.Struct({ status: Schema.Int, code: Schema.String });
+
+/**
+ * What the unit took from a connection: its bytes, then `FIN` once the client ended its side, or
+ * `RST` once the node reset it.
+ */
+type Heard = string;
+
+/**
+ * A unit behind `Dial`: each connection writes what it hears to `heard`, and says what `says` holds:
+ * `FIN` ends its side, `RESET` fails it as a reset does.
+ */
+const fakeUnit = Effect.gen(function* () {
+  const dialed = yield* Queue.unbounded<string>();
+  const heard = yield* Queue.unbounded<Heard>();
+  const says = yield* Queue.unbounded<string>();
+  const refusing = { now: false };
+  /** While set, a dial waits for it, as a slow connect does. */
+  const holding: { gate: Deferred.Deferred<void> | undefined } = { gate: undefined };
+  /** While set, bytes written to the unit stay unflushed until it is done, as it reads nothing. */
+  const unread: { gate: Deferred.Deferred<void, Socket.SocketError> | undefined } = {
+    gate: undefined,
+  };
+  const dial = (address: string, port: number) => {
+    const state = { reset: false };
+    const socket = Socket.make({
+      reader: Effect.andThen(
+        holding.gate === undefined ? Effect.void : Deferred.await(holding.gate),
+        refusing.now
+          ? Effect.fail(
+              Socket.SocketError.make({
+                reason: Socket.SocketOpenError.make({
+                  kind: "Unknown",
+                  cause: Object.assign(new Error("refused"), { code: "ECONNREFUSED" }),
+                }),
+              }),
+            )
+          : Effect.succeed({
+              pull: Effect.flatMap(Queue.take(says), (said) =>
+                said === "FIN"
+                  ? Effect.fail(
+                      Socket.SocketError.make({
+                        reason: Socket.SocketCloseError.make({ code: 1000 }),
+                      }),
+                    )
+                  : said === "RESET"
+                    ? Effect.fail(
+                        Socket.SocketError.make({
+                          reason: Socket.SocketReadError.make({
+                            cause: Object.assign(new Error("reset"), { code: "ECONNRESET" }),
+                          }),
+                        }),
+                      )
+                    : Effect.succeed([encoder.encode(said)] as const),
+              ),
+              upgrade: Socket.SocketUpgradeError.unsupported,
+            }),
+      ),
+      writer: Effect.acquireRelease(
+        Effect.succeed({
+          write: (chunk: Uint8Array | string | Socket.CloseEvent) =>
+            Socket.isCloseEvent(chunk) ? Effect.void : Queue.offer(heard, textOf(chunk)),
+          writeAll: (chunks: ReadonlyArray<Uint8Array | string | Socket.CloseEvent>) =>
+            Effect.forEach(
+              chunks,
+              (chunk) =>
+                Socket.isCloseEvent(chunk) ? Effect.void : Queue.offer(heard, textOf(chunk)),
+              { concurrency: 1, discard: true },
+            ),
+        }),
+        () => (state.reset ? Effect.void : Queue.offer(heard, "FIN")),
+      ),
+    });
+    const reset = Effect.suspend(() => {
+      state.reset = true;
+      return Queue.offer(heard, "RST");
+    });
+    const flushed = Effect.suspend(() =>
+      unread.gate === undefined ? Effect.void : Deferred.await(unread.gate),
+    );
+    return Effect.as(Queue.offer(dialed, `${address}:${port}`), { socket, reset, flushed });
+  };
+  return { dial, dialed, heard, says, holding, unread, refuse: () => (refusing.now = true) };
+});
+
+/** A running unit with TCP port `PORT`, a stopped one with the same, and the admin's cookie. */
+const scene = Effect.fn("ForwardTest.scene")(function* (world: TestLifecycle.World) {
+  const unit = yield* fakeUnit;
+  const http = yield* harnessOf(
+    routes.pipe(Layer.provide(Layer.succeed(ForwardStream.Dial, unit.dial))),
+    TestSystem.layer(),
+  );
+  const cookie = yield* signIn(http.send);
+  const { project, first, second } = yield* seed(http.send, cookie, world.org);
+  const ports = yield* Effect.forEach(
+    [first, second],
+    (server) =>
+      http.send
+        .post(`/v1/units/${server.id}/ports`, cookie, { containerPort: PORT, protocol: "tcp" })
+        .pipe(bodyAs(Catalog.UnitPort)),
+    { concurrency: 1 },
+  );
+  yield* answers(
+    http.send.post(`/v1/units/${first.id}/ports`, cookie, {
+      containerPort: 27015,
+      protocol: "udp",
+    }),
+    201,
+  );
+  yield* TestLifecycle.desire(first.id);
+  yield* answers(http.send.post(`/v1/units/${first.id}/actions/start`, cookie), 200);
+  yield* TestLifecycle.started(first.id);
+  const running = yield* http.send
+    .get(`/v1/units/${first.id}`, cookie)
+    .pipe(bodyAs(Catalog.UnitSnapshot));
+  const portId = ports[0]?.id ?? "";
+  return { ...http, ...unit, cookie, project, portId, running: running.unit, stopped: second };
+});
+
+type Scene = Effect.Success<ReturnType<typeof scene>>;
+
+const pathOf = (unit: string, port = PORT, session: string | null = SESSION) =>
+  `${Forward.forwardPath(unit, port)}${session === null ? "" : `?session=${session}`}`;
+
+const open = Effect.fn("ForwardTest.open")(function* (
+  at: Scene,
+  request: Request = { cookie: at.cookie },
+  path = pathOf(at.running.id),
+) {
+  const { client, sent } = yield* at.connect(path, request);
+  if (client === undefined) {
+    return yield* Effect.die(`refused with ${sent?.status ?? "nothing"}: ${String(sent?.json)}`);
+  }
+  return client;
+});
+
+/** `open`, with a way to wait until the node is done with the connection, its slot freed. */
+const openTracked = Effect.fn("ForwardTest.openTracked")(function* (
+  at: Scene,
+  request: Request,
+  path: string,
+) {
+  const { client, done } = yield* at.connect(path, request);
+  if (client === undefined) return yield* Effect.die("refused");
+  return { client, done };
+});
+
+/** Connects, and fails unless the node refuses with `status` before the upgrade. */
+const refusedAt = (at: Scene, status: number, path: string, request: Request) =>
+  Effect.flatMap(at.connect(path, request), (connected) => expectRefused(connected, status));
+
+const frame = (client: Client) => Effect.map(Effect.orDie(client.frame), textOf);
+
+const closed = (client: Client) =>
+  Effect.flip(client.frame).pipe(
+    Effect.map((ended) => ({ code: ended.code, reason: ended.reason ?? "" })),
+  );
+
+/** Bob, an Owner of the organisation, signed in. */
+const bobIn = Effect.fn("ForwardTest.bobIn")(function* (at: Scene, org: Ids.OrgId) {
+  yield* inviteBob(at.send, at.cookie, Access.orgScope(org), Access.OWNER_ROLE_ID);
+  return yield* signIn(at.send, "bob");
+});
+
+/** Carol, a third person and an Owner of the organisation, signed in. */
+const carolIn = Effect.fn("ForwardTest.carolIn")(function* (at: Scene, org: Ids.OrgId) {
+  const invite = yield* at.send
+    .post("/v1/invites", at.cookie, { scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID })
+    .pipe(bodyAs(Access.InviteCreated));
+  yield* at
+    .send("/v1/invites/accept", {
+      method: "POST",
+      json: { code: invite.code, username: "carol", password: PASSWORD },
+    })
+    .pipe(bodyAs(Access.Membership));
+  return yield* signIn(at.send, "carol");
+});
+
+/** A token of the person signed in with `cookie`, an Owner of `org`. */
+const mintFor = (at: Scene, org: Ids.OrgId, cookie: string, name: string, expiresAt?: string) =>
+  at
+    .send("/v1/me/tokens", {
+      method: "POST",
+      cookie,
+      json: {
+        name,
+        grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
+        ...(expiresAt === undefined ? {} : { expiresAt }),
+      },
+    })
+    .pipe(bodyAs(Created));
+
+/** A running server with TCP port `PORT`, made beside the scene's. */
+const another = Effect.fn("ForwardTest.another")(function* (at: Scene, name: string) {
+  const unit = yield* at.send
+    .post(`/v1/projects/${at.project.id}/units`, at.cookie, { name, kind: "game" })
+    .pipe(asUnit);
+  yield* answers(
+    at.send.post(`/v1/units/${unit.id}/ports`, at.cookie, { containerPort: PORT, protocol: "tcp" }),
+    201,
+  );
+  yield* TestLifecycle.desire(unit.id);
+  yield* answers(at.send.post(`/v1/units/${unit.id}/actions/start`, at.cookie), 200);
+  yield* TestLifecycle.started(unit.id);
+  return unit.id;
+});
+
+const HOST = "127.0.0.1";
+const PING_MS = 50;
+
+/** Where a client has to ping within each interval, long enough for a busy machine. */
+const SLOW_PING_MS = 500;
+const CHUNK = new Uint8Array(16 * 1024).fill(0x61);
+/** More than loopback's socket buffers hold, so backpressure reaches both ends. */
+const STALLED_BYTES = 32 * 1024 * 1024;
+
+/** A loopback port that was free a moment ago. */
+const freePort = Effect.callback<number>((resume) => {
+  const server = NodeNet.createServer();
+  server.listen(0, HOST, () => {
+    const address = server.address();
+    const port = typeof address === "object" && address !== null ? address.port : 0;
+    server.close(() => resume(Effect.succeed(port)));
+  });
+});
+
+/**
+ * A real TCP service. `upload`: its first connection reads nothing until `release`, then counts
+ * what it gets until FIN. `download`: its first connection sends `STALLED_BYTES`, then FIN. Any
+ * later connection just stays open. `ended` says how the first connection ended for it: `FIN`, or
+ * the error it saw.
+ */
+const realUnit = Effect.fn("ForwardTest.realUnit")(function* (mode: "upload" | "download") {
+  const received = yield* Deferred.make<number>();
+  const ended = yield* Deferred.make<string>();
+  const taken = yield* Deferred.make<NodeNet.Socket>();
+  const sockets = new Set<NodeNet.Socket>();
+  let first: NodeNet.Socket | undefined;
+  const server = NodeNet.createServer({ allowHalfOpen: true }, (socket) => {
+    sockets.add(socket);
+    socket.on("error", () => undefined);
+    if (first !== undefined) return void socket.resume();
+    first = socket;
+    Deferred.doneUnsafe(taken, Exit.succeed(socket));
+    socket.on("end", () => Deferred.doneUnsafe(ended, Exit.succeed("FIN")));
+    socket.on("error", (error: NodeJS.ErrnoException) =>
+      Deferred.doneUnsafe(ended, Exit.succeed(error.code ?? "error")),
+    );
+    if (mode === "download") {
+      let sent = 0;
+      const pump = () => {
+        while (sent < STALLED_BYTES) {
+          sent += CHUNK.byteLength;
+          if (!socket.write(CHUNK)) return;
+        }
+        socket.end();
+      };
+      socket.on("drain", pump);
+      socket.resume();
+      return pump();
+    }
+    let count = 0;
+    socket.pause();
+    socket.on("data", (chunk: Buffer) => (count += chunk.byteLength));
+    socket.on("end", () => Deferred.doneUnsafe(received, Exit.succeed(count)));
+  });
+  const port = yield* Effect.acquireRelease(
+    Effect.callback<number>((resume) => {
+      server.listen(0, HOST, () => {
+        const address = server.address();
+        resume(Effect.succeed(typeof address === "object" && address !== null ? address.port : 0));
+      });
+    }),
+    () =>
+      Effect.sync(() => {
+        for (const socket of sockets) socket.destroy();
+        server.close();
+      }),
+  );
+  return {
+    port,
+    release: () => first?.resume(),
+    /** Resets the first connection, once it is there. */
+    reset: Effect.map(Deferred.await(taken), (socket) => void socket.resetAndDestroy()),
+    received: Deferred.await(received),
+    ended: Deferred.await(ended),
+  };
+});
+
+/** Descriptors this process holds open: a socket Node marked destroyed but never closed stays. */
+const openFds = () => NodeFS.readdirSync("/proc/self/fd").length;
+
+/** How many sockets each leak check opens; a leak of each shows far above the noise. */
+const LEAK_RUNS = 20;
+
+/** A TCP service that reads all it gets and says once `count` of its connections closed. */
+const closingUnit = Effect.fn("ForwardTest.closingUnit")(function* (count: number) {
+  const allClosed = yield* Deferred.make<void>();
+  let closed = 0;
+  const server = NodeNet.createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.on("close", () => {
+      closed += 1;
+      if (closed === count) Deferred.doneUnsafe(allClosed, Exit.void);
+    });
+    socket.resume();
+  });
+  const port = yield* Effect.acquireRelease(
+    Effect.callback<number>((resume) => {
+      server.listen(0, HOST, () => {
+        const address = server.address();
+        resume(Effect.succeed(typeof address === "object" && address !== null ? address.port : 0));
+      });
+    }),
+    () => Effect.sync(() => server.close()),
+  );
+  return { port, allClosed: Deferred.await(allClosed) };
+});
+
+/** The node's routes served on a real loopback socket, pinging every `pingIntervalMs`, dialling `unitPort`. */
+const realNode = Effect.fn("ForwardTest.realNode")(function* (
+  unitPort: number,
+  pingIntervalMs = PING_MS,
+) {
+  const port = yield* freePort;
+  const dial = () => ForwardStream.dialNet(HOST, unitPort);
+  yield* Layer.build(
+    HttpRouter.serve(routesOn(port).pipe(Layer.provide(Layer.succeed(ForwardStream.Dial, dial))), {
+      disableLogger: true,
+    }).pipe(
+      Layer.provide(
+        NodeHttpServer.layer(NodeHttp.createServer, {
+          host: HOST,
+          port,
+          websocket: WebSocketTransport.serverOptionsWith({ pingIntervalMs }),
+        }),
+      ),
+      Layer.provide(Layer.succeed(Logger, Logger.of({ emit: () => Effect.void }))),
+      Layer.provide(TestSystem.layer()),
+    ),
+  );
+  return port;
+});
+
+/** An open `ws` client on `path` of the node at `port`, closed with the scope. */
+const wsTo = (port: number, path: string, bearer: string) =>
+  Effect.acquireRelease(
+    Effect.callback<Ws.WebSocket>((resume) => {
+      const ws = new Ws.WebSocket(`ws://${HOST}:${port}${path}`, {
+        headers: { authorization: `Bearer ${bearer}` },
+      });
+      ws.on("error", () => undefined);
+      ws.once("open", () => resume(Effect.succeed(ws)));
+    }),
+    (ws) => Effect.sync(() => ws.terminate()),
+  );
+
+/** Waits for `count` pings on `ws`, failing if it closes first. */
+const pings = (ws: Ws.WebSocket, count: number) =>
+  Effect.callback<void, string>((resume) => {
+    let seen = 0;
+    ws.on("ping", () => {
+      seen += 1;
+      if (seen === count) resume(Effect.void);
+    });
+    ws.once("close", (code: number) => resume(Effect.fail(`closed ${code} after ${seen} pings`)));
+  });
+
+/** Resumes a paused download, reads it to EOF, sends EOF back, and says what came and how it closed. */
+const downloaded = (ws: Ws.WebSocket) =>
+  Effect.callback<{ readonly bytes: number; readonly code: number }>((resume) => {
+    let bytes = 0;
+    ws.on("message", (data: Buffer, binary: boolean) => {
+      if (binary) bytes += data.byteLength;
+      else if (data.toString() === Forward.EOF) ws.send(Forward.EOF);
+    });
+    ws.once("close", (code: number) => resume(Effect.succeed({ bytes, code })));
+    if (ws.readyState === Ws.WebSocket.CLOSED) return resume(Effect.succeed({ bytes, code: 0 }));
+    ws.resume();
+  });
+
+const filed = TestAccess.select`SELECT detail_json FROM history_entry WHERE verb = 'unit.forward'`;
+
+layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
+  describe("admission", () => {
+    it.effect("answers 426 to a plain GET it would admit, and never dials for it", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          yield* answers(at.send.get(pathOf(at.running.id), at.cookie), 426);
+          // Node upgrades only a request that names both headers.
+          yield* refusedAt(at, 426, pathOf(at.running.id), {
+            cookie: at.cookie,
+            headers: { connection: "keep-alive" },
+          });
+          yield* yields(Queue.size(at.dialed), 0);
+        }),
+      ),
+    );
+
+    it.effect("refuses before the upgrade, with a problem that says why", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const id = at.running.id;
+          yield* answersProblem(at.send(pathOf(id)), 401);
+          yield* refusedAt(at, 400, pathOf(id, PORT, null), { cookie: at.cookie });
+          const udp = yield* refusedAt(at, 404, pathOf(id, 27015), { cookie: at.cookie });
+          assert.include(udp.title, "Port not declared");
+          // Only decimal digits name a port, though `Number` reads all of these as it.
+          for (const written of [`${PORT}.0`, `0x${PORT.toString(16)}`, `+${PORT}`, `${PORT}e0`]) {
+            const path = `/v1/units/${id}/ports/${written}/forward?session=${SESSION}`;
+            yield* refusedAt(at, 404, path, { cookie: at.cookie });
+            const loose = yield* at
+              .connect(path, { cookie: at.cookie })
+              .pipe(Effect.flatMap(({ sent }) => as(Problem)(sent?.json)));
+            assert.strictEqual(loose.detail, "A port is 1 to 65535.", written);
+          }
+          const missing = yield* at
+            .connect(pathOf(id, 80), { cookie: at.cookie })
+            .pipe(Effect.flatMap(({ sent }) => as(Problem)(sent?.json)));
+          assert.strictEqual(
+            missing.detail,
+            `The server declares no TCP port 80. Its TCP ports: ${PORT}.`,
+          );
+          yield* refusedAt(at, 409, pathOf(at.stopped.id), { cookie: at.cookie });
+          yield* refusedAt(at, 404, pathOf("unt_00000000000000000000000000"), {
+            cookie: at.cookie,
+          });
+          at.refuse();
+          const refused = yield* at
+            .connect(pathOf(id), { cookie: at.cookie })
+            .pipe(Effect.flatMap(({ sent }) => as(Problem)(sent?.json)));
+          assert.strictEqual(refused.detail, `Port ${PORT} refused the connection.`);
+          yield* yields(filed, []);
+        }),
+      ),
+    );
+
+    it.effect("needs Network write on the server, and names it when missing", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          yield* inviteBob(at.send, at.cookie, Access.orgScope(world.org), Access.OPERATOR_ROLE_ID);
+          const bob = yield* signIn(at.send, "bob");
+          const refused = yield* refusedAt(at, 403, pathOf(at.running.id), { cookie: bob });
+          assert.deepInclude(refused, { title: "Permission denied" });
+          const missing = yield* at.send
+            .get(pathOf(at.running.id), bob)
+            .pipe(bodyAs(Schema.Struct({ missing: Schema.Array(Access.MissingRight) })));
+          assert.deepStrictEqual(missing.missing, [
+            {
+              kind: "level",
+              category: "network",
+              level: "write",
+              scope: Access.unitScope(at.running.id),
+            },
+          ]);
+        }),
+      ),
+    );
+
+    it.effect("caps the connections open to one server", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const first = yield* openTracked(at, { cookie: at.cookie }, pathOf(at.running.id));
+          yield* Effect.forEach(Arr.range(2, Forward.FORWARD_BOUNDS.perUnit), () => open(at), {
+            concurrency: 1,
+          });
+          const over = yield* at
+            .connect(pathOf(at.running.id), { cookie: at.cookie })
+            .pipe(Effect.flatMap(({ sent }) => as(Coded)(sent?.json)));
+          assert.deepStrictEqual(over, { status: 409, code: "forward_limit" });
+          // A connection that ends gives its slot back.
+          yield* first.client.leave(1000);
+          yield* first.done;
+          yield* open(at);
+        }),
+      ),
+    );
+
+    it.effect("caps the connections open on the node, whoever opens them", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const { perNode, perUnit } = Forward.FORWARD_BOUNDS;
+          const units: Array<Ids.UnitId> = [];
+          for (const name of ["two", "three", "four", "five"]) {
+            const made = yield* another(at, name);
+            units.push(made);
+          }
+          const [two, three, four, five] = units;
+          if (five === undefined) return yield* Effect.die("units missing");
+          const bob = yield* bobIn(at, world.org);
+          const carol = yield* carolIn(at, world.org);
+          // The admin and Bob each fill two servers: as many as each may open, and the node holds.
+          const fill = (unit: Ids.UnitId, request: Request, count: number = perUnit) =>
+            Effect.forEach(Arr.range(1, count), () => open(at, request, pathOf(unit)), {
+              concurrency: 1,
+            });
+          const leaving = yield* openTracked(at, { cookie: at.cookie }, pathOf(at.running.id));
+          const opened = [
+            leaving.client,
+            ...(yield* fill(at.running.id, { cookie: at.cookie }, perUnit - 1)),
+            ...(yield* fill(two ?? five, { cookie: at.cookie })),
+            ...(yield* fill(three ?? five, { cookie: bob })),
+            ...(yield* fill(four ?? five, { cookie: bob })),
+          ];
+          assert.strictEqual(opened.length, perNode);
+          // Carol has none open, nor has the fifth server, yet the node is full.
+          const fifth = pathOf(five);
+          const over = yield* at
+            .connect(fifth, { cookie: carol })
+            .pipe(Effect.flatMap(({ sent }) => as(Coded)(sent?.json)));
+          assert.deepStrictEqual(over, { status: 409, code: "forward_limit" });
+          yield* leaving.client.leave(1000);
+          yield* leaving.done;
+          yield* open(at, { cookie: carol }, fifth);
+        }),
+      ),
+    );
+
+    it.effect("hides a server from someone who may not see it, as if it did not exist", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const bob = yield* bobIn(at, world.org);
+          // A server in an organisation Bob is no member of.
+          const away = yield* elsewhere(at.send, at.cookie);
+          const bodyAt = (unit: string) =>
+            at
+              .connect(pathOf(unit), { cookie: bob })
+              .pipe(Effect.map(({ sent }) => ({ ...Object(sent?.json), instance: undefined })));
+          const nowhere = "unt_00000000000000000000000000";
+          const hidden = yield* bodyAt(away.unit.id);
+          const missing = yield* bodyAt(nowhere);
+          // The same answer as for no server at all, naming only what was asked, not its project.
+          assert.deepStrictEqual(hidden, { ...missing, id: away.unit.id });
+          assert.strictEqual(missing.id, nowhere);
+        }),
+      ),
+    );
+  });
+
+  describe("connection", () => {
+    it.effect("carries bytes both ways to the unit's own address, with half-close", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* yields(Queue.take(at.dialed), `${at.running.bridgeIp}:${PORT}`);
+          yield* client.put(encoder.encode("SELECT 1;"));
+          yield* yields(Queue.take(at.heard), "SELECT 1;");
+          yield* client.put(Forward.EOF);
+          yield* yields(Queue.take(at.heard), "FIN");
+          // The unit answers after the client's FIN, as a request-then-close protocol does.
+          yield* Queue.offer(at.says, "1 row");
+          yield* yields(frame(client), "1 row");
+          yield* Queue.offer(at.says, "FIN");
+          yield* yields(frame(client), Forward.EOF);
+          yield* yields(closed(client), { code: 1000, reason: "" });
+        }),
+      ),
+    );
+
+    it.effect("files one history entry per client session and port, not per connection", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          yield* open(at);
+          yield* open(at);
+          yield* yields(filed, [[`{"port":${PORT}}`]]);
+          yield* open(at, { cookie: at.cookie }, pathOf(at.running.id, PORT, "cli-run-two"));
+          yield* yields(
+            Effect.map(filed, (rows) => rows.length),
+            2,
+          );
+        }),
+      ),
+    );
+
+    it.effect("closes with 1002 on a text frame other than EOF", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* client.put("hello");
+          const ended = yield* closed(client);
+          assert.strictEqual(ended.code, 1002);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("ends its connections when the server stops", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* TestLifecycle.stopNow(at.running.id);
+          yield* yields(closed(client), Forward.ENDINGS.stopped);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("ends its connections when the caller's token is revoked", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          yield* inviteBob(at.send, at.cookie, Access.orgScope(world.org), Access.OWNER_ROLE_ID);
+          const login = yield* at.send("/v1/auth/login", {
+            method: "POST",
+            json: { username: "bob", password: PASSWORD },
+          });
+          const cookie = sessionOf(login).value;
+          const mint = yield* at
+            .send("/v1/me/tokens", {
+              method: "POST",
+              cookie,
+              json: {
+                name: "tunnel",
+                grants: [{ scope: Access.orgScope(world.org), roleId: Access.OWNER_ROLE_ID }],
+              },
+            })
+            .pipe(bodyAs(Created));
+          const client = yield* open(at, { bearer: mint.secret });
+          yield* client.put(encoder.encode("before"));
+          yield* yields(Queue.take(at.heard), "before");
+          yield* answers(
+            at.send(`/v1/me/tokens/${mint.token.id}`, { method: "DELETE", cookie }),
+            204,
+          );
+          yield* yields(closed(client), Forward.ENDINGS.forbidden);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("resets the unit's side when the client leaves before its FIN", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* client.put(encoder.encode("half a request"));
+          yield* yields(Queue.take(at.heard), "half a request");
+          yield* client.leave(1006);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("closes 1011 when the unit's side fails, and resets it", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* Queue.offer(at.says, "partial");
+          yield* yields(frame(client), "partial");
+          yield* Queue.offer(at.says, "RESET");
+          yield* yields(closed(client), Forward.ENDINGS.broken);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("closes 1011 when the unit fails before it took the last bytes", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          const gate = yield* Deferred.make<void, Socket.SocketError>();
+          at.unread.gate = gate;
+          yield* Queue.offer(at.says, "FIN");
+          yield* yields(frame(client), Forward.EOF);
+          yield* client.put(encoder.encode("the tail"));
+          yield* client.put(Forward.EOF);
+          yield* yields(Queue.take(at.heard), "the tail");
+          yield* yields(Queue.take(at.heard), "FIN");
+          yield* Deferred.fail(
+            gate,
+            Socket.SocketError.make({ reason: Socket.SocketWriteError.make({ cause: "reset" }) }),
+          );
+          yield* yields(closed(client), Forward.ENDINGS.broken);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("ends its connections when the port is no longer declared", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* answers(
+            at.send.delete(`/v1/units/${at.running.id}/ports/${at.portId}`, at.cookie),
+            204,
+          );
+          yield* yields(closed(client), Forward.ENDINGS.undeclared);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("ends its connections when the server's address changes", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const client = yield* open(at);
+          yield* TestStore.write(
+            SqlClient.SqlClient.use(
+              (sql) => sql`UPDATE unit SET bridge_ip = '10.99.0.9' WHERE id = ${at.running.id}`,
+            ),
+          );
+          // Any change to the server makes open connections weigh it again.
+          yield* answers(
+            at.send.patch(`/v1/units/${at.running.id}`, at.cookie, {
+              name: "renamed",
+              revision: at.running.revision,
+            }),
+            200,
+          );
+          yield* yields(closed(client), Forward.ENDINGS.moved);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("closes as expired, not forbidden, when the credential runs out", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const cookie = yield* bobIn(at, world.org);
+          const now = yield* DateTime.now;
+          const mint = yield* mintFor(
+            at,
+            world.org,
+            cookie,
+            "short",
+            DateTime.formatIso(DateTime.add(now, { hours: 1 })),
+          );
+          const client = yield* open(at, { bearer: mint.secret });
+          yield* TestClock.adjust("61 minutes");
+          yield* yields(closed(client), Forward.ENDINGS.expired);
+          yield* yields(Queue.take(at.heard), "RST");
+        }),
+      ),
+    );
+
+    it.effect("weighs the caller again after the dial, before any byte flows", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const cookie = yield* bobIn(at, world.org);
+          const mint = yield* mintFor(at, world.org, cookie, "tunnel");
+          // The session is filed already, so filing has nothing left to weigh.
+          yield* open(at, { bearer: mint.secret });
+          yield* Queue.take(at.dialed);
+          const gate = yield* Deferred.make<void>();
+          at.holding.gate = gate;
+          const opening = yield* Effect.forkChild(
+            at.connect(pathOf(at.running.id), { bearer: mint.secret }),
+          );
+          yield* Queue.take(at.dialed);
+          yield* answers(
+            at.send(`/v1/me/tokens/${mint.token.id}`, { method: "DELETE", cookie }),
+            204,
+          );
+          yield* Deferred.succeed(gate, undefined);
+          const refused = yield* Fiber.join(opening);
+          yield* expectRefused(refused, 401);
+        }),
+      ),
+    );
+
+    it.effect.each([
+      ["its port is no longer declared", 404, "Port not declared"],
+      ["it stopped", 409, "Request conflicts with the current state"],
+      ["its address changed", 409, "The server moved"],
+    ] as const)("refuses after the dial when %s meanwhile", ([change, status, title]) =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const gate = yield* Deferred.make<void>();
+          at.holding.gate = gate;
+          const opening = yield* Effect.forkChild(
+            at.connect(pathOf(at.running.id), {
+              cookie: at.cookie,
+            }),
+          );
+          yield* Queue.take(at.dialed);
+          if (change === "its port is no longer declared") {
+            yield* answers(
+              at.send.delete(`/v1/units/${at.running.id}/ports/${at.portId}`, at.cookie),
+              204,
+            );
+          } else if (change === "it stopped") {
+            yield* TestLifecycle.stopNow(at.running.id);
+          } else {
+            yield* TestStore.write(
+              SqlClient.SqlClient.use(
+                (sql) => sql`UPDATE unit SET bridge_ip = '10.99.0.9' WHERE id = ${at.running.id}`,
+              ),
+            );
+          }
+          yield* Deferred.succeed(gate, undefined);
+          const refused = yield* Fiber.join(opening);
+          const problem = yield* expectRefused(refused, status);
+          assert.include(problem.title, title);
+          yield* yields(filed, []);
+        }),
+      ),
+    );
+
+    it.effect("counts a person's tokens together against the cap per person", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const second = yield* another(at, "other");
+          const third = yield* another(at, "third");
+          const cookie = yield* bobIn(at, world.org);
+          const one = yield* mintFor(at, world.org, cookie, "one");
+          const two = yield* mintFor(at, world.org, cookie, "two");
+          const fill = (unit: Ids.UnitId, bearer: string) =>
+            Effect.forEach(
+              Arr.range(1, Forward.FORWARD_BOUNDS.perUnit),
+              () => open(at, { bearer }, pathOf(unit)),
+              { concurrency: 1 },
+            );
+          yield* fill(at.running.id, one.secret);
+          const leaving = yield* openTracked(at, { bearer: two.secret }, pathOf(second));
+          yield* Effect.forEach(
+            Arr.range(2, Forward.FORWARD_BOUNDS.perUnit),
+            () => open(at, { bearer: two.secret }, pathOf(second)),
+            { concurrency: 1 },
+          );
+          const over = yield* at
+            .connect(pathOf(third), { bearer: two.secret })
+            .pipe(Effect.flatMap(({ sent }) => as(Coded)(sent?.json)));
+          assert.deepStrictEqual(over, { status: 409, code: "forward_limit" });
+          // Somebody else still gets in.
+          yield* open(at, { cookie: at.cookie }, pathOf(third));
+          // And Bob does once one of his connections ends.
+          yield* leaving.client.leave(1000);
+          yield* leaving.done;
+          yield* open(at, { bearer: two.secret }, pathOf(third));
+        }),
+      ),
+    );
+  });
+
+  describe("history", () => {
+    it.effect("files an entry even when its caller leaves while it waits to commit", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const commits = yield* CommitCoordinator;
+          const inside = yield* Deferred.make<void>();
+          const held = yield* Deferred.make<void>();
+          // Another commit holds the writer, as a busy node's does.
+          const busy = yield* Effect.forkChild(
+            commits.commit(
+              Effect.andThen(
+                Deferred.succeed(inside, undefined),
+                Effect.as(Deferred.await(held), { result: undefined }),
+              ),
+            ),
+          );
+          yield* Deferred.await(inside);
+          const leaving = yield* Effect.forkChild(
+            Effect.scoped(at.connect(pathOf(at.running.id), { cookie: at.cookie })),
+          );
+          yield* Queue.take(at.dialed);
+          yield* Fiber.interrupt(leaving).pipe(Effect.forkChild);
+          yield* Deferred.succeed(held, undefined);
+          yield* Fiber.join(busy);
+          const client = yield* open(at);
+          yield* client.put(encoder.encode("seen"));
+          yield* yields(Queue.take(at.heard), "seen");
+          yield* yields(filed, [[`{"port":${PORT}}`]]);
+        }),
+      ),
+    );
+
+    it.effect("lets no connection of a session carry bytes before its entry commits", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const commits = yield* CommitCoordinator;
+          const inside = yield* Deferred.make<void>();
+          const held = yield* Deferred.make<void>();
+          const busy = yield* Effect.forkChild(
+            commits.commit(
+              Effect.andThen(
+                Deferred.succeed(inside, undefined),
+                Effect.as(Deferred.await(held), { result: undefined }),
+              ),
+            ),
+          );
+          yield* Deferred.await(inside);
+          const first = yield* Effect.forkChild(open(at));
+          yield* Queue.take(at.dialed);
+          const second = yield* Effect.forkChild(open(at));
+          yield* Queue.take(at.dialed);
+          yield* Effect.repeat(Effect.yieldNow, { times: 200 });
+          assert.isUndefined(second.pollUnsafe(), "the second waits for the first's entry");
+          yield* yields(filed, []);
+          yield* Deferred.succeed(held, undefined);
+          yield* Fiber.join(busy);
+          yield* Fiber.join(first);
+          yield* Fiber.join(second);
+          yield* yields(
+            Effect.map(filed, (rows) => rows.length),
+            1,
+          );
+        }),
+      ),
+    );
+
+    it.effect("files a session again after a day", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          yield* open(at);
+          yield* TestClock.adjust("23 hours");
+          yield* open(at);
+          yield* yields(
+            Effect.map(filed, (rows) => rows.length),
+            1,
+          );
+          yield* TestClock.adjust("1 hour");
+          yield* open(at);
+          yield* yields(
+            Effect.map(filed, (rows) => rows.length),
+            2,
+          );
+        }),
+      ),
+    );
+  });
+
+  describe("over a real socket", () => {
+    it.effect("holds a finished upload until the unit took all of it", () =>
+      Effect.gen(function* () {
+        const unit = yield* realUnit("upload");
+        yield* Effect.gen(function* () {
+          const dialed = yield* ForwardStream.dialNet(HOST, unit.port);
+          yield* dialed.socket.reader;
+          const writes = yield* Scope.make();
+          const writer = yield* Scope.provide(dialed.socket.writer, writes);
+          // Far past every buffer, so most of it still waits in the node when its side ends.
+          yield* Effect.forkChild(writer.write(new Uint8Array(STALLED_BYTES)), {
+            startImmediately: true,
+          });
+          yield* Scope.close(writes, Exit.void);
+          const flushing = yield* Effect.forkChild(dialed.flushed, { startImmediately: true });
+          assert.isUndefined(flushing.pollUnsafe());
+          unit.release();
+          yield* Fiber.join(flushing);
+        }).pipe(Effect.scoped);
+        yield* yields(unit.received, STALLED_BYTES);
+        yield* yields(unit.ended, "FIN");
+      }),
+    );
+
+    it.effect("fails a flush whose unit reset the connection", () =>
+      Effect.gen(function* () {
+        const unit = yield* realUnit("upload");
+        const dialed = yield* ForwardStream.dialNet(HOST, unit.port);
+        yield* dialed.socket.reader;
+        const writes = yield* Scope.make();
+        const writer = yield* Scope.provide(dialed.socket.writer, writes);
+        yield* Effect.forkChild(writer.write(new Uint8Array(STALLED_BYTES)), {
+          startImmediately: true,
+        });
+        yield* Scope.close(writes, Exit.void);
+        const flushing = yield* Effect.forkChild(Effect.exit(dialed.flushed), {
+          startImmediately: true,
+        });
+        yield* unit.reset;
+        const exit = yield* Fiber.join(flushing);
+        assert.isTrue(Exit.isFailure(exit));
+      }),
+    );
+
+    it.effect("keeps an upload whose unit stops reading, through many unanswered pings", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const unit = yield* realUnit("upload");
+          const node = yield* realNode(unit.port);
+          const mint = yield* mintFor(at, world.org, at.cookie, "upload");
+          const client = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          for (let sent = 0; sent < STALLED_BYTES; sent += CHUNK.byteLength) client.send(CHUNK);
+          // The node's reader is paused under backpressure, so it sees none of these pongs.
+          yield* pings(client, 6);
+          unit.release();
+          client.send(Forward.EOF);
+          yield* yields(unit.received, STALLED_BYTES);
+        }),
+      ),
+    );
+
+    it.effect("keeps a download whose client stops reading but pings, through many pings", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const unit = yield* realUnit("download");
+          const node = yield* realNode(unit.port, SLOW_PING_MS);
+          const mint = yield* mintFor(at, world.org, at.cookie, "download");
+          const stalled = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          // It pings to the end, as the CLI does on its own timer: while it is paused its pings
+          // still go out, and while it reads its backlog the node's pings wait behind that.
+          yield* Effect.acquireRelease(
+            // oxlint-disable-next-line effecttsgo/global-timers-in-effect -- plays a client outside the node, on its own clock.
+            Effect.sync(() => setInterval(() => stalled.ping(), SLOW_PING_MS / 10)),
+            (timer) => Effect.sync(() => clearInterval(timer)),
+          );
+          stalled.pause();
+          // An idle connection beside it counts the pings the stalled one cannot answer.
+          const idle = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          yield* pings(idle, 4);
+          idle.close();
+          yield* yields(downloaded(stalled), { bytes: STALLED_BYTES, code: 1000 });
+        }),
+      ),
+    );
+
+    it.effect("closes every socket when the client sends a frame after its EOF", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const unit = yield* closingUnit(LEAK_RUNS);
+          const node = yield* realNode(unit.port);
+          const mint = yield* mintFor(at, world.org, at.cookie, "stray");
+          const before = openFds();
+          for (let run = 0; run < LEAK_RUNS; run++) {
+            yield* Effect.scoped(
+              Effect.gen(function* () {
+                const client = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+                const closed = Effect.callback<void>((resume) => {
+                  client.once("close", () => resume(Effect.void));
+                });
+                // EOF and a stray frame in one segment: the node ends the unit's side and resets
+                // it in one go.
+                // `ws` keeps its socket on `_socket` (ws 8, pinned).
+                const raw = Predicate.hasProperty(client, "_socket") ? client._socket : undefined;
+                if (!(raw instanceof NodeNet.Socket)) return yield* Effect.die("no socket");
+                raw.cork();
+                client.send(Forward.EOF);
+                client.send("stray");
+                raw.uncork();
+                yield* closed;
+              }),
+            );
+          }
+          yield* unit.allClosed;
+          assert.isBelow(openFds() - before, LEAK_RUNS / 4);
+        }),
+      ),
+    );
+
+    it.effect("resets a connection whose FIN is still on its way, and closes it", () =>
+      Effect.gen(function* () {
+        const unit = yield* closingUnit(LEAK_RUNS);
+        const before = openFds();
+        for (let run = 0; run < LEAK_RUNS; run++) {
+          yield* Effect.scoped(
+            Effect.gen(function* () {
+              const dialed = yield* ForwardStream.dialNet(HOST, unit.port);
+              yield* dialed.socket.reader;
+              const writes = yield* Scope.make();
+              const writer = yield* Scope.provide(dialed.socket.writer, writes);
+              yield* writer.write(new Uint8Array([1]));
+              // The writer's end sends the FIN; a right lost in that same tick resets it.
+              yield* Scope.close(writes, Exit.void);
+              yield* dialed.reset;
+            }),
+          );
+        }
+        yield* unit.allClosed;
+        assert.isBelow(openFds() - before, LEAK_RUNS / 4);
+      }).pipe(Effect.scoped),
+    );
+
+    it.effect("resets the unit's program when the client vanishes mid-upload", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const unit = yield* realUnit("upload");
+          const node = yield* realNode(unit.port);
+          const mint = yield* mintFor(at, world.org, at.cookie, "vanish-up");
+          const client = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          unit.release();
+          client.send(CHUNK);
+          yield* pings(client, 1);
+          client.terminate();
+          yield* yields(unit.ended, "ECONNRESET");
+        }),
+      ),
+    );
+  });
+});

@@ -50,6 +50,7 @@ export const ConflictCode = Schema.Literals([
   "console_write_failed",
   "disk_limit_exceeded",
   "exec_limit",
+  "forward_limit",
   "hostname_taken",
   "image_unresolved",
   "integration_in_use",

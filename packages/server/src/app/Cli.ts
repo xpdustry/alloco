@@ -124,5 +124,5 @@ if (import.meta.main) {
     Effect.provideService(Logger.LogToStderr, true),
     Effect.provide([NodeServices.layer, NodeHttpClient.layerNodeHttp]),
   );
-  NodeRuntime.runMain(main);
+  NodeRuntime.runMain(main, { teardown: Exit.teardown });
 }

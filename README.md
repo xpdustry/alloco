@@ -59,6 +59,8 @@ alloco self-update --check   # Check for a newer CLI
 alloco self-update           # Update the CLI
 ```
 
+To reach a server's private port from your machine, run `alloco unit forward <unit> 8080:80` and open `127.0.0.1:8080`; it needs Network write on the server. A web app may still insist on the address it is configured for.
+
 Set `ALLOCO_NO_UPDATE_CHECK=1` to disable the daily update notice. Set `ALLOCO_RELEASES_URL` to use an HTTPS release mirror for CLI updates.
 
 ### Nix

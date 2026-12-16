@@ -152,6 +152,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   budget_exceeded: "Exceeds the organisation's available resource budget.",
   build_busy: "Another build is running on this node. Try again once it finishes.",
   exec_limit: "Too many commands are running already. Try again once one finishes.",
+  forward_limit: "Too many connections are forwarded already. Close some and try again.",
   builds_disabled: "Builds are disabled on this node.",
   built_in_role: "Built-in roles cannot be edited. Duplicate the role to customise it.",
   cap_below_usage: "The new disk limit is smaller than the volume's current usage.",

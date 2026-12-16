@@ -281,6 +281,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
     ...onUnit("config", "write", "project"),
     customUnitNeeds: [["config", "full", "project"]],
   },
+  // Whoever may publish a server's port to the internet may reach it privately through the node.
+  "unit.forward": onUnit("network", "write"),
   "volume.create": on("config", "write", "project"),
   "volume.update": on("config", "write", "project"),
   // A shorter retention has the scheduler prune backups, as surely as `backup.delete` does.

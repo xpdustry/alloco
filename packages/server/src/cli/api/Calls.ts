@@ -78,7 +78,7 @@ const fromProblem = (
   };
 };
 
-const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown, hints: Hints) {
+export const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown, hints: Hints) {
   const refused = yield* Refusals.read(error);
   switch (refused._tag) {
     case "problem":

@@ -28,7 +28,7 @@ const codeOf = (error: unknown) =>
     ? error.code
     : "error";
 
-const unreachable = (port: number, error: unknown): Answer => {
+export const unreachable = (port: number, error: unknown): Answer => {
   const code = codeOf(error);
   return {
     ok: false,
