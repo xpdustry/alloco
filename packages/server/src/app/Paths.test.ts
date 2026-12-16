@@ -2,8 +2,6 @@
  * One spelling per path, on the fake node with a built panel: any other spelling of an API path is
  * the API's 404, never a route that `Security`'s path rules miss, and never the panel's HTML.
  */
-import * as NodeNet from "node:net";
-
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, layer } from "@effect/vitest";
 import * as Context from "effect/Context";
@@ -12,18 +10,10 @@ import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
 import * as Layer from "effect/Layer";
 
+import { freePort } from "#host/TestPorts.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as FakeNode from "./FakeNode.ts";
-
-const freePort = Effect.callback<number>((resume) => {
-  const probe = NodeNet.createServer();
-  probe.listen(0, "127.0.0.1", () => {
-    const address = probe.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    probe.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 const PANEL = "<!doctype html><title>panel</title>";
 

@@ -29,6 +29,7 @@ import { ContainerId } from "#engine/Objects.ts";
 import { ImageId, SelfContainers } from "#engine/SelfContainers.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
+import { freePort } from "#host/TestPorts.ts";
 import { holdUpdaterLock } from "#system/UpdateParts.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 
@@ -70,16 +71,6 @@ const record = (stage: UpdateRecord.Stage) =>
     startedAt: 1,
     updatedAt: 2,
   });
-
-/** A loopback port nothing holds right now. */
-const freePort = Effect.callback<number>((resume) => {
-  const server = NodeNet.createServer();
-  server.listen(0, "127.0.0.1", () => {
-    const address = server.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    server.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 /** A server on 127.0.0.1:`port` until the scope closes. */
 const holding = (port: number) =>
