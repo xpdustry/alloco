@@ -6,8 +6,9 @@
  * have left any.
  */
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
-import { layer } from "@effect/vitest";
+import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Str from "effect/String";
@@ -42,6 +43,33 @@ const processes: TestConformance.Processes = {
   ignoreTerm: (id) => tell(id, "ignore"),
   print: (id, stream, text) => tell(id, `${stream} ${text}`),
   exhaustMemory: (id) => tell(id, "hog", true),
+  reportedOom: Effect.fn("Conformance.reportedOom")(function* (id: ContainerId) {
+    // Docker can omit the oom event or publish it after die. Compare the live
+    // stream through die with Docker's history for this exact container.
+    // A relative --until rounds down to whole seconds and drops the latest events.
+    const until = ((yield* Clock.currentTimeMillis) + 1) / 1000;
+    const history = yield* Lab.docker([
+      "events",
+      "--since",
+      "1m",
+      "--until",
+      String(until),
+      "--filter",
+      `container=${id}`,
+      "--filter",
+      "event=oom",
+      "--filter",
+      "event=die",
+      "--format",
+      "{{.Action}}",
+    ]);
+    const actions = Str.split(history, "\n");
+    const die = actions.indexOf("die");
+    assert.isAtLeast(die, 0, history);
+    const flag = yield* Lab.docker(["inspect", "--format", "{{.State.OOMKilled}}", id]);
+    assert.oneOf(flag, ["true", "false"]);
+    return { oomKilled: flag === "true", actions: actions.slice(0, die + 1) };
+  }, Effect.orDie),
   restart: (id) => Lab.docker(["restart", "--time", "1", id]).pipe(Effect.asVoid, Effect.orDie),
 };
 

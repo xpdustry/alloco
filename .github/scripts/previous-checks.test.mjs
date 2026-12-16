@@ -70,7 +70,7 @@ await NodeTest.test("a fast push can reuse jobs that finished before cancellatio
   const running = { ...run, status: "in_progress" };
   const result = previousChecks(
     env,
-    api(running, [success, { ...success, name: "Labs (1/2)", conclusion: null }]),
+    api(running, [success, { ...success, name: "Labs (1/5)", conclusion: null }]),
   );
   NodeAssert.equal(result.green, false);
   NodeAssert.deepEqual([...result.passed], ["Deep tests"]);

@@ -2,3 +2,5 @@
 
 /* The separate design.html entry can use utilities the application does not ship. */
 @source not "./design";
+/* Keep Playwright selectors out of the bundle, just as .dockerignore does. */
+@source not "../e2e";

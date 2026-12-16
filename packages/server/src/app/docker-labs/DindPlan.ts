@@ -144,30 +144,32 @@ export const vitestArgs = (suite: Suite, filters: ReadonlyArray<string>): Readon
 export const LABS_DIR = "packages/server/src/app/docker-labs";
 export const LAB_SUFFIX = ".docker.test.ts";
 
-/** Approximate durations (seconds) used to LPT-pack exclusive lab files across engines. */
+/** Approximate durations (seconds) used to balance lab files across runners and engines. */
 const WEIGHTS: Readonly<Record<string, number>> = {
   Updater: 101,
   BuildDisks: 99,
   Gateway: 90,
-  Runs: 80,
-  InstallDrill: 50,
-  Wake: 44,
+  Runs: 65,
+  BackupS3: 50,
+  Snapshots: 50,
+  Quota: 45,
   Builds: 43,
   Network: 32,
   StorageFailures: 28,
-  Snapshots: 26,
   ManagedFiles: 26,
-  Quota: 22,
+  InstallDrill: 25,
+  Wake: 22,
   VolumeTransfer: 20,
   Conformance: 18,
   QuietVolumes: 16,
   WorkerRecovery: 14,
   Memory: 12,
   RestoreTree: 12,
+  GatewayFence: 12,
   Hardening: 11,
   Volumes: 11,
-  GatewayFence: 10,
   NodeContainer: 7,
+  Exec: 3,
 };
 const UNLISTED_WEIGHT = 12;
 
@@ -228,6 +230,8 @@ const SHARED = new Set([
   "WorkerRecovery",
 ]);
 
+export const canShareEngine = (file: string) => SHARED.has(nameOf(file));
+
 const EXCLUSIVE_ENGINES = 2;
 
 export interface Job {
@@ -284,8 +288,8 @@ export const plan = (
       },
     ];
   }
-  const shared = Arr.filter(files, (file) => SHARED.has(nameOf(file)));
-  const exclusive = Arr.filter(files, (file) => !SHARED.has(nameOf(file)));
+  const shared = Arr.filter(files, canShareEngine);
+  const exclusive = Arr.filter(files, (file) => !canShareEngine(file));
   const workers = Math.min(jobs, shared.length);
   return [
     ...(shared.length === 0

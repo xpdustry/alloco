@@ -282,37 +282,54 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Start the slow apt and Docker installation while setting up the runner
-      # and building the checkout images. Dind still builds from the same input
-      # in the foreground, so a failed warmup cannot skip or stale the build.
-      - name: Warm the Docker-in-Docker build cache
+      # Labs own this disposable VM's daemon. Wake and InstallDrill restart it.
+      - name: Check the Docker host
+        run: |
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          systemctl is-active --quiet docker
+          DOCKER_API_VERSION=1.54 docker info > /dev/null
+          test "$(docker info --format '{{.LiveRestoreEnabled}}')" = false
+          running=$(docker ps -q)
+          test -z "$running"
+
+      # Overlap the nested engine build with setup. The harness verifies the build again.
+      - name: Warm Docker-in-Docker
+        if: matrix.shard == '5/5'
         run: docker build --quiet - < docker/test.Dockerfile > "$RUNNER_TEMP/dind-build.log" 2>&1 &
 
       - uses: ./.github/actions/install
 
-      - name: Setup Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-
-      # Labs assert the unstamped source VERSION.
-      - name: Read the source version
-        id: source-version
+      - name: Prepare lab images and bundles
+        id: prepare
+        env:
+          FILTERS: ${{ needs.plan.outputs.labs }}
         run: |
-          version=$(node --input-type=module -e 'const { VERSION } = await import("./packages/contract/src/Version.ts"); console.log(VERSION)')
-          [ -n "$version" ]
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          node .github/scripts/prepare-labs.mjs ${{ matrix.shard }} &
+          prepare=$!
+          if [[ "${{ matrix.shard }}" != "5/5" ]]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
+          fi
+          wait "$prepare"
 
-      # Reuse the Image job's GHA cache (read-only) and load into the runner daemon for test:docker.
       - name: Build alloco image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/alloco.Dockerfile
-          build-args: ALLOCO_VERSION=${{ steps.source-version.outputs.version }}
+          build-contexts: ${{ steps.prepare.outputs.contexts }}
+          build-args: ALLOCO_VERSION=${{ steps.prepare.outputs.version }}
           tags: alloco-lab/alloco:checkout
           load: true
           cache-from: type=gha,scope=alloco
 
+      - name: Verify the lab image
+        env:
+          VERSION: ${{ steps.prepare.outputs.version }}
+        run: test "$(docker run --rm alloco-lab/alloco:checkout alloco --version)" = "alloco v$VERSION"
+
       - name: Build gateway image
+        if: steps.prepare.outputs.gateway == 'true'
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -323,16 +340,11 @@ jobs:
 
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         if: matrix.shard != 'selected'
-        env:
-          ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
-          ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
         run: node .github/scripts/run-selected.mjs docker ${{ matrix.shard }}
 
       - name: Selected Docker labs
         if: matrix.shard == 'selected'
         env:
-          ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
-          ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
           FILTERS: ${{ needs.plan.outputs.labs }}
         run: node .github/scripts/run-selected.mjs docker
 

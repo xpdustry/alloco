@@ -728,6 +728,30 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("engine/Live", (it) => {
     }),
   );
 
+  it.effect("keeps Docker's OOM flag independent of exit code 137", () =>
+    Effect.gen(function* () {
+      const container = inspectJson();
+      const { engine } = yield* against(
+        either(rootful, (call) =>
+          call.path === "/v1.54/containers/c1/json" ? { json: container } : undefined,
+        ),
+      );
+      for (const oomKilled of [false, true]) {
+        container.State = {
+          ...container.State,
+          Status: "exited",
+          Running: false,
+          Pid: 0,
+          ExitCode: 137,
+          OOMKilled: oomKilled,
+          FinishedAt: "2026-11-22T10:00:01.000000000Z",
+        };
+        const found = yield* engine.inspectContainer(ContainerId.make("c1"));
+        assert.include(found.state, { status: "exited", exitCode: 137, oomKilled });
+      }
+    }),
+  );
+
   it.effect("refuses an uncovered image VOLUME before Docker could create anything", () =>
     Effect.gen(function* () {
       const { engine, seen } = yield* against(
