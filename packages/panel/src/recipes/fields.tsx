@@ -53,7 +53,7 @@ import { KIND_LABELS, kindOf, READINESS_LABELS, stepNameOf, TYPE_LABELS } from "
 
 const grid = "grid gap-4 sm:grid-cols-2";
 
-/** A value the form cannot change without rewriting more than it means to. */
+/** A value only the YAML can show or change. */
 export function AsYaml({ reason }: { readonly reason: string }) {
   const editor = useEditor();
   return (
@@ -81,8 +81,8 @@ const fitsControl = (text: string, multiline = false) =>
   !text.includes("\r") && (multiline || !text.includes("\n"));
 
 /**
- * Where a field sits, so a problem can open its sheet and focus it. A field the text cannot take
- * an edit for, as written, points to the YAML instead.
+ * Where a field sits, so a problem can open its sheet and focus it. A field holding what the form
+ * cannot show points to the YAML instead.
  */
 function Slot({
   path,
@@ -417,9 +417,8 @@ function CommandField() {
               value={typed ?? lineOf(args)}
               onChange={(event) => {
                 const text = event.target.value;
-                // The line shows what was typed only once the text took it.
-                if (editor.change(path, listEdit(path, args, argsOf(text))) !== null)
-                  setTyped(text);
+                editor.change(path, listEdit(path, args, argsOf(text)));
+                setTyped(text);
               }}
               onBlur={() => setTyped(null)}
             />
@@ -592,7 +591,7 @@ export function ResourceFields() {
                   [
                     next.length === all.length || next.length === 0
                       ? remove(["architectures"])
-                      : set(["architectures"], next, "flow"),
+                      : set(["architectures"], next),
                   ],
                 );
               }}
@@ -709,16 +708,13 @@ function VariableName({
   const taken = typed !== name && variableNamesOf(editor.root).includes(typed);
   const path = ["variables", name];
   const error = taken ? `Another variable is called ${typed}.` : editor.problemAt(path);
-  /** False when the text refused the rename: the sheet stays open on its notice. */
   const commit = () => {
     if (typed === name || typed === "" || taken) {
       setTyped(name);
-      return true;
+      return;
     }
-    const renamed = editor.change(["variables", typed], [rename(["variables"], name, typed)]);
-    if (renamed === null) setTyped(name);
-    else onRenamed(typed);
-    return renamed !== null;
+    editor.change(["variables", typed], [rename(["variables"], name, typed)]);
+    onRenamed(typed);
   };
   return (
     <Slot path={path}>
@@ -742,7 +738,8 @@ function VariableName({
               if (event.key === "Escape" && typed !== name) {
                 event.preventDefault();
                 event.stopPropagation();
-                if (commit()) onClose();
+                commit();
+                onClose();
               }
             }}
           />
@@ -1075,7 +1072,6 @@ export function FileFields({
                 label={`Content of ${basename(target)}`}
                 filename={basename(target)}
                 templated={getIn(file, ["templated"]) === true}
-                revision={editor.refusals}
                 className="h-56 resize-y"
                 text={textAt(file, ["content"])}
                 readOnly={editor.readOnly}
@@ -1191,8 +1187,7 @@ export function StepFields({
                     describedBy={described}
                     label={`Script of ${name}`}
                     filename="install.sh"
-                    revision={editor.refusals}
-                    className="h-64 resize-y md:h-96"
+                        className="h-64 resize-y md:h-96"
                     text={textAt(step, ["shell", "script"])}
                     readOnly={editor.readOnly}
                     onChange={(text) => editor.change(scriptPath, [set(scriptPath, text)])}

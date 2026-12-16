@@ -1,10 +1,10 @@
 /**
- * The YAML text is the draft shared by the form, validation, review and save. Patch only the
- * edited node to preserve comments, indentation, quoting and line endings. Reparse and verify
- * the result. If it differs from the intended edit, keep the original text and offer YAML mode.
+ * The YAML text is the draft shared by the form, validation, review and save. Text typed in the
+ * YAML editor stays exactly as typed. A form edit changes the recipe's value and writes the whole
+ * file again in one fixed style: the comment at the top stays, every other comment goes.
  */
-import { isMap, isNode, isScalar, isSeq, parseDocument, stringify, visit } from "yaml";
-import type { Document, Node, Pair, YAMLMap, YAMLSeq } from "yaml";
+import { Document, isAlias, isMap, isScalar, isSeq, parseDocument, stringify, visit } from "yaml";
+import type { Node } from "yaml";
 
 export type Path = ReadonlyArray<string | number>;
 export const keyOf = (path: Path) => path.join(".");
@@ -27,8 +27,6 @@ export interface ParseProblem {
 
 export interface Draft {
   readonly text: string;
-  /** The text's document; null while it does not parse. */
-  readonly doc: Document.Parsed | null;
   /** The text's value: what the form shows and the review compares. Empty while it does not parse. */
   readonly root: Obj;
   readonly parseProblem: ParseProblem | null;
@@ -36,7 +34,7 @@ export interface Draft {
   readonly yamlOnly: string | null;
 }
 
-const problemOf = (doc: Document.Parsed): ParseProblem | null => {
+const problemOf = (doc: ReturnType<typeof parseDocument>): ParseProblem | null => {
   const [issue] = doc.errors;
   if (issue === undefined) return null;
   if (issue.code === "MULTIPLE_DOCS")
@@ -50,38 +48,45 @@ const problemOf = (doc: Document.Parsed): ParseProblem | null => {
 };
 
 const ALIASES =
-  "This recipe repeats values with YAML aliases (*name), so it opens as YAML. Write each value out where it is used to edit it in the form and save it.";
+  "This recipe repeats values with YAML aliases (*name) or merge keys (<<), so it opens as YAML. Write each value out where it is used to edit it in the form and save it.";
+const KEYS =
+  'A key here is not plain text, such as true, 1 or null written bare, or a list or map, so this recipe opens as YAML. Quote it, as in "true":, to edit it in the form.';
 const NOT_A_MAP =
   "The form shows a recipe written as keys, such as name: and runtime:. Edit this one as YAML.";
 
-const aliased = (doc: Document.Parsed) => {
-  let found = false;
+/** Why the form would write this document back as something else; null when it would not. */
+const formlessOf = (doc: ReturnType<typeof parseDocument>): string | null => {
+  let reason: string | null = null;
   visit(doc, {
-    Alias: () => {
-      found = true;
+    Node: (_, node) => {
+      if (!isAlias(node) && node.anchor === undefined) return undefined;
+      reason = ALIASES;
+      return visit.BREAK;
+    },
+    Pair: (_, pair) => {
+      const { key } = pair;
+      if (isScalar(key) && typeof key.value === "string" && key.value !== "<<") return undefined;
+      reason = isScalar(key) && key.value === "<<" ? ALIASES : KEYS;
       return visit.BREAK;
     },
   });
-  return found;
+  return reason;
 };
 
 export const draftOf = (text: string): Draft => {
   const doc = parseDocument(text, { uniqueKeys: true, prettyErrors: true });
   const parseProblem = problemOf(doc);
-  if (parseProblem !== null) return { text, doc: null, root: {}, parseProblem, yamlOnly: null };
+  if (parseProblem !== null) return { text, root: {}, parseProblem, yamlOnly: null };
   let value: unknown;
   try {
     value = doc.toJS({ maxAliasCount: 100 });
   } catch {
-    value = null;
+    return { text, root: {}, parseProblem: null, yamlOnly: formlessOf(doc) ?? ALIASES };
   }
   const root = isObj(value) ? value : {};
-  const yamlOnly = aliased(doc)
-    ? ALIASES
-    : value === null || value === undefined || isObj(value)
-      ? null
-      : NOT_A_MAP;
-  return { text, doc, root, parseProblem: null, yamlOnly };
+  const yamlOnly =
+    value === null || value === undefined || isObj(value) ? formlessOf(doc) : NOT_A_MAP;
+  return { text, root, parseProblem: null, yamlOnly };
 };
 
 /** The text uses CRLF throughout: text typed into it keeps them. */
@@ -167,10 +172,7 @@ export const isLineCommand = (args: ReadonlyArray<Json>) =>
   args.every((arg) => typeof arg === "string" && !/[\n\r]/u.test(arg));
 
 // ---------------------------------------------------------------------------------------------
-// Edits
-
-/** `flow` writes a new map or list on one line; `items` writes a new list's items so. */
-type Layout = "flow" | "items" | undefined;
+// Edits, on plain values
 
 export type Op =
   | {
@@ -178,19 +180,13 @@ export type Op =
       readonly path: Path;
       /** `undefined` removes the key, and maps it leaves empty above it unless `keep`. */
       readonly value: Json | undefined;
-      readonly layout?: Layout;
       readonly keep?: boolean;
     }
-  | { readonly op: "push"; readonly path: Path; readonly value: Json; readonly flow: boolean }
+  | { readonly op: "push"; readonly path: Path; readonly value: Json }
   | { readonly op: "move"; readonly path: Path; readonly from: number; readonly to: number }
   | { readonly op: "rename"; readonly path: Path; readonly from: string; readonly to: string };
 
-export const set = (path: Path, value: Json | undefined, layout?: Layout): Op => ({
-  op: "set",
-  path,
-  value,
-  layout,
-});
+export const set = (path: Path, value: Json | undefined): Op => ({ op: "set", path, value });
 /** `keep` leaves the maps and lists above it, even emptied. */
 export const remove = (path: Path, keep = false): Op => ({
   op: "set",
@@ -198,12 +194,7 @@ export const remove = (path: Path, keep = false): Op => ({
   value: undefined,
   keep,
 });
-export const push = (path: Path, value: Json, flow = false): Op => ({
-  op: "push",
-  path,
-  value,
-  flow,
-});
+export const push = (path: Path, value: Json): Op => ({ op: "push", path, value });
 export const move = (path: Path, from: number, to: number): Op => ({ op: "move", path, from, to });
 export const rename = (path: Path, from: string, to: string): Op => ({
   op: "rename",
@@ -212,6 +203,7 @@ export const rename = (path: Path, from: string, to: string): Op => ({
   to,
 });
 
+/** Same values, keys in the same order. */
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** A removal drops maps and lists it leaves empty, but never a list item or a variable. */
@@ -219,8 +211,6 @@ const prunable = (path: Path) =>
   path.length > 0 &&
   typeof path.at(-1) !== "number" &&
   !(path.length === 2 && path[0] === "variables");
-
-// The value an edit means, worked out on plain values.
 
 const FAIL = Symbol("fail");
 type Planned = Json | undefined | typeof FAIL;
@@ -264,7 +254,7 @@ const pruned = (root: Json, path: Path): Json => {
   return at;
 };
 
-const planned = (root: Json, op: Op): Planned => {
+const applied = (root: Json, op: Op): Planned => {
   switch (op.op) {
     case "set": {
       const next = updated(root, op.path, () => op.value);
@@ -294,661 +284,69 @@ const planned = (root: Json, op: Op): Planned => {
   }
 };
 
-// Where a value sits in the text.
+// ---------------------------------------------------------------------------------------------
+// Writing a value as YAML
 
-interface Spot {
-  readonly node: Node;
-  readonly pair: Pair<Node, Node> | null;
-  readonly parent: YAMLMap<Node, Node> | YAMLSeq<Node> | null;
-  readonly index: number;
-}
+/**
+ * One fixed style. Lines are never folded, so each value stays on one line or in one literal
+ * block (`|`): a changed value changes only its own lines.
+ */
+const STYLE = { indent: 2, lineWidth: 0, minContentWidth: 0, blockQuote: "literal" } as const;
+/** A map or list of one-line scalars goes on one line when it is at most this long. */
+const SHORT = 80;
 
-const keyText = (key: unknown) => (isScalar(key) ? String(key.value) : String(key));
+const oneLine = (node: unknown) =>
+  isScalar(node) && !(typeof node.value === "string" && /[\r\n]/u.test(node.value));
 
-const spotOf = (doc: Document.Parsed, path: Path): Spot | null => {
-  if (!isNode(doc.contents)) return null;
-  let spot: Spot = { node: doc.contents, pair: null, parent: null, index: 0 };
-  for (const part of path) {
-    const parent = spot.node;
-    if (isMap<Node, Node>(parent) && typeof part === "string") {
-      const index = parent.items.findIndex((pair) => keyText(pair.key) === part);
-      const pair = parent.items[index];
-      if (pair === undefined || !isNode(pair.value)) return null;
-      spot = { node: pair.value, pair, parent, index };
-    } else if (isSeq<Node>(parent) && typeof part === "number") {
-      const item = parent.items[part];
-      if (!isNode(item)) return null;
-      spot = { node: item, pair: null, parent, index: part };
-    } else return null;
-  }
-  return spot;
+/** Short maps and lists of one-line scalars, such as `user: { uid: 1000, gid: 1000 }`, flow. */
+const flowShort = (node: unknown) => {
+  if (!isMap<Node, Node>(node) && !isSeq<Node>(node)) return;
+  const items: ReadonlyArray<unknown> = isMap<Node, Node>(node)
+    ? node.items.map((pair) => pair.value)
+    : node.items;
+  if (items.length > 0 && items.every(oneLine)) {
+    node.flow = true;
+    node.flow = stringify(node, STYLE).length <= SHORT + 1;
+  } else items.forEach(flowShort);
 };
 
-type Range = readonly [number, number, number];
-const rangeOf = (node: Node): Range => node.range ?? [0, 0, 0];
+/** The comment lines at the top of the text, before its first key. */
+export const headerOf = (text: string) =>
+  (/^(?:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$))*/u.exec(text)?.[0] ?? "")
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .join("\n")
+    .trim();
 
-const lineStart = (text: string, at: number) => text.lastIndexOf("\n", at - 1) + 1;
-const lineAfter = (text: string, at: number) => {
-  const end = text.indexOf("\n", at);
-  return end === -1 ? text.length : end + 1;
-};
-const columnOf = (text: string, at: number) => at - lineStart(text, at);
-/** Where the lines a node takes end: after its trailing comment and line break. */
-const endOf = (text: string, node: Node) => {
-  const end = rangeOf(node)[2];
-  return end === 0 || text[end - 1] === "\n" ? end : lineAfter(text, end);
-};
-const eolOf = (text: string) => (text.includes("\r\n") ? "\r\n" : "\n");
-
-const spliced = (text: string, from: number, to: number, insert: string) =>
-  `${text.slice(0, from)}${insert}${text.slice(to)}`;
-
-/** Inserts lines ending in `eol` at `at`, keeping a file that had no final line break without one. */
-const insertedLines = (text: string, at: number, lines: string, eol: string) =>
-  at === text.length && text.length > 0 && !text.endsWith("\n")
-    ? spliced(text, at, at, `${eol}${lines.slice(0, -eol.length)}`)
-    : spliced(text, at, at, lines);
-
-/** Where a line's content ends: before its line break. */
-const lineEndOf = (text: string, at: number) => {
-  const end = text.indexOf("\n", at);
-  if (end === -1) return text.length;
-  return text[end - 1] === "\r" ? end - 1 : end;
-};
-
-// Comments. The parsed document keeps none with a place, so they are found between scalars: a `#`
-// at a line's start or after a space, outside every scalar. Each belongs to something: a comment
-// after a value on its line to that value, any other to what comes next.
-
-interface Span {
-  readonly path: Path;
-  readonly start: number;
-  readonly end: number;
-  /** A block list: it starts at its first dash, before what a comment above that is about. */
-  readonly block: boolean;
-}
-
-interface Comment {
-  readonly at: number;
-  readonly text: string;
-  /** What it belongs to; null at the end of the file. */
-  readonly owner: Path | null;
-}
-
-const commentsByDoc = new WeakMap<Document.Parsed, ReadonlyArray<Comment>>();
-
-const spansOf = (text: string, doc: Document.Parsed) => {
-  const spans: Array<Span> = [];
-  const scalars: Array<readonly [number, number]> = [];
-  const walk = (node: unknown, path: Path) => {
-    if (!isNode(node)) return;
-    const [start, end] = rangeOf(node);
-    spans.push({ path, start, end, block: isSeq(node) && node.flow !== true });
-    // A block's header line, `|- # comment`, is not its text.
-    if (isScalar(node)) scalars.push([isBlockScalar(node) ? lineAfter(text, start) : start, end]);
-    if (isMap<Node, Node>(node))
-      for (const pair of node.items) {
-        const at = [...path, keyText(pair.key)];
-        if (isNode(pair.key)) {
-          const [keyStart, keyEnd] = rangeOf(pair.key);
-          spans.push({ path: at, start: keyStart, end: keyEnd, block: false });
-          scalars.push([keyStart, keyEnd]);
-        }
-        walk(pair.value, at);
-      }
-    if (isSeq(node)) node.items.forEach((item, index) => walk(item, [...path, index]));
-  };
-  walk(doc.contents, []);
-  return { spans, scalars: scalars.toSorted((a, b) => a[0] - b[0]) };
-};
-
-const inScalar = (scalars: ReadonlyArray<readonly [number, number]>, at: number) => {
-  let low = 0;
-  let high = scalars.length - 1;
-  while (low <= high) {
-    const middle = (low + high) >> 1;
-    const [start, end] = scalars[middle] ?? [0, 0];
-    if (at < start) high = middle - 1;
-    else if (at >= end) low = middle + 1;
-    else return true;
-  }
-  return false;
+/** A recipe's value as YAML in the one style, under `header`'s comment lines. */
+export const yamlOf = (value: Obj, header = "", crlf = false) => {
+  const doc = new Document(value);
+  if (isMap<Node, Node>(doc.contents)) doc.contents.items.forEach((pair) => flowShort(pair.value));
+  const text = `${header === "" ? "" : `${header}\n`}${doc.toString(STYLE)}`;
+  return crlf ? text.replaceAll("\n", "\r\n") : text;
 };
 
 /**
- * After a value on its line: that value, the last to end there. Else what starts next: a list
- * item over its first key, so a comment above a step stays the step's.
+ * One form edit, applied to the value and written as the whole file again: the comment at the top
+ * stays, others go. An edit that changes nothing, or that does not fit the value, gives back the
+ * same draft.
  */
-const ownerOf = (text: string, spans: ReadonlyArray<Span>, at: number): Path | null => {
-  const from = lineStart(text, at);
-  const item = (span: Span) => typeof span.path.at(-1) === "number";
-  const deeper = (a: Span, b: Span | undefined) => b === undefined || a.path.length > b.path.length;
-  const sooner = (a: Span, b: Span) => (item(a) === item(b) ? deeper(a, b) : item(a));
-  let best: Span | undefined;
-  for (const span of spans)
-    if (
-      span.end > from &&
-      span.end <= at &&
-      (best === undefined || span.end > best.end || (span.end === best.end && deeper(span, best)))
-    )
-      best = span;
-  if (best === undefined)
-    for (const span of spans)
-      if (
-        !span.block &&
-        span.start > at &&
-        (best === undefined ||
-          span.start < best.start ||
-          (span.start === best.start && sooner(span, best)))
-      )
-        best = span;
-  return best?.path ?? null;
-};
-
-const commentsOf = (text: string, doc: Document.Parsed): ReadonlyArray<Comment> => {
-  const known = commentsByDoc.get(doc);
-  if (known !== undefined) return known;
-  const found: Array<Comment> = [];
-  if (text.includes("#")) {
-    const { spans, scalars } = spansOf(text, doc);
-    for (let at = text.indexOf("#"); at !== -1; at = text.indexOf("#", at + 1)) {
-      if ((at > 0 && !/\s/u.test(text[at - 1] ?? "")) || inScalar(scalars, at)) continue;
-      const end = lineEndOf(text, at);
-      found.push({ at, text: text.slice(at, end), owner: ownerOf(text, spans, at) });
-      at = end;
-    }
-  }
-  commentsByDoc.set(doc, found);
-  return found;
-};
-
-/** Where an edit moves what a path names; null when the edit takes it out. */
-const movedPath = (op: Op, path: Path): Path | null => {
-  const depth = op.path.length;
-  if (!holds(op.path, path)) {
-    // The items after one taken out of a list move up.
-    const index = op.path.at(-1);
-    const list = op.path.slice(0, -1);
-    const at = path[list.length];
-    return op.op === "set" &&
-      op.value === undefined &&
-      typeof index === "number" &&
-      typeof at === "number" &&
-      at > index &&
-      holds(list, path)
-      ? [...list, at - 1, ...path.slice(list.length + 1)]
-      : path;
-  }
-  if (op.op === "set") return op.value === undefined ? null : path;
-  const at = path[depth];
-  if (op.op === "push" || at === undefined) return path;
-  const swapped = (a: string | number, b: string | number) => (at === a ? b : at === b ? a : at);
-  const moved = op.op === "move" ? swapped(op.from, op.to) : at === op.from ? op.to : at;
-  return [...op.path, moved, ...path.slice(depth + 1)];
-};
-
-/**
- * Every comment stays on what it was on, moved or renamed with it: the exact pairs of place and
- * text, duplicates included. Only what an edit takes out, and the maps it empties, may take their
- * comments along. A first entry into an empty map or list takes the comment inside it.
- */
-const commentsKept = (before: Draft, after: Draft, op: Op, meant: Json) => {
-  if (before.doc === null || after.doc === null) return false;
-  const old = commentsOf(before.text, before.doc);
-  if (old.length === 0) return true;
-  const removal = op.op === "set" && op.value === undefined;
-  const expected = old.flatMap(({ owner, text }) => {
-    const path = owner === null ? null : movedPath(op, owner);
-    if (owner !== null && path === null) return [];
-    const pruned =
-      removal && path !== null && holds(path, op.path) && getIn(meant, path) === undefined;
-    return pruned ? [] : [JSON.stringify([path, text])];
-  });
-  const found = commentsOf(after.text, after.doc).map(({ owner, text }) => {
-    const parent = owner?.slice(0, -1);
-    const first =
-      parent !== undefined && owner?.length !== 0 && isEmpty(getIn(before.root, parent));
-    return JSON.stringify([first ? parent : owner, text]);
-  });
-  return same(expected.toSorted(), found.toSorted());
-};
-
-/** Where the comment lines right above the line at `at` start: they belong to it. */
-const leadOf = (text: string, doc: Document.Parsed, at: number) => {
-  const starts = new Set(commentsOf(text, doc).map((comment) => comment.at));
-  let start = at;
-  while (start > 0) {
-    const above = lineStart(text, start - 1);
-    if (!starts.has(above + (/^[ \t]*/u.exec(text.slice(above, start))?.[0].length ?? 0))) break;
-    start = above;
-  }
-  return start;
-};
-
-// How a value is written.
-
-type Style = string | undefined;
-const PRINT = { lineWidth: 0, minContentWidth: 0 } as const;
-const PLAIN_KEY = /^[A-Za-z_][\w.-]*$/u;
-
-/** A key as written plainly, unless YAML would read it as something else, such as NULL or true. */
-const keyOut = (key: string) =>
-  PLAIN_KEY.test(key) && stringify(key, PRINT) === `${key}\n` ? key : JSON.stringify(key);
-
-/** One line of YAML for a scalar, in the quotes it had where they still read the same. */
-const scalarOut = (value: Json, style: Style, flow: boolean): string => {
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (typeof value !== "string") return value === null ? "null" : JSON.stringify(value);
-  if (value.includes("\n") || value.includes("\r") || style === "QUOTE_DOUBLE")
-    return JSON.stringify(value);
-  if (style === "QUOTE_SINGLE") return `'${value.replaceAll("'", "''")}'`;
-  const plain = stringify(value, PRINT).replace(/\n$/u, "");
-  return flow && /[,[\]{}]/u.test(plain) ? JSON.stringify(value) : plain;
-};
-
-const flowOut = (value: Json): string => {
-  if (isList(value)) return `[${value.map(flowOut).join(", ")}]`;
-  if (isObj(value)) {
-    const entries = Object.entries(value);
-    return entries.length === 0
-      ? "{}"
-      : `{ ${entries.map(([key, item]) => `${keyOut(key)}: ${flowOut(item)}`).join(", ")} }`;
-  }
-  return scalarOut(value, undefined, true);
-};
-
-/**
- * A new value on lines of its own, as the yaml library writes it, under a key or a dash at
- * `column`: text with line breaks becomes a literal block. A block that keeps blank lines at its
- * end (`|+`) would take blank lines after it in the file too, so then text is quoted instead.
- */
-const linesOut = (wrapped: Json, column: number, step: number, eol: string) => {
-  const write = (blockQuote: boolean) => stringify(wrapped, { ...PRINT, indent: step, blockQuote });
-  const block = write(true);
-  return `${(/[|>]\d*\+$/mu.test(block) ? write(false) : block)
-    .replace(/\n$/u, "")
-    .split("\n")
-    .map((line, index) => (index === 0 || line === "" ? line : `${" ".repeat(column)}${line}`))
-    .join(eol)}${eol}`;
-};
-
-const isLong = (value: Json) => typeof value === "string" && value.includes("\n");
-
-/** What follows `key:` for a key at `column`, through the end of its last line. */
-const afterColon = (
-  value: Json,
-  column: number,
-  eol: string,
-  layout: Layout,
-  indent = column + 2,
-  old?: Style,
-) => {
-  if (isList(value) && layout === "items")
-    return `${eol}${value.map((item) => `${" ".repeat(column + 2)}- ${flowOut(item)}${eol}`).join("")}`;
-  if ((isList(value) || isObj(value)) && (layout === "flow" || isEmpty(value)))
-    return ` ${flowOut(value)}${eol}`;
-  if (!isList(value) && !isObj(value) && !isLong(value))
-    return ` ${scalarOut(value, old, false)}${eol}`;
-  // The library writes `k:` first; what follows it is the value.
-  return linesOut({ k: value }, column, indent - column, eol).slice(2);
-};
-
-const itemOut = (value: Json, column: number, eol: string, flow: boolean) => {
-  const pad = " ".repeat(column);
-  if ((isList(value) || isObj(value)) && (flow || isEmpty(value)))
-    return `${pad}- ${flowOut(value)}${eol}`;
-  if (!isList(value) && !isObj(value) && !isLong(value))
-    return `${pad}- ${scalarOut(value, undefined, false)}${eol}`;
-  return `${pad}${linesOut([value], column, 2, eol)}`;
-};
-
-const isBlockScalar = (node: Node) =>
-  isScalar(node) && (node.type === "BLOCK_LITERAL" || node.type === "BLOCK_FOLDED");
-
-/** How far a block scalar's lines are indented, so a new script lines up with the old one. */
-const contentIndentOf = (text: string, node: Node) => {
-  const [start, end] = rangeOf(node);
-  const match = /^( *)\S/mu.exec(text.slice(lineAfter(text, start), end));
-  return match?.[1]?.length;
-};
-
-/** A dash and spaces before an item: its lines can be moved or removed whole. */
-const dashColumnOf = (text: string, node: Node) => {
-  const start = rangeOf(node)[0];
-  const head = text.slice(lineStart(text, start), start);
-  const match = /^([ \t]*)-[ \t]+$/u.exec(head);
-  return match === null ? null : (match[1]?.length ?? 0);
-};
-
-// Writing an edit into the text. Each returns the new text, or null when it cannot.
-
-/** The value written where the old one was, on its line; null when it needs lines of its own. */
-const inPlace = (text: string, node: Node, value: Json, layout: Layout, old: Style) => {
-  const [start, end] = rangeOf(node);
-  const flowNode = (isMap(node) || isSeq(node)) && node.flow === true;
-  if (!flowNode && !(isScalar(node) && !isBlockScalar(node))) return null;
-  // A key with nothing after it yet, such as `runtime:`, takes a space first.
-  const pad = start === end && text[start - 1] === ":" ? " " : "";
-  if (!isList(value) && !isObj(value))
-    return typeof value === "string" && value.includes("\n")
-      ? null
-      : spliced(text, start, end, `${pad}${scalarOut(value, old, false)}`);
-  return layout === "flow" || isEmpty(value) || flowNode
-    ? spliced(text, start, end, `${pad}${flowOut(value)}`)
-    : null;
-};
-
-/** The comment on a value's first line, after the value or a block's header, as in `|- # note`. */
-const noteOf = (text: string, colon: number, node: Node) => {
-  const [start, end] = rangeOf(node);
-  const from = isBlockScalar(node) ? start : start >= lineAfter(text, colon) ? colon + 1 : end;
-  const line = text.slice(from, lineEndOf(text, from));
-  const rest = isBlockScalar(node) ? line.replace(/^[|>][-+\d]*/u, "") : line;
-  return /(?:^|\s)(#.*)$/u.exec(rest)?.[1];
-};
-
-/** Everything after a key's colon written again: the value takes lines of its own. */
-const afterKey = (text: string, key: Node, node: Node, value: Json, layout: Layout, old: Style) => {
-  const colon = text.indexOf(":", rangeOf(key)[1]);
-  if (colon === -1) return null;
-  const column = columnOf(text, rangeOf(key)[0]);
-  const indent = isBlockScalar(node) ? (contentIndentOf(text, node) ?? column + 2) : column + 2;
-  const tail = endOf(text, node);
-  const note = noteOf(text, colon, node);
-  const written = afterColon(value, column, eolOf(text), layout, indent, old);
-  // The value's comment stays on its first line.
-  const after =
-    note === undefined ? written : written.replace(/\r?\n|$/u, (eol) => ` ${note}${eol}`);
-  const ending = tail === text.length && !text.endsWith("\n");
-  return spliced(text, colon + 1, tail, ending ? after.replace(/\r?\n$/u, "") : after);
-};
-
-/**
- * Quotes someone chose, around text that reads the same without them, stay. Quotes a value only
- * needed, such as `""` or a trailing space typed on the way to the next word, do not.
- */
-const chosenStyleOf = (node: Node): Style => {
-  if (!isScalar(node)) return undefined;
-  const { value, type } = node;
-  if (type !== "QUOTE_DOUBLE" && type !== "QUOTE_SINGLE") return type;
-  return typeof value === "string" && !/^["']/u.test(stringify(value, PRINT)) ? type : undefined;
-};
-
-const replaced = (text: string, spot: Spot, value: Json, layout: Layout): string | null => {
-  const { node, pair, parent } = spot;
-  if (same(node.toJSON(), value)) return text;
-  if (parent === null) return null;
-  const old = chosenStyleOf(node);
-  if (parent.flow === true) {
-    const [start, end] = rangeOf(node);
-    const out = isList(value) || isObj(value) ? flowOut(value) : scalarOut(value, old, true);
-    return spliced(text, start, end, out);
-  }
-  const written = inPlace(text, node, value, layout, old);
-  if (written !== null || pair === null || !isNode(pair.key)) return written;
-  return afterKey(text, pair.key, node, value, layout, old);
-};
-
-/** An empty flow map or list takes its first entry; a comment inside it stays after the entry. */
-const intoEmpty = (text: string, node: Node, whole: string, entry: string) => {
-  const [start, end] = rangeOf(node);
-  return text.slice(start + 1, end - 1).trim() === ""
-    ? spliced(text, start, end, whole)
-    : spliced(text, start + 1, start + 1, entry);
-};
-
-const insertedPair = (
-  text: string,
-  map: YAMLMap<Node, Node>,
-  key: string,
-  value: Json,
-  layout: Layout,
-) => {
-  const eol = eolOf(text);
-  const last = map.items.at(-1);
-  if (map.flow === true) {
-    const entry = `${keyOut(key)}: ${flowOut(value)}`;
-    if (last === undefined) return intoEmpty(text, map, `{ ${entry} }`, ` ${entry}`);
-    const end = rangeOf(isNode(last.value) ? last.value : last.key)[1];
-    return spliced(text, end, end, `, ${entry}`);
-  }
-  const first = map.items[0];
-  if (first === undefined || last === undefined) return null;
-  const column = columnOf(text, rangeOf(first.key)[0]);
-  const at = endOf(text, isNode(last.value) ? last.value : last.key);
-  const line = `${" ".repeat(column)}${keyOut(key)}:${afterColon(value, column, eol, layout)}`;
-  return insertedLines(text, at, line, eol);
-};
-
-/** A value nested under keys that are not there yet; null under a list index. */
-const nested = (rest: Path, value: Json): Json | null => {
-  let out: Json = value;
-  for (const part of rest.toReversed()) {
-    if (typeof part === "number") return null;
-    out = { [part]: out };
-  }
-  return out;
-};
-
-const setText = (
-  text: string,
-  doc: Document.Parsed,
-  path: Path,
-  value: Json,
-  layout: Layout,
-): string | null => {
-  const spot = spotOf(doc, path);
-  if (spot !== null) return replaced(text, spot, value, layout);
-  // The nearest part that is there takes the rest.
-  for (let depth = path.length - 1; depth >= 0; depth -= 1) {
-    const at = spotOf(doc, path.slice(0, depth));
-    const key = path[depth];
-    const inner = nested(path.slice(depth + 1), value);
-    if (at === null || typeof key !== "string" || inner === null) continue;
-    const innerLayout = depth === path.length - 1 ? layout : undefined;
-    if (isMap<Node, Node>(at.node)) return insertedPair(text, at.node, key, inner, innerLayout);
-    if (isScalar(at.node) && at.node.value === null && depth > 0)
-      return replaced(text, at, { [key]: inner }, undefined);
-    return null;
-  }
-  const key = path[0];
-  const inner = nested(path.slice(1), value);
-  if (doc.contents !== null || typeof key !== "string" || inner === null) return null;
-  const eol = eolOf(text);
-  return insertedLines(
-    text,
-    text.length,
-    `${keyOut(key)}:${afterColon(inner, 0, eol, layout)}`,
-    eol,
-  );
-};
-
-const sizeAt = (doc: Document.Parsed, path: Path) => {
-  const node = spotOf(doc, path)?.node;
-  return isMap(node) || isSeq(node) ? node.items.length : 0;
-};
-
-const removedText = (
-  text: string,
-  doc: Document.Parsed,
-  path: Path,
-  keep: boolean,
-): string | null => {
-  let target = path;
-  while (
-    !keep &&
-    target.length > 1 &&
-    prunable(target.slice(0, -1)) &&
-    sizeAt(doc, target.slice(0, -1)) === 1
-  )
-    target = target.slice(0, -1);
-  const spot = spotOf(doc, target);
-  if (spot === null) return text;
-  const { node, parent, index } = spot;
-  if (parent === null) return null;
-  if (parent.items.length === 1 && target.length > 1) {
-    const holder = spotOf(doc, target.slice(0, -1));
-    return holder === null ? null : replaced(text, holder, isSeq(parent) ? [] : {}, undefined);
-  }
-  const startOf = (at: number) => {
-    const item = parent.items[at];
-    return isNode(item) ? rangeOf(item)[0] : item === undefined ? -1 : rangeOf(item.key)[0];
-  };
-  const endIn = (at: number) => {
-    const item = parent.items[at];
-    if (isNode(item)) return rangeOf(item)[1];
-    if (item === undefined) return -1;
-    return rangeOf(isNode(item.value) ? item.value : item.key)[1];
-  };
-  const last = index === parent.items.length - 1;
-  if (parent.flow === true) {
-    if (!last) return spliced(text, startOf(index), startOf(index + 1), "");
-    // The last one takes the comma before it, but not a comment after that comma; its own
-    // comment, after it on its line, goes with it.
-    const from = endIn(index - 1);
-    const between = text.slice(from, startOf(index));
-    const own = /^[ \t]*,?[ \t]*(?:#[^\r\n]*)?/u.exec(text.slice(endIn(index)))?.[0].length ?? 0;
-    const kept = between.includes("#") ? between.replace(",", "") : "";
-    return spliced(text, from, endIn(index) + own, kept);
-  }
-  const start = startOf(index);
-  const head = text.slice(lineStart(text, start), start);
-  const whole = isSeq(parent) ? dashColumnOf(text, node) !== null : /^[ \t]*$/u.test(head);
-  // Its lines go, with the comment lines right above it.
-  if (whole) return spliced(text, leadOf(text, doc, lineStart(text, start)), endOf(text, node), "");
-  // The first key of a list item, on the dash's line: the next key moves up to it.
-  if (isMap(parent) && !last) return spliced(text, start, startOf(index + 1), "");
-  return null;
-};
-
-const pushedText = (
-  text: string,
-  doc: Document.Parsed,
-  path: Path,
-  value: Json,
-  flow: boolean,
-): string | null => {
-  const spot = spotOf(doc, path);
-  if (spot === null || (isScalar(spot.node) && spot.node.value === null))
-    return setText(text, doc, path, [value], flow ? "items" : undefined);
-  const list = spot.node;
-  if (!isSeq<Node>(list)) return null;
-  const first = list.items[0];
-  const last = list.items.at(-1);
-  if (list.flow === true) {
-    if (last === undefined) return intoEmpty(text, list, `[${flowOut(value)}]`, flowOut(value));
-    const end = rangeOf(last)[1];
-    return spliced(text, end, end, `, ${flowOut(value)}`);
-  }
-  if (first === undefined || last === undefined) return null;
-  const column = dashColumnOf(text, first);
-  if (column === null) return null;
-  // A new item matches the first one's style.
-  const itemFlow = isMap(first) || isSeq(first) ? first.flow === true : flow;
-  const eol = eolOf(text);
-  return insertedLines(text, endOf(text, last), itemOut(value, column, eol, itemFlow), eol);
-};
-
-const movedText = (
-  text: string,
-  doc: Document.Parsed,
-  path: Path,
-  from: number,
-  to: number,
-): string | null => {
-  const list = spotOf(doc, path)?.node;
-  if (!isSeq<Node>(list)) return null;
-  const a = list.items[Math.min(from, to)];
-  const b = list.items[Math.max(from, to)];
-  if (a === undefined || b === undefined || Math.abs(from - to) !== 1) return null;
-  if (list.flow === true) {
-    const [aStart, aEnd] = rangeOf(a);
-    const [bStart, bEnd] = rangeOf(b);
-    return `${text.slice(0, aStart)}${text.slice(bStart, bEnd)}${text.slice(aEnd, bStart)}${text.slice(aStart, aEnd)}${text.slice(bEnd)}`;
-  }
-  if (dashColumnOf(text, a) === null || dashColumnOf(text, b) === null) return null;
-  // Each item moves with the comment lines right above it.
-  const aStart = leadOf(text, doc, lineStart(text, rangeOf(a)[0]));
-  const aEnd = endOf(text, a);
-  const bStart = leadOf(text, doc, lineStart(text, rangeOf(b)[0]));
-  const bEnd = endOf(text, b);
-  let aText = text.slice(aStart, aEnd);
-  let bText = text.slice(bStart, bEnd);
-  if (!bText.endsWith("\n")) {
-    bText += eolOf(text);
-    aText = aText.replace(/\r?\n$/u, "");
-  }
-  return `${text.slice(0, aStart)}${bText}${text.slice(aEnd, bStart)}${aText}${text.slice(bEnd)}`;
-};
-
-const renamedText = (
-  text: string,
-  doc: Document.Parsed,
-  path: Path,
-  from: string,
-  to: string,
-): string | null => {
-  const map = spotOf(doc, path)?.node;
-  if (!isMap<Node, Node>(map)) return null;
-  const key = map.items.find((pair) => keyText(pair.key) === from)?.key;
-  if (!isScalar(key)) return null;
-  const [start, end] = rangeOf(key);
-  return spliced(
-    text,
-    start,
-    end,
-    key.type === "PLAIN" ? keyOut(to) : scalarOut(to, key.type, true),
-  );
-};
-
-const writtenOf = (text: string, doc: Document.Parsed, op: Op): string | null => {
-  switch (op.op) {
-    case "set":
-      return op.value === undefined
-        ? removedText(text, doc, op.path, op.keep === true)
-        : setText(text, doc, op.path, op.value, op.layout);
-    case "push":
-      return pushedText(text, doc, op.path, op.value, op.flow);
-    case "move":
-      return movedText(text, doc, op.path, op.from, op.to);
-    case "rename":
-      return renamedText(text, doc, op.path, op.from, op.to);
-  }
-};
-
-const written = (draft: Draft, ops: ReadonlyArray<Op>): Draft | null => {
-  let meant: Json = draft.root;
-  let next = draft;
+export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft => {
+  if (draft.parseProblem !== null || draft.yamlOnly !== null) return draft;
+  let value: Json = draft.root;
   for (const op of ops) {
-    const plan = planned(meant, op);
-    if (plan === FAIL || plan === undefined || next.doc === null) return null;
-    meant = plan;
-    let text: string | null;
-    try {
-      text = writtenOf(next.text, next.doc, op);
-    } catch {
-      text = null;
-    }
-    if (text === null) return null;
-    if (text === next.text) continue;
-    const after = draftOf(text);
-    if (after.doc === null || after.yamlOnly !== null || !commentsKept(next, after, op, plan))
-      return null;
-    next = after;
+    const next = applied(value, op);
+    if (next === FAIL || next === undefined) return draft;
+    value = next;
   }
-  return same(next.root, isObj(meant) ? meant : {}) ? next : null;
+  if (same(value, draft.root) || !isObj(value)) return draft;
+  const next = draftOf(yamlOf(value, headerOf(draft.text), usesCrlf(draft.text)));
+  if (!same(next.root, value)) throw new Error("The YAML written for a form edit reads back differently.");
+  return next;
 };
-
-/**
- * One form edit: the new draft, or null when the text cannot say it without changing more than
- * the edit meant, or without losing or moving a comment. Each step is parsed once, and the result
- * must hold exactly the meant value.
- */
-export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft | null =>
-  draft.doc === null || draft.yamlOnly !== null ? null : written(draft, ops);
 
 // ---------------------------------------------------------------------------------------------
-// The parts of the format the form shows. Everything else stays as written and is listed.
+// The parts of the format the form shows. Everything else is edited in the YAML and listed.
 
 /** What the form shows: `true` for a whole part, `#` for each item of a list, `*` for any key. */
 type Cover = true | { readonly [key: string]: Cover };
@@ -1031,7 +429,7 @@ export const isCovered = (path: Path) => {
   return cover !== undefined;
 };
 
-/** Parts of the file the form does not show. They stay exactly as written when you save. */
+/** Parts of the file the form does not show: edit them in the YAML. Form edits keep their values. */
 export const keptOf = (root: Obj): ReadonlyArray<Path> => uncovered(root, FORM, []);
 
 // ---------------------------------------------------------------------------------------------

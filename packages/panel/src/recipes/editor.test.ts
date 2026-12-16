@@ -116,10 +116,14 @@ describe("recipe copies", () => {
     ]);
   });
 
-  it("copies the current display name while preserving scripts and comments", () => {
-    const source = recipeAt(3, 2, "name: Old # keep\nslug: paper\nscript: |\n  name: Old\n");
+  it("copies the current display name, keeping scripts and the comment at the top", () => {
+    const source = recipeAt(
+      3,
+      2,
+      "# top\nname: Old # dropped\nslug: paper\nscript: |\n  name: Old\n",
+    );
     const copy = copyYamlOf(source);
-    expect(copy).toBe("name: Paper copy # keep\nslug: paper-copy\nscript: |\n  name: Old\n");
+    expect(copy).toBe("# top\nname: Paper copy\nslug: paper-copy\nscript: |\n  name: Old\n");
     expect(creationOf(draftOf(copy).root)).toEqual({
       entry: { name: "Paper copy", slug: "paper-copy" },
     });

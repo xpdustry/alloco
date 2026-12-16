@@ -147,10 +147,6 @@ export const useRecipeEditor = ({
   );
   const [mode, setMode] = useState<"form" | "yaml">(() => (formable ? "form" : "yaml"));
   const [jump, setJump] = useState<{ readonly path: Path; readonly at: number } | null>(null);
-  /** A form edit the text could not take as it is written: that field points to the YAML. */
-  const [refused, setRefused] = useState<Path | null>(null);
-  /** How many edits the text refused: a control showing what it sent goes back to the text. */
-  const [refusals, setRefusals] = useState(0);
   // Two edits in one event, such as a rename and closing its sheet, each build on the last.
   const latest = useRef(draft);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- edits build on the draft the page last rendered.
@@ -193,25 +189,19 @@ export const useRecipeEditor = ({
     /** Problems for the whole document rather than one field. */
     documentProblems: visible.filter((problem) => problem.path.length === 0),
     jump,
-    refused,
-    refusals,
     openYaml: () => setMode("yaml"),
     openForm: () => {
       if (formable) setMode("form");
     },
     /**
-     * Applies a form edit to the text; the path counts as touched. Gives the new draft, or null
-     * when the text did not take it: what follows an edit, such as opening what it added, waits.
+     * Applies a form edit, writing the YAML again; the path counts as touched. Gives the new
+     * draft, the same one when the edit changed nothing.
      */
-    change: (path: Path, ops: ReadonlyArray<Op>): Draft | null => {
-      if (readOnly) return null;
+    change: (path: Path, ops: ReadonlyArray<Op>): Draft => {
+      if (readOnly) return latest.current;
       const next = edited(latest.current, ops);
       setTouched((now) => (now === "all" ? now : [...now, path]));
-      setRefused(next === null ? path : null);
-      if (next === null) {
-        setRefusals((count) => count + 1);
-        return null;
-      }
+      if (next === latest.current) return next;
       latest.current = next;
       onDraft(next);
       return next;
@@ -224,7 +214,6 @@ export const useRecipeEditor = ({
           ? typed.replaceAll("\n", "\r\n")
           : typed;
       const next = draftOf(text);
-      setRefused(null);
       latest.current = next;
       onDraft(next);
     },
@@ -247,11 +236,8 @@ export const useRecipeEditor = ({
       setMode("form");
       setJump({ path, at: Date.now() });
     },
-    /** A sheet has closed: the Show that opened it, and a refusal made in it, are done. */
-    landed: () => {
-      setJump(null);
-      setRefused(null);
-    },
+    /** A sheet has closed: the Show that opened it is done. */
+    landed: () => setJump(null),
   };
 };
 

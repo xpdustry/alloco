@@ -305,8 +305,8 @@ function StepMoves({
   const editor = useEditor();
   const count = listAt(editor.root, ["install"]).length;
   const moveTo = (to: number) => {
-    // A move the text refused leaves the sheet on the step it was on.
-    if (editor.change(["install"], [move(["install"], index, to)]) !== null) onMoved(to);
+    editor.change(["install"], [move(["install"], index, to)]);
+    onMoved(to);
   };
   if (count <= 1) return null;
   return (
@@ -342,22 +342,16 @@ function StepMoves({
   );
 }
 
-/** Adds an item with one edit, and the sheet that opens on it; null when the text refused it. */
-const added = (editor: RecipeEditor, path: Path, op: Op, item: Json): Added | null => {
+/** Adds an item with one edit, and the sheet that opens on it. */
+const added = (editor: RecipeEditor, path: Path, op: Op, item: Json): Added => {
   const before = editor.draft.text;
-  const next = editor.change(path, [op]);
-  return next === null ? null : { before, after: next.text, item };
+  return { before, after: editor.change(path, [op]).text, item };
 };
 
-const addStep = (editor: RecipeEditor, kind: StepKind): Sheet | null => {
+const addStep = (editor: RecipeEditor, kind: StepKind): Sheet => {
   const index = listAt(editor.root, ["install"]).length;
-  const add = added(
-    editor,
-    ["install", index],
-    push(["install"], NEW_STEPS[kind]),
-    NEW_STEPS[kind],
-  );
-  return add === null ? null : { kind: "step", index, added: add };
+  const add = added(editor, ["install", index], push(["install"], NEW_STEPS[kind]), NEW_STEPS[kind]);
+  return { kind: "step", index, added: add };
 };
 
 function SheetBody({
@@ -374,7 +368,8 @@ function SheetBody({
 }) {
   const editor = useEditor();
   const removeItem = (path: Path) => {
-    if (editor.change(path.slice(0, 1), [remove(path)]) !== null) onClose();
+    editor.change(path.slice(0, 1), [remove(path)]);
+    onClose();
   };
   switch (sheet.kind) {
     case "about":
@@ -394,10 +389,7 @@ function SheetBody({
               <Button
                 key={kind}
                 className="pointer-coarse:min-h-11"
-                onClick={() => {
-                  const next = addStep(editor, kind);
-                  if (next !== null) onOpen(next);
-                }}
+                onClick={() => onOpen(addStep(editor, kind))}
               >
                 <Icon name="plus" />
                 {STEP_LABELS[kind]}
@@ -602,7 +594,7 @@ function VariablesGroup({ open }: Opens) {
           onClick={() => {
             const name = newVariableName(root);
             const add = added(editor, ["variables", name], set(["variables", name], {}), name);
-            if (add !== null) open({ kind: "variable", name, added: add });
+            open({ kind: "variable", name, added: add });
           }}
         >
           {names.length === 0
@@ -626,8 +618,7 @@ function StorageGroup({ open }: Opens) {
     kind: "port" | "volume" | "file",
   ) => {
     const index = listAt(root, [list]).length;
-    const add = added(editor, [list, index], push([list], value, list !== "managedFiles"), value);
-    if (add !== null) open({ kind, index, added: add });
+    open({ kind, index, added: added(editor, [list, index], push([list], value), value) });
   };
   return (
     <Group title="Ports and storage" lists={["ports", "volumes", "managedFiles"]}>
@@ -755,7 +746,7 @@ function KeptGroup() {
   const kept = keptOf(root);
   if (kept.length === 0) return null;
   return (
-    <Group title="Kept as written" count={kept.length}>
+    <Group title="Only in the YAML" count={kept.length}>
       {kept.map((path) => (
         <Row
           key={keyOf(path)}
@@ -764,7 +755,7 @@ function KeptGroup() {
           value={<span className="font-mono text-xs">{keyOf(path)}</span>}
           detail={
             isKnown(root, path)
-              ? "The form does not show it. Open the YAML to change it."
+              ? "The form keeps its value but does not show it. Open the YAML to change it."
               : "Not part of the recipe format."
           }
           onOpen={editor.openYaml}
@@ -773,9 +764,6 @@ function KeptGroup() {
     </Group>
   );
 }
-
-const REFUSED =
-  "The form could not make that change without rewriting more of the file or moving a comment. Make it in the YAML.";
 
 /**
  * The rows, from a snapshot of the editor that may lag a keystroke behind: typing in a sheet shows
@@ -873,7 +861,6 @@ export function Outline({ slugFixed }: { readonly slugFixed: boolean }) {
   const { sheet, open, close, closeInside } = useSheet(editor);
   return (
     <div className="flex w-full flex-col gap-4 md:gap-6">
-      {editor.refused !== null && sheet === null ? <AsYaml reason={REFUSED} /> : null}
       {/* Behind an open sheet, the rows may lag a keystroke; with none, they show the edit. */}
       <Groups editor={sheet === null ? editor : behind} open={open} />
       {sheet === null ? null : (
@@ -891,7 +878,6 @@ export function Outline({ slugFixed }: { readonly slugFixed: boolean }) {
           }
         >
           <div className="flex flex-col gap-4">
-            {editor.refused === null ? null : <AsYaml reason={REFUSED} />}
             {editor.readOnly || isFormed(root, holderOf(sheet)) ? (
               <SheetBody sheet={sheet} slugFixed={slugFixed} onClose={closeInside} onOpen={open} />
             ) : (

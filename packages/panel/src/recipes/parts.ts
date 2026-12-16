@@ -5,7 +5,6 @@ import {
   listAt,
   mapAt,
   numberOrText,
-  push,
   remove,
   set,
   textAt,
@@ -182,7 +181,7 @@ export const setGenerated = (path: Path, on: boolean): ReadonlyArray<Op> =>
         set([...path, "secret"], true),
         remove([...path, "default"]),
         remove([...path, "required"]),
-        set([...path, "generate"], { length: GENERATED_LENGTH }, "flow"),
+        set([...path, "generate"], { length: GENERATED_LENGTH }),
       ]
     : [remove([...path, "generate"])];
 
@@ -222,29 +221,10 @@ export const NEW_STEPS: Readonly<Record<StepKind, Json>> = {
 // ---------------------------------------------------------------------------------------------
 // Lists typed as text: options one per line, a command as one line
 
-const sameItems = (a: ReadonlyArray<Json>, b: ReadonlyArray<Json>) =>
-  a.length === b.length && a.every((item, index) => item === b[index]);
-
-/**
- * A list typed as a whole, written as the one item that changed: one changed, one taken out, or
- * one added at the end. Each keeps the other items' lines and comments. Anything more rewrites
- * the list, which the text refuses where comments sit inside it.
- */
+/** A list typed as a whole, such as options one per line: an emptied list goes. */
 export const listEdit = (
   path: Path,
   before: ReadonlyArray<Json>,
   after: ReadonlyArray<Json>,
-): ReadonlyArray<Op> => {
-  if (sameItems(before, after)) return [];
-  if (after.length === 0) return [remove(path)];
-  if (before.length === 0) return [set(path, after, "flow")];
-  const index = before.findIndex((item, at) => item !== after[at]);
-  const at = index === -1 ? before.length : index;
-  if (after.length === before.length && sameItems(before.slice(at + 1), after.slice(at + 1)))
-    return [set([...path, at], after[at] ?? "")];
-  if (after.length === before.length - 1 && sameItems(before.slice(at + 1), after.slice(at)))
-    return [remove([...path, at])];
-  if (after.length === before.length + 1 && at === before.length)
-    return [push(path, after[at] ?? "", true)];
-  return [set(path, after, "flow")];
-};
+): ReadonlyArray<Op> =>
+  after.length === 0 ? (before.length === 0 ? [] : [remove(path)]) : [set(path, after)];

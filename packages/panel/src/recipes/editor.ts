@@ -54,16 +54,12 @@ export const slugProblemOf = (slug: unknown, recipe: Recipe) => {
   return `This recipe's ID is ${recipe.slug}. Duplicate the recipe to use another.`;
 };
 
-/** A copy's text: another ID and name, written as the form writes them, with all else as it was. */
-export const copyYamlOf = (source: Recipe) => {
-  const draft = draftOf(source.latestRevision.yaml);
-  return (
-    edited(draft, [
-      set(["slug"], `${source.slug.slice(0, 58)}-copy`),
-      set(["name"], `${source.name.slice(0, MAX_NAME - 5)} copy`),
-    ])?.text ?? draft.text
-  );
-};
+/** A copy's text: another ID and name, written as the form writes them. */
+export const copyYamlOf = (source: Recipe) =>
+  edited(draftOf(source.latestRevision.yaml), [
+    set(["slug"], `${source.slug.slice(0, 58)}-copy`),
+    set(["name"], `${source.name.slice(0, MAX_NAME - 5)} copy`),
+  ]).text;
 
 type Problem = { readonly path: ReadonlyArray<string>; readonly message: string };
 
