@@ -283,8 +283,9 @@ describe("New token", () => {
     expect(document.body.textContent).toContain("Node scope only");
     expect(dialog.cell("Node", "Read")?.disabled).toBe(true);
     expect(dialog.cell("Node", "Full")?.disabled).toBe(true);
-    await until(() => expect(dialog.cell("Data", "Full")?.disabled).toBe(true));
-    expect(dialog.cell("Data", "Write")?.disabled).toBe(false);
+    // Every cell is disabled until the checks answer: wait for one they allow.
+    await until(() => expect(dialog.cell("Data", "Write")?.disabled).toBe(false));
+    expect(dialog.cell("Data", "Full")?.disabled).toBe(true);
     expect(document.body.textContent).toContain("Bounded by your own access.");
     await act(async () => dialog.root.unmount());
   });
