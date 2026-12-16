@@ -7,6 +7,8 @@ export default defineConfig({
     name: "docker",
     include: ["packages/server/src/**/*.docker.test.ts"],
     globalSetup: ["packages/server/src/app/docker-labs/CheckoutImages.ts"],
+    // What tests mint IDs with, as in vitest.config.ts.
+    setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
     // Default serial on a single engine; DindPlan enables --fileParallelism only for SHARED files.
     fileParallelism: false,
     testTimeout: 300_000,

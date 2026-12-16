@@ -6,6 +6,8 @@ export default defineConfig({
     name: "recipes",
     include: ["packages/server/src/**/*.recipes.test.ts"],
     globalSetup: ["packages/server/src/app/docker-labs/CheckoutImages.ts"],
+    // What tests mint IDs with, as in vitest.config.ts.
+    setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
     fileParallelism: false,
     testTimeout: 600_000,
     hookTimeout: 600_000,

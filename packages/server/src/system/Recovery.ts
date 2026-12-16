@@ -24,15 +24,18 @@ import * as VolumeQuota from "#storage/VolumeQuota.ts";
 import * as Commit from "#store/Commit.ts";
 import * as CommitHooks from "#store/CommitHooks.ts";
 import * as Failpoints from "#store/Failpoints.ts";
+import * as IdCounter from "#store/IdCounter.ts";
 import * as KeyRing from "#store/KeyRing.ts";
 import * as Offline from "#store/Offline.ts";
 import * as Preflight from "#store/Preflight.ts";
 import * as ReadDb from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
 import * as StoreSchema from "#store/Schema.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 import * as WriteDbLayer from "#store/WriteDb.ts";
 
 import * as BackupManifests from "./BackupManifests.ts";
+import * as IdGuard from "./IdGuard.ts";
 import { OLD_NAME, copyDurably, holdUpdaterLock } from "./UpdateParts.ts";
 import * as UpdateRecord from "./UpdateRecord.ts";
 
@@ -98,6 +101,37 @@ const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) 
     Layer.provide(CommitHooks.layer),
   );
 
+const InstallationRow = Schema.Struct({ id: Schema.String });
+
+const installationOf = SqlClient.SqlClient.use(
+  (sql) => sql`SELECT id FROM installation WHERE singleton = 1`,
+).pipe(
+  Rows.one(InstallationRow),
+  Effect.map((row) => row.id),
+);
+
+/**
+ * Mints with the node's counter while the node is stopped: `ids.next` and the live database's IDs,
+ * nothing else looked at, so the gap unless `ids.next` already holds it unchecked. The next boot
+ * looks at Docker and the folders.
+ */
+const countOffline = Effect.fn("Recovery.countOffline")(function* (
+  dataDir: string,
+  sql: SqlClient.SqlClient,
+) {
+  const inDb = <A, E>(statement: Effect.Effect<A, E, SqlClient.SqlClient>) =>
+    Effect.provideService(statement, SqlClient.SqlClient, sql);
+  const installation = yield* inDb(installationOf);
+  const salt = IdCounter.saltOf(installation);
+  const decision = yield* IdCounter.settle({
+    dataDir,
+    inDatabase: inDb(IdCounter.highestInDatabase(salt)),
+    sightings: IdCounter.NOT_LOOKED,
+  });
+  const counter = yield* IdCounter.reserving(dataDir, decision, salt);
+  yield* IdCounter.mintWith(counter);
+});
+
 const decodePeople = Schema.decodeUnknownEffect(
   Schema.Array(
     Schema.Struct({
@@ -138,6 +172,7 @@ export const resetPassword = Effect.fn("Recovery.resetPassword")(function* (opti
       const context = yield* Layer.build(offlineStore(options.dataDir, options.passwordHash));
       const credentials = Context.get(context, Credentials.Credentials);
       const writeDb = Context.get(context, WriteDb);
+      yield* countOffline(options.dataDir, writeDb.sql);
       const passwordHash = yield* credentials.hashPassword(options.password);
       const now = yield* Clock.currentTimeMillis;
       return yield* writeDb.sql.withTransaction(
@@ -341,15 +376,17 @@ const revokeCredentials = Effect.fn("Recovery.revokeCredentials")(function* (now
  * Readies the vetted copy before it goes live: brought to this build's schema (a backup may predate
  * migrations the node would run at boot), no new volume takes the project ID of a directory made
  * after the backup, which the restored store does not know of, every build directory's project ID
- * is its owner's again, and, when asked, no session, API token or invite it holds signs in again.
+ * is its owner's again, no new entity takes an ID still on disk or handed out after the backup, and,
+ * when asked, no session, API token or invite it holds signs in again.
  */
 const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
   staged: string,
   schemaVersion: number,
-  volumesDir: string,
+  folders: { readonly dataDir: string; readonly volumesDir: string; readonly backupsDir: string },
   revoke: boolean,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const { dataDir, volumesDir } = folders;
   if (!(yield* fs.exists(volumesDir))) {
     return yield* refuse(
       `${volumesDir} is not here: mount the volumes directory (read-only will do) or pass --volumes-dir, so new volumes never share a project ID with one on disk`,
@@ -360,12 +397,34 @@ const prepareStaged = Effect.fn("Recovery.prepareStaged")(function* (
   const buildDisks = yield* BuildDisks.quotaProjectsIn(volumesDir);
   const now = yield* Clock.currentTimeMillis;
   if (schemaVersion < StoreSchema.LATEST_MIGRATION) yield* Offline.migrate(staged);
+  // The backup's counter is behind what was handed out since: past `ids.next`, every ID of this
+  // installation in the folders, and a gap for what left no trace here. Docker is the next boot's.
+  const installation = yield* Offline.transact(staged, installationOf);
+  const salt = IdCounter.saltOf(installation);
+  const inFolders = yield* IdGuard.inFolders(
+    { ...folders, consoleDir: `${dataDir}/console` },
+    salt,
+  );
+  const ids = yield* IdCounter.settle({
+    dataDir,
+    inDatabase: Offline.transact(staged, IdCounter.highestInDatabase(salt)),
+    // Docker is not looked at here: unchecked, so the next boot that cannot look adds nothing more.
+    sightings: { seen: inFolders.seen, unchecked: true },
+    restore: true,
+  });
+  const counter = yield* IdCounter.reserving(dataDir, ids, salt);
+  yield* IdCounter.mintWith(counter);
   return yield* Offline.transact(
     staged,
     Effect.gen(function* () {
       if (first !== null) yield* VolumeQuota.reserveQuotaProjectsBelow(first);
       yield* BuildDisks.adoptQuotaProjects(buildDisks, now);
-      return { firstQuotaProject: first, revoked: revoke ? yield* revokeCredentials(now) : null };
+      return {
+        firstQuotaProject: first,
+        idCounter: ids.start,
+        idCounterChecked: !inFolders.unchecked,
+        revoked: revoke ? yield* revokeCredentials(now) : null,
+      };
     }),
   );
 });
@@ -384,9 +443,22 @@ interface Restored {
   readonly replaced: string | null;
   /** The lowest project ID new volumes may take, past every one in the volumes directory. */
   readonly firstQuotaProject: number | null;
+  /** Where the ID counter starts: past every ID handed out or seen here, plus a gap. */
+  readonly idCounter: number;
+  /** Every folder was read; when not, an ID named only in one may be handed out again. */
+  readonly idCounterChecked: boolean;
   /** What `--revoke-credentials` revoked; `null` when not asked, so what the backup knew holds. */
   readonly revoked: Revoked | null;
 }
+
+/** What `restore-db` says of the ID counter: no more than it looked at. */
+export const idCounterLine = (restored: {
+  readonly idCounter: number;
+  readonly idCounterChecked: boolean;
+}) =>
+  restored.idCounterChecked
+    ? `${restored.idCounter}, past every ID handed out or found here`
+    : `${restored.idCounter}, past every ID handed out or found in the folders it could read; some could not be (see the warning above)`;
 
 export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (options: {
   readonly dataDir: string;
@@ -431,7 +503,7 @@ export const restoreDatabase = Effect.fn("Recovery.restoreDatabase")(function* (
       const readied = yield* prepareStaged(
         staged,
         inspection.schemaVersion,
-        options.volumesDir,
+        { dataDir, volumesDir: options.volumesDir, backupsDir: options.backupsDir },
         options.revokeCredentials === true,
       );
       const fs = yield* FileSystem.FileSystem;

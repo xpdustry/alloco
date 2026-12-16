@@ -1,5 +1,6 @@
 import * as NodeURL from "node:url";
 
+import { Ids } from "@alloco/contract";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as Arr from "effect/Array";
@@ -52,5 +53,8 @@ const Main = Layer.unwrap(
     }).pipe(Layer.provideMerge(Layer.succeed(References.MinimumLogLevel, minimumLevel)));
   }),
 ).pipe(Layer.provide(NodeFileSystem.layer));
+
+// A fake node keeps nothing: a counter of the process's own, not the node's.
+Ids.mintWith(Ids.counted(Ids.inMemory()));
 
 Layer.launch(Main).pipe(NodeRuntime.runMain);

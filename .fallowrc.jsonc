@@ -23,7 +23,9 @@
     "packages/server/src/app/docker-labs/CheckoutImages.ts",
     "vitest.docker.config.ts",
     "vitest.recipes.config.ts",
-    // Vitest setup under `ALLOCO_TEST_IDS=short`, named in vitest.config.ts only then.
+    // Subprocess for IdCounter.crash.test.ts, which runs it by path.
+    "packages/server/src/store/IdCounterChild.ts",
+    // Vitest setup: what tests mint IDs with.
     "packages/contract/src/TestIdsSetup.ts",
     // `pnpm screenshots`: the README's screenshots, shot on the showcase fake node.
     "marketing/screenshots.ts",

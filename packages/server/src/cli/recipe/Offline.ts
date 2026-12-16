@@ -1,3 +1,4 @@
+import { Ids } from "@alloco/contract";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -36,9 +37,17 @@ const services = (args: Runner.RecipeTestArgs) => {
 
 const reporter: Runner.Reporter = { line: (text) => Console.log(text) };
 
+/**
+ * A recipe test has no node store, so no node counter. Its IDs name Docker objects under the one
+ * installation every recipe test shares: long random ones keep two runs on one engine apart.
+ */
+const ids = Ids.minting(Ids.unprefixed());
+
 export const test = (args: Runner.RecipeTestArgs) =>
-  // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: which layers depends on the flags.
-  Runner.run(args, reporter).pipe(Effect.provide(services(args)));
+  Effect.scoped(Effect.andThen(ids, Runner.run(args, reporter))).pipe(
+    // oxlint-disable-next-line effecttsgo/strict-effect-provide -- the entry point: which layers depends on the flags.
+    Effect.provide(services(args)),
+  );
 
 export const teardown: Runtime.Teardown = (exit, onExit) =>
   Exit.isSuccess(exit) && typeof exit.value === "number"

@@ -31,7 +31,7 @@ const MINT_A_TOKEN = [
   "Connect this agent in the panel with a one-time code.",
   "  alloco mcp setup --url <panel-url>",
   "Or mint a token with explicit grants.",
-  "  alloco token mint --name agent --grant project:<prj_...>=operator",
+  "  alloco token mint --name agent --grant project:prj_k7m4t9=operator",
   "  ALLOCO_TOKEN=<secret> alloco mcp",
 ];
 
