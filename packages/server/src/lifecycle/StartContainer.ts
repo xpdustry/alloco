@@ -4,6 +4,7 @@
  * container whenever it no longer matches the desired spec.
  */
 import type { Ids } from "@alloco/contract";
+import { variableOf, type Recipe } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -40,11 +41,36 @@ import { NodeProbe } from "./NodeProbe.ts";
 import { recipeOfSpec } from "./RecipeRevisions.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
+/**
+ * The variables `recipe` means to be left unset: neither required nor given a default or a
+ * generated value. One that has a value by design stops the start when unset, as an undeclared
+ * name does.
+ */
+const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySet<string> =>
+  new Set(
+    Arr.filterMap(Object.entries(recipe.variables), ([name, variable]) =>
+      !variable.required && variable.default === undefined && variable.generate === undefined
+        ? Result.succeed(name)
+        : Result.failVoid,
+    ),
+  );
+
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
   inputs: ContainerSpec.SpecInputs,
 ) {
   const domain = yield* primaryDomain(inputs.unit.facts.unitId);
   const recipe = yield* recipeOfSpec(inputs.specId);
+  // Older units could inherit a plain project value for a recipe secret.
+  if (Option.isSome(recipe)) {
+    for (const { key, value } of inputs.variables) {
+      if (value.kind === "value" && variableOf(recipe.value, key)?.secret === true) {
+        return yield* Conflict.make({
+          code: "unit_not_startable",
+          detail: `Set ${key} as a secret before starting this server.`,
+        });
+      }
+    }
+  }
   const declared = Option.match(recipe, { onNone: () => [], onSome: (found) => found.ports });
   const published = (port: (typeof declared)[number]) =>
     Arr.findFirst(
@@ -82,6 +108,10 @@ export const templateInputs = Effect.fn("StartContainer.templateInputs")(functio
       unpublished,
     },
     environment: inputs.environment,
+    optional: Option.match(recipe, {
+      onNone: () => new Set<string>(),
+      onSome: optionalVariables,
+    }),
   };
   return templates;
 });

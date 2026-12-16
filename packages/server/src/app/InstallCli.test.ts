@@ -239,7 +239,7 @@ describe("alloco install", () => {
         expect(done, 0);
         // The root is the host's; what alloco owns under it is private but for the gateway's logs.
         yield* w.hasMode(ROOT, 0o755);
-        for (const dir of ["data", "volumes", "managed", "backups", "run", "run/gateway"]) {
+        for (const dir of ["data", "volumes", "backups", "run", "run/gateway"]) {
           yield* w.hasMode(`${ROOT}/${dir}`, 0o700);
         }
         yield* w.hasMode(`${ROOT}/logs`, 0o755);
@@ -261,7 +261,7 @@ describe("alloco install", () => {
           ALLOCO_DATA_DIR: "/data",
           ALLOCO_PORT: String(w.port),
           ALLOCO_VOLUMES_DIR: `${ROOT}/volumes`,
-          ALLOCO_MANAGED_DIR: `${ROOT}/managed`,
+          ALLOCO_MANAGED_DIR: "/run/alloco-managed",
           ALLOCO_BACKUPS_DIR: `${ROOT}/backups`,
           ALLOCO_CGROUP_ROOT: "/host/sys/fs/cgroup",
           ALLOCO_DOCKER_SOCKET: "/host/docker-sock/docker.sock",
@@ -273,7 +273,7 @@ describe("alloco install", () => {
         assert.deepStrictEqual(launch.binds, [
           `${ROOT}/data:/data`,
           `${ROOT}/volumes:${ROOT}/volumes`,
-          `${ROOT}/managed:${ROOT}/managed`,
+          "/run/alloco-managed:/run/alloco-managed",
           `${ROOT}/backups:${ROOT}/backups`,
           `${ROOT}/run:/run/alloco`,
           `${ROOT}/logs:/var/log/alloco`,
@@ -294,10 +294,9 @@ describe("alloco install", () => {
           mounts: [
             { source: `${ROOT}/data`, target: "/data", readOnly: false },
             { source: `${ROOT}/volumes`, target: `${ROOT}/volumes`, readOnly: false },
-            { source: `${ROOT}/managed`, target: `${ROOT}/managed`, readOnly: false },
             { source: `${ROOT}/backups`, target: `${ROOT}/backups`, readOnly: false },
           ],
-          binds: launch.binds.slice(4),
+          binds: ["/run/alloco-managed:/run/alloco-managed", ...launch.binds.slice(4)],
         });
         assert.deepStrictEqual(node?.env, {
           ...launch.env,

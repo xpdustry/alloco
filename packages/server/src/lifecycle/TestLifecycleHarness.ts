@@ -177,7 +177,12 @@ export const zone = (
   options: LifecycleLayer.Options,
   outside = Layer.merge(FakeEngine.layer(), FakeHost.layer),
 ) =>
-  LifecycleLayer.layer({ volumesDir: VOLUMES, cgroupRoot: CGROUP, ...options }).pipe(
+  LifecycleLayer.layer({
+    volumesDir: VOLUMES,
+    managedDir: MANAGED,
+    cgroupRoot: CGROUP,
+    ...options,
+  }).pipe(
     Layer.provideMerge(
       TestOps.operationRunner(
         Effect.map(VolumeProvisioner.VolumeProvisioner, (provisioner) => ({

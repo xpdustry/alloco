@@ -370,12 +370,14 @@ const ManagedFile = Schema.Struct({
   templated: Schema.optionalKey(
     Schema.Boolean.annotate({
       title: "Templated",
-      description: "Replace {{NAME}} with the server's variable NAME when the file is written.",
+      description:
+        "Replace {{NAME}} with the server's variable NAME when the file is written. Unset optional variables render as empty strings if the recipe supplies no default or generator. Other missing values prevent the server from starting.",
     }),
   ),
 }).annotate({
   title: "Managed file",
-  description: "A file alloco writes before each start, replacing what is there.",
+  description:
+    "Alloco replaces this file before each start. Outside a volume, Alloco mounts it read-only and requires memory-backed storage if the file contains a secret.",
 });
 
 const StepCommon = {

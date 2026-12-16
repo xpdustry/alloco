@@ -23,6 +23,7 @@ import * as Str from "effect/String";
 import { ADMIN } from "#access/TestAccess.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { Label } from "#engine/Labels.ts";
+import { layoutOf } from "#system/InstallSettings.ts";
 
 import { buildCheckoutImage, CHECKOUT_IMAGES, checkoutRoot } from "./CheckoutImages.ts";
 import * as Lab from "./Lab.ts";
@@ -233,6 +234,11 @@ const make = Effect.gen(function* () {
   );
   const root = `${scratch}/root`;
   const data = `${root}/data`;
+  const { managedDir } = layoutOf(root);
+  if (yield* fs.exists(managedDir)) return yield* Effect.die(`Already exists: ${managedDir}`);
+  yield* Effect.addFinalizer(() =>
+    fs.remove(managedDir, { recursive: true, force: true }).pipe(Effect.orDie),
+  );
   yield* Effect.addFinalizer(() => Effect.ignore(uninstall(data)));
   yield* Lab.dockerRun(["rm", "--force", "--volumes", REGISTRY]);
   yield* Lab.docker([

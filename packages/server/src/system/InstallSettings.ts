@@ -4,6 +4,7 @@ import { Ownership } from "@alloco/contract";
 import * as Result from "effect/Result";
 
 import * as AddressPool from "#catalog/AddressPool.ts";
+import * as Crypto from "#crypto/Crypto.ts";
 import * as GatewayLimits from "#gateway/Limits.ts";
 import { HOST_SUBORDINATE_IDS } from "#host/NodeInspection.ts";
 
@@ -18,6 +19,8 @@ const DOCKER_SOCKET_MOUNT = "/host/docker-sock";
 /** Where the node sees the gateway's socket and log directories, whatever `--root` is: `sun_path` stays short. */
 const RUN_MOUNT = "/run/alloco";
 const LOG_MOUNT = "/var/log/alloco";
+/** Beside `RUN_MOUNT`, not in it: the node sees it at the host's own path, for Docker to bind. */
+const MANAGED_DIR = "/run/alloco-managed";
 /** Docker's default seccomp profile allows `quotactl_fd` (used for project quotas) only with `SYS_ADMIN`. */
 const CAPABILITIES = ["SYS_ADMIN"];
 
@@ -146,6 +149,10 @@ export interface Layout {
   readonly dataDir: string;
   readonly launchFile: string;
   readonly volumesDir: string;
+  /**
+   * Read-only bind sources for files outside volumes. Docker recreates this directory under
+   * the host's /run after a reboot, and Alloco renders the files at the next start.
+   */
   readonly managedDir: string;
   readonly backupsDir: string;
   /** Holds the gateway's admin socket directory, `gateway`. */
@@ -159,7 +166,8 @@ export const layoutOf = (root: string, logDir?: string): Layout => ({
   dataDir: `${root}/data`,
   launchFile: `${root}/data/launch.json`,
   volumesDir: `${root}/volumes`,
-  managedDir: `${root}/managed`,
+  managedDir:
+    root === DEFAULT_ROOT ? MANAGED_DIR : `${MANAGED_DIR}-${Crypto.sha256Hex(root).slice(0, 20)}`,
   backupsDir: `${root}/backups`,
   runDir: `${root}/run`,
   logDir: logDir ?? `${root}/logs`,
@@ -168,12 +176,12 @@ export const layoutOf = (root: string, logDir?: string): Layout => ({
 /**
  * Directories alloco owns, in creation order: private (0700) but for the gateway's logs (0755),
  * which a log shipper running as another user reads. A `--log-dir` of the operator's keeps its mode.
+ * The managed directory is not among them: it is in memory, made at each start of the node.
  */
 export const ownDirectories = (layout: Layout) => [
   ...[
     layout.dataDir,
     layout.volumesDir,
-    layout.managedDir,
     layout.backupsDir,
     layout.runDir,
     `${layout.runDir}/gateway`,
@@ -262,6 +270,24 @@ export const launchSettingsOf = (
     networkMode: "host",
     usernsMode: "host",
     capAdd: CAPABILITIES,
+  };
+};
+
+/** Only migrate the installer’s original bind. The updater keeps the old settings for rollback. */
+export const migrateManagedBind = (
+  settings: UpdateRecord.LaunchSettings,
+): UpdateRecord.LaunchSettings => {
+  const volumes = settings.env["ALLOCO_VOLUMES_DIR"];
+  if (volumes === undefined || !volumes.endsWith("/volumes")) return settings;
+  const root = volumes.slice(0, -"/volumes".length);
+  const old = `${root}/managed`;
+  const bind = `${old}:${old}`;
+  if (settings.env["ALLOCO_MANAGED_DIR"] !== old || !settings.binds.includes(bind)) return settings;
+  const { managedDir } = layoutOf(root);
+  return {
+    ...settings,
+    env: { ...settings.env, ALLOCO_MANAGED_DIR: managedDir },
+    binds: settings.binds.map((entry) => (entry === bind ? `${managedDir}:${managedDir}` : entry)),
   };
 };
 

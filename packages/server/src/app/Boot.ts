@@ -129,7 +129,7 @@ const ProjectPool = Config.String("ALLOCO_ADDRESS_POOL").pipe(
 
 const Node = Config.all({
   volumesDir: Config.String("ALLOCO_VOLUMES_DIR").pipe(Config.withDefault("/srv/alloco/volumes")),
-  managedDir: Config.String("ALLOCO_MANAGED_DIR").pipe(Config.withDefault("/srv/alloco/managed")),
+  managedDir: Config.String("ALLOCO_MANAGED_DIR").pipe(Config.withDefault("/run/alloco-managed")),
   cgroupRoot: Config.String("ALLOCO_CGROUP_ROOT").pipe(Config.withDefault("/sys/fs/cgroup")),
   socketPath: Config.String("ALLOCO_DOCKER_SOCKET").pipe(
     Config.withDefault("/var/run/docker.sock"),

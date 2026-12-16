@@ -109,6 +109,8 @@ interface Shape {
     path: string,
     storage: Option.Option<Omit<Storage, "device">>,
   ) => Effect.Effect<void>;
+  /** Puts `path` and what is below it on a disk (`false`) or back in memory; memory by default. */
+  readonly setInMemory: (path: string, inMemory: boolean) => Effect.Effect<void>;
   readonly setQuotaUnavailable: (reason: string | undefined) => Effect.Effect<void>;
   readonly quotaOf: (dir: string) => Effect.Effect<Quota | undefined>;
   /** Overrides `dir`'s inode project attributes without changing quota records. */
@@ -243,6 +245,7 @@ const make = Effect.gen(function* () {
   let probe = healthyProbe;
   const heldPorts = { tcp: new Set<number>(), udp: new Set<number>() };
   const storages = new Map<string, Option.Option<Omit<Storage, "device">>>();
+  const memory = new Map<string, boolean>();
   let quotaUnavailable: string | undefined;
   let walks = 0;
 
@@ -479,6 +482,13 @@ const make = Effect.gen(function* () {
           );
         }),
       ),
+    inMemory: (path) =>
+      Effect.sync(() => {
+        const at = [...memory.keys()]
+          .toSorted((a, b) => b.length - a.length)
+          .find((each) => each === "/" || path === each || path.startsWith(`${each}/`));
+        return at === undefined || memory.get(at) === true;
+      }),
     ensureVolumeDir: (path, owner) =>
       Effect.suspend((): Effect.Effect<void, HostFsError | SymlinkRefused> => {
         const found = entries.get(path);
@@ -750,6 +760,10 @@ const make = Effect.gen(function* () {
     setStorage: (path, storage) =>
       Effect.sync(() => {
         storages.set(path, storage);
+      }),
+    setInMemory: (path, inMemory) =>
+      Effect.sync(() => {
+        memory.set(path, inMemory);
       }),
     setQuotaUnavailable: (reason) =>
       Effect.sync(() => {

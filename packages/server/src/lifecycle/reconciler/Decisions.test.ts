@@ -412,6 +412,12 @@ describe("lifecycle/reconciler/Decisions table", () => {
       crashRestartWithPendingConfig: "reuse",
     });
     assert.deepStrictEqual(reused.action, { _tag: "start", reuse: true, applies: false });
+    const migrated = decide(
+      { ...pending, configPending: false },
+      { ...exited(1), staleManagedBind: true },
+      memory,
+    );
+    assert.deepStrictEqual(migrated.action, { _tag: "start", reuse: false, applies: false });
     const unchanged = decide({ ...pending, configPending: false }, exited(1), memory);
     assert.deepStrictEqual(
       unchanged.action,

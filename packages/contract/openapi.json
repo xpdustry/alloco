@@ -10890,7 +10890,7 @@
         ],
         "responses": {
           "201": {
-            "description": "A file alloco writes into the container before every start. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+            "description": "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11023,7 +11023,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A file alloco writes into the container before every start. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+            "description": "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
             "content": {
               "application/json": {
                 "schema": {
@@ -30215,7 +30215,7 @@
           "createdAt"
         ],
         "additionalProperties": false,
-        "description": "A file alloco writes into the container before every start. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret."
+        "description": "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret."
       },
       "ManagedFileUpdate": {
         "type": "object",

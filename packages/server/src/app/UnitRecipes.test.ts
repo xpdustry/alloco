@@ -430,6 +430,16 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
           }),
         );
         yield* accepted(variableEdit(node, own, { op: "remove", key: "RCON_PASSWORD" }));
+        const exposed = yield* refused(
+          variableEdit(node, project, {
+            op: "set",
+            key: "RCON_PASSWORD",
+            kind: "value",
+            value: "private",
+          }),
+          422,
+        );
+        assert.include(exposed.detail, "RCON_PASSWORD must be stored as a secret");
         const gone = yield* refused(
           variableEdit(node, project, { op: "remove", key: "RCON_PASSWORD" }),
           422,

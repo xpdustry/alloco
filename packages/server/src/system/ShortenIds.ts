@@ -482,7 +482,7 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
   const folders: Folders = {
     dataDir,
     volumesDir: env["ALLOCO_VOLUMES_DIR"] ?? "/srv/alloco/volumes",
-    managedDir: env["ALLOCO_MANAGED_DIR"] ?? "/srv/alloco/managed",
+    managedDir: env["ALLOCO_MANAGED_DIR"] ?? "/run/alloco-managed",
   };
   for (const dir of [folders.volumesDir, folders.managedDir, backups]) {
     if (!(yield* fs.exists(dir))) {

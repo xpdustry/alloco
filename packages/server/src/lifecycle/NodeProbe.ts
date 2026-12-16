@@ -40,6 +40,7 @@ import type { SubordinateRange } from "#host/Proc.ts";
 import { QuotaGuard } from "#host/QuotaGuard.ts";
 import { hasPublicIpv6, type NodeProbe as HostProbe } from "#host/Results.ts";
 import { belowReserve, reserveOf } from "#storage/DiskRoom.ts";
+import { DEFAULT_MANAGED_DIR } from "#storage/ManagedFiles.ts";
 import { DEFAULT_VOLUMES_DIR } from "#storage/VolumeRows.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -556,6 +557,39 @@ const loggingDriver = (info: EngineInfo): Check => {
   };
 };
 
+const MANAGED = { id: "managed-files-memory", title: "Managed files in memory" } as const;
+
+/** Whether the files rendered outside volumes, a server's secrets in them, stay off every disk. */
+export const managedFiles = (
+  directory: string,
+  inMemory: Result.Result<boolean, { readonly message: string }>,
+): Check => {
+  if (Result.isFailure(inMemory)) {
+    return {
+      ...MANAGED,
+      status: "report",
+      found: `${directory} could not be read: ${inMemory.failure.message}`,
+      effect: "Where managed files outside volumes are kept could not be checked.",
+      fix: "Check that the node binds this directory.",
+    };
+  }
+  return inMemory.success
+    ? {
+        ...MANAGED,
+        status: "pass",
+        found: `${directory} is in memory`,
+        effect: "The node renders managed files outside volumes on a memory-backed filesystem.",
+        fix: null,
+      }
+    : {
+        ...MANAGED,
+        status: "degraded",
+        found: `${directory} is on a disk`,
+        effect: "Servers cannot start if a managed file outside a volume contains a secret.",
+        fix: "Use a tmpfs mount for the managed directory on the host. Recreate the node container after changing its mounts.",
+      };
+};
+
 export const storageHeadroom = (probe: Pick<HostProbe, "storageHeadroom">): Check => {
   const { availableBytes, totalBytes } = probe.storageHeadroom;
   const low = belowReserve(probe.storageHeadroom);
@@ -924,6 +958,8 @@ const readBudgets = SqlClient.SqlClient.use(
 
 export interface Options {
   readonly volumesDir?: string;
+  /** Where managed files outside volumes are rendered (`ManagedFiles.Options.managedDir`). */
+  readonly managedDir?: string;
   readonly usernsRemapOffset?: number;
   readonly workerImage?: string | undefined;
 }
@@ -941,6 +977,7 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const latest = yield* Ref.make(Option.none<Capabilities>());
   const probeSeq = yield* Ref.make(0);
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
+  const managedDir = options.managedDir ?? DEFAULT_MANAGED_DIR;
   const usernsRemapOffset = options.usernsRemapOffset ?? 0;
   const workerImage = options.workerImage;
   const startedAt = yield* Clock.currentTimeMillis;
@@ -1133,7 +1170,11 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
     const nodeSelf = yield* NodeSelf;
     const container = yield* Effect.result(nodeSelf.container);
     const lastUpdate = yield* Effect.result(nodeSelf.lastUpdate);
-    const self = Arr.getSomes([restartPolicyCheck(container), lastUpdateCheck(lastUpdate)]);
+    const managedInMemory = yield* Effect.result(host.inMemory(managedDir));
+    const self = [
+      ...Arr.getSomes([restartPolicyCheck(container), lastUpdateCheck(lastUpdate)]),
+      managedFiles(managedDir, managedInMemory),
+    ];
     const checks = checksOf(
       {
         probe: found,

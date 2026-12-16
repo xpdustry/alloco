@@ -69,6 +69,25 @@ describe("storage/Templates", () => {
     assert.strictEqual(Redacted.value(Result.getOrThrow(host).content), "rcon.password=hunter2");
   });
 
+  it("fills an optional name left unset with nothing, after every other source", () => {
+    const optional: Templates.TemplateContext = {
+      ...context,
+      optional: new Set(["JOIN_PASSWORD", "MOTD", "ALLOCO_SERVER"]),
+    };
+    const rendered = Templates.renderForHost(
+      "password={{JOIN_PASSWORD}} motd={{MOTD}} name={{ALLOCO_SERVER}}",
+      optional,
+    );
+    assert.strictEqual(
+      Redacted.value(Result.getOrThrow(rendered).content),
+      "password= motd=server wins name=overridden",
+    );
+    assert.strictEqual(
+      failure(Templates.renderForHost("{{JOIN_PASSWROD}}", optional)),
+      "unknown:JOIN_PASSWROD",
+    );
+  });
+
   it("refuses unknown names, missing built-ins and unsupported syntax", () => {
     assert.strictEqual(failure(Templates.renderForHost("{{NOPE}}", context)), "unknown:NOPE");
     assert.strictEqual(

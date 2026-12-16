@@ -61,6 +61,7 @@ import { OperationBusy } from "#ops/Errors.ts";
 import * as Holds from "#ops/Holds.ts";
 import * as Locks from "#ops/Locks.ts";
 import type { TemplateError } from "#storage/Errors.ts";
+import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import {
   Conflict,
@@ -612,6 +613,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       Effect.andThen(putView(unitId, undefined), queue.passed(unitId)),
     );
 
+  const managed = yield* ManagedFiles;
   const inspect = (unitId: Ids.UnitId) =>
     inspectUnitContainer(engine, unitId).pipe(
       Effect.timeoutOrElse({
@@ -619,7 +621,16 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
         orElse: () =>
           Effect.fail(EngineOffline.make({ operation: "inspect container", cause: "timed out" })),
       }),
-      Effect.map((found) => Option.getOrNull(Option.map(found, seenOf))),
+      Effect.map((found) =>
+        Option.getOrNull(
+          Option.map(found, (container) => ({
+            ...seenOf(container),
+            staleManagedBind: container.mounts.some(
+              (mount) => mount.type === "bind" && !managed.ownsSource(unitId, mount.source),
+            ),
+          })),
+        ),
+      ),
     );
 
   /** The store refused the write: take no Docker action and show why on the view. */

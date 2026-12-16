@@ -18,6 +18,7 @@ import {
 } from "#engine/SelfContainers.ts";
 import { Host } from "#host/Host.ts";
 
+import { layoutOf } from "./InstallSettings.ts";
 import { type LaunchSettings, LaunchSettingsJson, type Role, ticketOf } from "./UpdateRecord.ts";
 
 class UpdateStepFailed extends Schema.TaggedError<UpdateStepFailed>()("UpdateStepFailed", {
@@ -202,13 +203,11 @@ export const probeReady = Effect.fn("UpdateParts.probeReady")(function* (
   );
 });
 
-/** Env naming the directories the node keeps its state in, at the targets `launch.json` binds them to. */
-const DURABLE_ENV = [
-  "ALLOCO_DATA_DIR",
-  "ALLOCO_VOLUMES_DIR",
-  "ALLOCO_MANAGED_DIR",
-  "ALLOCO_BACKUPS_DIR",
-];
+/**
+ * Env naming the directories the node keeps its state in, at the targets `launch.json` binds them
+ * to. Only the installer’s memory-backed managed directory can be recreated after a reboot.
+ */
+const DURABLE_ENV = ["ALLOCO_DATA_DIR", "ALLOCO_VOLUMES_DIR", "ALLOCO_BACKUPS_DIR"];
 
 /**
  * Splits `launch.json`'s binds: those of the durable directories become bind mounts that fail
@@ -217,6 +216,14 @@ const DURABLE_ENV = [
  */
 export const mountsOf = (settings: LaunchSettings) => {
   const durable = new Set(DURABLE_ENV.map((name) => settings.env[name]));
+  const managed = settings.env["ALLOCO_MANAGED_DIR"];
+  const volumes = settings.env["ALLOCO_VOLUMES_DIR"];
+  const ephemeral =
+    volumes !== undefined &&
+    volumes.endsWith("/volumes") &&
+    layoutOf(volumes.slice(0, -"/volumes".length)).managedDir === managed &&
+    settings.binds.includes(`${managed}:${managed}`);
+  if (managed !== undefined && !ephemeral) durable.add(managed);
   const binds: Array<string> = [];
   const mounts: Array<BindMount> = [];
   for (const bind of settings.binds) {

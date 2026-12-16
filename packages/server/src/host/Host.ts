@@ -23,6 +23,7 @@ export const fence = (host: HostShape): HostShape => {
     acquireStoreLock: fenced("acquireStoreLock", host.acquireStoreLock),
     probeNode: fenced("probeNode", host.probeNode),
     storageOf: fenced("storageOf", host.storageOf),
+    inMemory: fenced("inMemory", host.inMemory),
     probeIpv6: Effect.andThen(TxScope.assertOutsideWriteTx("Host.probeIpv6"), host.probeIpv6),
     portsInUse: Effect.andThen(TxScope.assertOutsideWriteTx("Host.portsInUse"), host.portsInUse),
     ensureVolumeDir: fenced("ensureVolumeDir", host.ensureVolumeDir),

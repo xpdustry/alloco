@@ -165,7 +165,7 @@ export const ManagedFile = Schema.Struct({
 }).annotate({
   identifier: "ManagedFile",
   description:
-    "A file alloco writes into the container before every start. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+    "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
 });
 export type ManagedFile = typeof ManagedFile.Type;
 

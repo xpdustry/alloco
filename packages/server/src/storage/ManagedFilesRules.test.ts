@@ -16,7 +16,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { ManagedFiles } from "./ManagedFiles.ts";
 import { mountReadOnly, onNode } from "./TestFiles.ts";
 
-const MANAGED = "/srv/alloco/managed";
+const MANAGED = "/run/alloco-managed";
 const INPUTS = {
   builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
 };
@@ -105,6 +105,10 @@ layer(TestStore.platform, { buildPerTest: true })("Managed files rules", (it) =>
           gid: containerGid(1000),
         });
         yield* files.verifySources(unit);
+        const old = `/srv/alloco/managed/${unit}/${made.id}`;
+        assert.isFalse(files.ownsSource(unit, old));
+        const stale = yield* TestAccess.refusal(files.verifySources(unit, [old]));
+        assert.strictEqual(stale, "NotFound");
         const host = yield* FakeHostControl;
         const source = `${MANAGED}/${unit}/${made.id}`;
         yield* host.removeEntry(source);

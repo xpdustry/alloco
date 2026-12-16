@@ -57,6 +57,7 @@ import * as DnsCheck from "#catalog/DnsCheck.ts";
 import * as GatewayLayer from "#catalog/GatewayLayer.ts";
 import * as NodeIdentity from "#catalog/NodeIdentity.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as Crypto from "#crypto/Crypto.ts";
 import * as FakeDiscord from "#discord/FakeDiscord.ts";
 import * as Engine from "#engine/Engine.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
@@ -295,6 +296,7 @@ const Inspected = Schema.Struct({
     RestartPolicy: Schema.Struct({ Name: Schema.String }),
     Memory: Schema.Int,
     CpuQuota: Schema.Int,
+    Binds: Schema.Array(Schema.String).pipe(Schema.NullOr, Schema.optionalKey),
     Mounts: Schema.Array(
       Schema.Struct({
         Type: Schema.String,
@@ -458,10 +460,17 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   const caddy = yield* imageId(caddyImage);
   const root = persisted?.root ?? (yield* scratch("node-"));
   const fs = yield* FileSystem.FileSystem;
+  // In memory, as `alloco install` keeps it: /dev/shm is the tmpfs this engine also sees.
+  const managedDir = `/dev/shm/alloco-lab-${Crypto.sha256Hex(root)}`;
+  yield* Effect.addFinalizer((exit) =>
+    persisted?.keep === true && Exit.isSuccess(exit)
+      ? Effect.void
+      : fs.remove(managedDir, { recursive: true, force: true }).pipe(Effect.orDie),
+  );
   // The installer makes these; the node refuses to guess at a missing parent.
   yield* Effect.forEach(
-    ["volumes", "managed", "backups"],
-    (name) => fs.makeDirectory(`${root}/${name}`, { recursive: true }),
+    [`${root}/volumes`, managedDir, `${root}/backups`],
+    (path) => fs.makeDirectory(path, { recursive: true }),
     { concurrency: 1, discard: true },
   );
   const store = persisted?.store ?? (yield* TestStore.dataDir);
@@ -529,7 +538,7 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
   const domain = Assembly.buildDomain(
     {
       volumesDir: `${root}/volumes`,
-      managedDir: `${root}/managed`,
+      managedDir,
       cgroupRoot: persisted?.cgroupRoot ?? "/sys/fs/cgroup",
       usernsRemapOffset: 0,
       backupsDir: `${root}/backups`,
