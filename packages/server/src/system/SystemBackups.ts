@@ -80,11 +80,18 @@ export interface Options {
   readonly keepScheduled?: number | Effect.Effect<number> | undefined;
   readonly every?: Duration.Duration | undefined;
   readonly retryAfter?: Duration.Duration | undefined;
+  /**
+   * True while an update or restart has not settled: a rollback restores the store, not the
+   * backups a scheduled pass pruned meanwhile, the last one from before it among them.
+   */
+  readonly held?: Effect.Effect<boolean> | undefined;
 }
 
 const DEFAULT_KEEP_SCHEDULED = 7;
 const DEFAULT_EVERY = Duration.days(1);
 const DEFAULT_RETRY = Duration.hours(1);
+/** How soon a held scheduled backup looks again whether the update settled. */
+const HELD_RECHECK = Duration.minutes(1);
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 /**
  * Wraps a backup failure with an operator-safe `detail` and keeps the raw error as `cause` for
@@ -365,8 +372,16 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     if (due > now) yield* Effect.sleep(Duration.millis(due - now));
   });
 
+  const scheduled = Effect.gen(function* () {
+    if (options.held !== undefined && (yield* options.held)) {
+      yield* Effect.logInfo("scheduled system backup held: an update is still settling");
+      return yield* Effect.sleep(HELD_RECHECK);
+    }
+    yield* runScheduled;
+  });
+
   const schedule: Shape["schedule"] = waitForNext.pipe(
-    Effect.andThen(runScheduled),
+    Effect.andThen(scheduled),
     Effect.catchCause((cause) =>
       Effect.andThen(Effect.logError("system backup failed", cause), Effect.sleep(retryAfter)),
     ),

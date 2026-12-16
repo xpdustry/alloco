@@ -177,33 +177,37 @@ export const buildDomain = <
       workerImage: node.workerImage,
     }).pipe(Layer.provide(RegistryAuths.layer)),
   );
+  const dataDir = node.dataDir;
+  /** An update or restart not settled yet, which scheduled backups wait out. */
+  const unsettled = Effect.map(Host, (host) =>
+    dataDir === undefined
+      ? undefined
+      : Effect.provideService(UpdateRecord.unsettled(dataDir), Host, host),
+  );
   const system = Layer.merge(
-    SystemLayer.layer({
-      backups: {
-        dir: node.systemBackupsDir ?? `${node.backupsDir}/system`,
-        keepScheduled: node.keepSystemBackups,
-      },
-      gateway: node.gateway,
-      loginThrottle: node.loginThrottle,
-      logs: { dir: node.logDir },
-    }),
+    Layer.unwrap(
+      Effect.map(unsettled, (held) =>
+        SystemLayer.layer({
+          backups: {
+            dir: node.systemBackupsDir ?? `${node.backupsDir}/system`,
+            keepScheduled: node.keepSystemBackups,
+            held,
+          },
+          gateway: node.gateway,
+          loginThrottle: node.loginThrottle,
+          logs: { dir: node.logDir },
+        }),
+      ),
+    ),
     SelfUpdate.layer(node.update).pipe(
       Layer.provide(platform.selfContainers),
       Layer.provide(platform.releases),
     ),
   );
-  const dataDir = node.dataDir;
   const scheduler = Layer.unwrap(
     Effect.gen(function* () {
-      const host = yield* Host;
       const reconciler = yield* UnitReconciler;
-      return BackupScheduler.layer({
-        starting: reconciler.startsPending,
-        held:
-          dataDir === undefined
-            ? undefined
-            : Effect.provideService(UpdateRecord.unsettled(dataDir), Host, host),
-      });
+      return BackupScheduler.layer({ starting: reconciler.startsPending, held: yield* unsettled });
     }),
   );
   const retention = Retention.layer({ volumesDir: node.volumesDir });

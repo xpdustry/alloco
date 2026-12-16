@@ -4,6 +4,7 @@ import * as NodeSqlite from "node:sqlite";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -12,6 +13,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
+import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -191,6 +193,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
       readonly logged: Queue.Queue<string>;
     }) => Effect.Effect<A, E, R>,
     keepScheduled = 3,
+    held?: Effect.Effect<boolean>,
   ) =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
@@ -198,7 +201,7 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         const { backups, logger } = yield* recordingLogger;
         return yield* test({ world, dir, logged: backups }).pipe(
           Effect.provide(
-            TestSystem.layer({ backups: { dir: `${dir}/system`, keepScheduled } }).pipe(
+            TestSystem.layer({ backups: { dir: `${dir}/system`, keepScheduled, held } }).pipe(
               Layer.provide(logger),
             ),
           ),
@@ -345,6 +348,62 @@ layer(TestStore.platform, { buildPerTest: true })("system backups", (it) => {
         }),
       ),
     ),
+  );
+
+  it.effect("takes and prunes no scheduled backup while an update settles, then catches up", () =>
+    Effect.gen(function* () {
+      const settling = yield* Ref.make(true);
+      const asked = yield* Queue.unbounded<boolean>();
+      /** What the scheduler is told, each time it asks. */
+      const held = Effect.tap(Ref.get(settling), (answer) => Queue.offer(asked, answer));
+      return yield* backedUp(
+        ({ world, logged }) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const backups = yield* SystemBackups;
+              // An update settles; the backup from before it is the only one.
+              const before = yield* backups.runScheduled;
+              const took = yield* Queue.take(logged);
+              assert.strictEqual(took, "scheduled");
+              yield* backups.schedule;
+              /** Lets `wait` go by, then says whether the scheduler held or took a backup first. */
+              const after = (wait: Duration.Input) =>
+                TestClock.adjust(wait).pipe(
+                  Effect.andThen(
+                    Effect.raceFirst(
+                      Effect.as(Queue.take(asked), "held"),
+                      Effect.as(Queue.take(logged), "taken"),
+                    ),
+                  ),
+                );
+              // Due a day on, and asked again every minute it is held.
+              const aDayOn = yield* after("1 day");
+              assert.strictEqual(aDayOn, "held");
+              const anHourOn = yield* after("1 hour");
+              assert.strictEqual(anHourOn, "held");
+              const kept = yield* backups.list(world.admin);
+              assert.deepStrictEqual(
+                Arr.map(kept, (one) => one.id),
+                [before.id],
+              );
+
+              yield* Ref.set(settling, false);
+              yield* TestClock.adjust("1 minute");
+              const settled = yield* Queue.take(logged);
+              assert.strictEqual(settled, "scheduled");
+              // Logged once taken; the same pass prunes after.
+              const pruned = yield* backups.list(world.admin).pipe(
+                Effect.tap(() => TestClock.withLive(Effect.sleep("5 millis"))),
+                Effect.repeat({ times: 200, until: (all) => all.length === 1 }),
+              );
+              assert.lengthOf(pruned, 1);
+              assert.notStrictEqual(pruned[0]?.id, before.id);
+            }),
+          ),
+        1,
+        held,
+      );
+    }),
   );
 
   it.effect("lists and takes nothing for anyone but the node admin", () =>
