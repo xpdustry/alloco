@@ -43,6 +43,14 @@ const decoder = new TextDecoder();
 export const decode = (bytes: Uint8Array) =>
   decoder.decode(bytes).replaceAll(ESCAPES, "").replaceAll(/\r\n?/gu, "\n");
 
+/** Whether `bytes` hold a bare CR (not followed by LF), which CodeMirror splits but LF-counting search does not. */
+const hasBareCr = (bytes: Uint8Array) => {
+  for (let index = bytes.indexOf(RETURN); index !== -1; index = bytes.indexOf(RETURN, index + 1)) {
+    if (bytes[index + 1] !== NEWLINE) return true;
+  }
+  return false;
+};
+
 export const looksBinary = (bytes: Uint8Array) => bytes.subarray(0, SNIFF_BYTES).includes(0);
 
 const isContinuation = (byte: number | undefined) => byte !== undefined && (byte & 0xc0) === 0x80;
@@ -177,6 +185,9 @@ export class LargeFile {
   /** Bumped by every jump: a page read for an older window is dropped. */
   #generation = 0;
   #reading: AbortController | null = null;
+  /** Separate from window reads so unmounting `<CodeArea>` during `reload()` does not abort the reload's sniff. */
+  #sniffGeneration = 0;
+  #sniffing: AbortController | null = null;
   #wheeled = 0;
   #settling: ReturnType<typeof setTimeout> | undefined;
   #framed = 0;
@@ -217,17 +228,26 @@ export class LargeFile {
 
   /** Reads the file's first bytes: binary files are never shown as text. */
   readonly sniff = async () => {
+    this.#cancelSniff();
+    const generation = this.#sniffGeneration;
+    const sniffing = new AbortController();
+    this.#sniffing = sniffing;
     try {
-      const head = await this.#read({ from: 0, to: SNIFF_BYTES }, new AbortController().signal);
+      const head = await this.#read({ from: 0, to: SNIFF_BYTES }, sniffing.signal);
+      if (sniffing.signal.aborted || generation !== this.#sniffGeneration) return;
+      const phase = looksBinary(head.bytes) ? "binary" : "text";
       this.#set({
-        phase: looksBinary(head.bytes) ? "binary" : "text",
+        phase,
         size: head.size,
         loading: false,
         error: null,
       });
-      if (this.#window !== null) this.#start();
+      if (this.#window !== null && phase === "text") this.#start();
     } catch (error) {
+      if (sniffing.signal.aborted || generation !== this.#sniffGeneration) return;
       this.#set({ loading: false, error });
+    } finally {
+      if (this.#sniffing === sniffing) this.#sniffing = null;
     }
   };
 
@@ -264,12 +284,20 @@ export class LargeFile {
     if (this.#state.loading && this.#state.phase !== "sniffing") this.#set({ loading: false });
   }
 
+  /** Drops any sniff under way so an obsolete result can never overwrite a reload or unmount. */
+  #cancelSniff() {
+    this.#sniffGeneration += 1;
+    this.#sniffing?.abort();
+    this.#sniffing = null;
+  }
+
   /**
    * Reads the file anew from its first bytes, as it is now: an upload replaced it, maybe with a
    * binary file. The editor showing the old one is dropped, and a new one opens it.
    */
   readonly reload = (size: number) => {
     this.#cancel();
+    this.#cancelSniff();
     this.#pages = [];
     this.#firstLine = null;
     this.#shown = null;
@@ -326,32 +354,41 @@ export class LargeFile {
   }
 
   /** Loads the next page once scrolling has settled near an end of the window. */
-  #settle() {
+  #settle(autoSide?: "start" | "end") {
     const window = this.#window;
     if (window === null || window !== this.#shown || this.#state.loading) return;
     // Chrome's wheel animation keeps its own target while wheel events come: wait for a pause.
     const sinceWheel = performance.now() - this.#wheeled;
     if (sinceWheel < WHEEL_PAUSE_MS) {
       clearTimeout(this.#settling);
-      this.#settling = setTimeout(() => this.#settle(), WHEEL_PAUSE_MS - sinceWheel);
+      this.#settling = setTimeout(() => this.#settle(autoSide), WHEEL_PAUSE_MS - sinceWheel);
       return;
     }
     const { scrollTop, scrollHeight, clientHeight } = window.scroller;
     const edge = clientHeight * EDGE_SCREENS;
     const { start, end, size } = this.#state;
-    if (scrollTop < edge && start > 0) void this.#extend("start");
-    else if (scrollHeight - scrollTop - clientHeight < edge && end < size) void this.#extend("end");
+    const nearTop = scrollTop < edge && start > 0;
+    const nearBottom = scrollHeight - scrollTop - clientHeight < edge && end < size;
+    // When both edges fit inside the edge margin (e.g. an unwrapped single-line file) and the
+    // window is already full, stop extending so top and bottom never ping-pong evictions.
+    if (nearTop && nearBottom) {
+      let chars = 0;
+      for (const page of this.#pages) chars += page.chars;
+      if (chars >= MAX_WINDOW_CHARS) return;
+    }
+    if (nearTop && (autoSide === undefined || autoSide === "start")) void this.#extend("start");
+    else if (nearBottom && (autoSide === undefined || autoSide === "end")) void this.#extend("end");
   }
 
   /**
    * Runs one read at a time, dropping the one before. `readOn`: once it lands, look whether the
-   * view is still near an edge. Never after a jump: its scroll lands a frame or two later, and a
-   * page put above the view meanwhile would pin it where it was. A task that moved the window on
-   * by nothing returns `false`, and is not read on from.
+   * view is still near the same edge. Never after a jump: its scroll lands a frame or two later,
+   * and a page put above the view meanwhile would pin it where it was. A task that moved the window
+   * on by nothing, or had to evict pages at the window cap, returns `false` and stops reading on.
    */
   async #load(
     task: (signal: AbortSignal, generation: number) => Promise<boolean | undefined>,
-    readOn: boolean,
+    readOn: "start" | "end" | false,
   ) {
     this.#reading?.abort();
     const reading = new AbortController();
@@ -362,8 +399,8 @@ export class LargeFile {
       // Dropped for a newer read, or the editor gone: that one says when it is done.
       if (reading.signal.aborted) return;
       this.#set({ loading: false, error: null });
-      // Still near an edge, with a short page or a tall screen: read on.
-      if (readOn && moved !== false) requestAnimationFrame(() => this.#settle());
+      // Still near the same edge, with room left in the window: read on.
+      if (readOn !== false && moved !== false) requestAnimationFrame(() => this.#settle(readOn));
     } catch (error) {
       if (reading.signal.aborted) return;
       this.#set({ loading: false, error });
@@ -392,12 +429,17 @@ export class LargeFile {
       const atEof = start + bytes.length >= size;
       const cut = atEof ? bytes.length : Math.max(head, tailCutAfter(bytes, into));
       const text = decode(bytes.subarray(head, cut));
-      const caret =
-        at === "end"
-          ? text.length
-          : decode(bytes.subarray(head, head + Math.max(0, into - head))).length;
+      const beforeBytes = bytes.subarray(head, head + Math.max(0, into - head));
+      const caret = at === "end" ? text.length : decode(beforeBytes).length;
       const linesBefore = countLines(text.slice(0, caret));
-      this.#firstLine = start + head === 0 ? 1 : hit === undefined ? null : hit.line - linesBefore;
+      const candidateLine =
+        hit === undefined || hasBareCr(beforeBytes) ? null : hit.line - linesBefore;
+      this.#firstLine =
+        start + head === 0
+          ? 1
+          : candidateLine !== null && candidateLine >= 1
+            ? candidateLine
+            : null;
       this.#pages = [
         { start: start + head, end: start + cut, chars: text.length, lines: countLines(text) },
       ];
@@ -429,6 +471,32 @@ export class LargeFile {
     }
   };
 
+  #prependPage(window: CodeWindow, start: number, from: number, bytes: Uint8Array) {
+    const head = from === 0 ? 0 : headCut(bytes);
+    const keptBytes = bytes.subarray(head);
+    const text = decode(keptBytes);
+    const page = { start: from + head, end: start, chars: text.length, lines: countLines(text) };
+    const dropped = overflowOf([page, ...this.#pages], "end");
+    this.#pages = [page, ...this.#pages].slice(0, this.#pages.length + 1 - dropped.count);
+    const previousFirst =
+      this.#firstLine === null || hasBareCr(keptBytes) ? null : this.#firstLine - page.lines;
+    this.#firstLine =
+      page.start === 0 ? 1 : previousFirst !== null && previousFirst >= 1 ? previousFirst : null;
+    window.extend("start", text, dropped.chars, this.#firstLine);
+    return dropped.count;
+  }
+
+  #appendPage(window: CodeWindow, end: number, from: number, bytes: Uint8Array, size: number) {
+    const cut = from + bytes.length >= size ? bytes.length : tailCut(bytes);
+    const text = decode(bytes.subarray(0, cut));
+    const page = { start: end, end: end + cut, chars: text.length, lines: countLines(text) };
+    const dropped = overflowOf([...this.#pages, page], "start");
+    this.#pages = [...this.#pages, page].slice(dropped.count);
+    if (this.#firstLine !== null) this.#firstLine += dropped.lines;
+    window.extend("end", text, dropped.chars, this.#firstLine);
+    return dropped.count;
+  }
+
   #extend(side: "start" | "end") {
     return this.#load(async (signal, generation) => {
       const { start, end } = this.#state;
@@ -446,39 +514,21 @@ export class LargeFile {
         void this.open(Math.min(this.#state.top, read.size));
         return false;
       }
-      const { bytes } = read;
-      if (bytes.length === 0) return false;
-      if (side === "start") {
-        const head = span.from === 0 ? 0 : headCut(bytes);
-        const text = decode(bytes.subarray(head));
-        const page = {
-          start: span.from + head,
-          end: start,
-          chars: text.length,
-          lines: countLines(text),
-        };
-        const dropped = overflowOf([page, ...this.#pages], "end");
-        this.#pages = [page, ...this.#pages].slice(0, this.#pages.length + 1 - dropped.count);
-        this.#firstLine =
-          page.start === 0 ? 1 : this.#firstLine === null ? null : this.#firstLine - page.lines;
-        window.extend("start", text, dropped.chars, this.#firstLine);
-      } else {
-        const atEof = span.from + bytes.length >= read.size;
-        const cut = atEof ? bytes.length : tailCut(bytes);
-        const text = decode(bytes.subarray(0, cut));
-        const page = { start: end, end: end + cut, chars: text.length, lines: countLines(text) };
-        const dropped = overflowOf([...this.#pages, page], "start");
-        this.#pages = [...this.#pages, page].slice(dropped.count);
-        if (this.#firstLine !== null) this.#firstLine += dropped.lines;
-        window.extend("end", text, dropped.chars, this.#firstLine);
-      }
+      if (read.bytes.length === 0) return false;
+      const evicted =
+        side === "start"
+          ? this.#prependPage(window, start, span.from, read.bytes)
+          : this.#appendPage(window, end, span.from, read.bytes, read.size);
       const first = this.#pages[0];
       const last = this.#pages.at(-1);
       this.#set({ size: read.size, start: first?.start ?? 0, end: last?.end ?? 0 });
       this.#track();
-      return true;
-    }, true);
+      return evicted === 0;
+    }, side);
   }
 
-  readonly dispose = () => this.attach(null);
+  readonly dispose = () => {
+    this.#cancelSniff();
+    this.attach(null);
+  };
 }

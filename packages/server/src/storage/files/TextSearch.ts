@@ -110,36 +110,33 @@ const CASED_END = 0x2_0000;
 /**
  * Characters that fold otherwise one at a time than in a whole string's lowercase: those whose
  * lowercase has another UTF-8 length (`İ`, `ẞ`, `K`), and `Σ`, lowercased by its place in a word.
- * Built on the first case-insensitive search.
+ * Built once alongside the fixed table of same-length non-ASCII case folds (~1,350 entries).
  */
-let unfolded: RegExp | undefined;
-const unfoldedOf = () => {
-  if (unfolded !== undefined) return unfolded;
+let tables:
+  | { readonly unfolded: RegExp; readonly folds: ReadonlyMap<number, Uint8Array> }
+  | undefined;
+const tablesOf = () => {
+  if (tables !== undefined) return tables;
   const chars = ["Σ"];
+  const folds = new Map<number, Uint8Array>();
   for (let point = 0x80; point < CASED_END; point += 1) {
     if (point >= 0xd800 && point <= 0xdfff) continue;
     const char = String.fromCodePoint(point);
     const lower = char.toLowerCase();
-    if (lower !== char && encoder.encode(lower).length !== encoder.encode(char).length) {
+    if (lower === char) continue;
+    const lowerBytes = encoder.encode(lower);
+    if (lowerBytes.length !== encoder.encode(char).length) {
       chars.push(char);
+    } else {
+      folds.set(point, lowerBytes);
     }
   }
-  unfolded = new RegExp(`[${chars.join("")}]`, "u");
-  return unfolded;
+  tables = { unfolded: new RegExp(`[${chars.join("")}]`, "u"), folds };
+  return tables;
 };
 
-/** Each character's lowercase where it is as long in UTF-8, by code point. */
-const folds = new Map<number, Uint8Array | null>();
-const foldOf = (point: number) => {
-  let folded = folds.get(point);
-  if (folded === undefined) {
-    const char = String.fromCodePoint(point);
-    const lower = encoder.encode(char.toLowerCase());
-    folded = lower.length === encoder.encode(char).length ? lower : null;
-    folds.set(point, folded);
-  }
-  return folded;
-};
+const unfoldedOf = () => tablesOf().unfolded;
+const foldOf = (point: number) => tablesOf().folds.get(point) ?? null;
 
 /** The code point of the well-formed character at `at`, `length` bytes long, or `null`. */
 const pointAt = (bytes: Uint8Array, at: number, length: number) => {

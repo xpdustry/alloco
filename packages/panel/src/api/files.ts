@@ -265,9 +265,11 @@ export const fileSearchQuery = (
         signal,
       }),
     ),
-    // A search reads the whole file: run it when asked, not whenever the window regains focus.
+    // A search reads the whole file: run it when explicitly asked, never silently on focus/reconnect,
+    // and never serve stale matches when the user switches queries or searches again.
     refetchOnWindowFocus: false,
-    staleTime: Number.POSITIVE_INFINITY,
+    refetchOnReconnect: false,
+    staleTime: 0,
   });
 
 /** Same origin, so the session cookie goes along: an `<img>`, `<video>` or `<audio>` reads it whole or by range. */

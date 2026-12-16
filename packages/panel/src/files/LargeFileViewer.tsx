@@ -533,6 +533,87 @@ const useLargeFile = (unit: string, path: string, size: number) => {
   return { file, state };
 };
 
+function LargeFileTextBody({
+  unit,
+  path,
+  limit,
+  code,
+  file,
+  state,
+  canWrite,
+  searchKey,
+  onDownload,
+  onReplace,
+}: {
+  readonly unit: string;
+  readonly path: string;
+  readonly limit: number;
+  readonly code: CodeView;
+  readonly file: LargeFile;
+  readonly state: WindowState;
+  readonly canWrite: boolean;
+  readonly searchKey: number;
+  readonly onDownload: () => void;
+  readonly onReplace: () => void;
+}) {
+  return (
+    <>
+      <ViewOnlyNotice
+        limit={limit}
+        canWrite={canWrite}
+        onDownload={onDownload}
+        onReplace={onReplace}
+      />
+      <SearchBar
+        key={searchKey}
+        unit={unit}
+        path={path}
+        onJump={(match, found) =>
+          void file.open(match.offset, {
+            line: match.line,
+            length: match.to - match.from,
+            size: found,
+          })
+        }
+        onEdge={file.edge}
+      />
+      {state.error === null ? null : (
+        <ProblemBanner
+          error={state.error}
+          className="m-2"
+          onRetry={() => void (state.phase === "sniffing" ? file.sniff() : file.open(state.top))}
+        />
+      )}
+      {state.phase === "text" ? (
+        <CodeArea
+          key={path}
+          label={`Contents of ${path}, read-only`}
+          filename={path}
+          wrap={code.wrap}
+          flush
+          ref={code.ref}
+          className={cn(
+            "h-auto flex-1 resize-none max-md:min-h-96",
+            "max-md:[&_.cm-editor]:text-sm! max-md:[&_.cm-scroller]:leading-5!",
+          )}
+          text=""
+          readOnly
+          onChange={() => undefined}
+          onWindow={file.attach}
+        />
+      ) : (
+        <div aria-busy className="flex-1" />
+      )}
+      <PositionBar state={state} onGo={(offset) => void file.open(offset)} onEdge={file.edge}>
+        <Button size="toolbar" className="ml-auto @max-md:w-8 @max-md:px-0" onClick={onDownload}>
+          <Icon name="download" />
+          <span className="@max-md:sr-only">Download</span>
+        </Button>
+      </PositionBar>
+    </>
+  );
+}
+
 export function LargeFileViewer({
   unit,
   path,
@@ -562,6 +643,7 @@ export function LargeFileViewer({
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
   const picker = useRef<HTMLInputElement>(null);
   const [replacing, setReplacing] = useState<File | null>(null);
+  const [searchKey, setSearchKey] = useState(0);
   const reported = useEffectEvent((bytes: number) => {
     if (bytes !== size) onSize(bytes);
   });
@@ -618,61 +700,18 @@ export function LargeFileViewer({
           reason="This file contains binary data."
         />
       ) : (
-        <>
-          <ViewOnlyNotice
-            limit={limit}
-            canWrite={canWrite.allowed}
-            onDownload={download}
-            onReplace={replace}
-          />
-          <SearchBar
-            unit={unit}
-            path={path}
-            onJump={(match, found) =>
-              void file.open(match.offset, {
-                line: match.line,
-                length: match.to - match.from,
-                size: found,
-              })
-            }
-            onEdge={file.edge}
-          />
-          {state.error === null ? null : (
-            <ProblemBanner
-              error={state.error}
-              className="m-2"
-              onRetry={() =>
-                void (state.phase === "sniffing" ? file.sniff() : file.open(state.top))
-              }
-            />
-          )}
-          {state.phase === "text" ? (
-            <CodeArea
-              key={path}
-              label={`Contents of ${path}, read-only`}
-              filename={path}
-              wrap={code.wrap}
-              flush
-              ref={code.ref}
-              className={cn(
-                "h-auto flex-1 resize-none max-md:min-h-96",
-                "max-md:[&_.cm-editor]:text-sm! max-md:[&_.cm-scroller]:leading-5!",
-              )}
-              text=""
-              readOnly
-              onChange={() => undefined}
-              onWindow={file.attach}
-            />
-          ) : (
-            <div aria-busy className="flex-1" />
-          )}
-          <PositionBar state={state} onGo={(offset) => void file.open(offset)} onEdge={file.edge}>
-            <Button size="toolbar" className="ml-auto @max-md:w-8 @max-md:px-0" onClick={download}>
-              <Icon name="download" />
-              <span className="@max-md:sr-only">Download</span>
-            </Button>
-          </PositionBar>
-        </>
+        <LargeFileTextBody
+          unit={unit}
+          path={path}
+          limit={limit}
+          code={code}
+          file={file}
+          state={state}
+          canWrite={canWrite.allowed}
+          searchKey={searchKey}
+          onDownload={download}
+          onReplace={replace}
+        />
       )}
       {replacing === null ? null : (
         <ReplaceUpload
@@ -683,6 +722,7 @@ export function LargeFileViewer({
           onClose={() => setReplacing(null)}
           onReplaced={(bytes) => {
             setReplacing(null);
+            setSearchKey((generation) => generation + 1);
             // Text or binary is told anew: the upload may be either. Its size is reported once read.
             void file.reload(bytes ?? state.size);
           }}

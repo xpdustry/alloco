@@ -237,4 +237,24 @@ describe("TextSearch", () => {
       assert.isBelow(pulled, 10);
     }),
   );
+
+  it.effect(
+    "handles thousands of distinct non-cased Unicode characters with Σ without growing memory",
+    () =>
+      Effect.gen(function* () {
+        const unique = Array.from({ length: 4000 }, (_, i) =>
+          String.fromCodePoint(0x4e00 + i),
+        ).join("");
+        const line = `${unique}Σ HIT\n`;
+        const result = yield* search(Stream.succeed(bytesOf(line)), {
+          query: "hit",
+          caseSensitive: false,
+          limit: 5,
+        });
+        assert.strictEqual(result._tag, "searched");
+        if (result._tag !== "searched") return;
+        assert.lengthOf(result.matches, 1);
+        assert.strictEqual(result.matches[0]?.offset, bytesOf(`${unique}Σ `).length);
+      }),
+  );
 });

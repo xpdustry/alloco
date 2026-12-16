@@ -380,6 +380,21 @@ describe("a file too large to edit", () => {
     await unmount();
   });
 
+  it("refreshes repeated queries after switching and clears search results after an uncertain upload", async () => {
+    const read = serve(file, { unfollowed: true, hits: [HIT] });
+    const { unmount } = await render(LOG, file.length);
+    await searchFor("disk");
+    await searchFor("other");
+    await searchFor("disk");
+    expect(read.filter((entry) => entry === "search")).toHaveLength(3);
+    expect(document.querySelector("[aria-label=Matches] button")).not.toBeNull();
+
+    const replacement = logOf(10 * Bytes.MiB);
+    await replaceWith(new File([replacement], "latest.log"));
+    expect(document.querySelector("[aria-label=Matches] button")).toBeNull();
+    await unmount();
+  });
+
   it("keeps unsaved edits of a file that outgrew the editor in the editor", async () => {
     serve(file);
     sessionDrafts(keptFamily).write(keyOf("usr_1", "unt_1", LOG), {

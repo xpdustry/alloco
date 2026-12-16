@@ -68,8 +68,8 @@ const windowOf = () => {
         shown.scrollTop = value;
       },
     },
-    scrollHeight: { get: () => (linesOf(shown.doc) + 1) * LINE_HEIGHT },
-    clientHeight: { get: () => 400 },
+    scrollHeight: { get: () => (linesOf(shown.doc) + 1) * LINE_HEIGHT, configurable: true },
+    clientHeight: { get: () => 400, configurable: true },
   });
   const window: CodeWindow = {
     replace: (raw, { firstLine, at, select }) => {
@@ -349,5 +349,53 @@ describe("LargeFile", () => {
     const { doc, selected } = view.shown;
     expect(doc.slice(selected?.from, selected?.to)).toBe("0079000");
     expect(large.getSnapshot().size).toBe(node.served.file.length);
+  });
+
+  it("stops extending a single-line file once the window is full instead of ping-ponging edges", async () => {
+    const file = new Uint8Array(10 * 1024 * 1024).fill(0x61); // 10 MiB of "a" on one line
+    const { large, view, node } = await opened(file, "start");
+    // Unwrapped single line: scrollHeight fits in clientHeight so both edges are near the viewport.
+    Object.defineProperty(view.window.scroller, "scrollHeight", { value: 24, configurable: true });
+    Object.defineProperty(view.window.scroller, "clientHeight", { value: 600, configurable: true });
+    view.scrollTo(0);
+    // Let animation frames settle past window fill; reads must terminate cleanly.
+    for (let frame = 0; frame < 40; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      await vi.waitFor(() => expect(large.getSnapshot().loading).toBe(false));
+    }
+    const after = node.served.reads.length;
+    for (let frame = 0; frame < 10; frame += 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    }
+    expect(node.served.reads.length).toBe(after);
+    expect(after).toBeLessThan(25);
+  });
+
+  it("drops an obsolete delayed text sniff after reload observes a binary replacement", async () => {
+    const text = logOf(50_000);
+    const binary = new Uint8Array(9 * 1024 * 1024); // starts with NUL
+    const node = nodeOf(text);
+    let releaseOld = () => {};
+    node.served.gate = new Promise((resolve) => {
+      releaseOld = resolve;
+    });
+    const large = new LargeFile(node.read, text.length, "start");
+    const firstSniff = large.sniff();
+    node.served.file = binary;
+    node.served.gate = null;
+    await large.reload(binary.length);
+    expect(large.getSnapshot().phase).toBe("binary");
+    releaseOld();
+    await firstSniff;
+    expect(large.getSnapshot().phase).toBe("binary");
+  });
+
+  it("never produces negative gutter line numbers on files with bare CR characters", async () => {
+    const chunk = "abc\r".repeat(150_000);
+    const file = encoder.encode(`${chunk}HIT`);
+    const { large, view } = await opened(file, "start");
+    await large.open(chunk.length, { line: 1, length: 3, size: file.length });
+    expect(view.shown.firstLine).toBeNull();
+    expect(large.getSnapshot().topLine).toBeNull();
   });
 });
