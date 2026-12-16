@@ -616,6 +616,9 @@ describe("mcp/Handlers", () => {
         ["alloco_system_domains_set", "full"],
         ["alloco_system_starts_get", "full"],
         ["alloco_system_starts_set", "full"],
+        ["alloco_system_settings_get", "full"],
+        ["alloco_system_settings_set", "full"],
+        ["alloco_system_restart", "full"],
       ] as const) {
         assert.include(tools.tools[name].description, `\`node:${level}\``, name);
       }
@@ -1690,6 +1693,102 @@ describe("mcp/Handlers", () => {
         assert.deepNestedInclude(many, { "openAlerts.more": true });
         const [hidden] = yield* answering([403, forbidden([])]).handle("alloco_overview", {});
         assert.deepNestedInclude(hidden, { openAlerts: null });
+      }),
+    );
+
+    it.effect("changes the node settings, pointing at the restart that applies the rest", () =>
+      Effect.gen(function* () {
+        const secret = "s3cr3t-collector-token";
+        const SETTINGS = {
+          logLevel: "info",
+          keepSystemBackups: 7,
+          nodeName: null,
+          hostName: "host-1",
+          otlpEndpoint: null,
+          hasOtlpHeaders: false,
+          gatewayCpuMillis: 2000,
+          gatewayMemoryMib: 1024,
+          pendingRestart: [],
+          restart: { supported: true, unsupportedReason: null },
+          revision: 2,
+        };
+        const saved = {
+          ...SETTINGS,
+          hasOtlpHeaders: true,
+          gatewayMemoryMib: 2048,
+          pendingRestart: ["otlpHeaders", "gatewayMemoryMib"],
+          revision: 3,
+        };
+        const node = over({
+          "GET /v1/system/settings": [200, SETTINGS],
+          "PATCH /v1/system/settings": [200, saved],
+          "POST /v1/system/restart": [202, { restartId: "r1", containerId: "c1" }],
+        });
+        assert.deepStrictEqual(yield* node.handle("alloco_system_settings_get", {}), [SETTINGS]);
+        const changed = yield* node.handle("alloco_system_settings_set", {
+          revision: 2,
+          otlpHeaders: `Authorization=Bearer ${secret}`,
+          gatewayMemoryMib: 2048,
+        });
+        const [answer] = yield* Effect.forEach(changed, decodeWaited);
+        assert.deepStrictEqual(answer?.result, saved);
+        assert.include(answer?.next, "otlpHeaders, gatewayMemoryMib apply on restart");
+        assert.include(answer?.next, "alloco_system_restart");
+        assert.notInclude(JSON.stringify(changed), secret);
+        assert.deepStrictEqual(node.sent.at(-1)?.body, {
+          revision: 2,
+          otlpHeaders: `Authorization=Bearer ${secret}`,
+          gatewayMemoryMib: 2048,
+        });
+        const decode = Schema.decodeUnknownExit(
+          tools.tools.alloco_system_settings_set.parametersSchema,
+        );
+        assert.isTrue(Exit.isFailure(decode({ revision: 2, gatewayMemoryMib: 64 })));
+        assert.isTrue(Exit.isFailure(decode({ revision: 2, logLevel: "loud" })));
+        const restarted = yield* node.handle("alloco_system_restart", {});
+        const [restart] = yield* Effect.forEach(restarted, decodeWaited);
+        assert.deepStrictEqual(restart?.result, { restartId: "r1", containerId: "c1" });
+        assert.include(restart?.next, "alloco_system_settings_get");
+      }),
+    );
+
+    it.effect("passes a refused node setting on by its field, never its value", () =>
+      Effect.gen(function* () {
+        const secret = "s3cr3t-collector-token";
+        const node = over({
+          "PATCH /v1/system/settings": [
+            422,
+            {
+              type: "https://alloco.dev/problems/validation",
+              title: "Invalid request values",
+              status: 422,
+              code: "invalid_node_settings",
+              detail: "otlpHeaders pair 1 is not Key=Value.",
+              pointer: "/otlpHeaders",
+            },
+          ],
+          "POST /v1/system/restart": [
+            409,
+            {
+              type: "https://alloco.dev/problems/conflict",
+              title: "Request conflicts with the current state",
+              status: 409,
+              code: "update_unsupported",
+              detail:
+                "This node was not installed with install.sh (no launch.json), so it cannot restart itself.",
+            },
+          ],
+        });
+        const refused = yield* node.refused("alloco_system_settings_set", {
+          revision: 2,
+          otlpHeaders: secret,
+        });
+        assert.strictEqual(refused.status, 422);
+        assert.notInclude(JSON.stringify(refused), secret);
+        assert.deepInclude(refused.problem, { pointer: "/otlpHeaders" });
+        const unmanaged = yield* node.refused("alloco_system_restart", {});
+        assert.strictEqual(unmanaged.status, 409);
+        assert.include(JSON.stringify(unmanaged.problem), "cannot restart itself");
       }),
     );
 

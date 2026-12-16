@@ -172,9 +172,9 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           Option.map(headers, Redacted.value),
           Option.some({ Authorization: `Bearer ${SECRET}` }),
         );
-        const [[stored, applied]] = (yield* columns) as ReadonlyArray<ReadonlyArray<unknown>>;
-        assert.notInclude(String(stored), SECRET);
-        assert.notInclude(String(applied), SECRET);
+        const stored = JSON.stringify(yield* columns);
+        assert.include(stored, "otel.example");
+        assert.notInclude(stored, SECRET);
         const view = yield* ReadDb.use((db) => db.read(settings.read));
         assert.deepStrictEqual(view, {
           logLevel: "debug",

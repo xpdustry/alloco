@@ -1169,6 +1169,23 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
           ? api.alerts.acknowledgeAlert({ params: { alertId } })
           : api.alerts.resolveAlert({ params: { alertId } }),
       ),
+    alloco_system_settings_get: () => call(api.system.getNodeSettings()),
+    alloco_system_settings_set: (payload) =>
+      Effect.map(change(api.system.updateNodeSettings({ payload })), (answer) =>
+        answer.result.pendingRestart.length === 0
+          ? answer
+          : {
+              ...answer,
+              next: answer.result.restart.supported
+                ? `Saved. ${answer.result.pendingRestart.join(", ")} apply on restart: call alloco_system_restart when a short outage is fine.`
+                : `Saved. ${answer.result.pendingRestart.join(", ")} apply once the node container restarts on the host: ${answer.result.restart.unsupportedReason ?? ""}`.trim(),
+            },
+      ),
+    alloco_system_restart: () =>
+      Effect.map(change(api.system.restartSystem()), (answer) => ({
+        ...answer,
+        next: "The node is restarting and will not answer for up to a minute. Then call alloco_system_settings_get: an empty pendingRestart means the settings apply. If it rolled back, the node runs as before and pendingRestart still lists them.",
+      })),
     alloco_system_starts_get: () => call(api.system.getStartSettings()),
     alloco_system_starts_set: (payload) => change(api.system.updateStartSettings({ payload })),
   });

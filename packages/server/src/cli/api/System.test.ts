@@ -123,3 +123,124 @@ describe("cli/api people", () => {
     }),
   );
 });
+
+describe("cli/api node settings", () => {
+  const SECRET = "s3cr3t-collector-token";
+  const SETTINGS = {
+    logLevel: "info",
+    keepSystemBackups: 7,
+    nodeName: null,
+    hostName: "host-1",
+    otlpEndpoint: null,
+    hasOtlpHeaders: false,
+    gatewayCpuMillis: 2000,
+    gatewayMemoryMib: 1024,
+    pendingRestart: [],
+    restart: { supported: true, unsupportedReason: null },
+    revision: 4,
+  };
+
+  const settingsNode = () =>
+    node(({ method, path, body }) => {
+      if (path === "/v1/system/settings" && method === "GET")
+        return { status: 200, json: SETTINGS };
+      if (path === "/v1/system/settings" && method === "PATCH") {
+        return {
+          status: 200,
+          json: {
+            ...SETTINGS,
+            hasOtlpHeaders: true,
+            gatewayMemoryMib: 2048,
+            pendingRestart: ["otlpHeaders", "gatewayMemoryMib"],
+            revision: 5,
+            ...(typeof body === "object" && body !== null && "logLevel" in body
+              ? { logLevel: body.logLevel }
+              : {}),
+          },
+        };
+      }
+      if (path === "/v1/system/restart") {
+        return { status: 202, json: { restartId: "r1", containerId: "c1" } };
+      }
+      return undefined;
+    });
+
+  it.effect(
+    "changes only the settings named, reading the headers from stdin, never echoing them",
+    () =>
+      Effect.gen(function* () {
+        const fake = settingsNode();
+        const set = yield* alloco(
+          [
+            "system",
+            "settings",
+            "set",
+            "--log-level",
+            "debug",
+            "--gateway-memory-mib",
+            "2048",
+            "--clear-node-name",
+            "--otlp-headers-file",
+            "-",
+          ],
+          fake,
+          { stdin: `Authorization=Bearer ${SECRET}\n` },
+        );
+        assert.strictEqual(set.code, EXIT.ok, set.err.join("\n"));
+        assert.deepStrictEqual(
+          fake.sent.map(({ method, path, body }) => [method, path, body]),
+          [
+            ["GET", "/v1/system/settings", undefined],
+            [
+              "PATCH",
+              "/v1/system/settings",
+              {
+                revision: 4,
+                logLevel: "debug",
+                nodeName: null,
+                otlpHeaders: `Authorization=Bearer ${SECRET}`,
+                gatewayMemoryMib: 2048,
+              },
+            ],
+          ],
+        );
+        const out = set.out.join("\n");
+        assert.notInclude(out, SECRET);
+        assert.match(out, /otlp headers:\s+set \(applies on restart\)/u);
+        assert.match(
+          out,
+          /pending restart:\s+otlpHeaders, gatewayMemoryMib: apply with alloco system restart/u,
+        );
+      }),
+  );
+
+  it.effect("refuses nothing to change, both a value and its clear, and limits out of range", () =>
+    Effect.gen(function* () {
+      const fake = settingsNode();
+      for (const argv of [
+        [],
+        ["--node-name", "eu-1", "--clear-node-name"],
+        ["--gateway-cpu-millis", "50"],
+        ["--keep-system-backups", "0"],
+        ["--log-level", "loud"],
+      ]) {
+        const refused = yield* alloco(["system", "settings", "set", ...argv], fake);
+        assert.strictEqual(refused.code, EXIT.invalid, argv.join(" "));
+      }
+      assert.deepStrictEqual(fake.sent, []);
+    }),
+  );
+
+  it.effect("restarts the node through the API and says how to follow it", () =>
+    Effect.gen(function* () {
+      const fake = settingsNode();
+      const restarted = yield* alloco(["system", "restart"], fake);
+      assert.strictEqual(restarted.code, EXIT.ok);
+      assert.deepStrictEqual(
+        fake.sent.map(({ method, path }) => [method, path]),
+        [["POST", "/v1/system/restart"]],
+      );
+      assert.include(restarted.out.join("\n"), "alloco system update status");
+    }),
+  );
+});

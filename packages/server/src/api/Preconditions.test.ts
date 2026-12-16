@@ -181,9 +181,13 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "system.revokePersonSessions": ACTS,
   "system.updateBuildSettings": REVISION,
   "system.updateStartSettings": REVISION,
+  "system.updateNodeSettings": REVISION,
   "system.updateDockerHubCredential": REVISION,
   "system.createSystemBackup": ACTS,
   "system.checkSystemUpdate": READS,
+  "system.restartSystem": {
+    none: "recreates the node with the release it runs, refused while an update or restart runs",
+  },
   "system.startSystemUpdate": {
     none: "installs the latest release the node checked, refused while another update runs",
   },
@@ -748,6 +752,19 @@ const STALE: Readonly<
     });
     yield* theirs(stage, url, save("theirs"), System.DockerHubCredential);
     return { read, url, request: save("mine"), code: "stale_revision" } satisfies Stale;
+  }),
+  "system.updateNodeSettings": Effect.fn("Preconditions.staleUpdateNodeSettings")(function* (
+    stage: Stage,
+  ) {
+    const url = "/v1/system/settings";
+    const read = reading(stage, url, System.NodeSettings, (settings) => settings);
+    const before = yield* read;
+    const save = (keepSystemBackups: number): Request => ({
+      method: "PATCH",
+      json: { revision: before.revision, keepSystemBackups },
+    });
+    yield* theirs(stage, url, save(3), System.NodeSettings);
+    return { read, url, request: save(9), code: "stale_revision" } satisfies Stale;
   }),
   "system.updateStartSettings": Effect.fn("Preconditions.staleUpdateStartSettings")(function* (
     stage: Stage,

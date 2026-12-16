@@ -190,6 +190,103 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       yield* answersProblem(update({ ...settings, revision: 2 }, bob), 403);
     }),
   );
+  it.effect(
+    "keeps the node settings for the node admin: the OTLP headers write-only, a refusal never quoting them",
+    withAdmin(function* ({ send, cookie }) {
+      const secret = "s3cr3t-collector-token";
+      const read = (who = cookie) =>
+        send.get("/v1/system/settings", who).pipe(bodyAs(System.NodeSettings));
+      const update = (json: unknown, who = cookie) => send.patch("/v1/system/settings", who, json);
+      const defaults = yield* read();
+      assert.deepInclude(defaults, {
+        logLevel: "info",
+        keepSystemBackups: 7,
+        nodeName: null,
+        otlpEndpoint: null,
+        hasOtlpHeaders: false,
+        gatewayCpuMillis: 2000,
+        gatewayMemoryMib: 1024,
+        pendingRestart: [],
+        revision: 1,
+      });
+      // The test node runs without launch.json, so it says why it cannot restart.
+      assert.isFalse(defaults.restart.supported);
+      assert.include(defaults.restart.unsupportedReason ?? "", "cannot restart itself");
+
+      const saved = yield* update({
+        revision: 1,
+        logLevel: "debug",
+        nodeName: "eu-1",
+        otlpEndpoint: "https://otel.example:4318",
+        otlpHeaders: `Authorization=Bearer ${secret}`,
+        gatewayMemoryMib: 2048,
+      }).pipe(bodyAs(System.NodeSettings));
+      assert.deepInclude(saved, {
+        logLevel: "debug",
+        nodeName: "eu-1",
+        otlpEndpoint: "https://otel.example:4318",
+        hasOtlpHeaders: true,
+        gatewayMemoryMib: 2048,
+        revision: 2,
+      });
+      assert.deepStrictEqual(saved.pendingRestart, [
+        "otlpEndpoint",
+        "otlpHeaders",
+        "gatewayMemoryMib",
+      ]);
+      const again = yield* send.get("/v1/system/settings", cookie);
+      assert.notInclude(JSON.stringify(again.json), secret);
+
+      // Leaving the headers out keeps them; null removes them.
+      const kept = yield* update({ revision: 2, keepSystemBackups: 30 }).pipe(
+        bodyAs(System.NodeSettings),
+      );
+      assert.isTrue(kept.hasOtlpHeaders);
+      const stale = yield* refused(update({ revision: 2, logLevel: "warn" }), 409);
+      assert.strictEqual(stale.code, "stale_revision");
+
+      for (const [json, pointer] of [
+        [{ otlpHeaders: secret }, "/otlpHeaders"],
+        [{ otlpEndpoint: `https://user:${secret}@otel.example` }, "/otlpEndpoint"],
+        [{ nodeName: "" }, "/nodeName"],
+      ] as const) {
+        const sent = yield* update({ revision: 3, ...json });
+        const problem = yield* refused(Effect.succeed(sent), 422);
+        assert.strictEqual(problem.code, "invalid_node_settings");
+        assert.deepInclude(sent.json, { pointer });
+        assert.notInclude(JSON.stringify(sent.json), secret);
+      }
+      for (const out of [
+        { gatewayCpuMillis: 99 },
+        { gatewayMemoryMib: 65_537 },
+        { keepSystemBackups: 0 },
+        { logLevel: "loud" },
+      ]) {
+        yield* answersProblem(update({ revision: 3, ...out }), 400);
+      }
+
+      const removed = yield* update({ revision: 3, otlpHeaders: null }).pipe(
+        bodyAs(System.NodeSettings),
+      );
+      assert.isFalse(removed.hasOtlpHeaders);
+      assert.deepStrictEqual(removed.pendingRestart, ["otlpEndpoint", "gatewayMemoryMib"]);
+
+      const history = yield* send.get("/v1/history?scope=node&limit=20", cookie);
+      const changes = JSON.stringify(history.json);
+      assert.include(changes, "system.settings.changed");
+      assert.include(changes, "otlpHeaders");
+      assert.notInclude(changes, secret);
+      assert.notInclude(changes, "otel.example");
+
+      yield* refused(send.post("/v1/system/restart", cookie), 409);
+
+      yield* createBob(send, cookie);
+      const bob = yield* signIn(send, "bob");
+      yield* answersProblem(send.get("/v1/system/settings", bob), 403);
+      yield* answersProblem(update({ revision: 4, logLevel: "trace" }, bob), 403);
+      yield* answersProblem(send.post("/v1/system/restart", bob), 403);
+    }),
+  );
   describe("people", () => {
     it.effect(
       "lists people with active session counts and refuses duplicate usernames",
