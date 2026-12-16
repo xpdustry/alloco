@@ -181,3 +181,20 @@ pnpm test:e2e     # Playwright panel smoke tests
 pnpm test:docker  # live Docker-in-Docker labs
 pnpm test:recipes # run built-in recipes against live upstreams
 ```
+
+For quick feedback, run a test file or ask Vitest which tests import your edits.
+
+```sh
+pnpm test Exit.test.ts
+pnpm test --changed
+pnpm test:docker -- Snapshots.docker.test.ts
+```
+
+Vitest can't see every dependency. After editing a fixture, installer or subprocess,
+run the suite that uses it. `pnpm check:static` runs the source checks without tests.
+
+On pull requests, **Plan** shows the suites selected for the whole PR. A follow-up
+push can reuse a successful full suite from the previous head for up to a day if
+its tested tree matched that head. Rerunning the workflow ignores previous results.
+Use **Run workflow** on CI for a full run. CI also runs in full on non-docs pushes
+to master and before releases.

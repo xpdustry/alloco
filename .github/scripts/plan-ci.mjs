@@ -125,7 +125,8 @@ export function pullRequest(head, cwd) {
 export function incremental(jobs, delta, passed) {
   const next = { ...jobs };
   if (passed.has("Docker labs") && jobs.labs[0] === "*") next.labs = delta.labs;
-  if (passed.has("Smoke") && !delta.smoke) next.smoke = false;
+  if (passed.has("Browser (1/2)") && passed.has("Browser (2/2)") && !delta.smoke)
+    next.smoke = false;
   if (
     ["Unit tests (1/3)", "Unit tests (2/3)", "Unit tests (3/3)", "Deep tests"].every((name) =>
       passed.has(name),

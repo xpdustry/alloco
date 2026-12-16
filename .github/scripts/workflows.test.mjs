@@ -133,14 +133,16 @@ await NodeTest.test("Check blocks failures and unexpected skips including a fail
 
 await NodeTest.test("only complete suites report the merge-tree checkpoint", () => {
   const { jobs } = workflow("ci");
-  for (const key of ["unit", "deep", "docker", "smoke"]) {
+  for (const key of ["unit", "deep", "docker", "browser"]) {
     const job = jobs[key];
     const marker = job.steps.find(
       (step) => step.name === "Full suite at ${{ needs.plan.outputs.checkpoint }}",
     );
     NodeAssert.match(marker.run, /^pnpm test/u);
     if (key === "unit" || key === "docker") NodeAssert.ok(marker.if);
-    NodeAssert.ok(jobs.check.needs.includes(key));
+    NodeAssert.ok(jobs.check.needs.includes(key === "browser" ? "smoke" : key));
   }
+  NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
+  NodeAssert.deepEqual(jobs.browser.strategy.matrix.shard, [1, 2]);
   NodeAssert.equal(workflow("release").jobs.verify.permissions.actions, "read");
 });

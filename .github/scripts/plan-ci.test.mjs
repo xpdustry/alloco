@@ -111,7 +111,8 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const all = plan([]);
   const fix = plan(["packages/server/src/cli/api/Exit.test.ts"]);
   const passed = new Set([
-    "Smoke",
+    "Browser (1/2)",
+    "Browser (2/2)",
     "Docker labs",
     "Unit tests (1/3)",
     "Unit tests (2/3)",
@@ -121,6 +122,9 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(retry.tests, ["*"]);
   NodeAssert.deepEqual(retry.labs, []);
   NodeAssert.equal(retry.smoke, false);
+  passed.delete("Browser (2/2)");
+  NodeAssert.ok(incremental(all, fix, passed).smoke);
+  passed.add("Browser (2/2)");
   passed.add("Unit tests (3/3)");
   const next = incremental(all, fix, passed);
   NodeAssert.deepEqual(next.tests, fix.tests);
