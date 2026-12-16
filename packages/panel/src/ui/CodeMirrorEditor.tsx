@@ -399,11 +399,10 @@ export function CodeMirrorEditor(props: Props) {
     if (open && recounts(update)) recount(find);
   });
 
-  const hooks = useEffectEvent((): Hooks => ({ command, updated }));
   /** Mounts the view; an owner paging a larger file through it takes it until it is destroyed. */
   const mount = useEffectEvent((parent: HTMLDivElement) => {
     adoptEditorStyles();
-    const editor = new EditorView({ parent, state: stateOf(props, hooks(), parent) });
+    const editor = new EditorView({ parent, state: stateOf(props, { command, updated }, parent) });
     view.current = editor;
     onWindow(windowOf(editor));
     return () => {
@@ -465,7 +464,7 @@ export function CodeMirrorEditor(props: Props) {
   const reload = useEffectEvent((editor: EditorView) => {
     emitted.current = [];
     anchor.current = 0;
-    editor.setState(stateOf(props, hooks(), editor.dom));
+    editor.setState(stateOf(props, { command, updated }, editor.dom));
     editor.scrollDOM.scrollTo({ top: 0, left: 0 });
     if (!open) return;
     openSearchPanel(editor);
