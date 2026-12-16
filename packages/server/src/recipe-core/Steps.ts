@@ -14,6 +14,7 @@ import * as Arr from "effect/Array";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
+import * as Str from "effect/String";
 
 import type {
   ContainerCreateSpec,
@@ -64,6 +65,12 @@ export const limitsOf = (recipe: Recipe): WorkerLimits => ({
 
 // Scratch space lives inside the first volume so tool caches count against its quota.
 const scratchOf = (recipe: Recipe) => `${recipe.volumes[0]?.target ?? ""}/${SCRATCH}`;
+
+// Only expand the listen address. Never interpolate user variables or secrets into arguments.
+const BIND_ADDRESS = "{{ALLOCO_BIND_ADDRESS}}";
+
+export const withBindAddress = (args: ReadonlyArray<string>, ipv6: boolean) =>
+  Arr.map(args, Str.replaceAll(BIND_ADDRESS, ipv6 ? "::" : "0.0.0.0"));
 
 export const tmpfsOf = (entries: ReadonlyArray<RecipeTmpfs>): ReadonlyArray<TmpfsMount> =>
   Arr.map(entries, (entry) => {
@@ -302,8 +309,14 @@ export const runtimeSpec = (
       image: inputs.image,
       user: recipe.runtime.user,
       ...(groups.length === 0 ? {} : { groupAdd: groups }),
-      ...(recipe.runtime.entrypoint === undefined ? {} : { entrypoint: recipe.runtime.entrypoint }),
-      ...(recipe.runtime.cmd === undefined ? {} : { cmd: recipe.runtime.cmd }),
+      // Docker's default bridge, which a recipe test runs on, has IPv6 only where its daemon is set
+      // up for it: IPv4 is what the server can count on there.
+      ...(recipe.runtime.entrypoint === undefined
+        ? {}
+        : { entrypoint: withBindAddress(recipe.runtime.entrypoint, false) }),
+      ...(recipe.runtime.cmd === undefined
+        ? {}
+        : { cmd: withBindAddress(recipe.runtime.cmd, false) }),
       ...(recipe.runtime.workingDir === undefined ? {} : { workingDir: recipe.runtime.workingDir }),
       ...(recipe.runtime.stopSignal === undefined ? {} : { stopSignal: recipe.runtime.stopSignal }),
       env: { ...inputs.values, ...recipe.runtime.env },

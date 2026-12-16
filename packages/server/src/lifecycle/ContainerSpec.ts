@@ -21,6 +21,7 @@ import {
   type Mount,
   type PortBinding,
 } from "#engine/Objects.ts";
+import * as RecipeCompile from "#recipe-core/Steps.ts";
 import { isPrepared } from "#storage/VolumeProvisioner.ts";
 import { Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
@@ -58,6 +59,8 @@ export const UnitSpec = Schema.Struct({
   stopGraceSeconds: Schema.optionalKey(Id),
   /** A recipe's stop signal; the image's own without one. */
   stopSignal: Schema.optionalKey(Schema.String),
+  /** IPv6 off inside the container, for a server that listens on IPv4 only. Only ever `true`. */
+  ipv4Only: Schema.optionalKey(Schema.Literal(true)),
   readiness: Schema.optionalKey(Catalog.UnitReadiness),
 });
 export type UnitSpec = typeof UnitSpec.Type;
@@ -300,6 +303,9 @@ export const build = (
 ): ContainerCreateSpec => {
   const { spec, unit } = inputs;
   const groups = groupsOf(inputs);
+  const ipv4Only = spec.ipv4Only === true && context.ipv6 === true;
+  // IPv6 inside: the project network has it and the server does not turn it off.
+  const ipv6 = context.ipv6 === true && spec.ipv4Only !== true;
   return {
     name: containerName(context.installation, unit.facts.unitId),
     kind: "server",
@@ -315,14 +321,19 @@ export const build = (
     user: spec.user,
     ...(groups.length === 0 ? {} : { groupAdd: groups }),
     ...(spec.capAdd === undefined ? {} : { capAdd: spec.capAdd }),
-    ...(spec.entrypoint === undefined ? {} : { entrypoint: spec.entrypoint }),
-    ...(spec.cmd === undefined ? {} : { cmd: spec.cmd }),
+    ...(spec.entrypoint === undefined
+      ? {}
+      : { entrypoint: RecipeCompile.withBindAddress(spec.entrypoint, ipv6) }),
+    ...(spec.cmd === undefined ? {} : { cmd: RecipeCompile.withBindAddress(spec.cmd, ipv6) }),
     ...(spec.workingDir === undefined ? {} : { workingDir: spec.workingDir }),
     ...(spec.stopSignal === undefined ? {} : { stopSignal: spec.stopSignal }),
     env: { ...context.env, ...spec.env },
     resources: liveLimits(unit.limits),
     ...(spec.tmpfs === undefined ? {} : { tmpfs: spec.tmpfs }),
     ...(spec.shmSizeBytes === undefined ? {} : { shmSizeBytes: spec.shmSizeBytes }),
+    // Only a network with IPv6 has any to turn off: on one without, as on a kernel booted without
+    // IPv6, the sysctl does not exist and the container would not start.
+    ...(ipv4Only ? { ipv4Only: true } : {}),
     mounts: mountsOf(context.installation, inputs, context.managed),
     network: {
       mode: "bridge",

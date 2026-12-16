@@ -307,8 +307,19 @@ const networkModeOf = (network: NetworkAttachment) =>
   network.mode === "bridge" ? network.network : network.mode;
 
 // Docker rejects `net.*` sysctls in host network mode; use `NET_BIND_SERVICE` there instead.
-const sysctlsOf = (network: NetworkAttachment): Pick<HostConfigBody, "Sysctls"> =>
-  network.mode === "host" ? {} : { Sysctls: { "net.ipv4.ip_unprivileged_port_start": "0" } };
+// `ipv4Only` turns IPv6 off in the container: on an IPv6 network Docker then gives it no IPv6
+// address, and its proxy passes connections to the published ports' IPv6 side to the IPv4 one.
+// Those connections end on the host, so its INPUT firewall rules apply to them, where other
+// published ports are forwarded past them.
+const sysctlsOf = (spec: ContainerCreateSpec): Pick<HostConfigBody, "Sysctls"> =>
+  spec.network.mode === "host"
+    ? {}
+    : {
+        Sysctls: {
+          "net.ipv4.ip_unprivileged_port_start": "0",
+          ...(spec.ipv4Only === true ? { "net.ipv6.conf.all.disable_ipv6": "1" } : {}),
+        },
+      };
 
 const processOf = (
   spec: ContainerCreateSpec,
@@ -330,7 +341,7 @@ const hostConfigOf = (spec: ContainerCreateSpec, node: NodeContext): HostConfigB
       spec.shmSizeBytes ??
       (isWorkload ? workloadTmpBytesOf(spec.resources.memoryBytes) : DEFAULT_SHM_BYTES),
     ...updateResourcesBody(spec.resources),
-    ...sysctlsOf(spec.network),
+    ...sysctlsOf(spec),
     Mounts: Arr.map(spec.mounts ?? [], mountOf),
     NetworkMode: networkModeOf(spec.network),
     ...portBindingsOf(spec.ports ?? []),

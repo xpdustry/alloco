@@ -18,6 +18,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as TestAccess from "#access/TestAccess.ts";
+import { Projects } from "#catalog/Projects.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Variables } from "#catalog/Variables.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
@@ -962,6 +963,55 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
             { HostIp: "::", HostPort: "19132" },
           ],
         });
+      }),
+  );
+
+  it.effect(
+    "tells a server to listen on :: where its network has IPv6, and on 0.0.0.0 where it has not",
+    () =>
+      onNode(function* (scene) {
+        const host = yield* FakeHostControl;
+        const control = yield* FakeEngineControl;
+        /** A server of `project` told where to listen, started: its command and sysctls. */
+        const started = Effect.fn("started")(function* (
+          project: typeof scene.project,
+          name: string,
+          ipv4Only: boolean = false,
+        ) {
+          const unit = yield* server({ ...scene, project }, name);
+          yield* desire(unit.id, {
+            ...SPEC,
+            cmd: ["server", "-ip", "{{ALLOCO_BIND_ADDRESS}}", "--at=[{{ALLOCO_BIND_ADDRESS}}]"],
+            ...(ipv4Only ? { ipv4Only: true } : {}),
+          });
+          const outcome = yield* startNow(unit.id);
+          assert.strictEqual(outcome._tag, "started");
+          const created = yield* control.created;
+          const { body } = Option.getOrThrow(
+            Arr.findLast(created, (made) => made.name.endsWith(unit.id)),
+          );
+          return { cmd: body.Cmd, sysctls: body.HostConfig.Sysctls };
+        });
+
+        // A node without public IPv6 makes its project networks IPv4 only.
+        const v4 = yield* started(scene.project, "v4");
+        assert.deepStrictEqual(v4.cmd, ["server", "-ip", "0.0.0.0", "--at=[0.0.0.0]"]);
+
+        yield* host.setProbe({
+          ipv6: { addresses: ["2001:41d0:620:7100:100::24"], defaultRoute: true },
+        });
+        yield* (yield* NodeProbe).runSystem;
+        // The network a project already has decides, not what the node has since.
+        assert.deepStrictEqual((yield* started(scene.project, "still-v4")).cmd?.[2], "0.0.0.0");
+
+        const dual = yield* (yield* Projects).create(scene.admin, scene.org, { name: "dual" });
+        const both = yield* started(dual, "both");
+        assert.deepStrictEqual(both.cmd, ["server", "-ip", "::", "--at=[::]"]);
+        assert.notProperty(both.sysctls ?? {}, "net.ipv6.conf.all.disable_ipv6");
+        // IPv6 turned off inside: `::` would find no IPv6 to listen on.
+        const only = yield* started(dual, "only", true);
+        assert.deepStrictEqual(only.cmd?.[2], "0.0.0.0");
+        assert.strictEqual(only.sysctls?.["net.ipv6.conf.all.disable_ipv6"], "1");
       }),
   );
 

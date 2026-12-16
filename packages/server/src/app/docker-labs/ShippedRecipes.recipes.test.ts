@@ -30,6 +30,10 @@ interface RecipeSpec {
   readonly values: Readonly<Record<string, string>>;
   readonly command: string;
   readonly answer: string;
+  /** Published, and reached from outside over IPv4 and IPv6. */
+  readonly ports: ReadonlyArray<Catalog.PortCreate>;
+  /** The datagram, in hex, each published UDP port answers. */
+  readonly udp?: Readonly<Record<number, string>>;
 }
 
 const RECIPES: ReadonlyArray<RecipeSpec> = [
@@ -38,18 +42,26 @@ const RECIPES: ReadonlyArray<RecipeSpec> = [
     values: { ACCEPT_EULA: "true" },
     command: "list",
     answer: "players online",
+    ports: [{ containerPort: 25_565, protocol: "tcp", hostPort: 31_065 }],
   },
   {
     slug: "mindustry",
     values: {},
     command: "version",
     answer: "Version: Mindustry",
+    ports: [
+      { containerPort: 6567, protocol: "tcp", hostPort: 31_067 },
+      { containerPort: 6567, protocol: "udp", hostPort: 31_067 },
+    ],
+    // A server-list ping: Mindustry answers it with its name and map.
+    udp: { 6567: "fe01" },
   },
   {
     slug: "terraria",
     values: { WORLD_SIZE: "1" },
     command: "save",
     answer: "Backing up world file",
+    ports: [{ containerPort: 7777, protocol: "tcp", hostPort: 31_078 }],
   },
 ];
 
@@ -139,7 +151,7 @@ const backupOf = Effect.fn("Recipes.backupOf")(function* (
 });
 
 const runRecipe = (spec: RecipeSpec) =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const recipe = yield* Shipped.shipped(spec.slug);
       yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
@@ -147,11 +159,18 @@ const runRecipe = (spec: RecipeSpec) =>
       const revision = yield* Shipped.seededRevision(scene, spec.slug);
       yield* Lab.imageId(recipe.runtime.image);
 
+      const range = yield* scene.send(`/v1/orgs/${scene.org}/port-ranges`, {
+        method: "POST",
+        cookie: scene.cookie,
+        json: { fromPort: 31_000, toPort: 31_099 },
+      });
+      assert.strictEqual(range.status, 201);
       const created = yield* TestNode.created(scene, {
         name: spec.slug,
         kind: "game",
         recipeRevisionId: revision,
         values: spec.values,
+        ports: spec.ports,
         mounts: Arr.map(recipe.volumes, (volume) => ({
           create: { name: `${spec.slug}-${volume.name}`, capBytes: 4 * GiB },
           target: volume.target,
@@ -170,6 +189,7 @@ const runRecipe = (spec: RecipeSpec) =>
 
       const said = yield* Lab.ask(unitId, spec.command, spec.answer);
       assert.include(said, spec.answer);
+      yield* Shipped.reachedFromOutside(scene, unitId, { udp: spec.udp ?? {} });
 
       const beforeBackup = yield* consoleMark(unitId);
       yield* Shipped.backedUp(scene, mount.volumeId);

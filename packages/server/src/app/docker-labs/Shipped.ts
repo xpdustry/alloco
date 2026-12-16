@@ -200,3 +200,99 @@ export const measured = Effect.fn("Shipped.measured")(function* (
     `recipe: ${recipe.slug} ready ${Math.round(installedMs / 1000)} s after its creation, memory ${memory}, disk ${Arr.join(disk, ", ")}`,
   );
 });
+
+/** Held or answered over TCP, answered over UDP: what reaches a port. */
+const REACHED: Readonly<Record<Catalog.Protocol, ReadonlyArray<string>>> = {
+  tcp: ["open", "answered"],
+  udp: ["answered"],
+};
+
+/**
+ * Reaches each port the server publishes from outside, on 127.0.0.1 and on [::1], as clients over
+ * IPv4 and IPv6 do: a port is reached when it answers or holds the connection. `udp` gives the
+ * datagram, in hex, each UDP port answers. `unproven` names, with the reason, a TCP port whose
+ * server closes a client that does not speak its protocol: one closed from outside as it is from
+ * beside the server is reported "not proven", since a cut connection closes the same way. Fails
+ * naming every port and address not reached.
+ */
+export const reachedFromOutside = Effect.fn("Shipped.reachedFromOutside")(function* (
+  scene: Scene,
+  unitId: Ids.UnitId,
+  {
+    udp = {},
+    unproven = {},
+  }: {
+    readonly udp?: Readonly<Record<number, string>>;
+    readonly unproven?: Readonly<Record<number, string>>;
+  } = {},
+) {
+  const sent = yield* scene.send(`/v1/units/${unitId}/ports`, { cookie: scene.cookie });
+  const { ports } = yield* as(Catalog.PortList)(sent.json);
+  const published = Arr.filter(ports, (port) => port.hostPort !== null);
+  assert.isNotEmpty(published, "the server publishes a port");
+  const container = yield* Lab.serverOf(unitId);
+  const seen = yield* Effect.forEach(
+    published,
+    Effect.fnUntraced(function* (port) {
+      const name = `${port.containerPort}/${port.protocol}`;
+      const payload = port.protocol === "udp" ? udp[port.containerPort] : "";
+      if (payload === undefined) return yield* Effect.die(`no datagram to reach ${name} with`);
+      const why = port.protocol === "tcp" ? unproven[port.containerPort] : undefined;
+      const beside =
+        why === undefined
+          ? undefined
+          : yield* Lab.reach("127.0.0.1", port.containerPort, "tcp", "", container);
+      return yield* Effect.forEach(
+        ["127.0.0.1", "::1"],
+        (host) =>
+          Effect.map(Lab.reach(host, port.hostPort ?? 0, port.protocol, payload), (outside) =>
+            REACHED[port.protocol].includes(outside)
+              ? { line: `${name} at ${host}: ${outside}`, reached: true }
+              : outside === "closed" && beside === "closed"
+                ? { line: `${name} at ${host}: not proven (${why})`, reached: true }
+                : { line: `${name} at ${host}: ${outside}`, reached: false },
+          ),
+        { concurrency: 1 },
+      );
+    }),
+    { concurrency: 1 },
+  ).pipe(Effect.map(Arr.flatten));
+  const lines = Arr.map(seen, (each) => each.line);
+  yield* Console.log(`reached: ${Arr.join(lines, "; ")}`);
+  assert.isTrue(
+    Arr.every(seen, (each) => each.reached),
+    `not every published port is reached from outside:\n${Arr.join(lines, "\n")}`,
+  );
+});
+
+/**
+ * `Lab.live` on a node with public IPv6, as most on the internet are: project networks get IPv6
+ * and published ports are published on IPv6 too, so a server that listens on IPv4 only shows.
+ */
+export const live = <A, E, R>(test: () => Effect.Effect<A, E, R>) =>
+  Lab.live(test, undefined, { publicIpv6: true });
+
+/**
+ * Reaches TCP `port` from inside `container`'s own network, on 127.0.0.1 and on [::1]: whether it
+ * listens on IPv6 as well, which is what its project's other servers reach by name when their
+ * network has IPv6. Fails naming the address that is not reached.
+ */
+export const listensOnBoth = Effect.fn("Shipped.listensOnBoth")(function* (
+  container: string,
+  port: number,
+) {
+  const lines = yield* Effect.forEach(
+    ["127.0.0.1", "::1"],
+    (host) =>
+      Effect.map(
+        Lab.reach(host, port, "tcp", "", container),
+        (answer) => `${port}/tcp at ${host}: ${answer}`,
+      ),
+    { concurrency: 1 },
+  );
+  yield* Console.log(`listens: ${Arr.join(lines, "; ")}`);
+  assert.isTrue(
+    Arr.every(lines, (line) => / (open|answered)$/u.test(line)),
+    `not reached on both:\n${Arr.join(lines, "\n")}`,
+  );
+});

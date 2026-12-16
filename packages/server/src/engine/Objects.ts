@@ -288,6 +288,8 @@ interface ContainerCreateBase {
   readonly resources: LiveResourceUpdate;
   readonly tmpfs?: ReadonlyArray<TmpfsMount>;
   readonly shmSizeBytes?: number;
+  /** IPv6 off inside the container: Docker then gives it no IPv6 address on an IPv6 network. */
+  readonly ipv4Only?: true;
   readonly mounts?: ReadonlyArray<Mount>;
   readonly ports?: ReadonlyArray<PortBinding>;
   readonly console?: boolean;

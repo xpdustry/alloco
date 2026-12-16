@@ -820,6 +820,30 @@ describe("recipe-core/Steps", () => {
     assert.strictEqual(spec.success.env?.["LANG"], "C");
     assert.isDefined(spec.success.env?.["RCON_PASSWORD"]);
   });
+
+  it("leaves IPv6 alone in a recipe it tests, on Docker's default bridge", () => {
+    // That bridge is not alloco's to inspect, and on a kernel without IPv6 the sysctl that turns it
+    // off does not exist: the server would not start. Nothing is published, so nothing needs it.
+    // The server listens on IPv4, which the bridge always has.
+    const cmd = ["server", "-ip", "{{ALLOCO_BIND_ADDRESS}}", "{{ALLOCO_SERVER}}"];
+    const spec = Steps.runtimeSpec(
+      { ...paper, runtime: { ...paper.runtime, ipv4Only: true, cmd } },
+      {
+        name: "alloco.test.unit",
+        image: RUNTIME,
+        volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
+        values: values(paper, { RCON_PASSWORD: "pw" }),
+        network: { mode: "bridge", network: "bridge" },
+      },
+    );
+    if (Result.isFailure(spec)) return assert.fail("a spec");
+    assert.notProperty(spec.success, "ipv4Only");
+    assert.deepStrictEqual(
+      spec.success.cmd,
+      ["server", "-ip", "0.0.0.0", "{{ALLOCO_SERVER}}"],
+      "the bind address is the one name a command takes",
+    );
+  });
 });
 
 const IMAGE = "eclipse-temurin@sha256:2";

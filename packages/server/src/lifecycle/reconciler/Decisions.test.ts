@@ -197,6 +197,8 @@ describe("lifecycle/reconciler/Decisions table", () => {
     const started = decide(halted, runningSeen({ startedAt: STARTED + SECOND }));
     assert.strictEqual(started.row, "halted");
     assert.strictEqual(started.action._tag, "stop");
+    const paused = decide(halted, runningSeen({ startedAt: STARTED + SECOND, paused: true }));
+    assert.strictEqual(paused.action._tag, "stop", "and paused, it is stopped, never unpaused");
   });
 
   it("restartedOutside: `docker restart` by hand is adopted and keeps running", () => {
@@ -369,7 +371,11 @@ describe("lifecycle/reconciler/Decisions table", () => {
   });
 
   it("start: a fresh start after a person's start, a reuse after a crash", () => {
-    const fresh = decide(rows({ openRun: null, state: "starting" }), null, ASKED);
+    const fresh = decide(
+      rows({ openRun: null, state: "starting", lastRun: { exitedAt: 2_060_000, cause: "crash" } }),
+      null,
+      ASKED,
+    );
     assert.deepStrictEqual(fresh.action, { _tag: "start", reuse: false, applies: false });
     assert.strictEqual(
       fresh.memory.readyBy,
@@ -907,9 +913,11 @@ describe("lifecycle/reconciler/Decisions judge", () => {
 
   it("dieMissing: past its destroy, no die is coming: the end is unknown at once", () => {
     const destroyed = withEvents(event("destroy", STARTED + 10n * SECOND));
-    const plan = decide(rows(), null, destroyed);
+    const plan = decide(rows(), null, { ...destroyed, crashes: [1, 2], streak: 2 });
     assert.strictEqual(plan.close?.rule, "dieMissing");
     assert.strictEqual(plan.close?.cause, "unknown");
+    // Not a crash, and the crashes before it no longer count towards a halt.
+    assert.deepStrictEqual([plan.memory.crashes, plan.memory.streak], [[], 0]);
   });
 
   it("signalled: a terminating signal between start and die is a manual stop", () => {
@@ -920,6 +928,16 @@ describe("lifecycle/reconciler/Decisions judge", () => {
     const settled = { ...memory, exitSeenAt: NOW.mono - 3000 };
     const plan = decide(rows(), exited(143), settled);
     assert.strictEqual(plan.close?.cause, "manual stop");
+  });
+
+  it("signalled: a die left by the container's previous run is not this run's", () => {
+    const memory = withEvents(
+      die(1, STARTED - SECOND),
+      event("kill", STARTED + 10n * SECOND, { terminating: true }),
+      die(143),
+    );
+    const settled = { ...memory, exitSeenAt: NOW.mono - 3000 };
+    assert.strictEqual(decide(rows(), exited(143), settled).close?.cause, "manual stop");
   });
 
   it("signalled: a signal before the run began, or that asks something, is not", () => {
@@ -1117,6 +1135,16 @@ describe("lifecycle/reconciler/Supervision", () => {
     assert.isFalse(crash.halts);
     assert.strictEqual(crash.memory.streak, 1);
     assert.lengthOf(crash.memory.crashes, 1);
+  });
+
+  it("counts only the crashes of the last ten minutes towards a halt", () => {
+    const crash = Supervision.crashed(
+      { ...Supervision.EMPTY, crashes: [0, 6 * 60_000], streak: 2 },
+      { containerId: CONTAINER, startedAt: STARTED, lastedMs: 4 * 60_000 },
+      11 * 60_000,
+    );
+    assert.isFalse(crash.halts);
+    assert.deepStrictEqual(crash.memory.crashes, [6 * 60_000, 11 * 60_000]);
   });
 
   it("retries a failed start 30 s, then doubling to 30 min", () => {

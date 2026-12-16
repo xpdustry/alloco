@@ -30,10 +30,11 @@ import * as Bundle from "./Bundle.ts";
 const SERVER = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
 /** `dist`, where the image keeps it: `import.meta.url`-relative defaults resolve as they do there. */
 const DIST = "dist";
-const bundled = Bundle.bundle(DIST);
+/** Built by the first boot, never at import: `test:root` imports this file read-only and runs none of it. */
+let bundled: ReturnType<typeof Bundle.bundle> | undefined;
 const entry = (name: keyof typeof Bundle.ENTRYPOINTS) =>
   Effect.as(
-    Effect.promise(() => bundled),
+    Effect.promise(() => (bundled ??= Bundle.bundle(DIST))),
     `${DIST}/${Bundle.ENTRYPOINTS[name]}`,
   );
 const IMAGE = ImageId.make(`sha256:${"a".repeat(64)}`);

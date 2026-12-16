@@ -107,7 +107,11 @@ const commandOf = (process: Catalog.UnitProcess) =>
 
 const runtimeOf = (
   process: Catalog.UnitProcess,
-  recorded: { readonly stopSignal?: string; readonly env?: Readonly<Record<string, string>> } = {},
+  recorded: {
+    readonly stopSignal?: string;
+    readonly ipv4Only?: true;
+    readonly env?: Readonly<Record<string, string>>;
+  } = {},
 ) => ({
   image: process.image,
   user: process.user ?? process.runsAs,
@@ -117,6 +121,7 @@ const runtimeOf = (
   ...(process.console ? { console: true } : {}),
   ...(process.stopGraceSeconds === null ? {} : { stopGraceSeconds: process.stopGraceSeconds }),
   ...(recorded.stopSignal === undefined ? {} : { stopSignal: recorded.stopSignal }),
+  ...(recorded.ipv4Only === true ? { ipv4Only: true } : {}),
   ...(recorded.env === undefined ? {} : { env: recorded.env }),
 });
 

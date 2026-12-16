@@ -113,6 +113,8 @@ const makeScript = Effect.gen(function* () {
     aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
     aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
     aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
+    // Runs before each listing or sweep of the node's own backup folder: a dead mount never ends it.
+    intoBackupsDir: yield* Ref.make<Effect.Effect<void>>(Effect.void),
   } as const;
 });
 
@@ -269,6 +271,20 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
             remove: (destination, key) =>
               Effect.flatMap(Ref.get(script.aroundRemove), (around) =>
                 around(key, store.remove(destination, key)),
+              ),
+            list: (destination, prefix) =>
+              Effect.andThen(
+                destination.kind === "local"
+                  ? Effect.flatten(Ref.get(script.intoBackupsDir))
+                  : Effect.void,
+                store.list(destination, prefix),
+              ),
+            sweepStaging: (destination, owned) =>
+              Effect.andThen(
+                destination.kind === "local"
+                  ? Effect.flatten(Ref.get(script.intoBackupsDir))
+                  : Effect.void,
+                store.sweepStaging(destination, owned),
               ),
           }),
         ),

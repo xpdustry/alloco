@@ -28,7 +28,7 @@ export const usage = (suite: Suite) =>
       : `pnpm test:docker [--host] [--jobs N] [--clean] [--no-cache] [-- FILTER...]
 
   runs the real-Docker labs in parallel DinD containers (FILTERs pick lab files)
-  --host        run directly on this host (requires root + Docker 29, e.g. Wake VM reboot drill)
+  --host        run directly on this host (requires root + Docker 29)
   -j, --jobs N  lab files run at once in the engine they share, with exclusive files split across
                 two engines of their own (default: one per CPU, at most 6; 1 runs all serially in
                 one engine)

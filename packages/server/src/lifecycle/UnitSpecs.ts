@@ -151,6 +151,7 @@ export const specOfRecipe = (recipe: Recipe): ContainerSpec.UnitSpec => {
       ? {}
       : { stopGraceSeconds: runtime.stopGraceSeconds }),
     ...(runtime.stopSignal === undefined ? {} : { stopSignal: runtime.stopSignal }),
+    ...(runtime.ipv4Only === true ? { ipv4Only: true } : {}),
     ...(runtime.env === undefined ? {} : { env: runtime.env }),
     ...readinessOfRecipe(recipe),
   };

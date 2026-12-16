@@ -25,6 +25,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -858,6 +859,31 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           return Arr.getSomes(deleted);
         }).pipe(Effect.withSpan("Backups.finishDeletions"));
 
+  /**
+   * A look into the node's own backup folder that is out and never came back. On a dead network
+   * mount each look keeps one of Node's four file threads for good, and the hourly check would take
+   * one more every hour: after one, the checks stop looking there until alloco restarts.
+   */
+  let unanswered = false;
+  const lookInto = <A, E, R>(destination: Destination, look: Effect.Effect<A, E, R>) =>
+    Effect.suspend(() => {
+      if (destination.kind !== "local") return Effect.asSome(look);
+      if (unanswered) return Effect.succeedNone;
+      unanswered = true;
+      return look.pipe(
+        Effect.onExit((exit) =>
+          Exit.hasInterrupts(exit)
+            ? Effect.logWarning(
+                "the backup folder did not answer; archive checks stop looking into it until alloco restarts",
+              )
+            : Effect.sync(() => {
+                unanswered = false;
+              }),
+        ),
+        Effect.asSome,
+      );
+    });
+
   const listed = (destination: Destination, rows: ReadonlyArray<SweptRow>) =>
     store.list(destination).pipe(
       Effect.map((objects) => Option.some(new Set(Arr.map(objects, (object) => object.key)))),
@@ -895,14 +921,25 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           (row) => row.object_key,
         ),
       );
-      yield* store
-        .sweepStaging(destination.value, (key) => owned.has(key))
-        .pipe(Effect.catch((error) => Effect.logWarning("sweeping backup staging failed", error)));
+      yield* lookInto(
+        destination.value,
+        store
+          .sweepStaging(destination.value, (key) => owned.has(key))
+          .pipe(
+            Effect.catch((error) => Effect.logWarning("sweeping backup staging failed", error)),
+          ),
+      );
     }
     if (!local) {
-      yield* store
-        .sweepStaging({ kind: "local", root: backupsDir }, () => false)
-        .pipe(Effect.catch((error) => Effect.logWarning("sweeping backup staging failed", error)));
+      const own: Destination = { kind: "local", root: backupsDir };
+      yield* lookInto(
+        own,
+        store
+          .sweepStaging(own, () => false)
+          .pipe(
+            Effect.catch((error) => Effect.logWarning("sweeping backup staging failed", error)),
+          ),
+      );
     }
   });
 
@@ -921,7 +958,10 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         backupsDir,
       ).pipe(Effect.option);
       if (Option.isNone(destination)) continue;
-      const keys = yield* listed(destination.value, group);
+      const keys = yield* Effect.map(
+        lookInto(destination.value, listed(destination.value, group)),
+        Option.flatten,
+      );
       if (Option.isNone(keys)) continue;
       for (const row of group) {
         const present = keys.value.has(row.object_key);

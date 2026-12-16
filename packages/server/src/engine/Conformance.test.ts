@@ -25,6 +25,7 @@ const subject = Effect.gen(function* () {
       print: (id, stream, text) =>
         control.writeOutput(id, { stream, chunk: encoder.encode(`${text}\n`) }),
       exhaustMemory: (id) => control.exit(id, { exitCode: 137, oomKilled: true }),
+      restart: control.restart,
     },
   } satisfies TestConformance.Subject;
 });

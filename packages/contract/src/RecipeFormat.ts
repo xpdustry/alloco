@@ -88,7 +88,11 @@ const RuntimeSpec = Schema.Struct({
   cmd: Schema.optionalKey(
     Schema.Array(Schema.String)
       .check(Schema.isMinLength(1, { message: "must not be empty" }))
-      .annotate({ title: "Command", description: "Left out, the image's own command runs." }),
+      .annotate({
+        title: "Command",
+        description:
+          "Defaults to the image's command. Alloco replaces {{ALLOCO_BIND_ADDRESS}} with :: when IPv6 is available to the server and 0.0.0.0 otherwise.",
+      }),
   ),
   workingDir: Schema.optionalKey(
     AbsolutePath.annotate({
@@ -99,7 +103,8 @@ const RuntimeSpec = Schema.Struct({
   entrypoint: Schema.optionalKey(
     Schema.Array(Schema.String).annotate({
       title: "Entrypoint",
-      description: "Left out, the image's own entrypoint.",
+      description:
+        "Defaults to the image's entrypoint. Supports the same {{ALLOCO_BIND_ADDRESS}} placeholder as the command.",
     }),
   ),
   console: Schema.Boolean.annotate({
@@ -117,6 +122,13 @@ const RuntimeSpec = Schema.Struct({
     Schema.Literals(STOP_SIGNALS).annotate({
       title: "Stop signal",
       description: "The signal that asks the server to stop. Left out, the image's own.",
+    }),
+  ),
+  ipv4Only: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      title: "IPv4 only",
+      description:
+        "Turn off IPv6 inside the server, for one that listens on IPv4 only. Clients that connect over IPv6 then come in through a proxy on the node: the server sees the node's address in place of theirs, and the node's own firewall must let them in, which other servers' ports do not need (UFW, for one, drops them unless told otherwise). IPv4 clients are unchanged. It applies only where the project's network has IPv6.",
     }),
   ),
   env: Schema.optionalKey(

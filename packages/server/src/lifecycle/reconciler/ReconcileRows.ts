@@ -210,7 +210,8 @@ const DependencyRow = Schema.Struct({
 
 /**
  * The units `unitId` starts after that have no ready run, each with the deadline its open run
- * recorded: those of its own organisation, and those shared with it.
+ * recorded: those of its own organisation, and those shared with it. A deleted unit's edges go
+ * with it (the `unit_retire` trigger).
  */
 const unready = (unitId: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
@@ -222,7 +223,7 @@ const unready = (unitId: Ids.UnitId) =>
       FROM unit_dependency d
       JOIN unit u ON u.id = d.unit_id
       JOIN project p ON p.id = u.project_id
-      JOIN unit a ON a.id = d.starts_after_unit_id AND a.deleted_at IS NULL
+      JOIN unit a ON a.id = d.starts_after_unit_id
       JOIN project ap ON ap.id = a.project_id AND ap.deleted_at IS NULL
       WHERE d.unit_id = ${unitId} AND NOT (
         coalesce(a.observed_state, 'new') = 'running' AND EXISTS (
