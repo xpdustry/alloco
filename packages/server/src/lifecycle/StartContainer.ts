@@ -46,7 +46,7 @@ import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
  * generated value. One that has a value by design stops the start when unset, as an undeclared
  * name does.
  */
-const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySet<string> =>
+export const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySet<string> =>
   new Set(
     Arr.filterMap(Object.entries(recipe.variables), ([name, variable]) =>
       !variable.required && variable.default === undefined && variable.generate === undefined

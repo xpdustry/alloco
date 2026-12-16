@@ -3,7 +3,7 @@
  *
  * Runs a full engine-back pass whenever Docker reconnects or the events stream drops (node probes,
  * full unit reconciliation, operation recovery, storage/build cleanup), and lightweight periodic
- * reconciliation sweeps in between (including immediate sweeps on host wake or operation lock changes).
+ * reconciliation sweeps in between (and an immediate pass for a unit whose operation locks change).
  * Rejects rootless daemons without mutating state.
  */
 import * as Clock from "effect/Clock";
@@ -68,8 +68,6 @@ export interface Options {
   readonly reconcileEveryMs?: number;
 }
 
-/** Wall-vs-monotonic clock drift threshold indicating the host suspended between ticks. */
-const WAKE_SLACK_MS = 15_000;
 /** Node probe cadence while the engine is online (must stay below `STALE_AFTER_MS`). */
 const HEALTH_EVERY_MS = 15 * 60_000;
 
@@ -182,18 +180,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
   // Run engine-back passes off the ping loop so subsequent ticks still detect engine outages.
   const recovering = yield* FiberHandle.make<void, never>();
 
-  const lastTick = yield* Ref.make<{ readonly wall: number; readonly mono: number } | null>(null);
-
-  /** Detects host suspend/resume by comparing wall-clock advance against the frozen monotonic clock. */
-  const woke = Effect.gen(function* () {
-    const wall = yield* Clock.currentTimeMillis;
-    const mono = yield* monoMillis;
-    const last = yield* Ref.getAndSet(lastTick, { wall, mono });
-    return last !== null && wall - last.wall - (mono - last.mono) > WAKE_SLACK_MS;
-  });
-
   const tick = Effect.gen(function* () {
-    const slept = yield* woke;
     const up = yield* engine.ping.pipe(
       Effect.as(true),
       Effect.orElseSucceed(() => false),
@@ -207,11 +194,6 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     }
     if ((yield* Ref.get(status)) === "offline") {
       yield* FiberHandle.run(recovering, onEngineBack.pipe(LockOrder.detached), {
-        onlyIfMissing: true,
-      });
-    } else if (slept) {
-      yield* logger.emit("engine.reconcile.woke", {}, "debug");
-      yield* FiberHandle.run(recovering, reconcile.pipe(LockOrder.detached), {
         onlyIfMissing: true,
       });
     }

@@ -17,6 +17,11 @@ runtime:
   workingDir: /data/server
   stopSignal: SIGINT
   stopGraceSeconds: 120
+  # The game listens on IPv4 only: with IPv6 off inside, players over IPv6 still reach it, through
+  # a proxy on the node, and the game sees the node's address for them. Those players come in
+  # through the node's own firewall, so it must let 7777 and 8888 in over IPv6 (UFW, for one,
+  # does not by default). Players over IPv4 are not affected.
+  ipv4Only: true
   # Saves and settings go under HOME.
   env: { HOME: /data }
 limits: { cpuMillis: 2000, memoryMiB: 8192 }

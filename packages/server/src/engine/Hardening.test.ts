@@ -327,6 +327,15 @@ describe("engine/Hardening", () => {
     ]);
   });
 
+  it("turns IPv6 off inside a server that listens on IPv4 only, which makes it a new container", () => {
+    const only: ContainerCreateSpec = { ...server, ipv4Only: true };
+    assert.deepStrictEqual(Hardening.createBody(only, node).HostConfig.Sysctls, {
+      "net.ipv4.ip_unprivileged_port_start": "0",
+      "net.ipv6.conf.all.disable_ipv6": "1",
+    });
+    assert.notStrictEqual(Hardening.specHash(only), Hardening.specHash(server));
+  });
+
   it("hashes specs by content, and secrets by version only", () => {
     const reordered: ContainerCreateSpec = {
       console: true,

@@ -374,6 +374,7 @@ runtime:
   image: ${NAMED}
   user: { uid: 1000, gid: 1000 }
   stopSignal: SIGINT
+  ipv4Only: true
   env: { HOME: /var/lib/postgresql }
 `;
         const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
@@ -386,6 +387,7 @@ runtime:
         if (Result.isFailure(parsed)) return assert.fail(draft.yaml);
         assert.strictEqual(parsed.success.recipe.runtime.stopSignal, "SIGINT");
         assert.deepStrictEqual(parsed.success.recipe.runtime.env, { HOME: "/var/lib/postgresql" });
+        assert.isTrue(parsed.success.recipe.runtime.ipv4Only, "it still listens on IPv4 only");
       }),
     ),
   );

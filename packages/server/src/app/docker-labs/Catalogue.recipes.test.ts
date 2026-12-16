@@ -142,11 +142,12 @@ const sql = (container: string, address: string, password: string, query: string
   ]);
 
 const postgresql = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("postgresql", { values: { POSTGRES_DB: "app" } });
       const { scene, unit } = made;
       let container = yield* Lab.serverOf(unit.id);
+      yield* Shipped.listensOnBoth(container, 5432);
       const password = yield* Shipped.revealed(scene, unit.id, "POSTGRES_PASSWORD");
       assert.match(password, /^[A-Za-z0-9]{32}$/u);
       const wrote = yield* sql(
@@ -190,7 +191,7 @@ const postgresql = () =>
 // MariaDB ------------------------------------------------------------------------------------
 
 const mariadb = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("mariadb", { values: { MARIADB_DATABASE: "app" } });
       const { scene, unit } = made;
@@ -210,6 +211,7 @@ const mariadb = () =>
           statement,
         ]);
       let container = yield* Lab.serverOf(unit.id);
+      yield* Shipped.listensOnBoth(container, 3306);
       const wrote = yield* query(
         container,
         password,
@@ -253,7 +255,7 @@ const keptQuiet = Effect.fn("Catalogue.keptQuiet")(function* (container: string)
 });
 
 const valkey = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("valkey", { projectSecrets: { VALKEY_PASSWORD: INHERITED } });
       const { scene, unit } = made;
@@ -270,6 +272,7 @@ const valkey = () =>
           ...command,
         ]);
       let container = yield* Lab.serverOf(unit.id);
+      yield* Shipped.listensOnBoth(container, 6379);
       const stdin = yield* Lab.docker(["inspect", "--format", "{{.Config.OpenStdin}}", container]);
       assert.strictEqual(stdin, "false", "no console to type in");
       const set = yield* cli(container, password, "SET", "kept", "hello");
@@ -356,7 +359,7 @@ const kuma = (container: string, action: "setup" | "login", password: string) =>
   );
 
 const uptimeKuma = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("uptime-kuma");
       const { scene, unit } = made;
@@ -369,6 +372,7 @@ const uptimeKuma = () =>
         "its web port speaks HTTP, and nothing is published",
       );
       let container = yield* Lab.serverOf(unit.id);
+      yield* Shipped.listensOnBoth(container, 3001);
       const password = "kuma-Admin-7f3c9e1d";
       const setUp = yield* kuma(container, "setup", password);
       assert.isTrue(setUp, "the admin was made");
@@ -433,11 +437,14 @@ with socket.create_connection(("127.0.0.1", 25565), timeout=10) as sock:
 `;
 
 const velocity = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
-      const made = yield* madeFrom("velocity");
+      const made = yield* madeFrom("velocity", {
+        ports: [{ containerPort: 25_565, protocol: "tcp", hostPort: 31_025 }],
+      });
       const { scene, unit } = made;
       let container = yield* Lab.serverOf(unit.id);
+      yield* Shipped.reachedFromOutside(scene, unit.id);
       const status = yield* Lab.besideServer(container, STATUS_PING);
       assert.include(status, '"name":"Velocity', "a client sees the proxy");
 
@@ -491,12 +498,20 @@ const velocity = () =>
 // Terraria -----------------------------------------------------------------------------------
 
 /**
- * Terraria's first packet, a connect request, to 127.0.0.1:7777 for each protocol version until
- * the server stops refusing it: prints the version and the reply's packet type, 3 for a player
- * slot.
+ * Joins Terraria at HOST:PORT as a player arriving from outside, up to a player slot: `HOST PORT
+ * [PASSWORD]`. It asks with each protocol version from 329 (1.4.6.2's) up until the server stops
+ * refusing the version, reads past packets it does not know (1.4.6 added 163), and gives the
+ * server's password request PASSWORD. Prints the version and what came of it: `slot`, `password
+ * asked`, or `refused` and why. When every version is refused it says the game moved past it. A
+ * connection closed before any packet is tried again a few times: each refused one holds one of
+ * the server's 8 slots a moment, and with none free the server closes a new one at once.
  */
-const TERRARIA_HELLO = String.raw`
-import socket, struct
+const TERRARIA_JOIN = String.raw`
+import socket, struct, sys, time
+host, port = sys.argv[1], int(sys.argv[2])
+password = sys.argv[3] if len(sys.argv) > 3 else None
+WRONG_VERSION = b"LegacyMultiplayer.4"
+VERSIONS = range(329, 450)
 def string(text):
     data, n, out = text.encode(), len(text.encode()), b""
     while True:
@@ -504,42 +519,151 @@ def string(text):
         out += bytes([byte | (0x80 if n else 0)])
         if not n:
             return out + data
-def reply(version):
-    body = bytes([1]) + string("Terraria%d" % version)
-    with socket.create_connection(("127.0.0.1", 7777), timeout=10) as sock:
-        sock.sendall(struct.pack("<H", len(body) + 2) + body)
-        head = b""
-        while len(head) < 3:
-            got = sock.recv(3 - len(head))
-            if not got:
-                return None
-            head += got
-        return head[2]
-for version in range(250, 450):
-    kind = reply(version)
-    if kind != 2:
-        print(version, kind)
+class Closed(Exception):
+    pass
+def join(version):
+    family = socket.AF_INET6 if ":" in host else socket.AF_INET
+    with socket.socket(family, socket.SOCK_STREAM) as sock:
+        sock.settimeout(10)
+        sock.connect((host, port))
+        def send(kind, body):
+            sock.sendall(struct.pack("<HB", len(body) + 3, kind) + body)
+        def read(size):
+            out = b""
+            while len(out) < size:
+                got = sock.recv(size - len(out))
+                if not got:
+                    raise (EOFError if spoke else Closed)("the server closed the connection")
+                out += got
+            return out
+        send(1, string("Terraria%d" % version))
+        asked, spoke = False, False
+        while True:
+            size = struct.unpack("<H", read(2))[0]
+            body = read(size - 2)
+            spoke = True
+            kind = body[0]
+            if kind == 2:
+                return "refused " + body[1:].decode(errors="replace").strip("\x00\x02\x13 ")
+            if kind == 3:
+                return "slot"
+            if kind == 37:
+                if password is None or asked:
+                    return "password asked"
+                asked = True
+                send(38, string(password))
+def tried(version):
+    for attempt in range(5):
+        try:
+            return join(version)
+        except Closed:
+            time.sleep(1)
+    return join(version)
+for version in VERSIONS:
+    try:
+        said = tried(version)
+    except Exception as error:
+        print(version, "no answer:", type(error).__name__, error)
+        break
+    if WRONG_VERSION.decode() not in said:
+        print(version, said)
         break
 else:
-    print("refused every version")
+    print("every version from %d to %d refused: the game moved past what this client speaks"
+          % (VERSIONS.start, VERSIONS.stop - 1))
 `;
 
+/**
+ * A join password with what a config line or a command line would misread: a leading "-", which
+ * Terraria's options take for another option, spaces, "=", quotes, "#", "\".
+ */
+const JOIN_PASSWORD = '-dummy-join pass = "q" #x\\y';
+const TERRARIA_PORT = 31_077;
+
+/** What a player at `host` gets, with `password` if the server asks for one. */
+const joined = (host: string, password?: string) =>
+  Effect.map(
+    Lab.fromOutside(TERRARIA_JOIN, [
+      host,
+      String(TERRARIA_PORT),
+      ...(password === undefined ? [] : [password]),
+    ]),
+    (said) => said.replace(/^\d+ /u, ""),
+  );
+
+/**
+ * The server's config: the player limit and the password as given, read-only and the server's
+ * alone, bound from the node's memory and never from a disk.
+ */
+const configInMemory = Effect.fn("Catalogue.configInMemory")(function* (container: string) {
+  const config = yield* Lab.docker(["exec", container, "cat", "/config/serverconfig.txt"]);
+  assert.include(config, "maxplayers=3\n");
+  assert.isTrue(config.includes(`password=${JOIN_PASSWORD}\n`), "the password, verbatim");
+  const mode = yield* Lab.docker([
+    "exec",
+    container,
+    "stat",
+    "-c",
+    "%a %u",
+    "/config/serverconfig.txt",
+  ]);
+  assert.strictEqual(mode, "400 1000");
+  const [source] = Arr.filter(
+    (yield* Lab.inspect(container)).HostConfig.Mounts ?? [],
+    (mount) => mount.Target === "/config/serverconfig.txt",
+  );
+  assert.isDefined(source, "the config is bound");
+  const filesystem = yield* Lab.hostRun("stat", ["-f", "-c", "%T", source?.Source ?? "/"]);
+  assert.strictEqual(filesystem.output.trim(), "tmpfs", "the config is kept in memory");
+});
+
 const terraria = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("terraria", {
-        values: { WORLD_SIZE: "1" },
+        values: { WORLD_SIZE: "1", MAX_PLAYERS: "3", JOIN_PASSWORD },
+        ports: [{ containerPort: 7777, protocol: "tcp", hostPort: TERRARIA_PORT }],
         within: "15 minutes",
       });
       const { scene, unit } = made;
       let container = yield* Lab.serverOf(unit.id);
-      const hello = yield* Lab.besideServer(container, TERRARIA_HELLO);
-      assert.match(hello, /^\d+ 3$/u, "a client is given a player slot");
-      const config = yield* Lab.docker(["exec", container, "cat", "/data/tshock/config.json"]);
-      assert.include(config, '"ServerPassword": ""', "anyone may join until the owner says");
-      assert.include(config, '"RestApiEnabled": false', "its REST API stays off");
-      // A plugin of the owner's, which an update keeps.
-      yield* Lab.docker(["exec", container, "sh", "-c", "echo mine > ServerPlugins/Mine.dll"]);
+      // Its own IPv6 too, not a proxy on the node: what the project's other servers reach by name.
+      yield* Shipped.listensOnBoth(container, 7777);
+      yield* Shipped.reachedFromOutside(scene, unit.id);
+      for (const host of ["127.0.0.1", "::1"]) {
+        const unasked = yield* joined(host);
+        assert.strictEqual(unasked, "password asked", `${host} is asked first`);
+        const wrong = yield* joined(host, "nope");
+        assert.strictEqual(wrong, "refused LegacyMultiplayer.1", `${host}: a wrong one is refused`);
+        const right = yield* joined(host, JOIN_PASSWORD);
+        assert.strictEqual(right, "slot", `${host} joins`);
+      }
+      const logs = yield* Lab.dockerRun(["logs", container]);
+      assert.notInclude(logs.output, "dummy-join", "the password reached the log");
+      // Every process's arguments, as the node's process list shows them.
+      const processes = yield* Lab.docker([
+        "exec",
+        container,
+        "sh",
+        "-c",
+        String.raw`for p in /proc/[0-9]*/cmdline; do tr '\0' ' ' < "$p"; echo; done`,
+      ]);
+      assert.include(
+        processes,
+        "TerrariaServer.bin.x86_64 -config /config/serverconfig.txt -ip ::",
+        "on a dual-stack network",
+      );
+      assert.notInclude(processes, "dummy-join", "the password is in the process list");
+      yield* configInMemory(container);
+      const onVolume = yield* Lab.dockerRun([
+        "exec",
+        container,
+        "grep",
+        "-rlF",
+        "dummy-join",
+        "/data",
+      ]);
+      assert.strictEqual(onVolume.code, 1, `the password is on the volume: ${onVolume.output}`);
 
       const broker = yield* ConsoleBroker;
       const mark = (yield* broker.readAfter(unit.id, undefined, 1)).lastSeq;
@@ -559,30 +683,18 @@ const terraria = () =>
         restarted.lines.some((line) => Str.includes("Creating world")(line.text)),
         "the world outlived the stop",
       );
+      const beforeUpdate = (yield* broker.readAfter(unit.id, undefined, 1)).lastSeq;
       container = yield* updated(made);
-      const again = yield* Lab.besideServer(container, TERRARIA_HELLO);
-      assert.match(again, /^\d+ 3$/u, "a client is given a slot after an update");
-      const plugin = yield* Lab.docker(["exec", container, "cat", "ServerPlugins/Mine.dll"]);
-      assert.strictEqual(plugin, "mine", "the owner's plugin outlived the update");
-
-      // Where the description says a join password goes.
-      yield* Lab.docker([
-        "exec",
-        container,
-        "sed",
-        "-i",
-        's/"ServerPassword": ""/"ServerPassword": "dummy-join"/',
-        "/data/tshock/config.json",
-      ]);
-      yield* TestNode.powered(scene, unit.id, "restart");
-      yield* Shipped.ready(scene, unit.id);
-      container = yield* Lab.serverOf(unit.id);
-      // TShock asks for it once a player asks for the world (GetDataHandlers.HandleConnecting),
-      // past what this client speaks: the start keeps it, and TShock still lets clients reach it.
-      const kept = yield* Lab.docker(["exec", container, "cat", "/data/tshock/config.json"]);
-      assert.include(kept, '"ServerPassword": "dummy-join"', "the start kept the owner's password");
-      const asked = yield* Lab.besideServer(container, TERRARIA_HELLO);
-      assert.match(asked, /^\d+ 3$/u, "it still answers");
+      const afterUpdate = yield* broker.readAfter(unit.id, beforeUpdate, 5000);
+      assert.isFalse(
+        afterUpdate.lines.some((line) => Str.includes("Creating world")(line.text)),
+        "the world outlived the update",
+      );
+      const rejoined = yield* joined("::1", JOIN_PASSWORD);
+      assert.strictEqual(rejoined, "slot", "joins after an update");
+      yield* configInMemory(container);
+      const after = yield* Lab.dockerRun(["logs", container]);
+      assert.notInclude(after.output, "dummy-join", "the password reached the log");
       yield* Lab.noLockOrderViolations;
     }),
   );
@@ -656,8 +768,14 @@ const SATISFACTORY_PORTS: ReadonlyArray<Catalog.PortCreate> = [
   { containerPort: 8888, protocol: "tcp", hostPort: 31_008 },
 ];
 
+/**
+ * Satisfactory's lightweight query on its UDP port, in hex: magic F6D5, "poll server state",
+ * protocol 1, a cookie, and the terminator. The server answers with its state.
+ */
+const SATISFACTORY_POLL = "d5f60001010203040506070801";
+
 const satisfactory = () =>
-  Lab.live(() =>
+  Shipped.live(() =>
     Effect.gen(function* () {
       const made = yield* madeFrom("satisfactory", {
         ports: SATISFACTORY_PORTS,
@@ -726,6 +844,13 @@ const satisfactory = () =>
         ),
         { within: "2 minutes", every: "2 seconds" },
       );
+      // With a game loaded every port listens: the reliable one only then. It closes a client that
+      // does not speak its protocol, beside the server too, so a cut would look the same there;
+      // 7777 over TCP and UDP, which hold and answer, prove the path IPv6 clients take.
+      yield* Shipped.reachedFromOutside(scene, unit.id, {
+        udp: { 7777: SATISFACTORY_POLL },
+        unproven: { 8888: "closes a client that does not speak its protocol, as beside it" },
+      });
 
       const run = yield* Shipped.stoppedRun(scene, unit.id);
       assert.include(run.logs, "RequestExit(bForce=false", "asked to exit, not killed");

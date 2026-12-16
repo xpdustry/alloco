@@ -175,6 +175,8 @@ interface Shape {
   readonly detachNetwork: (id: ContainerId, network: string) => Effect.Effect<void>;
   /** Makes `id` ignore SIGTERM so `stopContainer` waits out its timeout before sending SIGKILL. */
   readonly ignoreStopSignal: (id: ContainerId) => Effect.Effect<void>;
+  /** `docker restart` by hand: a stop as `stopContainer` makes it, a start, then `restart`. */
+  readonly restart: (id: ContainerId) => Effect.Effect<void>;
   /** Sets what the container's `HEALTHCHECK` reports, saying so as Docker does (`health_status: …`). */
   readonly setHealth: (id: ContainerId, status: string | null) => Effect.Effect<void>;
   readonly exit: (
@@ -1243,6 +1245,12 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       Effect.flatMap(existing(id), (container) =>
         endRun(container, outcome.exitCode, outcome.oomKilled === true),
       ),
+    restart: Effect.fn("FakeEngine.restart")(function* (id) {
+      yield* engine.stopContainer(id).pipe(Effect.orDie);
+      yield* engine.startContainer(id).pipe(Effect.orDie);
+      const container = yield* existing(id);
+      yield* containerEvent(container, "restart");
+    }),
     ignoreStopSignal: (id) =>
       Effect.map(existing(id), (container) => {
         container.ignoresStop = true;

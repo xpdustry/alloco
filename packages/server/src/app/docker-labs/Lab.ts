@@ -38,6 +38,7 @@ import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import { identity } from "effect/Function";
 import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as EffectLogger from "effect/Logger";
@@ -67,6 +68,7 @@ import * as CaddySync from "#gateway/CaddySync.ts";
 import * as Cloudflare from "#gateway/Cloudflare.ts";
 import * as FakeCloudflareDns from "#gateway/FakeCloudflareDns.ts";
 import * as Host from "#host/Host.ts";
+import type { HostShape, Ipv6Probe } from "#host/Results.ts";
 import { logAt, Logger } from "#observability/Logger.ts";
 import * as VolumeRows from "#storage/VolumeRows.ts";
 import * as ReadDb from "#store/ReadDb.ts";
@@ -436,7 +438,26 @@ export interface Overrides {
   readonly diskUsageMaxAgeMs?: number;
   /** An image built from alloco's, for a lab whose git fetches must trust its own CA. */
   readonly workerImage?: string;
+  /**
+   * The node probes a public IPv6 address, as one on the internet does: its project networks get
+   * IPv6 and published ports are also published on IPv6. The lab's own host has none.
+   */
+  readonly publicIpv6?: boolean;
 }
+
+const PUBLIC_IPV6: Ipv6Probe = { addresses: ["2001:db8::1"], defaultRoute: true };
+
+/** `host` as a node with public IPv6 probes itself; everything else as it is. */
+const withPublicIpv6 = <E, R>(host: Layer.Layer<Host.Host, E, R>) =>
+  Layer.effect(
+    Host.Host,
+    Effect.map(Host.Host, (found): HostShape => ({
+      ...found,
+      probeIpv6: Effect.succeed(PUBLIC_IPV6),
+      probeNode: (options) =>
+        Effect.map(found.probeNode(options), (probe) => ({ ...probe, ipv6: PUBLIC_IPV6 })),
+    })),
+  ).pipe(Layer.provide(host));
 
 /** Gives each Vitest worker a disjoint /16 subnet pool (10.42.0.0/16, 10.43.0.0/16, ...) so parallel labs sharing an engine never collide. */
 const workerPool = Effect.map(
@@ -550,10 +571,12 @@ export const live = Effect.fn("Lab.live")(function* <A, E, R>(
     },
     {
       engine,
-      host: Host.layer(
-        overrides.diskUsageMaxAgeMs === undefined
-          ? undefined
-          : { diskUsageMaxAgeMs: overrides.diskUsageMaxAgeMs },
+      host: (overrides.publicIpv6 === true ? withPublicIpv6 : identity)(
+        Host.layer(
+          overrides.diskUsageMaxAgeMs === undefined
+            ? undefined
+            : { diskUsageMaxAgeMs: overrides.diskUsageMaxAgeMs },
+        ),
       ),
       gateway,
       httpClient: publicHttp,
@@ -931,32 +954,95 @@ export const containerLogs = Effect.fn("Lab.containerLogs")(function* (label: st
 
 const probeImage = build("alloco-lab/probe", PROBE_DOCKERFILE);
 
+/** What `python3 -I - args…` prints, given `program` on standard input, from a probe on `network`. */
+const probed = Effect.fn("Lab.probed")(function* (
+  network: string,
+  program: string,
+  args: ReadonlyArray<string>,
+) {
+  const image = yield* probeImage;
+  return yield* docker(
+    ["run", "--rm", "-i", "--network", network, image, "python3", "-I", "-", ...args],
+    program,
+  );
+});
+
 /**
  * What `python3 -I - args…` prints, given `program` on standard input, from a probe sharing the
  * network of `container`: a client that reaches a server's private ports on 127.0.0.1.
  */
-export const besideServer = Effect.fn("Lab.besideServer")(function* (
+export const besideServer = (
   container: string,
   program: string,
   args: ReadonlyArray<string> = [],
-) {
-  const image = yield* probeImage;
-  return yield* docker(
-    [
-      "run",
-      "--rm",
-      "-i",
-      "--network",
-      `container:${container}`,
-      image,
-      "python3",
-      "-I",
-      "-",
-      ...args,
-    ],
-    program,
-  );
-});
+) => probed(`container:${container}`, program, args);
+
+/**
+ * Reaches `host`:`port` as a player does: over TCP, whether a connection is held or answered,
+ * or cut (`reset`, `closed`) the way Docker's proxy cuts one it cannot pass on; over UDP, whether
+ * the datagram in hex is answered.
+ */
+const REACH = String.raw`
+import socket, sys
+host, port, protocol, payload = sys.argv[1], int(sys.argv[2]), sys.argv[3], bytes.fromhex(sys.argv[4])
+family = socket.AF_INET6 if ":" in host else socket.AF_INET
+if protocol == "tcp":
+    sock = socket.socket(family, socket.SOCK_STREAM)
+    sock.settimeout(5)
+    try:
+        sock.connect((host, port))
+    except OSError as error:
+        print("refused", type(error).__name__)
+        sys.exit()
+    sock.settimeout(2)
+    try:
+        print("answered" if sock.recv(1) else "closed")
+    except socket.timeout:
+        print("open")
+    except OSError as error:
+        print("reset", type(error).__name__)
+else:
+    sock = socket.socket(family, socket.SOCK_DGRAM)
+    sock.settimeout(1.5)
+    for _ in range(4):
+        try:
+            sock.sendto(payload, (host, port))
+            sock.recvfrom(65535)
+            print("answered")
+            break
+        except socket.timeout:
+            continue
+        except OSError as error:
+            print("refused", type(error).__name__)
+            break
+    else:
+        print("silent")
+`;
+
+/**
+ * What `REACH` finds at `host`:`port`: from the host's network, as a player arriving from outside,
+ * or from inside `container`'s own network when named.
+ */
+export const reach = (
+  host: string,
+  port: number,
+  protocol: "tcp" | "udp",
+  payload: string,
+  container?: string,
+) =>
+  probed(container === undefined ? "host" : `container:${container}`, REACH, [
+    host,
+    String(port),
+    protocol,
+    payload,
+  ]);
+
+/**
+ * What `python3 -I - args…` prints from a probe on the host's network: a client that reaches the
+ * ports the node publishes, on 127.0.0.1 and [::1], as players arriving from outside do.
+ */
+export const fromOutside = (program: string, args: ReadonlyArray<string> = []) =>
+  probed("host", program, args);
 
 /**
  * The probe server, `python3 -c PROGRAM <name> <mode>`. `serve` greets every TCP connection on
@@ -1043,6 +1129,7 @@ const probeRecipe = Effect.fn("Lab.probeRecipe")(function* (
   image: string,
   slug: string,
   mode: ProbeMode,
+  ipv4Only: boolean,
 ) {
   // A JSON array is a YAML flow sequence: the program needs no YAML escaping of its own.
   const cmd = yield* encodeJson(["python3", "-u", "-c", PROBE_PROGRAM, slug, mode]);
@@ -1056,6 +1143,7 @@ runtime:
   workingDir: /data
   console: true
   stopGraceSeconds: ${mode === "stubborn" ? 30 : 1}
+  ipv4Only: ${ipv4Only}
 volumes:
   - name: data
     target: /data
@@ -1087,6 +1175,8 @@ export interface ProbeOptions {
   readonly startsAfter?: ReadonlyArray<Ids.UnitId>;
   /** Started by its plan unless `false`. */
   readonly start?: boolean;
+  /** Its recipe's `runtime.ipv4Only`; it listens on IPv4 only either way. */
+  readonly ipv4Only?: boolean;
 }
 
 /** The unit as `GET /v1/units/:id` shows it. */
@@ -1120,7 +1210,12 @@ export const probeServer = Effect.fn("Lab.probeServer")(function* (
   const revision = yield* TestNode.recipeOf(scene, {
     slug: options.name,
     name: options.name,
-    yaml: yield* probeRecipe(image, options.name, options.mode ?? "serve"),
+    yaml: yield* probeRecipe(
+      image,
+      options.name,
+      options.mode ?? "serve",
+      options.ipv4Only ?? false,
+    ),
   });
   const unit = yield* TestNode.created(
     scene,

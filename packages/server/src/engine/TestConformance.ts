@@ -31,6 +31,8 @@ export interface Processes {
     text: string,
   ) => Effect.Effect<void>;
   readonly exhaustMemory: (id: ContainerId) => Effect.Effect<void>;
+  /** `docker restart` by hand. */
+  readonly restart: (id: ContainerId) => Effect.Effect<void>;
 }
 
 export interface Subject {
@@ -132,15 +134,27 @@ const refused = <A, R>(
     onSuccess: () => assert.fail(`${what}: the engine accepted it`),
   });
 
-const recordEvents = Effect.fnUntraced(function* (made: Made, count: number) {
+/** The next `count` events of `made`'s containers, or those up to the first `die`. */
+const recordEvents = Effect.fnUntraced(function* (made: Made, count: number | "die") {
   const engine = yield* Engine;
   const stream = yield* engine.events({
     type: ["container"],
-    event: ["create", "start", "kill", "die", "stop", "destroy", "pause", "unpause"],
+    event: [
+      "create",
+      "start",
+      "kill",
+      "oom",
+      "die",
+      "stop",
+      "restart",
+      "destroy",
+      "pause",
+      "unpause",
+    ],
     labels: tagOf(made),
   });
   return yield* stream.pipe(
-    Stream.take(count),
+    count === "die" ? Stream.takeUntil((event) => event.action === "die") : Stream.take(count),
     Stream.runCollect,
     Effect.timeout(PATIENCE),
     Effect.forkScoped({ startImmediately: true }),
@@ -455,6 +469,45 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
+    name: "times a run's events from its start: its kill before its end, its die after",
+    run: scoped("times", (made) =>
+      Effect.gen(function* () {
+        const engine = yield* Engine;
+        const events = yield* recordEvents(made, 5);
+        const id = yield* running(made, "c");
+        yield* engine.stopContainer(id);
+        const state = yield* stateIs(id, { running: false });
+        const seen = yield* Fiber.join(events);
+        const at = (action: string) =>
+          seen.find((event) => event.action === action)?.timeNano ?? -1n;
+        const [startedAt, finishedAt] = [nanosOf(state.startedAt), nanosOf(state.finishedAt)];
+        // alloco judges a run by what Docker said between its StartedAt and its `die`.
+        assert.isTrue(at("start") >= startedAt, "start at or after StartedAt");
+        assert.isTrue(at("kill") >= startedAt && at("kill") <= finishedAt, "kill within the run");
+        assert.isTrue(at("die") >= finishedAt, "die at or after FinishedAt");
+      }),
+    ),
+  },
+  {
+    name: "restarts by hand as a stop and a start of the same container, then says so",
+    run: scoped("restart", (made) =>
+      Effect.gen(function* () {
+        const id = yield* running(made, "c");
+        const first = yield* stateIs(id, { running: true });
+        const events = yield* recordEvents(made, 5);
+        yield* made.subject.processes.restart(id);
+        const seen = yield* Fiber.join(events);
+        assert.isTrue(Arr.every(seen, (event) => event.id === id));
+        const actions = actionsOf(seen);
+        assert.deepStrictEqual(actions.slice(0, 1), ["kill:15"]);
+        assert.sameMembers(actions.slice(1, 3), ["die", "stop"], "in either order");
+        assert.deepStrictEqual(actions.slice(3), ["start", "restart"]);
+        const second = yield* stateIs(id, { running: true, exitCode: 0 });
+        assert.isTrue(nanosOf(second.startedAt) > nanosOf(first.startedAt), "a new run");
+      }),
+    ),
+  },
+  {
     name: "pauses only a running container, and refuses to unpause one not paused with a 500",
     run: scoped("pause", (made) =>
       Effect.gen(function* () {
@@ -527,10 +580,14 @@ export const cases: ReadonlyArray<Case> = [
         const engine = yield* Engine;
         const id = yield* create(made, "c", { memoryBytes: 16 * MiB });
         yield* engine.startContainer(id);
+        const events = yield* recordEvents(made, "die");
         yield* made.subject.processes.exhaustMemory(id);
         const exit = yield* waited(id);
         assert.deepStrictEqual(exit, { exitCode: KILL_EXIT });
         yield* stateIs(id, { status: "exited", exitCode: KILL_EXIT, oomKilled: true });
+        // alloco reads an `oom` heard before the `die` as the kernel's kill. cgroup v2 may say it twice.
+        const actions = yield* Effect.map(Fiber.join(events), actionsOf);
+        assert.deepStrictEqual(Arr.dedupe(actions), ["oom", "die"], actions.join(", "));
       }),
     ),
   },

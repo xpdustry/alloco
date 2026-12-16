@@ -92,6 +92,18 @@ jobs:
           "./$binary" --help >/dev/null
           test "$("./$binary" --version)" = "alloco v$VERSION"
 
+      - name: Sign in to a fake node and list its servers
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          pnpm dev:fake > "$RUNNER_TEMP/fake.log" 2>&1 &
+          timeout 120 sh -c 'until grep -q "sign in as" "$1"; do sleep 1; done' sh "$RUNNER_TEMP/fake.log"
+          export XDG_CONFIG_HOME="$RUNNER_TEMP/config"
+          cli="./dist/cli/alloco-$TARGET"
+          ALLOCO_PASSWORD=alloco-fake-admin "$cli" auth login --server http://127.0.0.1:4180 --username admin
+          project=$("$cli" project list --json | jq -r '.projects[0].id')
+          "$cli" unit list --project "$project" | grep -w paper
+
       - name: Upload CLI artifact
         if: inputs.upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

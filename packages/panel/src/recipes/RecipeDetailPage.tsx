@@ -154,7 +154,9 @@ function RecipeTab({
     blocked: behind
       ? `Revision #${recipe.latestRevision.number} was saved while you were editing. Copy your changes from the YAML, then load it.`
       : null,
-    description: "Servers made from this recipe stay on their revision until you move them.",
+    description: recipe.builtIn
+      ? "Servers made from this recipe stay on their revision until you move them. Once you change a built-in recipe, alloco's updates no longer touch it."
+      : "Servers made from this recipe stay on their revision until you move them.",
     save: (done) => {
       if (edit === null || behind || update.isPending) return;
       const sent = yamlUpdateOf(edit, recipe);

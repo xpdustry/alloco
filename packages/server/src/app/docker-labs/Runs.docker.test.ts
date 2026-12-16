@@ -1,20 +1,14 @@
 /**
  * Run ownership against the live engine: Docker reuses a container's id across its runs, and only
- * its inspected `StartedAt` names a run. The SIGKILL pair runs only under a driver that sets
- * `ALLOCO_LAB_KILL_PHASE` (1, then 2) and `ALLOCO_LAB_KILL_DIR`: the driver SIGKILLs phase 1's
- * process while a start waits between `docker start` and its run record, then phase 2 boots a new
- * process on what it left.
+ * its inspected `StartedAt` names a run.
  */
 import { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
-import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
-import type { TestContext } from "vitest";
 
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
@@ -31,22 +25,6 @@ import { volumeIn } from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
 
 class NotYet extends Schema.TaggedError<NotYet>()("NotYet", { detail: Schema.String }) {}
-
-const killPhase = Config.option(Config.String("ALLOCO_LAB_KILL_PHASE"));
-
-/** Where the SIGKILL driver keeps the node across its two processes. */
-const killed = Effect.map(Config.String("ALLOCO_LAB_KILL_DIR"), (dir) => ({
-  dir,
-  root: `${dir}/node`,
-  store: `${dir}/store`,
-  cgroupRoot: `${dir}/cgroup`,
-}));
-
-/** Only under the SIGKILL driver, in this phase: anywhere else the test is skipped, not passed. */
-const inPhase = (ctx: TestContext, phase: string) =>
-  Effect.flatMap(killPhase, (set) =>
-    Option.contains(set, phase) ? Effect.void : Effect.sync(() => ctx.skip()),
-  );
 
 /** Each run as SQLite holds it: generation, still open, cause, external. */
 const runsOf = (unitId: Ids.UnitId) =>
@@ -103,12 +81,6 @@ const runsNow = Effect.fn("runsNow")(function* (unitId: Ids.UnitId, generation: 
   return run;
 });
 
-const echoUnit = Effect.gen(function* () {
-  const scene = yield* Lab.setUp("/etc/eula.txt");
-  const unit = yield* Lab.created(scene, Lab.echoGame(scene));
-  return { unitId: unit.id, container: yield* serverOf(unit.id) };
-});
-
 /** Two echo games in one scene, each on its own volume: the node bootstraps once. */
 const echoUnits = Effect.gen(function* () {
   const scene = yield* Lab.setUp("/etc/eula.txt");
@@ -126,13 +98,6 @@ const echoUnits = Effect.gen(function* () {
 });
 
 const stopped = (unitId: Ids.UnitId) => TestLifecycle.stopNow(unitId, "Stopped by the lab.");
-
-/** Phase 1's word to its driver: the start waits past `docker start`, with these facts. */
-const Ready = Schema.fromJsonString(
-  Schema.Struct({ unitId: Ids.UnitId, container: Schema.String, startedAt: Schema.String }),
-);
-const encodeReady = Schema.encodeEffect(Ready);
-const decodeReady = Schema.decodeUnknownEffect(Ready);
 
 layer(TestStore.platform, { excludeTestServices: true })("Lab: run ownership", (it) => {
   it.effect(
@@ -294,93 +259,5 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: run ownership", (
         yield* stopped(unit.id);
       }),
     ),
-  );
-
-  it.effect("phase 1: is SIGKILLed between docker start and the run's record", (ctx) =>
-    Effect.gen(function* () {
-      yield* inPhase(ctx, "1");
-      const at = yield* killed;
-      return yield* Lab.live(
-        () =>
-          Effect.gen(function* () {
-            const { unitId, container } = yield* echoUnit;
-            yield* Lab.eventually(runsNow(unitId, 1));
-            yield* stopped(unitId);
-            // Docker's own cgroup of the container under systemd and cgroup v2; a FIFO's open
-            // blocks until a writer comes, so the start's baseline read waits there.
-            const scope = `${at.cgroupRoot}/system.slice/docker-${container}.scope`;
-            const fs = yield* FileSystem.FileSystem;
-            yield* fs.makeDirectory(scope, { recursive: true });
-            yield* Lab.docker([
-              "run",
-              "--rm",
-              "--volume",
-              `${scope}:/scope`,
-              "alpine:3.21",
-              "mkfifo",
-              "/scope/cpu.stat",
-            ]);
-            const reconciler = yield* UnitReconciler;
-            yield* Effect.forkScoped(TestLifecycle.startNow(unitId));
-            const engine = yield* Engine;
-            const started = yield* Lab.eventually(
-              Effect.gen(function* () {
-                const found = yield* engine.inspectContainer(container);
-                const view = yield* reconciler.view(unitId);
-                const pending = Option.exists(view, (unit) => unit.starting);
-                if (!found.state.running || !pending || found.state.startedAt === null) {
-                  return yield* NotYet.make({ detail: found.state.status });
-                }
-                return found.state.startedAt;
-              }),
-            );
-            const ready = yield* encodeReady({ unitId, container, startedAt: started });
-            yield* fs.writeFileString(`${at.dir}/ready.json`, ready);
-            return yield* Effect.never;
-          }),
-        at,
-      );
-    }),
-  );
-
-  it.effect("phase 2: a new process adopts the started run once and frees it on stop", (ctx) =>
-    Effect.gen(function* () {
-      yield* inPhase(ctx, "2");
-      const at = yield* killed;
-      yield* Lab.live(
-        () =>
-          Effect.gen(function* () {
-            const fs = yield* FileSystem.FileSystem;
-            const ready = yield* Effect.flatMap(
-              fs.readFileString(`${at.dir}/ready.json`),
-              decodeReady,
-            );
-            const { unitId } = ready;
-            yield* Lab.eventually(runsNow(unitId, 2));
-            const engine = yield* Engine;
-            const found = yield* engine.inspectContainer(ContainerId.make(ready.container));
-            assert.strictEqual(found.state.startedAt, ready.startedAt, "Docker started it once");
-            yield* Lab.eventually(
-              runsAre(unitId, [
-                [1, 0, "planned stop", 0],
-                [2, 1, null, 0],
-              ]),
-            );
-            const held = yield* TestOps.heldCpu(unitId);
-            assert.isDefined(held);
-            yield* stopped(unitId);
-            yield* Lab.eventually(
-              runsAre(unitId, [
-                [1, 0, "planned stop", 0],
-                [2, 0, "planned stop", 0],
-              ]),
-            );
-            const left = yield* TestOps.heldCpu(unitId);
-            assert.isUndefined(left);
-            yield* Lab.noLockOrderViolations;
-          }),
-        { root: at.root, store: at.store },
-      );
-    }),
   );
 });

@@ -1,17 +1,21 @@
 /**
  * Shipped install steps that replace what a server already has, run by `sh` as a worker runs them,
- * on archives that fail half way: what the server had must stay whole.
+ * on archives that fail half way: what the server had must stay whole. And Terraria's config, as
+ * the node renders it before a start.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodeProcess from "node:process";
 
-import { FileMode } from "@alloco/contract";
+import { FileMode, RecipeFormat } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
+import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 
+import * as StartContainer from "#lifecycle/StartContainer.ts";
 import * as Parser from "#recipe-format/Parser.ts";
+import * as Templates from "#storage/Templates.ts";
 
 import * as BuiltinRecipes from "./BuiltinRecipes.ts";
 
@@ -61,76 +65,202 @@ const volume = () => {
 };
 
 describe("shipped install steps", () => {
-  it("swaps TShock in whole, keeping what the owner added and none of the old TShock", () => {
+  it("swaps Terraria's server in whole, and keeps the worlds", () => {
     const at = volume();
     try {
-      /** A TShock tar as `download` leaves it: TShock.Server holding `version`, and `files`. */
-      const release = (version: string, files: ReadonlyArray<string>, server = true) => {
+      /**
+       * A server zip as `unzip` gives it here: the file names a tree, whose Linux folders it copies
+       * out when asked for only those, as unzip's 11 says none matched; a `.cut` beside the tree
+       * makes it stop half way, as a disk filling up does.
+       */
+      const release = (version: string, { linux = true, cut = false } = {}) => {
         const tree = `${at.root}/release-${version}`;
-        NodeFS.mkdirSync(`${tree}/ServerPlugins`, { recursive: true });
-        // Large enough that a tar cut in half ends inside it.
-        if (server) {
-          NodeFS.writeFileSync(`${tree}/TShock.Server`, version.repeat(40_000), {
-            mode: EXECUTABLE,
-          });
+        NodeFS.mkdirSync(`${tree}/1462/Windows`, { recursive: true });
+        NodeFS.writeFileSync(`${tree}/1462/Windows/TerrariaServer.exe`, version);
+        if (linux) {
+          NodeFS.mkdirSync(`${tree}/1462/Linux`, { recursive: true });
+          NodeFS.writeFileSync(`${tree}/1462/Linux/TerrariaServer.bin.x86_64`, version);
+          NodeFS.writeFileSync(`${tree}/1462/Linux/Terraria.dll`, version);
         }
-        for (const file of files) NodeFS.writeFileSync(`${tree}/${file}`, version);
-        const tar = `${at.root}/tshock-${version}.tar`;
-        const made = NodeChildProcess.spawnSync("tar", ["-cf", tar, "-C", tree, "."]);
-        assert.strictEqual(made.status, 0, String(made.stderr));
-        return tar;
+        if (cut) NodeFS.writeFileSync(`${tree}.cut`, "");
+        NodeFS.mkdirSync(`${at.root}/data/.alloco/terraria`, { recursive: true });
+        NodeFS.writeFileSync(`${at.root}/data/.alloco/terraria/server.zip`, tree);
       };
-      /** What the download step leaves: the zip, here the tar itself, which `unzip` copies out. */
-      const downloaded = (tar: string) => {
-        NodeFS.mkdirSync(`${at.root}/data/.alloco/tshock`, { recursive: true });
-        NodeFS.copyFileSync(tar, `${at.root}/data/.alloco/tshock/tshock.zip`);
-      };
-      at.stand("unzip", 'cp "$2" "$4/TShock.tar"\n');
-      const unpack = scriptOf("terraria", "Unpack TShock beside the old one, then swap them");
-      const serverOf = () => at.read("server/TShock.Server")?.slice(0, 2);
+      at.stand(
+        "unzip",
+        [
+          '[ "$3" = "*/Linux/*" ] || { echo "unzip asked for everything" >&2; exit 3; }',
+          'from=$(cat "$2"); out=$5; found=',
+          'for dir in "$from"/*/Linux; do',
+          '  [ -d "$dir" ] || continue; found=1; at=${dir%/Linux}',
+          '  mkdir -p "$out/${at##*/}"; cp -R "$dir" "$out/${at##*/}/"',
+          "done",
+          '[ ! -e "$from.cut" ] || exit 2',
+          '[ -n "$found" ] || exit 11',
+          "",
+        ].join("\n"),
+      );
+      const unpack = scriptOf("terraria", "Unpack the server beside the old one, then swap them");
+      const serverOf = () => at.read("server/TerrariaServer.bin.x86_64");
 
-      downloaded(release("v1", ["ServerPlugins/TShockAPI.dll", "Old.dll"]));
+      release("v1");
       assert.strictEqual(at.run(unpack).code, 0);
       assert.strictEqual(serverOf(), "v1");
-      at.write("server/ServerPlugins/Mine.dll", "mine");
-      at.write("tshock/config.json", '{ "Settings": { "ServerPassword": "dummy" } }');
+      NodeFS.accessSync(`${at.root}/data/server/TerrariaServer.bin.x86_64`, NodeFS.constants.X_OK);
+      at.write("worlds/world.wld", "my world");
 
-      // A tar cut short: tar fails, and the server is the one it was.
-      const v2 = release("v2", ["ServerPlugins/TShockAPI.dll", "New.dll"]);
-      downloaded(v2);
-      const whole = NodeFS.readFileSync(v2);
-      NodeFS.writeFileSync(
-        `${at.root}/data/.alloco/tshock/tshock.zip`,
-        whole.subarray(0, whole.length / 2),
+      // Run again, as a retry after its own cleanup does: the checked zip is still there.
+      const again = at.run(unpack);
+      assert.strictEqual(again.code, 0, again.output);
+      assert.strictEqual(serverOf(), "v1");
+
+      release("v2", { cut: true });
+      assert.notStrictEqual(at.run(unpack).code, 0, "a zip cut short fails the step");
+      assert.strictEqual(serverOf(), "v1", "the old server is whole");
+      assert.isFalse(
+        NodeFS.existsSync(`${at.root}/data/.alloco/terraria/zip/1462/Windows`),
+        "only Linux is unpacked",
       );
-      assert.notStrictEqual(at.run(unpack).code, 0, "a cut tar fails the step");
-      assert.strictEqual(serverOf(), "v1", "the old TShock is whole");
-      assert.strictEqual(at.read("server/Old.dll"), "v1");
-      assert.strictEqual(at.read("server/ServerPlugins/Mine.dll"), "mine");
 
-      // A release with nothing to run is refused the same way.
-      downloaded(release("v3", ["New.dll"], false));
-      const empty = at.run(unpack);
-      assert.notStrictEqual(empty.code, 0);
-      assert.include(empty.output, "TShock's download has no TShock.Server to run");
+      release("v3", { linux: false });
+      const none = at.run(unpack);
+      assert.notStrictEqual(none.code, 0);
+      assert.include(none.output, "The download holds no Linux server");
       assert.strictEqual(serverOf(), "v1");
 
       // A swap cut short, between the two renames: the next run puts the old one back first.
-      NodeFS.mkdirSync(`${at.root}/data/.alloco/tshock`, { recursive: true });
-      NodeFS.renameSync(`${at.root}/data/server`, `${at.root}/data/.alloco/tshock/old`);
-      downloaded(v2);
+      NodeFS.renameSync(`${at.root}/data/server`, `${at.root}/data/.alloco/terraria/old`);
+      release("v4");
       const swapped = at.run(unpack);
       assert.strictEqual(swapped.code, 0, swapped.output);
-      assert.strictEqual(serverOf(), "v2");
-      assert.strictEqual(at.read("server/New.dll"), "v2");
-      assert.isUndefined(at.read("server/Old.dll"), "the old TShock's own files go");
-      assert.strictEqual(at.read("server/ServerPlugins/TShockAPI.dll"), "v2");
-      assert.strictEqual(at.read("server/ServerPlugins/Mine.dll"), "mine", "the owner's stay");
-      assert.include(at.read("tshock/config.json") ?? "", '"dummy"', "its settings are left alone");
-      assert.isFalse(NodeFS.existsSync(`${at.root}/data/.alloco/tshock`), "nothing is left beside");
+      assert.strictEqual(serverOf(), "v4");
+      assert.strictEqual(at.read("server/Terraria.dll"), "v4", "the new server, whole");
+      assert.strictEqual(at.read("worlds/world.wld"), "my world", "the worlds stay");
+      assert.deepStrictEqual(
+        NodeFS.readdirSync(`${at.root}/data/.alloco/terraria`),
+        ["server.zip"],
+        "nothing is left beside but the checked zip",
+      );
+
+      // Cut while cleaning up: half the old server and half the unpacked zip are left beside.
+      NodeFS.mkdirSync(`${at.root}/data/.alloco/terraria/old/half`, { recursive: true });
+      NodeFS.mkdirSync(`${at.root}/data/.alloco/terraria/zip/1462/Linux`, { recursive: true });
+      const replayed = at.run(unpack);
+      assert.strictEqual(replayed.code, 0, replayed.output);
+      assert.strictEqual(serverOf(), "v4", "the same server, whole");
+      assert.strictEqual(at.read("worlds/world.wld"), "my world");
+      assert.deepStrictEqual(NodeFS.readdirSync(`${at.root}/data/.alloco/terraria`), [
+        "server.zip",
+      ]);
     } finally {
       at.removed();
     }
+  });
+
+  it("keeps Terraria's last whole download until a new one checks out", () => {
+    const at = volume();
+    try {
+      const download = scriptOf("terraria", "Download the server");
+      /** terraria.org listing `listing`, read by this host's jq, and handing out `content` as its zip. */
+      const serving = (listing: string, content: string) =>
+        at.stand(
+          "curl",
+          `out=\nwhile [ $# -gt 0 ]; do [ "$1" = -o ] && out=$2; shift; done\nif [ -z "$out" ]; then printf '%s' '${listing}'; else printf '%s' '${content}' > "$out"; fi\n`,
+        );
+      // The zip's own checksums: this stand-in fails a zip that says so.
+      at.stand("unzip", '[ "$(cat "$2")" != broken ]\n');
+      at.write(".alloco/terraria/server.zip", "the last whole one");
+
+      serving('["terraria-server-1462.zip"]', "broken");
+      assert.notStrictEqual(at.run(download).code, 0, "a broken zip fails the step");
+      assert.strictEqual(at.read(".alloco/terraria/server.zip"), "the last whole one");
+
+      serving("<html>maintenance</html>", "whole");
+      const listed = at.run(download);
+      assert.notStrictEqual(listed.code, 0);
+      assert.include(listed.output, "terraria.org lists no server download");
+      assert.strictEqual(at.read(".alloco/terraria/server.zip"), "the last whole one");
+
+      // The highest version, wherever it is listed: 1463 is newer than 999 and than 1462.
+      serving(
+        '["terraria-server-1462.zip","terraria-server-1463.zip","terraria-server-999.zip","x.zip"]',
+        "whole",
+      );
+      const fetched = at.run(download);
+      assert.strictEqual(fetched.code, 0, fetched.output);
+      assert.include(fetched.output, "downloaded terraria-server-1463.zip");
+      assert.strictEqual(at.read(".alloco/terraria/server.zip"), "whole");
+    } finally {
+      at.removed();
+    }
+  });
+
+  it("starts Terraria straight from a config in memory, its password verbatim or none", () => {
+    const parsed = Parser.parseNew(
+      NodeFS.readFileSync(`${BuiltinRecipes.DEFAULT_DIR}/terraria.yaml`, "utf8"),
+    );
+    if (Result.isFailure(parsed)) return assert.fail(parsed.failure.message);
+    const { recipe } = parsed.success;
+    // No shell between the node and the server: no argument for a password to turn into an option.
+    // Only its command line says where it listens; the node fills in `::` or 0.0.0.0.
+    assert.deepStrictEqual(recipe.runtime.cmd, [
+      "/data/server/TerrariaServer.bin.x86_64",
+      "-config",
+      "/config/serverconfig.txt",
+      "-ip",
+      "{{ALLOCO_BIND_ADDRESS}}",
+    ]);
+    assert.isUndefined(recipe.runtime.ipv4Only, "IPv6 players reach it, as themselves");
+    const [config, ...others] = recipe.managedFiles;
+    assert.deepStrictEqual(others, []);
+    assert.strictEqual(config?.target, "/config/serverconfig.txt");
+    assert.isUndefined(
+      RecipeFormat.volumeOf(recipe.volumes, config?.target ?? ""),
+      "outside the volume: kept in memory, never on a disk or in a backup",
+    );
+    const optional = StartContainer.optionalVariables(recipe);
+    assert.deepStrictEqual([...optional], ["JOIN_PASSWORD"], "only the password may be left unset");
+
+    /** The config as the node renders it for a server with `values`. */
+    const rendered = (values: Readonly<Record<string, string>>) =>
+      Templates.renderForHost(config?.content ?? "", {
+        server: new Map(
+          Object.entries(values).map(([name, value]): [string, Templates.TemplateValue] => [
+            name,
+            name === "JOIN_PASSWORD"
+              ? { kind: "secret", value: Redacted.make(value) }
+              : { kind: "value", value },
+          ]),
+        ),
+        project: new Map(),
+        builtins: { server: "world", project: "games", domain: null, url: null, ports: {} },
+        optional,
+      });
+    const defaults = { WORLD_SIZE: "2", DIFFICULTY: "0", MAX_PLAYERS: "8" };
+
+    const password = '-secret pass = "q" #x\\y ';
+    const locked = Result.getOrThrow(
+      rendered({ ...defaults, MAX_PLAYERS: "16", JOIN_PASSWORD: password }),
+    );
+    const text = Redacted.value(locked.content);
+    assert.include(text, "autocreate=2\ndifficulty=0\nworldname=world\n");
+    assert.include(text, "maxplayers=16\n");
+    assert.include(text, `\npassword=${password}\n`, "verbatim, whatever it starts with");
+    assert.isTrue(locked.containsSecret, "written readable by the server alone");
+
+    const open = Result.getOrThrow(rendered(defaults));
+    assert.include(Redacted.value(open.content), "\npassword=\n", "no password: anyone may join");
+    assert.isFalse(open.containsSecret);
+
+    for (const broken of ["two\nlines", "carriage\rreturn"]) {
+      const refused = rendered({ ...defaults, JOIN_PASSWORD: broken });
+      assert.isTrue(Result.isFailure(refused), "a second line would add a setting");
+      const said = Result.isFailure(refused) ? refused.failure.message : "";
+      assert.include(said, "{{JOIN_PASSWORD}}'s value spans lines");
+      assert.notInclude(said, broken.slice(0, 3), "the value is not said");
+    }
+    // A setting cleared since it was given: refused, not an empty line Terraria would ask about.
+    assert.isTrue(Result.isFailure(rendered({ WORLD_SIZE: "1", DIFFICULTY: "0" })));
   });
 
   it("writes velocity.toml only from a whole default, never from a failed unzip", () => {

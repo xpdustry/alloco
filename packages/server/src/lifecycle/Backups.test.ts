@@ -1296,6 +1296,29 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
     }),
   );
 
+  it.effect("stops looking into a backup folder that never answered, until a restart", () =>
+    onNode(function* (scene, backups) {
+      yield* takeBackup(scene, "scheduled");
+      const looks = yield* Ref.make(0);
+      yield* Ref.set(
+        scene.script.intoBackupsDir,
+        Effect.andThen(
+          Ref.update(looks, (n) => n + 1),
+          Effect.never,
+        ),
+      );
+      // The scheduler gives each part of its pass five minutes.
+      const check = backups.checkArchives.pipe(Effect.timeoutOption("5 minutes"), Effect.forkChild);
+      const hung = yield* check;
+      yield* TestClock.adjust("5 minutes");
+      assert.isTrue(Option.isNone(yield* Fiber.join(hung)), "the first look never came back");
+      const next = yield* check;
+      yield* TestClock.adjust("5 minutes");
+      assert.deepStrictEqual(yield* Fiber.join(next), Option.some({ missing: [], found: [] }));
+      assert.strictEqual(yield* Ref.get(looks), 1, "one file thread at most");
+    }),
+  );
+
   it.effect("keeps the newest safety backups of each volume, and failed ones for their days", () =>
     onNode(function* (scene, backups) {
       const source = yield* takeBackup(scene);

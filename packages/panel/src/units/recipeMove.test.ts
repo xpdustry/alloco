@@ -80,6 +80,13 @@ describe("movePlanOf", () => {
     ]);
   });
 
+  it("names turning IPv6 off inside", () => {
+    const to = edited(POSTGRESQL, "stopSignal: SIGINT", "stopSignal: SIGINT\n  ipv4Only: true");
+    expect(movePlanOf(POSTGRESQL, to, SERVER).changes).toEqual([
+      "Starts with a new IPv4-only setting.",
+    ]);
+  });
+
   it("names the fixed environment a recipe brings", () => {
     const to = edited(
       POSTGRESQL,

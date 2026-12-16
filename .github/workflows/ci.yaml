@@ -259,7 +259,8 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-  # Live Docker labs (too slow for every PR; always run on master pushes, manual runs, and releases).
+  # Live Docker labs: every push, manual run and release, and every PR that changes more than the
+  # panel, the CLI or Markdown (`.github/scripts/plan-ci.mjs`).
   docker:
     name: Docker labs
     needs: plan

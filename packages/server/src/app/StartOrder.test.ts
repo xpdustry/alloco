@@ -6,6 +6,7 @@ import * as Effect from "effect/Effect";
 import * as TestAccess from "#access/TestAccess.ts";
 import { ADMIN } from "#access/TestAccess.ts";
 import { as, refused } from "#api/TestHttp.ts";
+import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { booted, created as made, edited, IMAGE, type Node, setUp, unitOf } from "./TestNode.ts";
@@ -81,6 +82,56 @@ layer(TestStore.platform, { buildPerTest: true })("app/Start order", (it) => {
         yield* edited(node, gateway.id, { startsAfter: [] });
         const after = yield* startsAfterOf(node, gateway.id);
         assert.deepStrictEqual(after, []);
+      }),
+    ),
+  );
+
+  it.effect("stops waiting for a shared server once its own share is revoked", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const other = yield* node
+          .send("/v1/orgs", {
+            method: "POST",
+            cookie: node.cookie,
+            json: { name: "elsewhere", budget: ADMIN.budget },
+          })
+          .pipe(Effect.flatMap((sent) => as(Access.Organisation)(sent.json)));
+        const theirs = yield* projectIn(node, other.id, "theirs");
+        const shared = yield* Effect.forEach(
+          ["auth", "cache"],
+          (name) =>
+            Effect.gen(function* () {
+              const unit = yield* created(node, theirs.id, name);
+              const sent = yield* node.send("/v1/shares", {
+                method: "POST",
+                cookie: node.cookie,
+                json: { scope: Access.unitScope(unit.id), receivingOrgId: node.org },
+              });
+              const share = yield* as(Access.Share)(sent.json);
+              return { unit, share };
+            }),
+          { concurrency: 1 },
+        );
+        const [auth] = shared;
+        assert.isDefined(auth);
+        const gateway = yield* created(node, node.project.id, "gateway", [auth.unit.id]);
+        // The cache's share still stands; the auth server is no longer this organisation's to wait for.
+        const revoked = yield* node.send(`/v1/shares/${auth.share.id}`, {
+          method: "DELETE",
+          cookie: node.cookie,
+        });
+        assert.strictEqual(revoked.status, 204);
+        const sent = yield* node.send(`/v1/units/${gateway.id}/actions/start`, {
+          method: "POST",
+          cookie: node.cookie,
+        });
+        assert.strictEqual(sent.status, 200);
+        const settled = yield* TestLifecycle.unitIs(
+          gateway.id,
+          (unit) => unit.state === "running" || unit.state === "waiting",
+        );
+        assert.strictEqual(settled.state, "running");
       }),
     ),
   );

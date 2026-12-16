@@ -522,9 +522,12 @@ const readyFreesTheSlot = TestLifecycle.world(
 
 let made = 0;
 
-/** A project's subnet holds a few hundred servers and the node a few hundred projects: shared. */
+/**
+ * A project's subnet holds 253 servers, never freed here, and a schedule makes up to three (`d`,
+ * `s`, the rival): a long run moves on to a new project every 25 schedules.
+ */
 const projects = new Map<number, Ids.ProjectId>();
-const PER_PROJECT = 100;
+const PER_PROJECT = 25;
 
 const projectFor = Effect.fn("projectFor")(function* (world: TestLifecycle.World, run: number) {
   const slot = Math.floor(run / PER_PROJECT);

@@ -9,6 +9,8 @@ import { as, jsonText, refused, revisionAt } from "#api/TestHttp.ts";
 import * as FakeEngine from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
 import { NodeArchitecture } from "#host/Architecture.ts";
+import { FakeHostControl } from "#host/FakeHost.ts";
+import { NodeProbe } from "#lifecycle/NodeProbe.ts";
 import { PREPARATION_STEPS } from "#storage/VolumeProvisioner.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -129,6 +131,9 @@ const reveal = (node: Node, unit: Ids.UnitId, key: string) =>
 
 const WITHOUT_PASSWORD = DATABASE.replace(/variables:\n.*\n/u, "");
 
+const IPV4_ONLY = DATABASE.replace("stopSignal: SIGINT", "stopSignal: SIGINT\n  ipv4Only: true");
+const DISABLE_IPV6 = "net.ipv6.conf.all.disable_ipv6";
+
 const GENERATED = /^POSTGRES_PASSWORD=([A-Za-z0-9]{32})$/u;
 
 const passwordOf = (env: ReadonlyArray<string>) =>
@@ -189,6 +194,52 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
         assert.include(env, "HOME=/var/lib/postgresql");
         assert.include(env, "LANG=C.UTF-8");
         assert.notInclude(env, "HOME=/root");
+      }),
+    ),
+  );
+
+  it.effect(
+    "turns IPv6 off inside a recipe server that listens on IPv4 only, and keeps it through an edit",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const host = yield* FakeHostControl;
+          yield* host.setProbe({ ipv6: { addresses: ["2001:db8::24"], defaultRoute: true } });
+          yield* (yield* NodeProbe).runSystem;
+          const node = yield* setUp();
+          const only = yield* recipeOf(node, { slug: "db", name: "Database", yaml: IPV4_ONLY });
+          const made = yield* created(node, database(node, only));
+          const plain = yield* recipeOf(node, { slug: "db2", name: "Plain", yaml: DATABASE });
+          const data = yield* volumeIn(node, node.project.id, "data2");
+          const mounts = [{ volumeId: data.id, target: "/var/lib/postgresql" }];
+          yield* created(node, database(node, plain, { name: "db2", mounts }));
+          const [first, second] = yield* serverBodies;
+          assert.strictEqual(first?.body.HostConfig.Sysctls?.[DISABLE_IPV6], "1", "IPv6 is off");
+          assert.notProperty(second?.body.HostConfig.Sysctls ?? {}, DISABLE_IPV6);
+
+          // The process sent back as the API shows it, with new limits: nothing to restart for.
+          const process = made.config?.process;
+          assert.isDefined(process);
+          const after = yield* edited(node, made.id, {
+            process: { image: process?.image, cmd: process?.cmd, user: process?.user },
+            limits: { ...made.limits, cpuMillis: made.limits.cpuMillis + 500 },
+          });
+          assert.isFalse(after.config?.pendingRestart, "the process is the same");
+          const saved =
+            yield* TestAccess.select`SELECT s.spec_json FROM unit u JOIN effective_spec s ON s.id = coalesce(u.desired_spec_id, u.applied_spec_id) WHERE u.id = ${made.id}`;
+          assert.include(String(saved[0]?.[0]), '"ipv4Only":true', "and keeps IPv6 off");
+        }),
+      ),
+  );
+
+  it.effect("leaves IPv6 alone on a network without it, where the sysctl does not exist", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const only = yield* recipeOf(node, { slug: "db", name: "Database", yaml: IPV4_ONLY });
+        yield* created(node, database(node, only));
+        const [server] = yield* serverBodies;
+        assert.notProperty(server?.body.HostConfig.Sysctls ?? {}, DISABLE_IPV6);
       }),
     ),
   );

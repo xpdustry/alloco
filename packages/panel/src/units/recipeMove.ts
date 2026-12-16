@@ -81,6 +81,7 @@ const PROCESS_PARTS: ReadonlyArray<readonly [string, string]> = [
   ["env", "environment"],
   ["console", "console"],
   ["stopSignal", "stop signal"],
+  ["ipv4Only", "IPv4-only setting"],
   ["stopGraceSeconds", "stop grace"],
 ];
 

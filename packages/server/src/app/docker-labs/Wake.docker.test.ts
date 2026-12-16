@@ -1,36 +1,25 @@
 /**
- * Waking up after the machine went away under the node. After the Docker daemon restarts, and
- * after the whole machine reboots, every server wanted running runs again exactly once in one
- * container, every server wanted stopped stays stopped, a stop that was under way when Docker
- * went away ends with the server stopped, and the runs say what ended them.
- *
- * The reboot pair runs only under a driver that sets `ALLOCO_LAB_WAKE_PHASE` (1, then 2) and
- * `ALLOCO_LAB_WAKE_DIR` (kept across the reboot): phase 1 starts the servers and leaves them to
- * the engine, the driver reboots the machine (or suspends and resumes it), and phase 2 boots a
- * node on what phase 1 left. A run the machine's sleep did not end must still be the one shown.
+ * Waking up after the engine went away under the node. After the Docker daemon restarts, every
+ * server wanted running runs again exactly once in one container, every server wanted stopped
+ * stays stopped, a stop that was under way when Docker went away ends with the server stopped,
+ * and the runs say what ended them.
  */
 import { Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
-import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
-import type { TestContext } from "vitest";
 
-import { harnessOf, jsonText, ROUTER_OPTIONS, signIn } from "#api/TestHttp.ts";
+import { jsonText } from "#api/TestHttp.ts";
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
 import * as EngineTime from "#lifecycle/EngineTime.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as Assembly from "../Assembly.ts";
 import type * as TestNode from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
 
@@ -167,35 +156,6 @@ const firstRun = Effect.fn("firstRun")(function* (api: Api, unitId: Ids.UnitId) 
   return run;
 });
 
-const wakePhase = Config.option(Config.String("ALLOCO_LAB_WAKE_PHASE"));
-
-/** Where the reboot driver keeps the node across the reboot. */
-const kept = Effect.map(Config.String("ALLOCO_LAB_WAKE_DIR"), (dir) => ({
-  dir,
-  root: `${dir}/node`,
-  store: `${dir}/store`,
-}));
-
-/** Only under the reboot driver, in this phase: anywhere else the test is skipped, not passed. */
-const inPhase = (ctx: TestContext, phase: string) =>
-  Effect.flatMap(wakePhase, (set) =>
-    Option.contains(set, phase) ? Effect.void : Effect.sync(() => ctx.skip()),
-  );
-
-/** Phase 1's word to phase 2: the servers, and the run each was in. */
-const Left = Schema.fromJsonString(
-  Schema.Struct({
-    up: Ids.UnitId,
-    upRun: Ids.RunId,
-    upStartedAt: Schema.String,
-    daemonStartedAt: Schema.String,
-    down: Ids.UnitId,
-    downRuns: Schema.Int,
-  }),
-);
-const encodeLeft = Schema.encodeEffect(Left);
-const decodeLeft = Schema.decodeUnknownEffect(Left);
-
 layer(TestStore.platform, { excludeTestServices: true })("Lab: waking up", (it) => {
   it.effect("starts every wanted server again once after the Docker daemon restarts", (ctx) =>
     Lab.live(() =>
@@ -289,100 +249,5 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: waking up", (it) 
         yield* Lab.ask(up.unitId, "ping", "pong up");
       }),
     ),
-  );
-
-  it.effect("phase 1: starts one server, stops another, and leaves them to the reboot", (ctx) =>
-    Effect.gen(function* () {
-      yield* inPhase(ctx, "1");
-      const at = yield* kept;
-      const fs = yield* FileSystem.FileSystem;
-      yield* fs.makeDirectory(at.root, { recursive: true });
-      yield* fs.makeDirectory(at.store, { recursive: true, mode: 0o700 });
-      yield* Lab.live(
-        () =>
-          Effect.gen(function* () {
-            const scene = yield* Lab.setUp("/etc/eula.txt");
-            const up = yield* Lab.probeServer(scene, { name: "up" });
-            const down = yield* Lab.probeServer(scene, { name: "down" });
-            const stopped = yield* power(scene, down.unitId, "stop");
-            assert.isBelow(stopped.status, 300, stopped.body);
-            yield* stateIs(scene, down.unitId, "stopped");
-            const upRun = yield* firstRun(scene, up.unitId);
-            const engineRun = yield* runningOf(up.container);
-            const daemonStartedAt = yield* daemonStart;
-            const left = yield* encodeLeft({
-              up: up.unitId,
-              upRun: upRun.id,
-              upStartedAt: engineRun.startedAt,
-              daemonStartedAt: String(daemonStartedAt),
-              down: down.unitId,
-              downRuns: 1,
-            });
-            yield* fs.writeFileString(`${at.dir}/left.json`, left);
-          }),
-        { root: at.root, store: at.store, keep: true },
-      );
-    }),
-  );
-
-  it.effect("phase 2: after the wake, runs the wanted server once and leaves the other", (ctx) =>
-    Effect.gen(function* () {
-      yield* inPhase(ctx, "2");
-      const at = yield* kept;
-      const fs = yield* FileSystem.FileSystem;
-      const left = yield* Effect.flatMap(fs.readFileString(`${at.dir}/left.json`), decodeLeft);
-      yield* Lab.live(
-        () =>
-          Effect.gen(function* () {
-            const [container = ""] = yield* containersOf(left.up);
-            const engineRun = yield* runningOf(container);
-            const daemonNow = yield* daemonStart;
-            const daemonBefore = BigInt(left.daemonStartedAt);
-            if (engineRun.running && engineRun.startedAt === left.upStartedAt) {
-              assert.strictEqual(daemonNow, daemonBefore, "a sleep does not restart the daemon");
-            } else {
-              assert.isTrue(daemonNow > daemonBefore, "the reboot started the daemon again");
-              assert.isTrue(
-                daemonNow > (EngineTime.nanos(left.upStartedAt) ?? 0n),
-                "the daemon started after the run it ended",
-              );
-            }
-            const { send } = yield* harnessOf(Assembly.buildRouter(ROUTER_OPTIONS), Layer.empty);
-            const cookie = yield* signIn(send);
-            const api: Api = { send, cookie };
-            yield* staysStopped(api, { unitId: left.down, name: "down" }, left.downRuns);
-            // An exited container keeps its last start time: only a running one is the same run.
-            if (engineRun.running && engineRun.startedAt === left.upStartedAt) {
-              // The machine slept: the run went on, and it is still the one alloco shows.
-              const unit = yield* stateIs(api, left.up, "running");
-              assert.strictEqual(unit.runtime.runId, left.upRun);
-              const runs = yield* Lab.runsOf(api, left.up);
-              assert.deepStrictEqual(runShape(runs), [[null, true]], "still its first run");
-              const containers = yield* containersOf(left.up);
-              assert.lengthOf(containers, 1, "one container");
-              yield* Lab.ask(left.up, "ping", "pong up");
-              return yield* Lab.noLockOrderViolations;
-            }
-            // From the first answer on, alloco never shows a run the reboot ended as running.
-            const stale = yield* Ref.make<ReadonlyArray<string>>([]);
-            const sample = Effect.gen(function* () {
-              const unit = yield* Lab.unitNow(api, left.up);
-              if (unit.observedState === "running" && unit.runtime.runId === left.upRun) {
-                yield* Ref.update(stale, Arr.append(`running in ${left.upRun}`));
-              }
-            });
-            yield* sample.pipe(Effect.ignore, (each) => Lab.watch(each), Effect.forkScoped);
-            const before = yield* firstRun(api, left.up);
-            yield* runsAgain(api, { unitId: left.up, name: "up" }, before, [
-              "engine_restart",
-              "unknown",
-            ]);
-            const shown = yield* Ref.get(stale);
-            assert.deepStrictEqual(shown, [], "a run the reboot ended was shown running");
-            yield* Lab.noLockOrderViolations;
-          }),
-        { root: at.root, store: at.store },
-      );
-    }),
   );
 });

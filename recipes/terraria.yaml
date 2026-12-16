@@ -1,31 +1,30 @@
-# A Terraria server running TShock 6 from its GitHub releases, for this node's architecture,
-# checked against the SHA-256 GitHub publishes. TShock's REST API stays off and unpublished, and
-# its setup code is only in the console. An update fetches the latest TShock 6 release, which
-# moves the world to a newer Terraria: worlds do not go back.
+# Terraria's own dedicated server, the newest version terraria.org lists. Its Linux build is for
+# amd64 only. terraria.org publishes no checksum: the download comes over HTTPS, and the zip's own
+# checksums are checked before it replaces anything. An update follows the game's newest version
+# and keeps the worlds, but a world a newer version opened does not go back.
 slug: terraria
 name: Terraria
 description: >-
-  Terraria with TShock 6. Join, then type the /setup code from the console to become its admin.
-  A join password goes in tshock/config.json, as ServerPassword.
+  Terraria's official dedicated server. Updates install the latest version. Back up your worlds
+  first. Older versions cannot open upgraded worlds. On dual-stack servers, add IPv4 bans
+  in IPv4-mapped IPv6 form (for example, ::ffff:192.0.2.1). Plain IPv4 entries no longer match.
+architectures: [amd64]
 runtime:
-  image: mcr.microsoft.com/dotnet/runtime:9.0
+  # Debian 13 with CA certificates: the server brings its own Mono.
+  image: buildpack-deps:trixie-curl
   user: { uid: 1000, gid: 1000 }
+  # Terraria ignores ip= in serverconfig.txt. Use -ip :: for both protocols or
+  # -ip 0.0.0.0 on IPv4-only networks.
   cmd:
-    - /data/server/TShock.Server
+    - /data/server/TerrariaServer.bin.x86_64
     - -config
-    - /data/serverconfig.txt
-    - -configpath
-    - /data/tshock
-    - -logpath
-    - /data/tshock/logs
-    - -crashdir
-    - /data/tshock/crashes
-    - -worldselectpath
-    - /data/worlds
+    - /config/serverconfig.txt
+    - -ip
+    - "{{ALLOCO_BIND_ADDRESS}}"
   workingDir: /data/server
   console: true
   stopGraceSeconds: 60
-  # .NET unpacks TShock into HOME, and Terraria keeps its own files there.
+  # Terraria keeps its own settings and logs under HOME.
   env: { HOME: /data }
 limits: { cpuMillis: 2000, memoryMiB: 1024 }
 ports:
@@ -34,86 +33,86 @@ volumes:
   - { name: data, target: /data, sizeGiB: 5 }
 variables:
   WORLD_SIZE:
-    description: The world's size when it is first made. 1 small, 2 medium, 3 large, which needs about 2 GiB of memory.
+    description: World size at creation. Choose 1 (small), 2 (medium) or 3 (large, about 2 GiB of memory).
     type: choice
     options: ["1", "2", "3"]
     default: "2"
   DIFFICULTY:
-    description: The world's difficulty when it is first made. 0 classic, 1 expert, 2 master, 3 journey.
+    description: Difficulty at world creation. Choose 0 (classic), 1 (expert), 2 (master) or 3 (journey).
     type: choice
     options: ["0", "1", "2", "3"]
     default: "0"
+  MAX_PLAYERS:
+    description: How many players can be on the server at once, from 1 to 255.
+    type: integer
+    min: 1
+    max: 255
+    default: "8"
+  JOIN_PASSWORD:
+    description: One-line password for joining the server. Leave blank to let anyone join.
+    secret: true
 managedFiles:
-  - target: /data/serverconfig.txt
+  # Keep the password out of the command line and the world backups. Alloco mounts
+  # this file read-only and rejects line breaks in the password.
+  - target: /config/serverconfig.txt
     templated: true
     content: |
       world=/data/worlds/world.wld
+      worldpath=/data/worlds
       autocreate={{WORLD_SIZE}}
       difficulty={{DIFFICULTY}}
       worldname={{ALLOCO_SERVER}}
       port=7777
+      maxplayers={{MAX_PLAYERS}}
+      password={{JOIN_PASSWORD}}
+      upnp=0
 readiness: { type: console, doneLine: Server started, timeoutSeconds: 900 }
 lifecycle:
   save: { command: save, doneLine: Backing up world file }
   stop: [exit]
 wipe:
   - { volume: data, path: server }
-  - { volume: data, path: .net }
 install:
-  - name: Download TShock
+  - name: Download the server
     shell:
       script: |
-        case "$(uname -m)" in
-          x86_64) arch=x64 ;;
-          aarch64) arch=arm64 ;;
-          *) echo "TShock has no build for $(uname -m)" >&2; exit 1 ;;
+        # The highest version terraria.org lists, by number. Anything else, a page in place of the
+        # list included, is said below.
+        name=$(curl -fsSL https://terraria.org/api/get/dedicated-servers-names | jq -r '
+          [.[] | select(test("^terraria-server-[0-9]+\\.zip$"))]
+          | max_by(ltrimstr("terraria-server-") | rtrimstr(".zip") | tonumber) // ""') || true
+        case "$name" in
+          terraria-server-[0-9]*.zip) ;;
+          *) echo "terraria.org lists no server download" >&2; exit 1 ;;
         esac
-        release=$(curl -fsSL -H "Accept: application/vnd.github+json" \
-          "https://api.github.com/repos/Pryaxis/TShock/releases?per_page=30" |
-          jq -er '[.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | startswith("v6.")))]
-            | first // error("no TShock 6 release")')
-        asset=$(printf '%s' "$release" | jq -er --arg arch "$arch" \
-          '[.assets[] | select(.name | endswith("-linux-" + $arch + "-Release.zip"))] | first
-            // error("no linux-" + $arch + " build")')
-        url=$(printf '%s' "$asset" | jq -er .browser_download_url)
-        sha=$(printf '%s' "$asset" | jq -er '.digest | ltrimstr("sha256:")')
-        download="$ALLOCO_SCRATCH/tshock"
+        download="$ALLOCO_SCRATCH/terraria"
+        # What an unpack cut short left, so the new download has the room.
+        rm -rf "$download/zip" "$download/server.zip.part"
         mkdir -p "$download"
-        curl -fsSL -o "$download/tshock.zip.part" "$url"
-        printf '%s  %s\n' "$sha" "$download/tshock.zip.part" | sha256sum -c -
-        mv -f "$download/tshock.zip.part" "$download/tshock.zip"
-  - name: Unpack TShock beside the old one, then swap them
+        curl -fsSL -o "$download/server.zip.part" \
+          "https://terraria.org/api/download/pc-dedicated-server/$name"
+        unzip -tq "$download/server.zip.part"
+        mv -f "$download/server.zip.part" "$download/server.zip"
+        echo "downloaded $name"
+  - name: Unpack the server beside the old one, then swap them
     shell:
       script: |
-        export LC_ALL=C
-        download="$ALLOCO_SCRATCH/tshock"
-        mkdir -p worlds tshock
+        download="$ALLOCO_SCRATCH/terraria"
+        mkdir -p worlds
         # A swap cut short leaves no server, and the old one beside: it goes back first.
         if [ ! -d server ] && [ -d "$download/old" ]; then mv "$download/old" server; fi
-        rm -rf "$download/new" "$download/old" "$download/tar"
-        mkdir -p "$download/new" "$download/tar"
-        # The zip holds one tar, which keeps the files' modes.
-        unzip -q "$download/tshock.zip" -d "$download/tar"
-        tar -xf "$download"/tar/*.tar -C "$download/new"
-        if [ ! -x "$download/new/TShock.Server" ]; then
-          echo "TShock's download has no TShock.Server to run" >&2
+        rm -rf "$download/zip" "$download/old"
+        mkdir -p "$download/zip"
+        # The zip holds a folder per system under its version: Linux is the server, the rest is not
+        # unpacked. unzip says 11 when there is no Linux folder at all, as checked below.
+        unzip -q "$download/server.zip" '*/Linux/*' -d "$download/zip" || [ $? -eq 11 ]
+        linux=$(find "$download/zip" -mindepth 2 -maxdepth 2 -type d -name Linux)
+        if [ -z "$linux" ] || [ ! -f "$linux/TerrariaServer.bin.x86_64" ]; then
+          echo "The download holds no Linux server" >&2
           exit 1
         fi
-        (cd "$download/new" && find . ! -type d) | sort > "$download/files"
-        if [ -d server ]; then
-          # What the owner added, such as plugins, goes over to the new TShock. Files the old
-          # TShock had and the new one does not stay behind: .tshock-files lists them.
-          listed=server/.tshock-files
-          [ -e "$listed" ] || listed=/dev/null
-          (cd server && find . ! -type d ! -path ./.tshock-files) | sort > "$download/had"
-          comm -23 "$download/had" "$listed" | while IFS= read -r file; do
-            if [ ! -e "$download/new/$file" ]; then
-              mkdir -p "$download/new/$(dirname "$file")"
-              cp -a "server/$file" "$download/new/$file"
-            fi
-          done
-          mv server "$download/old"
-        fi
-        mv "$download/files" "$download/new/.tshock-files"
-        mv "$download/new" server
-        rm -rf "$download"
+        chmod +x "$linux/TerrariaServer.bin.x86_64"
+        if [ -d server ]; then mv server "$download/old"; fi
+        mv "$linux" server
+        # The checked zip stays, so this step can run again after a cut here.
+        rm -rf "$download/zip" "$download/old"

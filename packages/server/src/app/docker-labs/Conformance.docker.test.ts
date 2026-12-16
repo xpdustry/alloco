@@ -42,6 +42,7 @@ const processes: TestConformance.Processes = {
   ignoreTerm: (id) => tell(id, "ignore"),
   print: (id, stream, text) => tell(id, `${stream} ${text}`),
   exhaustMemory: (id) => tell(id, "hog", true),
+  restart: (id) => Lab.docker(["restart", "--time", "1", id]).pipe(Effect.asVoid, Effect.orDie),
 };
 
 const ids = (args: ReadonlyArray<string>) =>
