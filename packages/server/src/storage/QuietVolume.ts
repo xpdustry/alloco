@@ -3,7 +3,9 @@
  *
  * Queries the engine for every running or paused container mounting a target volume (by volume
  * name or overlapping host bind). Allowed units are quiesced; any other writable mounter (external
- * container, duplicate, or unit outside the operation) blocks the step. Read-only mounters and the
+ * container, a copy under a unit's labels, or unit outside the operation) blocks the step. Only the
+ * container the store records for a unit counts as the unit: one it has not recorded yet blocks
+ * until it is, so a copy is never mistaken for the server and left writing beside a backup. Read-only mounters and the
  * node's own container never block. Re-checked on every step start so state is never stale.
  */
 import { Ids } from "@alloco/contract";
@@ -17,6 +19,7 @@ import * as Str from "effect/String";
 
 import { isStepWorker, Label, objectName } from "#engine/Labels.ts";
 import type { ContainerId, EngineShape, LiveMounter } from "#engine/Objects.ts";
+import type { Recorded } from "#engine/UnitContainer.ts";
 
 type MounterSource = Pick<EngineShape, "installation" | "listLiveMounters">;
 
@@ -67,10 +70,14 @@ const NODE_CONTAINER = Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINE
 const describe = (mounter: Mounter) =>
   `container ${mounter.name} (${mounter.containerId.slice(0, 12)})`;
 
-/** Lists live containers mounting any target by engine volume name or overlapping host bind. */
+/**
+ * Lists live containers mounting any target by engine volume name or overlapping host bind.
+ * `recorded` is each unit's recorded container (`AppliedContainers.all`).
+ */
 export const liveMounters = Effect.fn("QuietVolume.liveMounters")(function* (
   engine: MounterSource,
   targets: ReadonlyArray<Target>,
+  recorded: Recorded,
   own?: { readonly operationId: Ids.OperationId; readonly stepIdx: number },
 ) {
   if (targets.length === 0) return [];
@@ -83,7 +90,7 @@ export const liveMounters = Effect.fn("QuietVolume.liveMounters")(function* (
     return isUnitId(unit) &&
       container.labels[Label.installation] === installation &&
       container.labels[Label.kind] === "server" &&
-      container.name === objectName(installation, unit)
+      recorded.get(unit) === container.id
       ? unit
       : null;
   };
@@ -143,8 +150,9 @@ export const requireQuiet = Effect.fn("QuietVolume.requireQuiet")(function* (
   engine: MounterSource,
   targets: ReadonlyArray<Target>,
   policy: Policy,
+  recorded: Recorded,
 ) {
-  const mounters = yield* liveMounters(engine, targets, policy);
+  const mounters = yield* liveMounters(engine, targets, recorded, policy);
   const { quiesce, blockers } = judge(mounters, policy);
   yield* refuseBlockers([
     ...blockers,

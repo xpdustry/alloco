@@ -21,7 +21,8 @@ import * as TestAccess from "#access/TestAccess.ts";
 import { sha256Hex } from "#crypto/Crypto.ts";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
-import { Label } from "#engine/Labels.ts";
+import { Label, objectName } from "#engine/Labels.ts";
+import { installationTag } from "#engine/UnitContainer.ts";
 import { EventBus } from "#events/EventBus.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
@@ -276,6 +277,42 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
       const still = yield* engine.inspectContainer(duplicate);
       assert.isTrue(still.state.running, "alloco never stops what it does not own");
     }),
+  );
+
+  it.effect.each(["legacy", "readable"] as const)(
+    "never backs up beside a running copy under the server's labels and a %s name",
+    (scheme) =>
+      onNode(function* (scene, backups) {
+        const unit = yield* server(scene, "paper", "game");
+        const engine = yield* Engine;
+        const data = yield* present(scene.volume.allocation ?? undefined);
+        const own = yield* TestLifecycle.containerOf(unit);
+        // Named as alloco names this server, which Docker no longer refuses beside its own.
+        const name =
+          scheme === "legacy"
+            ? objectName(engine.installation, unit)
+            : `paper-copy.${unit}.${installationTag(engine.installation)}`;
+        const duplicate = yield* engine.createContainer({
+          name,
+          kind: "server",
+          image: IMAGE,
+          labels: { [Label.unit]: unit },
+          resources: { cpuMillis: 100, memoryBytes: 64 * MiB },
+          user: { uid: Ownership.containerUid(1000), gid: Ownership.containerGid(1000) },
+          network: { mode: "none" },
+          mounts: [{ type: "folder", source: data.directory, target: "/data" }],
+        });
+        yield* engine.startContainer(duplicate);
+        const before = (yield* workerJobs).length;
+
+        const backedUp = yield* ran(backups.backup(scene.admin, scene.volume.id));
+        assert.strictEqual(backedUp.state, "failed");
+        assert.include(backedUp.error, name);
+        assert.strictEqual((yield* workerJobs).length, before, "no worker ran beside it");
+        assert.isTrue((yield* engine.inspectContainer(duplicate)).state.running);
+        assert.strictEqual(yield* TestLifecycle.containerOf(unit), own, "the server stays its own");
+        assert.isTrue((yield* engine.inspectContainer(own)).state.running);
+      }),
   );
 
   it.effect("keeps a paused writer paused through every pass during the copy (B17)", () =>

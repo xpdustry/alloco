@@ -16,6 +16,7 @@ import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { ContainerId } from "#engine/Objects.ts";
 import { inspectUnitContainer } from "#engine/UnitContainer.ts";
@@ -28,7 +29,10 @@ import * as Rows from "#store/Rows.ts";
 
 import { UnitReconciler } from "./UnitReconciler.ts";
 
-const UnitRow = Schema.Struct({ kind: Schema.Literals(["app", "game"]) });
+const UnitRow = Schema.Struct({
+  kind: Schema.Literals(["app", "game"]),
+  container: Schema.NullOr(Schema.String),
+});
 
 type RuntimeState = "running" | "paused" | "stopped";
 
@@ -106,11 +110,14 @@ export const make = Effect.gen(function* () {
   const runtimeOf = Effect.fn("VolumeMounters.runtimeOf")(function* (unit: Ids.UnitId) {
     const row = yield* readDb.read(
       SqlClient.SqlClient.use((sql) =>
-        sql`SELECT kind FROM unit WHERE id = ${unit}`.pipe(Rows.oneOption(UnitRow)),
+        sql`SELECT kind, applied_container_id AS container FROM unit WHERE id = ${unit}`.pipe(
+          Rows.oneOption(UnitRow),
+        ),
       ),
     );
     const kind = Option.match(row, { onNone: () => "app" as const, onSome: (found) => found.kind });
-    const inspected = yield* inspectUnitContainer(engine, unit);
+    const recorded = Option.getOrNull(Option.flatMapNullishOr(row, (found) => found.container));
+    const inspected = yield* inspectUnitContainer(engine, unit, recorded);
     const container: ContainerId | null = Option.getOrNull(
       Option.map(inspected, (found) => found.id),
     );
@@ -160,7 +167,8 @@ export const make = Effect.gen(function* () {
       (target) => requirePresent(engine, target.engineVolume, target.volumeId),
       { concurrency: 1, discard: true },
     );
-    const mounters = yield* QuietVolume.liveMounters(engine, targets, context);
+    const recorded = yield* readDb.read(AppliedContainers.all);
+    const mounters = yield* QuietVolume.liveMounters(engine, targets, recorded, context);
     const { quiesce, blockers } = QuietVolume.judge(mounters, {
       ...context,
       allowed: new Set(options.allowed),
@@ -225,11 +233,17 @@ export const make = Effect.gen(function* () {
   ) {
     yield* quiet(context, targets, options);
     const done = yield* work;
-    yield* QuietVolume.requireQuiet(engine, targets, {
-      operationId: context.operationId,
-      stepIdx: context.stepIdx,
-      allowed: new Set(options.allowed),
-    });
+    const recorded = yield* readDb.read(AppliedContainers.all);
+    yield* QuietVolume.requireQuiet(
+      engine,
+      targets,
+      {
+        operationId: context.operationId,
+        stepIdx: context.stepIdx,
+        allowed: new Set(options.allowed),
+      },
+      recorded,
+    );
     return done;
   });
 

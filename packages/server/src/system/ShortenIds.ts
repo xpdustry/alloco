@@ -20,12 +20,13 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import * as ConsoleBroker from "#console/ConsoleBroker.ts";
 import * as Engine from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
 import type { ContainerSummary } from "#engine/Objects.ts";
 import { type RestartPolicy, type SelfContainer, SelfContainers } from "#engine/SelfContainers.ts";
-import { straysOf } from "#engine/UnitContainer.ts";
+import { type Recorded, straysOf } from "#engine/UnitContainer.ts";
 import { Host } from "#host/Host.ts";
 import * as GracefulStop from "#lifecycle/GracefulStop.ts";
 import * as Offline from "#store/Offline.ts";
@@ -231,10 +232,10 @@ const backUp = Effect.fn("ShortenIds.backUp")(function* (dataDir: string, dir: s
  * Refuses, naming them, a container with a server's labels under another name and one that is not
  * a server on a project network: alloco neither stops nor removes those.
  */
-const serversOf = Effect.gen(function* () {
+const serversOf = Effect.fn("ShortenIds.serversOf")(function* (recorded: Recorded) {
   const engine = yield* Engine.Engine;
   const found = yield* engine.listContainers({ [Label.kind]: "server" });
-  const strays = straysOf(engine.installation, found);
+  const strays = straysOf(engine.installation, found, recorded);
   const named = found.flatMap((server) => {
     const unit = server.labels[Label.unit] ?? "";
     return strays.includes(server) || unit === "" ? [] : [{ server, unit }];
@@ -283,7 +284,7 @@ const intend = Effect.fn("ShortenIds.intend")(function* (
  * next boot starts what ran and makes its container anew.
  */
 const quiesce = Effect.fn("ShortenIds.quiesce")(function* (
-  servers: Effect.Success<typeof serversOf>,
+  servers: Effect.Success<ReturnType<typeof serversOf>>,
 ) {
   const engine = yield* Engine.Engine;
   const broker = yield* ConsoleBroker.ConsoleBroker;
@@ -529,7 +530,10 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       Layer.provideMerge(options.engine(installation?.id ?? "")),
     ),
   );
-  if (!committed) yield* Effect.provideContext(serversOf, offline);
+  if (!committed) {
+    const recorded = yield* Offline.read(database, AppliedContainers.all);
+    yield* Effect.provideContext(serversOf(recorded), offline);
+  }
 
   yield* writeLeftover(dataDir, { policy, ids: committed ? ids : {} });
   stage = reached;
@@ -547,7 +551,8 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       yield* refuseUnfinished(dataDir);
       const store = yield* Layer.build(Recovery.offlineStore(dataDir));
       const context = Context.merge(store, offline);
-      const servers = yield* Effect.provideContext(serversOf, context);
+      const recorded = yield* Offline.read(database, AppliedContainers.all);
+      const servers = yield* Effect.provideContext(serversOf(recorded), context);
       yield* intend(servers.running).pipe(Effect.provideContext(context));
       // Record planned stops before copying the database so a restore restarts the same servers.
       const dir = env["ALLOCO_SYSTEM_BACKUPS_DIR"] ?? `${backups}/system`;
