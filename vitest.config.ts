@@ -160,7 +160,10 @@ export default defineConfig(({ mode }) => {
           extends: true,
           test: {
             name: "node",
-            env: tmpdir === undefined ? {} : { TMPDIR: tmpdir },
+            env: {
+              ALLOCO_TEST_HOST_TMPDIR: NodeOS.tmpdir(),
+              ...(tmpdir === undefined ? {} : { TMPDIR: tmpdir }),
+            },
             include: [
               "oxlint/**/*.test.ts",
               "packages/contract/src/**/*.test.ts",
