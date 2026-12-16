@@ -144,10 +144,31 @@ export function Duration({
   );
 }
 
-export function Time({ at, className }: { readonly at: string; readonly className?: string }) {
+export function Time({
+  at,
+  exact = false,
+  className,
+}: {
+  readonly at: string;
+  /** Also show the instant as written, to the millisecond, below the date in the tooltip. */
+  readonly exact?: boolean;
+  readonly className?: string;
+}) {
   const reference = useNow();
+  const date = formatAbsolute(at);
   return (
-    <Tooltip content={formatAbsolute(at)}>
+    <Tooltip
+      content={
+        exact && date !== at ? (
+          <span className="flex flex-col">
+            {date}
+            <span className="font-mono text-2xs opacity-80">{at}</span>
+          </span>
+        ) : (
+          date
+        )
+      }
+    >
       <time dateTime={at} className={cn(HOVERABLE, className)}>
         {formatRelative(at, reference)}
       </time>
