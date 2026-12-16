@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -300,6 +301,14 @@ function Workspace({
   const [needle, setNeedle] = useState("");
   const [dotted, setDotted] = useState(false);
   const [treeShown, toggleTree] = useFlag("alloco_files_tree", true);
+  const card = useRef<HTMLDivElement>(null);
+  // Hiding or showing removes the button pressed: focus its counterpart so the keyboard isn't lost.
+  const flipTree = () => {
+    flushSync(toggleTree);
+    card.current
+      ?.querySelector<HTMLElement>(`[data-explorer-toggle="${treeShown ? "show" : "hide"}"]`)
+      ?.focus();
+  };
   const pane: PaneProps = {
     unit,
     mounts,
@@ -310,13 +319,14 @@ function Workspace({
     shown: nav.shown,
     dotted,
     kept: [...roots, ...notable.view.extra],
-    back: <TreeToggle shown={treeShown} onBack={() => nav.setPaned(false)} onToggle={toggleTree} />,
+    back: <TreeToggle shown={treeShown} onBack={() => nav.setPaned(false)} onShow={flipTree} />,
     onDotted: () => setDotted((was) => !was),
     onAsk,
     onShow: nav.show,
   };
   return (
     <Card
+      ref={card}
       className={cn(
         "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
         treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
@@ -344,6 +354,7 @@ function Workspace({
           onNeedle={setNeedle}
           onDotted={setDotted}
           onFold={() => nav.setOpen(new Set())}
+          onHide={flipTree}
         />
         <Tree
           unit={unit.id}

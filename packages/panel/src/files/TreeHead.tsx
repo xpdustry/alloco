@@ -6,6 +6,7 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { countsOf, FILTERS, type Filter, type Notable } from "./notable.ts";
+import { HideExplorer } from "./TreeToggle.tsx";
 
 const FILTER_LOOKS: Readonly<
   Record<Exclude<Filter, "all">, { readonly icon: ReactNode; readonly label: string }>
@@ -61,6 +62,7 @@ export function TreeHead({
   onNeedle,
   onDotted,
   onFold,
+  onHide,
   onReturn,
 }: {
   readonly needle: string;
@@ -70,6 +72,7 @@ export function TreeHead({
   readonly onNeedle: (needle: string) => void;
   readonly onDotted: (dotted: boolean) => void;
   readonly onFold: () => void;
+  readonly onHide: () => void;
   readonly onReturn: () => void;
 }) {
   return (
@@ -127,6 +130,7 @@ export function TreeHead({
           </TooltipTrigger>
           <TooltipContent>Collapse all folders</TooltipContent>
         </Tooltip>
+        <HideExplorer onHide={onHide} />
       </div>
     </>
   );

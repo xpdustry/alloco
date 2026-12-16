@@ -158,6 +158,19 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
   await expect(page.getByRole("textbox", { name: `Contents of ${FILE}` })).toBeVisible();
   await waitUntilSettled(page);
 
+  // The explorer hides from its own header, and the file's header brings it back.
+  const finder = page.getByRole("textbox", { name: "Find a file in open folders" });
+  const hide = page.getByRole("button", { name: "Hide explorer" });
+  const reopen = page.getByRole("button", { name: "Show explorer" });
+  await expect(reopen).toHaveCount(0);
+  await hide.click();
+  await expect(finder).toBeHidden();
+  await expect(reopen).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(finder).toBeVisible();
+  await expect(hide).toBeFocused();
+  await expect(reopen).toHaveCount(0);
+
   await expect
     .poll(() => measurePath(page), { message: "930" })
     .toMatchObject({ directory: true, name: false, stacked: false });
@@ -215,5 +228,8 @@ test("stacks the file path, clears the keyboard for Find, wraps, and discards @p
   await expect
     .poll(() => measurePath(page), { message: "320" })
     .toMatchObject({ name: false, stacked: true });
+  // One pane at a time: the file's header leads back to the tree, which has nothing to hide.
+  await expect(page.getByRole("button", { name: "Hide explorer" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
   await exerciseEditor(page, 320, { checkReload: false, checkKeyboard: true });
 });
