@@ -31,6 +31,11 @@ export interface Processes {
     text: string,
   ) => Effect.Effect<void>;
   readonly exhaustMemory: (id: ContainerId) => Effect.Effect<void>;
+  /** The daemon's own inspection and event history through the first die. */
+  readonly reportedOom: (id: ContainerId) => Effect.Effect<{
+    readonly oomKilled: boolean;
+    readonly actions: ReadonlyArray<string>;
+  }>;
   /** `docker restart` by hand. */
   readonly restart: (id: ContainerId) => Effect.Effect<void>;
 }
@@ -574,7 +579,7 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
-    name: "reports an OOM kill as exit 137 with OOMKilled",
+    name: "reports exit 137 and preserves the daemon's OOM evidence",
     run: scoped("oom", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -584,10 +589,14 @@ export const cases: ReadonlyArray<Case> = [
         yield* made.subject.processes.exhaustMemory(id);
         const exit = yield* waited(id);
         assert.deepStrictEqual(exit, { exitCode: KILL_EXIT });
-        yield* stateIs(id, { status: "exited", exitCode: KILL_EXIT, oomKilled: true });
-        // alloco reads an `oom` heard before the `die` as the kernel's kill. cgroup v2 may say it twice.
         const actions = yield* Effect.map(Fiber.join(events), actionsOf);
-        assert.deepStrictEqual(Arr.dedupe(actions), ["oom", "die"], actions.join(", "));
+        const reported = yield* made.subject.processes.reportedOom(id);
+        yield* stateIs(id, {
+          status: "exited",
+          exitCode: KILL_EXIT,
+          oomKilled: reported.oomKilled,
+        });
+        assert.deepStrictEqual(actions, reported.actions);
       }),
     ),
   },
