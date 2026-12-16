@@ -680,7 +680,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
             const updates = yield* SelfUpdate;
             const containers = yield* FakeSelfContainersControl;
             const host = yield* FakeHostControl;
-            assert.deepStrictEqual(yield* updates.restartable, {
+            const support = yield* updates.restartable;
+            assert.deepStrictEqual(support, {
               supported: true,
               unsupportedReason: null,
             });
@@ -717,7 +718,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
               `create:${UPDATER_NAME}`,
               `start:${UPDATER_NAME}`,
             ]);
-            assert.isUndefined(yield* host.entry(`${DATA}/${MANIFEST_FILE}`));
+            const manifest = yield* host.entry(`${DATA}/${MANIFEST_FILE}`);
+            assert.isUndefined(manifest);
             const history =
               yield* TestAccess.select`SELECT verb FROM history_entry WHERE verb LIKE 'system.%'`;
             assert.deepStrictEqual(history, [["system.restart.started"]]);

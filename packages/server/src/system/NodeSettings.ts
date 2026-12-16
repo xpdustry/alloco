@@ -20,6 +20,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
 import * as GatewayLimits from "#gateway/Limits.ts";
+import * as LiveLevel from "#observability/LiveLevel.ts";
 import * as Logger from "#observability/Logger.ts";
 import * as Telemetry from "#observability/Telemetry.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
@@ -31,8 +32,20 @@ import { Secrets } from "#store/Secrets.ts";
 const BOUNDS = Wire.NODE_SETTINGS_BOUNDS;
 const DEFAULTS = Wire.DEFAULT_NODE_SETTINGS;
 
+const NAMES = [
+  "logLevel",
+  "keepSystemBackups",
+  "nodeName",
+  "otlpEndpoint",
+  "otlpHeaders",
+  "gatewayCpuMillis",
+  "gatewayMemoryMib",
+] as const;
+
+type Name = (typeof NAMES)[number];
+
 /** The env each setting was read from before it moved into the app. */
-export const MOVED_ENV = {
+export const MOVED_ENV: Readonly<Record<Name, string>> = {
   logLevel: "ALLOCO_LOG_LEVEL",
   keepSystemBackups: "ALLOCO_SYSTEM_BACKUPS_KEEP",
   nodeName: "ALLOCO_NODE_NAME",
@@ -40,11 +53,10 @@ export const MOVED_ENV = {
   otlpHeaders: "ALLOCO_OTLP_HEADERS",
   gatewayCpuMillis: GatewayLimits.CPU_MILLIS.variable,
   gatewayMemoryMib: GatewayLimits.MEMORY_MIB.variable,
-} as const;
-
-type Name = keyof typeof MOVED_ENV;
+};
 
 const Level = Wire.NodeLogLevel;
+const isLevel = Schema.is(Level);
 
 /** `node_settings_json`; a key a later release adds reads as its default here. */
 const Stored = Schema.Struct({
@@ -158,7 +170,7 @@ const invalid = (name: Name, problem: string) =>
 /** What `launch.json` held: each moved setting it set and could be read, and why the others not. */
 export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
   const given = Arr.filter(
-    Object.entries(MOVED_ENV) as ReadonlyArray<readonly [Name, string]>,
+    Arr.map(NAMES, (name) => [name, MOVED_ENV[name]] as const),
     ([, variable]) => (env[variable] ?? "").trim() !== "",
   );
   const stored: { -readonly [K in keyof Stored]: Stored[K] } = { ...DEFAULT_STORED };
@@ -170,7 +182,7 @@ export const importOf = (env: Readonly<Record<string, string | undefined>>) => {
       switch (name) {
         case "logLevel": {
           const level = text.toLowerCase() === "warning" ? "warn" : text.toLowerCase();
-          if (!Schema.is(Level)(level)) return "is not one of trace, debug, info, warn or error";
+          if (!isLevel(level)) return "is not one of trace, debug, info, warn or error";
           stored.logLevel = level;
           return undefined;
         }
@@ -229,18 +241,13 @@ const decodeApplied = Schema.decodeUnknownOption(Schema.fromJsonString(Applied))
 const encodeStored = Schema.encodeEffect(Schema.fromJsonString(Stored));
 const encodeApplied = Schema.encodeEffect(Schema.fromJsonString(Applied));
 
-const parseJson = (text: string): unknown => {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return {};
-  }
-};
+const parseJson = Schema.decodeUnknownOption(
+  Schema.fromJsonString(Schema.Record(Schema.String, Schema.Unknown)),
+);
 
 /** Stored settings over the defaults, so a key this release does not know or lacks never stops a boot. */
 const storedOf = (text: string | null): Stored => {
-  const parsed = text === null ? {} : parseJson(text);
-  const found = typeof parsed === "object" && parsed !== null ? parsed : {};
+  const found = text === null ? {} : Option.getOrElse(parseJson(text), () => ({}));
   return Option.getOrElse(decodeStored({ ...DEFAULT_STORED, ...found }), () => DEFAULT_STORED);
 };
 
@@ -248,8 +255,6 @@ const settingsOf = (row: typeof Row.Type): Settings => ({
   ...storedOf(row.settings),
   otlpHeaders: row.headers,
 });
-
-const KEYS: ReadonlyArray<Name> = Object.keys(MOVED_ENV) as ReadonlyArray<Name>;
 
 interface Shape {
   /** The settings that apply on restart as this boot took them on. */
@@ -303,8 +308,9 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
   const commits = yield* CommitCoordinator;
   const secrets = yield* Secrets;
   // Absent where the node's log level does not change, as in tests.
-  const level = Option.getOrElse(yield* Effect.serviceOption(Logger.LiveLevel), () =>
-    Logger.LiveLevel.of({ get: () => "Info", set: () => Effect.void }),
+  const installed = yield* Effect.serviceOption(LiveLevel.LiveLevel);
+  const level = Option.getOrElse(installed, () =>
+    LiveLevel.LiveLevel.of({ get: () => "Info", set: () => Effect.void }),
   );
   const logger = yield* Logger.Logger;
 
@@ -427,7 +433,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
               plaintext: Redacted.make(given.otlpHeaders),
             });
     const saved: Settings = { ...stored, otlpHeaders: headers };
-    const changed = Arr.filter(KEYS, (key) =>
+    const changed = Arr.filter(NAMES, (key) =>
       key === "otlpHeaders" ? given.otlpHeaders !== undefined : before[key] !== saved[key],
     );
     const json = yield* Effect.orDie(encodeStored(stored));

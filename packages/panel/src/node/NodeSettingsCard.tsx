@@ -395,7 +395,9 @@ function RestartState({ settings }: { readonly settings: Settings }) {
             ) : null}
           </Notice>
         );
-      default:
+      case "interrupted":
+      case "stalled":
+      case "timed_out":
         return (
           <Notice tone="warning">
             <p>The restart has not finished. Read the updater's log on the host.</p>

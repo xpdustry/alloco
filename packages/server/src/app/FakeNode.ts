@@ -599,7 +599,7 @@ export const layer = (options: Options) => {
     Layer.provideMerge(domainOf(options)),
     Layer.provideMerge(NodeSettings.defaults),
     Layer.provideMerge(store),
-    Layer.provide(Logger.liveKeepingLayer(LogFile.writer(logDirOf(options)).write, "Info")),
+    Layer.provide(Logger.liveKeepingLayer(LogFile.writer(logDirOf(options)).write)),
     Layer.provideMerge(NodeFileSystem.layer),
     Layer.provideMerge(NodePath.layer),
     Layer.provide(

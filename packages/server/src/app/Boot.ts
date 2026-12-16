@@ -46,6 +46,7 @@ import * as DockerBridges from "#host/DockerBridges.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import * as LogFile from "#host/LogFile.ts";
+import * as LiveLevel from "#observability/LiveLevel.ts";
 import * as Logger from "#observability/Logger.ts";
 import * as Telemetry from "#observability/Telemetry.ts";
 import * as Commit from "#store/Commit.ts";
@@ -388,7 +389,7 @@ const NodeSelf = Layer.unwrap(
 /** Logs at `info` until the node settings open and set their level, which then changes live. */
 const NodeLog = Layer.unwrap(
   Effect.map(DataDir, (dataDir) =>
-    Logger.liveKeepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write, "Info"),
+    Logger.liveKeepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write),
   ),
 );
 
@@ -396,7 +397,7 @@ const NodeLog = Layer.unwrap(
 const Exporter = Layer.unwrap(
   Effect.gen(function* () {
     const settings = yield* NodeSettings.NodeSettings;
-    const level = yield* Logger.LiveLevel;
+    const level = yield* LiveLevel.LiveLevel;
     const endpoint = settings.boot.otlpEndpoint;
     if (endpoint === null) return Layer.empty;
     const headers = yield* settings.bootHeaders;

@@ -7,6 +7,7 @@ import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 
+import * as LiveLevel from "./LiveLevel.ts";
 import * as Logger from "./Logger.ts";
 import { json } from "./Logger.ts";
 
@@ -131,5 +132,30 @@ it.effect("parses ALLOCO_LOG_LEVEL with Info default and rejects invalid values"
       ),
     );
     assert.strictEqual(bad._tag, "Failure");
+  }),
+);
+
+it.effect("keeps lines at the level the node settings set last, changed while it runs", () =>
+  Effect.gen(function* () {
+    const kept: Array<string> = [];
+    const logs = Effect.gen(function* () {
+      const level = yield* LiveLevel.LiveLevel;
+      yield* Effect.logDebug("quiet.debug");
+      yield* Effect.logInfo("loud.info");
+      yield* level.set("Debug");
+      yield* Effect.logDebug("now.debug");
+      yield* level.set("Error");
+      yield* Effect.logWarning("quiet.warn");
+      yield* Effect.logError("loud.error");
+    });
+    yield* logs.pipe(
+      Effect.provide(Logger.liveKeepingLayer((line) => kept.push(line))),
+      Effect.provideService(Console.Console, { ...globalThis.console, log: () => {} }),
+    );
+    const messages = yield* Effect.forEach(kept, (line) => decodeLine(line), { concurrency: 1 });
+    assert.deepStrictEqual(
+      messages.map((line) => line.message),
+      ["loud.info", "now.debug", "loud.error"],
+    );
   }),
 );

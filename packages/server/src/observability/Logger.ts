@@ -6,12 +6,14 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as EffectLogger from "effect/Logger";
-import * as LogLevel from "effect/LogLevel";
+import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
 import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
+
+import * as LiveLevel from "./LiveLevel.ts";
 
 type FieldValue = string | number | boolean | null | Redacted.Redacted<unknown>;
 type Fields = Readonly<Record<string, FieldValue>>;
@@ -123,62 +125,19 @@ export const keepingLayer = (keep: (line: string, at: number) => void) => {
   return Layer.merge(service, EffectLogger.layer([json, kept]));
 };
 
-/**
- * The node's minimum log level, which changes while it runs. Effect checks `MinimumLogLevel` once
- * per fiber, so the live layer lets every line through there and its loggers read this instead.
- */
-export class LiveLevel extends Context.Service<
-  LiveLevel,
-  {
-    readonly get: () => LogLevel.LogLevel;
-    readonly set: (level: LogLevel.LogLevel) => Effect.Effect<void>;
-  }
->()("alloco/observability/LiveLevel") {}
-
-/** `logger`, dropping every line less severe than `level()` reads at the time. */
-export const gated = <Message, Output>(
-  logger: EffectLogger.Logger<Message, Output>,
-  level: () => LogLevel.LogLevel,
-) =>
-  EffectLogger.make<Message, Output | undefined>((options) =>
-    LogLevel.isGreaterThanOrEqualTo(options.logLevel, level()) ? logger.log(options) : undefined,
-  );
-
-/** Gates every logger already installed, such as an exporter's, by `level()`. */
-export const gateAll = (level: () => LogLevel.LogLevel) =>
-  Layer.effect(
-    EffectLogger.CurrentLoggers,
-    Effect.map(Effect.service(EffectLogger.CurrentLoggers), (loggers) => {
-      const all: ReadonlySet<EffectLogger.Logger<unknown, unknown>> = new Set(
-        Arr.map([...loggers], (logger) => gated(logger, level)),
-      );
-      return all;
-    }),
-  );
-
-/** `keepingLayer`, at a minimum level `LiveLevel` changes while the node runs. */
-export const liveKeepingLayer = (
-  keep: (line: string, at: number) => void,
-  initial: LogLevel.LogLevel,
-) =>
+/** `keepingLayer`, at the minimum level `LiveLevel` changes while the node runs. */
+export const liveKeepingLayer = (keep: (line: string, at: number) => void) =>
   Layer.unwrap(
-    Effect.sync(() => {
-      let current = initial;
-      const level = LiveLevel.of({
-        get: () => current,
-        set: (next) =>
-          Effect.sync(() => {
-            current = next;
-          }),
-      });
+    LiveLevel.LiveLevel.use((level) => {
       const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
-      return Layer.mergeAll(
-        service,
-        EffectLogger.layer([gated(json, level.get), gated(kept, level.get)]),
-        Layer.succeed(LiveLevel, level),
-        Layer.succeed(References.MinimumLogLevel, "Trace"),
+      return Effect.succeed(
+        Layer.mergeAll(
+          service,
+          EffectLogger.layer([LiveLevel.gated(json, level.get), LiveLevel.gated(kept, level.get)]),
+          Layer.succeed(References.MinimumLogLevel, "Trace"),
+        ),
       );
     }),
-  );
+  ).pipe(Layer.provideMerge(LiveLevel.layer));
 
 export const silent = Layer.succeed(Logger, Logger.of({ emit: () => Effect.void }));

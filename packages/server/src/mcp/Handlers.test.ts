@@ -183,6 +183,8 @@ const over = (
   return { sent, handle, refused };
 };
 
+const textOf = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+
 const decodeWaited = Schema.decodeUnknownEffect(
   Schema.Struct({
     result: Schema.Unknown,
@@ -1724,17 +1726,19 @@ describe("mcp/Handlers", () => {
           "PATCH /v1/system/settings": [200, saved],
           "POST /v1/system/restart": [202, { restartId: "r1", containerId: "c1" }],
         });
-        assert.deepStrictEqual(yield* node.handle("alloco_system_settings_get", {}), [SETTINGS]);
+        const read = yield* node.handle("alloco_system_settings_get", {});
+        assert.deepStrictEqual(read, [SETTINGS]);
         const changed = yield* node.handle("alloco_system_settings_set", {
           revision: 2,
           otlpHeaders: `Authorization=Bearer ${secret}`,
           gatewayMemoryMib: 2048,
         });
-        const [answer] = yield* Effect.forEach(changed, decodeWaited);
-        assert.deepStrictEqual(answer?.result, saved);
-        assert.include(answer?.next, "otlpHeaders, gatewayMemoryMib apply on restart");
-        assert.include(answer?.next, "alloco_system_restart");
-        assert.notInclude(JSON.stringify(changed), secret);
+        const answer = yield* decodeWaited(changed[0]);
+        assert.deepStrictEqual(answer.result, saved);
+        assert.include(answer.next, "otlpHeaders, gatewayMemoryMib apply on restart");
+        assert.include(answer.next, "alloco_system_restart");
+        const changedText = yield* textOf(changed);
+        assert.notInclude(changedText, secret);
         assert.deepStrictEqual(node.sent.at(-1)?.body, {
           revision: 2,
           otlpHeaders: `Authorization=Bearer ${secret}`,
@@ -1746,9 +1750,9 @@ describe("mcp/Handlers", () => {
         assert.isTrue(Exit.isFailure(decode({ revision: 2, gatewayMemoryMib: 64 })));
         assert.isTrue(Exit.isFailure(decode({ revision: 2, logLevel: "loud" })));
         const restarted = yield* node.handle("alloco_system_restart", {});
-        const [restart] = yield* Effect.forEach(restarted, decodeWaited);
-        assert.deepStrictEqual(restart?.result, { restartId: "r1", containerId: "c1" });
-        assert.include(restart?.next, "alloco_system_settings_get");
+        const restart = yield* decodeWaited(restarted[0]);
+        assert.deepStrictEqual(restart.result, { restartId: "r1", containerId: "c1" });
+        assert.include(restart.next, "alloco_system_settings_get");
       }),
     );
 
@@ -1784,11 +1788,13 @@ describe("mcp/Handlers", () => {
           otlpHeaders: secret,
         });
         assert.strictEqual(refused.status, 422);
-        assert.notInclude(JSON.stringify(refused), secret);
+        const refusedText = yield* textOf(refused);
+        assert.notInclude(refusedText, secret);
         assert.deepInclude(refused.problem, { pointer: "/otlpHeaders" });
         const unmanaged = yield* node.refused("alloco_system_restart", {});
         assert.strictEqual(unmanaged.status, 409);
-        assert.include(JSON.stringify(unmanaged.problem), "cannot restart itself");
+        const unmanagedText = yield* textOf(unmanaged.problem);
+        assert.include(unmanagedText, "cannot restart itself");
       }),
     );
 

@@ -5,8 +5,10 @@ import * as Layer from "effect/Layer";
 import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as LiveLevel from "#observability/LiveLevel.ts";
 import * as Logger from "#observability/Logger.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -28,8 +30,14 @@ const LAUNCH_ENV = {
   ALLOCO_GATEWAY_MEMORY_MIB: "2048",
 };
 
+interface Logged {
+  readonly event: string;
+  readonly fields: Readonly<Record<string, unknown>>;
+  readonly level: string | undefined;
+}
+
 interface Seen {
-  readonly lines: Array<string>;
+  readonly lines: Array<Logged>;
   readonly levels: Array<LogLevel.LogLevel>;
 }
 
@@ -43,15 +51,15 @@ const opened = (directory: string, options: NodeSettings.Options, seen: Seen) =>
         Logger.Logger.of({
           emit: (event, fields, level) =>
             Effect.sync(() => {
-              seen.lines.push(JSON.stringify({ event, fields, level }));
+              seen.lines.push({ event, fields, level });
             }),
         }),
       ),
     ),
     Layer.provideMerge(
       Layer.succeed(
-        Logger.LiveLevel,
-        Logger.LiveLevel.of({
+        LiveLevel.LiveLevel,
+        LiveLevel.LiveLevel.of({
           get: () => seen.levels.at(-1) ?? "Info",
           set: (level) =>
             Effect.sync(() => {
@@ -68,18 +76,21 @@ const boot = (directory: string, options: NodeSettings.Options, seen: Seen = fre
   TestStore.boot(opened(directory, options, seen));
 
 /** Saves `edit` in a commit of its own, applying its live part once it lands. */
-const save = (edit: Omit<System.NodeSettingsUpdate, "revision">) =>
-  Effect.gen(function* () {
-    const settings = yield* NodeSettings.NodeSettings;
-    const commits = yield* CommitCoordinator;
-    const { revision } = yield* ReadDb.use((db) => db.read(settings.read));
-    return yield* commits.commit(
-      Effect.map(settings.write({ ...edit, revision }, 1), (saved) => ({
-        result: saved,
-        hotUpdates: saved.hotUpdates,
-      })),
-    );
-  });
+const save = Effect.fn("NodeSettingsTest.save")(function* (
+  edit: Omit<System.NodeSettingsUpdate, "revision">,
+) {
+  const settings = yield* NodeSettings.NodeSettings;
+  const commits = yield* CommitCoordinator;
+  const { revision } = yield* ReadDb.use((db) => db.read(settings.read));
+  return yield* commits.commit(
+    Effect.map(settings.write({ ...edit, revision }, 1), (saved) => ({
+      result: saved,
+      hotUpdates: saved.hotUpdates,
+    })),
+  );
+});
+
+const textOf = Schema.encodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 
 const columns = ReadDb.use((db) =>
   db.read(
@@ -163,8 +174,10 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           gatewayMemoryMib: 2048,
         });
         assert.isNotNull(settings.boot.otlpHeaders);
-        assert.strictEqual(yield* settings.keepSystemBackups, 30);
-        assert.strictEqual(yield* settings.nodeName, "eu-1");
+        const kept = yield* settings.keepSystemBackups;
+        assert.strictEqual(kept, 30);
+        const named = yield* settings.nodeName;
+        assert.strictEqual(named, "eu-1");
         const opened = yield* secrets.decryptVersion(settings.boot.otlpHeaders ?? "scv_none");
         assert.strictEqual(Redacted.value(opened), LAUNCH_ENV.ALLOCO_OTLP_HEADERS);
         const headers = yield* settings.bootHeaders;
@@ -172,7 +185,8 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           Option.map(headers, Redacted.value),
           Option.some({ Authorization: `Bearer ${SECRET}` }),
         );
-        const stored = JSON.stringify(yield* columns);
+        const found = yield* columns;
+        const stored = yield* textOf(found);
         assert.include(stored, "otel.example");
         assert.notInclude(stored, SECRET);
         const view = yield* ReadDb.use((db) => db.read(settings.read));
@@ -188,21 +202,24 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           pendingRestart: [],
           revision: 1,
         });
-        assert.notInclude(JSON.stringify(view), SECRET);
+        const viewText = yield* textOf(view);
+        assert.notInclude(viewText, SECRET);
       }).pipe(boot(directory, { env: LAUNCH_ENV, hostName: "host-1" }, first));
       assert.deepStrictEqual(first.levels, ["Debug"]);
       assert.strictEqual(first.lines.length, 1);
-      const warned = JSON.parse(first.lines[0] ?? "{}");
+      const [warned] = first.lines;
       assert.deepInclude(warned, { event: "node.settings.env_ignored", level: "warn" });
-      assert.strictEqual(warned.fields.remove, Object.keys(LAUNCH_ENV).join(", "));
-      assert.notInclude(first.lines.join(), SECRET);
-      assert.notInclude(first.lines.join(), "otel.example");
+      assert.strictEqual(warned?.fields["remove"], Object.keys(LAUNCH_ENV).join(", "));
+      const logged = yield* textOf(first.lines);
+      assert.notInclude(logged, SECRET);
+      assert.notInclude(logged, "otel.example");
 
       // An edited launch.json no longer counts: the settings live in the app now.
       const second = fresh();
       yield* Effect.gen(function* () {
         const settings = yield* NodeSettings.NodeSettings;
-        assert.strictEqual(yield* settings.keepSystemBackups, 30);
+        const stillKept = yield* settings.keepSystemBackups;
+        assert.strictEqual(stillKept, 30);
         assert.strictEqual(settings.boot.gatewayCpuMillis, 4000);
       }).pipe(
         boot(
@@ -219,7 +236,7 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
         ),
       );
       assert.strictEqual(second.lines.length, 1);
-      assert.include(second.lines[0], "node.settings.env_ignored");
+      assert.strictEqual(second.lines[0]?.event, "node.settings.env_ignored");
 
       // Without them, a boot says nothing of them.
       const third = fresh();
@@ -240,9 +257,12 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
           gatewayCpuMillis: System.DEFAULT_NODE_SETTINGS.gatewayCpuMillis,
           gatewayMemoryMib: System.DEFAULT_NODE_SETTINGS.gatewayMemoryMib,
         });
-        assert.strictEqual(yield* settings.keepSystemBackups, 7);
-        assert.strictEqual(yield* settings.nodeName, "host-1");
-        assert.isTrue(Option.isNone(yield* settings.bootHeaders));
+        const kept = yield* settings.keepSystemBackups;
+        assert.strictEqual(kept, 7);
+        const named = yield* settings.nodeName;
+        assert.strictEqual(named, "host-1");
+        const none = yield* settings.bootHeaders;
+        assert.isTrue(Option.isNone(none));
       }).pipe(boot(directory, { env: {}, hostName: "host-1" }, seen));
       assert.deepStrictEqual(seen.lines, []);
       assert.deepStrictEqual(seen.levels, ["Info"]);
@@ -271,14 +291,18 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
         ]);
         assert.deepStrictEqual(saved.result.pendingRestart, ["otlpHeaders", "gatewayMemoryMib"]);
         assert.isTrue(saved.result.hasOtlpHeaders);
-        assert.notInclude(JSON.stringify(saved.result), SECRET);
-        assert.strictEqual(yield* settings.keepSystemBackups, 3);
-        assert.strictEqual(yield* settings.nodeName, "edge");
+        const savedText = yield* textOf(saved.result);
+        assert.notInclude(savedText, SECRET);
+        const kept = yield* settings.keepSystemBackups;
+        assert.strictEqual(kept, 3);
+        const named = yield* settings.nodeName;
+        assert.strictEqual(named, "edge");
         assert.strictEqual(settings.boot.gatewayMemoryMib, 1024);
         const back = yield* save({ nodeName: null, gatewayMemoryMib: 1024, otlpHeaders: null });
         assert.deepStrictEqual(back.result.pendingRestart, []);
         assert.isFalse(back.result.hasOtlpHeaders);
-        assert.strictEqual(yield* settings.nodeName, "host-1");
+        const hostNamed = yield* settings.nodeName;
+        assert.strictEqual(hostNamed, "host-1");
         yield* save({ gatewayMemoryMib: 4096 });
       }).pipe(boot(directory, { env: {}, hostName: "host-1" }, seen));
       assert.deepStrictEqual(seen.levels, ["Info", "Warn", "Warn", "Warn"]);
@@ -365,7 +389,8 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
             pointer,
             detail,
           });
-          assert.notInclude(JSON.stringify(error), SECRET);
+          const errorText = yield* textOf(error);
+          assert.notInclude(errorText, SECRET);
         }
         const settings = yield* NodeSettings.NodeSettings;
         const commits = yield* CommitCoordinator;

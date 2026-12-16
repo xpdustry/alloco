@@ -13,7 +13,7 @@ import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
-import * as Logger from "./Logger.ts";
+import * as LiveLevel from "./LiveLevel.ts";
 
 export type Headers = Readonly<Record<string, string>>;
 
@@ -107,5 +107,5 @@ export const layer = (
   );
   return options.level === undefined
     ? exporter
-    : Logger.gateAll(options.level).pipe(Layer.provideMerge(exporter));
+    : LiveLevel.gateAll(options.level).pipe(Layer.provideMerge(exporter));
 };

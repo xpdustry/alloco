@@ -235,7 +235,8 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         "gatewayMemoryMib",
       ]);
       const again = yield* send.get("/v1/system/settings", cookie);
-      assert.notInclude(JSON.stringify(again.json), secret);
+      const againText = yield* encodeJson(again.json);
+      assert.notInclude(againText, secret);
 
       // Leaving the headers out keeps them; null removes them.
       const kept = yield* update({ revision: 2, keepSystemBackups: 30 }).pipe(
@@ -254,7 +255,8 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         const problem = yield* refused(Effect.succeed(sent), 422);
         assert.strictEqual(problem.code, "invalid_node_settings");
         assert.deepInclude(sent.json, { pointer });
-        assert.notInclude(JSON.stringify(sent.json), secret);
+        const sentText = yield* encodeJson(sent.json);
+        assert.notInclude(sentText, secret);
       }
       for (const out of [
         { gatewayCpuMillis: 99 },
@@ -272,7 +274,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       assert.deepStrictEqual(removed.pendingRestart, ["otlpEndpoint", "gatewayMemoryMib"]);
 
       const history = yield* send.get("/v1/history?scope=node&limit=20", cookie);
-      const changes = JSON.stringify(history.json);
+      const changes = yield* encodeJson(history.json);
       assert.include(changes, "system.settings.changed");
       assert.include(changes, "otlpHeaders");
       assert.notInclude(changes, secret);

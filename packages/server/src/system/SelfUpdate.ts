@@ -181,22 +181,21 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     UpdaterUnavailable.make({ detail: `Docker refused: ${error.message}`, cause: error });
 
   /** `launch.json`, or why this node cannot update or restart itself. */
-  const launchFor = (verb: Verb) =>
-    Effect.gen(function* () {
-      if (dataDir === undefined) return unmanaged(verb);
-      const found = yield* host.readFile(dataDir, LAUNCH_FILE, { maxBytes: MAX_LAUNCH_BYTES }).pipe(
-        Effect.map(Option.map((read) => new TextDecoder().decode(read.content))),
-        Effect.orElseSucceed(() => Option.some("")),
-      );
-      if (Option.isNone(found)) return unmanaged(verb);
-      const settings = yield* decodeSettings(found.value).pipe(Effect.option);
-      if (Option.isNone(settings)) {
-        return `launch.json is unreadable, so this node cannot ${verb} itself.`;
-      }
-      const mounts = updaterMounts(settings.value);
-      if (typeof mounts === "string") return `${mounts}, so this node cannot ${verb} itself.`;
-      return settings.value;
-    });
+  const launchFor = Effect.fn("SelfUpdate.launch")(function* (verb: Verb) {
+    if (dataDir === undefined) return unmanaged(verb);
+    const found = yield* host.readFile(dataDir, LAUNCH_FILE, { maxBytes: MAX_LAUNCH_BYTES }).pipe(
+      Effect.map(Option.map((read) => new TextDecoder().decode(read.content))),
+      Effect.orElseSucceed(() => Option.some("")),
+    );
+    if (Option.isNone(found)) return unmanaged(verb);
+    const settings = yield* decodeSettings(found.value).pipe(Effect.option);
+    if (Option.isNone(settings)) {
+      return `launch.json is unreadable, so this node cannot ${verb} itself.`;
+    }
+    const mounts = updaterMounts(settings.value);
+    if (typeof mounts === "string") return `${mounts}, so this node cannot ${verb} itself.`;
+    return settings.value;
+  });
   const launch = launchFor("update");
 
   const updater = containers.inspect(UPDATER_NAME).pipe(Effect.mapError(engineDown));
