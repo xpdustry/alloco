@@ -187,4 +187,30 @@ describe("a media file", () => {
     expect(document.querySelector("img")).not.toBeNull();
     await unmount();
   });
+
+  it("keeps an SVG's unsaved edits within reach when the file outgrew the editor", async () => {
+    const read = serve();
+    const { keptFamily, keyOf } = await import("../api/kept.ts");
+    const { sessionDrafts } = await import("../drafts/sessionDraft.ts");
+    const mine = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>\n';
+    sessionDrafts(keptFamily).write(keyOf("usr_1", "unt_1", "/data/logo.svg"), {
+      base: { file: { kind: "text", text: SVG, bom: false, eol: "\n" }, version: '"1"' },
+      text: mine,
+    });
+    const { unmount } = await render("/data/logo.svg", 3 * Bytes.MiB);
+    // Too large to read as text now: the draft is all there is to recover, never the disk's.
+    expect(read).toEqual([]);
+    expect(document.querySelector("img")).toBeNull();
+    expect(document.querySelector(".cm-content")?.textContent).toContain('<circle r="1"/>');
+    expect(document.body.textContent).toContain("This file changed on disk.");
+    expect(named("button", "Copy text")).toBeDefined();
+    expect(named("button", "Save as…")).toBeDefined();
+    expect(named("button", "Discard")).toBeDefined();
+
+    await press(named("button", "Discard"));
+    await press(named("button", "Discard changes"));
+    expect(document.querySelector("img")).not.toBeNull();
+    expect(read).toEqual([]);
+    await unmount();
+  });
 });

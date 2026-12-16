@@ -95,6 +95,14 @@ export const keptOf = (read: FileRead, draft: EditorDraft | null) => {
   return draft === null ? null : { latest: draft.base, unshown: { version: read.version } };
 };
 
+/**
+ * A file that grew past the editor since its draft was made: the draft is the only copy left to
+ * recover. Its version unread, as for any file no longer text, saving over it is an explicit
+ * overwrite.
+ */
+const strandedOf = (draft: EditorDraft | null) =>
+  draft === null ? null : { latest: draft.base, unshown: { version: "*" } };
+
 function Notice({
   children,
   actions,
@@ -686,11 +694,12 @@ const sourceEntries = ({
 
 /**
  * Whether the file shows as itself (an image, video or audio file) or as text. An SVG small enough
- * to edit is both: it opens on its source only when asked, or with edits still unsaved.
+ * to edit is both: it opens on its source only when asked, or with edits still unsaved, even once
+ * the file outgrew the editor.
  */
 const useShown = (path: string, editable: boolean, dirty: boolean) => {
   const media = Media.of(path);
-  const svg = media?.contentType === "image/svg+xml" && editable;
+  const svg = media?.contentType === "image/svg+xml" && (editable || dirty);
   const [source, setSource] = useState(dirty);
   return {
     /** What the file shows as, when it shows as itself. */
@@ -766,7 +775,13 @@ export function FileEditor({
   const previewing = preview !== undefined;
   const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable && !previewing });
   const loaded = content.data;
-  const kept = !editable || previewing || loaded === undefined ? null : keptOf(loaded, draft);
+  const kept = previewing
+    ? null
+    : editable
+      ? loaded === undefined
+        ? null
+        : keptOf(loaded, draft)
+      : strandedOf(draft);
   const code = useCodeView();
   const [savingAs, setSavingAs] = useState(false);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
