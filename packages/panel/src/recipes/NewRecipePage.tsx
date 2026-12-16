@@ -77,7 +77,7 @@ function NewRecipe({ start }: { readonly start: Start }) {
     base: "",
     draft,
     onDraft: (next) => {
-      // A refusal was about the text sent then, not this one.
+      // Clear errors from the previous draft.
       create.reset();
       setDraft(next);
     },
@@ -94,7 +94,7 @@ function NewRecipe({ start }: { readonly start: Start }) {
     pending: create.isPending,
     error: create.error,
     blocked: gate.allowed ? null : gate.reason,
-    description: "It joins the recipes, ready to deploy where organisations allow it.",
+    description: "Organisations can create servers from this recipe if their policy allows it.",
     copied: start.copied,
     note: start.note,
     save: () => {

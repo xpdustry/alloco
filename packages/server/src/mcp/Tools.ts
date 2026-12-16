@@ -44,7 +44,7 @@ const changed = <S extends Schema.Top>(result: S) =>
   Schema.Struct({ result, next: Schema.optionalKey(Schema.String) });
 
 const WaitMs = Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: WAIT_MS.max })).annotate({
-  description: `Milliseconds to wait for the operation to end (default ${WAIT_MS.default}, at most ${WAIT_MS.max}, 0 not at all). Running out is no error: the answer holds the operation as it is then.`,
+  description: `How long to wait in milliseconds (default ${WAIT_MS.default}, max ${WAIT_MS.max}, 0 to return immediately). Timing out does not cancel the operation.`,
 });
 
 /** Parameters of a change that runs as an operation. */
@@ -57,7 +57,7 @@ const started = <S extends Schema.Top>(result: S) =>
     operation: Schema.optionalKey(Runtime.Operation),
   });
 
-const WAITS = "Waits up to `waitMs` for the operation and returns it as `operation`.";
+const WAITS = "Waits up to `waitMs`. Returns the last observed `operation` if available.";
 
 const Refused = Schema.Struct({
   status: Schema.Int,
@@ -115,21 +115,20 @@ const UnitParams = { unitId: UnitId };
 const PlaceParams = {
   orgId: Schema.optionalKey(
     OrgId.annotate({
-      description: "Only this organisation's, its projects' and units' (like org_k7m4t9).",
+      description: "Include this organisation, its projects and their servers (e.g. org_k7m4t9).",
     }),
   ),
   projectId: Schema.optionalKey(
-    ProjectId.annotate({ description: "Only this project's and its units' (like prj_k7m4t9)." }),
+    ProjectId.annotate({ description: "Include this project and its servers (e.g. prj_k7m4t9)." }),
   ),
   unitId: Schema.optionalKey(UnitId),
   node: Schema.optionalKey(
     Schema.Literal(true).annotate({
-      description:
-        "Only what belongs to no organisation. Lists only for a caller holding Node read on the node: for any other it is empty, not refused.",
+      description: "Only node-level entries. Without Node read the list is empty.",
     }),
   ),
 };
-const AT_MOST_ONE_PLACE = "At most one of `orgId`, `projectId`, `unitId` or `node`";
+const AT_MOST_ONE_PLACE = "Pass at most one of `orgId`, `projectId`, `unitId` or `node: true`";
 
 const OverviewUnit = Schema.Struct({
   id: Ids.UnitId,
@@ -237,18 +236,18 @@ const ManagedFilesEdit = Schema.Union([
   }),
 ]).annotate({
   description:
-    "`create` adds a managed file at an absolute, normalized `target` (default `executable`: false, `templated`: false; refused `managed_file_conflict` if taken by another managed file, a key patch, a reserved volume name, or another unit in a shared volume). `update` changes `content`, `executable`, and/or `templated` of `fileId` (send at least one; fields left out stay; `target` cannot be changed) with the `revision` you read. `delete` stops managing `fileId` with the `revision` you read (if its rendered file in a volume held a secret, alloco redacts it in place; a plain or never-rendered volume file stays on disk; a bind-mounted file outside volumes is unmounted on the next container replacement).",
+    "`create` needs an absolute, normalised `target`. Both `executable` and `templated` default to false. A conflict with another managed file, key patch, reserved volume name or server sharing the volume returns `managed_file_conflict`. For `update` and `delete`, send `fileId` and the last `revision` you read. Update at least one of `content`, `executable` or `templated`. The target is fixed. Deleting the definition leaves plain files in place and redacts files containing rendered secrets. Bind mounts outside volumes disappear when the container is replaced.",
 });
 
 const READINESS =
-  '`process.readiness` says when a run counts as ready: `{"type":"running"}` (default: its container runs), `tcp` (`port` accepts a connection), `http` (a GET of `path` on `port` answers `expectedStatus`, else any 2xx or 3xx), `docker` (the image\'s HEALTHCHECK is healthy) or `console` (an output line holds `doneLine`), with optional `timeoutSeconds` (5-3600) and, for tcp and http, `intervalSeconds` and `probeTimeoutSeconds`. It applies from the next start. Units listed in another\'s `startsAfter` wait for it to be ready, not merely running: after its `timeoutSeconds` (default the node\'s start settings, see alloco_system_starts_get) they start anyway and an alert says so.';
+  '`process.readiness` applies on the next start. Use `{"type":"running"}` (default), `tcp` (connect to `port`), `http` (GET `path` on `port` returns `expectedStatus`, or any 2xx/3xx if omitted), `docker` (healthy HEALTHCHECK) or `console` (output contains `doneLine`). All checks except `running` accept `timeoutSeconds` (5-3600, defaults from alloco_system_starts_get). TCP and HTTP also accept `intervalSeconds` and `probeTimeoutSeconds`. A server waits for each dependency in its `startsAfter` list to be ready. If a dependency times out, the server starts anyway and alloco raises an alert.';
 
 const VariableScope = {
   projectId: Schema.optionalKey(
-    ProjectId.annotate({ description: "Project ID (like prj_k7m4t9): its shared variables." }),
+    ProjectId.annotate({ description: "Shared variables for this project (e.g. prj_k7m4t9)." }),
   ),
   unitId: Schema.optionalKey(
-    UnitId.annotate({ description: "Unit ID (like unt_k7m4t9): its own." }),
+    UnitId.annotate({ description: "Variables set on this server (e.g. unt_k7m4t9)." }),
   ),
 };
 
@@ -273,7 +272,7 @@ const DomainsEdit = Schema.Union([
   op("release", { domainId: DomainId }),
 ]).annotate({
   description:
-    "`claim` attaches a hostname to a unit port; `update` changes its DNS integration, origin lock, managed DNS settings, or routing (fields left out stay); `redirect` (`{ to, status, preservePath }`) makes an `http` domain answer every request with a redirect (apex to www, old name to new), and `routes` (`[{ path: \"/api/*\", portId, stripPrefix }]`, replaced whole, `[]` clears) sends path prefixes to other HTTP ports of the organisation, longest prefix first, the rest staying on the domain's own port; a refused field is named by the problem's `pointer`; `retry` checks the domain's DNS and ownership now (a check that still fails answers normally: read `lastCheck`) and re-syncs its Cloudflare DNS records; `verify` marks the claim verified without proof (needs Node full on the node); `release` removes it. HTTP ports create `http` domains routed over HTTPS (with optional Cloudflare `provisionDns` and `proxied`); published TCP/UDP ports create `direct` domains (`hostname:hostPort`) with DNS-only A/AAAA records managed through a required Cloudflare `dnsIntegrationId` (`originLock`, `proxied`, and `provisionDns: false` are rejected, and `update` only switches integrations).",
+    "`claim` attaches a hostname to a unit port; `update` changes its DNS integration, origin lock, managed DNS settings or routing. Omitted fields stay unchanged. Set `primary: true` on a non-wildcard HTTP domain to use it for `ALLOCO_DOMAIN` and `ALLOCO_URL` on the next start. `redirect` (`{ to, status, preservePath }`) makes an `http` domain answer every request with a redirect (apex to www, old name to new), and `routes` (`[{ path: \"/api/*\", portId, stripPrefix }]`, replaced whole, `[]` clears) sends path prefixes to other HTTP ports of the organisation, longest prefix first, the rest staying on the domain's own port; a refused field is named by the problem's `pointer`; `retry` checks the domain's DNS and ownership now (a check that still fails answers normally: read `lastCheck`) and re-syncs its Cloudflare DNS records; `verify` marks the claim verified without proof (needs Node full on the node); `release` removes it. HTTP ports create `http` domains routed over HTTPS (with optional Cloudflare `provisionDns` and `proxied`); published TCP/UDP ports create `direct` domains (`hostname:hostPort`) with DNS-only A/AAAA records managed through a required Cloudflare `dnsIntegrationId` (`originLock`, `proxied`, and `provisionDns: false` are rejected, and `update` only switches integrations).",
 });
 
 const DOMAIN_DIAGNOSTICS = `An \`http\` domain is served once its ownership is verified (\`verification.verifiedAt\`, and \`method\` says how: its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, a domain a node admin approved, or someone holding Node full) and its DNS points at this node. \`lastCheck\` holds what the latest DNS check found: a \`summary\`, and per check what it expected, what it found (at most ${CHECK_BOUNDS.records} records, each value cut at ${CHECK_BOUNDS.chars} characters, with \`omitted\` counting the records left out; records marked \`matches: false\` are the stale ones), who answered, and any error (control and text-direction characters DNS published are spelled \`\\u{hex}\`), plus \`warnings\` such as \`origin_lock_unproxied\`. While unverified, \`verification.name\` and \`value\` is the TXT record to publish for this domain, and \`verification.zoneRecord\` the one that proves its whole zone.`;
@@ -301,7 +300,7 @@ const IntegrationsEdit = Schema.Union([
   op("delete", { integrationId: IntegrationId }),
 ]).annotate({
   description:
-    "`create` an integration; `update` one (send its `revision`; fields left out stay); `test` sends a test message through a discord one (read `discord.lastDelivery` in the answer); `delete` one nothing uses. `address` is the zone for cloudflare, the `https://host[/path]` prefix for git, the endpoint origin for s3; discord takes none, its webhook URL is the `credential`, and it sends the organisation's problems, plus `discord.startsAndStops` and `discord.deploys` when turned on; a new problem pings the Discord IDs in `discord.pingUsers` and `discord.pingRoles`. `credential` is write-only: only send one the user gave you for this.",
+    "`create` connects a service. Set `address` to a Cloudflare zone, Git URL prefix (https://host[/path]), S3 endpoint origin or registry host[:port]. For Discord, omit `address` and pass the webhook URL as `credential`. Credentials are write-only. Use only credentials supplied for this task. Discord always reports problems. Enable `discord.startsAndStops` or `discord.deploys` for more events. New problems ping `discord.pingUsers` and `discord.pingRoles`. For `update`, send the current `revision` and only the fields to change. `test` sends a Discord message (check `discord.lastDelivery`). `delete` removes an unused integration.",
 });
 
 const VolumeEdit = Schema.Union([
@@ -382,12 +381,12 @@ const bare = <Name extends string, S extends Schema.Top>(
 export const definitions = [
   bare("alloco_overview", READS, {
     description:
-      "List all visible organisations, projects, and units with wanted/observed states, plus running or needs_attention operations. Call this first to discover IDs. Each organisation's `recipePolicy` says what its servers may run: with `recipesOnly`, only recipe servers (no image, process or build); `allowedRecipeIds` null means every recipe (alloco_recipes_list with its `orgId` lists them). `dnsIntegrations` are its Cloudflare integrations (null if unreadable), whose `id` domains take as `dnsIntegrationId`. `openAlerts` counts the open alerts the caller can see, `critical` of them critical (null if unreadable): when it is not 0, read them with alloco_alerts_list.",
+      "Find IDs, wanted and observed server states, and operations in `running` or `needs_attention`. Check each organisation's `recipePolicy`. If `recipesOnly` is true, use a recipe. A null `allowedRecipeIds` allows all recipes. Pass a Cloudflare integration ID from `dnsIntegrations` as `dnsIntegrationId` when configuring domains. For details on `openAlerts`, including the `critical` count, call alloco_alerts_list. Unreadable integrations and alert counts are null.",
     success: Overview,
   }),
   tool("alloco_recipes_list", READS, {
     description:
-      "List the recipes servers can be created from, without their YAML; with `orgId`, only those that organisation may run. Pass a recipe's `latestRevision.id` as `recipeRevisionId` to alloco_unit_create; read its YAML (variables, ports, volumes it expects) with alloco_recipe_get.",
+      "List recipes without YAML. Pass `orgId` to see which ones the organisation allows. Check variables, ports and volumes with alloco_recipe_get, then pass `latestRevision.id` as `recipeRevisionId` to alloco_unit_create.",
     parameters: Schema.Struct({ orgId: Schema.optionalKey(OrgId) }),
     success: Schema.Struct({ recipes: Schema.Array(RecipeSummary) }),
   }),
@@ -436,12 +435,12 @@ export const definitions = [
   }),
   tool("alloco_unit_get", READS, {
     description:
-      "Get a unit's state, runtime cause, limits, process, mounts, ports, and domains (each null if unreadable). An `http` domain carries its `verification` and the latest DNS check as `lastCheck`: what it expected, found, who answered, and warnings (see alloco_domains_edit). Readiness: `unit.config.process.readiness` is the check that decides when a run counts as ready (`running` by default); `unit.runtime.ready` says the current run passed it, at `readyAt` (a new run starts unready), and `readinessProbe` is the check's last answer (`at`, `ok`, `detail`; null when it needs none or has had none). A unit with `observedState` `waiting` says why in `runtime.cause`: it waits for the units it starts after to be ready, or for its turn (\"Waiting for its turn to start.\"). Returns 404 if missing or hidden.",
+      "Read a server's state, limits, process, mounts, ports and domains. Hidden fields are null. A missing or hidden server returns 404. For HTTP domains check `verification` and `lastCheck` for DNS answers and warnings. For a `waiting` server, `unit.runtime.cause` says `Waiting for its dependencies.` or `Waiting for its turn to start.` Check the servers in `unit.startsAfter` to see which are ready. Check `unit.config.process.readiness` for the startup check and `unit.runtime.readinessProbe` for the last result, if any. Once the check passes, `unit.runtime.ready` stays true for that run and `unit.runtime.readyAt` records when it passed. alloco stops probing once the run is ready.",
     parameters: Schema.Struct(UnitParams),
     success: UnitDetail,
   }),
   tool("alloco_unit_power", CHANGES, {
-    description: `Start, stop, or restart a unit, or cancel its wait on the units it starts after. Starts run asynchronously; check state, readiness and cause with alloco_unit_get, and alloco_alerts_list for what alloco gave up on. A start you ask for never queues behind the node's automatic ones.`,
+    description: `Start, stop or restart a server, or cancel its wait for dependencies. Manual starts bypass the automatic start queue. Check readiness and the reason for a wait or failure with alloco_unit_get. Check alloco_alerts_list for problems.`,
     parameters: Schema.Struct({ ...UnitParams, action: Runtime.PowerAction }),
     success: changed(Runtime.PowerActionResult),
   }),
@@ -537,12 +536,11 @@ export const definitions = [
     success: Files.FileListing,
   }),
   tool("alloco_files_read", READS, {
-    description: `Read a live file of up to ${MAX_TEXT_CHARS} bytes from a server's volumes, including its octal mode. Returns UTF-8 text or base64 for binary files; see \`encoding\`. For entries marked \`managed\`, this reads the rendered file on disk (literal files need Config read; templated files need Config write / \`secret.reveal\`). A managed file alloco rendered a secret into is refused unless \`includeSecrets\` is true, so a secret never lands in a transcript unasked. To read a managed file's stored template or literal source without secrets, use alloco_managed_file_get.`,
+    description: `Read up to ${MAX_TEXT_CHARS} bytes from a file in a mounted volume. Returns the octal mode and UTF-8 text or base64 (see \`encoding\`). For a managed file, this reads the rendered copy on disk. Literal files require Config read, templates require Config write (\`secret.reveal\`). Only set \`includeSecrets\` if the task requires the rendered secret. To inspect the source without expanding variables, use alloco_managed_file_get.`,
     parameters: Schema.Struct({
       ...PathParams,
       includeSecrets: Schema.optionalKey(Schema.Boolean).annotate({
-        description:
-          "Read a managed file even though alloco rendered a secret into it. Default false.",
+        description: "Allow rendered secret values in the result. Defaults to false.",
       }),
     }),
     success: FileText,
@@ -588,22 +586,22 @@ export const definitions = [
     success: changed(Schema.NullOr(ManagedFileSummary)),
   }),
   tool("alloco_unit_create", CREATES, {
-    description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order (\`startsAfter\`), all or nothing; \`start\` starts it once ready. ${READINESS} Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; a server made from a recipe takes a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`orgId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else) and the \`kind\` its YAML names, \`game\` when it names none. Returns the unit and the \`operationId\` preparing it (null when nothing runs). ${WAITS}`,
+    description: `Create a server in a project. For a recipe, pass \`orgId\` to alloco_recipes_list, then supply \`recipeRevisionId\`, the recipe's \`kind\` (default \`game\`) and any required \`values\`. Otherwise use \`kind: app\` with \`process.image\` or a successful build's \`process.buildId\` from this project. You can set limits, mounts (including new volumes), ports, variables and \`startsAfter\`. Returns the unit and an \`operationId\` for setup, or null if none. \`start: true\` requests a start after setup. If setup fails, check the operation and call alloco_unit_get. Early failures can undo creation. If the server remains, check \`unit.setup.error\`. Retry with alloco_unit_recipe (phase \`install\`) for a recipe or alloco_unit_power (action \`start\`) otherwise. ${READINESS} ${WAITS}`,
     parameters: awaitable({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
     success: started(Catalog.UnitChange),
   }),
   tool("alloco_unit_edit", CHANGES, {
-    description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. \`process\` changes only the fields you send (lists replace whole; \`null\` resets one), so \`{"image": …}\` keeps cmd, user and tmpfs. Limits apply immediately. Process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`). A move to another revision takes \`values\` for the variables that revision declares and needs, saved with it or not at all; they replace the server's own values for those keys. ${READINESS} ${WAITS}`,
+    description: `Edit a server using its \`revision\` from alloco_unit_get. A stale revision returns \`stale_revision\` without changes. Set the name, limits, \`startsAfter\` or complete mount list. In \`process\`, omitted fields keep their values, lists replace whole lists and \`null\` resets a field. To switch recipe revisions, send \`recipeRevisionId\` and any required \`values\` together. They replace the server's own values for those keys. alloco tries to apply limits immediately. Check \`config.pendingRestart\` for changes that need a restart, including process, recipe and mount changes. ${READINESS} ${WAITS}`,
     parameters: awaitable({ ...UnitParams, ...Catalog.UnitUpdate.fields }),
     success: started(Catalog.UnitChange),
   }),
   tool("alloco_unit_delete", REMOVES, {
-    description: `Stop and delete a unit as an operation; its volumes stay. Refused while other units start after it. Returns \`operationId\`. ${WAITS}`,
+    description: `Stop and delete a server. Remove it from other servers' \`startsAfter\` lists first. Volumes stay unless setup never finished. In that case alloco also deletes volumes created during setup if no other server or backup needs them. Returns \`operationId\`. ${WAITS}`,
     parameters: awaitable(UnitParams),
     success: started(Backups.OperationAccepted),
   }),
   tool("alloco_unit_recipe", CHANGES, {
-    description: `Run the recipe of a unit made from one: \`install\`, \`update\` (a safety backup of each writable volume first), or \`reinstall\` (safety backups, then the recipe's wipe set is deleted). Other units writing to its volumes are stopped and started again. Returns \`operationId\`; repeating it while it runs returns the same one. ${WAITS}`,
+    description: `Run a recipe phase. Use \`install\` to retry setup. Both \`update\` and \`reinstall\` back up writable volumes first. Reinstall also deletes the paths in \`wipe\`. alloco stops and restarts other servers writing to these volumes. Repeating the request while it runs returns the same \`operationId\`. ${WAITS}`,
     parameters: awaitable({
       ...UnitParams,
       phase: Schema.Literals(["install", "update", "reinstall"]),
@@ -611,7 +609,7 @@ export const definitions = [
     success: started(Backups.OperationAccepted),
   }),
   tool("alloco_unit_redeploy", CHANGES, {
-    description: `Ask the registry for a unit's image tag again, with its organisation's registry credentials, and restart a running unit on the digest it names now. Nothing restarts when the digest is the one the unit runs, unless \`force\`; then \`operationId\` is null. A stopped unit gets the new digest at its next start. ${WAITS}`,
+    description: `Check the image tag using the organisation's registry credentials. If the digest changed, save it and restart a running server. A stopped server uses the saved digest on its next start. An unchanged digest returns a null \`operationId\` unless \`force\` is set. ${WAITS}`,
     parameters: awaitable({ ...UnitParams, ...Runtime.RedeployRequest.fields }),
     success: started(Runtime.RedeployResult),
   }),
@@ -648,7 +646,7 @@ export const definitions = [
   }),
   tool("alloco_integrations_list", READS, {
     description:
-      "List an organisation's integrations (cloudflare, git, s3, registry, discord) with their `revision`. Credentials are never returned; a discord one says how its last delivery went.",
+      "List integrations (cloudflare, git, s3, registry, discord) with their `revision`, without credentials. For Discord, check `discord.lastDelivery` for the last delivery attempt.",
     parameters: Schema.Struct({ orgId: OrgId }),
     success: Schema.Struct({ integrations: Gateway.IntegrationList.fields.integrations }),
   }),
@@ -669,7 +667,7 @@ export const definitions = [
     success: changed(Schema.NullOr(Runtime.Volume)),
   }),
   tool("alloco_operations_list", READS, {
-    description: `List visible operations, newest first, optionally only those of one place and in one state. ${AT_MOST_ONE_PLACE}; none lists all. Pass \`nextBefore\` as \`before\` to paginate.`,
+    description: `List visible operations, newest first. Filter by state or scope, or both. ${AT_MOST_ONE_PLACE}. Pass \`nextBefore\` as \`before\` to paginate.`,
     parameters: Schema.Struct({
       ...PlaceParams,
       state: Schema.optionalKey(Events.OperationState),
@@ -736,7 +734,7 @@ export const definitions = [
       limit: limitUpTo(Runtime.MAX_PAGE_LIMIT, "builds"),
       deployable: Schema.optionalKey(
         Schema.Boolean.annotate({
-          description: "Only builds a server can run: succeeded, their image still on the node.",
+          description: "Only successful builds whose image is still on the node.",
         }),
       ),
     }),
@@ -770,7 +768,7 @@ export const definitions = [
   }),
   tool("alloco_history_list", READS, {
     description:
-      "List activity (the audit log) of one place, newest first: exactly one of `orgId`, `projectId`, `unitId` or `node`. Pass `nextBefore` as `before` to paginate.",
+      "Read activity (audit log), newest first. Supply exactly one of `orgId`, `projectId`, `unitId` or `node: true`. Pass `nextBefore` as `before` for older entries.",
     parameters: Schema.Struct({
       ...PlaceParams,
       category: Schema.optionalKey(History.HistoryCategory),
@@ -786,7 +784,7 @@ export const definitions = [
   }),
   tool("alloco_capabilities_check", READS, {
     description:
-      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a person signed in may manage tokens or sessions: always `deny` for a token. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
+      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
     parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
     success: Access.CheckResult,
   }),
@@ -816,7 +814,7 @@ export const definitions = [
   }),
   bare("alloco_node_status", READS, {
     description:
-      "Get whether the node can run things: `engineUp`, `gatewayUp`, `degraded`, and the CPU (millicores), memory (MiB) and disk (MiB) `headroom` left for new servers, backups and builds (null where unknown; each rounded down to a doubling step, so read each as a least amount), as of `observedAt`. For any member of the node; it names no path, finding or organisation. An organisation's budget may allow less. Use alloco_node_health for the findings, with Node read.",
+      "Check `engineUp`, `gatewayUp`, `degraded` and available `headroom` at `observedAt`. CPU (millicores), memory and disk (MiB) are lower bounds or null if unknown. Organisation budgets may be lower. Any member can read this summary. For detailed findings use alloco_node_health (Node read).",
     success: NodeStatusSnapshot,
   }),
   bare("alloco_node_health", READS, {
@@ -842,7 +840,7 @@ export const definitions = [
     success: changed(Gateway.DomainSettings),
   }),
   tool("alloco_alerts_list", READS, {
-    description: `List alerts, conditions alloco noticed that a person should look at: a unit that started without its dependency ready (\`dependency_ready_timeout\`), a crash loop alloco halted (\`crash_loop_halted\`), a failed backup or certificate. Only those on scopes the caller can read, newest first; \`state\` is \`open\` unless you ask for \`resolved\` or \`all\`. An open alert counts repeats in \`occurrences\`; \`acknowledgedAt\` says someone saw it. Returns the newest \`limit\` (default ${ALERT_PAGE.default}, at most ${ALERT_PAGE.max}); pass \`nextBefore\` as \`before\` to read older ones. Check it after a start or a node reboot. Act on one with alloco_alert_update. ${AT_MOST_ONE_PLACE} narrows them to one place.`,
+    description: `List visible alerts, newest first. These include dependency timeouts (\`dependency_ready_timeout\`), halted crash loops (\`crash_loop_halted\`) and failed backups or certificates. ${AT_MOST_ONE_PLACE}. \`state\` defaults to \`open\`. Check \`occurrences\` for repeats and \`acknowledgedAt\` to see if someone acknowledged the alert. Use alloco_alert_update to acknowledge or resolve it. Pass \`nextBefore\` as \`before\` for older alerts (default ${ALERT_PAGE.default}, max ${ALERT_PAGE.max}).`,
     parameters: Schema.Struct({
       ...PlaceParams,
       state: Schema.optionalKey(

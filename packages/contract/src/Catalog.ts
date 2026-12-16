@@ -154,7 +154,7 @@ export const UnitReadiness = Schema.Union([
 ])
   .annotate({
     identifier: "UnitReadiness",
-    description: `When a run counts as ready, which is what servers that start after this one wait for. \`running\`: as soon as its container runs. \`tcp\`: once \`port\` accepts a connection on the server's own address. \`http\`: once a GET of \`path\` on \`port\` answers \`expectedStatus\`, or any 2xx or 3xx without one. \`docker\`: once the image's \`HEALTHCHECK\` reports healthy. \`console\`: once a line of its output holds \`doneLine\`. A check is tried every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) and given \`probeTimeoutSeconds\` (default ${READINESS_DEFAULTS.probeTimeoutSeconds}) to answer. \`timeoutSeconds\` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready.`,
+    description: `A server waits for the dependencies in its \`startsAfter\` list to pass their readiness checks. Use \`running\` for a running container, \`tcp\` for a connection to \`port\` on the server's address, \`http\` for a GET of \`path\` on \`port\` returning \`expectedStatus\` (any 2xx or 3xx if omitted), \`docker\` for a healthy \`HEALTHCHECK\` or \`console\` for an output line containing \`doneLine\`. TCP and HTTP probes run every \`intervalSeconds\` (default ${READINESS_DEFAULTS.intervalSeconds}) with a \`probeTimeoutSeconds\` deadline (default ${READINESS_DEFAULTS.probeTimeoutSeconds}). The readiness timeout starts when the dependency gets its turn to start. After \`timeoutSeconds\` (default from node settings), dependent servers start anyway and alloco raises an alert. Probes continue less often until the check passes. A run stays ready until it ends, even if its health changes.`,
   })
   .pipe(listingChoices);
 export type UnitReadiness = typeof UnitReadiness.Type;
@@ -352,7 +352,7 @@ export const Recipe = Schema.Struct({
   shareGroups: Schema.Array(ShareGroup),
   builtIn: Schema.Boolean.annotate({
     description:
-      "Shipped with alloco. Its shipped updates apply while its latest YAML is still the version alloco shipped: a rename alone, or an edit undone back to the same YAML, does not stop them. It stays shipped once edited.",
+      "Built-in recipes keep this flag after edits. alloco applies updates while the latest YAML matches the shipped version. Renaming a recipe preserves updates, and restoring the original YAML re-enables them.",
   }),
   latestRevision: RecipeRevision,
   revision: Revision,
@@ -702,7 +702,7 @@ export const UnitUpdate = Schema.Struct({
   values: Schema.optionalKey(
     InstallValues.annotate({
       description:
-        "With `recipeRevisionId` only: the server's own values for variables that revision declares, saved with the move or not at all. They replace what the server holds for those keys; if one of them is saved again before the move is, the move is refused `stale_revision`. Secrets the recipe declares are sealed; an empty one it makes up is made up.",
+        "Only valid with `recipeRevisionId`. Supply values for variables declared by the new revision. Switching revisions and replacing those server variables is atomic. If any of those keys change during the switch, the request fails with `stale_revision`. alloco encrypts secrets and generates missing values for secrets marked `generate`.",
     }),
   ),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
@@ -765,14 +765,14 @@ export const RecipeProblem = Schema.Struct({
 }).annotate({
   identifier: "RecipeProblem",
   description:
-    "Why the node would refuse a recipe, at `path` in its document: keys and list indexes from the top, `[]` for the whole document.",
+    "A validation error. Follow the keys and array indexes in `path` from the document root. An empty path refers to the whole document.",
 });
 export type RecipeProblem = typeof RecipeProblem.Type;
 
 export const RecipeChecked = Schema.Struct({ problems: Schema.Array(RecipeProblem) }).annotate({
   identifier: "RecipeChecked",
   description:
-    "Every problem saving the YAML would be refused for; none when the node would take it.",
+    "Validation errors that prevent saving the recipe. An empty list means the YAML passed validation.",
 });
 export type RecipeChecked = typeof RecipeChecked.Type;
 
@@ -783,16 +783,15 @@ export const RecipeDraft = Schema.Struct({
   }),
   copied: Schema.Array(Schema.String).annotate({
     description:
-      "What the draft copies as the server has it written and could hold something private, one line each: each plain variable's value, the command and the entrypoint. Names only, never the values.",
+      "Fields copied verbatim that may contain sensitive data, including plain variables, fixed values, commands, entrypoints and readiness checks. This list contains names only. Review their values in `yaml` before sharing.",
   }),
   problems: Schema.Array(RecipeProblem).annotate({
-    description:
-      "What saving the draft as it is would be refused for, as `POST /v1/recipe-checks` answers.",
+    description: "Validation errors in the draft, as returned by `POST /v1/recipe-checks`.",
   }),
 }).annotate({
   identifier: "RecipeDraft",
   description:
-    "A recipe drafted from a server, to review and save as a new recipe. Sealed secrets, host ports, domains, volume contents and IDs stay out: each secret becomes a variable every server sets. Plain values are copied as written, so review `copied` before saving: a saved recipe is readable wherever it is allowed.",
+    "A draft based on a server. It omits encrypted secret values, host ports, domains, volume contents and IDs. Each new server supplies its own secrets. Review the fields in `copied` before saving. Anyone allowed to use the recipe can read its YAML.",
 });
 export type RecipeDraft = typeof RecipeDraft.Type;
 

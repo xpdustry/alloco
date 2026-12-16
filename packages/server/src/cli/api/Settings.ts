@@ -23,7 +23,7 @@ export const Token = GlobalFlag.Setting("token")({
 
 export const Json = GlobalFlag.Setting("json")({
   flag: Flag.Boolean("json").pipe(
-    Flag.withDescription("Print output as JSON in /v1 wire format"),
+    Flag.withDescription("Print machine-readable JSON"),
     Flag.withDefault(false),
   ),
 });
@@ -34,9 +34,7 @@ export const Json = GlobalFlag.Setting("json")({
  */
 export const NoWait = GlobalFlag.Setting("no-wait")({
   flag: Flag.Boolean("no-wait").pipe(
-    Flag.withDescription(
-      "Return once the node accepted the change; without it, a command that starts an operation waits for its end",
-    ),
+    Flag.withDescription("Return when the node accepts the change"),
     Flag.withDefault(false),
   ),
 });
@@ -55,9 +53,7 @@ const spanOf = (given: string) => {
 export const Timeout = GlobalFlag.Setting("timeout")({
   flag: Flag.String("timeout").pipe(
     Flag.withMetavar("DURATION"),
-    Flag.withDescription(
-      "Stop waiting after this long, such as 30s, 5m or 1h30m; what is waited on keeps going",
-    ),
+    Flag.withDescription("Limit the wait (e.g. 30s, 5m or 1h30m) without cancelling the work"),
     Flag.mapEffect(spanOf),
     Flag.optional,
   ),

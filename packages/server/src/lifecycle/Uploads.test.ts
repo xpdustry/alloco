@@ -221,7 +221,6 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
         Effect.tap(() => Effect.yieldNow),
         Effect.repeat({
           until: (names) => names.some((name) => name.endsWith(".upload")),
-          times: 200,
         }),
       );
       const hangingUp = yield* Effect.forkChild(Fiber.interrupt(sending));

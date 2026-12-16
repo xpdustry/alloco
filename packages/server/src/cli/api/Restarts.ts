@@ -9,9 +9,8 @@ import * as Settings from "./Settings.ts";
 export type Place = { readonly unitId: Ids.UnitId } | { readonly projectId: Ids.ProjectId };
 
 /**
- * After a change saved for the next start, names the running servers it left to restart, on
- * stderr. A server that is not running starts with it anyway, so it is never named. Said in text
- * only, as `--json` stays the wire's own, and nothing when the servers cannot be read.
+ * Only warn about running servers that need a restart for this particular change. Skip the
+ * extra read for JSON output. A failed read must never turn a successful edit into a failure.
  */
 export const note = Effect.fn("Restarts.note")(
   function* (place: Place, reason: Catalog.PendingRestartReason) {

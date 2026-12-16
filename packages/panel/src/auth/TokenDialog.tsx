@@ -372,13 +372,13 @@ const noteOf = (
 ) => {
   if (unread !== null && unreadName !== null) {
     return unread.saved
-      ? `${unreadName} can no longer be read here. The token keeps it, and levels set here add to it.`
-      : `${unreadName} can no longer be read here, so what it gives is not shown.`;
+      ? `${unreadName} permissions are unavailable. The token keeps the role and any permissions you add here.`
+      : `${unreadName} permissions are unavailable.`;
   }
   if (left === null || leftName === null) return null;
   return isBuiltInRole(left)
-    ? `Set by hand instead of ${leftName}.`
-    : `Set by hand: later changes to ${leftName} no longer reach this scope.`;
+    ? `No longer following ${leftName}.`
+    : `Changes to ${leftName} no longer affect this scope.`;
 };
 
 function ScopePane({
@@ -545,7 +545,7 @@ const accountStatus = ({
       tone: whole.state === "checking" ? "quiet" : "denied",
     };
   }
-  return { ready: true, text: "Same as your account, until it expires.", tone: "quiet" };
+  return { ready: true, text: "Follows your account permissions until expiry.", tone: "quiet" };
 };
 
 const TONES: Readonly<Record<Status["tone"], string>> = {
@@ -681,13 +681,13 @@ function AccountNotice({ until }: { readonly until: string | null }) {
     <p role="note" className="flex items-start gap-1.5 text-sm text-pretty">
       <Icon name="alert" className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
       <span>
-        Whoever holds this token can do nearly everything you can until{" "}
+        Anyone with this token can do nearly everything you can until{" "}
         {until === null ? (
           "it expires"
         ) : (
           <time dateTime={until}>{expiryDay.format(new Date(until))}</time>
         )}
-        . People it invites, and access it gives, stay after that.
+        . Invitations and permissions granted with it survive expiry.
       </span>
     </p>
   );
@@ -736,8 +736,8 @@ function ReadOnly({
       <div className="flex flex-col items-start gap-2 text-sm text-pretty text-muted-foreground">
         <p>
           {unsure
-            ? "alloco could not check what you may give. Close this and open it again, or choose by hand."
-            : "Viewer needs more than you hold anywhere, so choose what it may read."}
+            ? "alloco couldn't check your permissions. Reopen this dialog to retry, or choose permissions manually."
+            : "You can't grant the Viewer role. Choose individual permissions instead."}
         </p>
         <Button size="sm" className="pointer-coarse:h-10" onClick={onChoose}>
           Choose what it may do
@@ -749,7 +749,7 @@ function ReadOnly({
   const more = drafts.length - named.length;
   return (
     <p className="text-sm text-pretty text-muted-foreground">
-      {`${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}: it can look, and change nothing.`}
+      {`${named.join(", ")}${more > 0 ? ` and ${more} more` : ""} (read-only).`}
     </p>
   );
 }
@@ -1013,6 +1013,10 @@ function MintedDialog({
       <div className="flex flex-col gap-2">
         <p className="text-sm">Copy it now. It is shown only once.</p>
         <CopyField text={secret} what="Token" />
+        <p className="text-xs text-pretty text-muted-foreground">
+          For MCP over HTTP, use this token at <code>{window.location.origin}/v1/mcp</code>. Run{" "}
+          <code>alloco mcp setup --http --url {window.location.origin}</code> for client settings.
+        </p>
       </div>
     </Dialog>
   );

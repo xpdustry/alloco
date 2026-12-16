@@ -6,9 +6,9 @@
 slug: velocity
 name: Velocity
 description: >-
-  Velocity 4, a Minecraft proxy in front of your Paper servers. List them in velocity.toml. Each
-  Paper server needs the forwarding secret in paper-global.yml and online-mode=false in
-  server.properties, and must then not be published itself.
+  Publish only the Velocity 4 proxy. Keep Paper servers private and list them in velocity.toml.
+  On each Paper server, set the forwarding secret in paper-global.yml and online-mode=false
+  in server.properties.
 runtime:
   image: eclipse-temurin:25-jre
   user: { uid: 1000, gid: 1000 }
@@ -23,7 +23,7 @@ volumes:
   - { name: server, target: /server, sizeGiB: 2 }
 variables:
   FORWARDING_SECRET:
-    description: The secret Paper servers check players against. Copy it into each one's paper-global.yml.
+    description: Copy this secret to proxies.velocity.secret in each Paper server's paper-global.yml.
     secret: true
     generate: { length: 48 }
 managedFiles:

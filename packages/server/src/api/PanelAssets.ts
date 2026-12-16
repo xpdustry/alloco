@@ -19,12 +19,25 @@ export interface Options {
   readonly dir: string;
 }
 
-const RESERVED = ["/v1"];
+const RESERVED = "v1";
 
-const isReserved = (url: string) =>
-  RESERVED.some(
-    (prefix) => url === prefix || url.startsWith(`${prefix}/`) || url.startsWith(`${prefix}?`),
-  );
+const decoded = (segment: string) => {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+};
+
+/**
+ * Whether `url` is below `/v1` however it is spelled (`/V1/x`, `//v1/x`, `/%761/x`, `/v1;x`): the
+ * router matches one spelling only, and any other must still be the API's 404, not the panel.
+ */
+const isReserved = (url: string) => {
+  const path = url.split("?")[0] ?? "";
+  const first = path.split("/").find((segment) => segment !== "") ?? "";
+  return decoded(first).toLowerCase().split(/[/;]/u)[0] === RESERVED;
+};
 
 export const layer = (options: Options) =>
   Layer.effectDiscard(

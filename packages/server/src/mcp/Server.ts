@@ -1,7 +1,4 @@
-/**
- * Runs the MCP server over stdio as newline-delimited JSON-RPC 2.0.
- * Stdout carries only protocol messages; diagnostics go to stderr.
- */
+/** The CLI (stdio) and the node (Streamable HTTP) share the same tools and instructions. */
 import { VERSION } from "@alloco/contract";
 import { McpProtocol, McpServer, Tool, Toolkit } from "effect/ai";
 import * as Effect from "effect/Effect";
@@ -12,8 +9,15 @@ import * as Framing from "./Framing.ts";
 import * as Handlers from "./Handlers.ts";
 import { tools } from "./Tools.ts";
 
-const INSTRUCTIONS =
-  "Manage game servers and web apps on an alloco node. Start with alloco_overview to discover IDs; games are created from a recipe revision listed by alloco_recipes_list. A tool refuses an argument it does not take, naming it and the ones it does. Each change tool makes one request, done whole or not at all; one that names a `revision` is refused as stale_revision when it moved since: read again first. alloco_build_create only builds an image: deploy it with alloco_unit_create or alloco_unit_edit naming process.buildId. Tools that start an operation wait `waitMs` for it: one still `running` is not a failure, follow it with alloco_operation_get and never send the change again. After starting a server or after a node reboot, read alloco_alerts_list: it says what alloco gave up on (a dependency that never became ready, a crash loop, a failed backup or certificate), and alloco_overview counts the open ones. A server is ready when its readiness check passes, which `startsAfter` waits for; alloco_unit_get shows it. Logs, lists and metrics are bounded per call: page or poll for more. alloco_node_status tells any member of the node whether it is up and about how much room it has; the full alloco_node_health report needs Node read. A token may do only what both it and its owner hold: a refusal names the `missing` rights and, when the owner holds them, an `extendUrl` to hand the owner, and retrying is pointless until they have opened it; to ask ahead of a task, build that link with alloco_token_extend_url.";
+const INSTRUCTIONS = [
+  "Start with alloco_overview to find organisation, project and server IDs. The API calls a server a unit. Page through lists and poll logs and metrics for more results.",
+  "For a recipe, pass orgId to alloco_recipes_list and use latestRevision.id as recipeRevisionId. For a Git build, wait for imageAvailable, then pass process.buildId to alloco_unit_create or alloco_unit_edit.",
+  "On stale_revision, read the resource again and review your change before retrying. Unknown arguments are rejected by name.",
+  "If an operation is still running after waitMs, follow its operationId with alloco_operation_get. Do not resubmit the change.",
+  "Check unit.runtime.ready with alloco_unit_get. A server waits for the dependencies in its startsAfter list. After a start or node reboot, check alloco_alerts_list for timeouts, crash loops, failed backups and certificate errors.",
+  "Any member can check capacity with alloco_node_status. The full alloco_node_health report requires Node read.",
+  "Both the token and its owner need permission. On denial, check missing. If given an extendUrl, ask the owner to review it and wait for approval before retrying. Use alloco_token_extend_url to request specific permissions in advance.",
+].join("\n");
 
 /** Supported stateful MCP protocol revisions, ordered newest first. */
 const PROTOCOLS = [
@@ -23,22 +27,44 @@ const PROTOCOLS = [
   McpProtocol.v2024_11_05,
 ] as const;
 
-const registrations = (api: Handlers.V1, origin: string) =>
+/** Resolve relative links against the node the client used. */
+const registrations = (api: Handlers.V1, origin: string | Effect.Effect<string>) =>
   McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api, origin)));
+
+const SERVER = {
+  name: "alloco",
+  version: VERSION,
+  instructions: INSTRUCTIONS,
+  protocols: PROTOCOLS,
+};
 
 /** Serves the tools over `api`, a client of the node at `origin`. */
 export const stdio = (api: Handlers.V1, origin: string) =>
-  McpServer.layerStdio({
-    name: "alloco",
-    version: VERSION,
-    instructions: INSTRUCTIONS,
-    protocols: PROTOCOLS,
-    registrations: registrations(api, origin),
-  }).pipe(Layer.provide(Framing.layer));
+  McpServer.layerStdio({ ...SERVER, registrations: registrations(api, origin) }).pipe(
+    Layer.provide(Framing.layer),
+  );
 
 /**
- * Serves one tool, `alloco_not_connected`, that says why alloco cannot serve and how to fix it. An
- * MCP client hides what a server that exits printed, and shows a tool and its instructions.
+ * The router in `api/McpHttp.ts` authenticates each request and binds sessions to tokens.
+ * Effect manages the sessions and enforces `maxSessions`.
+ */
+export const http = (options: {
+  readonly api: Handlers.V1;
+  readonly origin: Effect.Effect<string>;
+  readonly path: `/${string}`;
+  readonly maxSessions: number;
+}) =>
+  McpServer.layerHttp({
+    ...SERVER,
+    path: options.path,
+    allowSessionTermination: true,
+    maxSessions: options.maxSessions,
+    registrations: registrations(options.api, options.origin),
+  });
+
+/**
+ * Some clients hide stderr when a server exits. Expose the connection error and the fix
+ * through the only tool available until the user signs in.
  */
 export const notConnected = (why: ReadonlyArray<string>) => {
   const text = why.join("\n");

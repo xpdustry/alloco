@@ -1,6 +1,5 @@
 /**
- * Whether a command waits for what it starts: always, unless `--no-wait`. Every connection checks
- * it first, so flags that contradict each other never leave a change behind them.
+ * Check for conflicting wait flags before connecting so an invalid command cannot start work.
  */
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";

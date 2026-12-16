@@ -154,9 +154,7 @@ describe("Connect an agent", () => {
     const page = await open({ holds: [`project:${PROJECT}`] });
     await page.enter(CODE);
     await until(() => expect(page.button("Approve")?.disabled).toBe(false));
-    expect(document.body.textContent).toContain(
-      "Viewer on xpdustry › games: it can look, and change nothing.",
-    );
+    expect(document.body.textContent).toContain("Viewer on xpdustry › games (read-only).");
     await act(async () => page.button("Approve")?.click());
     await until(() => expect(page.decided).toHaveLength(1));
     expect(page.decided[0]).toMatchObject({
@@ -172,7 +170,7 @@ describe("Connect an agent", () => {
     await page.enter(CODE);
     await until(() =>
       expect(document.body.textContent).toContain(
-        "Viewer needs more than you hold anywhere, so choose what it may read.",
+        "You can't grant the Viewer role. Choose individual permissions instead.",
       ),
     );
     await act(async () => page.button("Choose what it may do")?.click());

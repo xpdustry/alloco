@@ -1,8 +1,7 @@
 /**
- * `alloco unit forward <unit> 8080:80`: listens on 127.0.0.1 and carries each connection it
- * takes to a private port of the server over its own WebSocket through the node
- * (`api/ForwardStream.ts`). It asks the node first, so a refusal shows before anything listens;
- * once listening, a server that stops ends its connections but not the command. Ctrl-C ends it.
+ * Forward each loopback connection over a separate WebSocket through the node. Check access
+ * before listening. A server restart closes existing connections but leaves the listener open
+ * until Ctrl-C.
  */
 import { Forward, Ids, SESSION_COOKIE } from "@alloco/contract";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -482,6 +481,6 @@ export const unitForward = Command.make(
   ({ unit, ports }) => Effect.scoped(run(unit, ports)),
 ).pipe(
   Command.withDescription(
-    "Reach a running server's private TCP ports from this machine: listens on 127.0.0.1 until Ctrl-C and carries each connection through the node. Needs Network write on the server. A web app may still insist on the address it is configured for",
+    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires Network write on the server. Web apps may redirect to their configured URL. Press Ctrl-C to stop",
   ),
 );

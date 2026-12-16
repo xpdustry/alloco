@@ -52,7 +52,7 @@ export function GrantChips({
 }: {
   readonly directory: GrantDirectory;
   readonly grants: ReadonlyArray<Schemas["TokenGrant"]>;
-  /** The token holds no grants and may do whatever its owner may do. */
+  /** The token inherits the owner's permissions on each request. */
   readonly followsOwner?: boolean;
   readonly all?: boolean;
 }) {
@@ -62,7 +62,7 @@ export function GrantChips({
         {FOLLOWS_OWNER}
         {all ? (
           <span className="block text-muted-foreground">
-            It can do nearly everything you can, as your access stands, until it expires.
+            This token follows changes to your permissions until it expires.
           </span>
         ) : null}
       </span>

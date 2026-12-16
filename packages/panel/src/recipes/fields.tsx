@@ -380,7 +380,7 @@ export function AboutFields({ slugFixed }: { readonly slugFixed: boolean }) {
         optional
         path={["description"]}
         label="Description"
-        placeholder="What people get when they make a server from it."
+        placeholder="What does this recipe install?"
       />
     </Fields>
   );
@@ -400,7 +400,7 @@ function CommandField() {
     <Slot path={path}>
       <Field
         label="Command"
-        hint="Leave it empty to run the image's own. Quote an argument that holds spaces, as in a shell."
+        hint="Leave blank to use the image's command. Quote arguments that contain spaces."
         error={error}
       >
         {(id, described) =>
@@ -490,7 +490,7 @@ export function ContainerFields() {
           path={["runtime", "stopGraceSeconds"]}
           label="Time to stop, in seconds"
           placeholder="10"
-          hint="Then it is stopped by force."
+          hint="After this time, alloco forces the server to stop."
         />
       </div>
     </Fields>
@@ -621,7 +621,7 @@ export function ReadyFields() {
       <ChoiceField
         path={["readiness", "type"]}
         label="Ready when"
-        hint="Servers that start after this one wait for it."
+        hint="Dependent servers wait for this check to pass."
         value={readiness.type}
         options={READINESS.map((value) => ({ value, label: READINESS_LABELS[value] }))}
         onChange={(next) =>
@@ -640,7 +640,7 @@ export function ReadyFields() {
           label="Line"
           mono
           placeholder="Done (5.2s)! For help, type"
-          hint="Part of the line it prints once people can join."
+          hint="Text in the console output that signals the server is ready."
         />
       ) : null}
       {readiness.type === "tcp" || readiness.type === "http" ? (
@@ -673,7 +673,7 @@ export function ReadyFields() {
           number
           path={timeoutPath}
           label="Give up after, in seconds"
-          hint="Then the servers after it start anyway."
+          hint="After this timeout, dependent servers start anyway and alloco raises an alert."
           placeholder="300"
           className="sm:max-w-1/2"
           shown={readinessTimeoutOf(root)}
@@ -1060,7 +1060,7 @@ export function FileFields({
         label="Path"
         mono
         placeholder="/data/server.properties"
-        hint="Written before every start, over what the server saved there."
+        hint="Overwrites the file before every start."
       />
       <Slot path={[...path, "content"]}>
         <Field label="Content" error={error}>
@@ -1179,7 +1179,7 @@ export function StepFields({
           <Slot path={scriptPath}>
             <Field
               label="Script"
-              hint="Runs with sh in the first volume. Variables are environment variables, such as $MC_VERSION."
+              hint="Runs in the first volume with sh. Read recipe variables from the environment, e.g. $MC_VERSION."
               error={scriptError}
             >
               {(id, described) =>

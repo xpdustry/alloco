@@ -2,7 +2,7 @@
 # append-only file and saves on stop. An update pulls the newest 9.x.
 slug: valkey
 name: Valkey
-description: Valkey 9, a Redis-compatible key-value store for the other servers of its project.
+description: Valkey 9, a Redis-compatible key-value store for servers in the same project.
 kind: app
 runtime:
   image: valkey/valkey:9

@@ -5,6 +5,14 @@
 <p align="center">A simple PaaS for your web apps and game servers. Because deploying software should be sweet and tasteful.</p>
 
 <p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#manage-a-server">CLI</a> ·
+  <a href="#connect-an-mcp-agent">MCP</a> ·
+  <a href="#build">Build</a> ·
+  <a href="#test">Test</a>
+</p>
+
+<p align="center">
   <img alt="The Fleet page on desktop and phone: nine projects with their servers, CPU and memory" src=".github/assets/screenshots/fleet.webp" />
 </p>
 
@@ -61,8 +69,6 @@ alloco self-update --check   # Check for a newer CLI
 alloco self-update           # Update the CLI
 ```
 
-To reach a server's private port from your machine, run `alloco unit forward <unit> 8080:80` and open `127.0.0.1:8080`; it needs Network write on the server. A web app may still insist on the address it is configured for.
-
 Set `ALLOCO_NO_UPDATE_CHECK=1` to disable the daily update notice. Set `ALLOCO_RELEASES_URL` to use an HTTPS release mirror for CLI updates.
 
 ### Nix
@@ -77,11 +83,66 @@ nix build
 
 Update the checkout and rebuild to upgrade the Nix package.
 
-### Connect an MCP agent
+## Manage a server
 
-Run `alloco mcp setup --url https://alloco.example.com` on the agent's machine. Open the printed link, enter the code within 10 minutes and review the permissions before approving. This replaces the local CLI login.
+Sign in with your panel username. The CLI prompts for your password.
 
-Configure the agent to run `alloco mcp` over stdio. Check the active identity with `alloco auth whoami`.
+```sh
+alloco auth login --server https://alloco.example.com --username NAME
+```
+
+The CLI calls servers `units`. Use the IDs from each list in the next command.
+
+```sh
+alloco project list
+alloco unit list --project prj_k7m4t9
+alloco unit get unt_t9wsab
+alloco unit runs unt_t9wsab
+alloco unit logs unt_t9wsab  # Latest run with output
+```
+
+Commands wait for the work they start. Use `--no-wait` to return when the node accepts a change, or `--timeout 5m` to limit the wait. If you stop waiting, the node keeps working. Follow an operation with `alloco operation wait OPERATION_ID`. For a start or restart, check `alloco unit get UNIT_ID`.
+
+### Connect to a private port
+
+To reach a web app listening on port 80, run the following command and open [127.0.0.1:8080](http://127.0.0.1:8080).
+
+```sh
+alloco unit forward unt_t9wsab 8080:80
+```
+
+The first port is local. The second must be a TCP port declared by the running server. You need Network write on that server. Some apps redirect to their configured URL. Press Ctrl-C to stop forwarding.
+
+### Import variables
+
+```sh
+alloco variable set --unit unt_t9wsab --dotenv .env
+alloco variable set --unit unt_t9wsab --dotenv .env.secrets --secret
+```
+
+Each file is applied in one change. Existing secrets stay secret. Use single quotes for literal dollar signs and quote values that start with `#`. Restart a running server to pick up new values.
+
+## Connect an MCP agent
+
+### Over stdio
+
+Use stdio for a local node or an SSH tunnel. Run this on the agent's machine with the panel URL it can reach.
+
+```sh
+alloco mcp setup --url http://127.0.0.1:4180
+```
+
+Open the printed link, enter the code within 10 minutes and review the permissions. **Approval replaces the stored CLI login on that machine.** Check the identity with `alloco auth whoami`, then configure the agent to run `alloco mcp` over stdio.
+
+### Over HTTP
+
+Create a token in the panel under **Account → Agent tokens**. Print the client configuration without changing your CLI login.
+
+```sh
+alloco mcp setup --http --url https://alloco.example.com
+```
+
+For Claude Code, Codex and Cursor, set `ALLOCO_MCP_BEARER` in the client's environment. VS Code prompts for the token. Each request to `https://alloco.example.com/v1/mcp` needs the same bearer token that opened the session.
 
 ## Build
 
@@ -118,4 +179,5 @@ pnpm test         # unit tests
 pnpm test:deep    # crash sweeps, property tests, and model checks
 pnpm test:e2e     # Playwright panel smoke tests
 pnpm test:docker  # live Docker-in-Docker labs
+pnpm test:recipes # run built-in recipes against live upstreams
 ```

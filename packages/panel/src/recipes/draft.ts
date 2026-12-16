@@ -1,8 +1,7 @@
 /**
- * A recipe draft is its text: the form, the review, the checks and saving all read that one text.
- * A form edit changes the text only where the YAML node it edits sits, keeping indentation,
- * quotes, comments and line endings. The result is parsed again and taken only when it holds
- * exactly the value the edit meant; otherwise nothing changes and the part is edited as YAML.
+ * The YAML text is the draft shared by the form, validation, review and save. Patch only the
+ * edited node to preserve comments, indentation, quoting and line endings. Reparse and verify
+ * the result. If it differs from the intended edit, keep the original text and offer YAML mode.
  */
 import { isMap, isNode, isScalar, isSeq, parseDocument, stringify, visit } from "yaml";
 import type { Document, Node, Pair, YAMLMap, YAMLSeq } from "yaml";

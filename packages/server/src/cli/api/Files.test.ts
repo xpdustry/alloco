@@ -123,7 +123,10 @@ describe("cli/api files", () => {
       const ran = yield* extracting([operationAt(OPERATION, "running"), { status: 404 }]);
       assert.strictEqual(ran.code, EXIT.waitTimedOut);
       assert.strictEqual(ran.reads.length, 2);
-      assert.match(ran.err[0] ?? "", /^error: accepted, but its end is unknown: /u);
+      assert.match(
+        ran.err[0] ?? "",
+        /^error: the node accepted the change but the outcome is unknown: /u,
+      );
     }),
   );
 

@@ -24,6 +24,7 @@ import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
+import * as Router from "#api/Router.ts";
 import * as WebSocketTransport from "#api/WebSocketTransport.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
 import * as BuildKit from "#builds/BuildKit.ts";
@@ -88,13 +89,12 @@ const RecipesDir = Config.String("ALLOCO_RECIPES_DIR").pipe(
 
 const Routes = Layer.unwrap(
   Effect.map(Config.all({ port: Port, origins: Origins, panelDir: PanelDir }), (options) =>
-    // Disable the built-in router logger because it logs full URLs including query invite codes; api/Security.ts emits http.request instead.
     HttpRouter.serve(
       Assembly.buildRouter(
         { port: options.port, origins: options.origins },
         { dir: options.panelDir },
       ),
-      { disableLogger: true },
+      Router.SERVE,
     ),
   ),
 );

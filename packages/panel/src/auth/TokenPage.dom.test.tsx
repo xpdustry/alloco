@@ -315,7 +315,6 @@ describe("TokenPage on a token that follows a role", () => {
   });
 
   it("cannot be confirmed before the roles are read", async () => {
-    // Fable 7: confirmed early, it stored a level the role already gives.
     const listed = Promise.withResolvers<void>();
     const page = await openOnRole(ROLE, { listed: listed.promise });
     await act(async () => page.rolesAsked);

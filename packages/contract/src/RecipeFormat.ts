@@ -97,7 +97,7 @@ const RuntimeSpec = Schema.Struct({
   workingDir: Schema.optionalKey(
     AbsolutePath.annotate({
       title: "Working directory",
-      description: "Left out, the image's own working directory.",
+      description: "Defaults to the image's working directory.",
     }),
   ),
   entrypoint: Schema.optionalKey(
@@ -115,20 +115,20 @@ const RuntimeSpec = Schema.Struct({
   stopGraceSeconds: Schema.optionalKey(
     Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })).annotate({
       title: "Stop grace",
-      description: "Seconds the server gets to stop before it is killed. Left out, 10.",
+      description: "Seconds to allow for a graceful shutdown. Defaults to 10.",
     }),
   ),
   stopSignal: Schema.optionalKey(
     Schema.Literals(STOP_SIGNALS).annotate({
       title: "Stop signal",
-      description: "The signal that asks the server to stop. Left out, the image's own.",
+      description: "Shutdown signal. Defaults to the image's stop signal.",
     }),
   ),
   ipv4Only: Schema.optionalKey(
     Schema.Boolean.annotate({
       title: "IPv4 only",
       description:
-        "Turn off IPv6 inside the server, for one that listens on IPv4 only. Clients that connect over IPv6 then come in through a proxy on the node: the server sees the node's address in place of theirs, and the node's own firewall must let them in, which other servers' ports do not need (UFW, for one, drops them unless told otherwise). IPv4 clients are unchanged. It applies only where the project's network has IPv6.",
+        "For servers that listen on IPv4 only. On dual-stack networks, the node proxies IPv6 connections to the server over IPv4. The server sees the node's address for these clients. Allow the published IPv6 ports through the host firewall. IPv4 connections are unchanged.",
     }),
   ),
   env: Schema.optionalKey(
@@ -141,7 +141,7 @@ const RuntimeSpec = Schema.Struct({
     ).annotate({
       title: "Environment",
       description:
-        "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables, and secrets never belong here: a recipe is readable wherever it is allowed.",
+        "Fixed environment values, such as HOME, override variables of the same name. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it.",
     }),
   ),
 });
@@ -323,7 +323,7 @@ const Variable = Schema.Struct({
   default: Schema.optionalKey(
     Schema.Union([Catalog.VariableValue]).annotate({
       title: "Default",
-      description: "Set on each new server that gives no value. Write $${{ for a literal ${{.",
+      description: "Used when a new server supplies no value. Write $${{ for a literal ${{.",
     }),
   ),
   required: Schema.Boolean.annotate({ title: "Required", default: false }).pipe(
@@ -354,7 +354,7 @@ const Variable = Schema.Struct({
     }).annotate({
       title: "Generate",
       description:
-        "Make up this secret for each server: when it is created, or moves to a revision that adds it. A value given then, or one its project sets, is kept instead.",
+        "Generate a secret when creating a server or switching to a revision that adds this variable. A value supplied by the server or project takes precedence.",
     }),
   ),
 }).check(Schema.makeFilter(typeIssues));
@@ -395,7 +395,10 @@ const ManagedFile = Schema.Struct({
 const StepCommon = {
   name: Schema.optionalKey(Text.annotate({ title: "Name", description: "Shown in the step log." })),
   timeoutMs: Schema.optionalKey(
-    Timeout.annotate({ title: "Timeout", description: "In milliseconds. Left out, 30 minutes." }),
+    Timeout.annotate({
+      title: "Timeout",
+      description: "Timeout in milliseconds. Defaults to 30 minutes.",
+    }),
   ),
 };
 
@@ -443,7 +446,7 @@ const SteamCmd = Schema.Struct({
       }),
     }).annotate({
       title: "Steam login",
-      description: "The variables holding a Steam account. Left out, an anonymous login.",
+      description: "Steam account variables. Omit for anonymous login.",
     }),
   ),
 });
@@ -459,7 +462,7 @@ const GithubRelease = Schema.Struct({
     Schema.isPattern(/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u, { message: "must be owner/name" }),
   ).annotate({ title: "Repository", description: "owner/name on GitHub." }),
   tag: Schema.optionalKey(
-    Text.annotate({ title: "Tag", description: "Left out, the latest release." }),
+    Text.annotate({ title: "Tag", description: "Defaults to the latest release." }),
   ),
   assetPattern: Text.check(Schema.isMaxLength(256)).annotate({
     title: "Asset pattern",
@@ -492,7 +495,7 @@ const LineReadiness = Schema.Struct({
   timeoutMs: Timeout.pipe(Schema.withDecodingDefaultKey(Effect.succeed(5 * 60 * 1000))),
 }).annotate({
   title: "Console line (first format)",
-  description: "Still read. Write `{ type: console, doneLine: ... }` instead.",
+  description: "Legacy syntax. Use `{ type: console, doneLine: ... }` instead.",
   deprecated: true,
 });
 
@@ -500,7 +503,7 @@ const LineReadiness = Schema.Struct({
 const Readiness = Schema.Union([Catalog.UnitReadiness, LineReadiness]).annotate({
   title: "Readiness",
   description:
-    "When a run counts as ready, as a server's own check: `{ type: tcp, port: 5432 }`, `{ type: http, port: 3000, path: / }`, `{ type: docker }`, `{ type: console, doneLine: ... }` or `{ type: running }`. Left out, as soon as it runs.",
+    "Startup readiness check. Examples include `{ type: tcp, port: 5432 }`, `{ type: http, port: 3000, path: / }`, `{ type: docker }` and `{ type: console, doneLine: Ready }`. The default, `{ type: running }`, marks the server ready as soon as the container runs.",
 });
 export type Readiness = typeof Readiness.Type;
 
@@ -555,7 +558,7 @@ export const Recipe = Schema.Struct({
     .annotate({
       title: "Kind",
       description:
-        "`game` servers stop for a backup so they save first, and their volumes start empty. `app` servers, such as databases, pause for a backup, and a volume the image declares starts with the image's files. A server keeps its kind for good: moving it to a revision of the other kind is refused.",
+        "For backups, alloco stops `game` servers so they can save and pauses `app` servers. Games start with empty volumes. Apps start with the image's files in volumes declared by the image. A server can only switch to revisions of the same kind.",
       default: "game",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("game"))),
@@ -565,7 +568,7 @@ export const Recipe = Schema.Struct({
       .check(Schema.isMinLength(1, { message: "must list at least one architecture" }))
       .annotate({
         title: "Architectures",
-        description: "The node architectures the recipe runs on. Left out, any.",
+        description: "Supported node architectures. Omit to allow any architecture.",
       }),
   ),
   runtime: RuntimeSpec,
@@ -581,7 +584,7 @@ export const Recipe = Schema.Struct({
     .annotate({
       title: "Variables",
       description:
-        "What each server sets, by name: given to the server and its steps as environment variables, and to templated files as {{NAME}}.",
+        "Environment variables for the server and its recipe steps. Reference them in file templates with {{NAME}}.",
     })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   managedFiles: Schema.Array(ManagedFile)
@@ -603,10 +606,10 @@ export const Recipe = Schema.Struct({
     description: "Run on the server's volumes before its first start.",
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed([]))),
   update: Schema.optionalKey(
-    Steps.annotate({ title: "Update steps", description: "Left out, the install steps." }),
+    Steps.annotate({ title: "Update steps", description: "Defaults to the install steps." }),
   ),
   reinstall: Schema.optionalKey(
-    Steps.annotate({ title: "Reinstall steps", description: "Left out, the install steps." }),
+    Steps.annotate({ title: "Reinstall steps", description: "Defaults to the install steps." }),
   ),
 }).annotate({
   identifier: "Recipe",

@@ -290,7 +290,7 @@ describe("cli/api token grants", () => {
       const asMe = ["token", "mint", "--name", "agent", "--as-me"];
       for (const [flags, said] of [
         [[], "needs --expires-at"],
-        [["--never"], "never --never"],
+        [["--never"], "cannot combine it with --never"],
         [["--expires-at", "7d", "--grant", "node:read"], "either --as-me or --grant"],
       ] as const) {
         const refused = yield* alloco([...asMe, ...flags], fake);
@@ -313,7 +313,7 @@ describe("cli/api token grants", () => {
       assert.deepStrictEqual(minted.out.slice(0, 3), [
         `minted ${TOKEN} (agent): same as your account`,
         `expires ${minted.out[1]?.slice("expires ".length) ?? ""}`,
-        "Whoever holds it can do nearly everything you can until then. People it invites, and access it gives, stay after that.",
+        "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
       ]);
       assert.notInclude(minted.out.join("\n"), "node:read");
       const listed = yield* alloco(["token", "list"], fake);

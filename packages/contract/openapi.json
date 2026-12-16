@@ -7205,7 +7205,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A recipe drafted from a server, to review and save as a new recipe. Sealed secrets, host ports, domains, volume contents and IDs stay out: each secret becomes a variable every server sets. Plain values are copied as written, so review `copied` before saving: a saved recipe is readable wherever it is allowed.",
+            "description": "A draft based on a server. It omits encrypted secret values, host ports, domains, volume contents and IDs. Each new server supplies its own secrets. Review the fields in `copied` before saving. Anyone allowed to use the recipe can read its YAML.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8758,7 +8758,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Every problem saving the YAML would be refused for; none when the node would take it.",
+            "description": "Validation errors that prevent saving the recipe. An empty list means the YAML passed validation.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24735,7 +24735,7 @@
           },
           "extendUrl": {
             "type": "string",
-            "description": "Sent to a token denied what its owner may do: the page where the owner adds what `missing` names to the token. Absolute when the node knows its public address."
+            "description": "If the owner has the permissions listed in `missing`, this link lets them review and approve adding those permissions to the token. Absolute when the node knows its public address."
           },
           "type": {
             "type": "string",
@@ -30832,7 +30832,7 @@
           },
           "builtIn": {
             "type": "boolean",
-            "description": "Shipped with alloco. Its shipped updates apply while its latest YAML is still the version alloco shipped: a rename alone, or an edit undone back to the same YAML, does not stop them. It stays shipped once edited."
+            "description": "Built-in recipes keep this flag after edits. alloco applies updates while the latest YAML matches the shipped version. Renaming a recipe preserves updates, and restoring the original YAML re-enables them."
           },
           "latestRevision": {
             "$ref": "#/components/schemas/RecipeRevision"
@@ -31044,7 +31044,7 @@
           "problems"
         ],
         "additionalProperties": false,
-        "description": "Every problem saving the YAML would be refused for; none when the node would take it."
+        "description": "Validation errors that prevent saving the recipe. An empty list means the YAML passed validation."
       },
       "RecipeProblem": {
         "type": "object",
@@ -31073,7 +31073,7 @@
           "message"
         ],
         "additionalProperties": false,
-        "description": "Why the node would refuse a recipe, at `path` in its document: keys and list indexes from the top, `[]` for the whole document."
+        "description": "A validation error. Follow the keys and array indexes in `path` from the document root. An empty path refers to the whole document."
       },
       "RecipeCheck": {
         "type": "object",
@@ -31469,14 +31469,14 @@
             "items": {
               "type": "string"
             },
-            "description": "What the draft copies as the server has it written and could hold something private, one line each: each plain variable's value, the command and the entrypoint. Names only, never the values."
+            "description": "Fields copied verbatim that may contain sensitive data, including plain variables, fixed values, commands, entrypoints and readiness checks. This list contains names only. Review their values in `yaml` before sharing."
           },
           "problems": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/RecipeProblem"
             },
-            "description": "What saving the draft as it is would be refused for, as `POST /v1/recipe-checks` answers."
+            "description": "Validation errors in the draft, as returned by `POST /v1/recipe-checks`."
           }
         },
         "required": [
@@ -31486,7 +31486,7 @@
           "problems"
         ],
         "additionalProperties": false,
-        "description": "A recipe drafted from a server, to review and save as a new recipe. Sealed secrets, host ports, domains, volume contents and IDs stay out: each secret becomes a variable every server sets. Plain values are copied as written, so review `copied` before saving: a saved recipe is readable wherever it is allowed."
+        "description": "A draft based on a server. It omits encrypted secret values, host ports, domains, volume contents and IDs. Each new server supplies its own secrets. Review the fields in `copied` before saving. Anyone allowed to use the recipe can read its YAML."
       },
       "UnitChange": {
         "type": "object",
@@ -32021,7 +32021,7 @@
             "additionalProperties": false
           }
         ],
-        "description": "When a run counts as ready, which is what servers that start after this one wait for. `running`: as soon as its container runs. `tcp`: once `port` accepts a connection on the server's own address. `http`: once a GET of `path` on `port` answers `expectedStatus`, or any 2xx or 3xx without one. `docker`: once the image's `HEALTHCHECK` reports healthy. `console`: once a line of its output holds `doneLine`. A check is tried every `intervalSeconds` (default 2) and given `probeTimeoutSeconds` (default 2) to answer. `timeoutSeconds` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready."
+        "description": "A server waits for the dependencies in its `startsAfter` list to pass their readiness checks. Use `running` for a running container, `tcp` for a connection to `port` on the server's address, `http` for a GET of `path` on `port` returning `expectedStatus` (any 2xx or 3xx if omitted), `docker` for a healthy `HEALTHCHECK` or `console` for an output line containing `doneLine`. TCP and HTTP probes run every `intervalSeconds` (default 2) with a `probeTimeoutSeconds` deadline (default 2). The readiness timeout starts when the dependency gets its turn to start. After `timeoutSeconds` (default from node settings), dependent servers start anyway and alloco raises an alert. Probes continue less often until the check passes. A run stays ready until it ends, even if its health changes."
       },
       "UnitCapability": {
         "type": "string",
@@ -32325,7 +32325,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "With `recipeRevisionId` only: the server's own values for variables that revision declares, saved with the move or not at all. They replace what the server holds for those keys; if one of them is saved again before the move is, the move is refused `stale_revision`. Secrets the recipe declares are sealed; an empty one it makes up is made up."
+        "description": "Only valid with `recipeRevisionId`. Supply values for variables declared by the new revision. Switching revisions and replacing those server variables is atomic. If any of those keys change during the switch, the request fails with `stale_revision`. alloco encrypts secrets and generates missing values for secrets marked `generate`."
       },
       "ProcessPatch": {
         "type": "object",
@@ -33012,7 +33012,7 @@
                 "type": "null"
               }
             ],
-            "description": "Set when a token is denied what its owner may do: the page where the owner adds what `missing` names to the token."
+            "description": "Link for the owner to review and grant the `missing` permissions. Present when the owner has the permissions the token lacks."
           }
         },
         "required": [
@@ -33405,7 +33405,7 @@
           },
           "followsOwner": {
             "type": "boolean",
-            "description": "The token holds no grants of its own: it may do whatever its owner may do now, until it expires."
+            "description": "If true, the token inherits its owner's current permissions until it expires. It has no separate grants. Actions that require a signed-in person remain unavailable."
           },
           "createdAt": {
             "type": "string"
@@ -33500,7 +33500,7 @@
           },
           "followsOwner": {
             "type": "boolean",
-            "description": "When true, the token may do whatever its owner may do at the time, read live, with `grants` empty. It needs an expiry date. Only set at mint."
+            "description": "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list and a future `expiresAt`. Actions that require a signed-in person remain unavailable."
           },
           "expiresAt": {
             "anyOf": [
@@ -33511,7 +33511,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the token stops working, in the future; null for never, except for a token that follows its owner. Always given."
+            "description": "Required. Use a future date, or `null` for no expiry if the token has explicit grants."
           }
         },
         "required": [
@@ -34544,7 +34544,7 @@
             "enum": [
               false
             ],
-            "description": "A paired CLI's token holds only its `grants`: one that follows its owner's account is minted in the panel or with `alloco token create --as-me`."
+            "description": "Pairing creates a token with explicit grants. To follow your account permissions, create a token in the panel or run `alloco token mint --name agent --as-me --expires-at 30d`."
           },
           "expiresAt": {
             "anyOf": [
@@ -34555,7 +34555,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the token stops working, in the future; null for never, except for a token that follows its owner. Always given."
+            "description": "Required. Use a future date, or `null` for no expiry if the token has explicit grants."
           }
         },
         "required": [
@@ -34715,7 +34715,7 @@
           },
           "followsOwner": {
             "type": "boolean",
-            "description": "True for a token that does whatever its owner may: nothing to extend. False for a session or a token with grants of its own."
+            "description": "True if the token inherits its owner's current permissions. False for a session or a token with explicit grants."
           },
           "node": {
             "$ref": "#/components/schemas/Levels"

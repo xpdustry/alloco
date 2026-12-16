@@ -1,11 +1,11 @@
 /**
- * `alloco update shorten-ids`: gives the organisations, projects and servers made before short IDs
- * short ones, once, beside the stopped node. Long IDs stay valid, so a node that never runs it
- * keeps working, and this file can go in a later release.
+ * Optional offline conversion for existing organisations, projects and servers. Nodes that
+ * skip it can keep using long IDs.
  *
- * It parks the node only once nothing refuses it, and starts it again however it ends, unless the
- * commit is done and folders are still to move: `ids.shortening` holds what those need, and the
- * node's restart policy, until a run finishes them.
+ * Before stopping the node, persist its restart policy in `ids.shortening`. Add the ID map
+ * before committing the SQLite rewrite. If the rewrite commits but a directory move fails,
+ * leave the node stopped so the next run can finish the moves using that map. Before the
+ * commit, a failed run can safely restart the node with its original IDs.
  */
 import { FileMode, Ids } from "@alloco/contract";
 import { IdSuffix } from "@alloco/contract/pure";
@@ -461,9 +461,9 @@ const leave = <E, R, R2>(
 };
 
 /**
- * Parks the node container, shortens every old ID and starts the node again. Refuses before it
- * touches the node or Docker. `confirm` sees what would change, `copied` where its copy of the
- * database is before any server stops, and `left` where a failed or interrupted run left the node.
+ * Check the plan and ask for confirmation before stopping the node. Report the backup path
+ * before stopping servers. On failure or interruption, report the last completed stage and
+ * whether the node restarted. A committed conversion resumes without another prompt.
  */
 export const run = Effect.fn("ShortenIds.run")(function* (options: {
   readonly dataDir: string;
@@ -514,7 +514,7 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       Effect.andThen(containers.setRestartPolicy(node.value.id, policy)),
       Effect.andThen(forget),
     );
-  // A node this command parked, in this run or an earlier one, never stays so unsaid.
+  // Report how to resume if this run or a previous run left the node stopped.
   yield* Effect.addFinalizer(() => leave(stage, restore, (where) => options.left(where, policy)));
   if (!committed) {
     if (rows.length === 0) {
@@ -549,7 +549,7 @@ export const run = Effect.fn("ShortenIds.run")(function* (options: {
       const context = Context.merge(store, offline);
       const servers = yield* Effect.provideContext(serversOf, context);
       yield* intend(servers.running).pipe(Effect.provideContext(context));
-      // The copy holds the reasons too: a node put back on it restarts what ran, as planned.
+      // Record planned stops before copying the database so a restore restarts the same servers.
       const dir = env["ALLOCO_SYSTEM_BACKUPS_DIR"] ?? `${backups}/system`;
       const backup = yield* backUp(dataDir, dir);
       const { image } = node.value;

@@ -21,7 +21,9 @@ function Required() {
 /** A variable's help, and that the node makes up a secret this form leaves empty. */
 const hintOf = (variable: RecipeVariable) =>
   variable.generated
-    ? [variable.description, "Made up for this server if left empty."].filter(Boolean).join(" ")
+    ? [variable.description, "Leave blank to generate a secret for this server."]
+        .filter(Boolean)
+        .join(" ")
     : variable.description || undefined;
 
 function RecipeValue({

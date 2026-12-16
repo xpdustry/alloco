@@ -432,6 +432,11 @@ describe("New token", () => {
     const minted = await dialog.create();
     // Never is said out loud: the API takes no expiry left out.
     expect(minted).toHaveProperty("expiresAt", null);
+    await until(() =>
+      expect(document.body.textContent).toContain(
+        `${window.location.origin}/v1/mcp. Run alloco mcp setup --http --url ${window.location.origin}`,
+      ),
+    );
     await act(async () => dialog.root.unmount());
   });
 
@@ -459,9 +464,7 @@ describe("New token", () => {
   it("starts read-only, and mints Viewer where it starts unless another choice is made", async () => {
     const dialog = await open({ plain: true });
     expect(dialog.pressed("Access")).toEqual(["Read-only, for agents"]);
-    expect(document.body.textContent).toContain(
-      "Viewer on xpdustry: it can look, and change nothing.",
-    );
+    expect(document.body.textContent).toContain("Viewer on xpdustry (read-only).");
     expect(document.body.querySelector('[aria-label="Add scope"]')).toBeNull();
     await dialog.named("agent");
     const minted = await dialog.create();
@@ -475,9 +478,7 @@ describe("New token", () => {
 
   it("starts someone in one project on that project, and names it", async () => {
     const dialog = await open({ plain: true, holds: [`project:${PROJECT}`] });
-    expect(document.body.textContent).toContain(
-      "Viewer on xpdustry › games: it can look, and change nothing.",
-    );
+    expect(document.body.textContent).toContain("Viewer on xpdustry › games (read-only).");
     await dialog.named("agent");
     const minted = await dialog.create();
     expect(minted?.["grants"]).toEqual([
@@ -490,7 +491,7 @@ describe("New token", () => {
     const dialog = await open({ plain: true, holds: [] });
     expect(dialog.pressed("Access")).toEqual(["Read-only, for agents"]);
     expect(document.body.textContent).toContain(
-      "Viewer needs more than you hold anywhere, so choose what it may read.",
+      "You can't grant the Viewer role. Choose individual permissions instead.",
     );
     await act(async () => dialog.button("Choose what it may do")?.click());
     expect(dialog.pressed("Access")).toEqual(["Choose"]);
@@ -500,8 +501,8 @@ describe("New token", () => {
 
   it("says it could not check, not that too little is held, when the node fails to answer", async () => {
     const dialog = await open({ plain: true, checksFail: true });
-    expect(document.body.textContent).toContain("alloco could not check what you may give.");
-    expect(document.body.textContent).not.toContain("Viewer needs more than you hold");
+    expect(document.body.textContent).toContain("alloco couldn't check your permissions.");
+    expect(document.body.textContent).not.toContain("You can't grant the Viewer role");
     await act(async () => dialog.root.unmount());
   });
 
@@ -518,11 +519,13 @@ describe("New token", () => {
     // A date, never "until in 30 days"; and what it leaves behind is said too.
     expect(date?.textContent).toMatch(/^\d{1,2} \w+ \d{4}$/u);
     expect(notice?.textContent).toBe(
-      `Whoever holds this token can do nearly everything you can until ${date?.textContent}. People it invites, and access it gives, stay after that.`,
+      `Anyone with this token can do nearly everything you can until ${date?.textContent}. Invitations and permissions granted with it survive expiry.`,
     );
     expect(document.body.querySelector('[aria-label="Add scope"]')).toBeNull();
     await dialog.named("laptop");
-    await until(() => expect(dialog.status()).toBe("Same as your account, until it expires."));
+    await until(() =>
+      expect(dialog.status()).toBe("Follows your account permissions until expiry."),
+    );
     const minted = await dialog.create();
     expect(minted).toMatchObject({ name: "laptop", grants: [], followsOwner: true });
     expect(minted?.["expiresAt"]).toEqual(expect.any(String));
@@ -575,7 +578,6 @@ describe("New token", () => {
   });
 
   it("needs only the organisations to start, not every project's servers", async () => {
-    // Fable final 4: it waited for every project, server list and role list.
     const units = Promise.withResolvers<void>();
     const dialog = await open({ org: null, node: NODE_VIEWER, unitsHeld: units.promise });
     expect(dialog.roleLabel()).toBe("Viewer");
@@ -880,7 +882,7 @@ describe("Edit token", () => {
     await dialog.relist([]);
     await until(() =>
       expect(dialog.note()).toBe(
-        "Custom role can no longer be read here. The token keeps it, and levels set here add to it.",
+        "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
     await dialog.set("Console", "Read");
@@ -895,9 +897,7 @@ describe("Edit token", () => {
     const dialog = await openEdit({ token: tokenWith([custom]), roles: [DEPLOYER] });
     await until(() => expect(dialog.roleLabel()).toBe("Deployer"));
     await dialog.set("Data", "Read");
-    expect(dialog.note()).toBe(
-      "Set by hand: later changes to Deployer no longer reach this scope.",
-    );
+    expect(dialog.note()).toBe("Changes to Deployer no longer affect this scope.");
     await act(async () => dialog.root.unmount());
   });
 
@@ -907,7 +907,7 @@ describe("Edit token", () => {
     await dialog.set("Data", "Read");
     expect(dialog.roleLabel()).toBe("Follow a role…");
     // Built-in roles never change, so there is nothing later for the scope to miss.
-    expect(dialog.note()).toBe("Set by hand instead of Operator.");
+    expect(dialog.note()).toBe("No longer following Operator.");
     expect(await dialog.save()).toEqual({
       grants: [
         { scope: `org:${ORG}`, category: "access", level: "read" },
@@ -1016,7 +1016,6 @@ describe("Edit token", () => {
   });
 
   it("stops showing a role as it was once its list can no longer be read", async () => {
-    // Fable 1: a cached list must not go on answering for a role after role.list is refused.
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const dialog = await openEdit({
       token: tokenWith([custom]),
@@ -1028,7 +1027,7 @@ describe("Edit token", () => {
     await dialog.relist([{ ...DEPLOYER, levels: { ...DEPLOYER.levels, config: "write" } }], false);
     await until(() =>
       expect(dialog.note()).toBe(
-        "Custom role can no longer be read here. The token keeps it, and levels set here add to it.",
+        "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
     // Not None: what the role gives is not known, so no level is shown as held.
@@ -1050,7 +1049,6 @@ describe("Edit token", () => {
   });
 
   it("stops showing a node role as it was once the node's list can no longer be read", async () => {
-    // Fable final 5: the node half of the gate on cached role lists.
     const watcher = { scope: "node", roleId: WATCHER.id };
     const dialog = await openEdit({
       token: tokenWith([watcher]),
@@ -1063,7 +1061,7 @@ describe("Edit token", () => {
     await dialog.relist([{ ...WATCHER, levels: { ...WATCHER.levels, power: "write" } }], false);
     await until(() =>
       expect(dialog.note()).toBe(
-        "Custom role can no longer be read here. The token keeps it, and levels set here add to it.",
+        "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
     expect(dialog.unknown("Power")).toBe(true);
@@ -1071,13 +1069,12 @@ describe("Edit token", () => {
   });
 
   it("names a role unreadable from the start in its scope's pane, and sends it back on save", async () => {
-    // Fable 6 and case K: the role is said so where its scope is edited, and saved.
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const data = { scope: `org:${ORG}`, category: "data", level: "read" } as const;
     const dialog = await openEdit({ token: tokenWith([custom, data]), canListRoles: false });
     await until(() =>
       expect(dialog.note()).toBe(
-        "Custom role can no longer be read here. The token keeps it, and levels set here add to it.",
+        "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
     await dialog.set("Console", "Read");
@@ -1092,7 +1089,6 @@ describe("Edit token", () => {
   });
 
   it("shows a role that becomes readable under the open form as it is", async () => {
-    // Fable final 2: a role unreadable as the form opened went on reading "can no longer be read".
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const data = { scope: `org:${ORG}`, category: "data", level: "read" } as const;
     const dialog = await openEdit({
@@ -1100,7 +1096,7 @@ describe("Edit token", () => {
       roles: [DEPLOYER],
       canListRoles: false,
     });
-    await until(() => expect(dialog.note()).toContain("can no longer be read here"));
+    await until(() => expect(dialog.note()).toContain("permissions are unavailable"));
     await dialog.relist([DEPLOYER]);
     await until(() => expect(dialog.roleLabel()).toBe("Deployer + Data read"));
     expect(dialog.note()).toBeNull();
@@ -1110,7 +1106,6 @@ describe("Edit token", () => {
   });
 
   it("sends back a role it cannot read when another level changes", async () => {
-    // Fable case K.
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const data = { scope: `project:${PROJECT}`, category: "data", level: "read" } as const;
     const dialog = await openEdit({ token: tokenWith([custom, data]), canListRoles: false });
@@ -1124,16 +1119,11 @@ describe("Edit token", () => {
   });
 
   it("does not promise the token keeps a role picked here that can no longer be read", async () => {
-    // Fable 8: a role picked and not saved yet is not on the token.
     const dialog = await openEdit({ token: tokenWith([OPERATOR]), roles: [DEPLOYER] });
     await until(() => expect(dialog.roleLabel()).toBe("Operator"));
     await dialog.pickRole("Deployer");
     await dialog.relist([]);
-    await until(() =>
-      expect(dialog.note()).toBe(
-        "Custom role can no longer be read here, so what it gives is not shown.",
-      ),
-    );
+    await until(() => expect(dialog.note()).toBe("Custom role permissions are unavailable."));
     // The select must not put back the role it opened with when the picked one leaves its list.
     expect(rowText()).toContain("Custom role");
     // The footer does not call it kept either.
@@ -1143,7 +1133,6 @@ describe("Edit token", () => {
   });
 
   it("keeps every level held beside a role in sight, and drops them when the role is picked again", async () => {
-    // Neon N1: Config read beside Operator, which gives it too, is still stored apart.
     const beside = { scope: `org:${ORG}`, category: "config", level: "read" } as const;
     const dialog = await openEdit({ token: tokenWith([OPERATOR, beside]) });
     await until(() => expect(dialog.roleLabel()).toBe("Operator + Config read"));

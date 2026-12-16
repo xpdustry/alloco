@@ -194,7 +194,7 @@ describe("cli/api waits", () => {
       assert.strictEqual(ran.code, EXIT.waitTimedOut);
       assert.match(
         ran.err[0] ?? "",
-        /^error: accepted, but its end is unknown: lost the node \(Transport: connection reset/u,
+        /^error: the node accepted the change but the outcome is unknown: lost the node \(Transport: connection reset/u,
       );
       assert.deepStrictEqual(ran.err.slice(1), [
         "  state: running",
@@ -222,7 +222,11 @@ describe("cli/api waits", () => {
         const status = String(refused.status);
         assert.strictEqual(text.code, EXIT.waitTimedOut, status);
         assert.strictEqual(json.code, EXIT.waitTimedOut, status);
-        assert.match(text.err[0] ?? "", /^error: accepted, but its end is unknown: /u, status);
+        assert.match(
+          text.err[0] ?? "",
+          /^error: the node accepted the change but the outcome is unknown: /u,
+          status,
+        );
         assert.include(text.err, "  state: running", status);
         assert.include(text.err, `  operationId: ${OPERATION}`, status);
         assert.include(text.err, `  unitId: ${UNIT}`, status);
@@ -233,7 +237,10 @@ describe("cli/api waits", () => {
           {
             error: {
               title: "accepted, end unknown",
-              reason: (text.err[0] ?? "").replace("error: accepted, but its end is unknown: ", ""),
+              reason: (text.err[0] ?? "").replace(
+                "error: the node accepted the change but the outcome is unknown: ",
+                "",
+              ),
               operationId: OPERATION,
               unitId: UNIT,
               state: "running",
@@ -343,7 +350,7 @@ describe("cli/api waits", () => {
       yield* Deferred.await(polled);
       yield* Fiber.interrupt(fiber);
       assert.deepStrictEqual(printed.err, [
-        "error: accepted, but its end is unknown: interrupted; it keeps going",
+        "error: the node accepted the change but the outcome is unknown: interrupted; it keeps going",
         `  operationId: ${OPERATION}`,
         `  unitId: ${UNIT}`,
         `  follow it with: alloco operation wait ${OPERATION}`,

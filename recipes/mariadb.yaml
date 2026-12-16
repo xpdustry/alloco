@@ -3,7 +3,7 @@
 # will be a recipe of its own, reached by a dump and restore into a new server.
 slug: mariadb
 name: MariaDB
-description: MariaDB 12.3, a MySQL-compatible database for the other servers of its project.
+description: MariaDB 12.3, a MySQL-compatible database for servers in the same project.
 kind: app
 runtime:
   image: mariadb:12.3
@@ -18,10 +18,10 @@ tmpfs:
   - { path: /run/mysqld, sizeMiB: 16 }
 variables:
   MARIADB_ROOT_PASSWORD:
-    description: The root user's password. Read once, when the database is first made.
+    description: The root user's password. Used only when initialising the database.
     secret: true
     generate: { length: 32 }
   MARIADB_DATABASE:
-    description: A database to make at the start, such as app.
+    description: Database to create on first start, e.g. app.
 # Its first start runs a private server without networking to set things up: only the real one listens.
 readiness: { type: tcp, port: 3306, timeoutSeconds: 300 }

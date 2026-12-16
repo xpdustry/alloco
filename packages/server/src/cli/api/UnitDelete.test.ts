@@ -37,7 +37,7 @@ describe("cli/api unit delete", () => {
       const ran = yield* alloco(["unit", "delete", UNIT], server);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.out.slice(1), [
-        `volumes that stay: world (${WORLD}); once the server is gone, alloco volume delete VOLUME deletes one`,
+        `mounted volumes: world (${WORLD}). After deletion, use alloco volume delete VOLUME to remove a remaining volume`,
       ]);
     }),
   );

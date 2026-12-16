@@ -19,7 +19,7 @@ import { Logger, type Level as LogLevel } from "#observability/Logger.ts";
 import * as Metrics from "#observability/Metrics.ts";
 import * as Initiated from "#ops/Initiated.ts";
 
-import { routeOf } from "./RouteNames.ts";
+import { MCP_PATH, routeOf } from "./RouteNames.ts";
 
 export interface Options {
   readonly port: number;
@@ -184,10 +184,13 @@ const refuse = (status: 403 | 421, reason: string) =>
     ? problemResponse(421, "misdirected-request", "Unknown Host header", reason)
     : problemResponse(403, "forbidden-origin", "Origin not allowed.", reason);
 
-const bearerOf = (authorization: string | undefined) =>
+export const bearerOf = (authorization: string | undefined) =>
   authorization !== undefined && Str.toLowerCase(Str.slice(0, 7)(authorization)) === "bearer "
     ? Str.trim(Str.slice(7)(authorization))
     : undefined;
+
+/** Strips query parameters so tokens, invite codes, and cursors never appear in request logs. */
+const pathOf = (url: string) => Str.split(url, "?")[0];
 
 /**
  * Enforces CSRF origin checks for cookie-authenticated mutations and WebSocket upgrades.
@@ -204,7 +207,9 @@ const originRefusal = (
   if (origin !== undefined) {
     return origins.has(origin) || origin === panelOrigin ? undefined : "origin not allowed";
   }
-  const cookieBorne = bearerOf(request.headers["authorization"]) === undefined;
+  // `/v1/mcp` takes no cookie, so a request without a bearer is refused there as unauthenticated.
+  const cookieBorne =
+    bearerOf(request.headers["authorization"]) === undefined && pathOf(request.url) !== MCP_PATH;
   const changes = MUTATING.has(request.method) || request.headers["upgrade"] !== undefined;
   return changes && cookieBorne ? "origin required" : undefined;
 };
@@ -230,9 +235,6 @@ export const credentialOf = (
     ? undefined
     : { kind: "cookie", secret: Redacted.make(cookie) };
 };
-
-/** Strips query parameters so tokens, invite codes, and cursors never appear in request logs. */
-const pathOf = (url: string) => Str.split(url, "?")[0];
 
 const requestLogLevel = (method: string, path: string, status: number): LogLevel => {
   if (status >= 500) return "error";
@@ -295,7 +297,7 @@ export const layer = (options: Options) =>
               durationMs: finished - started,
             });
             const named = yield* finishProblem(
-              normalizeProblem(response),
+              path === MCP_PATH ? response : normalizeProblem(response),
               requestId,
               domains.panelHostname,
             );
@@ -322,10 +324,16 @@ export const layer = (options: Options) =>
             Effect.gen(function* () {
               const request = yield* HttpServerRequest.HttpServerRequest;
               const started = yield* Clock.currentTimeMillis;
-              yield* HttpEffect.appendPreResponseHandler(finish(started, requestId, operations));
-              const refusal = yield* refusalOf(request);
-              if (refusal === undefined) return yield* httpEffect;
-              return refuse(refusal === "unknown host" ? 421 : 403, refusal);
+              const answered = Effect.gen(function* () {
+                const refusal = yield* refusalOf(request);
+                if (refusal === undefined) return yield* httpEffect;
+                return refuse(refusal === "unknown host" ? 421 : 403, refusal);
+              });
+              // Added once the route is done, however it ends, so it follows the route's own
+              // handlers (Effect's MCP 202 and 404 among them) and sees what is really sent.
+              return yield* Effect.onExit(answered, () =>
+                HttpEffect.appendPreResponseHandler(finish(started, requestId, operations)),
+              );
             }),
           ).pipe(Effect.annotateLogs("requestId", requestId)),
         );

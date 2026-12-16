@@ -1,10 +1,11 @@
 /**
- * Upgrades `GET /v1/units/:unitId/ports/:containerPort/forward` to one forwarded TCP connection
- * (wire in the contract's `Forward`). Admission runs as the console's: it subscribes to the bus
- * before authorizing, refuses with a problem before the upgrade, and reaches the unit last, so a
- * refused or plain `GET` never touches it. The node picks the address from the unit itself.
- * While open, a connection rechecks its caller on every rights change and at its credential's
- * expiry, and ends when the server stops or restarts.
+ * Upgrade `GET /v1/units/:unitId/ports/:containerPort/forward` to a WebSocket for one TCP
+ * connection. See `Forward` in the contract for framing. Subscribe before checking permissions
+ * to avoid missing a revocation. Reject invalid requests before upgrading. Only connect to
+ * the server after the upgrade, using the address from the server record.
+ *
+ * Recheck access on permission changes and credential expiry. A stop or restart closes the
+ * connection.
  */
 import * as NodeNet from "node:net";
 
@@ -493,7 +494,7 @@ export const layer = HttpRouter.use(
       const raw = socketOf(request);
       // Backpressure pauses the socket on either end, and a paused end reads no pong.
       if (raw !== undefined) WebSocketTransport.tolerateSilence(raw);
-      const socket = yield* Effect.orDie(request.upgrade);
+      const socket = yield* WebSocketTransport.upgrade(request);
       const ending = yield* serve({
         unitId: unit,
         port: port.value,

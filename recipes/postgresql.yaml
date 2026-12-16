@@ -3,7 +3,7 @@
 # reached by a dump and restore into a new server.
 slug: postgresql
 name: PostgreSQL
-description: PostgreSQL 18, a database for the other servers of its project.
+description: PostgreSQL 18, a database for servers in the same project.
 kind: app
 runtime:
   image: postgres:18
@@ -19,11 +19,11 @@ tmpfs:
   - { path: /var/run/postgresql, sizeMiB: 16 }
 variables:
   POSTGRES_PASSWORD:
-    description: The postgres user's password. Read once, when the database is first made.
+    description: The postgres user's password. Used only when initialising the database.
     secret: true
     generate: { length: 32 }
   POSTGRES_DB:
-    description: A database to make at the start, such as app. Left empty, only postgres.
+    description: Database to create on first start, e.g. app. Leave blank to use postgres.
 # TCP, not the console: its ready line comes first from the setup server of a first start. After a
 # crash, TCP opens up to a second before queries work, and clients retry.
 readiness: { type: tcp, port: 5432, timeoutSeconds: 300 }

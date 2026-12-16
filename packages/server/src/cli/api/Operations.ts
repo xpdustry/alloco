@@ -111,7 +111,7 @@ const operationWait = Command.make("wait", { operation: Args.operation }, ({ ope
   }),
 ).pipe(
   Command.withDescription(
-    "Wait for an operation to end (--timeout to give up waiting). Exits 0 when done, 7 or its problem's code when not, 3 or 4 when it cannot be read, 8 when the wait stopped first (timed out or lost the node)",
+    "Wait for an existing operation. Exits 0 on success, the CLI exit code for the failure (default 7), 3 if denied, 4 if missing and 8 on timeout or connection loss",
   ),
 );
 
@@ -157,7 +157,7 @@ const operationRecover = Command.make(
     ).pipe(Effect.flatMap(showRecovered)),
 ).pipe(
   Command.withDescription(
-    "Retry or abandon an operation needing attention, and wait until it ended: done for a retry, any end for abandon",
+    "Retry the failed step or abandon the remaining steps. A retry waits for success. Abandon waits for the operation to stop",
   ),
 );
 

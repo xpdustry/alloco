@@ -27,6 +27,9 @@ export const hmacSha256 = (key: Uint8Array | string, data: string): Uint8Array =
 export const hmacSha256Hex = (key: Uint8Array | string, data: string): string =>
   NodeCrypto.createHmac("sha256", key).update(data).digest("hex");
 
+export const hmacSha256Base64Url = (key: Uint8Array | string, data: string): string =>
+  NodeCrypto.createHmac("sha256", key).update(data).digest("base64url");
+
 export const randomHex = (bytes: number): string => NodeCrypto.randomBytes(bytes).toString("hex");
 
 export const randomBase64Url = (bytes: number): string =>

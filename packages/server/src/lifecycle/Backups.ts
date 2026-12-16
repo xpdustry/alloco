@@ -25,7 +25,7 @@ import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -38,6 +38,7 @@ import { actorKey, type Principal } from "#access/PrincipalLoader.ts";
 import { BackupStore } from "#backup-store/BackupStore.ts";
 import { type Destination, digester } from "#backup-store/Destination.ts";
 import { BackupCorrupt } from "#backup-store/Errors.ts";
+import * as LockOrder from "#locks/LockOrder.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner, type Submission } from "#ops/OperationRunner.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -860,26 +861,33 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         }).pipe(Effect.withSpan("Backups.finishDeletions"));
 
   /**
-   * A look into the node's own backup folder that is out and never came back. On a dead network
-   * mount each look keeps one of Node's four file threads for good, and the hourly check would take
-   * one more every hour: after one, the checks stop looking there until alloco restarts.
+   * Whether a look into the node's own backup folder is still out. On a dead network mount a look
+   * never comes back and keeps one of Node's four file threads, so only one is ever out. It runs on
+   * its own: opening a folder cannot be interrupted, and whoever gave up on it must not wait.
    */
-  let unanswered = false;
+  let looking = false;
   const lookInto = <A, E, R>(destination: Destination, look: Effect.Effect<A, E, R>) =>
     Effect.suspend(() => {
       if (destination.kind !== "local") return Effect.asSome(look);
-      if (unanswered) return Effect.succeedNone;
-      unanswered = true;
-      return look.pipe(
-        Effect.onExit((exit) =>
-          Exit.hasInterrupts(exit)
-            ? Effect.logWarning(
-                "the backup folder did not answer; archive checks stop looking into it until alloco restarts",
-              )
-            : Effect.sync(() => {
-                unanswered = false;
-              }),
-        ),
+      if (looking) {
+        return Effect.as(
+          Effect.logWarning("the backup folder has not answered yet; this archive check skips it"),
+          Option.none<A>(),
+        );
+      }
+      return Effect.acquireUseRelease(
+        Effect.sync(() => {
+          looking = true;
+        }),
+        () => look,
+        () =>
+          Effect.sync(() => {
+            looking = false;
+          }),
+      ).pipe(
+        LockOrder.detached,
+        Effect.forkDetach({ startImmediately: true }),
+        Effect.flatMap(Fiber.join),
         Effect.asSome,
       );
     });

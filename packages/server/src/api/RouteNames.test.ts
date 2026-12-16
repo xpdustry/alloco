@@ -1,6 +1,6 @@
 import { assert, describe, it } from "@effect/vitest";
 
-import { CONSOLE_PATH, EVENTS_PATH, PANEL, routeOf, UNMATCHED } from "./RouteNames.ts";
+import { CONSOLE_PATH, EVENTS_PATH, MCP_PATH, PANEL, routeOf, UNMATCHED } from "./RouteNames.ts";
 
 describe("RouteNames", () => {
   it("names a request by its route's template, never its ids", () => {
@@ -19,9 +19,11 @@ describe("RouteNames", () => {
     assert.strictEqual(routeOf("GET", "/v1/me/sessions"), "/v1/me/sessions");
   });
 
-  it("names the streams served beside the API", () => {
+  it("names the streams and the MCP endpoint served beside the API", () => {
     assert.strictEqual(routeOf("GET", "/v1/events"), EVENTS_PATH);
     assert.strictEqual(routeOf("GET", "/v1/units/unt_1/console"), CONSOLE_PATH);
+    assert.strictEqual(routeOf("POST", "/v1/mcp"), MCP_PATH);
+    assert.strictEqual(routeOf("DELETE", "/v1/mcp"), MCP_PATH);
   });
 
   it("folds every unknown path into one name", () => {

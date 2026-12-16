@@ -87,9 +87,7 @@ const buildList = Command.make(
     before: Args.flag("before", Ids.BuildId, "Pagination cursor (bld_...)").pipe(Flag.optional),
     limit: Args.limit,
     deployable: Flag.Boolean("deployable").pipe(
-      Flag.withDescription(
-        "Only builds a server can run: succeeded, their image still on the node",
-      ),
+      Flag.withDescription("Only successful builds whose image is still on the node"),
       Flag.withDefault(false),
     ),
   },
@@ -296,7 +294,7 @@ const buildCreate = Command.make(
     }).pipe(Effect.flatMap(showStarted)),
 ).pipe(
   Command.withDescription(
-    "Build an image from a Git repository Dockerfile, and wait until the image is stored; prints the build's ID on stderr first. Does not deploy",
+    "Build an image from a Git repository's Dockerfile. Prints the build ID on stderr and waits for the image to be stored. Deploy separately with unit create or unit edit --build",
   ),
 );
 
@@ -400,7 +398,7 @@ const buildCancel = Command.make("cancel", { id: buildId }, ({ id }) =>
     reread: (api) =>
       Effect.map(api.builds.getBuild({ params: { buildId: id } }), (read) => read.build),
   }).pipe(Effect.flatMap(showCancelled)),
-).pipe(Command.withDescription("Cancel a running build, and wait until it stopped"));
+).pipe(Command.withDescription("Cancel a running build and wait for it to stop"));
 
 const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
   Render.fields([

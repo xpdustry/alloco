@@ -296,14 +296,14 @@ const goBack = (
     settings.usernsMode === undefined ? "" : ` --userns ${shellQuote(settings.usernsMode)}`;
   const volumes = settings.env["ALLOCO_VOLUMES_DIR"] ?? "/srv/alloco/volumes";
   return [
-    `copy of the database: ${copy.dir}/${copy.backup}.db. To go back to it and its long IDs, once alloco runs again:`,
-    "  stop every server that runs in the panel, so each saves and stops its own way; then",
+    `Database backup: ${copy.dir}/${copy.backup}.db. To restore the long IDs after alloco restarts, follow these steps.`,
+    "  Stop all running servers in the panel so they can save their state. Then run these commands on the host.",
     `  docker stop ${node}`,
     `  docker ps -aq ${ours("server")} | xargs -r docker rm -f`,
     `  docker network ls -q ${ours("project-network")} | xargs -r docker network rm`,
     `  docker run --rm${userns} --volumes-from ${node} ${shellQuote(copy.image)} alloco recover restore-db --data-dir ${shellQuote(args.dataDir)} --backups-dir ${shellQuote(copy.dir)} --volumes-dir ${shellQuote(volumes)} --backup ${copy.backup}`,
     `  docker update --restart ${copy.policy} ${node} && docker start ${node}`,
-    "  The servers that ran start again. Going back deletes the run logs kept until then, and loses what changed since the copy.",
+    "  Restoring this backup restarts previously running servers, deletes run logs and discards database changes since the backup.",
   ];
 };
 
@@ -312,12 +312,13 @@ const startAgain = (container: string, policy: string) =>
 
 const leftLines = (container: string) => ({
   parked: () =>
-    "The IDs are shortened, but folders are still to move: alloco stays stopped until this runs again.",
-  started: () => "The IDs were not changed. alloco runs again, and starts the servers that ran.",
+    "IDs are now short, but some folders still need to move. alloco stays stopped. Run this command again to finish.",
+  started: () =>
+    "IDs are unchanged. alloco has restarted and will start the servers that were running.",
   stopped: (policy: string) =>
-    `The IDs were not changed, and alloco could not be started: ${startAgain(container, policy)}`,
+    `IDs are unchanged. To restart alloco, run ${startAgain(container, policy)}`,
   unstarted: (policy: string) =>
-    `The IDs are shortened and every folder moved, but alloco could not be started as it was: ${startAgain(container, policy)}`,
+    `ID conversion finished, but alloco could not resume normal operation. Run ${startAgain(container, policy)}`,
 });
 
 const OUTCOMES: Record<
@@ -326,14 +327,16 @@ const OUTCOMES: Record<
 > = {
   nothing: () => "no long IDs to shorten",
   declined: () => "nothing was changed",
-  moved: (_, container) => `finished the moves of the last run; ${container} runs again`,
-  shortened: (done, container) => `shortened ${changes(done)}; ${container} starts them again`,
+  moved: (_, container) =>
+    `finished moving folders from the previous run. ${container} is running again`,
+  shortened: (done, container) =>
+    `shortened IDs for ${changes(done)}. ${container} is running again`,
 };
 
 const confirmed = Effect.fn("UpdateCommand.confirmed")(
   function* (plan: ShortenIds.Plan, yes: boolean) {
     yield* Console.error(
-      `${changes(plan)} get short IDs. alloco stops, every server stops its own way, and those that ran start again with alloco.`,
+      `This will shorten IDs for ${changes(plan)}. Links and scripts using the old IDs will break. alloco and its servers will stop during the conversion. Previously running servers will restart afterwards.`,
     );
     if (yes) return true;
     yield* Console.error("Type yes to go on:");
@@ -427,7 +430,7 @@ export const updateCommand = (
           ),
       ).pipe(
         Command.withDescription(
-          "Give organisations, projects and servers made before short IDs short ones, once (run with --volumes-from the node)",
+          "Convert existing organisation, project and server IDs to short IDs offline. Run once with --volumes-from pointing to the node container",
         ),
       ),
     ]),

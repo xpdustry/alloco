@@ -30,6 +30,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 
 import * as ForwardStream from "./ForwardStream.ts";
+import * as Router from "./Router.ts";
 import {
   answers,
   answersProblem,
@@ -388,13 +389,15 @@ const closingUnit = Effect.fn("ForwardTest.closingUnit")(function* (count: numbe
 const realNode = Effect.fn("ForwardTest.realNode")(function* (
   unitPort: number,
   pingIntervalMs = PING_MS,
+  emit: Logger["Service"]["emit"] = () => Effect.void,
 ) {
   const port = yield* freePort;
   const dial = () => ForwardStream.dialNet(HOST, unitPort);
   yield* Layer.build(
-    HttpRouter.serve(routesOn(port).pipe(Layer.provide(Layer.succeed(ForwardStream.Dial, dial))), {
-      disableLogger: true,
-    }).pipe(
+    HttpRouter.serve(
+      routesOn(port).pipe(Layer.provide(Layer.succeed(ForwardStream.Dial, dial))),
+      Router.SERVE,
+    ).pipe(
       Layer.provide(
         NodeHttpServer.layer(NodeHttp.createServer, {
           host: HOST,
@@ -402,7 +405,7 @@ const realNode = Effect.fn("ForwardTest.realNode")(function* (
           websocket: WebSocketTransport.serverOptionsWith({ pingIntervalMs }),
         }),
       ),
-      Layer.provide(Layer.succeed(Logger, Logger.of({ emit: () => Effect.void }))),
+      Layer.provide(Layer.succeed(Logger, Logger.of({ emit }))),
       Layer.provide(TestSystem.layer()),
     ),
   );
@@ -1091,6 +1094,31 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
           yield* pings(idle, 4);
           idle.close();
           yield* yields(downloaded(stalled), { bytes: STALLED_BYTES, code: 1000 });
+        }),
+      ),
+    );
+
+    it.effect("logs a connection as the 101 it got, whether it closed or the node stopped", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const unit = yield* closingUnit(1);
+          const mint = yield* mintFor(at, world.org, at.cookie, "logged");
+          const logged = yield* Queue.unbounded<unknown>();
+          const nodeScope = yield* Scope.make();
+          const node = yield* realNode(unit.port, SLOW_PING_MS, (event, fields) =>
+            event === "http.request"
+              ? Effect.asVoid(Queue.offer(logged, [fields["status"]]))
+              : Effect.void,
+          ).pipe(Scope.provide(nodeScope));
+          const left = yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          left.close();
+          yield* yields(Queue.take(logged), [101]);
+          yield* wsTo(node, pathOf(at.running.id), mint.secret);
+          const stopping = yield* Effect.forkChild(Scope.close(nodeScope, Exit.void));
+          yield* TestClock.adjust("1 minute");
+          yield* yields(Queue.take(logged), [101]);
+          yield* Fiber.join(stopping);
         }),
       ),
     );

@@ -132,7 +132,9 @@ describe("a new server from an app recipe", () => {
         onCustomize={() => undefined}
       />,
     );
-    expect(host.textContent).toContain("The superuser's. Made up for this server if left empty.");
+    expect(host.textContent).toContain(
+      "The superuser's. Leave blank to generate a secret for this server.",
+    );
     const name = [...host.querySelectorAll("input")].find((input) => input.placeholder !== "");
     expect(name?.placeholder).toBe("web");
   });

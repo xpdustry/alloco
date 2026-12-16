@@ -61,7 +61,7 @@ export const runsCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "List a unit's container runs and how each ended, newest first; alloco unit logs UNIT RUN prints one",
+    "List container runs and exit reasons, newest first. Read a run with alloco unit logs UNIT RUN",
   ),
 );
 
@@ -131,7 +131,7 @@ export const logsCommand = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Print a unit's console output from its newest run, or from RUN (alloco unit runs UNIT lists them)",
+    "Print console output for RUN or the latest run with logs. Find run IDs with alloco unit runs UNIT",
   ),
 );
 

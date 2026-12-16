@@ -43,14 +43,10 @@ export const parse = (given: string) => {
 };
 
 const READY_HELP = [
-  "When a run counts as ready:",
-  "running (its container runs; the default),",
-  "docker (the image's HEALTHCHECK reports healthy),",
-  "tcp:PORT (the port accepts a connection),",
-  "http:PORT[/PATH][=STATUS] (a GET of PATH, / by default, answers STATUS, or any 2xx or 3xx without one; e.g. http:8080/health=204),",
-  "console:TEXT (a console line holds TEXT).",
-  "It applies from the next start and replaces the whole check.",
-  "Servers that start after this one (startsAfter) wait for it to be ready, up to its timeout, then start anyway and an alert says so",
+  "Set the readiness check for the next start. Choose running (default),",
+  "docker (image HEALTHCHECK), tcp:PORT, http:PORT[/PATH][=STATUS] or console:TEXT.",
+  "HTTP uses GET with / and any 2xx or 3xx response by default (e.g. http:8080/health=204).",
+  "Console waits for a line containing TEXT. Dependent servers wait for this check to pass",
 ].join(" ");
 
 const { min, max } = Catalog.READINESS_BOUNDS.timeoutSeconds;
@@ -64,7 +60,7 @@ export const flags = {
   ),
   readyTimeout: Seconds.flag(
     "ready-timeout",
-    "How long after its turn to start a server may take to be ready before the ones after it start anyway (default: the node's start settings); on its own, changes the check it has",
+    "Time allowed for readiness once startup begins (default from node settings). On timeout, dependent servers start anyway and alloco raises an alert. Requires a check other than running",
     { min, max },
   ).pipe(Flag.optional),
 };

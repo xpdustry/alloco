@@ -169,7 +169,7 @@ export const read = <A, E, R, R2>(
 
 const FINISHED: ReadonlySet<string> = new Set(["done", "failed", "cancelled", "needs_attention"]);
 const DONE: ReadonlySet<string> = new Set(["done"]);
-/** What an operation asked to stop may end as: anything that leaves nothing to a person. */
+/** Cancellation succeeds once no more work or manual intervention is required. */
 const STOPPED: ReadonlySet<string> = new Set(["done", "failed", "cancelled"]);
 
 const encodeProblem = Schema.encodeEffect(Runtime.OperationProblem);
@@ -202,7 +202,7 @@ const messageOf = (refused: Refusals.Refusal) =>
     ? refused.message
     : `HTTP ${refused.status}`;
 
-/** IDs a wait that ends badly still has to hand over, beside the operation's own. */
+/** IDs the caller needs to follow up after an interrupted wait. */
 type Handles = Readonly<Record<string, string>>;
 
 const handleLines = (handles: Handles) =>
@@ -212,8 +212,8 @@ const followUp = (operationId: Ids.OperationId) =>
   `follow it with: alloco operation wait ${operationId}`;
 
 /**
- * A change the node accepted: once a wait for it breaks off, for any reason, the command says that
- * it was accepted, what it is, where it stood and how to follow it, exit 8, never as a refusal.
+ * Once the node accepts a change, a polling failure must not look like a rejection.
+ * Report the last known state and IDs so the caller can resume without submitting twice.
  */
 export interface Accepted<A> {
   /** The operation, and the server or build it acts on. */
@@ -221,7 +221,7 @@ export interface Accepted<A> {
   readonly stateOf: (last: A | null) => string | null;
 }
 
-/** When what a command reads again and again has settled, and what it says when it stops short. */
+/** Polling conditions and recovery instructions for a command. */
 export interface Watch<A> {
   readonly settled: (seen: A) => boolean;
   /** Said once on stderr, on a terminal, when the first read has not settled. */
@@ -239,7 +239,7 @@ export interface Watch<A> {
   readonly unknown?: string;
 }
 
-/** The one way a wait for an accepted change breaks off, whatever broke it. */
+/** Keep the same recovery details on timeout, interruption and failed reads. */
 const endUnknown = <A>(
   watch: Watch<A>,
   accepted: Accepted<A>,
@@ -251,7 +251,7 @@ const endUnknown = <A>(
     code: EXIT.waitTimedOut,
     wire: { title: "accepted, end unknown", reason, ...accepted.handles, state },
     lines: [
-      `error: accepted, but its end is unknown: ${reason}`,
+      `error: the node accepted the change but the outcome is unknown: ${reason}`,
       ...(state === null ? [] : [`  state: ${state}`]),
       ...handleLines(accepted.handles),
       `  ${watch.followUp}`,
@@ -404,7 +404,7 @@ export const operationEnd = (
               state: last?.state ?? null,
               ...handles,
             }),
-            unknown: `whether operation ${operationId} ended is unknown, and it keeps going if not`,
+            unknown: `operation ${operationId} may still be running`,
             timedOut: (last: Runtime.Operation | null) => {
               const state = last?.state ?? null;
               return {
@@ -622,7 +622,7 @@ export const followed = Effect.fn("Calls.followed")(function* <A, E = never, R =
             Effect.flatMap(refusalOf(error, {}), (refusal) =>
               Effect.as(
                 Render.err(
-                  `note: ${named.value} is ${operation.state}, but reading the result again failed (${reasonOf(refusal)}); this is the answer from before it`,
+                  `note: ${named.value} is ${operation.state}, but reading the result again failed (${reasonOf(refusal)}); showing the initial response`,
                 ),
                 answer,
               ),
