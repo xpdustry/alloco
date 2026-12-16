@@ -393,6 +393,10 @@ export const HttpDomain = Schema.Struct({
   proxied: Schema.Boolean,
   dns: Schema.NullOr(DnsProvisioning),
   routeRevision: Count,
+  primary: Schema.Boolean.annotate({
+    description:
+      "The selected HTTP domain, or the earliest one if none is selected. Templates use it for `ALLOCO_DOMAIN`. Only an exact hostname supplies `ALLOCO_URL`.",
+  }),
   redirect: Schema.NullOr(DomainRedirect).annotate({
     description: "`null` while the domain proxies to its port.",
   }),
@@ -409,7 +413,7 @@ export const HttpDomain = Schema.Struct({
 }).annotate({
   identifier: "HttpDomain",
   description:
-    "An HTTPS hostname routed by the gateway to one of a unit's HTTP ports. The unit's first `http` domain is its primary domain (`ALLOCO_DOMAIN` and `ALLOCO_URL`). `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages the `A`/`AAAA` records (optionally `proxied` through Cloudflare's edge) and verification `TXT` record at Cloudflare; `dns` reports their status (`null` when disabled).",
+    "An HTTPS hostname routed by the gateway to one of a unit's HTTP ports. Exactly one of a unit's `http` domains is `primary`. `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages the `A`/`AAAA` records (optionally `proxied` through Cloudflare's edge) and verification `TXT` record at Cloudflare; `dns` reports their status (`null` when disabled).",
 });
 export type HttpDomain = typeof HttpDomain.Type;
 
@@ -458,10 +462,18 @@ export const DomainClaim = Schema.Struct({
 });
 export type DomainClaim = typeof DomainClaim.Type;
 
-export const DomainUpdate = Schema.Struct(DomainFlags).annotate({
+export const DomainUpdate = Schema.Struct({
+  ...DomainFlags,
+  primary: Schema.optionalKey(
+    Schema.Literal(true).annotate({
+      description:
+        "Makes this non-wildcard `http` domain the unit's primary domain, its `ALLOCO_DOMAIN` and `ALLOCO_URL`, which the unit reads on its next start. To change it, make another domain primary.",
+    }),
+  ),
+}).annotate({
   identifier: "DomainUpdate",
   description:
-    "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, and `routes` replaces every path route. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected).",
+    "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, `routes` replaces every path route, and `primary: true` makes it the unit's primary domain. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, `redirect`, `routes`, `primary`, and `provisionDns: false` are rejected).",
 });
 export type DomainUpdate = typeof DomainUpdate.Type;
 

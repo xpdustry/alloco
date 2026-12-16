@@ -91,6 +91,23 @@ describe("ServerCard", () => {
     expect(primaryAddress([pending])).toBe(pending);
   });
 
+  it("shows the domain the node made primary first, whatever came before it", () => {
+    const domain: Address = {
+      text: "autodiscover.example.com",
+      kind: "domain",
+      port: 443,
+      protocol: "tcp",
+      certificate: "active",
+      redirects: false,
+    };
+    const mail: Address = { ...domain, text: "mail.example.com", primary: true };
+    const pending: Address = { ...mail, certificate: "pending" };
+    expect(primaryAddress([domain, mail])).toBe(mail);
+    expect(primaryAddress([domain, pending]), "it is still the server's address").toBe(pending);
+    const redirect = { ...mail, redirects: true };
+    expect(primaryAddress([domain, redirect])).toBe(redirect);
+  });
+
   it("emphasises high CPU and memory independently in compact rows until usage drops", async () => {
     const unit = server("unt_pressure");
     feed(unit.id, 0, { cpuCores: 1.5, memoryBytes: 1.9 * Bytes.GiB });

@@ -70,6 +70,7 @@ const http: Schemas["HttpDomain"] = {
   proxied: false,
   dns: null,
   routeRevision: 1,
+  primary: false,
   redirect: null,
   routes: [],
   verification: {

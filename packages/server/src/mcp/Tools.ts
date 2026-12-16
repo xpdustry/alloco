@@ -435,7 +435,7 @@ export const definitions = [
   }),
   tool("alloco_unit_get", READS, {
     description:
-      "Read a server's state, limits, process, mounts, ports and domains. Hidden fields are null. A missing or hidden server returns 404. For HTTP domains check `verification` and `lastCheck` for DNS answers and warnings. For a `waiting` server, `unit.runtime.cause` says whether it is waiting for dependencies or a start slot. Check the servers in `unit.startsAfter` to see which are ready. Check `unit.config.process.readiness` for the startup check and `unit.runtime.readinessProbe` for the last result, if any. Once the check passes, `unit.runtime.ready` stays true for that run and `unit.runtime.readyAt` records when it passed. alloco stops probing once the run is ready.",
+      "Read a server's state, limits, process, mounts, ports and domains. Hidden fields are null. A missing or hidden server returns 404. For HTTP domains check `verification` and `lastCheck` for DNS answers and warnings. For a `waiting` server, `unit.runtime.cause` says `Waiting for its dependencies.` or `Waiting for its turn to start.` Check the servers in `unit.startsAfter` to see which are ready. Check `unit.config.process.readiness` for the startup check and `unit.runtime.readinessProbe` for the last result, if any. Once the check passes, `unit.runtime.ready` stays true for that run and `unit.runtime.readyAt` records when it passed. alloco stops probing once the run is ready.",
     parameters: Schema.Struct(UnitParams),
     success: UnitDetail,
   }),

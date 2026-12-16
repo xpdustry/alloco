@@ -27,7 +27,7 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
-import { AddressLine } from "./Addresses.tsx";
+import { AddressLine, type AddressSummary } from "./Addresses.tsx";
 import { formatHostPort } from "./addressFormat.ts";
 import { useNodeAddresses } from "./DnsRecordList.tsx";
 import { certificateState, endpointsForPort, portAccess, portsForDomain } from "./domains.ts";
@@ -182,6 +182,18 @@ function LinkedDomains({
   readonly port: Port;
   readonly domains: ReadonlyArray<Domain>;
 }) {
+  const endpoints = domains.flatMap((domain) =>
+    endpointsForPort(domain, port).map((text): AddressSummary => ({
+      kind: domain.kind === "direct" ? "port" : "domain",
+      text,
+      certificate: domain.kind === "http" ? certificateState(domain) : null,
+      redirects: domain.kind === "http" && domain.redirect !== null,
+    })),
+  );
+  const [only] = endpoints;
+  if (only === undefined) return null;
+  // One address reads better than a menu of one.
+  if (endpoints.length === 1) return <AddressLine address={only} />;
   return (
     <Popover>
       <PopoverTrigger
@@ -189,26 +201,16 @@ function LinkedDomains({
         className="flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm text-xs text-addr-domain focus-ring hover:underline max-md:min-h-10"
       >
         {port.hostPort === null ? <Globe aria-hidden className="size-3.5" /> : null}
-        {domains.length} {domains.length === 1 ? "domain" : "domains"}
+        {endpoints.length} addresses
         <Icon name="chevronDown" className="size-3" />
       </PopoverTrigger>
       <PopoverContent align="start" className="max-w-(--available-width) gap-2 overflow-y-auto p-3">
         <PopoverTitle className="text-xs">
           Domains on {port.containerPort}/{port.protocol}
         </PopoverTitle>
-        {domains.flatMap((domain) =>
-          endpointsForPort(domain, port).map((text) => (
-            <AddressLine
-              key={text}
-              address={{
-                kind: domain.kind === "direct" ? "port" : "domain",
-                text,
-                certificate: domain.kind === "http" ? certificateState(domain) : null,
-                redirects: domain.kind === "http" && domain.redirect !== null,
-              }}
-            />
-          )),
-        )}
+        {endpoints.map((address) => (
+          <AddressLine key={address.text} address={address} />
+        ))}
       </PopoverContent>
     </Popover>
   );

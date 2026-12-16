@@ -18,6 +18,7 @@ const domain: Schemas["HttpDomain"] = {
   proxied: false,
   dns: null,
   routeRevision: 1,
+  primary: false,
   redirect: null,
   routes: [
     { path: "/docs/*", unitId: "unt_1", portId: "prt_web", stripPrefix: false },

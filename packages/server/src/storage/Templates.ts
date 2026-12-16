@@ -131,7 +131,9 @@ const builtin = (
     return builtins.domain === null ? missing("domain") : Result.succeed(value(builtins.domain));
   }
   if (name === "ALLOCO_URL") {
-    return builtins.url === null ? missing("domain") : Result.succeed(value(builtins.url));
+    return builtins.url === null
+      ? missing("exact primary hostname")
+      : Result.succeed(value(builtins.url));
   }
   if (!Str.startsWith(PORT_PREFIX)(name)) return undefined;
   const key = Str.slice(PORT_PREFIX.length)(name);

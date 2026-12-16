@@ -3,7 +3,7 @@ import { useState } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { useReleaseDomain } from "../api/network.ts";
+import { useReleaseDomain, useUpdateDomain } from "../api/network.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -13,6 +13,7 @@ import { Disclosure } from "../ui/Disclosure.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Toolbar } from "../ui/Toolbar.tsx";
+import { Tooltip } from "../ui/Tooltip.tsx";
 import { AddressLine } from "./Addresses.tsx";
 import { DomainDetails } from "./DomainDetails.tsx";
 import {
@@ -34,15 +35,45 @@ interface RowProps {
   readonly ports: ReadonlyArray<Port> | undefined;
   readonly write: Capability;
   readonly editable: boolean;
+  /** Whether the server has a choice of primary domain: more than one HTTP domain. */
+  readonly choosable: boolean;
   readonly onEdit: () => void;
   readonly onReleased: () => void;
 }
 
-function DomainActions({ unit, domain, write, editable, onEdit, onReleased }: RowProps) {
+const PRIMARY_HINT =
+  "Templates use this hostname for ALLOCO_DOMAIN on the next start. Only an exact hostname provides ALLOCO_URL.";
+
+/** The primary domain's mark, said only where there is a choice. */
+function PrimaryBadge() {
+  return (
+    <Tooltip content={PRIMARY_HINT}>
+      <Badge
+        tone="outline"
+        className="relative z-10 shrink-0 gap-1"
+        aria-description={PRIMARY_HINT}
+      >
+        <Icon name="star" className="size-3" />
+        Primary
+      </Badge>
+    </Tooltip>
+  );
+}
+
+function DomainActions({ unit, domain, write, editable, choosable, onEdit, onReleased }: RowProps) {
   const [confirm, setConfirm] = useState(false);
   const release = useReleaseDomain(unit.id);
-  const gate = { disabled: !write.allowed, reason: write.reason };
+  const update = useUpdateDomain(unit.id, "primary");
+  const gate = { disabled: !write.allowed || update.isPending, reason: write.reason };
   const entries: Array<MenuEntry> = [];
+  if (choosable && domain.kind === "http" && !domain.primary && !domain.hostname.startsWith("*."))
+    entries.push({
+      key: "primary",
+      label: "Make primary",
+      icon: "star",
+      onSelect: () => update.mutate({ domainId: domain.id, update: { primary: true } }),
+      ...gate,
+    });
   if (editable)
     entries.push({ key: "edit", label: "Edit domain…", icon: "edit", onSelect: onEdit, ...gate });
   entries.push({
@@ -186,7 +217,7 @@ const noticeColor = (facts: DomainFacts) => {
 };
 
 export function DomainRow(props: RowProps) {
-  const { unit, domain, ports, org, write } = props;
+  const { unit, domain, ports, org, write, choosable } = props;
   const [open, setOpen] = useState(false);
   const facts = factsOf(domain, ports ?? []);
   const notice = domainNotice(domain, facts);
@@ -203,18 +234,22 @@ export function DomainRow(props: RowProps) {
         )}
       >
         <Td className="h-11 @max-4xl:min-w-0 @max-xl:min-h-10 @max-xl:w-full @xl:@max-4xl:w-2/5">
-          <AddressLine
-            address={
-              hostPort === null || hostPort === undefined
-                ? {
-                    kind: "domain",
-                    text: domain.hostname,
-                    certificate: domain.kind === "http" ? certificateState(domain) : null,
-                    redirects: domain.kind === "http" && domain.redirect !== null,
-                  }
-                : { kind: "port", text: directAddress(domain.hostname, hostPort) }
-            }
-          />
+          <div className="flex min-w-0 items-center gap-2">
+            <AddressLine
+              address={
+                hostPort === null || hostPort === undefined
+                  ? {
+                      kind: "domain",
+                      text: domain.hostname,
+                      certificate: domain.kind === "http" ? certificateState(domain) : null,
+                      redirects: domain.kind === "http" && domain.redirect !== null,
+                    }
+                  : { kind: "port", text: directAddress(domain.hostname, hostPort) }
+              }
+              className="min-w-0"
+            />
+            {choosable && domain.kind === "http" && domain.primary ? <PrimaryBadge /> : null}
+          </div>
         </Td>
         <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:flex-1">
           <Destination unit={unit} domain={domain} ports={ports} />

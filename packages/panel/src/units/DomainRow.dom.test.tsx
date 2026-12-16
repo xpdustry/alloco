@@ -44,6 +44,7 @@ const DOMAIN: Schemas["HttpDomain"] = {
   proxied: false,
   dns: { state: "synced", detail: null },
   routeRevision: 1,
+  primary: false,
   redirect: null,
   routes: [],
   verification: {
@@ -112,6 +113,7 @@ describe("DomainRow", () => {
                   ports={[PORT]}
                   write={ALLOWED}
                   editable
+                  choosable={false}
                   onEdit={() => {}}
                   onReleased={() => {}}
                 />

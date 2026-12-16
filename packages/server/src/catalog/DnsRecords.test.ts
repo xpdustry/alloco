@@ -939,10 +939,18 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             update({ proxied: true }),
             update({ provisionDns: false }),
             update({ dnsIntegrationId: other.id }),
+            update({ primary: true }),
           ],
           { concurrency: 1 },
         );
-        assert.deepStrictEqual(updates, ["Invalid", "Invalid", "Invalid", "Invalid", "Invalid"]);
+        assert.deepStrictEqual(updates, [
+          "Invalid",
+          "Invalid",
+          "Invalid",
+          "Invalid",
+          "Invalid",
+          "Invalid",
+        ]);
       }),
     );
 

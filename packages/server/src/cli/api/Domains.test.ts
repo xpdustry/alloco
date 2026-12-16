@@ -90,6 +90,7 @@ const domainJson = (verified: boolean) => ({
   proxied: false,
   dns: null,
   routeRevision: 1,
+  primary: false,
   redirect: null,
   routes: [],
   verification: {
@@ -160,6 +161,8 @@ const server = (verified = false, revision = 2) =>
       case `${DOMAIN_PATH}/retry`:
       case `${DOMAIN_PATH}/verify`:
         return { status: 200, json: domainJson(verified) };
+      case DOMAIN_PATH:
+        return read ? undefined : { status: 200, json: { ...domainJson(verified), primary: true } };
       case `/v1/orgs/${ORG}/domain-verification`:
         return { status: 200, json: verificationJson(revision) };
       case `/v1/orgs/${ORG}/domain-verification/zones/example.com`:
@@ -296,6 +299,14 @@ describe("cli/api domain diagnostics", () => {
 
   it.effect("lists domains with how each is verified, spelling out the ones not served", () =>
     Effect.gen(function* () {
+      const primary = yield* alloco(
+        ["domain", "list", "--unit", UNIT],
+        node(() => ({
+          status: 200,
+          json: { cursor: CURSOR, domains: [{ ...domainJson(true), primary: true }] },
+        })),
+      );
+      assert.include(primary.out[1] ?? "", "http (primary)");
       const open = yield* alloco(["domain", "list", "--unit", UNIT], server());
       assert.match(open.out[0] ?? "", /^DOMAIN\s+HOSTNAME\s+KIND\s+VERIFIED\s+CERTIFICATE/u);
       assert.match(open.out[1] ?? "", /play\.example\.com\s+http\s+NO\s+waiting for DNS/u);
@@ -323,6 +334,16 @@ describe("cli/api domain diagnostics", () => {
         ),
       );
       assert.strictEqual(missing.code, EXIT.notFound);
+    }),
+  );
+
+  it.effect("makes a domain its server's primary and says so", () =>
+    Effect.gen(function* () {
+      const fake = server(true);
+      const ran = yield* alloco(["domain", "update", DOMAIN, "--primary"], fake);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(writesOf(fake), [["PATCH", DOMAIN_PATH, { primary: true }]]);
+      assert.strictEqual(ran.out[0], "ACTIVE: play.example.com (primary)");
     }),
   );
 

@@ -64,7 +64,10 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         });
         // Claimed later, so `play` stays the primary domain.
         yield* TestClock.adjust("1 millis");
-        yield* domains.claim(world.admin, unit.id, { portId: web.id, hostname: "www.example.com" });
+        const www = yield* domains.claim(world.admin, unit.id, {
+          portId: web.id,
+          hostname: "www.example.com",
+        });
         const revision = yield* TestLifecycle.recipeRevision(RECIPE);
         yield* TestLifecycle.desire(unit.id, revision);
         const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
@@ -82,6 +85,23 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           rendered,
           "port=30080\ndomain=play.example.com\nurl=https://play.example.com\nname=arena\n",
         );
+        const pending = Effect.map(
+          units.get(world.admin, unit.id),
+          (row) => row.value.config?.pendingRestart,
+        );
+        const initial = yield* pending;
+        assert.isFalse(initial);
+        yield* domains.update(world.admin, unit.id, www.domain.id, { primary: true });
+        const changed = yield* pending;
+        assert.isTrue(changed);
+        yield* (yield* UnitReconciler).restart(world.admin, unit.id);
+        yield* TestLifecycle.started(unit.id);
+        const restarted = yield* pending;
+        assert.isFalse(restarted);
+        const updated = yield* TestLifecycle.onHost(
+          `${TestLifecycle.MANAGED}/${unit.id}/${file.id}`,
+        );
+        assert.include(updated, "domain=www.example.com\nurl=https://www.example.com");
       }),
     ),
   );

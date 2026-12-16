@@ -588,8 +588,9 @@ export function DomainsCard({
         }
       />
       <Loaded query={domains} className="m-4">
-        {({ domains: claimed }) =>
-          claimed.length === 0 ? null : (
+        {({ domains: claimed }) => {
+          const choosable = claimed.filter((domain) => domain.kind === "http").length > 1;
+          return claimed.length === 0 ? null : (
             <Table
               className="table-fixed text-xs @max-4xl:block @max-4xl:[&>tbody]:block @max-4xl:[&>thead]:hidden"
               columns={[
@@ -615,13 +616,14 @@ export function DomainsCard({
                   ports={ports.data?.ports}
                   write={write}
                   editable={editable(domain)}
+                  choosable={choosable}
                   onEdit={() => setEditing(domain.id)}
                   onReleased={() => document.getElementById(claimId)?.focus()}
                 />
               ))}
             </Table>
-          )
-        }
+          );
+        }}
       </Loaded>
       {claiming && targets.length > 0 ? (
         <ClaimDomain

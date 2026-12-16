@@ -66,7 +66,7 @@ export const useRetryDomain = (unit: string) =>
     { success: "Domain check queued", invalidates: () => [keys.domains(unit)] },
   );
 
-export const useUpdateDomain = (unit: string) =>
+export const useUpdateDomain = (unit: string, mode: "dialog" | "primary" = "dialog") =>
   useAction(
     ({
       domainId,
@@ -81,7 +81,12 @@ export const useUpdateDomain = (unit: string) =>
           body: update,
         }),
       ),
-    { inline: true, success: "Domain saved", invalidates: () => [keys.domains(unit)] },
+    {
+      inline: mode === "dialog",
+      success: mode === "primary" ? "Primary domain changed" : "Domain saved",
+      invalidates: () =>
+        mode === "primary" ? [keys.domains(unit), roots.units] : [keys.domains(unit)],
+    },
   );
 
 /** Asks DNS again now, and re-syncs records alloco keeps at Cloudflare. */

@@ -1855,11 +1855,17 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare @phone", asyn
       page.locator("label").filter({ hasText: "Proxy through Cloudflare (orange cloud)" }),
     ).toBeVisible();
     await page.getByRole("button", { name: "Claim", exact: true }).click();
-    const row = page.getByRole("row").filter({ hasText: hostname }).first();
+    const row = page.getByRole("row").filter({
+      has: page.getByRole("button", { name: `Actions for ${hostname}` }),
+    });
     await expect(row).toContainText("Synced", { timeout: 20_000 });
-    const linked = port.getByRole("button", { name: "1 domain", exact: true });
-    await expect(linked).toBeVisible();
-    await expect(linked).toHaveAccessibleDescription("Public access");
+    // The port's only domain reads in place, not behind a menu of one.
+    await expect(
+      port.getByRole("button", { name: `Copy ${hostname}, public domain` }),
+    ).toBeVisible();
+    await expect(port.getByRole("button", { name: /^\d+ (?:domains?|addresses)$/u })).toHaveCount(
+      0,
+    );
     await expect(privateLabel).toHaveCount(0);
     await expect(port.getByText("Public", { exact: true })).toHaveCount(0);
     await expect(row.getByRole("button", { name: /Copy map:8080,/u })).toBeVisible();
@@ -1916,6 +1922,53 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare @phone", asyn
       await node.call("DELETE", `/v1/units/${node.map}/domains/${domain.id}`);
     }
     await dropIntegration(node, integration.id);
+  }
+});
+
+test("reports a refused primary domain change and lets the user retry @mobile", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const unit = `/v1/units/${node.paper}`;
+  const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
+    containerPort: 8182,
+    protocol: "tcp",
+    http: true,
+  });
+  try {
+    const hostname = "chosen.example.org";
+    for (const name of ["original.example.org", hostname]) {
+      await node.call("POST", `${unit}/domains`, { portId: port.id, hostname: name });
+    }
+    const { domains } = await node.call<components["schemas"]["DomainList"]>(
+      "GET",
+      `${unit}/domains`,
+    );
+    const chosen = domains.find((domain) => domain.hostname === hostname);
+    if (!chosen) throw new Error("Missing test domain");
+    const path = `${unit}/domains/${chosen.id}`;
+    await page.goto(`${node.paperPath}/network`);
+    const choose = async () => {
+      await page.getByRole("button", { name: `Actions for ${hostname}` }).click();
+      await page.getByRole("menuitem", { name: "Make primary" }).click();
+    };
+    refusals.push({ method: "PATCH", path, status: 409 });
+    await page.route(
+      `**${path}`,
+      (route) => route.fulfill({ status: 409, json: { title: "Domain changed" } }),
+      { times: 1 },
+    );
+    await choose();
+    await expect(page.getByText("Domain changed", { exact: true }).first()).toBeVisible();
+    await choose();
+    await expect(page.getByText("Primary domain changed", { exact: true }).first()).toBeVisible();
+    await expect(
+      page.getByRole("row").filter({ hasText: hostname }).getByText("Primary", { exact: true }),
+    ).toBeVisible();
+  } finally {
+    await page.goto("about:blank");
+    await node.call("DELETE", `${unit}/ports/${port.id}`);
   }
 });
 
