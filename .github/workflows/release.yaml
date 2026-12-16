@@ -141,6 +141,7 @@ jobs:
       ref: ${{ needs.prepare.outputs.sha }}
       mode: release
       version: ${{ needs.prepare.outputs.version }}
+    secrets: inherit
 
   # Shipped recipes verified against live upstreams on the exact released commit.
   recipes:
@@ -149,6 +150,7 @@ jobs:
     uses: ./.github/workflows/recipes.yaml
     with:
       ref: ${{ needs.prepare.outputs.sha }}
+    secrets: inherit
 
   # Native standalone Linux x64 and arm64 CLI binaries built, smoked, and checksummed on the exact
   # released commit.
@@ -175,6 +177,7 @@ jobs:
       TAG: ${{ needs.prepare.outputs.tag }}
       RELEASE_SHA: ${{ needs.prepare.outputs.sha }}
       PREVIOUS_TAG: ${{ needs.prepare.outputs.previous }}
+      DOCKERHUB_LOGIN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -215,6 +218,14 @@ jobs:
             echo "alloco=ghcr.io/$owner/alloco"
             echo "gateway=ghcr.io/$owner/alloco-gateway"
           } >> "$GITHUB_OUTPUT"
+
+      # Hosted runners come signed in to Docker Hub as a shared account that can get locked out.
+      - name: Log in to Docker Hub
+        if: env.DOCKERHUB_LOGIN == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Setup Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
