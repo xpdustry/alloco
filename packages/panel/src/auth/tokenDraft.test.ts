@@ -1,8 +1,14 @@
 import { BuiltInRoles } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
-import type { TokenGrant } from "./grants.ts";
-import { draftsOfGrants, grantsOfDrafts, shownOf, withScopeLevel } from "./tokenDraft.ts";
+import { placesOf, type TokenGrant } from "./grants.ts";
+import {
+  draftsOfGrants,
+  grantsOfDrafts,
+  shownOf,
+  startDrafts,
+  withScopeLevel,
+} from "./tokenDraft.ts";
 
 const ORG = "org:org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const OTHER = "org:org_01kbx6z1yq8wqz3y3m2v9n4t5b";
@@ -122,5 +128,56 @@ describe("token drafts", () => {
     const shown = shownOf(draft, () => ({ ...NONE, node: "read", data: "read" }));
     expect(shown.levels).toMatchObject({ node: "none", data: "read" });
     expect(shown.roleLevels?.node).toBe("none");
+  });
+});
+
+describe("where a new token starts read-only", () => {
+  const places = placesOf(
+    [
+      { id: "org_a", name: "acme" },
+      { id: "org_b", name: "beta" },
+    ],
+    (org) =>
+      org === "org_a" ? [{ id: "prj_games", name: "games" }] : [{ id: "prj_web", name: "web" }],
+    (project) => (project === "prj_web" ? [{ id: "unt_site", name: "site" }] : []),
+    true,
+  );
+  const start = (held: ReadonlyArray<string>, org: string | null = "org_a", settled = true) =>
+    startDrafts(
+      places,
+      org,
+      (scope) => held.includes(scope),
+      () => settled,
+    )?.map((draft) => [draft.scope, draft.role]);
+  const VIEWER = BuiltInRoles.VIEWER_ROLE_ID;
+
+  it("starts on the widest places held, in the organisation it opens in first", () => {
+    expect(start(["org:org_a", "project:prj_games", "org:org_b"])).toEqual([["org:org_a", VIEWER]]);
+    expect(start(["project:prj_games", "unit:unt_site"])).toEqual([["project:prj_games", VIEWER]]);
+    // Nothing held where it opens: wherever else the person is.
+    expect(start(["unit:unt_site"])).toEqual([["unit:unt_site", VIEWER]]);
+    expect(start(["org:org_a", "org:org_b"], null)).toEqual([
+      ["org:org_a", VIEWER],
+      ["org:org_b", VIEWER],
+    ]);
+  });
+
+  it("starts on the node only when nothing inside it is held, and empty when nothing is", () => {
+    expect(start(["node"])).toEqual([["node", BuiltInRoles.NODE_VIEWER_ROLE_ID]]);
+    expect(start([])).toEqual([]);
+  });
+
+  it("waits for the node's answer, and for what a place it may not read holds", () => {
+    expect(
+      startDrafts(
+        places,
+        "org_a",
+        () => undefined,
+        () => true,
+      ),
+    ).toBeUndefined();
+    expect(start(["project:prj_games"], "org_a", false)).toBeUndefined();
+    // A place it may read is not looked into: its servers need not have loaded.
+    expect(start(["org:org_a"], "org_a", false)).toEqual([["org:org_a", VIEWER]]);
   });
 });

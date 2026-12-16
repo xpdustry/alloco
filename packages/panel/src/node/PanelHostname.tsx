@@ -126,7 +126,7 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
       <CardBody className="flex flex-col gap-3">
         <Field
           label="Panel hostname"
-          hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only."
+          hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only. No server can claim an address the panel left for 30 days."
           error={problem}
         >
           {(id, hint) => (

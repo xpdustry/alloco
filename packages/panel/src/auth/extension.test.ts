@@ -91,3 +91,40 @@ describe("planExtension", () => {
     expect(plan.adds).toBe(false);
   });
 });
+
+describe("planExtension over the places that hold the one asked", () => {
+  const PROJECT = "prj_01kbx6z1yq8wqz3y3m2v9n4t5f";
+  const covering = (scope: string) =>
+    scope === `unit:${UNIT}` ? ["node", `org:${ORG}`, `project:${PROJECT}`, scope] : [scope];
+
+  it("counts a role or a level on the organisation or the node as held on a server in it", () => {
+    const onServer = additions(`data:write:${UNIT}`, `config:full:${UNIT}`);
+    const plan = planExtension([OPERATOR], onServer, levelsOfRole, covering);
+    // Operator on the organisation gives Data write there, so on every server in it.
+    expect(plan.changes.map((change) => [change.state, change.from])).toEqual([
+      ["held", "write"],
+      ["raised", "read"],
+    ]);
+    const nodeWide: TokenGrant = { scope: "node", category: "config", level: "full" };
+    expect(
+      planExtension([nodeWide], onServer, levelsOfRole, covering).changes.map((c) => c.state),
+    ).toEqual(["new", "held"]);
+    // A level on a server says nothing of its project.
+    const below: TokenGrant = { scope: `unit:${UNIT}`, category: "data", level: "full" };
+    expect(
+      planExtension([below], additions(`data:read:${PROJECT}`), levelsOfRole, covering).changes,
+    ).toEqual([
+      {
+        addition: { category: "data", level: "read", scope: `project:${PROJECT}` },
+        state: "new",
+        from: null,
+      },
+    ]);
+  });
+
+  it("says unknown under a role on a holding place it cannot read", () => {
+    const custom: TokenGrant = { scope: `org:${ORG}`, roleId: "rol_custom" };
+    const plan = planExtension([custom], additions(`power:write:${UNIT}`), levelsOfRole, covering);
+    expect(plan.changes[0]?.from).toBe("unknown");
+  });
+});

@@ -24459,6 +24459,7 @@
           "invalid_limits",
           "invalid_recipe",
           "invalid_share",
+          "invalid_token_grants",
           "invalid_unit",
           "invalid_variable_edit",
           "invalid_volume",
@@ -33402,6 +33403,10 @@
               "$ref": "#/components/schemas/TokenGrant"
             }
           },
+          "followsOwner": {
+            "type": "boolean",
+            "description": "The token holds no grants of its own: it may do whatever its owner may do now, until it expires."
+          },
           "createdAt": {
             "type": "string"
           },
@@ -33441,6 +33446,7 @@
           "name",
           "ownerId",
           "grants",
+          "followsOwner",
           "createdAt",
           "lastUsedAt",
           "expiresAt",
@@ -33492,6 +33498,10 @@
               "$ref": "#/components/schemas/TokenGrant"
             }
           },
+          "followsOwner": {
+            "type": "boolean",
+            "description": "When true, the token may do whatever its owner may do at the time, read live, with `grants` empty. It needs an expiry date. Only set at mint."
+          },
           "expiresAt": {
             "anyOf": [
               {
@@ -33501,7 +33511,7 @@
                 "type": "null"
               }
             ],
-            "description": "When the token stops working, in the future; null for never. Always given."
+            "description": "When the token stops working, in the future; null for never, except for a token that follows its owner. Always given."
           }
         },
         "required": [
@@ -34507,7 +34517,7 @@
             "description": "The short code the CLI shows. Case, spaces and dashes do not matter."
           },
           "token": {
-            "$ref": "#/components/schemas/TokenMint"
+            "$ref": "#/components/schemas/PairedTokenMint"
           }
         },
         "required": [
@@ -34516,6 +34526,44 @@
         ],
         "additionalProperties": false,
         "description": "Mints `token` for the CLI showing `code`. The secret goes to the CLI only."
+      },
+      "PairedTokenMint": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "grants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TokenGrant"
+            }
+          },
+          "followsOwner": {
+            "type": "boolean",
+            "enum": [
+              false
+            ],
+            "description": "A paired CLI's token holds only its `grants`: one that follows its owner's account is minted in the panel or with `alloco token create --as-me`."
+          },
+          "expiresAt": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When the token stops working, in the future; null for never, except for a token that follows its owner. Always given."
+          }
+        },
+        "required": [
+          "name",
+          "grants",
+          "expiresAt"
+        ],
+        "additionalProperties": false
       },
       "PairingPreview": {
         "type": "object",
@@ -34665,6 +34713,10 @@
               }
             ]
           },
+          "followsOwner": {
+            "type": "boolean",
+            "description": "True for a token that does whatever its owner may: nothing to extend. False for a session or a token with grants of its own."
+          },
           "node": {
             "$ref": "#/components/schemas/Levels"
           }
@@ -34674,6 +34726,7 @@
           "person",
           "sessionId",
           "tokenId",
+          "followsOwner",
           "node"
         ],
         "additionalProperties": false,

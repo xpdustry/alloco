@@ -258,7 +258,7 @@ describe("cli/api unit forward", () => {
       assert.deepStrictEqual(result.err, [
         "error: Permission denied (403)",
         "  detail: This needs Network write.",
-        `  missing: network write on unit:${UNIT}`,
+        `  missing: Network write on server ${UNIT}`,
         "  the token's owner can add it at:",
         "https://alloco.example/tokens/extend?x=1",
       ]);

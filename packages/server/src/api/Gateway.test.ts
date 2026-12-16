@@ -2,6 +2,7 @@ import { Access, Catalog, Gateway } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
+import { TestClock } from "effect/testing";
 
 import { ADMIN } from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -418,6 +419,44 @@ layer(TestStore.platform, { buildPerTest: true })("gateway routes", (it) => {
           }),
           403,
         );
+      }),
+    );
+
+    it.effect(
+      "keeps an address the panel left from being claimed while a session from there may live",
+      withSeed(function* ({ send, cookie, first }) {
+        const setPanel = (hostname: string | null) =>
+          answers(send.put("/v1/node/gateway/panel-hostname", cookie, { hostname }), 200);
+        const port = yield* send
+          .post(`/v1/units/${first.id}/ports`, cookie, {
+            containerPort: 8080,
+            protocol: "tcp",
+            http: true,
+          })
+          .pipe(bodyAs(Catalog.UnitPort));
+        const claim = (hostname: string) =>
+          send.post(`/v1/units/${first.id}/domains`, cookie, { portId: port.id, hostname });
+
+        yield* setPanel("one.example.com");
+        yield* setPanel("two.example.com");
+        // Saved again as it is, the panel leaves nothing.
+        yield* setPanel("two.example.com");
+        yield* setPanel(null);
+        for (const left of ["one.example.com", "two.example.com"]) {
+          const refused = yield* claim(left);
+          assert.strictEqual(refused.status, 422, left);
+          assert.include(yield* jsonText(refused.json), `The alloco panel was at ${left}`);
+        }
+        // The panel itself may go back, and leaves later than it first did.
+        yield* TestClock.adjust("20 days");
+        yield* setPanel("one.example.com");
+        yield* setPanel("three.example.com");
+        yield* TestClock.adjust("11 days");
+        const again = yield* signIn(send, ADMIN.username);
+        const claimLater = (hostname: string) =>
+          send.post(`/v1/units/${first.id}/domains`, again, { portId: port.id, hostname });
+        assert.strictEqual((yield* claimLater("one.example.com")).status, 422);
+        assert.strictEqual((yield* claimLater("two.example.com")).status, 201);
       }),
     );
 

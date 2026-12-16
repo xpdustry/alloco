@@ -15,6 +15,7 @@ export const ADA: Schemas["Me"] = {
   person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
   sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
   tokenId: null,
+  followsOwner: false,
   node: NONE,
 };
 
@@ -23,6 +24,7 @@ export const PHINNER: Schemas["Me"] = {
   person: { id: "per_01m83gn9e8ef7bz15dxksj99sv", username: "phinner" },
   sessionId: null,
   tokenId: null,
+  followsOwner: false,
   node: NONE,
 };
 

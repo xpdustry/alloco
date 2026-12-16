@@ -40,16 +40,34 @@ const summaryOf = (
   return labels.join(" + ") + (more > 0 ? ` +${more}` : "");
 };
 
+/** What a token that follows its owner may do, wherever its grants would show. */
+const FOLLOWS_OWNER = "Same as your account";
+
 /** Keep levels grouped by scope. A token can have both a role and individual grants there. */
 export function GrantChips({
   directory,
   grants,
+  followsOwner = false,
   all = false,
 }: {
   readonly directory: GrantDirectory;
   readonly grants: ReadonlyArray<Schemas["TokenGrant"]>;
+  /** The token holds no grants and may do whatever its owner may do. */
+  readonly followsOwner?: boolean;
   readonly all?: boolean;
 }) {
+  if (followsOwner) {
+    return (
+      <span className="text-xs">
+        {FOLLOWS_OWNER}
+        {all ? (
+          <span className="block text-muted-foreground">
+            It can do nearly everything you can, as your access stands, until it expires.
+          </span>
+        ) : null}
+      </span>
+    );
+  }
   if (grants.length === 0) {
     return <span className="text-xs text-muted-foreground">None</span>;
   }

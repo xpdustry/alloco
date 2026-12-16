@@ -1,4 +1,5 @@
-import { Access, Ids, SESSION_COOKIE } from "@alloco/contract";
+import { Access, Ids, Refusals, SESSION_COOKIE } from "@alloco/contract";
+import { MissingRights } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Config from "effect/Config";
@@ -30,13 +31,18 @@ const nodeLevels = (levels: Access.Levels) => {
       );
 };
 
+const viaOf = (me: typeof Access.Me.Type) => {
+  if (me.tokenId === null) return `session ${Render.orDash(me.sessionId)}`;
+  return me.followsOwner ? `token ${me.tokenId} (same as your account)` : `token ${me.tokenId}`;
+};
+
 const showMe = Render.answer(Access.Me, (me) => [
   ...Render.fields([
     ["person", `${me.person.username} (${me.person.id})`],
     ["node", nodeLevels(me.node)],
-    ["via", me.tokenId === null ? `session ${Render.orDash(me.sessionId)}` : `token ${me.tokenId}`],
+    ["via", viaOf(me)],
   ]),
-  ...(me.tokenId !== null && me.node.node === "none"
+  ...(me.tokenId !== null && !me.followsOwner && me.node.node === "none"
     ? ["Node health requires Node read. Request it with `alloco token extend-url --add node:read`."]
     : []),
 ]);
@@ -111,20 +117,56 @@ const login = Command.make(
   ),
 );
 
+/**
+ * Ends the stored login on the node it was made on: a session signs out, a token revokes itself.
+ * Says why it could not, so the person knows it may still work.
+ */
+const endOnNode = Effect.fn("Auth.endOnNode")(function* (stored: Credentials.Stored) {
+  const server = yield* Credentials.parseServer(stored.server);
+  const { kind, secret } = stored.credential;
+  const api = yield* Client.make({
+    server,
+    credential: Option.some({ kind, secret: Redacted.make(secret) }),
+  });
+  const failed = yield* api.auth.logout().pipe(
+    Effect.as(Option.none<Refusals.Refusal>()),
+    Effect.catch((error) => Effect.asSome(Refusals.read(error))),
+  );
+  if (Option.isNone(failed)) return true;
+  const refused = failed.value;
+  // A login the node no longer takes is already over.
+  if ((refused._tag === "problem" || refused._tag === "status") && refused.status === 401) {
+    return false;
+  }
+  const why =
+    refused._tag === "unreachable"
+      ? `could not reach ${server.origin}`
+      : `${server.origin} did not end it (${refused._tag === "problem" || refused._tag === "status" ? `HTTP ${refused.status}` : refused.message})`;
+  yield* Render.err(
+    `warning: ${why}: the stored ${kind} still works until it expires${kind === "token" ? " or is revoked in the panel" : ""}`,
+  );
+  return false;
+});
+
 const logout = Command.make("logout", {}, () =>
   Effect.gen(function* () {
-    const connection = yield* Credentials.resolve;
     const stored = yield* Credentials.read;
-    const isSession = Option.exists(stored, (held) => held.credential.kind === "session");
-    if (isSession && Option.isSome(connection.credential)) {
-      const api = yield* Client.make(connection);
-      yield* Effect.ignore(api.auth.logout());
-    }
+    const revoked =
+      Option.isSome(stored) &&
+      (yield* endOnNode(stored.value)) &&
+      stored.value.credential.kind === "token";
     const at = yield* Credentials.remove;
-    yield* Render.done(`signed out; removed stored credentials at ${at}`, { config: at });
+    // The same token may sit in an agent's config or another machine: none of them works now.
+    const said = revoked ? "revoked the token, so it stops working everywhere it is used; " : "";
+    yield* Render.done(`signed out; ${said}removed stored credentials at ${at}`, {
+      config: at,
+      revoked,
+    });
   }),
 ).pipe(
-  Command.withDescription("Revoke the stored session on the node and remove local credentials"),
+  Command.withDescription(
+    "End the stored session or token on its node (a token revokes itself) and remove local credentials",
+  ),
 );
 
 const whoami = Command.make("whoami", {}, () => Calls.read((api) => api.auth.me(), showMe)).pipe(
@@ -175,7 +217,7 @@ const target = <T>(name: string, schema: Schema.Codec<T, unknown>) =>
 const showDecision = Render.answer(Access.CheckResult, (result) =>
   Arr.flatMap(result.decisions, (decision) => [
     `${decision.status}${decision.reason === null ? "" : `: ${decision.reason}`}`,
-    ...Arr.map(decision.missing, (right) => `  missing: ${Calls.describeRight(right)}`),
+    ...Arr.map(decision.missing, (right) => `  missing: ${MissingRights.describe(right)}`),
     ...(decision.extendUrl === null
       ? []
       : ["  the token's owner can add it at:", decision.extendUrl]),

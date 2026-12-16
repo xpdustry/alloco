@@ -10,6 +10,7 @@ import {
   as,
   elsewhere,
   inviteBob,
+  jsonText,
   lazyBody,
   makeVolume,
   MiB,
@@ -65,6 +66,30 @@ layer(TestStore.platform, { buildPerTest: true })("volume transfer routes", (it)
             }),
             404,
           );
+        },
+        { helpers: quiet },
+      ),
+    );
+
+    it.effect(
+      "says another server uses the volume, never which one the uploader cannot see",
+      withSeed(
+        function* ({ send, cookie, project, first, second }, { admin }) {
+          const volume = yield* makeVolume(send, cookie, project.id, "world");
+          yield* TestLifecycle.prepare(admin, volume.id);
+          yield* TestLifecycle.mount(first.id, volume.id, "/data");
+          yield* TestLifecycle.mount(second.id, volume.id, "/data");
+          yield* inviteBob(send, cookie, Access.unitScope(second.id), Access.OWNER_ROLE_ID);
+          const bob = yield* signIn(send, "bob");
+          const refused = yield* send(`/v1/volumes/${volume.id}/uploads`, {
+            method: "POST",
+            cookie: bob,
+            ...sized(ARCHIVE),
+          });
+          yield* answersProblem(Effect.succeed(refused), 403);
+          const said = yield* jsonText(refused.json);
+          assert.include(said, "Another server uses this volume.");
+          assert.notInclude(said, first.id);
         },
         { helpers: quiet },
       ),

@@ -11,6 +11,7 @@ import { ADA as ME } from "../test/fixtures.ts";
 import { ConnectPage } from "./ConnectPage.tsx";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
+const PROJECT = "prj_01kbx6z1yq8wqz3y3m2v9n4t5p";
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
 const CODE = "BCDF-GHJK";
 
@@ -19,10 +20,13 @@ const open = async ({
   org = ORG,
   orgsHeld,
   node = ME.node,
+  holds,
 }: {
   readonly org?: string | null;
   readonly orgsHeld?: Promise<void>;
   readonly node?: typeof ME.node;
+  /** The only places the person may give anything on; everywhere, when left out. */
+  readonly holds?: ReadonlyArray<string>;
 } = {}) => {
   const decided: Array<{ readonly path: string; readonly body: unknown }> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -31,10 +35,21 @@ const open = async ({
       await orgsHeld;
       return json({ cursor: "c1", organisations: [{ id: ORG, name: "xpdustry" }] });
     }
-    if (path === `/v1/orgs/${ORG}/projects`) return json({ cursor: "c1", projects: [] });
+    if (path === `/v1/orgs/${ORG}/projects`) {
+      return json({
+        cursor: "c1",
+        projects: [{ id: PROJECT, organisationId: ORG, name: "games" }],
+      });
+    }
+    if (path === `/v1/projects/${PROJECT}/units`) return json({ cursor: "c1", units: [] });
     if (path === `/v1/orgs/${ORG}/roles`) return json({ cursor: "c1", roles: [] });
     if (path === "/v1/checks") {
-      return answerChecks(request, () => true);
+      return answerChecks(
+        request,
+        (check) =>
+          holds === undefined ||
+          (check.targets.grants ?? []).every((grant) => holds.includes(grant.scope)),
+      );
     }
     if (path === "/v1/me/pairings/preview") {
       const body: { readonly code: string } = await request.json();
@@ -95,6 +110,9 @@ describe("Connect an agent", () => {
     expect(document.body.textContent).toContain("Connect mcp@laptop?");
     expect(document.body.textContent).toContain("198.51.100.7");
     expect(page.decided).toEqual([]);
+    // Pairing gives a token grants: it is read-only or chosen, never the account's own.
+    const access = [...document.body.querySelectorAll('[aria-label="Access"] button')];
+    expect(access.map((each) => each.textContent)).toEqual(["Read-only, for agents", "Choose"]);
 
     await act(async () => page.button("Approve")?.click());
     await until(() => expect(document.body.textContent).toContain("mcp@laptop is approved"));
@@ -129,6 +147,36 @@ describe("Connect an agent", () => {
     expect(page.decided[0]).toMatchObject({
       body: { token: { grants: [{ scope: `org:${ORG}`, roleId: BuiltInRoles.VIEWER_ROLE_ID }] } },
     });
+    await page.unmount();
+  });
+
+  it("connects someone in one project to that project, and names it", async () => {
+    const page = await open({ holds: [`project:${PROJECT}`] });
+    await page.enter(CODE);
+    await until(() => expect(page.button("Approve")?.disabled).toBe(false));
+    expect(document.body.textContent).toContain(
+      "Viewer on xpdustry › games: it can look, and change nothing.",
+    );
+    await act(async () => page.button("Approve")?.click());
+    await until(() => expect(page.decided).toHaveLength(1));
+    expect(page.decided[0]).toMatchObject({
+      body: {
+        token: { grants: [{ scope: `project:${PROJECT}`, roleId: BuiltInRoles.VIEWER_ROLE_ID }] },
+      },
+    });
+    await page.unmount();
+  });
+
+  it("says when the agent could read nothing, and leads on to choosing", async () => {
+    const page = await open({ holds: [] });
+    await page.enter(CODE);
+    await until(() =>
+      expect(document.body.textContent).toContain(
+        "Viewer needs more than you hold anywhere, so choose what it may read.",
+      ),
+    );
+    await act(async () => page.button("Choose what it may do")?.click());
+    expect(document.body.querySelector('[aria-label="Add scope"]')).not.toBeNull();
     await page.unmount();
   });
 

@@ -1,4 +1,5 @@
 import { Access, Ids, Refusals, Runtime } from "@alloco/contract";
+import { MissingRights } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -34,19 +35,6 @@ const decodeIssues = Schema.decodeUnknownOption(
   ),
 );
 
-const placeOf = (scope: Access.Scope) => (scope === Access.NODE_SCOPE ? "the node" : scope);
-
-export const describeRight = (right: Access.MissingRight) => {
-  switch (right.kind) {
-    case "level":
-      return `${right.category} ${right.level} on ${placeOf(right.scope)}`;
-    case "membership":
-      return `membership in ${placeOf(right.scope)}`;
-    case "person":
-      return "a signed-in user (not an agent token)";
-  }
-};
-
 /** `link` is the problem's `extendUrl` as a person can open it; the wire keeps it as it came. */
 const detailLines = (
   problem: Readonly<Record<string, unknown>>,
@@ -67,7 +55,7 @@ const detailLines = (
   const retryAfter = problem["retryAfterSeconds"];
   if (Predicate.isNumber(retryAfter)) lines.push(`  retry after: ${retryAfter}s`);
   const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
-  for (const right of missing) lines.push(`  missing: ${describeRight(right)}`);
+  for (const right of missing) lines.push(`  missing: ${MissingRights.describe(right)}`);
   if (link !== undefined && link !== "") {
     lines.push("  the token's owner can add it at:", link);
   }

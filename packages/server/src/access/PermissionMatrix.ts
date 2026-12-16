@@ -347,8 +347,9 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "person.list": people("read"),
   "person.create": people("write"),
   "person.update": people("write"),
-  // A new password is a way in as that person: it takes covering all they hold.
-  "person.resetPassword": { ...people("full"), ceiling: true },
+  // A new password is a way in as that person: it takes covering all they hold, and being a person.
+  // A token may make new people, never become one who exists already.
+  "person.resetPassword": { ...people("full"), ...PERSON, ceiling: true },
   "person.revokeSessions": people("write"),
   "system.read": node("read"),
   "system.update": node("full"),
@@ -492,15 +493,36 @@ export const NO_TARGET: Decision = {
   cause: "target",
 };
 
-const refusal = (reason: string, unmet: ReadonlyArray<Need>): Decision => ({
-  status: "deny",
-  reason,
-  missing: Arr.map(unmet, missingOf),
-  cause:
-    unmet.length > 0 && Arr.every(unmet, (need) => need.kind === "level" && need.ceiling)
-      ? "ceiling"
-      : "rights",
-});
+/** Places a refusal must not name, and what it says of them instead. */
+interface Hidden {
+  readonly places: ReadonlyArray<Place>;
+  readonly says: string;
+}
+
+const NOTHING_HIDDEN: ReadonlyArray<Hidden> = [];
+
+const hides = (hidden: Hidden, need: Need) =>
+  need.kind === "level" &&
+  Arr.some(hidden.places, (place) => scopeOf(place) === scopeOf(need.place));
+
+/** Refuses for `unmet`, naming none of the hidden places: it says they exist, never which. */
+const refusal = (
+  reason: string,
+  unmet: ReadonlyArray<Need>,
+  hidden: ReadonlyArray<Hidden> = NOTHING_HIDDEN,
+): Decision => {
+  const shown = Arr.filter(unmet, (need) => !Arr.some(hidden, (place) => hides(place, need)));
+  const says = Arr.filter(hidden, (place) => Arr.some(unmet, (need) => hides(place, need)));
+  return {
+    status: "deny",
+    reason: [reason, ...Arr.map(says, (place) => place.says)].join(" "),
+    missing: Arr.map(shown, missingOf),
+    cause:
+      unmet.length > 0 && Arr.every(unmet, (need) => need.kind === "level" && need.ceiling)
+        ? "ceiling"
+        : "rights",
+  };
+};
 
 const unmetBy = (holder: Holder, needs: ReadonlyArray<Need>) =>
   Arr.filter(needs, (need) => !meets(holder, need));
@@ -528,18 +550,28 @@ const extensionOf = (
   );
 };
 
-const decideToken = (subject: TokenSubject, needs: ReadonlyArray<Need>): Decision => {
+const decideToken = (
+  subject: TokenSubject,
+  needs: ReadonlyArray<Need>,
+  hidden: ReadonlyArray<Hidden>,
+): Decision => {
   const personal = Arr.filter(needs, (need) => need.kind === "person");
   if (personal.length > 0) return refusal("Sign in as a person to do this.", personal);
   const beyondOwner = unmetBy(subject.owner, needs);
   if (beyondOwner.length > 0) {
-    return refusal("The token's owner lacks the rights for this.", named(beyondOwner));
+    return refusal("The token's owner lacks the rights for this.", named(beyondOwner), hidden);
   }
   const beyondOwn = unmetBy(subject.own, needs);
   if (beyondOwn.length === 0) return ALLOW;
+  const refused = refusal(
+    "The token lacks the rights for this. Its owner can add them.",
+    beyondOwn,
+    hidden,
+  );
+  // An extension names every place it grants on, so none is offered past a hidden one.
   return {
-    ...refusal("The token lacks the rights for this. Its owner can add them.", beyondOwn),
-    extend: extensionOf(beyondOwn),
+    ...refused,
+    extend: refused.missing.length < beyondOwn.length ? undefined : extensionOf(beyondOwn),
   };
 };
 
@@ -562,7 +594,8 @@ export const reach = (subject: Subject, target: Place): Reach =>
     : lesser(reachOf(subject.own, target), reachOf(subject.owner, target));
 
 /**
- * Returns true if `subject` has no reach to the target or any handed-out place.
+ * Returns true if `subject` has no reach to the target, the place a membership moves from, or any
+ * handed-out place.
  * Unseen places return `NO_TARGET` instead of `Forbidden` so callers cannot probe IDs outside their
  * reach. The node is no secret: a call on it is refused for what it lacks, never as missing.
  */
@@ -570,18 +603,41 @@ const unseen = (subject: Subject, facts: Facts) => {
   const places = [
     ...(facts.place === undefined ? [] : [facts.place]),
     ...(facts.alsoPlaces ?? []),
+    ...(facts.origin === undefined ? [] : [facts.origin]),
     ...Arr.map(facts.handed ?? [], (grant) => grant.place),
   ];
-  return Arr.some(places, (place) => place.kind !== "node" && reach(subject, place) === "none");
+  return Arr.some(places, (place) => hiddenFrom(subject, place));
 };
+
+const hiddenFrom = (subject: Subject, place: Place) =>
+  place.kind !== "node" && reach(subject, place) === "none";
+
+/**
+ * Facts a call holds without naming them, which the caller may not see: the servers that mount a
+ * volume, and what the person a password reset lets in as holds.
+ */
+const hiddenIn = (subject: Subject, facts: Facts): ReadonlyArray<Hidden> => [
+  {
+    places: Arr.filter(facts.mounters ?? [], (place) => hiddenFrom(subject, place)),
+    says: "Another server uses this volume.",
+  },
+  {
+    places: Arr.filter(
+      Arr.map(facts.letIn ?? [], (grant) => grant.place),
+      (place) => hiddenFrom(subject, place),
+    ),
+    says: "They hold access where you cannot see.",
+  },
+];
 
 const decideOne = (subject: Subject, action: Action, facts: Facts): Decision => {
   const needs = needsOf(action, facts);
   if (needs === undefined || unseen(subject, facts)) return NO_TARGET;
   if (ACTION_RULES[action].custom === true && facts.recipesOnly === true) return RECIPES_ONLY;
-  if (subject.kind === "token") return decideToken(subject, needs);
+  const hidden = hiddenIn(subject, facts);
+  if (subject.kind === "token") return decideToken(subject, needs, hidden);
   const unmet = unmetBy(subject.holder, needs);
-  return unmet.length === 0 ? ALLOW : refusal("Missing rights.", named(unmet));
+  return unmet.length === 0 ? ALLOW : refusal("Missing rights.", named(unmet), hidden);
 };
 
 export const decide = (subject: Subject, action: Action, facts: Facts): Decision => {

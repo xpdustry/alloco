@@ -553,7 +553,7 @@ describe("mcp/Handlers", () => {
         assert.strictEqual(refused.status, 403);
         assert.deepStrictEqual(refused.missing, [POWER_WRITE]);
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
-        assert.include(refused.hint, `power:write on unit:${UNIT}`);
+        assert.include(refused.hint, `Missing Power write on server ${UNIT}.`);
         assert.include(refused.hint, "token's owner");
         assert.include(refused.hint, "Retrying before they have is pointless");
         assert.notProperty(refused.problem, "missing");
@@ -570,7 +570,7 @@ describe("mcp/Handlers", () => {
         );
         assert.deepStrictEqual(ownerLacks.missing, [NODE_WRITE]);
         assert.isUndefined(ownerLacks.extendUrl);
-        assert.include(ownerLacks.hint, "node:write on node");
+        assert.include(ownerLacks.hint, "Missing Node write on the node.");
         assert.include(ownerLacks.hint, "no link can help");
         const personOnly = yield* over({
           [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],
@@ -633,6 +633,7 @@ describe("mcp/Handlers", () => {
       },
       sessionId: tokenId === null ? "ses_01m83gn9e8ef7bz15dxksj99sv" : null,
       tokenId,
+      followsOwner: false,
       node: {
         console: "none",
         power: "none",

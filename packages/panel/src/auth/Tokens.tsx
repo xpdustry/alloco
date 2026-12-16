@@ -93,7 +93,7 @@ function TokenRow({
         </Link>
       </Td>
       <Td className="min-w-0 @max-2xl:col-start-1 @max-2xl:row-start-2">
-        <GrantChips directory={directory} grants={token.grants} />
+        <GrantChips directory={directory} grants={token.grants} followsOwner={token.followsOwner} />
       </Td>
       <Td className="text-xs text-muted-foreground tabular-nums @max-2xl:col-span-2 @max-2xl:row-start-3">
         {token.lastUsedAt === null ? (

@@ -23,13 +23,21 @@ export interface Place {
   readonly org: string;
   readonly kind: Kind;
   readonly label: string;
+  /** The places that hold it, the node first: a grant on any of them covers it. */
+  readonly within: ReadonlyArray<string>;
 }
 
 const PATH = " › ";
 
 const NODE_LABEL = "Node (all orgs)";
 
-const NODE_PLACE: Place = { scope: NODE_SCOPE, org: "", kind: "node", label: NODE_LABEL };
+const NODE_PLACE: Place = {
+  scope: NODE_SCOPE,
+  org: "",
+  kind: "node",
+  label: NODE_LABEL,
+  within: [],
+};
 
 /** Every place a grant can name; the node only for who holds something on it. */
 export const placesOf = (
@@ -39,21 +47,45 @@ export const placesOf = (
   node = false,
 ): ReadonlyArray<Place> => [
   ...(node ? [NODE_PLACE] : []),
-  ...orgs.flatMap((org) => [
-    { scope: `org:${org.id}`, org: org.id, kind: "org" as const, label: org.name },
-    ...projectsOf(org.id).flatMap((project) => {
-      const path = `${org.name}${PATH}${project.name}`;
-      return [
-        { scope: `project:${project.id}`, org: org.id, kind: "project" as const, label: path },
-        ...unitsOf(project.id).map((unit) => ({
-          scope: `unit:${unit.id}`,
-          org: org.id,
-          kind: "unit" as const,
-          label: `${path}${PATH}${unit.name}`,
-        })),
-      ];
-    }),
-  ]),
+  ...orgs.flatMap((org) => {
+    const scope = `org:${org.id}`;
+    return [
+      {
+        scope,
+        org: org.id,
+        kind: "org" as const,
+        label: org.name,
+        within: [NODE_SCOPE],
+      },
+      ...projectsOf(org.id).flatMap((project) => {
+        const path = `${org.name}${PATH}${project.name}`;
+        const at = `project:${project.id}`;
+        return [
+          {
+            scope: at,
+            org: org.id,
+            kind: "project" as const,
+            label: path,
+            within: [NODE_SCOPE, scope],
+          },
+          ...unitsOf(project.id).map((unit) => ({
+            scope: `unit:${unit.id}`,
+            org: org.id,
+            kind: "unit" as const,
+            label: `${path}${PATH}${unit.name}`,
+            within: [NODE_SCOPE, scope, at],
+          })),
+        ];
+      }),
+    ];
+  }),
+];
+
+/** `scope` and every place that holds it: what a grant must be on to reach it. */
+export const coveringOf = (places: ReadonlyArray<Place>, scope: string): ReadonlyArray<string> => [
+  ...(places.find((place) => place.scope === scope)?.within ??
+    (scope === NODE_SCOPE ? [] : [NODE_SCOPE])),
+  scope,
 ];
 
 const KINDS: Readonly<Record<IdPrefixes.ScopeKind, string>> = {

@@ -60,10 +60,7 @@ const SAMPLES: { readonly [T in WireProblem["type"]]: Sample<T> } = {
     status: 403,
     title: "You don't have permission to perform this action.",
     points: [
-      "Requires Power write permission on the server.",
-      "Requires membership in the project.",
-      "Requires Node full permission on the node.",
-      "Only user accounts can do this, not agent tokens.",
+      "Missing Power write on server unt_01, membership in project prj_01, Node full on the node and a person signed in, not a token.",
     ],
   },
   "https://alloco.dev/problems/unauthenticated": {
@@ -143,6 +140,15 @@ describe("ProblemError", () => {
       403,
     );
     expect(error.title).toBe("This organisation only runs recipes.");
+    // Nothing named and no reason: a refusal, never an empty point under it.
+    const bare = new ProblemError(
+      { type: "https://alloco.dev/problems/forbidden", missing: [] },
+      403,
+    );
+    expect(describeProblem(bare.problem)).toMatchObject({
+      title: "You don't have permission to perform this action.",
+      points: [],
+    });
   });
 
   it("says a volume cap is over, not the budget", () => {

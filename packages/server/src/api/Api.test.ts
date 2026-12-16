@@ -46,6 +46,7 @@ import {
   HOST,
   inviteBob,
   isCursor,
+  jsonText,
   makeVolume,
   MiB,
   PASSWORD,
@@ -506,6 +507,29 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         assert.deepInclude(third.revision, { number: 3, yaml: recipeYaml("three") });
         yield* answers(send.get(`/v1/recipes/rcp_${NOWHERE}/revisions`, cookie), 404);
         yield* answers(send.get(`/v1/recipes/${recipe.id}/revisions/rcv_${NOWHERE}`, cookie), 404);
+      }),
+    );
+
+    it.effect(
+      "finds no membership on a server the mover cannot see, and names none",
+      withSeed(function* ({ send, cookie, first, second }) {
+        yield* inviteBob(send, cookie, Access.unitScope(second.id), Access.OWNER_ROLE_ID);
+        const bob = yield* signIn(send, "bob");
+        const carol = yield* send
+          .post("/v1/people", cookie, { username: "carol", password: PASSWORD })
+          .pipe(bodyAs(Schema.Struct({ id: Ids.PersonId })));
+        const onFirst = yield* send
+          .post("/v1/memberships", cookie, {
+            personId: carol.id,
+            scope: Access.unitScope(first.id),
+            roleId: Access.VIEWER_ROLE_ID,
+          })
+          .pipe(bodyAs(Access.Membership));
+        const moved = yield* send.patch(`/v1/memberships/${onFirst.id}`, bob, {
+          scope: Access.unitScope(second.id),
+        });
+        yield* answersProblem(Effect.succeed(moved), 404);
+        assert.notInclude(yield* jsonText(moved.json), first.id);
       }),
     );
 

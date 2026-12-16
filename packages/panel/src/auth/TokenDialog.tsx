@@ -18,7 +18,14 @@ import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { levelText } from "./GrantChips.tsx";
-import { NODE_SCOPE, placeLabel, sameGrants, scopeOptions, type TokenGrant } from "./grants.ts";
+import {
+  NODE_SCOPE,
+  type Place,
+  placeLabel,
+  sameGrants,
+  scopeOptions,
+  type TokenGrant,
+} from "./grants.ts";
 import {
   draftsOfGrants,
   emptyDraft,
@@ -34,6 +41,7 @@ import {
   type ShownScope,
   shownOf,
   startDrafts,
+  viewerOn,
   withScopeLevel,
 } from "./tokenDraft.ts";
 import {
@@ -58,15 +66,21 @@ const checkOf = (token: string | null, grants?: ReadonlyArray<TokenGrant>): Sche
 
 function ExpiryField({
   expiry,
+  never,
   onExpiry,
 }: {
   readonly expiry: Expiry;
+  /** Whether it may never expire: a token that follows its owner may not. */
+  readonly never: boolean;
   readonly onExpiry: (expiry: Expiry) => void;
 }) {
+  const choices = EXPIRIES.map((choice) =>
+    choice.value === "never" && !never ? { ...choice, disabled: true } : choice,
+  );
   return (
     <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:h-9">
       <span className="text-xs text-muted-foreground">Expires</span>
-      <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
+      <Pills label="Expires" value={expiry} choices={choices} onChange={onExpiry} />
       {expiry === "never" ? (
         <p role="status" className="flex items-start gap-1.5 text-xs text-warning-foreground">
           <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
@@ -92,6 +106,7 @@ function TokenBasics({
   token,
   name,
   expiry,
+  never,
   pending,
   onName,
   onExpiry,
@@ -99,6 +114,7 @@ function TokenBasics({
   readonly token: Token | null;
   readonly name: string;
   readonly expiry: Expiry;
+  readonly never: boolean;
   readonly pending: boolean;
   readonly onName: (name: string) => void;
   readonly onExpiry: (expiry: Expiry) => void;
@@ -122,7 +138,7 @@ function TokenBasics({
         )}
       </Field>
       {token === null ? (
-        <ExpiryField expiry={expiry} onExpiry={onExpiry} />
+        <ExpiryField expiry={expiry} never={never} onExpiry={onExpiry} />
       ) : (
         <KnownExpiry token={token} />
       )}
@@ -415,7 +431,7 @@ function ScopePane({
       <PermissionMatrix
         label={`Permissions on ${label}`}
         rows={rows}
-        levels={draft.levels}
+        levels={knownLevels(draft)}
         gateOf={gateOf}
         onChange={(category, level) => onChange(withScopeLevel(draft, category, level))}
       />
@@ -432,9 +448,17 @@ function ScopePane({
   );
 }
 
+/** What the matrix shows: under a role that cannot be read, only what the levels beside it say. */
+const knownLevels = (draft: ShownScope): Partial<Schemas["Levels"]> =>
+  draft.role !== null && draft.roleLevels === undefined
+    ? Object.fromEntries(Object.entries(draft.beside).filter(([, level]) => level !== "none"))
+    : draft.levels;
+
 interface Start {
   readonly name: string;
   readonly drafts: ReadonlyArray<ScopeDraft>;
+  /** Some of what the drafts follow from could not be read or checked. */
+  readonly unsure?: boolean;
 }
 
 /** Why the form cannot be sent yet, or what sending it does: the footer always says one. */
@@ -496,6 +520,32 @@ const statusOf = ({
     };
   }
   return reachOf(grants, reach, token !== null && !regranted);
+};
+
+/** A token that follows its owner holds no grants: only its name and date are its own. */
+const accountStatus = ({
+  token,
+  name,
+  whole,
+}: {
+  readonly token: Token | null;
+  readonly name: string;
+  readonly whole: Capability;
+}): Status => {
+  if (name === "") return hint("Name the token.");
+  if (token !== null) {
+    return name === token.name
+      ? hint("Nothing changed yet.")
+      : { ready: true, text: "Only the name changes.", tone: "quiet" };
+  }
+  if (!whole.allowed) {
+    return {
+      ready: false,
+      text: whole.reason,
+      tone: whole.state === "checking" ? "quiet" : "denied",
+    };
+  }
+  return { ready: true, text: "Same as your account, until it expires.", tone: "quiet" };
 };
 
 const TONES: Readonly<Record<Status["tone"], string>> = {
@@ -584,17 +634,256 @@ const notesOf = (
   };
 };
 
+/** Whether the owner may give the read-only role on `place`, as the node checks a mint. */
+const viewCheckOf = (place: Place): Schemas["Check"] => ({
+  action: "token.mint",
+  targets: { grants: [{ scope: place.scope, roleId: viewerOn(place) }] },
+});
+
 /**
- * What a new token starts as: read-only on `org`, or on the node without one. The form keeps the
- * scope it opens with, so it waits for `loaded`: until the organisations answer, `org` may be one
- * remembered from the last visit, unnamed or gone. Its role is built in, so nothing else is needed.
+ * A new token's directory and start: read-only on the places its owner holds, asked of the node,
+ * so someone in one project or on one server starts there. The form keeps the start it opens with,
+ * so it waits for `loaded`, and a start missing an answer says so.
  */
 export const useNewToken = (org: string | null, name = "") => {
   const directory = useGrantDirectory();
-  const onNode = useMe().node.node !== "none";
-  const drafts = startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode);
-  return { directory, start: { name, drafts }, loaded: useLoadedOnce(directory.orgsLoading) };
+  const gates = useCapabilities(directory.places.map(viewCheckOf));
+  const mayView = (scope: string) => {
+    const gate = gates[directory.places.findIndex((place) => place.scope === scope)];
+    return gate === undefined || gate.state === "checking" ? undefined : gate.allowed;
+  };
+  const drafts = startDrafts(directory.places, org, mayView, directory.settledUnder);
+  const loaded = useLoadedOnce(directory.orgsLoading || drafts === undefined);
+  const unsure = directory.failure !== null || gates.some((gate) => gate.state === "failed");
+  return { directory, start: { name, drafts: drafts ?? [], unsure }, loaded };
 };
+
+/** How a new token is made: read-only (the default), the owner's own access, or picked by hand. */
+type Kind = "read" | "account" | "choose";
+
+const KINDS: ReadonlyArray<{ readonly value: Kind; readonly label: string }> = [
+  { value: "read", label: "Read-only, for agents" },
+  { value: "account", label: "Same as my account" },
+  { value: "choose", label: "Choose" },
+];
+
+/** A read-only token's place and role: "Viewer on Acme". */
+const readOnlyText = (directory: GrantDirectory, draft: ScopeDraft) => {
+  const place = placeLabel(directory.places, draft.scope);
+  return draft.role === null ? place : `${directory.roleName(draft.scope, draft.role)} on ${place}`;
+};
+
+const expiryDay = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium" });
+
+/** What "Same as my account" means, said where it is picked. */
+function AccountNotice({ until }: { readonly until: string | null }) {
+  return (
+    <p role="note" className="flex items-start gap-1.5 text-sm text-pretty">
+      <Icon name="alert" className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
+      <span>
+        Whoever holds this token can do nearly everything you can until{" "}
+        {until === null ? (
+          "it expires"
+        ) : (
+          <time dateTime={until}>{expiryDay.format(new Date(until))}</time>
+        )}
+        . People it invites, and access it gives, stay after that.
+      </span>
+    </p>
+  );
+}
+
+/** The plain choice a new token starts with. */
+function AccessChoice({
+  kind,
+  asked,
+  onKind,
+}: {
+  readonly kind: Kind;
+  /** An agent asking to connect is given a token by grants: the node pairs no other kind. */
+  readonly asked: boolean;
+  readonly onKind: (kind: Kind) => void;
+}) {
+  return (
+    <div className="flex flex-col gap-1.5 [&_button]:touch-target pointer-coarse:[&_button]:min-h-10">
+      <span className="text-xs text-muted-foreground">Access</span>
+      <Pills
+        label="Access"
+        value={kind}
+        choices={asked ? KINDS.filter((each) => each.value !== "account") : KINDS}
+        onChange={onKind}
+      />
+    </div>
+  );
+}
+
+/** How many places a read-only token names before it counts the rest. */
+const NAMED_PLACES = 3;
+
+function ReadOnly({
+  directory,
+  drafts,
+  unsure,
+  onChoose,
+}: {
+  readonly directory: GrantDirectory;
+  readonly drafts: ReadonlyArray<ScopeDraft>;
+  readonly unsure: boolean;
+  readonly onChoose: () => void;
+}) {
+  if (drafts.length === 0) {
+    return (
+      <div className="flex flex-col items-start gap-2 text-sm text-pretty text-muted-foreground">
+        <p>
+          {unsure
+            ? "alloco could not check what you may give. Close this and open it again, or choose by hand."
+            : "Viewer needs more than you hold anywhere, so choose what it may read."}
+        </p>
+        <Button size="sm" className="pointer-coarse:h-10" onClick={onChoose}>
+          Choose what it may do
+        </Button>
+      </div>
+    );
+  }
+  const named = drafts.slice(0, NAMED_PLACES).map((draft) => readOnlyText(directory, draft));
+  const more = drafts.length - named.length;
+  return (
+    <p className="text-sm text-pretty text-muted-foreground">
+      {`${named.join(", ")}${more > 0 ? ` and ${more} more` : ""}: it can look, and change nothing.`}
+    </p>
+  );
+}
+
+/** The token's places and what it holds on each, picked by hand. */
+function GrantsEditor({
+  directory,
+  drafts,
+  origin,
+  tokenId,
+  pending,
+  onChange,
+}: {
+  readonly directory: GrantDirectory;
+  readonly drafts: ReadonlyArray<ScopeDraft>;
+  /** What a saved token held when the form opened; `null` for a new one. */
+  readonly origin: ReadonlyArray<ScopeDraft> | null;
+  readonly tokenId: string | null;
+  readonly pending: boolean;
+  readonly onChange: (drafts: ReadonlyArray<ScopeDraft>) => void;
+}) {
+  const [picked, setPicked] = useState(drafts[0]?.scope);
+  // Roles are read live, so a role changed while the form is open shows what it gives now.
+  const shown = drafts.map((draft) => shownOf(draft, directory.levelsOfRole));
+  const node = shown.find((draft) => draft.scope === NODE_SCOPE);
+  const offerNode =
+    useMe().node.node !== "none" && (node === undefined || node.levels.node === "none");
+  const current = shown.find((draft) => draft.scope === picked) ?? shown[0];
+  const { left, unread } = notesOf(origin !== null, origin ?? [], current);
+
+  return (
+    <div className="flex flex-col gap-4 md:flex-row md:items-start">
+      <div className="flex min-w-0 flex-col gap-2 md:w-60 md:shrink-0 md:gap-3">
+        <ScopeList
+          directory={directory}
+          drafts={shown}
+          current={current?.scope}
+          pending={pending}
+          onPick={setPicked}
+          onAdd={(scope) => {
+            onChange([...drafts, emptyDraft(scope)]);
+            setPicked(scope);
+          }}
+          onRemove={(scope) => onChange(drafts.filter((draft) => draft.scope !== scope))}
+        />
+        {offerNode ? (
+          <NodeReadHint
+            tokenId={tokenId}
+            pending={pending}
+            onAdd={() => {
+              const next = withScopeLevel(
+                node ?? shownOf(emptyDraft(NODE_SCOPE), directory.levelsOfRole),
+                "node",
+                "read",
+              );
+              onChange(
+                node === undefined
+                  ? [...drafts, next]
+                  : drafts.map((draft) => (draft.scope === NODE_SCOPE ? next : draft)),
+              );
+              setPicked(NODE_SCOPE);
+            }}
+          />
+        ) : null}
+      </div>
+      <ScopePane
+        directory={directory}
+        draft={current}
+        left={left}
+        unread={unread}
+        tokenId={tokenId}
+        onChange={(next) =>
+          onChange(drafts.map((draft) => (draft.scope === next.scope ? next : draft)))
+        }
+      />
+    </div>
+  );
+}
+
+/** What the token may do: the plain choice for a new one, then what that choice gives. */
+function TokenAccess({
+  token,
+  kind,
+  asked,
+  directory,
+  origin,
+  unsure,
+  drafts,
+  until,
+  pending,
+  onKind,
+  onDrafts,
+}: {
+  readonly token: Token | null;
+  readonly kind: Kind;
+  readonly asked: boolean;
+  readonly directory: GrantDirectory;
+  readonly origin: ReadonlyArray<ScopeDraft>;
+  readonly unsure: boolean;
+  readonly drafts: ReadonlyArray<ScopeDraft>;
+  readonly until: string | null;
+  readonly pending: boolean;
+  readonly onKind: (kind: Kind) => void;
+  readonly onDrafts: (drafts: ReadonlyArray<ScopeDraft>) => void;
+}) {
+  const body =
+    kind === "account" || token?.followsOwner === true ? (
+      <AccountNotice until={until} />
+    ) : kind === "read" ? (
+      <ReadOnly
+        directory={directory}
+        drafts={origin}
+        unsure={unsure}
+        onChoose={() => onKind("choose")}
+      />
+    ) : (
+      <GrantsEditor
+        directory={directory}
+        drafts={drafts}
+        origin={token === null ? null : origin}
+        tokenId={token?.id ?? null}
+        pending={pending}
+        onChange={onDrafts}
+      />
+    );
+  return token === null ? (
+    <>
+      <AccessChoice kind={kind} asked={asked} onKind={onKind} />
+      {body}
+    </>
+  ) : (
+    body
+  );
+}
 
 export function TokenForm({
   token,
@@ -618,6 +907,7 @@ export function TokenForm({
     readonly grants: ReadonlyArray<TokenGrant>;
     readonly expiresAt: string | null;
     readonly regranted: boolean;
+    readonly followsOwner: boolean;
   }) => void;
   readonly onClose: () => void;
 }) {
@@ -627,22 +917,25 @@ export function TokenForm({
   const [origin] = useState(start);
   const [name, setName] = useState(origin.name);
   const [expiry, setExpiry] = useState<Expiry>("30");
+  const [kind, setKind] = useState<Kind>(token === null ? "read" : "choose");
   const [drafts, setDrafts] = useState(origin.drafts);
-  const [picked, setPicked] = useState(origin.drafts[0]?.scope);
   const tokenId = token?.id ?? null;
-  const grants: ReadonlyArray<TokenGrant> = grantsOfDrafts(drafts);
-  const regranted = !sameGrants(grants, grantsOfDrafts(origin.drafts));
+  const account = kind === "account" || token?.followsOwner === true;
+  const grants: ReadonlyArray<TokenGrant> = account ? [] : grantsOfDrafts(drafts);
+  const regranted = !account && !sameGrants(grants, grantsOfDrafts(origin.drafts));
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;
   // Roles are read live, so a role changed while the form is open shows what it gives now.
   const shown = drafts.map((draft) => shownOf(draft, directory.levelsOfRole));
   const reach = reachOfDrafts(shown);
-  const status = statusOf({ token, name: name.trim(), grants, reach, regranted, whole });
-  const node = shown.find((draft) => draft.scope === NODE_SCOPE);
-  const offerNode =
-    useMe().node.node !== "none" && (node === undefined || node.levels.node === "none");
-  const current = shown.find((draft) => draft.scope === picked) ?? shown[0];
-  const { left, unread } = notesOf(token !== null, origin.drafts, current);
+  const status = (account ? accountStatus : statusOf)({
+    token,
+    name: name.trim(),
+    grants,
+    reach,
+    regranted,
+    whole,
+  });
   return (
     <Dialog
       open
@@ -657,7 +950,9 @@ export function TokenForm({
           pending={pending}
           status={status}
           onClose={asked?.onDeny ?? onClose}
-          onSave={() => onSubmit({ name: name.trim(), grants, expiresAt, regranted })}
+          onSave={() =>
+            onSubmit({ name: name.trim(), grants, expiresAt, regranted, followsOwner: account })
+          }
         />
       }
     >
@@ -667,55 +962,28 @@ export function TokenForm({
           token={token}
           name={name}
           expiry={expiry}
+          never={!account}
           pending={pending}
           onName={setName}
           onExpiry={setExpiry}
         />
-        <div className="flex flex-col gap-4 md:flex-row md:items-start">
-          <div className="flex min-w-0 flex-col gap-2 md:w-60 md:shrink-0 md:gap-3">
-            <ScopeList
-              directory={directory}
-              drafts={shown}
-              current={current?.scope}
-              pending={pending}
-              onPick={setPicked}
-              onAdd={(scope) => {
-                setDrafts([...drafts, emptyDraft(scope)]);
-                setPicked(scope);
-              }}
-              onRemove={(scope) => setDrafts(drafts.filter((draft) => draft.scope !== scope))}
-            />
-            {offerNode ? (
-              <NodeReadHint
-                tokenId={tokenId}
-                pending={pending}
-                onAdd={() => {
-                  const next = withScopeLevel(
-                    node ?? shownOf(emptyDraft(NODE_SCOPE), directory.levelsOfRole),
-                    "node",
-                    "read",
-                  );
-                  setDrafts(
-                    node === undefined
-                      ? [...drafts, next]
-                      : drafts.map((draft) => (draft.scope === NODE_SCOPE ? next : draft)),
-                  );
-                  setPicked(NODE_SCOPE);
-                }}
-              />
-            ) : null}
-          </div>
-          <ScopePane
-            directory={directory}
-            draft={current}
-            left={left}
-            unread={unread}
-            tokenId={tokenId}
-            onChange={(next) =>
-              setDrafts(drafts.map((draft) => (draft.scope === next.scope ? next : draft)))
-            }
-          />
-        </div>
+        <TokenAccess
+          token={token}
+          kind={kind}
+          asked={asked !== undefined}
+          directory={directory}
+          origin={origin.drafts}
+          unsure={origin.unsure === true}
+          drafts={drafts}
+          until={token?.expiresAt ?? expiresAt}
+          pending={pending}
+          onKind={(next) => {
+            if (next === "account" && expiry === "never") setExpiry("30");
+            if (next === "read") setDrafts(origin.drafts);
+            setKind(next);
+          }}
+          onDrafts={setDrafts}
+        />
         <ProblemBanner error={directory.failure?.error ?? null} />
         <FormProblem error={error} />
       </div>
@@ -784,12 +1052,13 @@ function MintForm({
       directory={directory}
       pending={mint.isPending}
       error={mint.error}
-      onSubmit={({ name, grants, expiresAt }) =>
+      onSubmit={({ name, grants, expiresAt, followsOwner }) =>
         mint.mutate(
           {
             name,
             grants: [...grants],
             expiresAt,
+            ...(followsOwner ? { followsOwner } : {}),
           },
           { onSuccess: (created) => onMinted(secretOf(created)) },
         )

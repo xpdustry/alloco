@@ -9,6 +9,7 @@ export * as FileMode from "./FileMode.ts";
 export * as HistoryVerbs from "./HistoryVerbs.ts";
 export * as IdPrefixes from "./IdPrefixes.ts";
 export * as IdSuffix from "./IdSuffix.ts";
+export * as MissingRights from "./MissingRights.ts";
 export * as ShortIds from "./ShortIds.ts";
 export * as OperationSteps from "./OperationSteps.ts";
 export * as Printable from "./Printable.ts";

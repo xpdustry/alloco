@@ -14,6 +14,9 @@ const CELLS = "grid w-38 shrink-0 grid-cols-4 gap-0.5";
 
 const ABOVE = "Above your access.";
 
+/** What a row shows: a level, or nothing where it is not known (a role this person cannot read). */
+type Shown = Level | undefined;
+
 const hintOf = (row: MatrixRow, level: Level) =>
   [`${LEVEL_LABELS[level]}: ${row.means[level] ?? ""}`, row.warns?.[level]]
     .filter(Boolean)
@@ -25,7 +28,7 @@ function PermissionHelp({
   busy,
 }: {
   readonly row: MatrixRow;
-  readonly value: Level;
+  readonly value: Shown;
   readonly busy: boolean;
 }) {
   return (
@@ -113,9 +116,9 @@ export const useMatrixGates = (
 };
 
 /** The dot a cell shows: a bar for None, a ring above the level, filled at and below it. */
-function Dot({ level, value }: { readonly level: Level; readonly value: Level }) {
+function Dot({ level, value }: { readonly level: Level; readonly value: Shown }) {
   const at = level === value;
-  const under = level !== "none" && rank(level) < rank(value);
+  const under = level !== "none" && value !== undefined && rank(level) < rank(value);
   if (level === "none") {
     return (
       <i className={cn("block h-0.5 w-2.5 rounded-full", at ? "bg-foreground" : "bg-border")} />
@@ -141,9 +144,11 @@ const pickedLook = (level: Level) =>
     ? "bg-destructive/10 ring-1 ring-destructive/40 ring-inset"
     : "bg-muted ring-1 ring-border ring-inset";
 
-function ShownCells({ row, value }: { readonly row: MatrixRow; readonly value: Level }) {
+const valueLabel = (value: Shown) => (value === undefined ? "Unknown" : LEVEL_LABELS[value]);
+
+function ShownCells({ row, value }: { readonly row: MatrixRow; readonly value: Shown }) {
   return (
-    <div role="img" aria-label={`${row.label}: ${LEVEL_LABELS[value]}`} className={CELLS}>
+    <div role="img" aria-label={`${row.label}: ${valueLabel(value)}`} className={CELLS}>
       {LEVELS.map((level) =>
         row.means[level] === undefined ? (
           <span key={level} aria-hidden className={CELL} />
@@ -180,12 +185,20 @@ function PickCells({
   onChange,
 }: {
   readonly row: MatrixRow;
-  readonly value: Level;
+  readonly value: Shown;
   readonly gateOf: GateOf | undefined;
   readonly onChange: (level: Level) => void;
 }) {
   return (
-    <div role="radiogroup" aria-label={row.label} className={CELLS} onKeyDown={step}>
+    <div
+      role="radiogroup"
+      aria-label={row.label}
+      aria-description={
+        value === undefined ? "Unknown: given by a role you cannot read" : undefined
+      }
+      className={CELLS}
+      onKeyDown={step}
+    >
       {LEVELS.map((level) => {
         if (row.means[level] === undefined) {
           return <span key={level} aria-hidden className={CELL} />;
@@ -209,7 +222,7 @@ function PickCells({
               aria-checked={!row.locked && level === value}
               aria-label={LEVEL_LABELS[level]}
               aria-description={row.means[level]}
-              tabIndex={level === value ? 0 : -1}
+              tabIndex={level === (value ?? "none") ? 0 : -1}
               disabled={blocked}
               className={cn(
                 CELL,
@@ -245,7 +258,8 @@ export function PermissionMatrix({
 }: {
   readonly label: string;
   readonly rows: ReadonlyArray<MatrixRow>;
-  readonly levels: Schemas["Levels"];
+  /** A category left out is not known, and shows no level. */
+  readonly levels: Partial<Schemas["Levels"]>;
   readonly gateOf?: GateOf;
   /**
    * The category whose change is being saved: picks are ignored until it lands, and past a short

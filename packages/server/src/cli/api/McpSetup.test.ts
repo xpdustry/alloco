@@ -27,6 +27,7 @@ const APPROVED = {
       name: "mcp@laptop",
       ownerId: "per_01m83gn9e8ef7bz15dxksj99sv",
       grants: [{ scope: "node", category: "node", level: "read" }],
+      followsOwner: false,
       createdAt: "2026-12-13T10:00:00.000Z",
       lastUsedAt: null,
       expiresAt: null,

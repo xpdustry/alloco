@@ -58,7 +58,16 @@ export const PairingPreview = Schema.Struct({
 }).annotate({ identifier: "PairingPreview" });
 export type PairingPreview = typeof PairingPreview.Type;
 
-export const PairingApproval = Schema.Struct({ code: Code, token: TokenMint }).annotate({
+/** What a paired CLI gets: grants of its own, never its owner's whole account. */
+const PairedTokenMint = Schema.Struct({
+  ...TokenMint.fields,
+  followsOwner: Schema.optionalKey(Schema.Literal(false)).annotate({
+    description:
+      "A paired CLI's token holds only its `grants`: one that follows its owner's account is minted in the panel or with `alloco token create --as-me`.",
+  }),
+}).annotate({ identifier: "PairedTokenMint" });
+
+export const PairingApproval = Schema.Struct({ code: Code, token: PairedTokenMint }).annotate({
   identifier: "PairingApproval",
   description: "Mints `token` for the CLI showing `code`. The secret goes to the CLI only.",
 });

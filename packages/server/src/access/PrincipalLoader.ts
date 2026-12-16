@@ -75,6 +75,8 @@ const HolderRow = Schema.Struct({
   person_id: Ids.PersonId,
   secret_hash: Schema.String,
   expires_at: Schema.NullOr(Schema.Int),
+  /** A token that holds what its owner holds, read with them; always `0` for a session. */
+  follows_owner: SqliteBoolean,
 });
 const GrantRow = Schema.Struct({ scope: Access.Scope, ...LEVEL_COLUMNS });
 const PlaceRow = Schema.Struct({
@@ -182,13 +184,13 @@ const MEMBERSHIPS = { table: "membership", column: "person_id" } as const;
 const TOKEN_GRANTS = { table: "token_grant", column: "token_id" } as const;
 
 const sessionHolder = (sql: SqlClient.SqlClient, id: Ids.SessionId, now: number) => sql`
-  SELECT s.person_id, s.secret_hash, s.expires_at FROM session s
+  SELECT s.person_id, s.secret_hash, s.expires_at, 0 AS follows_owner FROM session s
   JOIN person p ON p.id = s.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE s.id = ${id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
 `;
 
 const tokenHolder = (sql: SqlClient.SqlClient, id: Ids.TokenId, now: number) => sql`
-  SELECT t.person_id, t.secret_hash, t.expires_at FROM token t
+  SELECT t.person_id, t.secret_hash, t.expires_at, t.follows_owner FROM token t
   JOIN person p ON p.id = t.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE t.id = ${id} AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ${now})
 `;
@@ -218,7 +220,9 @@ export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
     };
     return loaded;
   }
-  const own: PermissionMatrix.Holder = { grants: yield* grantsOf(TOKEN_GRANTS, principal.id) };
+  // A token that follows its owner holds what they hold as of this request, and nothing more.
+  const own: PermissionMatrix.Holder =
+    row.follows_owner === 1 ? person : { grants: yield* grantsOf(TOKEN_GRANTS, principal.id) };
   const loaded: Loaded = {
     actor: { kind: "token", tokenId: principal.id, personId: row.person_id },
     subject: { kind: "token", own, owner: person },

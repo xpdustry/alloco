@@ -3,11 +3,12 @@
  * the owner holds it, links the owner to the page that adds it: absolute once the node has a
  * public panel address.
  */
-import { Access, type Ids } from "@alloco/contract";
+import { Access, History, type Ids, System } from "@alloco/contract";
 import { TokenExtension } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import { SqlClient } from "effect/sql";
 
 import { ADMIN } from "#access/TestAccess.ts";
 import { Domains } from "#catalog/Domains.ts";
@@ -20,6 +21,7 @@ import {
   elsewhere,
   forbidden,
   inviteBob,
+  PASSWORD,
   PROJECT,
   type Send,
   signIn,
@@ -32,6 +34,27 @@ const mint = (send: Send, cookie: string, grants: ReadonlyArray<Access.TokenGran
   send
     .post("/v1/me/tokens", cookie, { expiresAt: null, name: "agent", grants })
     .pipe(bodyAs(Created));
+
+/** Far enough ahead for any run of the suite. */
+const LATER = "2099-01-01T00:00:00.000Z";
+
+/** A token that follows its owner: no grants of its own. */
+const mintAsOwner = (send: Send, cookie: string) =>
+  send
+    .post("/v1/me/tokens", cookie, {
+      expiresAt: LATER,
+      name: "laptop",
+      grants: [],
+      followsOwner: true,
+    })
+    .pipe(bodyAs(Created));
+
+/** The caller's tokens by name: tokens minted in the same millisecond have no order. */
+const tokensOf = (send: Send, cookie: string) =>
+  send.get("/v1/me/tokens", cookie).pipe(
+    bodyAs(Access.TokenList),
+    Effect.map(({ tokens }) => tokens.toSorted((a, b) => a.name.localeCompare(b.name))),
+  );
 
 const viewerOn = (org: Ids.OrgId): ReadonlyArray<Access.TokenGrant> => [
   { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
@@ -139,11 +162,181 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
   );
 
   it.effect(
+    "lets a token that follows its owner do what they may do now, and nothing more",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const membership = yield* inviteBob(send, cookie, Access.orgScope(org));
+      const bob = yield* signIn(send, "bob");
+      const laptop = yield* mintAsOwner(send, bob);
+      assert.isTrue(laptop.token.followsOwner);
+      assert.deepStrictEqual(laptop.token.grants, []);
+      const [listed] = yield* tokensOf(send, bob);
+      assert.deepInclude(listed, { id: laptop.token.id, followsOwner: true, grants: [] });
+      const bearer = laptop.secret;
+      const check = () =>
+        send("/v1/checks", {
+          method: "POST",
+          bearer,
+          json: { checks: [{ action: "project.create", targets: { org } }] },
+        }).pipe(bodyAs(Access.CheckResult));
+
+      // As a viewer, bob may read the organisation and not create in it: nor may the token, and
+      // no link can help.
+      yield* answers(send(`/v1/orgs/${org}`, { bearer }), 200);
+      const refusal = yield* forbidden(createProject(send, bearer, org));
+      assert.isNotEmpty(refusal.missing);
+      assert.isUndefined(refusal.extendUrl);
+      assert.deepInclude((yield* check()).decisions[0], { status: "deny", extendUrl: null });
+
+      // Made an owner, bob gains it, and the token with him, on its next request.
+      yield* answers(
+        send.patch(`/v1/memberships/${membership.id}`, cookie, { roleId: Access.OWNER_ROLE_ID }),
+        200,
+      );
+      assert.deepInclude((yield* check()).decisions[0], { status: "allow" });
+      yield* answers(createProject(send, bearer, org), 201);
+
+      // Removed, he loses everything there, and so does the token.
+      yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+      yield* answers(send(`/v1/orgs/${org}`, { bearer }), 404);
+      const me = yield* send("/v1/me", { bearer }).pipe(bodyAs(Access.Me));
+      assert.deepInclude(me, { tokenId: laptop.token.id, followsOwner: true });
+    }),
+  );
+
+  it.effect(
+    "tells a credential whether it follows its owner's account",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const followsOwner = (caller: { readonly cookie?: string; readonly bearer?: string }) =>
+        send("/v1/me", caller).pipe(
+          bodyAs(Access.Me),
+          Effect.map((me) => me.followsOwner),
+        );
+      const laptop = yield* mintAsOwner(send, cookie);
+      const agent = yield* mint(send, cookie, viewerOn(org));
+      assert.deepStrictEqual(
+        [
+          yield* followsOwner({ cookie }),
+          yield* followsOwner({ bearer: agent.secret }),
+          yield* followsOwner({ bearer: laptop.secret }),
+        ],
+        [false, false, true],
+      );
+    }),
+  );
+
+  it.effect(
+    "refuses a token that follows its owner without an expiry, or with grants, at mint and by an edit",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const never = yield* send.post("/v1/me/tokens", cookie, {
+        expiresAt: null,
+        name: "forever",
+        grants: [],
+        followsOwner: true,
+      });
+      assert.strictEqual(never.status, 422);
+      assert.deepInclude(never.json, { code: "invalid_expiry", pointer: "/expiresAt" });
+      yield* answers(
+        send.post("/v1/me/tokens", cookie, {
+          expiresAt: LATER,
+          name: "both",
+          grants: viewerOn(org),
+          followsOwner: true,
+        }),
+        400,
+      );
+
+      const laptop = yield* mintAsOwner(send, cookie);
+      const regrant = yield* send.patch(`/v1/me/tokens/${laptop.token.id}`, cookie, {
+        grants: viewerOn(org),
+      });
+      assert.strictEqual(regrant.status, 422);
+      assert.deepInclude(regrant.json, { code: "invalid_token_grants", pointer: "/grants" });
+      yield* answers(send.patch(`/v1/me/tokens/${laptop.token.id}`, cookie, { name: "desk" }), 200);
+
+      // No edit makes an existing token follow its owner: the field is not an edit's.
+      const agent = yield* mint(send, cookie, viewerOn(org));
+      yield* answers(
+        send.patch(`/v1/me/tokens/${agent.token.id}`, cookie, { followsOwner: true }),
+        400,
+      );
+      const tokens = yield* tokensOf(send, cookie);
+      assert.deepStrictEqual(
+        Arr.map(tokens, (token) => [token.name, token.followsOwner, token.expiresAt === null]),
+        [
+          ["agent", false, true],
+          ["desk", true, false],
+        ],
+      );
+    }),
+  );
+
+  it.effect(
+    "lets a token sign itself out, and nothing else of its owner's",
+    withAdmin(function* ({ send, cookie }) {
+      const laptop = yield* mintAsOwner(send, cookie);
+      const agent = yield* mint(send, cookie, [
+        { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
+      ]);
+      // Revoking another token stays a person's, whatever the token holds.
+      const other = yield* forbidden(
+        send(`/v1/me/tokens/${agent.token.id}`, { method: "DELETE", bearer: laptop.secret }),
+      );
+      assert.deepStrictEqual(other.missing, [{ kind: "person" }]);
+
+      yield* answers(send("/v1/auth/logout", { method: "POST", bearer: laptop.secret }), 204);
+      yield* answers(send("/v1/me", { bearer: laptop.secret }), 401);
+      yield* answers(send("/v1/me", { bearer: agent.secret }), 200);
+      yield* answers(send.get("/v1/me", cookie), 200);
+      const tokens = yield* tokensOf(send, cookie);
+      assert.deepStrictEqual(
+        Arr.map(tokens, (token) => [token.name, token.revokedAt === null]),
+        [
+          ["agent", true],
+          ["laptop", false],
+        ],
+      );
+      const history = yield* send
+        .get("/v1/history?scope=node&category=access", cookie)
+        .pipe(bodyAs(History.HistoryPage));
+      assert.deepInclude(history.entries[0], {
+        actor: `token:${laptop.token.id}`,
+        verb: "access.token.revoked",
+      });
+    }),
+  );
+
+  it.effect(
+    "ends the tokens a token once minted when it signs itself out",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const laptop = yield* mintAsOwner(send, cookie);
+      const child = yield* mint(send, cookie, viewerOn(org));
+      const grandchild = yield* mint(send, cookie, viewerOn(org));
+      // No token mints another today; one minted before carries its parent.
+      yield* TestStore.write(
+        SqlClient.SqlClient.use(
+          (sql) => sql`
+          UPDATE token SET parent_token_id = CASE id
+            WHEN ${child.token.id} THEN ${laptop.token.id}
+            ELSE ${child.token.id} END
+          WHERE id IN (${child.token.id}, ${grandchild.token.id})
+        `,
+        ),
+      );
+      yield* answers(send("/v1/auth/logout", { method: "POST", bearer: laptop.secret }), 204);
+      for (const bearer of [laptop.secret, child.secret, grandchild.secret]) {
+        yield* answers(send("/v1/me", { bearer }), 401);
+      }
+      yield* answers(send.get("/v1/me", cookie), 200);
+    }),
+  );
+
+  it.effect(
     "keeps a person's own credentials and invites from every token",
     withAdmin(function* ({ send, cookie }, { org }) {
       const agent = yield* mint(send, cookie, [
         { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
       ]);
+      const laptop = yield* mintAsOwner(send, cookie);
       const sessions = yield* send.get("/v1/me/sessions", cookie).pipe(bodyAs(Access.SessionList));
       const session = sessions.sessions[0];
       if (session === undefined) return assert.fail("signed in");
@@ -153,28 +346,78 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
           roleId: Access.VIEWER_ROLE_ID,
         })
         .pipe(bodyAs(Access.InviteCreated));
-      const bearer = agent.secret;
-      const personOnly = [
-        send("/v1/me/tokens", {
+      const me = yield* send.get("/v1/me", cookie).pipe(bodyAs(Access.Me));
+      const other = yield* send
+        .post("/v1/people", cookie, { username: "otto", password: PASSWORD })
+        .pipe(bodyAs(System.Person));
+      for (const bearer of [agent.secret, laptop.secret]) {
+        const personOnly = [
+          // A new password is a way in as somebody who exists, the owner included.
+          ...Arr.map([me.person.id, other.id], (person) =>
+            send(`/v1/people/${person}/reset-password`, {
+              method: "POST",
+              bearer,
+              json: { password: "another long passphrase" },
+            }),
+          ),
+          send("/v1/me/tokens", {
+            method: "POST",
+            bearer,
+            json: { expiresAt: null, name: "child", grants: [] },
+          }),
+          send(`/v1/me/tokens/${agent.token.id}`, {
+            method: "PATCH",
+            bearer,
+            json: { name: "renamed" },
+          }),
+          send(`/v1/me/tokens/${agent.token.id}`, { method: "DELETE", bearer }),
+          send(`/v1/me/sessions/${session.id}`, { method: "DELETE", bearer }),
+          send("/v1/me/invites/accept", { method: "POST", bearer, json: { code: invite.code } }),
+        ];
+        for (const call of personOnly) {
+          const refusal = yield* forbidden(call);
+          assert.deepStrictEqual(refusal.missing, [{ kind: "person" }]);
+          assert.isUndefined(refusal.extendUrl);
+        }
+        yield* answers(send("/v1/me", { bearer }), 200);
+      }
+      // Nothing was reset: both still sign in with what they had.
+      yield* signIn(send);
+      yield* signIn(send, "otto");
+    }),
+  );
+
+  it.effect(
+    "lets a token make new people and end sessions where its rights reach, and shows it",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const laptop = yield* mintAsOwner(send, cookie);
+      const bearer = laptop.secret;
+      const made = yield* send("/v1/people", {
+        method: "POST",
+        bearer,
+        json: { username: "nina", password: PASSWORD },
+      }).pipe(bodyAs(System.Person));
+      yield* answers(
+        send("/v1/invites", {
           method: "POST",
           bearer,
-          json: { expiresAt: null, name: "child", grants: [] },
+          json: { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
         }),
-        send(`/v1/me/tokens/${agent.token.id}`, {
-          method: "PATCH",
-          bearer,
-          json: { name: "renamed" },
-        }),
-        send(`/v1/me/tokens/${agent.token.id}`, { method: "DELETE", bearer }),
-        send(`/v1/me/sessions/${session.id}`, { method: "DELETE", bearer }),
-        send("/v1/me/invites/accept", { method: "POST", bearer, json: { code: invite.code } }),
-      ];
-      for (const call of personOnly) {
-        const refusal = yield* forbidden(call);
-        assert.deepStrictEqual(refusal.missing, [{ kind: "person" }]);
-        assert.isUndefined(refusal.extendUrl);
-      }
-      yield* answers(send("/v1/me", { bearer }), 200);
+        201,
+      );
+      const nina = yield* signIn(send, "nina");
+      yield* answers(send(`/v1/people/${made.id}/sessions`, { method: "DELETE", bearer }), 204);
+      yield* answers(send.get("/v1/me", nina), 401);
+      const history = yield* send
+        .get("/v1/history?scope=node&category=access", cookie)
+        .pipe(bodyAs(History.HistoryPage));
+      assert.includeMembers(
+        Arr.map(
+          Arr.filter(history.entries, (entry) => entry.actor === `token:${laptop.token.id}`),
+          (entry) => entry.verb,
+        ),
+        ["person.created", "person.signedOut"],
+      );
     }),
   );
 

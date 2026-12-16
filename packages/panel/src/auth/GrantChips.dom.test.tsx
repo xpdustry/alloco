@@ -18,6 +18,7 @@ const directory: GrantDirectory = {
   rolesLoading: false,
   levelsOfRole: () => undefined,
   rolesOn: () => [],
+  settledUnder: () => true,
   orgs: [],
 };
 
@@ -43,4 +44,13 @@ it("keeps the role and any additional category on the same scope visible", () =>
       { scope: "org:a", category: "config", level: "write" },
     ]),
   ).toContain("Operator + Config write");
+});
+
+it("says a token that follows its owner holds what they hold, not that it holds nothing", () => {
+  const listed = renderToStaticMarkup(
+    <GrantChips directory={directory} grants={[]} followsOwner />,
+  );
+  expect(listed).toContain("Same as your account");
+  expect(listed).not.toContain("None");
+  expect(summary([])).toContain("None");
 });

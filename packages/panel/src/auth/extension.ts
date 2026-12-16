@@ -10,7 +10,8 @@ type Addition = TokenExtension.Addition;
 /**
  * What one asked level does to the token: `new` where it holds nothing of that category there,
  * `raised` over a lower level it holds, `held` where it already holds as much or more. What it
- * holds counts its role there too; `from` is `"unknown"` under a role this person cannot read.
+ * holds counts every grant on that place or one holding it, roles included; `from` is
+ * `"unknown"` under a role this person cannot read.
  */
 export interface Change {
   readonly addition: Addition;
@@ -20,6 +21,9 @@ export interface Change {
 
 /** What a role gives on a scope; `undefined` for one this person cannot list. */
 type LevelsOfRole = (scope: string, role: string) => Schemas["Levels"] | undefined;
+
+/** `scope` and the places that hold it. */
+type CoveringOf = (scope: string) => ReadonlyArray<string>;
 
 export interface Plan {
   readonly changes: ReadonlyArray<Change>;
@@ -31,30 +35,29 @@ export interface Plan {
 const sameSlot = (grant: TokenGrant, addition: Addition) =>
   isLevelGrant(grant) && grant.scope === addition.scope && grant.category === addition.category;
 
-/** What the role on the addition's scope gives of its category: `undefined` when it cannot be read. */
-const roleLevelOf = (
-  grants: ReadonlyArray<TokenGrant>,
-  addition: Addition,
-  levelsOfRole: LevelsOfRole,
-): Level | undefined => {
-  const role = grants.find((grant) => !isLevelGrant(grant) && grant.scope === addition.scope);
-  if (role === undefined || isLevelGrant(role)) return "none";
-  // An addition of the Node category is on the node scope: the link parser refuses it elsewhere.
-  return levelsOfRole(role.scope, role.roleId)?.[addition.category];
-};
+const higher = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
 
 const changeOf = (
   grants: ReadonlyArray<TokenGrant>,
   addition: Addition,
   levelsOfRole: LevelsOfRole,
+  coveringOf: CoveringOf,
 ): Change => {
-  const slot = grants.find((grant) => sameSlot(grant, addition));
-  const level: Level = slot !== undefined && isLevelGrant(slot) ? slot.level : "none";
-  const role = roleLevelOf(grants, addition, levelsOfRole);
-  const held = atLeast(level, role ?? "none") ? level : (role ?? "none");
+  const covering = coveringOf(addition.scope);
+  let held: Level = "none";
+  let unread = false;
+  for (const grant of grants.filter((each) => covering.includes(each.scope))) {
+    if (isLevelGrant(grant)) {
+      if (grant.category === addition.category) held = higher(held, grant.level);
+      continue;
+    }
+    const levels = levelsOfRole(grant.scope, grant.roleId);
+    if (levels === undefined) unread = true;
+    else held = higher(held, levels[addition.category]);
+  }
   const from = held === "none" ? null : held;
   if (atLeast(held, addition.level)) return { addition, state: "held", from };
-  if (role === undefined) return { addition, state: "raised", from: "unknown" };
+  if (unread) return { addition, state: "raised", from: "unknown" };
   return { addition, state: from === null ? "new" : "raised", from };
 };
 
@@ -63,8 +66,9 @@ export const planExtension = (
   grants: ReadonlyArray<TokenGrant>,
   additions: ReadonlyArray<Addition>,
   levelsOfRole: LevelsOfRole,
+  coveringOf: CoveringOf = (scope) => [scope],
 ): Plan => {
-  const changes = additions.map((addition) => changeOf(grants, addition, levelsOfRole));
+  const changes = additions.map((addition) => changeOf(grants, addition, levelsOfRole, coveringOf));
   const taken = changes.filter((change) => change.state !== "held").map((each) => each.addition);
   return {
     changes,

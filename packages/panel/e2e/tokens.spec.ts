@@ -31,7 +31,9 @@ const cell = (page: Page, category: string, level: string) =>
 test("keeps focus on the role select after a pick by keyboard", async ({ page }) => {
   await page.goto("/account");
   await page.getByRole("button", { name: "New token" }).click();
-  const role = page.getByRole("dialog", { name: "New token" }).getByLabel("Role to follow");
+  const dialog = page.getByRole("dialog", { name: "New token" });
+  await dialog.getByRole("button", { name: "Choose", exact: true }).click();
+  const role = dialog.getByLabel("Role to follow");
   await expect(role).toHaveText("Viewer");
   await role.focus();
   await page.keyboard.press("Enter");
@@ -53,7 +55,10 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await page.getByRole("button", { name: "New token" }).click();
   const minting = page.getByRole("dialog", { name: "New token" });
   await minting.getByLabel("Name", { exact: true }).fill(name);
-  await expect(minting.getByLabel("Role to follow")).toHaveText("Viewer");
+  // It starts read-only: Viewer where the person is.
+  await expect(
+    minting.getByText(/^Viewer on .+: it can look, and change nothing\.$/u),
+  ).toBeVisible();
   await minting.getByRole("button", { name: "Create token" }).click();
   await page
     .getByRole("dialog", { name: "Token created" })
@@ -85,6 +90,34 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await cell(page, "Console", "None").click();
   await expect(editing.getByRole("note")).toHaveText("Set by hand instead of Viewer.");
   await editing.getByRole("button", { name: "Cancel", exact: true }).click();
+});
+
+test("mints a token the same as the account, until a date, and lists it so", async ({
+  page,
+  node,
+}) => {
+  const name = unique("e2e-mine");
+  await page.goto("/account");
+  await page.getByRole("button", { name: "New token" }).click();
+  const minting = page.getByRole("dialog", { name: "New token" });
+  await minting.getByLabel("Name", { exact: true }).fill(name);
+  await minting.getByRole("button", { name: "Same as my account" }).click();
+  await expect(minting.getByRole("note")).toContainText(
+    /^Whoever holds this token can do nearly everything you can until \d.*\. People it invites, and access it gives, stay after that\.$/u,
+  );
+  await expect(minting.getByRole("button", { name: "Never" })).toBeDisabled();
+  await minting.getByRole("button", { name: "Create token" }).click();
+  await page
+    .getByRole("dialog", { name: "Token created" })
+    .getByRole("button", { name: "Done" })
+    .click();
+  const token = await tokenNamed(node, name);
+  expect(token.followsOwner).toBe(true);
+  expect(token.grants).toEqual([]);
+  expect(token.expiresAt).not.toBeNull();
+  await expect(page.getByRole("row").filter({ hasText: name })).toContainText(
+    "Same as your account",
+  );
 });
 
 test("counts a level the token holds through its role on the extend page", async ({
@@ -121,7 +154,10 @@ test("connects an agent on the Viewer role", async ({ page, node }) => {
   await page.getByLabel("Code from the terminal").fill(code);
   await page.getByRole("button", { name: "Continue" }).click();
   const asking = page.getByRole("dialog", { name: `Connect ${name}?` });
-  await expect(asking.getByLabel("Role to follow")).toHaveText("Viewer");
+  await expect(
+    asking.getByText(/^Viewer on .+: it can look, and change nothing\.$/u),
+  ).toBeVisible();
+  await expect(asking.getByRole("button", { name: "Same as my account" })).toHaveCount(0);
   await asking.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByText(`${name} is approved`)).toBeVisible();
   expect((await tokenNamed(node, name)).grants).toEqual([
