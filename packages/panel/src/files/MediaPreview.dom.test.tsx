@@ -216,7 +216,7 @@ describe("a media file", () => {
   it("keeps an SVG's unsaved edits within reach when the file outgrew the editor", async () => {
     const read = serve();
     keep("/data/logo.svg", '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>\n');
-    const { unmount } = await render("/data/logo.svg", 3 * Bytes.MiB);
+    const { unmount } = await render("/data/logo.svg", 9 * Bytes.MiB);
     // Too large to read as text now: the draft is all there is to recover, never the disk's.
     expect(read).toEqual([]);
     expect(document.querySelector("img")).toBeNull();
@@ -236,10 +236,10 @@ describe("a media file", () => {
   it("opens a file a save brought back under the limit in the editor again", async () => {
     serve();
     keep("/data/latest.log", "short now\n");
-    const { unmount } = await render("/data/latest.log", 3 * Bytes.MiB);
+    const { unmount } = await render("/data/latest.log", 9 * Bytes.MiB);
     await press(named("button", "Overwrite"));
     expect(document.body.textContent).not.toContain("Unsaved");
-    expect(document.body.textContent).not.toContain("Too large to edit in browser");
+    expect(document.body.textContent).not.toContain("Read-only");
     expect(document.querySelector(".cm-content")).not.toBeNull();
     await unmount();
   });

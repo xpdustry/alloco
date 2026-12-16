@@ -118,6 +118,93 @@ export const fileContentQuery = (unit: string, path: string) =>
 export const fileDownloadHref = (unit: string, path: string) =>
   `/v1/units/${encodeURIComponent(unit)}/files/download?${new URLSearchParams({ path }).toString()}`;
 
+/** Bytes of a file as one range read returned them. */
+export interface FileRange {
+  readonly bytes: Uint8Array;
+  /** Where they start in the file. */
+  readonly start: number;
+  /** The file's size when they were read. */
+  readonly size: number;
+}
+
+/** `from` up to `to` (exclusive), or the file's `last` bytes. */
+export type ByteSpan = { readonly from: number; readonly to: number } | { readonly last: number };
+
+const sizeOf = (contentRange: string | null) => {
+  const total = Number(contentRange?.split("/")[1]);
+  return Number.isSafeInteger(total) ? total : null;
+};
+
+/**
+ * Reads one span of a file of any size. A span past the end reads nothing, with the file's size;
+ * a node that sends the whole file instead is cut to the span here.
+ */
+export const readFileRange = async (
+  unit: string,
+  path: string,
+  span: ByteSpan,
+  signal?: AbortSignal,
+): Promise<FileRange> => {
+  const range = "last" in span ? `bytes=-${span.last}` : `bytes=${span.from}-${span.to - 1}`;
+  const answered = await api
+    .GET("/v1/units/{unitId}/files/download", {
+      params: { path: { unitId: unit }, query: { path }, header: { range } },
+      parseAs: "arrayBuffer",
+      ...(signal === undefined ? {} : { signal }),
+    })
+    .catch((cause: unknown) => {
+      throw cause instanceof DOMException && cause.name === "AbortError"
+        ? cause
+        : new ProblemError(undefined, 0);
+    });
+  const { response } = answered;
+  if (response.status === 416) {
+    const size = sizeOf(response.headers.get("content-range")) ?? 0;
+    return { bytes: new Uint8Array(0), start: size, size };
+  }
+  if (answered.error !== undefined || !response.ok) {
+    throw new ProblemError(answered.error, response.status, response.headers.get("x-request-id"));
+  }
+  const bytes = new Uint8Array(answered.data ?? new ArrayBuffer(0));
+  if (response.status === 206) {
+    const range = response.headers.get("content-range");
+    const start = Number(/^bytes (\d+)-/u.exec(range ?? "")?.[1] ?? Number.NaN);
+    const size = sizeOf(range);
+    if (Number.isSafeInteger(start) && size !== null) return { bytes, start, size };
+  }
+  const start = "last" in span ? Math.max(0, bytes.length - span.last) : span.from;
+  const end = "last" in span ? bytes.length : span.to;
+  return { bytes: bytes.subarray(start, end), start, size: bytes.length };
+};
+
+/** Matches of a literal text in the whole file, searched on the node. */
+export const fileSearchQuery = (
+  unit: string,
+  path: string,
+  query: string,
+  caseSensitive: boolean,
+  limit: number,
+) =>
+  queryOptions({
+    ...readQuery(keys.fileSearch(unit, path, query, caseSensitive, limit), (signal) =>
+      api.GET("/v1/units/{unitId}/files/search", {
+        params: {
+          path: { unitId: unit },
+          query: {
+            path,
+            query,
+            caseSensitive: caseSensitive ? "true" : "false",
+            limit: String(limit),
+          },
+        },
+        signal,
+      }),
+    ),
+    // A search reads the whole file: run it when asked, not whenever the window regains focus.
+    refetchOnWindowFocus: false,
+    staleTime: Number.POSITIVE_INFINITY,
+  });
+
 /** Same origin, so the session cookie goes along: an `<img>`, `<video>` or `<audio>` reads it whole or by range. */
 export const fileMediaHref = (unit: string, path: string) =>
   `/v1/units/${encodeURIComponent(unit)}/files/media?${new URLSearchParams({ path }).toString()}`;

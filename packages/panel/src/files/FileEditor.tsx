@@ -36,11 +36,13 @@ import { downloadAs, nameOf } from "./download.ts";
 import { FileCode } from "./FileCode.tsx";
 import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
+import { LargeFileViewer } from "./LargeFileViewer.tsx";
 import { DownloadState, MediaPreview } from "./MediaPreview.tsx";
 import { TextDiff } from "./TextDiff.tsx";
 import { parentOf } from "./workspace.ts";
 
-const EDITABLE_BYTES = 2 * Bytes.MiB;
+/** Saving sends the whole text, which the node takes up to this size. */
+const EDITABLE_BYTES = Bytes.WHOLE_FILE_MAX;
 
 export interface Snapshot {
   readonly file: TextFile;
@@ -109,7 +111,10 @@ const shownOf = (editable: boolean, loaded: FileRead | undefined, draft: EditorD
   return loaded === undefined ? null : keptOf(loaded, draft);
 };
 
-/** The file's size as the last save here left it: the size it was opened at is stale from then. */
+/**
+ * The file's size as the last save here left it, or a read last found it: the size it was opened
+ * at is stale from then.
+ */
 const useSavedSize = (path: string, size: number) => {
   const [saved, setSaved] = useState<{ readonly path: string; readonly bytes: number } | null>(
     null,
@@ -649,30 +654,18 @@ function Editor({
   );
 }
 
-/** Why there is no text to edit: too large, still loading or failed, or not text at all. */
+/** Why there is no text to edit: still loading or failed, or not text at all. */
 function NoText({
   unit,
   path,
-  editable,
   content,
   fallback,
 }: {
   readonly unit: string;
   readonly path: string;
-  readonly editable: boolean;
   readonly content: FileRead["content"] | undefined;
   readonly fallback: ReactNode;
 }) {
-  if (!editable) {
-    return (
-      <DownloadState
-        unit={unit}
-        path={path}
-        title="Too large to edit in browser"
-        reason={`The editor supports files up to ${Bytes.format(EDITABLE_BYTES)}.`}
-      />
-    );
-  }
   if (content === undefined) return fallback;
   return (
     <DownloadState
@@ -683,6 +676,24 @@ function NoText({
     />
   );
 }
+
+/**
+ * Too large to edit, or grown so since it was listed: paged read-only. A draft of it stays in the
+ * editor, the only copy of those edits.
+ */
+/** A read that failed since the file opened: its error, and the way to read it again. */
+const recheckOf = (content: {
+  readonly isError: boolean;
+  readonly error: unknown;
+  readonly refetch: () => Promise<unknown>;
+}) => (content.isError ? { error: content.error, retry: () => void content.refetch() } : null);
+
+const pagedOf = (file: {
+  readonly previewing: boolean;
+  readonly drafted: boolean;
+  readonly editable: boolean;
+  readonly error: unknown;
+}) => !file.previewing && !file.drafted && (!file.editable || unreadable(file.error));
 
 /** An SVG is a picture and text both: shown as a picture, its source a menu entry away. */
 const sourceEntries = ({
@@ -802,6 +813,23 @@ export function FileEditor({
   const code = useCodeView();
   const [savingAs, setSavingAs] = useState(false);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
+  if (pagedOf({ previewing, drafted: draft !== null, editable, error: content.error })) {
+    return (
+      <LargeFileViewer
+        key={path}
+        unit={unit}
+        path={path}
+        size={bytes}
+        limit={EDITABLE_BYTES}
+        code={code}
+        pin={pin}
+        entries={[...sourceMenu, ...entries]}
+        back={back}
+        onClose={() => guarded(onClose)}
+        onSize={setSaved}
+      />
+    );
+  }
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
@@ -831,7 +859,6 @@ export function FileEditor({
         <NoText
           unit={unit}
           path={path}
-          editable={editable}
           content={loaded?.content}
           fallback={
             <Loaded query={content} className="m-3">
@@ -846,9 +873,7 @@ export function FileEditor({
           latest={kept.latest}
           unshown={kept.unshown}
           draft={draft}
-          recheck={
-            content.isError ? { error: content.error, retry: () => void content.refetch() } : null
-          }
+          recheck={recheckOf(content)}
           code={code}
           savingAs={savingAs}
           onSaveAs={setSavingAs}

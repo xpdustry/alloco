@@ -2,6 +2,7 @@ import { lazy, Suspense, type Ref } from "react";
 
 import { cn } from "./cn.ts";
 import type { CodeHandle } from "./CodeMirrorEditor.tsx";
+import type { CodeWindow } from "./codeWindow.ts";
 
 const CodeMirrorEditor = lazy(() =>
   import("./CodeMirrorEditor.tsx").then((module) => ({ default: module.CodeMirrorEditor })),
@@ -19,22 +20,43 @@ export const isSaveShortcut = (event: {
   !event.altKey &&
   !event.shiftKey;
 
-const lineNumbersOf = (text: string) =>
-  Array.from({ length: text.split("\n").length }, (_, index) => index + 1).join("\n");
+/** Lines the placeholder shows while the editor loads: a whole 8 MiB file would stall layout. */
+export const PLACEHOLDER_LINES = 200;
+/** Characters it shows of a file made of very long lines. */
+const PLACEHOLDER_CHARS = 32 * 1024;
+
+/** The first lines of `text`, as the placeholder shows them, and how many lines that is. */
+export const placeholderOf = (text: string) => {
+  let end = -1;
+  let lines = 1;
+  while (lines < PLACEHOLDER_LINES) {
+    const next = text.indexOf("\n", end + 1);
+    if (next === -1 || next >= PLACEHOLDER_CHARS) break;
+    end = next;
+    lines += 1;
+  }
+  const last = text.indexOf("\n", end + 1);
+  const cut = Math.min(last === -1 ? text.length : last, PLACEHOLDER_CHARS);
+  return { text: text.slice(0, cut), lines };
+};
 
 function Loading({ text }: { readonly text: string }) {
+  const shown = placeholderOf(text);
   return (
     <div aria-busy className="flex min-h-0 flex-1 overflow-hidden">
       <pre
         aria-hidden
         className="shrink-0 border-r border-border/60 bg-(--editor-gutter) px-2.5 py-2 text-right text-muted-foreground tabular-nums select-none"
       >
-        {lineNumbersOf(text)}
+        {Array.from({ length: shown.lines }, (_, index) => index + 1).join("\n")}
       </pre>
-      <pre className="min-w-0 flex-1 px-2.5 py-2">{text}</pre>
+      <pre className="min-w-0 flex-1 px-2.5 py-2">{shown.text}</pre>
     </div>
   );
 }
+
+/** Most editors show a whole text: they have no window to page. */
+const ignoreWindow = () => undefined;
 
 export function CodeArea({
   id,
@@ -50,6 +72,7 @@ export function CodeArea({
   className,
   revision,
   onChange,
+  onWindow,
 }: {
   readonly id?: string;
   readonly describedBy?: string | undefined;
@@ -66,6 +89,8 @@ export function CodeArea({
   /** Changes when the owner did not take the text the box sent: it goes back to `text`. */
   readonly revision?: number;
   readonly onChange: (text: string) => void;
+  /** For a viewer paging a larger file through the editor: see `codeWindow.ts`. */
+  readonly onWindow?: ((window: CodeWindow | null) => void) | undefined;
 }) {
   return (
     <div
@@ -90,6 +115,7 @@ export function CodeArea({
           ref={ref}
           revision={revision}
           onChange={onChange}
+          onWindow={onWindow ?? ignoreWindow}
         />
       </Suspense>
     </div>

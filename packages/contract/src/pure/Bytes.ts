@@ -8,6 +8,12 @@ export const MiB = 1024 * KiB;
 export const GiB = 1024 * MiB;
 export const TiB = 1024 * GiB;
 
+/**
+ * Largest file the node reads or saves whole: what the panel edits as text. It pages through a
+ * larger one read-only, by range.
+ */
+export const WHOLE_FILE_MAX = 8 * MiB;
+
 /** Volume and build quotas allow one inode per 16 KiB, with a minimum of 1024. */
 export const inodeCapOf = (capBytes: number) => Math.max(1024, Math.floor(capBytes / (16 * KiB)));
 
