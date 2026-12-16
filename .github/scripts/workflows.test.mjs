@@ -311,7 +311,7 @@ await NodeTest.test("recipe shards cover every recipe test file and every shippe
   NodeAssert.deepEqual(recipes.strategy.matrix.shard, recipeShards);
   NodeAssert.equal(recipes.strategy["fail-fast"], false);
   const steps = recipes.steps;
-  const loginIdx = steps.findIndex((step) => step.name === "Log in to Docker Hub");
+  const loginIdx = steps.findIndex((step) => step.uses === "./.github/actions/docker-hub");
   const prepareIdx = steps.findIndex((step) => step.id === "prepare");
   const buildIdx = steps.findIndex((step) => step.with?.file === "docker/alloco.Dockerfile");
   const runIdx = steps.findIndex((step) => step.name === "Shipped recipes");
@@ -383,3 +383,25 @@ await NodeTest.test(
     NodeAssert.match(persistent.stderr, /Expected a hosted runner/u);
   },
 );
+
+await NodeTest.test("every Docker job pulls Docker Hub images through the mirror", () => {
+  const jobs = ["ci", "recipes", "release"].flatMap((name) => Object.values(workflow(name).jobs));
+  const docker = jobs.filter((job) => job.steps?.some((step) => step.uses?.startsWith("docker/")));
+  NodeAssert.ok(docker.length >= 4);
+  for (const { steps } of docker) {
+    const access = steps.findIndex((step) => step.uses === "./.github/actions/docker-hub");
+    const pull = steps.findIndex((step) => /^docker\/(?:setup-buildx|build-push)/u.test(step.uses));
+    NodeAssert.ok(access >= 0 && access < pull);
+    NodeAssert.ok(
+      !steps.some((step) => step.uses?.startsWith("docker/login-action") && !step.with?.registry),
+    );
+    for (const step of steps.filter((step) =>
+      step.uses?.startsWith("docker/setup-buildx-action"),
+    )) {
+      NodeAssert.match(
+        step.with?.["buildkitd-config-inline"] ?? "",
+        /mirrors = \["mirror\.gcr\.io"\]/u,
+      );
+    }
+  }
+});
