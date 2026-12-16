@@ -89,6 +89,28 @@ describe("movePlanOf", () => {
     expect(movePlanOf(POSTGRESQL, to, SERVER).changes).toEqual(["Starts with a new environment."]);
   });
 
+  it("names the variables a move hides behind fixed values or lets take effect, never a value", () => {
+    const fixing = (env: string) =>
+      edited(POSTGRESQL, "stopSignal: SIGINT", `stopSignal: SIGINT\n  env: ${env}`);
+    const server = inheriting(
+      { key: "LANG", kind: "secret", value: null },
+      { key: "TZ", kind: "value", value: "dummy-tz" },
+    );
+    const hides = movePlanOf(
+      POSTGRESQL,
+      fixing("{ LANG: fixed-1, TZ: fixed-2, HOME: /x }"),
+      server,
+    );
+    expect(hides.changes).toContain(
+      "Hides the server's LANG and TZ: this revision runs fixed values of those names instead.",
+    );
+    const frees = movePlanOf(fixing("{ TZ: fixed-2, HOME: /x }"), fixing("{ HOME: /y }"), server);
+    expect(frees.changes).toContain(
+      "The server's TZ takes effect: this revision no longer fixes it.",
+    );
+    expect(JSON.stringify([hides, frees])).not.toMatch(/fixed-|dummy-/u);
+  });
+
   it("refuses a revision of another kind, as the node does", () => {
     const to = edited(POSTGRESQL, "kind: app", "kind: game");
     expect(movePlanOf(POSTGRESQL, to, SERVER).unavailable).toBe(

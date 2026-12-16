@@ -33,6 +33,7 @@ interface UnitRecipe {
 const definitionsOf = (yaml: string | undefined): Definitions =>
   new Map(yaml === undefined ? [] : recipeFactsOf(yaml).variables.map((each) => [each.key, each]));
 
+/** What the recipe declares, and the names of the fixed values it runs with: never their values. */
 const useDefinitions = (recipe: UnitRecipe | undefined) => {
   const pinned = recipe?.revision ?? null;
   const revision = useQuery({
@@ -43,9 +44,11 @@ const useDefinitions = (recipe: UnitRecipe | undefined) => {
     ...recipeQuery(recipe?.id ?? ""),
     enabled: recipe !== undefined && pinned === null,
   });
-  return definitionsOf(
-    pinned === null ? latest.data?.recipe.latestRevision.yaml : revision.data?.yaml,
-  );
+  const yaml = pinned === null ? latest.data?.recipe.latestRevision.yaml : revision.data?.yaml;
+  return {
+    definitions: definitionsOf(yaml),
+    fixed: new Set(yaml === undefined ? [] : recipeFactsOf(yaml).fixed),
+  };
 };
 
 const NO_OWNER: VariableOwner = { kind: "project", id: "" };
@@ -79,6 +82,7 @@ const rowsOf = (
   owner: VariableOwner,
   own: ReadonlyArray<Variable>,
   inherited: ReturnType<typeof useInherited>,
+  fixed: ReadonlySet<string>,
 ) => {
   const projectValues = new Map(inherited.variables.map((variable) => [variable.key, variable]));
   const taken = new Set(own.map((variable) => variable.key));
@@ -86,10 +90,16 @@ const rowsOf = (
     variable,
     owner,
     source: sourceOf(owner, projectValues.has(variable.key)),
+    hidden: fixed.has(variable.key),
   }));
   for (const variable of inherited.variables) {
     if (!taken.has(variable.key))
-      rows.push({ owner: inherited.owner, variable, source: "Project" });
+      rows.push({
+        owner: inherited.owner,
+        variable,
+        source: "Project",
+        hidden: fixed.has(variable.key),
+      });
   }
   return { rows, projectValues, taken };
 };
@@ -106,7 +116,7 @@ export function VariablesPanel({
   readonly recipe?: UnitRecipe | undefined;
 }) {
   const variables = useQuery(variablesQuery(owner));
-  const definitions = useDefinitions(recipe);
+  const { definitions, fixed } = useDefinitions(recipe);
   const inherited = useInherited(owner, project);
   const write = useCapability({
     action: "config.write",
@@ -119,6 +129,7 @@ export function VariablesPanel({
     owner,
     variables.data?.variables ?? NO_VARIABLES,
     inherited,
+    fixed,
   );
   const name = query.trim().toLowerCase();
   const matches = rows.filter(
@@ -204,6 +215,7 @@ export function VariablesPanel({
           pending={pending}
           taken={taken}
           definitions={definitions}
+          fixed={fixed}
           projectValues={projectValues}
           onClose={() => setPending(null)}
           onSaved={(key, kind) => {

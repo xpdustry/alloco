@@ -390,6 +390,87 @@ runtime:
     ),
   );
 
+  it.effect(
+    "leaves out the variables a fixed value hides, and counts the fixed values as copied",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const yaml = `
+slug: db
+name: Database
+kind: app
+runtime:
+  image: ${NAMED}
+  user: { uid: 1000, gid: 1000 }
+  env: { HOME: /var/lib/postgresql, LANG: C.UTF-8, FOO: fixed }
+`;
+          const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
+          yield* withNamedImage;
+          const set = (path: string, kind: string, key: string, value: string) =>
+            node
+              .send(path, {
+                method: "POST",
+                cookie: node.cookie,
+                json: { edits: [{ op: "set", key, kind, value, revision: null }] },
+              })
+              .pipe(
+                Effect.flatMap((sent) =>
+                  Effect.map(jsonText(sent.json), (body) =>
+                    assert.strictEqual(sent.status, 200, body),
+                  ),
+                ),
+              );
+          // A project secret of a fixed name; a server value made with it; a server secret added later.
+          yield* set(`/v1/projects/${node.project.id}/variables`, "secret", "LANG", "dummy-lang");
+          const unit = yield* created(node, {
+            name: "db",
+            kind: "app",
+            recipeRevisionId: revision,
+            variables: [
+              { key: "HOME", kind: "value", value: "/dummy-home" },
+              { key: "KEPT", kind: "value", value: "kept" },
+            ],
+          });
+          yield* set(`/v1/units/${unit.id}/variables`, "secret", "FOO", "dummy-foo");
+          const draft = yield* draftOf(node, unit.id).pipe(
+            Effect.flatMap((sent) => as(Catalog.RecipeDraft)(sent.json)),
+          );
+          assert.deepStrictEqual(draft.problems, [], draft.yaml);
+          const parsed = Parser.parse(draft.yaml);
+          if (Result.isFailure(parsed)) return assert.fail(draft.yaml);
+          assert.deepStrictEqual(Object.keys(parsed.success.recipe.variables), ["KEPT"]);
+          assert.deepStrictEqual(parsed.success.recipe.runtime.env, {
+            HOME: "/var/lib/postgresql",
+            LANG: "C.UTF-8",
+            FOO: "fixed",
+          });
+          assert.notInclude(draft.yaml, "dummy");
+          for (const key of ["HOME", "FOO"]) {
+            assert.include(
+              draft.leftOut,
+              `The variable ${key}: its recipe's fixed value of that name runs in its place.`,
+            );
+          }
+          assert.notInclude(
+            draft.leftOut,
+            "The value of the secret FOO: each server made from the recipe sets its own.",
+          );
+          assert.includeMembers(
+            [...draft.copied],
+            [
+              "The value of KEPT, as its default.",
+              "The fixed value of HOME.",
+              "The fixed value of LANG.",
+              "The fixed value of FOO.",
+            ],
+          );
+          assert.notInclude(draft.copied, "The value of HOME, as its default.");
+          yield* recipeOf(node, { slug: "drafted", name: "Drafted", yaml: draft.yaml });
+        }),
+      ),
+  );
+
   it.effect("names a recipe server's recipe steps as left out", () =>
     booted(
       Effect.gen(function* () {

@@ -1,6 +1,7 @@
 import { Drawer } from "@base-ui/react/drawer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { autofocusIn } from "./autofocus.ts";
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.tsx";
@@ -117,7 +118,7 @@ export function BottomSheet({
             data-side="bottom"
             finalFocus={finalFocus}
             initialFocus={() => {
-              const field = popup.current?.querySelector<HTMLElement>("[data-autofocus]");
+              const field = autofocusIn(popup.current);
               if (field) return field;
               // Let keyboard users scroll long reference sheets immediately.
               const body = popup.current?.querySelector<HTMLElement>(

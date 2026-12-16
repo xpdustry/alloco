@@ -32,6 +32,8 @@ export interface Builtins {
   readonly url: string | null;
   /** Published ports keyed by recipe name (upper-cased with `-` as `_`) for `ALLOCO_PORT_<NAME>`. */
   readonly ports: Readonly<Record<string, number>>;
+  /** Declared ports the server keeps private, keyed as `ports`, each as `name (8888/tcp)`. */
+  readonly unpublished?: Readonly<Record<string, string>>;
 }
 
 /** Variable lookup layers in precedence order: unit, project, then built-ins. */
@@ -52,6 +54,12 @@ const OPEN = "{{";
 const CLOSE = "}}";
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
 const PORT_PREFIX = "ALLOCO_PORT_";
+
+/** How `Builtins.ports` keys the recipe port `name`: upper-cased, with `-` as `_`. */
+export const portKey = (name: string) => Str.replaceAll("-", "_")(Str.toUpperCase(name));
+
+/** The built-in holding the host port of the recipe port `name`. */
+export const portBuiltin = (name: string) => `${PORT_PREFIX}${portKey(name)}`;
 
 const syntax = (variable: string, detail: string) =>
   TemplateError.make({ reason: "syntax", variable, detail });
@@ -121,8 +129,19 @@ const builtin = (
     return builtins.url === null ? missing("domain") : Result.succeed(value(builtins.url));
   }
   if (!Str.startsWith(PORT_PREFIX)(name)) return undefined;
-  const port = builtins.ports[Str.slice(PORT_PREFIX.length)(name)];
-  return port === undefined ? undefined : Result.succeed(value(String(port)));
+  const key = Str.slice(PORT_PREFIX.length)(name);
+  const port = builtins.ports[key];
+  if (port !== undefined) return Result.succeed(value(String(port)));
+  const unpublished = builtins.unpublished?.[key];
+  return unpublished === undefined
+    ? undefined
+    : Result.fail(
+        TemplateError.make({
+          reason: "missing_builtin",
+          variable: name,
+          detail: `${name} has no value: the server's port ${unpublished} is not published. Publish it.`,
+        }),
+      );
 };
 
 const resolve = (

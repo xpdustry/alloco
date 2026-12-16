@@ -5,7 +5,10 @@
 # latest release from Steam.
 slug: satisfactory
 name: Satisfactory
-description: Satisfactory dedicated server. Needs 8 GiB of memory, 12 or more for large factories. Claim it in the game's Server Manager.
+description: >-
+  Satisfactory dedicated server. Needs 8 GiB of memory, 12 or more for large factories. Claim it
+  in the game's Server Manager right away: until then, anyone who can reach it can. Stopping it
+  with players on loses up to 5 minutes of play.
 architectures: [amd64]
 runtime:
   image: buildpack-deps:trixie-curl
@@ -23,8 +26,6 @@ ports:
   - { name: reliable, containerPort: 8888 }
 volumes:
   - { name: data, target: /data, sizeGiB: 20 }
-tmpfs:
-  - { path: /tmp, sizeMiB: 256 }
 managedFiles:
   # Runs the game itself, not FactoryServer.sh: its shell would keep the stop signal from the game.
   - target: /data/start.sh

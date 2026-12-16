@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Clock3, MoreHorizontal, Pencil } from "lucide-react";
+import { BookPlus, Clock3, MoreHorizontal, Pencil } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import {
@@ -24,6 +24,7 @@ import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/rout
 import { AccessTab } from "../org/AccessTab.tsx";
 import { allOf } from "../org/gates.ts";
 import { Volumes } from "../projects/Volumes.tsx";
+import { useSaveAsRecipe } from "../recipes/saveAsRecipe.ts";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -295,8 +296,9 @@ function RangeSelect({
 
 function MoreMenu({ unit }: { readonly unit: Unit }) {
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
+  const saveAsRecipe = useSaveAsRecipe(unit.id);
   const [renaming, setRenaming] = useState(false);
-  if (!rename.allowed) return null;
+  if (!rename.allowed && !saveAsRecipe.allowed) return null;
   return (
     <>
       <DropdownMenu>
@@ -313,10 +315,18 @@ function MoreMenu({ unit }: { readonly unit: Unit }) {
           <MoreHorizontal />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" className="w-auto min-w-44">
-          <DropdownMenuItem onClick={() => setRenaming(true)}>
-            <Pencil />
-            Rename
-          </DropdownMenuItem>
+          {rename.allowed ? (
+            <DropdownMenuItem onClick={() => setRenaming(true)}>
+              <Pencil />
+              Rename
+            </DropdownMenuItem>
+          ) : null}
+          {saveAsRecipe.allowed ? (
+            <DropdownMenuItem onClick={() => navigate(paths.newRecipe({ unit: unit.id }))}>
+              <BookPlus />
+              Save as recipe
+            </DropdownMenuItem>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       {renaming ? <RenameServerDialog unit={unit} onClose={() => setRenaming(false)} /> : null}

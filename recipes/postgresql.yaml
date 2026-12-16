@@ -24,5 +24,6 @@ variables:
     generate: { length: 32 }
   POSTGRES_DB:
     description: A database to make at the start, such as app. Left empty, only postgres.
-# Its first start runs a private server on a socket to set things up: only the real one listens on TCP.
+# TCP, not the console: its ready line comes first from the setup server of a first start. After a
+# crash, TCP opens up to a second before queries work, and clients retry.
 readiness: { type: tcp, port: 5432, timeoutSeconds: 300 }

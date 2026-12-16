@@ -306,6 +306,24 @@ export const recipeRevisionQuery = (recipe: string, revision: string) =>
     staleTime: Number.POSITIVE_INFINITY,
   });
 
+/** A recipe drafted from a server, read once when "Save as recipe" opens it. */
+export const unitRecipeDraftQuery = (unit: string) =>
+  queryOptions({
+    queryKey: [...roots.recipes, "draft", unit],
+    queryFn: ({ signal }) =>
+      read(
+        api.GET("/v1/units/{unitId}/recipe-draft", { params: { path: { unitId: unit } }, signal }),
+      ),
+    staleTime: Number.POSITIVE_INFINITY,
+    gcTime: 0,
+  });
+
+/** The node's own check of unsaved recipe YAML. It saves nothing. */
+export const checkRecipe = (yaml: string, signal?: AbortSignal) =>
+  read(
+    api.POST("/v1/recipe-checks", { body: { yaml }, ...(signal === undefined ? {} : { signal }) }),
+  );
+
 export const useCreateRecipe = () =>
   useAction((recipe: Schemas["RecipeCreate"]) => send(api.POST("/v1/recipes", { body: recipe })), {
     inline: true,

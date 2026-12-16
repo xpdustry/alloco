@@ -273,4 +273,41 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/Environment", (it) 
       }),
     ),
   );
+
+  it.effect(
+    "counts the environment a start gives: fixed values in, the variables they hide out",
+    () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const project = yield* (yield* Projects).create(world.admin, world.org, { name: "shop" });
+          const unit = yield* (yield* Units).create(world.admin, project.id, {
+            name: "paper",
+            kind: "game",
+            limits: LIMITS,
+          });
+          const volume = yield* (yield* Volumes.Volumes).create(world.admin, project.id, {
+            name: "world",
+            capBytes: 64 * 1024 * 1024,
+            ownerUid: 1000,
+            ownerGid: 1000,
+          });
+          yield* TestLifecycle.mount(unit.id, volume.id, "/data");
+          // Sixteen of the longest values fill the limit exactly.
+          const full = Arr.makeBy(16, (index) => set(`V${index}`, "v".repeat(65_536)));
+          yield* (yield* Variables).edit(world.admin, { kind: "unit", id: unit.id }, full);
+          const fixing = (env: Readonly<Record<string, string>>) =>
+            TestLifecycle.desireSpec(unit.id, { ...TestLifecycle.SPEC, env });
+
+          yield* fixing({ HOME: "/data" });
+          const refused = yield* Effect.flip(start(unit.id));
+          assert.include(refused.message, "The variables do not fit");
+
+          // A fixed V0 hides the server's, whose 64 KiB then count for nothing.
+          yield* fixing({ HOME: "/data", V0: "fixed" });
+          yield* start(unit.id);
+          const [made] = yield* createdBodies;
+          assert.include(made?.env ?? [], "V0=fixed");
+        }),
+      ),
+  );
 });

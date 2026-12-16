@@ -1,33 +1,142 @@
 /**
- * Editing a recipe and reading a run's saved logs, at desktop and phone widths: problems tied to
- * the field they describe, focus that stays put, and the side sheet logs read in.
+ * Editing a recipe and reading a run's saved logs, at desktop and phone widths: a recipe made with
+ * the keyboard alone, problems tied to the row and field they describe, focus that returns to the
+ * row a sheet opened from, a server saved as a recipe, and the side sheet logs read in.
  */
-import { expect } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { components } from "../src/api/schema.d.ts";
+import { boxOf, setSimulatedKeyboardHeight } from "./harness.ts";
 import { checkTaskSurface, test } from "./visualHelpers.ts";
 
-test("ties a YAML problem to the editor, keeps focus through Reset, and validates Edit details @phone", async ({
+/** Presses Tab, as a keyboard user would, until `target` has focus. */
+const tabTo = async (page: Page, target: Locator, limit = 60) => {
+  for (let pressed = 0; pressed < limit; pressed += 1) {
+    if (await target.evaluate((element) => element === document.activeElement)) return;
+    await page.keyboard.press("Tab");
+  }
+  await expect(target).toBeFocused();
+};
+
+test("creates a recipe with the keyboard alone, with problems named on their rows", async ({
+  page,
+}) => {
+  await page.goto("/recipes");
+  await tabTo(page, page.getByRole("button", { name: "New recipe" }));
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/node\/recipes\/new$/u);
+
+  const about = page.getByRole("button", { name: /^Name/u });
+  await tabTo(page, about);
+  await page.keyboard.press("Enter");
+  const sheet = page.getByRole("dialog", { name: "About" });
+  await expect(sheet.getByRole("textbox", { name: "Name" })).toBeFocused();
+  await page.keyboard.type("Keyboard world");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+  await expect(about).toBeFocused();
+  await expect(about).toHaveAccessibleName(/Keyboard world/u);
+
+  await tabTo(page, page.getByRole("button", { name: /^Add a variable/u }));
+  await page.keyboard.press("Enter");
+  const variable = page.getByRole("dialog", { name: "Variable NEW_VARIABLE" });
+  await expect(variable.getByRole("textbox", { name: "Name" })).toBeFocused();
+  await page.keyboard.press("ControlOrMeta+a");
+  await page.keyboard.type("WORLD_SIZE");
+  await page.keyboard.press("Enter");
+  const renamed = page.getByRole("dialog", { name: "Variable WORLD_SIZE" });
+  await tabTo(page, renamed.getByRole("textbox", { name: "Help" }));
+  await page.keyboard.type("How wide the world is.");
+  await page.keyboard.press("Escape");
+  await expect(renamed).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^WORLD_SIZE How wide/u })).toBeFocused();
+
+  await tabTo(page, page.getByRole("button", { name: /^Add a step/u }));
+  await page.keyboard.press("Enter");
+  await tabTo(page, page.getByRole("button", { name: "Shell script" }));
+  await page.keyboard.press("Enter");
+  const step = page.getByRole("dialog", { name: "Step 1" });
+  await tabTo(page, step.getByRole("textbox", { name: "Script of Step 1" }));
+  await page.keyboard.type("echo hello > hello.txt");
+  // Escape leaves the script, then closes the sheet: neither drops the draft.
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(step).toHaveCount(0);
+  const install = page.getByRole("button", { name: /^1\. Step 1/u });
+  await expect(install).toBeFocused();
+
+  // The review names what the form and the node find; closing it returns focus where it was.
+  await page.keyboard.press("ControlOrMeta+s");
+  const review = page.getByRole("dialog", { name: "Not ready to save" });
+  await expect(review).toContainText("ImageFill this in.");
+  await page.keyboard.press("Escape");
+  await expect(install).toBeFocused();
+  await expect(page.getByRole("button", { name: /^Container .*Fill this in\./u })).toBeVisible();
+
+  // Show opens the field's sheet and focuses the field; closing it lands on the field's row.
+  await page.keyboard.press("ControlOrMeta+s");
+  await tabTo(page, review.getByRole("button", { name: "Show Image" }));
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("textbox", { name: "Image" })).toBeFocused();
+  await page.keyboard.type("alpine:3");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: /^Container alpine:3/u })).toBeFocused();
+
+  // Then the node checks what needs the whole recipe: install steps need a volume.
+  const needsVolume = page.getByText(
+    "Install steps run in a volume. Add one under Ports and storage.",
+  );
+  await expect(needsVolume).toBeVisible();
+  await tabTo(page, page.getByRole("button", { name: "Add volume" }));
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("button", { name: /^Volume \/data/u })).toBeFocused();
+  await expect(needsVolume).toHaveCount(0);
+
+  await page.keyboard.press("ControlOrMeta+s");
+  const ready = page.getByRole("dialog", { name: "Review the recipe" });
+  await expect(ready).toContainText("1 variable, 0 ports, 1 volume, 1 install step");
+  await tabTo(page, ready.getByRole("button", { name: "Create recipe" }));
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/node\/recipes\/rcp_/u);
+  await expect(page.getByRole("heading", { name: "Keyboard world" })).toBeVisible();
+});
+
+test("keeps a draft typed in the YAML until it parses, and says where it does not @phone", async ({
   page,
   node,
 }) => {
-  await page.goto(`/node/recipes/${node.recipe}?tab=yaml`);
+  await page.goto(`/node/recipes/${node.recipe}`);
+  await page.getByRole("button", { name: "YAML", exact: true }).click();
   const editor = page.getByRole("textbox", { name: /^YAML of / });
-  await expect(editor).toBeVisible();
   await editor.click();
   await page.keyboard.press("ControlOrMeta+End");
   await page.keyboard.type("\n\tbad: [");
   const problem = page.getByRole("alert");
-  await expect(problem).toContainText("uses a tab for indentation");
-  await expect(editor).toHaveAccessibleDescription(/uses a tab for indentation/u);
-  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await expect(problem).toContainText(/^Line \d+: Indent with spaces, not tabs\./u);
+  await expect(editor).toHaveAccessibleDescription(/Indent with spaces/u);
+  await expect(page.getByRole("button", { name: "Form", exact: true })).toBeDisabled();
 
-  await page.getByRole("button", { name: "Reset", exact: true }).click();
+  await page.getByRole("button", { name: "Discard", exact: true }).click();
   await page.getByRole("alertdialog").getByRole("button", { name: "Discard changes" }).click();
   await expect(problem).toHaveCount(0);
-  await expect(editor).not.toHaveAttribute("aria-describedby");
-  await expect(editor).toBeFocused();
+  await page.getByRole("button", { name: "Form", exact: true }).click();
 
+  // A phone edits in a bottom sheet that keeps its fields 44 px tall.
+  await page.getByRole("button", { name: /^Resources/u }).click();
+  const sheet = page.getByRole("dialog", { name: "Resources" });
+  await checkTaskSurface(sheet);
+  const processes = sheet.getByRole("textbox", { name: "Processes" });
+  expect((await processes.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await processes.fill("300");
+  await sheet.getByRole("button", { name: "Done" }).click();
+  await page.getByRole("button", { name: "Review and save" }).click();
+  const review = page.getByRole("dialog", { name: "Review changes" });
+  await expect(review.getByRole("list", { name: "Changes" })).toContainText(
+    /Processes.*Added 300/u,
+  );
+
+  await review.getByRole("button", { name: "Keep editing" }).click();
   await page.getByRole("button", { name: /^Actions for / }).click();
   await page.getByRole("menuitem", { name: "Edit details" }).click();
   const dialog = page.getByRole("dialog", { name: /^Edit / });
@@ -36,10 +145,263 @@ test("ties a YAML problem to the editor, keeps focus through Reset, and validate
   await name.fill(" ");
   await expect(name).toHaveAttribute("aria-invalid", "true");
   await expect(name).toHaveAccessibleDescription("Enter a name for this recipe.");
-  const groups = dialog.getByRole("textbox", { name: "Share groups" });
-  await groups.fill("games");
-  await expect(groups).toHaveAttribute("aria-invalid", "true");
-  await expect(dialog.getByRole("button", { name: "Save details" })).toBeDisabled();
+});
+
+/** Written by hand: CRLF, odd spacing, comments, a flow map and a script indented ten spaces. */
+const HAND_WRITTEN = [
+  "# Written by hand.",
+  "slug: hand-written-e2e",
+  "name:   Hand written   # spaced",
+  "kind: app",
+  'runtime: {image: "alpine:3", user: {uid: 1000, gid: 1000}}',
+  "volumes:",
+  "  - { name: data, target: /data }",
+  "install:",
+  "  - shell:",
+  "      script: |",
+  "          echo step 0",
+  "          echo step 1",
+  "",
+].join("\r\n");
+
+test("saves exactly the text the review showed, through the node and a reload", async ({
+  page,
+  node,
+}) => {
+  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+    slug: "hand-written-e2e",
+    name: "Hand written",
+    yaml: HAND_WRITTEN,
+  });
+  try {
+    await page.goto(`/node/recipes/${made.id}`);
+    await page.getByRole("button", { name: /^1\. /u }).click();
+    const sheet = page.getByRole("dialog");
+    await sheet.locator(".cm-line", { hasText: "echo step 0" }).click();
+    await page.keyboard.press("Home");
+    await page.keyboard.press("Shift+End");
+    await page.keyboard.type("echo replacement");
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Review and save" }).click();
+    const review = page.getByRole("dialog", { name: "Review changes" });
+    await expect(review.getByLabel("Changes")).toContainText("1 line added, 1 removed");
+    await review.getByRole("button", { name: /^The YAML: 1 added, 1 removed$/u }).click();
+    await review.getByRole("button", { name: /^Save revision 2$/u }).click();
+    await expect(review).toBeHidden();
+    const { recipe } = await node.call<{ recipe: { latestRevision: { yaml: string } } }>(
+      "GET",
+      `/v1/recipes/${made.id}`,
+    );
+    // One line changed, and nothing else: not its CRLF, the spacing or the indentation.
+    expect(recipe.latestRevision.yaml).toBe(
+      HAND_WRITTEN.replace("echo step 0", "echo replacement"),
+    );
+    await page.reload();
+    await page.getByRole("button", { name: "YAML", exact: true }).click();
+    await expect(page.locator(".cm-content")).toContainText("echo replacement");
+    await expect(page.locator(".cm-content")).not.toContainText("echo step 0");
+  } finally {
+    await node.call("DELETE", `/v1/recipes/${made.id}`);
+  }
+});
+
+const LINES = `slug: lines-e2e
+name: Lines
+kind: app
+runtime: {image: "alpine:3", user: {uid: 1000, gid: 1000}}
+variables:
+  MESSAGE:
+    default: |- # keep lines
+      part one
+      part two
+  MODE:
+    type: choice
+    options: [easy, "hard, really"]
+  ODD:
+    type: choice
+    options: ["a\\nb", c]
+`;
+
+test("adds to a default of two lines and to a list of options through the form, keeping the old values", async ({
+  page,
+  node,
+}) => {
+  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+    slug: "lines-e2e",
+    name: "Lines",
+    yaml: LINES,
+  });
+  try {
+    await page.goto(`/node/recipes/${made.id}`);
+    const sheet = page.getByRole("dialog");
+    await page.getByRole("button", { name: /^MESSAGE/u }).click();
+    const message = sheet.getByRole("textbox", { name: "Default" });
+    await expect(message).toHaveValue("part one\npart two");
+    await message.press("ControlOrMeta+End");
+    await message.pressSequentially("!");
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /^MODE/u }).click();
+    const options = sheet.getByRole("textbox", { name: "Options" });
+    await options.press("ControlOrMeta+End");
+    await options.press("Enter");
+    await options.pressSequentially("d");
+    await sheet.getByRole("button", { name: "Done" }).click();
+    // An option of two lines cannot be one line of the box: the YAML keeps it.
+    await page.getByRole("button", { name: /^ODD/u }).click();
+    await expect(
+      sheet.locator('[data-path="variables.ODD.options"]').getByText(/An option here spans lines/u),
+    ).toBeVisible();
+    await expect(sheet.getByRole("textbox", { name: "Options" })).toHaveCount(0);
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: "Review and save" }).click();
+    const review = page.getByRole("dialog", { name: "Review changes" });
+    await review.getByRole("button", { name: /^Save revision 2$/u }).click();
+    await expect(review).toBeHidden();
+    const { recipe } = await node.call<{ recipe: { latestRevision: { yaml: string } } }>(
+      "GET",
+      `/v1/recipes/${made.id}`,
+    );
+    expect(recipe.latestRevision.yaml).toBe(
+      LINES.replace("      part two\n", "      part two!\n").replace(
+        '[easy, "hard, really"]',
+        '[easy, "hard, really", d]',
+      ),
+    );
+    await page.reload();
+    await page.getByRole("button", { name: /^MESSAGE/u }).click();
+    await expect(sheet.getByRole("textbox", { name: "Default" })).toHaveValue(
+      "part one\npart two!",
+    );
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await page.getByRole("button", { name: /^MODE/u }).click();
+    await expect(sheet.getByRole("textbox", { name: "Options" })).toHaveValue(
+      "easy\nhard, really\nd",
+    );
+  } finally {
+    await node.call("DELETE", `/v1/recipes/${made.id}`);
+  }
+});
+
+const SET_APART = `slug: set-apart-e2e
+name: Set apart
+kind: app
+runtime: {image: "alpine:3", user: {uid: 1000, gid: 1000}}
+volumes: [{name: data, target: /data}]
+install:
+  - shell:
+      script:
+        # setup
+        |
+          echo first
+`;
+
+test("puts a script box back when the text refuses what was typed", async ({ page, node }) => {
+  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+    slug: "set-apart-e2e",
+    name: "Set apart",
+    yaml: SET_APART,
+  });
+  try {
+    await page.goto(`/node/recipes/${made.id}`);
+    await page.getByRole("button", { name: /^1\. /u }).click();
+    const sheet = page.getByRole("dialog");
+    const code = sheet.locator(".cm-content");
+    await code.click();
+    await page.keyboard.press("ControlOrMeta+Home");
+    await page.keyboard.press("End");
+    await page.keyboard.type("!");
+    // The comment between the key and its block has no place in a block written anew.
+    await expect(sheet.getByText(/moving a comment/u)).toBeVisible();
+    await expect(code).toHaveText("echo first");
+    await sheet.getByRole("textbox", { name: "Name" }).fill("Real setup");
+    await expect(code).toHaveText("echo first");
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await expect(page.getByText(/moving a comment/u)).toHaveCount(0);
+    await page.getByRole("button", { name: /^1\. /u }).click();
+    await expect(sheet.locator(".cm-content")).toHaveText("echo first");
+  } finally {
+    await node.call("DELETE", `/v1/recipes/${made.id}`);
+  }
+});
+
+test("saves a server as a recipe, with what was left out", async ({ page, node }) => {
+  await page.goto(node.serverPath);
+  await page.getByRole("button", { name: "More actions" }).click();
+  await page.getByRole("menuitem", { name: "Save as recipe" }).click();
+  await expect(page).toHaveURL(/\/node\/recipes\/new\?from=/u);
+  await expect(
+    page.getByText("Once you create the recipe, anyone who may use recipes can read it."),
+  ).toBeVisible();
+  await page.getByRole("button", { name: /left out$/u }).click();
+  await expect(page.getByText(/^Host port 25565 of 25565\/tcp/u)).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Container/u })).toBeVisible();
+});
+
+test("shows a recipe read-only to someone who may not edit it, without asking the node", async ({
+  page,
+  node,
+}) => {
+  // The node answers recipe.write with deny: the same outline, with nothing to change.
+  await page.route("**/v1/checks", async (route) => {
+    const response = await route.fetch();
+    const body = route.request().postDataJSON() as { checks: Array<{ action: string }> };
+    const data = (await response.json()) as { decisions: Array<Record<string, unknown>> };
+    body.checks.forEach((check, index) => {
+      if (check.action === "recipe.write")
+        data.decisions[index] = {
+          status: "deny",
+          reason: "Only node admins edit recipes.",
+          missing: [],
+          extendUrl: null,
+        };
+    });
+    await route.fulfill({ response, json: data });
+  });
+  const asked: Array<string> = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/v1/recipe-checks")) asked.push(request.url());
+  });
+  await page.goto(`/node/recipes/${node.recipe}`);
+  const main = page.getByRole("main");
+  await expect(main.getByText("Read-only")).toBeVisible();
+  await expect(main.getByRole("button", { name: /^Add/u })).toHaveCount(0);
+  await expect(main.getByRole("button", { name: /^Review/u })).toHaveCount(0);
+  await main.getByRole("button", { name: /^Container/u }).click();
+  const sheet = page.getByRole("dialog", { name: "Container" });
+  await expect(sheet.getByRole("textbox", { name: "Image" })).not.toBeEditable();
+  await page.keyboard.press("Escape");
+  await main.getByRole("button", { name: "YAML", exact: true }).click();
+  await expect(main.getByRole("textbox", { name: /^YAML of / })).toHaveAttribute(
+    "aria-readonly",
+    "true",
+  );
+  expect(asked).toEqual([]);
+});
+
+test("keeps the draft and the sheet through the phone keyboard and a rotation @phone", async ({
+  page,
+}) => {
+  await page.goto("/node/recipes/new");
+  await page.getByRole("button", { name: /^Add a variable/u }).click();
+  const sheet = page.getByRole("dialog", { name: "Variable NEW_VARIABLE" });
+  const help = sheet.getByRole("textbox", { name: "Help" });
+  await help.fill("Shown when someone makes a server.");
+  await help.focus();
+  await setSimulatedKeyboardHeight(page, 380);
+  await checkTaskSurface(sheet);
+  expect((await boxOf(sheet)).y + (await boxOf(sheet)).height).toBeLessThanOrEqual(381);
+  await setSimulatedKeyboardHeight(page, null);
+  const { width, height } = page.viewportSize() ?? { width: 390, height: 844 };
+  await page.setViewportSize({ width: height, height: width });
+  await expect(help).toHaveValue("Shown when someone makes a server.");
+  await page.setViewportSize({ width, height });
+  await expect(help).toHaveValue("Shown when someone makes a server.");
+  const done = sheet.getByRole("button", { name: "Done" });
+  expect((await boxOf(done)).height).toBeGreaterThanOrEqual(44);
+  await done.click();
+  const row = page.getByRole("button", { name: /^NEW_VARIABLE Shown when/u });
+  await expect(row).toBeFocused();
+  expect((await boxOf(row)).height).toBeGreaterThanOrEqual(44);
 });
 
 const RUN: components["schemas"]["UnitRun"] = {

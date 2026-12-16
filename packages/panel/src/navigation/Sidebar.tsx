@@ -650,7 +650,9 @@ export function Sidebar({
                 to={paths.recipes}
                 icon={BookOpen}
                 label="Recipes"
-                active={route.page === "recipes" || route.page === "recipe"}
+                active={
+                  route.page === "recipes" || route.page === "recipe" || route.page === "new-recipe"
+                }
               />
             </SidebarMenu>
           </SidebarGroupContent>

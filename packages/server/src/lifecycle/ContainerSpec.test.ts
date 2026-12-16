@@ -86,9 +86,19 @@ describe("lifecycle/ContainerSpec.envValueOf", () => {
     assert.deepStrictEqual(
       openEnv(many, long),
       Result.fail(
-        `The variables are more than ${Environment.MAX_SERVER_ENV_CHARS} characters together once their secrets are opened.`,
+        `The variables and fixed values are more than ${Environment.MAX_SERVER_ENV_CHARS} characters together once their secrets are opened.`,
       ),
     );
     assert.isTrue(Result.isSuccess(openEnv(many.slice(0, 2), long)));
+  });
+
+  it("counts the environment the container gets: fixed values in, the variables they hide out", () => {
+    const long = opened("p".repeat(40 * 1024));
+    const many = Arr.makeBy(30, (index) => ({ key: `K${index}`, value: secret() }));
+    const hiding = Object.fromEntries(Arr.makeBy(30, (index) => [`K${index}`, "fixed"]));
+    const fits = openEnv(many, long, hiding);
+    assert.deepStrictEqual(fits, Result.succeed(hiding), "hidden values count for nothing");
+    const big = { BIG: "f".repeat(Environment.MAX_SERVER_ENV_CHARS) };
+    assert.isTrue(Result.isFailure(openEnv(many.slice(0, 1), long, big)), "fixed values count");
   });
 });

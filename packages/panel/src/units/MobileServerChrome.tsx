@@ -2,6 +2,7 @@ import {
   Activity,
   Archive,
   ArrowLeftRight,
+  BookPlus,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -26,6 +27,7 @@ import { Link } from "../navigation/Link.tsx";
 import { MobileSections, MobileSectionList } from "../navigation/MobileSections.tsx";
 import { paths, type ServerTab } from "../navigation/router.ts";
 import { useServerJump } from "../navigation/ServerJump.tsx";
+import { useSaveAsRecipe } from "../recipes/saveAsRecipe.ts";
 import { cn } from "../ui/cn.ts";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -152,6 +154,7 @@ export function MobileMorePane({
   readonly onSelectTab: (next: SecondaryServerTab) => void;
 }) {
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
+  const saveAsRecipe = useSaveAsRecipe(unit.id);
   const projectName = useProjectName(org, unit.projectId);
   const [renaming, setRenaming] = useState(false);
   const permitted = SECONDARY_ITEMS.filter((item) => shown(gates[item.id]));
@@ -176,6 +179,17 @@ export function MobileMorePane({
             </span>
             <span className="min-w-0 flex-1 truncate">Rename server</span>
           </button>
+        ) : null}
+        {saveAsRecipe.allowed ? (
+          <Link
+            to={paths.newRecipe({ unit: unit.id })}
+            className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
+          >
+            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground">
+              <BookPlus className="size-4.5" aria-hidden />
+            </span>
+            <span className="min-w-0 flex-1 truncate">Save as recipe</span>
+          </Link>
         ) : null}
         {projectName === undefined ? null : (
           <Link

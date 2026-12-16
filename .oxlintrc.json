@@ -451,8 +451,12 @@
                 "message": "The panel stays free of the Effect runtime: use the typed client in src/api/ and @alloco/contract/pure."
               },
               {
-                "group": ["@alloco/contract/*", "!@alloco/contract/pure"],
-                "message": "Only @alloco/contract/pure is bundled into the panel; wire types come from src/api/schema.d.ts."
+                "group": [
+                  "@alloco/contract/*",
+                  "!@alloco/contract/pure",
+                  "!@alloco/contract/recipe.schema.json"
+                ],
+                "message": "Only @alloco/contract/pure and the recipe JSON Schema are bundled into the panel; wire types come from src/api/schema.d.ts."
               }
             ]
           }
@@ -501,8 +505,12 @@
                 "message": "The panel stays free of the Effect runtime: use the typed client in src/api/ and @alloco/contract/pure."
               },
               {
-                "group": ["@alloco/contract/*", "!@alloco/contract/pure"],
-                "message": "Only @alloco/contract/pure is bundled into the panel; wire types come from src/api/schema.d.ts."
+                "group": [
+                  "@alloco/contract/*",
+                  "!@alloco/contract/pure",
+                  "!@alloco/contract/recipe.schema.json"
+                ],
+                "message": "Only @alloco/contract/pure and the recipe JSON Schema are bundled into the panel; wire types come from src/api/schema.d.ts."
               }
             ]
           }

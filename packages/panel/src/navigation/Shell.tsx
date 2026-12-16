@@ -95,6 +95,9 @@ const RecipeDetailPage = lazy(() =>
     default: module.RecipeDetailPage,
   })),
 );
+const NewRecipePage = lazy(() =>
+  import("../recipes/NewRecipePage.tsx").then((module) => ({ default: module.NewRecipePage })),
+);
 const NewServer = lazy(() =>
   import("../projects/NewServer.tsx").then((module) => ({ default: module.NewServer })),
 );
@@ -187,6 +190,7 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
   connect: (_route, { org }) => <ConnectPage org={org} />,
   orgs: (_route, { org }) => <OrgsPage current={org} />,
   recipes: (_route, { me, org }) => <RecipesPage me={me} org={org} />,
+  "new-recipe": () => <NewRecipePage />,
   recipe: (route, { me, org }) => (
     <RecipeDetailPage key={route.recipe} me={me} org={org} recipe={route.recipe} />
   ),
@@ -218,6 +222,7 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
   connect: () => "Connect an agent",
   orgs: () => "Organisations",
   recipes: () => "Recipes",
+  "new-recipe": () => "New recipe",
   recipe: () => "Recipe",
   node: () => "Node",
   bootstrap: () => "Setup",
@@ -349,6 +354,7 @@ function MobileTopBar({
   if (
     route.page === "recipes" ||
     route.page === "recipe" ||
+    route.page === "new-recipe" ||
     route.page === "new-server" ||
     route.page === "home" ||
     (route.page === "root" && (org !== null || locating)) ||

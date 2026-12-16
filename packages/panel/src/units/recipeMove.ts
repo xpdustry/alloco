@@ -241,6 +241,31 @@ const portWords = (fromYaml: string, toYaml: string, server: MovingServer) => {
   ];
 };
 
+/**
+ * The server's variables a revision's fixed values hide, and the ones it stops hiding: names only,
+ * since a fixed value may be one nobody reading a move should see.
+ */
+const fixedWords = (fromYaml: string, toYaml: string, server: MovingServer) => {
+  const held = new Set([...server.own, ...(server.project ?? [])].map((variable) => variable.key));
+  const before = new Set(recipeFactsOf(fromYaml).fixed);
+  const after = new Set(recipeFactsOf(toYaml).fixed);
+  const hides = [...after].filter((key) => held.has(key) && !before.has(key)).sort();
+  const frees = [...before].filter((key) => held.has(key) && !after.has(key)).sort();
+  const one = (keys: ReadonlyArray<string>) => keys.length === 1;
+  return [
+    ...(hides.length === 0
+      ? []
+      : [
+          `Hides the server's ${conjunction.format(hides)}: this revision runs ${one(hides) ? "a fixed value of that name" : "fixed values of those names"} instead.`,
+        ]),
+    ...(frees.length === 0
+      ? []
+      : [
+          `The server's ${conjunction.format(frees)} take${one(frees) ? "s" : ""} effect: this revision no longer fixes ${one(frees) ? "it" : "them"}.`,
+        ]),
+  ];
+};
+
 const STEPS = ["install", "update", "reinstall", "wipe"] as const;
 
 const stepWords = (from: Fields, to: Fields) =>
@@ -331,6 +356,7 @@ export const movePlanOf = (fromYaml: string, toYaml: string, server: MovingServe
       ...processWords(from, to),
       ...userWords(from, to, server),
       ...variables.words,
+      ...fixedWords(fromYaml, toYaml, server),
       ...fileWords(from, to, server),
       ...portWords(fromYaml, toYaml, server),
       ...stepWords(from, to),

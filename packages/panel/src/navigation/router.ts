@@ -16,7 +16,8 @@
  *   /orgs                                 every organisation the person sees
  *   /node[/:tab]                          the node's page: health, people, roles, logs, history
  *   /recipes                              the node's recipes
- *   /node/recipes/:recipe                 one recipe: its YAML and every revision
+ *   /node/recipes/new[?from=…|copy=…]     a recipe not saved yet: empty, from a server or a copy
+ *   /node/recipes/:recipe                 one recipe: its outline, YAML and every revision
  *   /bootstrap  /invite?code=…            ways in, shown signed out too
  */
 import { useEffect, useState, useSyncExternalStore } from "react";
@@ -92,6 +93,7 @@ export type Route =
   | { readonly page: "orgs" }
   | { readonly page: "node"; readonly tab: NodeTab }
   | { readonly page: "recipes" }
+  | { readonly page: "new-recipe" }
   | { readonly page: "recipe"; readonly recipe: string }
   | { readonly page: "bootstrap" }
   | { readonly page: "invite" }
@@ -160,7 +162,8 @@ const alone = (route: Route) => (parts: Parts) => (parts.length === 0 ? route : 
 
 const parseRecipes = ([recipe, ...extra]: Parts): Route => {
   if (recipe === undefined) return { page: "recipes" };
-  return extra.length === 0 ? { page: "recipe", recipe } : NOT_FOUND;
+  if (extra.length > 0) return NOT_FOUND;
+  return recipe === "new" ? { page: "new-recipe" } : { page: "recipe", recipe };
 };
 
 const parseNode = ([tab = "health", ...extra]: Parts): Route => {
@@ -226,6 +229,13 @@ export const paths = {
   node: (tab: NodeTab = "health") => (tab === "health" ? "/node" : `/node/${tab}`),
   recipes: "/recipes",
   recipe: (recipe: string) => `/node/recipes/${segment(recipe)}`,
+  /** A new recipe: empty, drafted from a server, or a copy of another recipe. */
+  newRecipe: (from: { readonly unit: string } | { readonly copy: string } | null = null) =>
+    from === null
+      ? "/node/recipes/new"
+      : "unit" in from
+        ? `/node/recipes/new?from=${segment(from.unit)}`
+        : `/node/recipes/new?copy=${segment(from.copy)}`,
   bootstrap: "/bootstrap",
   signIn: "/",
 };

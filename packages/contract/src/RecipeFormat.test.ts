@@ -227,6 +227,11 @@ describe("RecipeFormat", () => {
         },
       ],
     );
+    // A process environment cannot hold one: Node refuses it when the container is made.
+    assert.deepStrictEqual(
+      problemsOf({ ...BASE, runtime: { ...BASE.runtime, env: { HOME: "/da\0ta" } } }),
+      [{ path: ["runtime", "env", "HOME"], message: "Holds a NUL character." }],
+    );
   });
 
   it("refuses a recipe on an architecture it does not list", () => {

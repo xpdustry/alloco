@@ -193,6 +193,34 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
     ),
   );
 
+  it.effect(
+    "refuses a server that keeps private a port its recipe writes, before it installs",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const yaml = `${DATABASE}managedFiles:
+  - target: /var/lib/postgresql/port.conf
+    templated: true
+    content: "port={{ALLOCO_PORT_SQL}}"
+`;
+          const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
+          const before = yield* TestAccess.select`SELECT count(*) FROM unit`;
+          const sent = yield* create(node, database(node, revision));
+          const body = yield* jsonText(sent.json);
+          assert.strictEqual(sent.status, 422, body);
+          assert.include(
+            body,
+            "Database needs its sql port (5432/tcp) published: it writes {{ALLOCO_PORT_SQL}} into its files. Publish that port.",
+          );
+          const after = yield* TestAccess.select`SELECT count(*) FROM unit`;
+          assert.deepStrictEqual(after, before, "no server was made");
+          const ran = yield* serverBodies;
+          assert.lengthOf(ran, 0, "nothing ran");
+        }),
+      ),
+  );
+
   it.effect("makes up each server's secret, sealed and out of the journal", () =>
     booted(
       Effect.gen(function* () {

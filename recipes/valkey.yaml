@@ -7,7 +7,13 @@ kind: app
 runtime:
   image: valkey/valkey:9
   user: { uid: 999, gid: 999 }
-  cmd: [valkey-server, /data/valkey.conf]
+  # The password goes in as one argument, which Valkey takes whole. Written into valkey.conf, a
+  # space, quote or line break in it fails the line, and Valkey prints that line to its log.
+  # An empty one would let anyone in, so it stops the start.
+  cmd:
+    - sh
+    - -c
+    - exec valkey-server /data/valkey.conf --requirepass "${VALKEY_PASSWORD:?is empty, set one}"
   stopGraceSeconds: 30
 limits: { cpuMillis: 500, memoryMiB: 256 }
 ports:
@@ -21,10 +27,8 @@ variables:
     generate: { length: 32 }
 managedFiles:
   - target: /data/valkey.conf
-    templated: true
     content: |
       port 6379
       dir /data
       appendonly yes
-      requirepass {{VALKEY_PASSWORD}}
 readiness: { type: console, doneLine: Ready to accept connections tcp, timeoutSeconds: 300 }

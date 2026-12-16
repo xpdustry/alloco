@@ -23,7 +23,6 @@ import { SidebarTrigger, useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { profileOf } from "./catalogue.ts";
 import { categoryOf, type Filter, FILTERS, filterRecipes } from "./categories.ts";
-import { CreateRecipeDialog } from "./CreateRecipe.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
 import { DeployButton, DeployNotice, type Deploy, useDeploy } from "./Deploy.tsx";
 import { RECIPE_WRITE } from "./editor.ts";
@@ -32,9 +31,7 @@ import { RecipeIcon } from "./RecipeIcon.tsx";
 import { RecipeResources } from "./RecipeResources.tsx";
 
 type Recipe = Schemas["Recipe"];
-type Asking =
-  | { readonly kind: "create"; readonly source: Recipe | null }
-  | { readonly kind: "delete"; readonly recipe: Recipe };
+type Asking = { readonly kind: "delete"; readonly recipe: Recipe };
 interface Controls {
   readonly gate: Capability | null;
   readonly deploy: Deploy;
@@ -84,16 +81,16 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
             entries={[
               {
                 key: "edit",
-                label: "Edit YAML",
+                label: "Edit",
                 icon: "edit",
-                onSelect: () => navigate(paths.recipe(recipe.id) + "?tab=yaml"),
+                onSelect: () => navigate(paths.recipe(recipe.id)),
                 ...refused,
               },
               {
                 key: "copy",
                 label: "Duplicate",
                 icon: "copy",
-                onSelect: () => onAsk({ kind: "create", source: recipe }),
+                onSelect: () => navigate(paths.newRecipe({ copy: recipe.id })),
                 ...refused,
               },
               {
@@ -190,7 +187,7 @@ export function RecipesPage({
       <GatedButton
         gate={gate}
         className="pointer-coarse:h-10"
-        onClick={() => setAsking({ kind: "create", source: null })}
+        onClick={() => navigate(paths.newRecipe())}
       >
         <Plus />
         <span>
@@ -242,9 +239,7 @@ export function RecipesPage({
           )
         }
       </Loaded>
-      {asking === null ? null : asking.kind === "create" ? (
-        <CreateRecipeDialog source={asking.source} onClose={() => setAsking(null)} />
-      ) : (
+      {asking === null ? null : (
         <DeleteRecipeDialog recipe={asking.recipe} onClose={() => setAsking(null)} />
       )}
     </Page>

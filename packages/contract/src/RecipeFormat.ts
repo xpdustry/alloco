@@ -120,10 +120,16 @@ const RuntimeSpec = Schema.Struct({
     }),
   ),
   env: Schema.optionalKey(
-    Schema.Record(VariableName, Schema.String.check(Schema.isMaxLength(4096))).annotate({
+    Schema.Record(
+      VariableName,
+      Schema.String.check(
+        Schema.isMaxLength(4096),
+        Schema.makeFilter((value: string) => !value.includes("\0") || "Holds a NUL character."),
+      ),
+    ).annotate({
       title: "Environment",
       description:
-        "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables.",
+        "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables, and secrets never belong here: a recipe is readable wherever it is allowed.",
     }),
   ),
 });

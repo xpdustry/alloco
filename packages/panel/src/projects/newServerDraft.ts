@@ -174,7 +174,7 @@ export const published = (
   }, []);
 
 /** A recipe's ports, each private unless the recipe says it speaks HTTP. */
-export const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
+const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
   const protocols = new Map<number, ReadonlySet<string>>();
   const http = new Set<number>();
   for (const port of facts.ports) {

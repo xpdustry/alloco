@@ -98,6 +98,11 @@ const titleOf = (pending: SaveAction) => {
   return variable.kind === "secret" ? `Replace ${variable.key}` : `Edit ${variable.key}`;
 };
 
+const saveLabelOf = (override: boolean, editing: boolean) => {
+  if (override) return "Override";
+  return editing ? "Save" : "Add";
+};
+
 const appliesTo = (owner: VariableOwner, override: boolean) => {
   if (owner.kind === "project")
     return "Servers use this value on their next start unless they override it.";
@@ -157,6 +162,27 @@ function MovedNotice({ moved }: { readonly moved: Moved | null }) {
       {moved.detail === null ? null : (
         <AlertDescription className="wrap-anywhere">{moved.detail}</AlertDescription>
       )}
+    </Alert>
+  );
+}
+
+/** Warns when the recipe runs its own fixed value of `name`, whatever this one is: never showing it. */
+function HiddenNotice({
+  name,
+  fixed,
+}: {
+  readonly name: string;
+  readonly fixed: ReadonlySet<string>;
+}) {
+  if (!fixed.has(name)) return null;
+  return (
+    <Alert variant="warning">
+      <Icon name="alert" />
+      <AlertTitle className="wrap-anywhere">The recipe fixes {name}</AlertTitle>
+      <AlertDescription>
+        This server runs its recipe&apos;s own value of {name}, so this one has no effect while it
+        stays on this revision.
+      </AlertDescription>
     </Alert>
   );
 }
@@ -267,6 +293,7 @@ function VariableDialog({
   projectValues,
   taken,
   definitions,
+  fixed,
   onSaved,
   onClose,
 }: {
@@ -275,6 +302,7 @@ function VariableDialog({
   readonly projectValues: ReadonlyMap<string, Variable>;
   readonly taken: ReadonlySet<string>;
   readonly definitions: Definitions;
+  readonly fixed: ReadonlySet<string>;
   readonly onSaved: OnSaved;
   readonly onClose: () => void;
 }) {
@@ -314,7 +342,7 @@ function VariableDialog({
             disabled={!checked.valid}
             loading={save.isPending}
           >
-            {override ? "Override" : editing === null ? "Add" : "Save"}
+            {saveLabelOf(override, editing !== null)}
           </Button>
         </>
       }
@@ -343,6 +371,7 @@ function VariableDialog({
         }}
       >
         <MovedNotice moved={based.moved} />
+        <HiddenNotice name={draft.key.trim()} fixed={fixed} />
         {pending.kind === "add" ? (
           <Field label="Name" error={checked.keyError}>
             {(id, note) => (
@@ -439,6 +468,7 @@ export function VariableDialogs({
   pending,
   taken,
   definitions,
+  fixed,
   projectValues,
   onSaved,
   onClose,
@@ -447,6 +477,8 @@ export function VariableDialogs({
   readonly pending: Pending;
   readonly taken: ReadonlySet<string>;
   readonly definitions: Definitions;
+  /** The names the server's recipe fixes (`runtime.env`). */
+  readonly fixed: ReadonlySet<string>;
   readonly onSaved: OnSaved;
   readonly projectValues: ReadonlyMap<string, Variable>;
   readonly onClose: () => void;
@@ -467,6 +499,7 @@ export function VariableDialogs({
       pending={pending}
       taken={taken}
       definitions={definitions}
+      fixed={fixed}
       projectValues={projectValues}
       onSaved={onSaved}
       onClose={onClose}

@@ -16,7 +16,6 @@ volumes:
   - { name: data, target: /var/lib/mysql, sizeGiB: 10 }
 tmpfs:
   - { path: /run/mysqld, sizeMiB: 16 }
-  - { path: /tmp, sizeMiB: 64 }
 variables:
   MARIADB_ROOT_PASSWORD:
     description: The root user's password. Read once, when the database is first made.

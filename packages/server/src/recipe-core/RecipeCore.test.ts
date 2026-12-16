@@ -751,15 +751,17 @@ describe("recipe-core/Steps", () => {
       STEAM_USER: "gaben",
       STEAM_PASS: "pw",
     });
-    /** Runs the step on a SteamCMD that exits `first`, then 0: its exit code and calls. */
-    const ranAfter = (first: number) => {
+    /** Runs the step on a SteamCMD that exits with each of `codes` in turn, then 0: its exit code and calls. */
+    const ranAfter = (...codes: ReadonlyArray<number>) => {
       const scratch = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/alloco-steamcmd-`);
       try {
         const calls = `${scratch}/calls`;
         NodeFS.mkdirSync(`${scratch}/steamcmd`);
         NodeFS.writeFileSync(
           `${scratch}/steamcmd/steamcmd.sh`,
-          `#!/bin/sh\necho "$*" >> "${calls}"\n[ "$(wc -l < "${calls}")" -gt 1 ] || exit ${first}\n`,
+          `#!/bin/sh\necho "$*" >> "${calls}"\ncase "$(wc -l < "${calls}")" in\n${codes
+            .map((code, index) => `  ${index + 1}) exit ${code} ;;\n`)
+            .join("")}esac\n`,
           { mode: FileMode.of({ owner: { r: true, w: true, x: true } }) },
         );
         const ran = NodeChildProcess.spawnSync(
@@ -790,6 +792,13 @@ describe("recipe-core/Steps", () => {
     assert.strictEqual(failed.code, 0);
     assert.lengthOf(failed.calls, 2);
     assert.match(failed.calls[1] ?? "", /\+login gaben pw \+app_update 896660 \+quit$/u);
+    // Up to three runs: a third that installs ends it well, a third that fails ends it there.
+    const third = ranAfter(8, 8);
+    assert.strictEqual(third.code, 0);
+    assert.lengthOf(third.calls, 3);
+    const gaveUp = ranAfter(8, 8, 8);
+    assert.strictEqual(gaveUp.code, 8);
+    assert.lengthOf(gaveUp.calls, 3);
     // A wrong password is not tried again.
     const refused = ranAfter(5);
     assert.strictEqual(refused.code, 5);
@@ -797,17 +806,19 @@ describe("recipe-core/Steps", () => {
   });
 
   it("runs the container with the recipe's fixed values over its variables", () => {
-    const fixed = { ...paper, runtime: { ...paper.runtime, env: { RCON_PASSWORD: "fixed" } } };
+    // A server's own HOME, which the recipe does not declare, loses to its fixed one.
+    const fixed = { ...paper, runtime: { ...paper.runtime, env: { HOME: "/data" } } };
     const spec = Steps.runtimeSpec(fixed, {
       name: "alloco.test.unit",
       image: RUNTIME,
       volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
-      values: { ...values(paper, { RCON_PASSWORD: "pw" }), LANG: "C" },
+      values: { ...values(paper, { RCON_PASSWORD: "pw" }), HOME: "/root", LANG: "C" },
       network: { mode: "bridge", network: "bridge" },
     });
     if (Result.isFailure(spec)) return assert.fail("a spec");
-    assert.strictEqual(spec.success.env?.["RCON_PASSWORD"], "fixed");
+    assert.strictEqual(spec.success.env?.["HOME"], "/data");
     assert.strictEqual(spec.success.env?.["LANG"], "C");
+    assert.isDefined(spec.success.env?.["RCON_PASSWORD"]);
   });
 });
 

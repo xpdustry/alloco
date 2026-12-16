@@ -34,6 +34,8 @@ export interface RecipeFacts {
   };
   readonly owner: { readonly uid: number; readonly gid: number } | null;
   readonly installs: boolean;
+  /** The names of the fixed values it runs with (`runtime.env`), which hide variables of the same name. */
+  readonly fixed: ReadonlyArray<string>;
 }
 
 const DEFAULT_VOLUME_GIB = 10;
@@ -94,7 +96,7 @@ const variablesOf = (root: Fields): ReadonlyArray<RecipeVariable> =>
 export const checkLabelOf = (variable: RecipeVariable) =>
   variable.description === "" ? variable.key : variable.description;
 
-export const boundsOf = ({ min, max }: RecipeVariable) => {
+const boundsOf = ({ min, max }: RecipeVariable) => {
   if (min !== undefined && max !== undefined) return `, ${min} to ${max}`;
   if (min !== undefined) return `, at least ${min}`;
   return max === undefined ? "" : `, at most ${max}`;
@@ -154,6 +156,7 @@ const factsOf = (root: Fields): RecipeFacts => {
     },
     owner: ownerOf(root),
     installs: listOf(root["install"]).length > 0,
+    fixed: Object.keys(fieldsOf(fieldsOf(root["runtime"])["env"])),
   };
 };
 
