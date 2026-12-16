@@ -113,4 +113,48 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
       }),
     ),
   );
+
+  it.effect("fills an optional variable left unset with nothing, and still refuses a typo", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
+        const units = yield* Units;
+        const revision = yield* TestLifecycle.recipeRevision(
+          `${RECIPE}variables:\n  JOIN_PASSWORD: { secret: true }\n  OWNER: { required: true }\n  SIZE: { default: "2" }\n  TOKEN: { secret: true, generate: { length: 16 } }\n`,
+        );
+        /** Starts a server of the recipe whose one file says `password={{name}}`. */
+        const startWith = Effect.fn("startWith")(function* (server: string, name: string) {
+          const unit = yield* units.create(world.admin, project.id, {
+            name: server,
+            kind: "game",
+            limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
+          });
+          yield* TestLifecycle.desire(unit.id, revision);
+          const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
+            target: "/srv/config.txt",
+            content: `password={{${name}}}\n`,
+            templated: true,
+          });
+          yield* (yield* UnitReconciler).start(world.admin, unit.id);
+          return { unit: unit.id, source: `${TestLifecycle.MANAGED}/${unit.id}/${file.id}` };
+        });
+
+        const open = yield* startWith("open", "JOIN_PASSWORD");
+        yield* TestLifecycle.started(open.unit);
+        const rendered = yield* TestLifecycle.onHost(open.source);
+        assert.strictEqual(rendered, "password=\n", "unset, it is left empty");
+
+        // Cleared since: a value its recipe gave it does not turn into nothing.
+        for (const name of ["JOIN_PASSWORT", "OWNER", "SIZE", "TOKEN"]) {
+          const typo = yield* startWith(name.toLowerCase().replaceAll("_", "-"), name);
+          const refused = yield* TestLifecycle.unitIs(typo.unit, (view) => view.cause !== null);
+          assert.include(
+            refused.cause,
+            `{{${name}}} is not a variable or built-in.`,
+            `${name}: a typo, or a variable meant to have a value, does not fill in empty`,
+          );
+        }
+      }),
+    ),
+  );
 });

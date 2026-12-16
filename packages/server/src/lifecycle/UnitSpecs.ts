@@ -392,6 +392,9 @@ const heldProblem = (
   declared: Recipe["variables"][string],
   held: Held | undefined,
 ) => {
+  if (held?.kind === "value" && declared.secret) {
+    return `${key} must be stored as a secret`;
+  }
   if (held?.kind === "secret" && declared.type !== "string") {
     return `${key} is a ${declared.type} of the recipe: set it as a plain value`;
   }
@@ -421,7 +424,15 @@ const misfitAfter = Effect.fn("UnitSpecs.misfitAfter")(function* (
     const touched =
       change.own?.has(key) === true || (change.project?.has(key) === true && !own.has(key));
     if (change.touchedOnly === true && !touched) continue;
-    const mine = own.get(key);
+    let mine = own.get(key);
+    // Match writeMovedDefaults: a move seals existing unit values. Clearing a generated
+    // value exposes the project fallback, which the move cannot seal on the unit's behalf.
+    if (change.writesDefaults === true && declared.secret && mine?.kind === "value") {
+      mine =
+        mine.value === "" && declared.generate !== undefined
+          ? undefined
+          : { kind: "secret", value: mine.value };
+    }
     const held = mine ?? project.get(key);
     const problem = heldProblem(key, declared, held);
     if (problem !== undefined) {

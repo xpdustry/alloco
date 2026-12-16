@@ -406,6 +406,49 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
     ),
   );
 
+  it.effect("rejects a move that would inherit a plain project value for a generated secret", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const plain = DATABASE.replace(
+          "variables:\n",
+          'variables:\n  ADMIN_PASSWORD: { default: "" }\n',
+        );
+        const first = yield* recipeOf(node, { slug: "db", name: "Database", yaml: plain });
+        const unit = yield* created(node, database(node, first));
+        const shared = yield* node.send(`/v1/projects/${node.project.id}/variables`, {
+          method: "POST",
+          cookie: node.cookie,
+          json: {
+            edits: [
+              { op: "set", key: "ADMIN_PASSWORD", kind: "value", value: "shared", revision: null },
+            ],
+          },
+        });
+        assert.strictEqual(shared.status, 200);
+        const later = yield* revise(
+          node,
+          unit.recipeId ?? "",
+          plain.replace('{ default: "" }', "{ secret: true, generate: { length: 40 } }"),
+        );
+        const current = yield* unitOf(node, unit.id);
+        const failure = yield* refused(
+          node.send(`/v1/units/${unit.id}`, {
+            method: "PATCH",
+            cookie: node.cookie,
+            json: { revision: current.revision, recipeRevisionId: later },
+          }),
+          422,
+        );
+        assert.include(
+          failure.detail,
+          "ADMIN_PASSWORD must be stored as a secret (the project's value)",
+        );
+        yield* ownRowIs(unit.id, "ADMIN_PASSWORD", [["value", 0]]);
+      }),
+    ),
+  );
+
   it.effect("refuses a server of another kind than its recipe's", () =>
     booted(
       Effect.gen(function* () {

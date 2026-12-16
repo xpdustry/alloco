@@ -51,6 +51,7 @@ import { MetricsLoop } from "./MetricsLoop.ts";
 import {
   gatewayPorts,
   NodeProbe,
+  managedFiles,
   storageHeadroom,
   organisationBudgets,
   parseSeccompGuardOutput,
@@ -245,6 +246,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           "image-space": "pass",
           "stray-servers": "pass",
           "lost-volumes": "pass",
+          "managed-files-memory": "pass",
         });
         assert.deepStrictEqual(
           Arr.map(Arr.take(report.checks, 3), (check) => check.status),
@@ -318,6 +320,35 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
       projectQuotas(ext4, Option.some(false)).effect,
       "Disk limits fall back to soft limits",
     );
+  });
+
+  it.effect("checks the configured managed directory on the node", () =>
+    onNode(function* () {
+      const host = yield* FakeHostControl;
+      const probe = yield* NodeProbe;
+      yield* host.setInMemory("/", true);
+      yield* host.setInMemory(MANAGED, false);
+      const report = yield* probe.runSystem;
+      const check = report.checks.find((entry) => entry.id === "managed-files-memory");
+      assert.strictEqual(check?.status, "degraded");
+      assert.include(check?.found ?? "", MANAGED);
+    }),
+  );
+
+  it("reports the managed directory filesystem and suggests tmpfs for disk-backed paths", () => {
+    const at = "/run/alloco-managed";
+    assert.deepInclude(managedFiles(at, Result.succeed(true)), {
+      id: "managed-files-memory",
+      status: "pass",
+      found: "/run/alloco-managed is in memory",
+      fix: null,
+    });
+    const disk = managedFiles("/srv/alloco/managed", Result.succeed(false));
+    assert.strictEqual(disk.status, "degraded");
+    assert.include(disk.effect, "cannot start");
+    assert.include(disk.fix ?? "", "tmpfs");
+    const unread = managedFiles(at, Result.fail({ message: "ENOENT" }));
+    assert.deepInclude(unread, { status: "report", found: `${at} could not be read: ENOENT` });
   });
 
   it("rates a filesystem under the host reserve degraded, a low one reported, a roomy one passing", () => {

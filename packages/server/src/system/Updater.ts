@@ -424,7 +424,10 @@ const clear = Effect.fn("Updater.clear")(function* (run: Run, record: Record) {
  * durable, so a rollback restores the previous images with the rest of the settings.
  */
 const releaseSettings = Effect.fn("Updater.releaseSettings")(function* (run: Run, record: Record) {
-  const settings = InstallSettings.withReleaseImages(run.settings, record.to);
+  const settings = InstallSettings.withReleaseImages(
+    InstallSettings.migrateManagedBind(run.settings),
+    record.to,
+  );
   if (NodeUtil.isDeepStrictEqual(settings, run.settings)) return run;
   const host = yield* Host;
   const path = yield* Path.Path;

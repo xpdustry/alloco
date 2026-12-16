@@ -137,6 +137,7 @@ export const buildDomain = <
 ) => {
   const lifecycle = {
     volumesDir: node.volumesDir,
+    managedDir: node.managedDir,
     cgroupRoot: node.cgroupRoot,
     usernsRemapOffset: node.usernsRemapOffset,
     workerImage: node.workerImage,

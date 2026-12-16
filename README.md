@@ -42,6 +42,8 @@ Forward the control plane over SSH and open the setup link printed by the instal
 ssh -L 4180:127.0.0.1:4180 root@<host>
 ```
 
+On standard installations, Alloco uses `/run` for managed files that live outside a volume. If one of these files contains a secret, its host directory must be on tmpfs or ramfs. Check **Node → Health** after upgrading. The old `<install-root>/managed` directory may contain plaintext secrets. Remove it only after all affected servers have restarted with the new mounts and you no longer need to roll back.
+
 ### CLI
 
 Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, Docker or Node.js.

@@ -31,6 +31,23 @@ const VALUES: InstallSettings.Values = {
 };
 
 describe("install settings", () => {
+  it("isolates managed files by install root and preserves custom mounts on update", () => {
+    const { managedDir } = InstallSettings.layoutOf("/opt/one");
+    assert.notStrictEqual(managedDir, InstallSettings.layoutOf("/opt/two").managedDir);
+    const old = {
+      name: "one",
+      networkMode: "host",
+      env: { ALLOCO_VOLUMES_DIR: "/opt/one/volumes", ALLOCO_MANAGED_DIR: "/opt/one/managed" },
+      binds: ["/opt/one/managed:/opt/one/managed"],
+    };
+    const next = InstallSettings.migrateManagedBind(old);
+    assert.deepStrictEqual(next.binds, [`${managedDir}:${managedDir}`]);
+    assert.strictEqual(next.env["ALLOCO_MANAGED_DIR"], managedDir);
+    assert.strictEqual(InstallSettings.migrateManagedBind(next), next);
+    const custom = { ...old, binds: ["/custom:/opt/one/managed"] };
+    assert.strictEqual(InstallSettings.migrateManagedBind(custom), custom);
+  });
+
   it("takes the origins and addresses the node can use, and only those", () => {
     for (const origin of [
       "https://panel.example",
@@ -152,7 +169,7 @@ describe("install settings", () => {
     }
   });
 
-  it("moves every node path under the root, leaving empty settings out", () => {
+  it("keeps durable paths under the install root and omits empty settings", () => {
     const launch = InstallSettings.launchSettingsOf({
       layout: InstallSettings.layoutOf("/opt/alloco node"),
       name: "edge",
@@ -227,6 +244,18 @@ describe("install settings", () => {
       ALLOCO_NODE_ADDRESSES: "203.0.113.7",
       ALLOCO_PORT: "9999",
     });
+    const legacy = {
+      ...launch,
+      env: { ...launch.env, ALLOCO_MANAGED_DIR: "/srv/alloco/managed" },
+      binds: [
+        "/srv/alloco/data:/data",
+        "/srv/alloco/volumes:/srv/alloco/volumes",
+        "/srv/alloco/managed:/srv/alloco/managed",
+        "/srv/alloco/backups:/srv/alloco/backups",
+        ...launch.binds.slice(4),
+      ],
+    };
+    assert.deepStrictEqual(InstallSettings.migrateManagedBind(legacy), launch);
     assert.deepInclude(launch.env, {
       ALLOCO_LOG_LEVEL: "debug",
       ALLOCO_NODE_NAME: "eu-1",

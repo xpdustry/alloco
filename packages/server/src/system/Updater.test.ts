@@ -427,10 +427,12 @@ describe("Updater", () => {
       const { dataDir } = yield* UpdateWorld;
       const file = `${dataDir}/launch.json`;
       const launch = yield* fs.readFileString(file);
-      const old = launch.replace(
-        '"ALLOCO_PORT":"4180"',
-        '"ALLOCO_PORT":"4180","ALLOCO_GATEWAY_IMAGE":"gateway@sha256:old","ALLOCO_BUILDER_IMAGE":"buildkit@sha256:old"',
-      );
+      const old = launch
+        .replace(
+          '"ALLOCO_PORT":"4180"',
+          '"ALLOCO_PORT":"4180","ALLOCO_GATEWAY_IMAGE":"gateway@sha256:old","ALLOCO_BUILDER_IMAGE":"buildkit@sha256:old","ALLOCO_VOLUMES_DIR":"/srv/alloco/volumes","ALLOCO_MANAGED_DIR":"/srv/alloco/managed"',
+        )
+        .replace('"binds":[', '"binds":["/srv/alloco/managed:/srv/alloco/managed",');
       yield* fs.writeFileString(file, old);
       containers.addImage(GATEWAY, { id: imageId("e"), repoDigests: [GATEWAY] });
       containers.addRemote(BUILDER, { id: imageId("b"), repoDigests: [BUILDER] });
@@ -452,6 +454,12 @@ describe("Updater", () => {
         });
         const launch = yield* fs.readFileString(file);
         assert.include(launch, GATEWAY);
+        assert.include(launch, "/run/alloco-managed:/run/alloco-managed");
+        assert.notInclude(launch, "/srv/alloco/managed");
+        assert.strictEqual(
+          containers.byName("alloco")?.env["ALLOCO_MANAGED_DIR"],
+          "/run/alloco-managed",
+        );
         const { dataDir } = yield* UpdateWorld;
         const copy = yield* fs.readFileString(`${dataDir}/${UpdateRecord.SETTINGS_COPY}`);
         assert.strictEqual(copy, old);
@@ -471,6 +479,11 @@ describe("Updater", () => {
         assert.deepInclude(containers.byName("alloco")?.env ?? {}, {
           ALLOCO_GATEWAY_IMAGE: "gateway@sha256:old",
           ALLOCO_BUILDER_IMAGE: "buildkit@sha256:old",
+        });
+        assert.deepInclude(containers.byName("alloco")?.mounts ?? [], {
+          source: "/srv/alloco/managed",
+          target: "/srv/alloco/managed",
+          readOnly: false,
         });
         const putBack = yield* fs.readFileString(file);
         assert.strictEqual(putBack, old);

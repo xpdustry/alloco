@@ -17,6 +17,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 
 import { ADMIN } from "#access/TestAccess.ts";
+import { layoutOf } from "#system/InstallSettings.ts";
 
 import * as Installed from "./Installed.ts";
 import { Installation, NAME, PORT, PROJECT } from "./Installed.ts";
@@ -48,10 +49,12 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
           [
             ["bind", node.data, "/data", false],
             ["bind", `${root}/volumes`, `${root}/volumes`, false],
-            ["bind", `${root}/managed`, `${root}/managed`, false],
             ["bind", `${root}/backups`, `${root}/backups`, false],
           ],
         );
+        // The managed files outside volumes: in memory under /run, bound as Docker makes it again.
+        const { managedDir } = layoutOf(root);
+        assert.include(running.HostConfig.Binds ?? [], `${managedDir}:${managedDir}`);
         yield* Installed.gatewayOf(node);
         const api = yield* Installed.v1(node.cookie);
         const me = yield* api.auth.me();
@@ -60,30 +63,20 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
       }),
     );
 
-    it.effect("keeps everything under its root, the gateway's logs readable by any user", () =>
+    it.effect("keeps persistent data under its root, the gateway's logs readable by any user", () =>
       Effect.gen(function* () {
         const node = yield* Installation;
         const fs = yield* FileSystem.FileSystem;
         const outside = yield* Effect.filter(Installed.OUTSIDE_ROOT, (path) => fs.exists(path));
         assert.deepStrictEqual(outside, []);
-        const dirs = ["", "data", "volumes", "managed", "backups", "run", "run/gateway", "logs"];
+        const dirs = ["", "data", "volumes", "backups", "run", "run/gateway", "logs"];
         const modes = yield* Effect.forEach(
           [...dirs, "logs/gateway"],
           (dir) =>
             Effect.map(fs.stat(`${node.root}/${dir}`), (info) => (info.mode & 0o777).toString(8)),
           { concurrency: 1 },
         );
-        assert.deepStrictEqual(modes, [
-          "711",
-          "700",
-          "700",
-          "700",
-          "700",
-          "700",
-          "700",
-          "755",
-          "755",
-        ]);
+        assert.deepStrictEqual(modes, ["711", "700", "700", "700", "700", "700", "755", "755"]);
         const sockets = yield* fs.readDirectory(`${node.root}/run/gateway`);
         assert.include(sockets, `${node.installation}.admin.sock`);
         // A log shipper as nobody: it reads the logs, and lists nothing else.

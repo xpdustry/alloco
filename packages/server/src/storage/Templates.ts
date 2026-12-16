@@ -36,14 +36,19 @@ export interface Builtins {
   readonly unpublished?: Readonly<Record<string, string>>;
 }
 
-/** Variable lookup layers in precedence order: unit, project, then built-ins. */
+/** Variable lookup layers in precedence order: unit, project, built-ins, then optional names. */
 export interface TemplateContext {
   readonly server: ReadonlyMap<string, TemplateValue>;
   readonly project: ReadonlyMap<string, TemplateValue>;
   readonly builtins: Builtins;
+  /**
+   * Variables the server's recipe declares without requiring them or giving them a value. One left
+   * unset fills in empty; any other name without a value is still refused, so a typo stays an error.
+   */
+  readonly optional?: ReadonlySet<string> | undefined;
 }
 
-type Source = "server" | "project" | "builtin";
+type Source = "server" | "project" | "builtin" | "optional";
 
 interface Resolved {
   readonly source: Source;
@@ -155,6 +160,9 @@ const resolve = (
   const found = builtin(context.builtins, name);
   if (found !== undefined)
     return Result.map(found, (resolved) => ({ source: "builtin", value: resolved }));
+  if (context.optional?.has(name) === true) {
+    return Result.succeed({ source: "optional", value: value("") });
+  }
   return Result.fail(
     TemplateError.make({
       reason: "unknown",

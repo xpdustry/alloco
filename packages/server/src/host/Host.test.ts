@@ -483,6 +483,18 @@ layer(FakeHost.layer, { buildPerTest: true })("host/FakeHost", (it) => {
 layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true })(
   "host/LiveHost",
   (it) => {
+    it.effect("recognizes shared memory and reports a missing managed directory", () =>
+      Effect.gen(function* () {
+        const host = yield* liveHost();
+        const shared = yield* host.inMemory("/dev/shm");
+        assert.isTrue(shared);
+        const proc = yield* host.inMemory("/proc");
+        assert.isFalse(proc);
+        const dir = yield* tempDir;
+        const missing = yield* Effect.flip(host.inMemory(`${dir}/missing`));
+        assert.include(missing.detail, "ENOENT");
+      }).pipe(Effect.scoped),
+    );
     it.effect(
       "writes atomically through the pinned parent: content, mode and owner land whole",
       () =>

@@ -105,6 +105,7 @@ const backupsDirOf = (directory: string) => `${directory}/backups`;
 
 const zone = (directory: string, options: Options) => {
   const lifecycle = {
+    managedDir: MANAGED,
     volumesDir: VOLUMES,
     cgroupRoot: "/sys/fs/cgroup",
     ...(options.probes === true ? { workerImage: WORKER } : {}),

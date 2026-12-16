@@ -14,6 +14,9 @@ import type { HostShape, Lsm, NodeProbe } from "./Results.ts";
 const HTTP_PORT = 80;
 const HTTPS_PORT = 443;
 
+/** `statfs` magic numbers of the filesystems that live in memory: tmpfs and ramfs. */
+const MEMORY_FILESYSTEMS: ReadonlySet<number> = new Set([0x01_02_19_94, 0x85_84_58_f6]);
+
 /**
  * Where `alloco install` binds the host's `/etc/subuid` and `/etc/subgid`: the node container's own
  * files say nothing of the host's remap ranges.
@@ -157,6 +160,12 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
       })),
     );
 
+  const inMemory: HostShape["inMemory"] = (target) =>
+    Effect.tryPromise({
+      try: () => NodeFS.promises.statfs(target),
+      catch: fsError("statfs", target),
+    }).pipe(Effect.map((stats) => MEMORY_FILESYSTEMS.has(stats.type)));
+
   const probeIpv6: HostShape["probeIpv6"] = Effect.gen(function* () {
     const addresses = yield* readText(host("proc/net/if_inet6"));
     const routes = yield* readText(host("proc/net/ipv6_route"));
@@ -227,8 +236,15 @@ export const make = (fs: FileSystem.FileSystem, path: Path.Path, root: string) =
     };
   });
 
-  return { probeNode, probeIpv6, portsInUse, storageOf, readCgroupMetrics } satisfies Pick<
+  return {
+    probeNode,
+    probeIpv6,
+    portsInUse,
+    storageOf,
+    inMemory,
+    readCgroupMetrics,
+  } satisfies Pick<
     HostShape,
-    "probeNode" | "probeIpv6" | "portsInUse" | "storageOf" | "readCgroupMetrics"
+    "probeNode" | "probeIpv6" | "portsInUse" | "storageOf" | "inMemory" | "readCgroupMetrics"
   >;
 };

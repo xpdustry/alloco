@@ -111,6 +111,7 @@ export interface Rows {
 
 /** The container that currently has the unit's name, as `docker inspect` reports it. */
 export interface ObservedContainer {
+  readonly staleManagedBind?: boolean;
   readonly containerId: string;
   /** Docker's `Running`: `true` for a paused container too. */
   readonly running: boolean;
@@ -816,7 +817,9 @@ const restartOf = (pass: Pass) => {
   const crashed = after.lastRun?.cause === "crash" || after.lastRun?.cause === "after OOM";
   const fresh = pass.rows.configPending && pass.policy.crashRestartWithPendingConfig === "fresh";
   const again = crashed && after.memory.streak > 0;
-  return { reuse: again && !fresh, applies: again && fresh };
+  // A container bound to the old managed directory must be recreated even on a crash.
+  const reuse = again && !fresh && pass.seen?.staleManagedBind !== true;
+  return { reuse, applies: again && !reuse && pass.rows.configPending };
 };
 
 /**

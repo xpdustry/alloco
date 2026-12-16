@@ -149,6 +149,8 @@ export interface HostShape {
   ) => Effect.Effect<void, LockHeld | HostFsError, Scope.Scope>;
   readonly probeNode: (options: { readonly volumesDir: string }) => Effect.Effect<NodeProbe>;
   readonly storageOf: (path: string) => Effect.Effect<Storage, HostFsError>;
+  /** Whether `path` is on a filesystem kept in memory (tmpfs or ramfs), never written to a disk. */
+  readonly inMemory: (path: string) => Effect.Effect<boolean, HostFsError>;
   readonly probeIpv6: Effect.Effect<Ipv6Probe>;
   readonly portsInUse: Effect.Effect<HostPortsInUse>;
   /** Opens or creates `path` via its parent handle, refusing symlinks, and applies `options` owner/mode even if it already existed. */

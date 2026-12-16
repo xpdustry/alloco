@@ -934,6 +934,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
     acquireStoreLock,
     probeNode: inspection.probeNode,
     storageOf: inspection.storageOf,
+    inMemory: inspection.inMemory,
     probeIpv6: inspection.probeIpv6,
     portsInUse: inspection.portsInUse,
     ensureVolumeDir,

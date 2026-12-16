@@ -3,7 +3,8 @@
  * - Inside a volume the unit mounts: written into the volume before every start, as the volume's
  *   owner, using the same descriptor-anchored host calls and room checks as Files saves. They are
  *   excluded from the volume's backups unless the volume opts in (`archiveOf`).
- * - Outside every volume: rendered under `managedDir` and bind-mounted read-only.
+ * - Outside every volume: rendered under `managedDir` and bind-mounted read-only. `alloco install`
+ *   uses the host's /run. A file containing a secret requires tmpfs or ramfs.
  */
 import { Access, FileMode, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -92,7 +93,8 @@ const volumeModeOf = (executable: boolean, containsSecret: boolean, shared: bool
   if (containsSecret) return executable ? SHARED_SECRET_EXECUTABLE : SHARED_SECRET;
   return FileMode.withGroupWrite(modeOf(executable, false));
 };
-const DEFAULT_MANAGED_DIR = "/srv/alloco/managed";
+/** Where `alloco install` keeps managed files outside volumes: in memory, under the host's `/run`. */
+export const DEFAULT_MANAGED_DIR = "/run/alloco-managed";
 
 interface ManagedFile {
   readonly id: Ids.ManagedFileId;
@@ -207,13 +209,17 @@ interface Shape {
   /**
    * Before a start, for files outside every mounted volume: renders and atomically writes each
    * source file (`0400`, or `0500` if executable, owned by the unit's uid when it contains a
-   * secret) and returns the read-only bind mounts for the container.
+   * secret) and returns the read-only bind mounts for the container. Refuses
+   * (`unit_not_startable`) to write a rendered secret unless `managedDir` is in memory.
    */
   readonly materialize: (
     unit: Ids.UnitId,
     inputs: TemplateInputs,
     user: UnitUser,
-  ) => Effect.Effect<ReadonlyArray<Materialized>, RenderFailure | HostFsError | SymlinkRefused>;
+  ) => Effect.Effect<
+    ReadonlyArray<Materialized>,
+    RenderFailure | Conflict | HostFsError | SymlinkRefused
+  >;
   /**
    * Before a start, under the volumes' start locks: renders every file inside a mounted volume and
    * writes it there as the volume's owner. The start fails before anything runs if a target is a
@@ -235,6 +241,10 @@ interface Shape {
     unit: Ids.UnitId,
     operationId: Ids.OperationId | null,
   ) => Effect.Effect<void, SymlinkRefused | HostFsError | StoreFailure | CommitFailure>;
+  /**
+   * A container from an older installation can still bind the previous managed directory.
+   */
+  readonly ownsSource: (unit: Ids.UnitId, source: string) => boolean;
   /**
    * Checks that every bind source exists before a start (a missing one fails in `runc`). With
    * `mounted`, checks the sources the container was created with; otherwise checks every current
@@ -955,6 +965,13 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
       const rendered = yield* renderAll(unit, files, inputs);
       const rootOnly = { uid: HOST_ROOT_UID, gid: HOST_ROOT_GID, mode: ROOT_ONLY_DIR };
       yield* host.ensureVolumeDir(managedDir, rootOnly);
+      const secret = Arr.findFirst(rendered, (each) => each.containsSecret);
+      if (Option.isSome(secret) && !(yield* host.inMemory(managedDir))) {
+        return yield* Conflict.make({
+          code: "unit_not_startable",
+          detail: `${secret.value.file.target} holds a secret, and this node keeps managed files on a disk at ${managedDir}. Mount the managed directory on tmpfs.`,
+        });
+      }
       yield* host.ensureVolumeDir(unitDir(unit), rootOnly);
       const userOffset = user.usernsRemapOffset ?? 0;
       return yield* Effect.forEach(
@@ -1148,9 +1165,14 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     },
   );
 
+  const ownsSource = (unit: Ids.UnitId, source: string) =>
+    Str.startsWith(`${unitDir(unit)}/`)(source);
   const verifySources: Shape["verifySources"] = Effect.fn("ManagedFiles.verifySources")(
     function* (unit, mounted) {
       const own = `${unitDir(unit)}/`;
+      for (const source of mounted ?? []) {
+        if (!ownsSource(unit, source)) return yield* NotFound.make({ resource: source });
+      }
       const names =
         mounted === undefined
           ? yield* readDb.read(
@@ -1159,11 +1181,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
                 Arr.map((file): string => file.id),
               ),
             )
-          : Arr.filterMap(mounted, (source) =>
-              Str.startsWith(own)(source)
-                ? Result.succeed(source.slice(own.length))
-                : Result.failVoid,
-            );
+          : Arr.map(mounted, (source) => source.slice(own.length));
       for (const name of names) {
         const found = yield* host.statPath(managedDir, `${unit}/${name}`);
         if (Option.isNone(found) || found.value.type !== "file") {
@@ -1181,6 +1199,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     materialize,
     writeIntoVolumes,
     redactDropped,
+    ownsSource,
     verifySources,
     pruneSources,
     removeSources,

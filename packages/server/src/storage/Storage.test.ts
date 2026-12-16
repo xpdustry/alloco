@@ -869,6 +869,22 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           };
           const verify = yield* TestAccess.refusal(files.verifySources(paper));
           assert.strictEqual(verify, "NotFound");
+          // A secret never lands on a disk: refused where the managed folder is not in memory.
+          yield* host.setInMemory(MANAGED, false);
+          const onDisk = yield* files
+            .materialize(paper, inputs, {
+              uid: containerUid(user.uid),
+              gid: containerGid(user.gid),
+            })
+            .pipe(Effect.flip);
+          assert.deepInclude(onDisk, { _tag: "Conflict", code: "unit_not_startable" });
+          assert.include(
+            onDisk._tag === "Conflict" ? onDisk.detail : "",
+            `/etc/paper/rcon.properties holds a secret, and this node keeps managed files on a disk at ${MANAGED}.`,
+          );
+          const unwritten = yield* host.entry(`${MANAGED}/${paper}`);
+          assert.isUndefined(unwritten, "nothing is written, not even the plain file");
+          yield* host.setInMemory(MANAGED, true);
           const mounts = yield* files.materialize(paper, inputs, {
             uid: containerUid(user.uid),
             gid: containerGid(user.gid),
@@ -1160,7 +1176,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             target: "/data/server.properties",
             format: "properties",
             entries: [
-              { key: "motd", value: "{{ALLOCO_SERVER}} server" },
+              { key: "motd", value: "{{ALLOCO_SERVER}} server{{OPTIONAL_SUFFIX}}" },
               { key: "server-port", value: 25_566 },
             ],
           });
@@ -1181,6 +1197,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           });
 
           const inputs = {
+            optional: new Set(["OPTIONAL_SUFFIX"]),
             builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
           };
           const report = yield* patches.apply(paper, inputs);
