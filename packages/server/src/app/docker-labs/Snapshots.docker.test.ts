@@ -33,7 +33,7 @@ import * as TestStore from "#store/TestStore.ts";
 
 import { created, signedIn, volumeIn } from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
-import { LISTING, parse } from "./VolumeTrees.ts";
+import { parse, SNAPSHOT_LISTING } from "./VolumeTrees.ts";
 import { ext4, xfsWithProjectQuotas } from "./Xfs.ts";
 
 const MiB = 1024 * 1024;
@@ -194,7 +194,7 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         // How long a pause lasts is up to the disk; that it ends before the archive starts is not.
         if (filesystem === "xfs") assert.isAtMost(pause.endedAt, archivingAt);
 
-        const listedBefore = yield* as("0:0", LISTING);
+        const listedBefore = yield* as("0:0", SNAPSHOT_LISTING);
         const before = parse(listedBefore);
         const listed = yield* backups.list(signed.admin, signed.project.id);
         const backup = yield* Effect.fromOption(
@@ -204,14 +204,10 @@ const paused = Effect.fn("paused")(function* (ctx: TestContext, filesystem: "xfs
         const restoring = yield* backups.restore(signed.admin, backup.id, { keepStopped: true });
         const restored = yield* operationRunner.awaitOperation(restoring);
         assert.strictEqual(restored.state, "done", restored.error ?? "");
-        const listedAfter = yield* as("0:0", LISTING);
+        const listedAfter = yield* as("0:0", SNAPSHOT_LISTING);
         const after = parse(listedAfter);
-        const kept = (entries: typeof before) =>
-          Object.fromEntries(
-            Object.entries(entries).filter(([path]) => !path.startsWith("./live/")),
-          );
-        assert.deepStrictEqual(kept(after), kept(before));
-        assert.isAbove(Object.keys(kept(before)).length, 1000);
+        assert.deepStrictEqual(after, before);
+        assert.isAbove(Object.keys(before).length, 1000);
 
         if (Option.isSome(given)) {
           const fs = yield* FileSystem.FileSystem;
