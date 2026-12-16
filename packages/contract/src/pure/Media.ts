@@ -44,8 +44,6 @@ export const of = (path: string): Media | undefined => {
   return dot <= 0 ? undefined : BY_EXTENSION.get(name.slice(dot + 1));
 };
 
-export const EXTENSIONS: ReadonlyArray<string> = TYPES.map(([, extension]) => extension);
-
 /** Every type the route may answer with, each once. */
 export const CONTENT_TYPES: ReadonlyArray<string> = [
   ...new Set(TYPES.map(([, , contentType]) => contentType)),

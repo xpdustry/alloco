@@ -714,9 +714,9 @@ const sourceEntries = ({
 ];
 
 /**
- * Whether the file shows as itself (an image, video or audio file) or as text. An SVG small enough
- * to edit is both: it opens on its source only when asked, or with edits still unsaved, even once
- * the file outgrew the editor.
+ * Whether the file shows as itself (an image, video or audio file) or as text. Unsaved edits always
+ * show as text, whatever the file is named, so a draft never hides behind a player. An SVG small
+ * enough to edit is both: it opens on its source only when asked.
  */
 const useShown = (path: string, editable: boolean, dirty: boolean) => {
   const media = Media.of(path);
@@ -724,7 +724,7 @@ const useShown = (path: string, editable: boolean, dirty: boolean) => {
   const [source, setSource] = useState(dirty);
   return {
     /** What the file shows as, when it shows as itself. */
-    preview: svg && source ? undefined : media,
+    preview: dirty || (svg && source) ? undefined : media,
     sourceMenu: svg ? sourceEntries({ source, dirty, onSource: setSource }) : [],
   };
 };
@@ -788,8 +788,9 @@ export function FileEditor({
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
-  const editable = size <= EDITABLE_BYTES;
   const [bytes, setSaved] = useSavedSize(path, size);
+  // The size as last saved: a file brought back under the limit by a save opens in the editor again.
+  const editable = bytes <= EDITABLE_BYTES;
   // Store the draft above the editor so a non-text read cannot discard it, and persist it in sessionStorage across 401 re-logins.
   const person = useQuery(meQuery).data?.person.id;
   const [draft, setDraft, clearDraft] = useKeptDraft(person, unit, path);

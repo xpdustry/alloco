@@ -232,4 +232,24 @@ describe("a media file", () => {
     expect(read).toEqual([]);
     await unmount();
   });
+
+  it("opens a file a save brought back under the limit in the editor again", async () => {
+    serve();
+    keep("/data/latest.log", "short now\n");
+    const { unmount } = await render("/data/latest.log", 3 * Bytes.MiB);
+    await press(named("button", "Overwrite"));
+    expect(document.body.textContent).not.toContain("Unsaved");
+    expect(document.body.textContent).not.toContain("Too large to edit in browser");
+    expect(document.querySelector(".cm-content")).not.toBeNull();
+    await unmount();
+  });
+
+  it("shows unsaved edits as text whatever the file is named, never behind a player", async () => {
+    serve();
+    keep("/data/clip.mp4", "not a video yet\n");
+    const { unmount } = await render("/data/clip.mp4", SVG.length);
+    expect(document.querySelector("video")).toBeNull();
+    expect(document.querySelector(".cm-content")?.textContent).toContain("not a video yet");
+    await unmount();
+  });
 });

@@ -16,6 +16,7 @@ interface Member {
   readonly schema: Schema.Codec<unknown>;
   readonly status: number;
   readonly label: string;
+  readonly binary: boolean;
 }
 
 interface Endpoint {
@@ -25,9 +26,9 @@ interface Endpoint {
 }
 
 /**
- * Every endpoint whose buffered success is a union, its members in declaration order. Binary
- * bodies are left out: bytes tell no member from another, so a handler answering them (a media
- * range) sends its own response and status rather than encoding through the union.
+ * Every endpoint whose buffered success is a union, its members in declaration order. A union of
+ * binary bodies only is left out: bytes tell no member from another, so a handler answering them
+ * (a media range) sends its own response and status rather than encoding through the union.
  */
 const unionsOf = <Id extends string, Groups extends HttpApiGroup.Constraint>(
   api: HttpApi.HttpApi<Id, Groups>,
@@ -44,11 +45,13 @@ const unionsOf = <Id extends string, Groups extends HttpApiGroup.Constraint>(
       const members = Arr.flatMap(Arr.fromIterable(endpoint.success), (schema) => {
         const status = statuses.get(schema);
         if (status === undefined) return [];
-        if (HttpApiSchema.getResponseEncodingSchema(schema)._tag === "Uint8Array") return [];
+        const binary = HttpApiSchema.getResponseEncodingSchema(schema)._tag === "Uint8Array";
         const label = `${status} ${SchemaAST.resolveIdentifier(schema.ast) ?? schema.ast._tag}`;
-        return [{ schema: Schema.make<Schema.Codec<unknown>>(schema.ast), status, label }];
+        return [{ schema: Schema.make<Schema.Codec<unknown>>(schema.ast), status, label, binary }];
       });
-      if (members.length > 1) found.push({ route: `${endpoint.method} ${endpoint.path}`, members });
+      if (members.length > 1 && !members.every((member) => member.binary)) {
+        found.push({ route: `${endpoint.method} ${endpoint.path}`, members });
+      }
     },
   });
   return found;
