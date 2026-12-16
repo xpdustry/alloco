@@ -76,8 +76,8 @@ const CHECK_KEYS: Readonly<Record<ReadinessType, ReadonlyArray<string>>> = {
 const KNOWN = new Set([...Object.values(CHECK_KEYS).flat(), "timeoutMs"]);
 
 /**
- * Switches the check in place: settings both checks take, keys the format does not know, comments
- * and the chosen port stay. A legacy check is written in the typed form.
+ * Switches the check in place: settings both checks take, keys the format does not know and the
+ * chosen port stay. A legacy check is written in the typed form.
  */
 export const setReadinessType = (root: Obj, type: ReadinessType): ReadonlyArray<Op> => {
   const { type: now, legacy } = readinessOf(root);

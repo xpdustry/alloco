@@ -53,14 +53,30 @@ const KEYS =
   'A key here is not plain text, such as true, 1 or null written bare, or a list or map, so this recipe opens as YAML. Quote it, as in "true":, to edit it in the form.';
 const NOT_A_MAP =
   "The form shows a recipe written as keys, such as name: and runtime:. Edit this one as YAML.";
+const TAGS =
+  "This recipe marks values with YAML tags, such as !!str or !!timestamp, so it opens as YAML. Take the tags out to edit it in the form.";
+const NOT_PLAIN =
+  "A value here is one only YAML can hold, such as a date, .inf or a number too large to keep exactly, so this recipe opens as YAML. Write it as text to edit it in the form.";
+
+/** Text, a number the form can write back exactly, true, false, null, and lists and maps of them. */
+const isPlain = (value: unknown): boolean => {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return true;
+  if (typeof value === "number")
+    return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
+  if (Array.isArray(value)) return value.every(isPlain);
+  if (typeof value !== "object") return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return (proto === Object.prototype || proto === null) && Object.values(value).every(isPlain);
+};
 
 /** Why the form would write this document back as something else; null when it would not. */
 const formlessOf = (doc: ReturnType<typeof parseDocument>): string | null => {
   let reason: string | null = null;
   visit(doc, {
     Node: (_, node) => {
-      if (!isAlias(node) && node.anchor === undefined) return undefined;
-      reason = ALIASES;
+      if (isAlias(node) || node.anchor !== undefined) reason = ALIASES;
+      else if (node.tag !== undefined) reason = TAGS;
+      else return undefined;
       return visit.BREAK;
     },
     Pair: (_, pair) => {
@@ -83,10 +99,17 @@ export const draftOf = (text: string): Draft => {
   } catch {
     return { text, root: {}, parseProblem: null, yamlOnly: formlessOf(doc) ?? ALIASES };
   }
-  const root = isObj(value) ? value : {};
-  const yamlOnly =
-    value === null || value === undefined || isObj(value) ? formlessOf(doc) : NOT_A_MAP;
-  return { text, root, parseProblem: null, yamlOnly };
+  // Only a map, or nothing at all, such as a file of comments: an explicit null is not a recipe.
+  if (doc.contents !== null && !isMap(doc.contents))
+    return { text, root: {}, parseProblem: null, yamlOnly: NOT_A_MAP };
+  const formless = formlessOf(doc);
+  if (!isPlain(value ?? null)) {
+    // The review still compares it: as JSON, a date is its text and .inf is null.
+    const root: unknown = JSON.parse(JSON.stringify(value));
+    const yamlOnly = formless ?? NOT_PLAIN;
+    return { text, root: isObj(root) ? root : {}, parseProblem: null, yamlOnly };
+  }
+  return { text, root: isObj(value) ? value : {}, parseProblem: null, yamlOnly: formless };
 };
 
 /** The text uses CRLF throughout: text typed into it keeps them. */
@@ -203,8 +226,19 @@ export const rename = (path: Path, from: string, to: string): Op => ({
   to,
 });
 
-/** Same values, keys in the same order. */
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+/** Same values, keys in the same order; -0 is not 0. */
+const same = (a: Json | undefined, b: Json | undefined): boolean => {
+  if (Object.is(a, b)) return true;
+  if (isList(a))
+    return isList(b) && a.length === b.length && a.every((item, i) => same(item, b[i]));
+  if (!isObj(a) || !isObj(b)) return false;
+  const keys = Object.keys(a);
+  const others = Object.keys(b);
+  return (
+    keys.length === others.length &&
+    keys.every((key, index) => key === others[index] && same(a[key], b[key]))
+  );
+};
 
 /** A removal drops maps and lists it leaves empty, but never a list item or a variable. */
 const prunable = (path: Path) =>
@@ -257,6 +291,8 @@ const pruned = (root: Json, path: Path): Json => {
 const applied = (root: Json, op: Op): Planned => {
   switch (op.op) {
     case "set": {
+      // Taking out what is not there changes nothing: an empty map above it stays.
+      if (op.value === undefined && getIn(root, op.path) === undefined) return root;
       const next = updated(root, op.path, () => op.value);
       return op.value === undefined && op.keep !== true && next !== FAIL && next !== undefined
         ? pruned(next, op.path)
@@ -310,13 +346,19 @@ const flowShort = (node: unknown) => {
   } else items.forEach(flowShort);
 };
 
-/** The comment lines at the top of the text, before its first key. */
-export const headerOf = (text: string) =>
-  (/^(?:[ \t]*(?:#[^\r\n]*)?(?:\r?\n|$))*/u.exec(text)?.[0] ?? "")
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .join("\n")
-    .trim();
+/** A directive, such as `%YAML 1.2`, or the `---` that starts the document. */
+const PREAMBLE = /^(?:%.*|---(?:[ \t]+#.*)?)$/u;
+
+/** The comment lines at the top of the text, before its first key. A `%YAML` or `---` goes. */
+export const headerOf = (text: string) => {
+  const comments: Array<string> = [];
+  for (const line of text.replace(/^\uFEFF/u, "").split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith("#") || trimmed === "") comments.push(trimmed);
+    else if (!PREAMBLE.test(line)) break;
+  }
+  return comments.join("\n").trim();
+};
 
 /** A recipe's value as YAML in the one style, under `header`'s comment lines. */
 export const yamlOf = (value: Obj, header = "", crlf = false) => {

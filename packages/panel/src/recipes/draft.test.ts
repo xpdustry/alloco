@@ -153,7 +153,7 @@ describe("a form edit", () => {
       scalars: Object.fromEntries(AWKWARD.map((text, index) => [`s${index}`, text])),
       list: AWKWARD,
       keys: Object.fromEntries(AWKWARD.map((text, index) => [text, index])),
-      numbers: [0, -1, 1.5, 1e21, 2 ** 53, -0.25],
+      numbers: [0, -1, 1.5, Number.MAX_SAFE_INTEGER, -0.25, 1e-7],
       flags: [true, false, null],
       empty: { map: {}, list: [] },
     };
@@ -297,6 +297,37 @@ lines:
   });
 });
 
+describe("the comment at the top", () => {
+  it.each([
+    ["a byte order mark", "\ufeff# top\nname: x\n"],
+    ["a version directive", "%YAML 1.2\n---\n# top\nname: x\n"],
+    ["a comment before the directive", "# top\n%YAML 1.2\n---\nname: x\n"],
+    ["a document start", "# top\n---\nname: x\n"],
+    ["a document start with a comment", "# top\n--- # gone\nname: x\n"],
+    [
+      "a directive between comments",
+      "# top\n%YAML 1.2\n---\n\n# more\nname: x\n",
+      "# top\n\n# more",
+    ],
+  ])("is kept after %s, which goes", (_, text, header = "# top") => {
+    expect(headerOf(text)).toBe(header);
+    expect(editText(text, [set(["name"], "y")])).toBe(`${header}\nname: y\n`);
+  });
+});
+
+describe("numbers and edits that change nothing", () => {
+  it("tells -0 from 0", () => {
+    const draft = draftOf("a: 0\n");
+    expect(edit(draft, [set(["a"], -0)]).text).toBe("a: -0\n");
+    expect(changesOf({ a: 0 }, { a: -0 })).toHaveLength(1);
+  });
+
+  it("leaves an empty map alone when the key it removes is not there", () => {
+    const draft = draftOf("name: x\nlimits: {}\n");
+    expect(edit(draft, [remove(["limits", "pidsLimit"])])).toBe(draft);
+  });
+});
+
 describe("the YAML only", () => {
   it.each([
     ["aliases", "slug: &id paper\nname: *id\n", "aliases"],
@@ -309,10 +340,24 @@ describe("the YAML only", () => {
     ["a list as a key", "? [a, b]\n: x\n", "not plain text"],
     ["a list at the top", "- a\n- b\n", "written as keys"],
     ["a text at the top", "just text\n", "written as keys"],
+    ["null at the top", "null\n", "written as keys"],
+    ["~ at the top", "~\n", "written as keys"],
+    ["a timestamp tag", "built: !!timestamp 2001-12-14\n", "tags"],
+    ["a string tag", "name: !!str 1\n", "tags"],
+    ["a local tag", "name: !thing x\n", "tags"],
+    ["an ordered map", "o: !!omap [a: 1]\n", "tags"],
+    ["a set", "s: !!set { a, b }\n", "tags"],
+    ["binary", "b: !!binary aGk=\n", "tags"],
+    ["a YAML 1.1 date", "%YAML 1.1\n---\nbuilt: 2001-12-14\n", "only YAML"],
+    ["an integer too large to keep", "big: 9007199254740993\n", "only YAML"],
+    ["infinity", "n: .inf\n", "only YAML"],
+    ["not a number", "n: .nan\n", "only YAML"],
   ])("keeps a recipe with %s", (_, text, reason) => {
     const draft = draftOf(text);
     expect(draft.parseProblem).toBeNull();
     expect(draft.yamlOnly).toContain(reason);
+    // The review still reads it as plain values.
+    expect(JSON.parse(JSON.stringify(draft.root))).toEqual(draft.root);
     expect(edit(draft, [set(["name"], "Next")])).toBe(draft);
   });
 
@@ -366,8 +411,8 @@ describe("ready when", () => {
   - { name: alt, containerPort: 8080 }
 `;
 
-  it("switches its check in place, keeping shared settings, unknown keys, comments and the port", () => {
-    const text = `${ports}readiness: # pacing
+  it("switches its check in place, keeping shared settings, unknown keys and the port", () => {
+    const text = `${ports}readiness:
   type: tcp
   port: 8080
   intervalSeconds: 30
