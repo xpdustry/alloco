@@ -172,6 +172,28 @@ describe("NodeSettingsCard", () => {
     await until(() => expect(sent).toContain("restart"));
   });
 
+  it("offers a small host's gateway no more than it has, keeping a larger limit saved", async () => {
+    const small = {
+      ...SETTINGS,
+      gatewayCpuMillis: 2000,
+      gatewayMemoryMib: 1024,
+      host: { cpuMillis: 1000, memoryMib: 512 },
+    };
+    const sent = node({ settings: small });
+    await mount();
+    await until(() => expect(shown()).toContain("Applies on restart"));
+    expect(document.body.querySelectorAll("[data-slot=resource-tick]")).toHaveLength(6);
+    expect(shown()).toContain("This host has 1 core, less than the gateway may use.");
+    expect(shown()).toContain("This host has 512 MiB, less than the gateway may use.");
+    expect(input("Gateway CPU").value).toBe("2");
+    expect(input("Gateway memory").value).toBe("1");
+
+    await typed(input("Node name"), "eu-1");
+    await press(button("Save"));
+    await until(() => expect(sent).toHaveLength(1));
+    expect(sent).toEqual([{ revision: 1, nodeName: "eu-1" }]);
+  });
+
   it("says a restart applied the settings, and only that, once it did", async () => {
     const state: NodeState = {
       settings: { ...SETTINGS, pendingRestart: ["otlpEndpoint"] },

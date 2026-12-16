@@ -1,3 +1,4 @@
+import { NodeSettings } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
@@ -5,8 +6,11 @@ import {
   draftOf,
   editOf,
   endpointProblem,
+  GATEWAY_CPU_STOPS,
+  GATEWAY_MEMORY_STOPS,
   headersProblem,
   problemsOf,
+  stopsWithin,
 } from "./nodeSettingsDraft.ts";
 
 const SECRET = "s3cr3t-collector-token";
@@ -69,6 +73,39 @@ describe("node settings draft", () => {
     expect(problemsOf({ ...draft, gatewayMemoryGiB: "65" }).gatewayMemoryGiB).toBe(
       "Memory must be from 0.125 to 64 GiB.",
     );
+  });
+
+  it("keeps every whole MiB and millicore the gateway takes through a save of something else", () => {
+    const { gatewayMemoryMib, gatewayCpuMillis } = NodeSettings.NODE_SETTINGS_BOUNDS;
+    const drifted: Array<number> = [];
+    for (let mib = gatewayMemoryMib.minimum; mib <= gatewayMemoryMib.maximum; mib++) {
+      const settings = { ...SETTINGS, gatewayMemoryMib: mib };
+      const draft = draftOf(settings);
+      const edit = editOf({ ...draft, nodeName: "eu-1" }, settings);
+      if (problemsOf(draft).gatewayMemoryGiB !== undefined || "gatewayMemoryMib" in edit) {
+        drifted.push(mib);
+      }
+    }
+    expect(drifted).toEqual([]);
+    expect(gatewayMemoryMib.maximum - gatewayMemoryMib.minimum + 1).toBe(65_409);
+    expect(draftOf({ ...SETTINGS, gatewayMemoryMib: 192 }).gatewayMemoryGiB).toBe("0.1875");
+    for (let millis = gatewayCpuMillis.minimum; millis <= gatewayCpuMillis.maximum; millis++) {
+      const settings = { ...SETTINGS, gatewayCpuMillis: millis };
+      const draft = draftOf(settings);
+      const edit = editOf({ ...draft, nodeName: "eu-1" }, settings);
+      if (problemsOf(draft).gatewayCores !== undefined || "gatewayCpuMillis" in edit) {
+        drifted.push(millis);
+      }
+    }
+    expect(drifted).toEqual([]);
+  });
+
+  it("offers the gateway no more than the host has, ending on what it has", () => {
+    // A 1-core, 512 MiB host.
+    expect(stopsWithin(GATEWAY_CPU_STOPS, 1)).toEqual([0.25, 0.5, 1]);
+    expect(stopsWithin(GATEWAY_MEMORY_STOPS, 0.5)).toEqual([0.125, 0.25, 0.5]);
+    expect(stopsWithin(GATEWAY_CPU_STOPS, 3)).toEqual([0.25, 0.5, 1, 2, 3]);
+    expect(stopsWithin(GATEWAY_MEMORY_STOPS, null)).toEqual(GATEWAY_MEMORY_STOPS);
   });
 
   it("says why it cannot save, never quoting an endpoint or headers", () => {

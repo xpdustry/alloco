@@ -2,6 +2,7 @@
 import { NodeSettings } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
+import { shownAmount } from "../ui/sliderStops.ts";
 
 type Settings = Schemas["NodeSettings"];
 type Edit = Omit<Schemas["NodeSettingsUpdate"], "revision">;
@@ -29,16 +30,15 @@ export interface Draft {
   readonly gatewayMemoryGiB: string;
 }
 
-const trimmed = (value: number) => String(Math.round(value * 1000) / 1000);
-
 export const draftOf = (settings: Settings): Draft => ({
   logLevel: settings.logLevel,
   keepSystemBackups: String(settings.keepSystemBackups),
   nodeName: settings.nodeName ?? "",
   otlpEndpoint: settings.otlpEndpoint ?? "",
   headers: { mode: "keep" },
-  gatewayCores: trimmed(settings.gatewayCpuMillis / 1000),
-  gatewayMemoryGiB: trimmed(settings.gatewayMemoryMib / 1024),
+  // Six decimals keep every whole millicore and MiB: three would turn 192 MiB into 193.
+  gatewayCores: shownAmount(settings.gatewayCpuMillis / 1000),
+  gatewayMemoryGiB: shownAmount(settings.gatewayMemoryMib / 1024),
 });
 
 export type Problems = Partial<
@@ -179,6 +179,13 @@ export const GATEWAY_CPU_STOPS: ReadonlyArray<number> = [0.25, 0.5, 1, 2, 4, 8, 
 export const GATEWAY_MEMORY_STOPS: ReadonlyArray<number> = [
   0.125, 0.25, 0.5, 1, 2, 4, 8, 16, 32, 64,
 ];
+
+/**
+ * The stops a host with `ceiling` offers, ending on it: no more than it has. All of them on a host
+ * not known. A saved amount above it stays as saved, at the track's end.
+ */
+export const stopsWithin = (stops: ReadonlyArray<number>, ceiling: number | null) =>
+  ceiling === null ? stops : [...stops.filter((stop) => stop < ceiling), ceiling];
 
 /** Restarting with these recreates the gateway, which drops traffic for a few seconds. */
 export const recreatesGateway = (pending: ReadonlyArray<Schemas["NodeRestartSetting"]>) =>

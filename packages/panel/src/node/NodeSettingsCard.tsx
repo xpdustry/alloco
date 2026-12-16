@@ -28,7 +28,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
-import { stopsAround } from "../ui/sliderStops.ts";
+import { parseAmount } from "../ui/sliderStops.ts";
 import { cores } from "../ui/Usage.tsx";
 import {
   type Draft,
@@ -41,6 +41,7 @@ import {
   problemsOf,
   recreatesGateway,
   SETTING_LABELS,
+  stopsWithin,
 } from "./nodeSettingsDraft.ts";
 import { Notice } from "./UpdatesCard.tsx";
 
@@ -232,6 +233,11 @@ function SettingsForm({
   const { host } = settings;
   const hostCores = host === null ? null : host.cpuMillis / 1000;
   const hostGiB = host === null ? null : host.memoryMib / 1024;
+  /** A saved or typed limit above what the host has, which the slider offers no stop for. */
+  const beyond = (typed: string, ceiling: number | null) =>
+    ceiling !== null && (parseAmount(typed) ?? 0) > ceiling
+      ? ", less than the gateway may use"
+      : "";
   return (
     <form
       className="flex flex-col"
@@ -341,7 +347,7 @@ function SettingsForm({
           <ResourceSlider
             label="Gateway CPU"
             unit="cores"
-            stops={stopsAround(GATEWAY_CPU_STOPS, hostCores, draft.gatewayCores)}
+            stops={stopsWithin(GATEWAY_CPU_STOPS, hostCores)}
             available={null}
             value={draft.gatewayCores}
             disabled={disabled}
@@ -352,7 +358,7 @@ function SettingsForm({
                 text={
                   host === null
                     ? "How much CPU the gateway may use."
-                    : `This host has ${cores(host.cpuMillis / 1000)}.`
+                    : `This host has ${cores(host.cpuMillis / 1000)}${beyond(draft.gatewayCores, hostCores)}.`
                 }
               />
             }
@@ -361,7 +367,7 @@ function SettingsForm({
           <ResourceSlider
             label="Gateway memory"
             unit="GiB"
-            stops={stopsAround(GATEWAY_MEMORY_STOPS, hostGiB, draft.gatewayMemoryGiB)}
+            stops={stopsWithin(GATEWAY_MEMORY_STOPS, hostGiB)}
             available={null}
             value={draft.gatewayMemoryGiB}
             disabled={disabled}
@@ -372,7 +378,7 @@ function SettingsForm({
                 text={
                   host === null
                     ? "How much memory the gateway may use."
-                    : `This host has ${Bytes.format(host.memoryMib * Bytes.MiB)}.`
+                    : `This host has ${Bytes.format(host.memoryMib * Bytes.MiB)}${beyond(draft.gatewayMemoryGiB, hostGiB)}.`
                 }
               />
             }
