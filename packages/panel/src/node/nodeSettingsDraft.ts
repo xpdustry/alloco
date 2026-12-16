@@ -184,8 +184,11 @@ export const GATEWAY_MEMORY_STOPS: ReadonlyArray<number> = [
  * The stops a host with `ceiling` offers, ending on it: no more than it has. All of them on a host
  * not known. A saved amount above it stays as saved, at the track's end.
  */
-export const stopsWithin = (stops: ReadonlyArray<number>, ceiling: number | null) =>
-  ceiling === null ? stops : [...stops.filter((stop) => stop < ceiling), ceiling];
+export const stopsWithin = (stops: ReadonlyArray<number>, ceiling: number | null) => {
+  const max = stops.at(-1);
+  if (ceiling === null || max === undefined || ceiling >= max) return stops;
+  return [...stops.filter((stop) => stop < ceiling), ceiling];
+};
 
 /** Restarting with these recreates the gateway, which drops traffic for a few seconds. */
 export const recreatesGateway = (pending: ReadonlyArray<Schemas["NodeRestartSetting"]>) =>

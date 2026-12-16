@@ -146,4 +146,18 @@ describe("node settings draft", () => {
       "Enter a URL, such as https://otel.example.com:4318.",
     );
   });
+
+  it("never offers slider endpoints past the gateway maximum on large hosts", () => {
+    const cores = stopsWithin(GATEWAY_CPU_STOPS, 96);
+    const memory = stopsWithin(GATEWAY_MEMORY_STOPS, 128);
+    expect(cores).toEqual(GATEWAY_CPU_STOPS);
+    expect(memory).toEqual(GATEWAY_MEMORY_STOPS);
+    expect(
+      problemsOf({
+        ...draftOf(SETTINGS),
+        gatewayCores: String(cores.at(-1)),
+        gatewayMemoryGiB: String(memory.at(-1)),
+      }),
+    ).toEqual({});
+  });
 });

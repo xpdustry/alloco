@@ -241,6 +241,115 @@ layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
       ),
   );
 
+  it.effect("forgets an earlier config read on first observation after a Docker restart", () =>
+    onGateway(() =>
+      Effect.gen(function* () {
+        const dir = yield* TestStore.dataDir;
+        const control = yield* FakeEngineControl;
+        yield* control.addImage(GATEWAY_IMAGE);
+        const options = {
+          image: GATEWAY_IMAGE,
+          adminSocket: `${dir}/gateway/admin.sock`,
+          logDir: `${dir}/gateway-logs`,
+        };
+        yield* Effect.flatMap(CaddyContainer, (before) => before.ensureRunning).pipe(
+          Effect.provide(
+            TestSystem.layer({
+              gateway: { ...options, resources: { cpuMillis: 2000, memoryBytes: 1024 * MiB } },
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const caddySync = yield* CaddySync;
+          const caddy = yield* FakeCaddyControl;
+          yield* caddySync.resync;
+          assert.isNotNull((yield* caddySync.status).appliedRevision);
+          yield* caddy.restart;
+          yield* caddy.setOffline(true);
+          yield* TestClock.adjust("1 second");
+          const id = yield* gatewayId;
+          yield* control.restart(id);
+          yield* recordApplied;
+          yield* recordLooks;
+          const [, , result] = yield* Readiness.check;
+          const unapplied = yield* appliedRecord;
+          assert.deepStrictEqual(
+            { ready: result?.ready, applied: unapplied },
+            { ready: false, applied: null },
+          );
+
+          yield* caddy.setOffline(false);
+          yield* caddySync.resync;
+          const [, , ready] = yield* Readiness.check;
+          assert.isTrue(ready?.ready, ready?.detail);
+          yield* recordLooks;
+          const recorded = yield* appliedRecord;
+          assert.isNotNull(recorded);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            TestSystem.layer({
+              gateway: { ...options, resources: { cpuMillis: 2000, memoryBytes: 1024 * MiB } },
+            }),
+          ),
+        );
+      }),
+    ),
+  );
+
+  it.effect("cannot mix a stale sync snapshot with a replacement started mid-readiness", () =>
+    onGateway(() =>
+      Effect.gen(function* () {
+        const dir = yield* TestStore.dataDir;
+        const control = yield* FakeEngineControl;
+        yield* control.addImage(GATEWAY_IMAGE);
+        const options = {
+          image: GATEWAY_IMAGE,
+          adminSocket: `${dir}/gateway/admin.sock`,
+          logDir: `${dir}/gateway-logs`,
+        };
+        yield* Effect.flatMap(CaddyContainer, (before) => before.ensureRunning).pipe(
+          Effect.provide(
+            TestSystem.layer({
+              gateway: { ...options, resources: { cpuMillis: 1000, memoryBytes: 512 * MiB } },
+            }),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const caddyContainer = yield* CaddyContainer;
+          const caddySync = yield* CaddySync;
+          const caddy = yield* FakeCaddyControl;
+          yield* caddySync.resync;
+          assert.isNotNull((yield* caddySync.status).appliedRevision);
+          yield* caddy.restart;
+          yield* caddy.setOffline(true);
+          // Replace the gateway right before the observation completes: readiness must still be false.
+          const [, , during] = yield* Readiness.check.pipe(
+            Effect.provideService(
+              CaddyContainer,
+              CaddyContainer.of({
+                ...caddyContainer,
+                observe: caddyContainer.ensureRunning.pipe(
+                  Effect.orDie,
+                  Effect.andThen(caddyContainer.observe),
+                ),
+              }),
+            ),
+          );
+          assert.isNull((yield* caddySync.status).appliedRevision);
+          assert.isFalse(during?.ready, during?.detail);
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(
+            TestSystem.layer({
+              gateway: { ...options, resources: { cpuMillis: 2000, memoryBytes: 1024 * MiB } },
+            }),
+          ),
+        );
+      }),
+    ),
+  );
+
   it.effect("does not count a gateway Docker is restarting as one running to its spec", () =>
     onGateway(() =>
       managed(

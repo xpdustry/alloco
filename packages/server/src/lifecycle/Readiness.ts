@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 
 import { Engine } from "#engine/Engine.ts";
 import { CaddyContainer, MAX_ADMIN_RESTARTS } from "#gateway/CaddyContainer.ts";
-import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
+import { stateOf, type CaddySync } from "#gateway/CaddySync.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 
@@ -180,17 +180,12 @@ export const heldGatewayCheck = (
 };
 
 /**
- * One look at the gateway's container and sync state, `None` past `CHECK_TIMEOUT`. The container
- * is looked at first: one started since Caddy's config was last read voids that read.
+ * One consistent look at the gateway's container, spec match and sync state, `None` past
+ * `CHECK_TIMEOUT`. Derived from one inspection so a replacement mid-check cannot mix snapshots.
  */
-const gatewaySeen = Effect.all(
-  [
-    Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
-    Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
-    Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.current),
-  ],
-  { concurrency: 1 },
-).pipe(Effect.timeoutOption(CHECK_TIMEOUT));
+const gatewaySeen = Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.observe).pipe(
+  Effect.timeoutOption(CHECK_TIMEOUT),
+);
 
 const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): ReadinessCheck =>
   Option.match(seen, {
@@ -199,7 +194,7 @@ const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): Re
       ready: false,
       detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
     }),
-    onSome: ([container, sync, current]) => gatewayVerdict(container, sync, reader, current),
+    onSome: ({ container, sync, current }) => gatewayVerdict(container, sync, reader, current),
   });
 
 const looks = Effect.all([store, engine, gatewaySeen], { concurrency: "unbounded" });
@@ -217,7 +212,7 @@ export const healthChecks = (observedAt: number) =>
     asHealthCheck([seenStore, seenEngine, gatewayOf(seen, "admin")], observedAt),
     ...Option.match(seen, {
       onNone: () => [],
-      onSome: ([container, sync]) => heldGatewayCheck(container, sync, observedAt),
+      onSome: ({ container, sync }) => heldGatewayCheck(container, sync, observedAt),
     }),
   ]);
 
