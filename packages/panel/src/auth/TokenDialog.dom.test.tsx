@@ -225,7 +225,9 @@ const open = async ({
     document.body.querySelector<HTMLButtonElement>(
       `[role=radiogroup][aria-label="${category}"] [role=radio][aria-label="${level}"]`,
     );
-  const status = () => document.body.querySelector('[role="status"]')?.textContent ?? "";
+  // The footer's status, after any warning the form shows above it.
+  const status = () =>
+    [...document.body.querySelectorAll('[role="status"]')].at(-1)?.textContent ?? "";
   const named = async (value: string) => {
     const name = document.body.querySelector<HTMLInputElement>("input");
     if (name === null) throw new Error("the dialog has no name field");
@@ -507,14 +509,10 @@ describe("New token", () => {
     await act(async () => dialog.root.unmount());
   });
 
-  it("mints a token the same as the account, saying what it means, never without a date", async () => {
+  it("mints a token the same as the account, saying what it means, with a date", async () => {
     const dialog = await open({ plain: true });
-    await act(async () => dialog.pill("Expires", "Never")?.click());
-    expect(dialog.pressed("Expires")).toEqual(["Never"]);
     await act(async () => dialog.pill("Access", "Same as my account")?.click());
-    // Never is off: the date it had becomes the default one.
     expect(dialog.pressed("Expires")).toEqual(["30d"]);
-    expect(dialog.pill("Expires", "Never")?.disabled).toBe(true);
     const notice = document.body.querySelector('[role="note"]');
     const date = notice?.querySelector("time");
     // A date, never "until in 30 days"; and what it leaves behind is said too.
@@ -530,6 +528,37 @@ describe("New token", () => {
     const minted = await dialog.create();
     expect(minted).toMatchObject({ name: "laptop", grants: [], followsOwner: true });
     expect(minted?.["expiresAt"]).toEqual(expect.any(String));
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("offers Never on every kind of token, warning without blocking", async () => {
+    vi.setSystemTime(NOW);
+    const dialog = await open({ plain: true });
+    const warning = "This token stays active until you revoke it.";
+    for (const kind of ["Read-only, for agents", "Same as my account", "Choose"]) {
+      await act(async () => dialog.pill("Access", kind)?.click());
+      expect(dialog.pill("Expires", "Never")?.disabled, kind).toBe(false);
+    }
+    await act(async () => dialog.pill("Expires", "Never")?.click());
+    expect(document.body.textContent).toContain(warning);
+    // Switching kinds keeps the choice: nothing quietly picks a date instead.
+    await act(async () => dialog.pill("Access", "Same as my account")?.click());
+    expect(dialog.pressed("Expires")).toEqual(["Never"]);
+    expect(document.body.textContent).toContain(warning);
+    expect(document.body.querySelector('[role="note"]')?.textContent).toBe(
+      "Anyone with this token can do nearly everything you can until you revoke it. Invitations and permissions granted with it survive revocation.",
+    );
+    await dialog.named("forever");
+    await until(() =>
+      expect(dialog.status()).toBe("Follows your account permissions until revoked."),
+    );
+    const minted = await dialog.create();
+    expect(minted).toMatchObject({
+      name: "forever",
+      grants: [],
+      followsOwner: true,
+      expiresAt: null,
+    });
     await act(async () => dialog.root.unmount());
   });
 

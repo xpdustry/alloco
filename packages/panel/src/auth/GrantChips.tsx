@@ -68,7 +68,7 @@ export function GrantChips({
         {FOLLOWS_OWNER}
         {all ? (
           <span className="block text-muted-foreground">
-            This token follows changes to your permissions until it expires.
+            This token follows changes to your permissions until it expires or is revoked.
           </span>
         ) : null}
       </span>

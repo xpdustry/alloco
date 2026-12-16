@@ -66,21 +66,15 @@ const checkOf = (token: string | null, grants?: ReadonlyArray<TokenGrant>): Sche
 
 function ExpiryField({
   expiry,
-  never,
   onExpiry,
 }: {
   readonly expiry: Expiry;
-  /** Whether it may never expire: a token that follows its owner may not. */
-  readonly never: boolean;
   readonly onExpiry: (expiry: Expiry) => void;
 }) {
-  const choices = EXPIRIES.map((choice) =>
-    choice.value === "never" && !never ? { ...choice, disabled: true } : choice,
-  );
   return (
     <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:h-9">
       <span className="text-xs text-muted-foreground">Expires</span>
-      <Pills label="Expires" value={expiry} choices={choices} onChange={onExpiry} />
+      <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
       {expiry === "never" ? (
         <p role="status" className="flex items-start gap-1.5 text-xs text-warning-foreground">
           <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
@@ -106,7 +100,6 @@ function TokenBasics({
   token,
   name,
   expiry,
-  never,
   pending,
   onName,
   onExpiry,
@@ -114,7 +107,6 @@ function TokenBasics({
   readonly token: Token | null;
   readonly name: string;
   readonly expiry: Expiry;
-  readonly never: boolean;
   readonly pending: boolean;
   readonly onName: (name: string) => void;
   readonly onExpiry: (expiry: Expiry) => void;
@@ -138,7 +130,7 @@ function TokenBasics({
         )}
       </Field>
       {token === null ? (
-        <ExpiryField expiry={expiry} never={never} onExpiry={onExpiry} />
+        <ExpiryField expiry={expiry} onExpiry={onExpiry} />
       ) : (
         <KnownExpiry token={token} />
       )}
@@ -527,10 +519,12 @@ const accountStatus = ({
   token,
   name,
   whole,
+  expiresAt,
 }: {
   readonly token: Token | null;
   readonly name: string;
   readonly whole: Capability;
+  readonly expiresAt: string | null;
 }): Status => {
   if (name === "") return hint("Name the token.");
   if (token !== null) {
@@ -545,7 +539,11 @@ const accountStatus = ({
       tone: whole.state === "checking" ? "quiet" : "denied",
     };
   }
-  return { ready: true, text: "Follows your account permissions until expiry.", tone: "quiet" };
+  return {
+    ready: true,
+    text: `Follows your account permissions until ${expiresAt === null ? "revoked" : "expiry"}.`,
+    tone: "quiet",
+  };
 };
 
 const TONES: Readonly<Record<Status["tone"], string>> = {
@@ -683,11 +681,12 @@ function AccountNotice({ until }: { readonly until: string | null }) {
       <span>
         Anyone with this token can do nearly everything you can until{" "}
         {until === null ? (
-          "it expires"
+          "you revoke it"
         ) : (
           <time dateTime={until}>{expiryDay.format(new Date(until))}</time>
         )}
-        . Invitations and permissions granted with it survive expiry.
+        . Invitations and permissions granted with it survive{" "}
+        {until === null ? "revocation" : "expiry"}.
       </span>
     </p>
   );
@@ -935,6 +934,7 @@ export function TokenForm({
     reach,
     regranted,
     whole,
+    expiresAt,
   });
   return (
     <Dialog
@@ -962,7 +962,6 @@ export function TokenForm({
           token={token}
           name={name}
           expiry={expiry}
-          never={!account}
           pending={pending}
           onName={setName}
           onExpiry={setExpiry}
@@ -978,7 +977,6 @@ export function TokenForm({
           until={token?.expiresAt ?? expiresAt}
           pending={pending}
           onKind={(next) => {
-            if (next === "account" && expiry === "never") setExpiry("30");
             if (next === "read") setDrafts(origin.drafts);
             setKind(next);
           }}
