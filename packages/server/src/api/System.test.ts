@@ -28,6 +28,7 @@ import {
   as,
   bodyAs,
   Created,
+  elsewhere,
   encodeJson,
   harnessOf,
   PASSWORD,
@@ -296,11 +297,12 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       TestLifecycle.world(() =>
         Effect.gen(function* () {
           const data = "/srv/alloco/settling";
-          const { send } = yield* harnessOf(
+          const { send, connect } = yield* harnessOf(
             routes,
             TestSystem.layer({ update: { dataDir: data } }),
           );
           const cookie = yield* signIn(send);
+          const { unit } = yield* elsewhere(send, cookie);
           const recordAt = (stage: UpdateRecord.Stage | "unreadable", kind?: "restart") =>
             TestSystem.recordUpdate(data, stage, kind);
           const change = () =>
@@ -320,6 +322,32 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           settling(changed, "a restart");
           const project = yield* send.post("/v1/projects", cookie, { name: "late" });
           settling(project, "a restart");
+          // Signing out revokes a session a rollback would bring back, and a bootstrap makes one.
+          const out = yield* send.post("/v1/auth/logout", cookie);
+          settling(out, "a restart");
+          const bootstrap = yield* send("/v1/auth/bootstrap", {
+            method: "POST",
+            json: {
+              token: "abc",
+              username: "carol",
+              password: PASSWORD,
+              organisationName: "carol",
+              budget: ADMIN.budget,
+            },
+          });
+          settling(bootstrap, "a restart");
+          // A console takes commands and a forward files its session: neither upgrades.
+          const console = yield* connect(`/v1/units/${unit.id}/console`, { cookie });
+          assert.isUndefined(console.client);
+          if (console.sent !== undefined) settling(console.sent, "a restart");
+          const forward = yield* connect(
+            `/v1/units/${unit.id}/ports/6567/forward?session=cli-run-1`,
+            {
+              cookie,
+            },
+          );
+          assert.isUndefined(forward.client);
+          if (forward.sent !== undefined) settling(forward.sent, "a restart");
           // Signing in still works, and a second restart says what runs.
           yield* signIn(send);
           const again = yield* send.post("/v1/system/restart", cookie);
@@ -336,9 +364,15 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           yield* recordAt("awaiting_previous");
           const previous = yield* change();
           settling(previous, "an update");
+          // A record no one can read could be either: say how to recover, not to wait.
           yield* recordAt("unreadable");
           const unreadable = yield* change();
-          settling(unreadable, "an update");
+          assert.strictEqual(unreadable.status, 503);
+          assert.deepInclude(unreadable.json, {
+            type: "https://alloco.dev/problems/unavailable",
+            detail:
+              "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco update status` on the host.",
+          });
 
           yield* recordAt("done", "restart");
           const saved = yield* change();

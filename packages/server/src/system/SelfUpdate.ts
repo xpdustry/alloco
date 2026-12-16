@@ -59,6 +59,13 @@ export interface Options {
 
 type Failure = UpdaterUnavailable | StoreFailure;
 
+/** What has not settled: an update, a restart, or a record no one can read to tell. */
+export type Settling = "update" | "restart" | "unreadable";
+
+/** How to recover a node whose `update.json` no longer reads. */
+export const UNREADABLE_RECORD =
+  "update.json is unreadable: run `alloco update status` on the host.";
+
 interface Shape {
   readonly status: (
     principal: Principal,
@@ -75,9 +82,9 @@ interface Shape {
   /**
    * The update or restart whose record is not final yet, while there is one. A rollback restores
    * the store as it was before it began, so whatever an admin changes meanwhile would vanish.
-   * An unreadable record counts as one.
+   * An unreadable record counts as one, `unreadable`.
    */
-  readonly settling: Effect.Effect<Option.Option<"update" | "restart">>;
+  readonly settling: Effect.Effect<Option.Option<Settling>>;
   /** Whether this node can restart itself, and why not; callers authorize the read. */
   readonly restartable: Effect.Effect<Wire.NodeRestart>;
   /** Starts the updater recreating the node with its current image, like `start` does an update. */
@@ -222,7 +229,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
     const last = Option.flatten(read);
     const reason = yield* Effect.gen(function* () {
       if (typeof settings === "string") return settings;
-      if (unreadable) return "update.json is unreadable: run `alloco update status` on the host.";
+      if (unreadable) return UNREADABLE_RECORD;
       const node = yield* containers.inspect(settings.name);
       if (Option.isNone(node) || !node.value.running) {
         return `Container ${settings.name} is not running, so the updater cannot replace it.`;
@@ -542,7 +549,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
               (each) => each.kind ?? "update",
             ),
           ),
-          Effect.orElseSucceed(() => Option.some<"update" | "restart">("update")),
+          Effect.orElseSucceed(() => Option.some<Settling>("unreadable")),
         );
 
   return SelfUpdate.of({ status, check, start, settling, restartable, restart });

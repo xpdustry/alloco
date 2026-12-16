@@ -19,9 +19,9 @@ import { Domains } from "#catalog/Domains.ts";
 import { Logger, type Level as LogLevel } from "#observability/Logger.ts";
 import * as Metrics from "#observability/Metrics.ts";
 import * as Initiated from "#ops/Initiated.ts";
-import { SelfUpdate } from "#system/SelfUpdate.ts";
+import { SelfUpdate, type Settling, UNREADABLE_RECORD } from "#system/SelfUpdate.ts";
 
-import { MCP_PATH, routeOf } from "./RouteNames.ts";
+import { CONSOLE_PATH, FORWARD_PATH, MCP_PATH, routeOf } from "./RouteNames.ts";
 
 export interface Options {
   readonly port: number;
@@ -242,24 +242,39 @@ export const credentialOf = (
 const SETTLING_RETRY_SECONDS = 5;
 
 /**
- * Changes taken while a restart or update settles: signing in or out, which a rollback at worst
- * asks again, and starting an update or restart, which refuses with `update_in_progress` itself.
+ * Changes taken while a restart or update settles: signing in, which a rollback at worst asks
+ * again, and starting an update or restart, which refuses with `update_in_progress` itself.
+ * Signing out is not one: a rollback would bring back the sessions and tokens it revoked.
  */
 const settlesAnyway = (path: string) =>
-  path.startsWith("/v1/auth/") || path === "/v1/system/update" || path === "/v1/system/restart";
+  path === "/v1/auth/login" || path === "/v1/system/update" || path === "/v1/system/restart";
+
+/** WebSockets that change something: a console takes commands, and a forward files its session. */
+const WRITING_STREAMS = new Set([CONSOLE_PATH, FORWARD_PATH]);
+
+/** Whether `request` would change what a rollback undoes, so waits while an update settles. */
+const changes = (request: HttpServerRequest.HttpServerRequest) => {
+  const path = pathOf(request.url);
+  return MUTATING.has(request.method)
+    ? !settlesAnyway(path)
+    : WRITING_STREAMS.has(routeOf(request.method, path));
+};
 
 /**
  * Refuses a change while a restart or update has not settled: if it rolls back, the store goes
  * back to its copy from before, and the change, and the record of any operation it began, with it.
  */
-const settlingResponse = (kind: "update" | "restart") =>
+const settlingResponse = (kind: Settling) =>
   HttpServerResponse.jsonUnsafe(
     {
       type: `${PROBLEM_BASE}/unavailable`,
       title: "Service unavailable",
       status: 503,
       service: "node",
-      detail: `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment.`,
+      detail:
+        kind === "unreadable"
+          ? `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`
+          : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment.`,
     },
     {
       status: 503,
@@ -361,7 +376,7 @@ export const layer = (options: Options) =>
                 if (refusal !== undefined) {
                   return refuse(refusal === "unknown host" ? 421 : 403, refusal);
                 }
-                if (MUTATING.has(request.method) && !settlesAnyway(pathOf(request.url))) {
+                if (changes(request)) {
                   const settling = yield* updates.settling;
                   if (Option.isSome(settling)) return settlingResponse(settling.value);
                 }
