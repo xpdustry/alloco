@@ -7,15 +7,18 @@ import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
-import { Users } from "#access/Users.ts";
+import { appendNodeHistory, Users } from "#access/Users.ts";
 import * as BuildSettings from "#builds/BuildSettings.ts";
 import * as Registries from "#catalog/Registries.ts";
+import { MiB } from "#gateway/BoundedBody.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
+import * as Readiness from "#lifecycle/Readiness.ts";
 import * as StartSettings from "#lifecycle/StartSettings.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
+import { NodeSettings } from "#system/NodeSettings.ts";
 import { SelfUpdate } from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
 import { SystemLogs } from "#system/SystemLogs.ts";
@@ -38,6 +41,9 @@ export const layer = HttpApiBuilder.group(
     const updates = yield* SelfUpdate;
     const reconciler = yield* UnitReconciler;
     const registries = yield* Registries.Registries;
+    const nodeSettings = yield* NodeSettings;
+    const capacityContext = yield* Effect.context<Effect.Services<typeof Readiness.capacity>>();
+    const hostCapacity = Readiness.capacity.pipe(Effect.provideContext(capacityContext));
 
     const statusFor = Effect.fn("System.status")(function* (principal: Principal) {
       const { value: settings } = yield* authorizer.read(principal, (viewer) =>
@@ -71,6 +77,52 @@ export const layer = HttpApiBuilder.group(
         )
         .pipe(Effect.map(({ value }) => value));
 
+    const withRestart = (settings: Omit<Wire.NodeSettings, "restart" | "host">) =>
+      Effect.zipWith(
+        updates.restartable,
+        hostCapacity,
+        (restart, host): Wire.NodeSettings => ({
+          ...settings,
+          restart,
+          host: Option.getOrNull(
+            Option.map(host, ({ cpuMillis, memoryBytes }) => ({
+              cpuMillis,
+              memoryMib: Math.floor(memoryBytes / MiB),
+            })),
+          ),
+        }),
+        { concurrent: true },
+      );
+
+    const nodeSettingsFor = (principal: Principal) =>
+      authorizer
+        .read(principal, (viewer) =>
+          Effect.andThen(viewer.require("node.settings.update", {}), nodeSettings.read),
+        )
+        .pipe(Effect.flatMap(({ value }) => withRestart(value)));
+
+    const saveNodeSettings = (principal: Principal, edit: Wire.NodeSettingsUpdate) =>
+      authorizer
+        .run(principal, "node.settings.update", {}, (proof) =>
+          Effect.gen(function* () {
+            const now = yield* Clock.currentTimeMillis;
+            const saved = yield* nodeSettings.write(edit, now);
+            if (saved.changed.length === 0) return { result: saved.result };
+            // Names only: the endpoint may carry a token in its query, the headers always do.
+            const appended = yield* appendNodeHistory({
+              actor: proof.actor,
+              verb: "system.settings.changed",
+              detail: {
+                settings: saved.changed.join(","),
+                restart: saved.result.pendingRestart.length > 0,
+              },
+              at: now,
+            });
+            return { result: saved.result, events: [appended], hotUpdates: saved.hotUpdates };
+          }),
+        )
+        .pipe(Effect.flatMap(withRestart));
+
     return handlers
       .handle("listPeople", () => snapshot("people", users.list))
       .handle("createPerson", ({ payload }) =>
@@ -91,6 +143,13 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("startSystemUpdate", ({ payload }) =>
         asCaller((principal) => problemsUpstream(updates.start(principal, payload))),
+      )
+      .handle("restartSystem", () =>
+        asCaller((principal) => problemsUpstream(updates.restart(principal))),
+      )
+      .handle("getNodeSettings", () => call(nodeSettingsFor))
+      .handle("updateNodeSettings", ({ payload }) =>
+        call((principal) => saveNodeSettings(principal, payload)),
       )
       .handle("readSystemLogs", ({ query }) => call(logs.read, query))
       .handle("getBuildSettings", () => call(buildSettingsFor))

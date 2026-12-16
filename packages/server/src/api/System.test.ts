@@ -20,6 +20,7 @@ import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { DEFAULTS } from "#system/LoginThrottle.ts";
 import * as TestSystem from "#system/TestSystem.ts";
+import * as UpdateRecord from "#system/UpdateRecord.ts";
 
 import {
   answers,
@@ -27,6 +28,7 @@ import {
   as,
   bodyAs,
   Created,
+  elsewhere,
   encodeJson,
   harnessOf,
   PASSWORD,
@@ -189,6 +191,194 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
       yield* answersProblem(send.get("/v1/system/starts", bob), 403);
       yield* answersProblem(update({ ...settings, revision: 2 }, bob), 403);
     }),
+  );
+  it.effect(
+    "keeps the node settings for the node admin: the OTLP headers write-only, a refusal never quoting them",
+    withAdmin(function* ({ send, cookie }) {
+      const secret = "s3cr3t-collector-token";
+      const read = (who = cookie) =>
+        send.get("/v1/system/settings", who).pipe(bodyAs(System.NodeSettings));
+      const update = (json: unknown, who = cookie) => send.patch("/v1/system/settings", who, json);
+      const defaults = yield* read();
+      assert.deepInclude(defaults, {
+        logLevel: "info",
+        keepSystemBackups: 7,
+        nodeName: null,
+        otlpEndpoint: null,
+        hasOtlpHeaders: false,
+        gatewayCpuMillis: 2000,
+        gatewayMemoryMib: 1024,
+        pendingRestart: [],
+        revision: 1,
+      });
+      // The test node runs without launch.json, so it says why it cannot restart.
+      assert.isFalse(defaults.restart.supported);
+      assert.include(defaults.restart.unsupportedReason ?? "", "cannot restart itself");
+
+      const saved = yield* update({
+        revision: 1,
+        logLevel: "debug",
+        nodeName: "eu-1",
+        otlpEndpoint: "https://otel.example:4318",
+        otlpHeaders: `Authorization=Bearer ${secret}`,
+        gatewayMemoryMib: 2048,
+      }).pipe(bodyAs(System.NodeSettings));
+      assert.deepInclude(saved, {
+        logLevel: "debug",
+        nodeName: "eu-1",
+        otlpEndpoint: "https://otel.example:4318",
+        hasOtlpHeaders: true,
+        gatewayMemoryMib: 2048,
+        revision: 2,
+      });
+      assert.deepStrictEqual(saved.pendingRestart, [
+        "otlpEndpoint",
+        "otlpHeaders",
+        "gatewayMemoryMib",
+      ]);
+      const again = yield* send.get("/v1/system/settings", cookie);
+      const againText = yield* encodeJson(again.json);
+      assert.notInclude(againText, secret);
+
+      // Leaving the headers out keeps them; null removes them.
+      const kept = yield* update({ revision: 2, keepSystemBackups: 30 }).pipe(
+        bodyAs(System.NodeSettings),
+      );
+      assert.isTrue(kept.hasOtlpHeaders);
+      const stale = yield* refused(update({ revision: 2, logLevel: "warn" }), 409);
+      assert.strictEqual(stale.code, "stale_revision");
+
+      for (const [json, pointer] of [
+        [{ otlpHeaders: secret }, "/otlpHeaders"],
+        [{ otlpEndpoint: `https://user:${secret}@otel.example` }, "/otlpEndpoint"],
+        [{ nodeName: "" }, "/nodeName"],
+      ] as const) {
+        const sent = yield* update({ revision: 3, ...json });
+        const problem = yield* refused(Effect.succeed(sent), 422);
+        assert.strictEqual(problem.code, "invalid_node_settings");
+        assert.deepInclude(sent.json, { pointer });
+        const sentText = yield* encodeJson(sent.json);
+        assert.notInclude(sentText, secret);
+      }
+      for (const out of [
+        { gatewayCpuMillis: 99 },
+        { gatewayMemoryMib: 65_537 },
+        { keepSystemBackups: 0 },
+        { logLevel: "loud" },
+      ]) {
+        yield* answersProblem(update({ revision: 3, ...out }), 400);
+      }
+
+      const removed = yield* update({ revision: 3, otlpHeaders: null }).pipe(
+        bodyAs(System.NodeSettings),
+      );
+      assert.isFalse(removed.hasOtlpHeaders);
+      assert.deepStrictEqual(removed.pendingRestart, ["otlpEndpoint", "gatewayMemoryMib"]);
+
+      const history = yield* send.get("/v1/history?scope=node&limit=20", cookie);
+      const changes = yield* encodeJson(history.json);
+      assert.include(changes, "system.settings.changed");
+      assert.include(changes, "otlpHeaders");
+      assert.notInclude(changes, secret);
+      assert.notInclude(changes, "otel.example");
+
+      yield* refused(send.post("/v1/system/restart", cookie), 409);
+
+      yield* createBob(send, cookie);
+      const bob = yield* signIn(send, "bob");
+      yield* answersProblem(send.get("/v1/system/settings", bob), 403);
+      yield* answersProblem(update({ revision: 4, logLevel: "trace" }, bob), 403);
+      yield* answersProblem(send.post("/v1/system/restart", bob), 403);
+    }),
+  );
+  it.effect(
+    "takes no change and starts no operation while a restart or update settles, as a rollback would undo them",
+    () =>
+      TestLifecycle.world(() =>
+        Effect.gen(function* () {
+          const data = "/srv/alloco/settling";
+          const { send, connect } = yield* harnessOf(
+            routes,
+            TestSystem.layer({ update: { dataDir: data } }),
+          );
+          const cookie = yield* signIn(send);
+          const { unit } = yield* elsewhere(send, cookie);
+          const recordAt = (stage: UpdateRecord.Stage | "unreadable", kind?: "restart") =>
+            TestSystem.recordUpdate(data, stage, kind);
+          const change = () =>
+            send.patch("/v1/system/settings", cookie, { revision: 1, logLevel: "debug" });
+          const settling = (sent: Sent, what: string) => {
+            assert.strictEqual(sent.status, 503);
+            assert.strictEqual(sent.headers["retry-after"], "5");
+            assert.deepInclude(sent.json, {
+              type: "https://alloco.dev/problems/unavailable",
+              service: "node",
+              detail: `alloco is finishing ${what}; try again in a moment.`,
+            });
+          };
+
+          yield* recordAt("running", "restart");
+          const changed = yield* change();
+          settling(changed, "a restart");
+          const project = yield* send.post("/v1/projects", cookie, { name: "late" });
+          settling(project, "a restart");
+          // Signing out revokes a session a rollback would bring back, and a bootstrap makes one.
+          const out = yield* send.post("/v1/auth/logout", cookie);
+          settling(out, "a restart");
+          const bootstrap = yield* send("/v1/auth/bootstrap", {
+            method: "POST",
+            json: {
+              token: "abc",
+              username: "carol",
+              password: PASSWORD,
+              organisationName: "carol",
+              budget: ADMIN.budget,
+            },
+          });
+          settling(bootstrap, "a restart");
+          // A console takes commands and a forward files its session: neither upgrades.
+          const console = yield* connect(`/v1/units/${unit.id}/console`, { cookie });
+          assert.isUndefined(console.client);
+          if (console.sent !== undefined) settling(console.sent, "a restart");
+          const forward = yield* connect(
+            `/v1/units/${unit.id}/ports/6567/forward?session=cli-run-1`,
+            {
+              cookie,
+            },
+          );
+          assert.isUndefined(forward.client);
+          if (forward.sent !== undefined) settling(forward.sent, "a restart");
+          // Signing in still works, and a second restart says what runs.
+          yield* signIn(send);
+          const again = yield* send.post("/v1/system/restart", cookie);
+          assert.notStrictEqual(again.status, 503);
+          // Reads, health and readiness still answer.
+          const read = yield* send.get("/v1/system/settings", cookie);
+          assert.strictEqual(read.status, 200);
+          const status = yield* send.get("/v1/system/update", cookie);
+          assert.strictEqual(status.status, 200);
+          const health = yield* send.get("/v1/healthz", cookie);
+          assert.strictEqual(health.status, 200);
+
+          // The previous node a rollback starts again waits too, until the record is final.
+          yield* recordAt("awaiting_previous");
+          const previous = yield* change();
+          settling(previous, "an update");
+          // A record no one can read could be either: say how to recover, not to wait.
+          yield* recordAt("unreadable");
+          const unreadable = yield* change();
+          assert.strictEqual(unreadable.status, 503);
+          assert.deepInclude(unreadable.json, {
+            type: "https://alloco.dev/problems/unavailable",
+            detail:
+              "alloco cannot tell whether an update or restart is still settling. update.json is unreadable: run `alloco update status` on the host.",
+          });
+
+          yield* recordAt("done", "restart");
+          const saved = yield* change();
+          assert.strictEqual(saved.status, 200);
+        }),
+      ),
   );
   describe("people", () => {
     it.effect(

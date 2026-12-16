@@ -36,6 +36,14 @@ const STAGES: Readonly<
   rolled_back: { label: "Rolled back", tone: "danger" },
 };
 
+const RESTARTS: typeof STAGES = {
+  running: { label: "Restarting", tone: "info" },
+  rolling_back: { label: "Rolling back", tone: "warning" },
+  awaiting_previous: { label: "Restoring previous", tone: "warning" },
+  done: { label: "Restarted", tone: "success" },
+  rolled_back: { label: "Restart rolled back", tone: "danger" },
+};
+
 type NoticeTone = "muted" | "info" | "success" | "warning" | "danger";
 
 const NOTICE_ICONS: Readonly<Record<NoticeTone, IconName>> = {
@@ -46,7 +54,7 @@ const NOTICE_ICONS: Readonly<Record<NoticeTone, IconName>> = {
   danger: "error",
 };
 
-function Notice({
+export function Notice({
   tone,
   children,
   busy = false,
@@ -99,7 +107,9 @@ function LastUpdate({ status }: { readonly status: Status }) {
   if (record === null) return <span className="text-muted-foreground">None yet</span>;
   const stage = status.needsRecovery
     ? ({ tone: "warning", label: "Interrupted" } as const)
-    : STAGES[record.stage];
+    : record.kind === "restart"
+      ? RESTARTS[record.stage]
+      : STAGES[record.stage];
   return (
     <span className="flex flex-wrap items-center gap-1.5">
       <Badge tone={stage.tone}>{stage.label}</Badge>
@@ -112,20 +122,30 @@ function LastUpdate({ status }: { readonly status: Status }) {
 }
 
 function Recovery({ record }: { readonly record: Status["record"] }) {
+  const what = record?.kind === "restart" ? "restart" : "update";
   return (
     <Notice tone="warning">
       <p>
-        The update was interrupted. Scheduled backups are paused until it finishes or rolls back.
+        The {what} was interrupted. Scheduled backups are paused until it finishes or rolls back.
       </p>
       <p className="mt-1">
-        {record?.stage === "running" ? (
+        {record?.stage !== "running" ? (
+          what === "restart" ? (
+            "Resume to finish restoring alloco as it ran before the restart."
+          ) : (
+            "Resume to finish restoring the previous release."
+          )
+        ) : record.kind === "restart" ? (
+          <>
+            If the restarted node fails its health check on resume, alloco restores the database as
+            it was before the restart. Changes made since the restart began may be lost.
+          </>
+        ) : (
           <>
             If <span className="font-mono">{record.targetVersion}</span> fails its health check on
             resume, alloco restores the previous release and database. Changes made since the update
             began may be lost.
           </>
-        ) : (
-          "Resume to finish restoring the previous release."
         )}
       </p>
       <p className="mt-1">
@@ -276,7 +296,7 @@ function Body({
         <Detail label="Latest release">
           <LatestRelease status={status} />
         </Detail>
-        <Detail label="Last update">
+        <Detail label="Last update or restart">
           <LastUpdate status={status} />
         </Detail>
       </dl>

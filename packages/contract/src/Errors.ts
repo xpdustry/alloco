@@ -107,6 +107,7 @@ export const ValidationCode = Schema.Literals([
   "invalid_domain",
   "invalid_integration",
   "invalid_limits",
+  "invalid_node_settings",
   "invalid_recipe",
   "invalid_share",
   "invalid_token_grants",
@@ -243,10 +244,10 @@ export class Unavailable extends HttpApiError.Problem<Unavailable>()(
     title: "Service unavailable",
   },
   {
-    service: Schema.Literals(["gateway", "backup_store", "updater"]),
+    service: Schema.Literals(["gateway", "backup_store", "updater", "node"]),
     detail: Schema.String.pipe(Schema.optionalKey).annotate({
       description:
-        "Why the service refused, when alloco knows: a system backup's failure, or what stopped an update check or start.",
+        "Why the service refused, when alloco knows: a system backup's failure, or what stopped an update check or start. `node`: alloco is finishing a restart or update, which may still roll back, so it takes no changes until it settles; retry after `Retry-After` seconds.",
     }),
   },
 ) {}

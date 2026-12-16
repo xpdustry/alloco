@@ -6,21 +6,28 @@ import * as Schema from "effect/Schema";
 
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as FakeSelfContainers from "#engine/FakeSelfContainers.ts";
+import { ContainerId } from "#engine/Objects.ts";
+import { ImageId } from "#engine/SelfContainers.ts";
 import { FakeHostControl } from "#host/FakeHost.ts";
+import { Host } from "#host/Host.ts";
 import * as LogFile from "#host/LogFile.ts";
 import { reserveOf } from "#storage/DiskRoom.ts";
 import { WriteDb } from "#store/WriteDb.ts";
 
 import type * as Manifest from "./Manifest.ts";
 import * as NodeBuild from "./NodeBuild.ts";
+import * as NodeSettings from "./NodeSettings.ts";
 import * as SelfUpdate from "./SelfUpdate.ts";
 import * as SystemLayer from "./SystemLayer.ts";
+import * as UpdateRecord from "./UpdateRecord.ts";
 
 export interface Options extends SystemLayer.Options {
   readonly build?: NodeBuild.Options;
   readonly update?: SelfUpdate.Options;
   /** The release feed; by default it answers `RELEASE`. */
   readonly releases?: Layer.Layer<HttpClient.HttpClient>;
+  /** What launch.json held when the node settings were first opened. */
+  readonly settings?: NodeSettings.Options;
 }
 
 const noHttp = Layer.succeed(
@@ -80,9 +87,10 @@ export const RELEASE = {
 
 /** Also exposes `FakeSelfContainersControl`, the node's own Docker the updater would start in. */
 export const layer = (options: Options = {}) =>
-  Layer.merge(
+  Layer.mergeAll(
     SystemLayer.layer(options).pipe(Layer.provide(BackupStore.layer.pipe(Layer.provide(noHttp)))),
     SelfUpdate.layer(options.update).pipe(Layer.provide(options.releases ?? releaseFeed(RELEASE))),
+    options.settings === undefined ? NodeSettings.defaults : NodeSettings.layer(options.settings),
   ).pipe(
     Layer.provideMerge(FakeSelfContainers.layer),
     Layer.provideMerge(NodeBuild.layer(options.build)),
@@ -95,3 +103,38 @@ export const keptLog = (dataDir: string, lines: ReadonlyArray<string>) =>
     for (const line of lines) writer.write(line, 0);
     return dir;
   });
+
+const SAME_IMAGE = ImageId.make(`sha256:${"0".repeat(64)}`);
+
+/** `dataDir`'s `update.json`: an update or restart at `stage`, or, given `"unreadable"`, garbage. */
+export const recordUpdate = Effect.fn("TestSystem.recordUpdate")(function* (
+  dataDir: string,
+  at: UpdateRecord.Stage | "unreadable",
+  kind: "update" | "restart" = "update",
+) {
+  const host = yield* FakeHostControl;
+  const files = yield* Host;
+  yield* host.addDirectory(dataDir);
+  if (at === "unreadable") {
+    return yield* host.addFile(`${dataDir}/update.json`, new TextEncoder().encode("{"));
+  }
+  yield* UpdateRecord.write(dataDir, {
+    updateId: "u-test",
+    kind,
+    stage: at,
+    from: {
+      containerId: ContainerId.make("node"),
+      name: "alloco",
+      image: "ghcr.io/xpdustry/alloco:1",
+      imageId: SAME_IMAGE,
+      digest: null,
+    },
+    to: { image: "ghcr.io/xpdustry/alloco:1", version: "1.0.0", digest: "sha256:1" },
+    imageId: SAME_IMAGE,
+    settingsFile: "/data/launch.json",
+    backup: null,
+    failure: null,
+    startedAt: 1,
+    updatedAt: 1,
+  }).pipe(Effect.provideService(Host, files));
+});

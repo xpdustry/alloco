@@ -7,7 +7,6 @@
 import { FileMode, Ownership, type System } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
-import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
@@ -19,7 +18,6 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
-import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -42,8 +40,30 @@ import { GatewayRuntimeFailed } from "./Errors.ts";
 import * as Identity from "./Identity.ts";
 import * as Limits from "./Limits.ts";
 
+interface Observation {
+  readonly container: System.GatewayContainer;
+  readonly current: boolean;
+  readonly sync: Effect.Success<CaddySync["Service"]["status"]>;
+}
+
 interface Shape {
   readonly status: Effect.Effect<System.GatewayContainer>;
+  /**
+   * Whether the gateway running is the one this node's spec describes, its limits included: false
+   * while an older one still serves, before or after a replacement that has not finished.
+   */
+  readonly current: Effect.Effect<boolean>;
+  /**
+   * One consistent observation of the gateway container, whether it runs to this node's spec, and
+   * its sync state after accounting for any container replacement or restart.
+   */
+  readonly observe: Effect.Effect<Observation>;
+  /**
+   * Whether the gateway runs to this node's spec and Caddy was seen running a config of this node
+   * since that container last started: one replaced or restarted since counts only once read.
+   * Docker's `restarting` is not running.
+   */
+  readonly serving: Effect.Effect<boolean>;
   /** Creates, replaces, or starts the gateway container to match this node's spec; rearms held restarts, restarting a gateway they were held on. The config push that follows is the caller's. */
   readonly ensureRunning: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
   /** Stops the gateway container and disables automatic healing until `ensureRunning` is called. */
@@ -82,16 +102,14 @@ export const DEFAULT_RESOURCES: Resources = {
   memoryBytes: Limits.MEMORY_MIB.fallback * MiB,
 };
 
-const bounded = ({ variable, minimum, maximum, fallback }: Limits.Limit) =>
-  Config.schema(Schema.Int.check(Schema.isBetween({ minimum, maximum })), variable).pipe(
-    Config.withDefault(fallback),
-  );
-
-/** Reads `ALLOCO_GATEWAY_CPU_MILLIS` and `ALLOCO_GATEWAY_MEMORY_MIB`, refusing values Caddy cannot run in. */
-export const resourcesConfig: Config.Config<Resources> = Config.all({
-  cpuMillis: bounded(Limits.CPU_MILLIS),
-  memoryMib: bounded(Limits.MEMORY_MIB),
-}).pipe(Config.map(({ cpuMillis, memoryMib }) => ({ cpuMillis, memoryBytes: memoryMib * MiB })));
+/** The container's limits from the node settings' `gatewayCpuMillis` and `gatewayMemoryMib`. */
+export const resourcesOf = (limits: {
+  readonly gatewayCpuMillis: number;
+  readonly gatewayMemoryMib: number;
+}): Resources => ({
+  cpuMillis: limits.gatewayCpuMillis,
+  memoryBytes: limits.gatewayMemoryMib * MiB,
+});
 
 const GATEWAY = { [Label.kind]: "gateway" } as const;
 const ROOT_UID = Ownership.containerUid(0);
@@ -225,11 +243,35 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       ),
     ),
   );
-  const current = Effect.map(own, Arr.head);
+  const current = Effect.map(own, (all) =>
+    Arr.head(
+      Arr.sort(
+        all,
+        Order.mapInput(Order.Number, (found: ContainerSummary) =>
+          found.labels[Label.spec] === specLabel ? (found.state === "running" ? 0 : 1) : 2,
+        ),
+      ),
+    ),
+  );
 
-  const describe = Effect.fn("CaddyContainer.describe")(function* (id: ContainerId) {
+  /**
+   * The running container Caddy's config was last read under, as `id@startedAt`; `null` before
+   * alloco has observed one or once it starts one. Any unseen instance voids earlier reads.
+   */
+  const instance = yield* Ref.make<string | null>(null);
+  const forgetGateway = Ref.set(instance, null).pipe(Effect.andThen(caddySync.forget));
+  const noteInstance = (id: ContainerId, startedAt: string | null) => {
+    const seen = `${id}@${startedAt ?? ""}`;
+    return Ref.getAndSet(instance, seen).pipe(
+      Effect.flatMap((before) => (before !== seen ? caddySync.forget : Effect.void)),
+      Effect.as(seen),
+    );
+  };
+
+  const inspectDetail = Effect.fn("CaddyContainer.inspectDetail")(function* (id: ContainerId) {
     const inspected = yield* engine.inspectContainer(id);
     const state = inspectedStateOf(inspected.state);
+    const seen = state === "running" ? yield* noteInstance(id, inspected.state.startedAt) : null;
     const container: System.GatewayContainer = {
       state,
       image: inspected.image,
@@ -240,8 +282,14 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       lastRestart: yield* Ref.get(lastRestart),
       restartsHeldSince: yield* heldSince,
     };
-    return container;
+    return {
+      container,
+      current: state === "running" && inspected.labels[Label.spec] === specLabel,
+      seen,
+    };
   });
+
+  const describe = (id: ContainerId) => Effect.map(inspectDetail(id), ({ container }) => container);
 
   const absent = (state: "missing" | "engine_offline") =>
     Effect.zipWith(Ref.get(lastRestart), heldSince, (restart, held): System.GatewayContainer => ({
@@ -296,9 +344,10 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
 
   const startAndPush = (id: ContainerId) =>
     ensureDirectories.pipe(
+      Effect.andThen(forgetGateway),
       Effect.andThen(engine.startContainer(id)),
-      Effect.andThen(caddySync.resync),
       Effect.andThen(describe(id)),
+      Effect.tap(() => caddySync.resync),
     );
 
   const create = Effect.gen(function* () {
@@ -350,13 +399,11 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     const state = stateOf(existing);
     if (state === "running") return yield* describe(existing.id);
     if (state !== "paused") return yield* startAndPush(existing.id);
-    return yield* engine
-      .unpauseContainer(existing.id)
-      .pipe(
-        Effect.andThen(logger.emit("gateway.container.unpaused", {})),
-        Effect.andThen(caddySync.resync),
-        Effect.andThen(describe(existing.id)),
-      );
+    return yield* engine.unpauseContainer(existing.id).pipe(
+      Effect.andThen(logger.emit("gateway.container.unpaused", {})),
+      Effect.andThen(describe(existing.id)),
+      Effect.tap(() => caddySync.resync),
+    );
   });
 
   const locked = <A, R>(effect: Effect.Effect<A, EngineFailure | GatewayRuntimeFailed, R>) =>
@@ -389,9 +436,11 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       { inRow: current.inRow + 1, heldSince: null },
     ]);
     yield* logger.emit("gateway.admin.unresponsive", { since, restart }, "warn");
+    yield* forgetGateway;
     yield* engine.stopContainer(id, { timeoutSeconds: STOP_SECONDS });
     yield* ensureDirectories;
     yield* engine.startContainer(id);
+    yield* describe(id);
   });
 
   /**
@@ -547,19 +596,83 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     yield* Effect.forkScoped(recheck);
   });
 
-  return CaddyContainer.of({ status, ensureRunning, stop, keepRunning });
+  // Docker's `restarting` is not running here, though `stateOf` leaves it to Docker's restart.
+  const runsToSpec: Shape["current"] = own.pipe(
+    Effect.map((all) =>
+      all.some((found) => found.labels[Label.spec] === specLabel && found.state === "running"),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
+  const observe: Shape["observe"] = Effect.gen(function* () {
+    const looked = yield* current.pipe(
+      Effect.flatMap((found) =>
+        found._tag === "None"
+          ? Effect.map(absent("missing"), (container) => ({
+              container,
+              current: false,
+              seen: null,
+            }))
+          : inspectDetail(found.value.id),
+      ),
+      Effect.catch((error) =>
+        Effect.map(
+          absent(error._tag === "EngineOffline" ? "engine_offline" : "missing"),
+          (container) => ({
+            container,
+            current: false,
+            seen: null,
+          }),
+        ),
+      ),
+    );
+    const sync = yield* caddySync.status;
+    if (looked.seen !== null && (yield* Ref.get(instance)) !== looked.seen) {
+      return {
+        container: looked.container,
+        current: false,
+        sync: { ...sync, appliedRevision: null },
+      };
+    }
+    return { container: looked.container, current: looked.current, sync };
+  });
+
+  const serving: Shape["serving"] = Effect.map(
+    observe,
+    ({ container, current: runsCurrent, sync }) =>
+      runsCurrent && container.state === "running" && sync.appliedRevision !== null,
+  );
+
+  return CaddyContainer.of({
+    status,
+    current: runsToSpec,
+    observe,
+    serving,
+    ensureRunning,
+    stop,
+    keepRunning,
+  });
 });
 
 /** Returns a no-op `unmanaged` service when `options` is undefined. */
 export const layer = (options: Options | undefined) =>
   options === undefined
-    ? Layer.succeed(
+    ? Layer.effect(
         CaddyContainer,
-        CaddyContainer.of({
-          status: Effect.succeed(unmanaged),
-          ensureRunning: Effect.succeed(unmanaged),
-          stop: Effect.succeed(unmanaged),
-          keepRunning: Effect.void,
-        }),
+        Effect.map(CaddySync, (caddySync) =>
+          CaddyContainer.of({
+            status: Effect.succeed(unmanaged),
+            current: Effect.succeed(true),
+            observe: Effect.map(caddySync.status, (sync) => ({
+              container: unmanaged,
+              current: true,
+              sync,
+            })),
+            serving: Effect.succeed(true),
+            ensureRunning: Effect.succeed(unmanaged),
+            stop: Effect.succeed(unmanaged),
+            keepRunning: Effect.void,
+          }),
+        ),
       )
     : Layer.effect(CaddyContainer, make(options));

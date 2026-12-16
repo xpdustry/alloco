@@ -15,6 +15,7 @@ const record = (
   updateId = "u1",
 ): Schemas["SystemUpdateRecord"] => ({
   updateId,
+  kind: "update",
   stage,
   targetVersion: "1.1.0",
   failure: stage === "rolled_back" ? "1.1.0 failed to start: it never answered" : null,

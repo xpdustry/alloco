@@ -5,7 +5,6 @@ import * as Result from "effect/Result";
 
 import * as AddressPool from "#catalog/AddressPool.ts";
 import * as Crypto from "#crypto/Crypto.ts";
-import * as GatewayLimits from "#gateway/Limits.ts";
 import { HOST_SUBORDINATE_IDS } from "#host/NodeInspection.ts";
 
 import type * as UpdateRecord from "./UpdateRecord.ts";
@@ -36,8 +35,6 @@ export interface Values {
   readonly addressPool: string;
   readonly usernsOffset: string | undefined;
   readonly logDir: string | undefined;
-  readonly gatewayCpuMillis: string | undefined;
-  readonly gatewayMemoryMib: string | undefined;
 }
 
 const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
@@ -126,20 +123,7 @@ export const problemsOf = (values: Values): ReadonlyArray<string> => [
   ...(values.usernsOffset === undefined || isUsernsOffset(values.usernsOffset)
     ? []
     : [`--userns-offset is not a subordinate id whose range fits 32 bits: ${values.usernsOffset}`]),
-  ...limitProblems("--gateway-cpu-millis", GATEWAY_LIMITS.cpuMillis, values.gatewayCpuMillis),
-  ...limitProblems("--gateway-memory-mib", GATEWAY_LIMITS.memoryMib, values.gatewayMemoryMib),
 ];
-
-/** The gateway limits `alloco install` takes, with the bounds boot enforces. */
-export const GATEWAY_LIMITS = {
-  cpuMillis: GatewayLimits.CPU_MILLIS,
-  memoryMib: GatewayLimits.MEMORY_MIB,
-} as const;
-
-const limitProblems = (flag: string, limit: GatewayLimits.Limit, value: string | undefined) =>
-  value === undefined || GatewayLimits.allows(limit, value)
-    ? []
-    : [`${flag} is not a whole number from ${limit.minimum} to ${limit.maximum}: ${value}`];
 
 export const isUsernsOffset = (text: string) =>
   /^\d+$/u.test(text) && Ownership.isUsernsOffset(Number(text));
@@ -202,8 +186,6 @@ export interface Node {
   readonly s3LoopbackOrigins: string;
   readonly addressPool: string;
   readonly usernsOffset: string | undefined;
-  readonly gatewayCpuMillis: string | undefined;
-  readonly gatewayMemoryMib: string | undefined;
   /** Which of the host's `/etc/subuid` and `/etc/subgid` exist, for Node › Health to read. */
   readonly subordinateIds: { readonly uid: boolean; readonly gid: boolean };
 }
@@ -218,8 +200,9 @@ const definedOf = (env: Readonly<Record<string, string | undefined>>) =>
 /**
  * Builds `launch.json` from the installer's flags. Every env name set here, given or not, is the
  * installer's; any other name in `kept` (the current `launch.json`'s env) is the operator's and
- * stays as it is. The address pool and the gateway's limits also stay as `kept` has them when no
- * flag names them: a reinstall that dropped the pool would move new projects to another subnet.
+ * stays as it is. The address pool also stays as `kept` has it when no flag names one: a reinstall
+ * that dropped it would move new projects to another subnet. Settings that moved into the app,
+ * such as the gateway's limits, are no longer the installer's: the node imported them once.
  */
 export const launchSettingsOf = (
   node: Node,
@@ -243,10 +226,6 @@ export const launchSettingsOf = (
     ALLOCO_S3_LOOPBACK_ORIGINS: node.s3LoopbackOrigins,
     ALLOCO_ADDRESS_POOL: node.addressPool || kept["ALLOCO_ADDRESS_POOL"],
     ALLOCO_USERNS_OFFSET: node.usernsOffset,
-    [GATEWAY_LIMITS.cpuMillis.variable]:
-      node.gatewayCpuMillis ?? kept[GATEWAY_LIMITS.cpuMillis.variable],
-    [GATEWAY_LIMITS.memoryMib.variable]:
-      node.gatewayMemoryMib ?? kept[GATEWAY_LIMITS.memoryMib.variable],
   };
   const operator = Object.entries(kept).filter(([name]) => !Object.hasOwn(owned, name));
   return {

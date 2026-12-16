@@ -13,6 +13,7 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import { dockerHub } from "./DockerHub.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
+import { restart, settings } from "./NodeSettings.ts";
 import * as Render from "./Render.ts";
 import { starts } from "./Starts.ts";
 
@@ -281,7 +282,9 @@ const backups = Command.make("backups").pipe(
 const recordLine = (record: System.SystemUpdateRecord) =>
   Arr.join(
     [
-      `${record.updateId}: ${record.stage.replace("_", " ")} to ${record.targetVersion} at ${Render.when(record.updatedAt)}`,
+      record.kind === "restart"
+        ? `${record.updateId}: restart ${record.stage.replace("_", " ")} at ${Render.when(record.updatedAt)}`
+        : `${record.updateId}: ${record.stage.replace("_", " ")} to ${record.targetVersion} at ${Render.when(record.updatedAt)}`,
       ...(record.failure === null ? [] : [record.failure]),
     ],
     ", ",
@@ -306,7 +309,7 @@ const showUpdate = Render.answer(System.SystemUpdateStatus, (status) =>
           ] as const,
         ]
       : []),
-    ["last update", status.record === null ? "-" : recordLine(status.record)],
+    ["last update or restart", status.record === null ? "-" : recordLine(status.record)],
     [
       "latest release",
       status.available === null
@@ -331,7 +334,9 @@ const showStarted = Render.answer(System.SystemUpdateStarted, (started) =>
 const updateStatus = Command.make("status", {}, () =>
   Calls.read((api) => api.system.getSystemUpdate(), showUpdate),
 ).pipe(
-  Command.withDescription("Show the running version, the last update, and the latest release"),
+  Command.withDescription(
+    "Show the running version, the last update or restart, and the latest release",
+  ),
 );
 
 const updateCheck = Command.make("check", {}, () =>
@@ -425,10 +430,14 @@ const systemNode = Command.make("node", {}, () =>
 ).pipe(Command.withDescription("Show the node's name and the public addresses ports publish on"));
 
 export const system = Command.make("system").pipe(
-  Command.withDescription("Inspect the node, its logs, database backups, and updates"),
+  Command.withDescription(
+    "Inspect the node, its settings, logs, database backups, updates and restarts",
+  ),
   Command.withSubcommands([
     systemStatus,
     systemNode,
+    settings,
+    restart,
     systemLogs,
     starts,
     dockerHub,

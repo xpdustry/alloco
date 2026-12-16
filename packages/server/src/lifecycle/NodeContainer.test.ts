@@ -70,6 +70,40 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
       }),
     );
 
+    it.effect("says a restart is a restart, the release unchanged", () =>
+      Effect.gen(function* () {
+        const rolled = yield* checked({
+          container: Effect.succeedSome({ name: "alloco", restartPolicy: "always" }),
+          lastUpdate: Effect.succeedSome({
+            kind: "restart",
+            stage: "rolled_back",
+            version: "0.0.1",
+            failure: "check: The restarted node failed to start",
+            at,
+          }),
+        });
+        assert.deepInclude(rolled.update, {
+          title: "Last update or restart",
+          status: "report",
+          found:
+            "The restart rolled back at 2026-12-04T05:00:00.000Z: check: The restarted node failed to start",
+        });
+        assert.notInclude(rolled.update?.found, "0.0.1");
+        assert.notInclude(rolled.update?.effect, "release");
+        const running = yield* checked({
+          container: Effect.succeedSome({ name: "alloco", restartPolicy: "always" }),
+          lastUpdate: Effect.succeedSome({
+            kind: "restart",
+            stage: "running",
+            version: "0.0.1",
+            failure: null,
+            at,
+          }),
+        });
+        assert.include(running.update?.effect, "until the restart finishes or rolls back");
+      }),
+    );
+
     it.effect("says when Docker did not answer, and judges nothing outside a container", () =>
       Effect.gen(function* () {
         const unknown = yield* checked({

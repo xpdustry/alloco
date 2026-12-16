@@ -20,7 +20,6 @@ import { HttpRouter } from "effect/http";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
-import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
@@ -47,6 +46,7 @@ import * as DockerBridges from "#host/DockerBridges.ts";
 import { Host } from "#host/Host.ts";
 import * as HostLayer from "#host/Host.ts";
 import * as LogFile from "#host/LogFile.ts";
+import * as LiveLevel from "#observability/LiveLevel.ts";
 import * as Logger from "#observability/Logger.ts";
 import * as Telemetry from "#observability/Telemetry.ts";
 import * as Commit from "#store/Commit.ts";
@@ -58,6 +58,7 @@ import * as Secrets from "#store/Secrets.ts";
 import * as WriteDb from "#store/WriteDb.ts";
 import * as BootGuard from "#system/BootGuard.ts";
 import * as IdGuard from "#system/IdGuard.ts";
+import * as NodeSettings from "#system/NodeSettings.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
 import * as WorkerRunner from "#worker/WorkerRunner.ts";
 
@@ -139,7 +140,6 @@ const Node = Config.all({
   builderImage: Config.option(Config.NonEmptyString("ALLOCO_BUILDER_IMAGE")),
   workerImage: Config.NonEmptyString("ALLOCO_IMAGE"),
   systemBackupsDir: Config.option(Config.NonEmptyString("ALLOCO_SYSTEM_BACKUPS_DIR")),
-  keepSystemBackups: Config.Int("ALLOCO_SYSTEM_BACKUPS_KEEP").pipe(Config.withDefault(7)),
   updateId: Config.option(Config.NonEmptyString("ALLOCO_UPDATE_ID")),
   nodeContainer: Config.option(Config.NonEmptyString("ALLOCO_NODE_CONTAINER")),
   imageDigest: Config.option(Config.NonEmptyString("ALLOCO_IMAGE_DIGEST")),
@@ -151,7 +151,6 @@ const Node = Config.all({
 });
 
 const GatewayConfig = Config.all({
-  nodeName: Config.NonEmptyString("ALLOCO_NODE_NAME").pipe(Config.withDefault(NodeOS.hostname())),
   nodeAddresses: listed("ALLOCO_NODE_ADDRESSES"),
   panelPort: Port,
   image: Config.option(Config.NonEmptyString("ALLOCO_GATEWAY_IMAGE")),
@@ -168,30 +167,6 @@ const GatewayConfig = Config.all({
 const PublicHttp = Layer.fresh(NodeHttpClient.layerNodeHttp);
 
 const HostLive = HostLayer.layer();
-
-const GatewayLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const gateway = yield* GatewayConfig;
-    const origins = yield* Origins;
-    const dataDir = yield* DataDir;
-    const host = yield* Host;
-    const installation = yield* ReadDb.installationId;
-    const adminSocket = Identity.adminSocketOf(installation);
-    return GatewayLayer.layer({
-      adminSocket,
-      panelPort: gateway.panelPort,
-      panelHostnames: Arr.map(origins, (origin) => origin.hostname),
-      readOverlay: CaddySync.overlayIn(host.readFile, dataDir),
-    }).pipe(
-      Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
-      Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
-      Layer.provideMerge(DnsCheck.layer({ nodeAddresses: gateway.nodeAddresses })),
-      Layer.provideMerge(
-        NodeIdentity.layer({ name: gateway.nodeName, addresses: gateway.nodeAddresses }),
-      ),
-    );
-  }),
-).pipe(Layer.provide(HostLive));
 
 /** Acquires `store.lock` before opening SQLite and validates `/data/update.json` before serving. */
 const Guard = Layer.unwrap(
@@ -236,6 +211,83 @@ const Store = Layer.unwrap(
   Layer.provide(NodePath.layer),
 );
 
+const EngineLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const installation = yield* ReadDb.installationId;
+    const { socketPath } = yield* Node;
+    return Engine.layer({ installation, socketPath });
+  }),
+).pipe(Layer.provide(Store));
+
+/** The ID counter, settled on SQLite, `ids.next`, Docker and the folders before anything mints. */
+const IdsLive = Layer.unwrap(
+  Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
+    IdGuard.layer({
+      dataDir,
+      volumesDir: node.volumesDir,
+      managedDir: node.managedDir,
+      backupsDir: node.backupsDir,
+      consoleDir: `${dataDir}/console`,
+    }),
+  ),
+).pipe(
+  Layer.provide(EngineLive),
+  Layer.provide(Store),
+  Layer.provide(NodeFileSystem.layer),
+  Layer.provide(NodePath.layer),
+);
+
+/** The env the moved node settings were read from: the first boot imports what it holds. */
+const MovedEnv = Config.all(
+  Object.fromEntries(
+    Object.values(NodeSettings.MOVED_ENV).map((name) => [
+      name,
+      Config.option(Config.String(name)).pipe(Config.map(Option.getOrUndefined)),
+    ]),
+  ),
+);
+
+/**
+ * Opens the node settings once the store and the ID counter are: the first boot seals imported
+ * OTLP headers, which mints a secret version. The live ones apply from here on.
+ */
+const SettingsLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const env = yield* MovedEnv;
+    const { updateId } = yield* Node;
+    return NodeSettings.layer({
+      env,
+      hostName: NodeOS.hostname(),
+      previous: Option.exists(updateId, (ticket) => ticket.endsWith(".previous")),
+    });
+  }),
+).pipe(Layer.provide(IdsLive), Layer.provide(Store));
+
+const GatewayLive = Layer.unwrap(
+  Effect.gen(function* () {
+    const gateway = yield* GatewayConfig;
+    const settings = yield* NodeSettings.NodeSettings;
+    const origins = yield* Origins;
+    const dataDir = yield* DataDir;
+    const host = yield* Host;
+    const installation = yield* ReadDb.installationId;
+    const adminSocket = Identity.adminSocketOf(installation);
+    return GatewayLayer.layer({
+      adminSocket,
+      panelPort: gateway.panelPort,
+      panelHostnames: Arr.map(origins, (origin) => origin.hostname),
+      readOverlay: CaddySync.overlayIn(host.readFile, dataDir),
+    }).pipe(
+      Layer.provideMerge(Caddy.layer({ socketPath: adminSocket })),
+      Layer.provideMerge(Cloudflare.layer().pipe(Layer.provide(PublicHttp))),
+      Layer.provideMerge(DnsCheck.layer({ nodeAddresses: gateway.nodeAddresses })),
+      Layer.provideMerge(
+        NodeIdentity.layer({ name: settings.nodeName, addresses: gateway.nodeAddresses }),
+      ),
+    );
+  }),
+).pipe(Layer.provide(HostLive), Layer.provide(SettingsLive));
+
 const Announce = Layer.effectDiscard(
   Effect.gen(function* () {
     const logger = yield* Logger.Logger;
@@ -263,35 +315,14 @@ const Announce = Layer.effectDiscard(
   }),
 );
 
-const EngineLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const installation = yield* ReadDb.installationId;
-    const { socketPath } = yield* Node;
-    return Engine.layer({ installation, socketPath });
-  }),
-).pipe(Layer.provide(Store));
-
-/** The ID counter, settled on SQLite, `ids.next`, Docker and the folders before anything mints. */
-const IdsLive = Layer.unwrap(
-  Effect.map(Config.all({ node: Node, dataDir: DataDir }), ({ node, dataDir }) =>
-    IdGuard.layer({
-      dataDir,
-      volumesDir: node.volumesDir,
-      managedDir: node.managedDir,
-      backupsDir: node.backupsDir,
-      consoleDir: `${dataDir}/console`,
-    }),
-  ),
-).pipe(Layer.provide(EngineLive), Layer.provide(Store));
-
 const Domain = Layer.unwrap(
   Effect.gen(function* () {
-    const { node, dataDir, gateway, gatewayResources } = yield* Config.all({
+    const { node, dataDir, gateway } = yield* Config.all({
       node: Node,
       dataDir: DataDir,
       gateway: GatewayConfig,
-      gatewayResources: CaddyContainer.resourcesConfig,
     });
+    const settings = yield* NodeSettings.NodeSettings;
     const installation = yield* ReadDb.installationId;
     // Projects made under an earlier pool keep their subnets: wall those off from backups too.
     const subnets = yield* ReadDb.ReadDb.use((readDb) => readDb.read(AddressPool.projectSubnets));
@@ -311,7 +342,7 @@ const Domain = Layer.unwrap(
         projectNetworks,
         dockerBridges,
         systemBackupsDir: Option.getOrUndefined(node.systemBackupsDir),
-        keepSystemBackups: node.keepSystemBackups,
+        keepSystemBackups: settings.keepSystemBackups,
         gateway: Option.match(gateway.image, {
           onNone: () => undefined,
           onSome: (image) => ({
@@ -319,7 +350,7 @@ const Domain = Layer.unwrap(
             adminSocket: Identity.adminSocketOf(installation),
             logDir: GatewayConfigRender.LOG_DIR,
             sources: { socketDir: gateway.socketDir, logDir: gateway.logDir },
-            resources: gatewayResources,
+            resources: CaddyContainer.resourcesOf(settings.boot),
           }),
         }),
         dataDir,
@@ -347,7 +378,7 @@ const Domain = Layer.unwrap(
       },
     );
   }),
-).pipe(Layer.provide(Store));
+).pipe(Layer.provide(SettingsLive), Layer.provide(Store));
 
 const Setup = Layer.unwrap(Effect.map(DataDir, (dataDir) => BootstrapCode.layer({ dataDir })));
 
@@ -363,38 +394,37 @@ const NodeSelf = Layer.unwrap(
   ),
 ).pipe(Layer.provide(HostLive));
 
+/** Logs at `info` until the node settings open and set their level, which then changes live. */
 const NodeLog = Layer.unwrap(
-  Effect.map(
-    Config.all({
-      dataDir: DataDir,
-      minimumLevel: Logger.minimumLevelConfig("ALLOCO_LOG_LEVEL"),
-    }),
-    ({ dataDir, minimumLevel }) =>
-      Layer.merge(
-        Logger.keepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write),
-        Layer.succeed(References.MinimumLogLevel, minimumLevel),
-      ),
+  Effect.map(DataDir, (dataDir) =>
+    Logger.liveKeepingLayer(LogFile.writer(`${dataDir}/${LogFile.DIRECTORY}`).write),
   ),
 );
 
+/** Exports to the collector the node settings named when the node booted, if any. */
 const Exporter = Layer.unwrap(
   Effect.gen(function* () {
-    const endpoint = yield* Config.option(Config.URL("ALLOCO_OTLP_ENDPOINT"));
-    if (Option.isNone(endpoint)) return Layer.empty;
-    const headers = yield* Telemetry.headersConfig("ALLOCO_OTLP_HEADERS");
+    const settings = yield* NodeSettings.NodeSettings;
+    const level = yield* LiveLevel.LiveLevel;
+    const endpoint = settings.boot.otlpEndpoint;
+    // Never one that could carry credentials into a URL the exporter appends to and logs.
+    if (endpoint === null || Telemetry.endpointProblem(endpoint) !== undefined) return Layer.empty;
+    const headers = yield* settings.bootHeaders;
     return Telemetry.layer({
-      baseUrl: endpoint.value.href,
+      baseUrl: new URL(endpoint).href,
       headers: Option.getOrUndefined(headers),
       serviceVersion: VERSION,
+      level: level.get,
     }).pipe(Layer.provide(PublicHttp));
   }),
-);
+).pipe(Layer.provide(SettingsLive));
 
 // Mount HTTP routes only after Setup finishes writing (or clearing) bootstrap.code so readiness implies the setup link is available.
 const Main = Layer.mergeAll(Routes.pipe(Layer.provide(Setup)), Announce, Builtins).pipe(
   Layer.provide(Assembly.background),
   Layer.provide(Server),
   Layer.provide(Domain),
+  Layer.provide(SettingsLive),
   Layer.provide(NodeSelf),
   Layer.provide(IdsLive),
   Layer.provide(Store),

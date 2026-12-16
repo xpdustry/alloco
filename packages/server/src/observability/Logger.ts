@@ -9,8 +9,11 @@ import * as EffectLogger from "effect/Logger";
 import type * as LogLevel from "effect/LogLevel";
 import * as Option from "effect/Option";
 import type * as Redacted from "effect/Redacted";
+import * as References from "effect/References";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
+
+import * as LiveLevel from "./LiveLevel.ts";
 
 type FieldValue = string | number | boolean | null | Redacted.Redacted<unknown>;
 type Fields = Readonly<Record<string, FieldValue>>;
@@ -121,5 +124,20 @@ export const keepingLayer = (keep: (line: string, at: number) => void) => {
   const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
   return Layer.merge(service, EffectLogger.layer([json, kept]));
 };
+
+/** `keepingLayer`, at the minimum level `LiveLevel` changes while the node runs. */
+export const liveKeepingLayer = (keep: (line: string, at: number) => void) =>
+  Layer.unwrap(
+    LiveLevel.LiveLevel.use((level) => {
+      const kept = EffectLogger.make((options) => keep(line.log(options), options.date.getTime()));
+      return Effect.succeed(
+        Layer.mergeAll(
+          service,
+          EffectLogger.layer([LiveLevel.gated(json, level.get), LiveLevel.gated(kept, level.get)]),
+          Layer.succeed(References.MinimumLogLevel, "Trace"),
+        ),
+      );
+    }),
+  ).pipe(Layer.provideMerge(LiveLevel.layer));
 
 export const silent = Layer.succeed(Logger, Logger.of({ emit: () => Effect.void }));

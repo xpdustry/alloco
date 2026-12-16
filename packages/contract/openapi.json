@@ -22258,6 +22258,342 @@
         }
       }
     },
+    "/v1/system/restart": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.restartSystem",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The updater runs beside the node in a detached sibling container: it recreates the node from `launch.json` with the same release, waits for it to answer ready, and brings the node back as it ran before if it does not. Follow it with `GET /v1/system/update`, whose `record` then has `kind: restart`.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemRestartStarted"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service unavailable",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnavailableEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/system/settings": {
+      "get": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.getNodeSettings",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How this node runs: its log level, backups kept and name apply live; the OTLP exporter and gateway limits on restart (`pendingRestart` lists those saved but not running yet). Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.updateNodeSettings",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "How this node runs: its log level, backups kept and name apply live; the OTLP exporter and gateway limits on restart (`pendingRestart` lists those saved but not running yet). Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NodeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeSettingsUpdate"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/system/logs": {
       "get": {
         "tags": [
@@ -24920,7 +25256,7 @@
         "properties": {
           "detail": {
             "type": "string",
-            "description": "Why the service refused, when alloco knows: a system backup's failure, or what stopped an update check or start."
+            "description": "Why the service refused, when alloco knows: a system backup's failure, or what stopped an update check or start. `node`: alloco is finishing a restart or update, which may still roll back, so it takes no changes until it settles; retry after `Retry-After` seconds."
           },
           "instance": {
             "type": "string"
@@ -24930,7 +25266,8 @@
             "enum": [
               "gateway",
               "backup_store",
-              "updater"
+              "updater",
+              "node"
             ]
           },
           "type": {
@@ -25014,6 +25351,7 @@
           "invalid_domain",
           "invalid_integration",
           "invalid_limits",
+          "invalid_node_settings",
           "invalid_recipe",
           "invalid_share",
           "invalid_token_grants",
@@ -25794,6 +26132,264 @@
         "additionalProperties": false,
         "description": "One line of alloco's own log, as written: `raw` is the line itself, the rest what could be read from it (`null` where the line says nothing)."
       },
+      "NodeSettings": {
+        "type": "object",
+        "properties": {
+          "logLevel": {
+            "$ref": "#/components/schemas/NodeLogLevel"
+          },
+          "keepSystemBackups": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "How many scheduled `alloco.db` backups to keep; older ones are pruned at the next scheduled backup. Manual ones are kept until deleted. Applies live."
+          },
+          "nodeName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The name the node shows itself by; `null` shows `hostName`, the host's own name. Applies live."
+          },
+          "hostName": {
+            "type": "string",
+            "description": "The host's name: the default `nodeName`."
+          },
+          "otlpEndpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The OTLP/HTTP collector alloco exports traces, metrics and logs to (`/v1/traces`, `/v1/metrics` and `/v1/logs` are appended); `null` exports nothing. Applies on restart."
+          },
+          "hasOtlpHeaders": {
+            "type": "boolean",
+            "description": "Whether headers are stored for the OTLP exports. They are write-only: never returned. Applies on restart."
+          },
+          "gatewayCpuMillis": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 64000,
+            "description": "The gateway container's CPU limit, in thousandths of a CPU. Applies on restart: the gateway is recreated then, dropping traffic for a few seconds."
+          },
+          "gatewayMemoryMib": {
+            "type": "integer",
+            "minimum": 128,
+            "maximum": 65536,
+            "description": "The gateway container's memory limit, in MiB. Applies on restart: the gateway is recreated then, dropping traffic for a few seconds."
+          },
+          "pendingRestart": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NodeRestartSetting"
+            },
+            "description": "Saved settings this node does not run with yet: they apply once it restarts (`POST /v1/system/restart`)."
+          },
+          "restart": {
+            "$ref": "#/components/schemas/NodeRestart"
+          },
+          "host": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "cpuMillis": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "CPUs the host has, in thousandths."
+                  },
+                  "memoryMib": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991,
+                    "description": "Memory the host has, in MiB."
+                  }
+                },
+                "required": [
+                  "cpuMillis",
+                  "memoryMib"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the host has in all, as Docker reports it: the most the gateway's limits can use. `null` while Docker does not answer."
+          },
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          }
+        },
+        "required": [
+          "logLevel",
+          "keepSystemBackups",
+          "nodeName",
+          "hostName",
+          "otlpEndpoint",
+          "hasOtlpHeaders",
+          "gatewayCpuMillis",
+          "gatewayMemoryMib",
+          "pendingRestart",
+          "restart",
+          "host",
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "How this node runs: its log level, backups kept and name apply live; the OTLP exporter and gateway limits on restart (`pendingRestart` lists those saved but not running yet). Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read."
+      },
+      "NodeRestart": {
+        "type": "object",
+        "properties": {
+          "supported": {
+            "type": "boolean"
+          },
+          "unsupportedReason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "supported",
+          "unsupportedReason"
+        ],
+        "additionalProperties": false,
+        "description": "Whether this node can restart itself from the panel, CLI or MCP: only a node installed with install.sh (it has a `launch.json`) can. `unsupportedReason` says why not."
+      },
+      "NodeRestartSetting": {
+        "type": "string",
+        "enum": [
+          "otlpEndpoint",
+          "otlpHeaders",
+          "gatewayCpuMillis",
+          "gatewayMemoryMib"
+        ]
+      },
+      "NodeLogLevel": {
+        "type": "string",
+        "enum": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error",
+          "fatal",
+          "none"
+        ],
+        "description": "The least severe line alloco writes to its log, and exports. Applies live."
+      },
+      "NodeSettingsUpdate": {
+        "type": "object",
+        "properties": {
+          "revision": {
+            "$ref": "#/components/schemas/Revision"
+          },
+          "logLevel": {
+            "$ref": "#/components/schemas/NodeLogLevel_1"
+          },
+          "keepSystemBackups": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "How many scheduled `alloco.db` backups to keep; older ones are pruned at the next scheduled backup. Manual ones are kept until deleted. Applies live."
+          },
+          "nodeName": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Up to 63 characters; `null` goes back to the host's name."
+          },
+          "otlpEndpoint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "An `http://` or `https://` URL without credentials (send those as `otlpHeaders`); `null` stops exporting."
+          },
+          "otlpHeaders": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Comma-separated `Key=Value` pairs sent with every export, such as `Authorization=Bearer …`: sealed when stored, never returned. `null` removes them; leaving it out keeps the stored ones."
+          },
+          "gatewayCpuMillis": {
+            "type": "integer",
+            "minimum": 100,
+            "maximum": 64000,
+            "description": "The gateway container's CPU limit, in thousandths of a CPU. Applies on restart: the gateway is recreated then, dropping traffic for a few seconds."
+          },
+          "gatewayMemoryMib": {
+            "type": "integer",
+            "minimum": 128,
+            "maximum": 65536,
+            "description": "The gateway container's memory limit, in MiB. Applies on restart: the gateway is recreated then, dropping traffic for a few seconds."
+          }
+        },
+        "required": [
+          "revision"
+        ],
+        "additionalProperties": false,
+        "description": "Send the revision you read and only the settings to change; the rest keep their value."
+      },
+      "NodeLogLevel_1": {
+        "type": "string",
+        "enum": [
+          "trace",
+          "debug",
+          "info",
+          "warn",
+          "error",
+          "fatal",
+          "none"
+        ],
+        "description": "The least severe line alloco writes to its log, and exports. `none` writes no line at all."
+      },
+      "SystemRestartStarted": {
+        "type": "object",
+        "properties": {
+          "restartId": {
+            "type": "string"
+          },
+          "containerId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "restartId",
+          "containerId"
+        ],
+        "additionalProperties": false,
+        "description": "The updater runs beside the node in a detached sibling container: it recreates the node from `launch.json` with the same release, waits for it to answer ready, and brings the node back as it ran before if it does not. Follow it with `GET /v1/system/update`, whose `record` then has `kind: restart`."
+      },
       "SystemUpdateStarted": {
         "type": "object",
         "properties": {
@@ -25938,6 +26534,9 @@
           "updateId": {
             "type": "string"
           },
+          "kind": {
+            "$ref": "#/components/schemas/SystemUpdateKind"
+          },
           "stage": {
             "$ref": "#/components/schemas/SystemUpdateStage"
           },
@@ -25960,13 +26559,14 @@
         },
         "required": [
           "updateId",
+          "kind",
           "stage",
           "targetVersion",
           "failure",
           "updatedAt"
         ],
         "additionalProperties": false,
-        "description": "The current or last update, as the updater recorded it."
+        "description": "The current or last update or restart, as the updater recorded it."
       },
       "SystemUpdateStage": {
         "type": "string",
@@ -25978,6 +26578,14 @@
           "rolled_back"
         ],
         "description": "`running`: the new release is being put in place and checked. `rolling_back` and `awaiting_previous`: it failed, and the previous release is coming back. `done` and `rolled_back` are final: the new release, or the previous one, answered ready."
+      },
+      "SystemUpdateKind": {
+        "type": "string",
+        "enum": [
+          "update",
+          "restart"
+        ],
+        "description": "`update`: to another release. `restart`: the same release recreated from `launch.json`, so settings that apply on restart take effect."
       },
       "SystemStatus": {
         "type": "object",

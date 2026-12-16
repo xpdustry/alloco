@@ -52,7 +52,7 @@ const describe = (
   record === null
     ? ["no update recorded"]
     : fields([
-        ["update", record.updateId],
+        [record.kind === "restart" ? "restart" : "update", record.updateId],
         ["stage", record.stage],
         ["means", STAGES[record.stage].means],
         ["next", STAGES[record.stage].next],
@@ -109,6 +109,12 @@ const runFlags = {
     "FILE",
     "Release manifest (manifest.json) instead of --target-* flags",
   ).pipe(Flag.optional),
+  restart: Flag.Boolean("restart").pipe(
+    Flag.withDescription(
+      "Recreate the node with the image it runs (--target-* name it), so settings that apply on restart do; rolls back like an update",
+    ),
+    Flag.withDefault(false),
+  ),
   settingsFile: valued(
     "settings-file",
     "PATH",
@@ -228,12 +234,19 @@ const runUpdate = Effect.fn("UpdateCommand.runUpdate")(function* (
   if (Option.isSome(args.manifest) && target.value !== undefined) {
     return yield* usage("pass either --manifest or the --target-* flags, not both");
   }
+  if (args.restart && target.value === undefined) {
+    return yield* usage(
+      "--restart takes the running image as --target-image, --target-version and --target-digest",
+    );
+  }
   const record = yield* Updater.run({
     dataDir: args.dataDir,
     updateId: Option.getOrUndefined(args.updateId),
     target: Option.isSome(args.manifest)
       ? yield* manifestTarget(args.manifest.value)
-      : target.value,
+      : target.value === undefined
+        ? undefined
+        : { ...target.value, restart: args.restart },
     settingsFile: Option.getOrElse(args.settingsFile, () => `${args.dataDir}/launch.json`),
     deadlineSeconds: Option.getOrUndefined(args.deadlineSeconds),
     container: args.container,

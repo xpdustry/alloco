@@ -10,7 +10,7 @@ import * as Option from "effect/Option";
 
 import { Engine } from "#engine/Engine.ts";
 import { CaddyContainer, MAX_ADMIN_RESTARTS } from "#gateway/CaddyContainer.ts";
-import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
+import { stateOf, type CaddySync } from "#gateway/CaddySync.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 
@@ -127,6 +127,8 @@ export const gatewayVerdict = (
   container: System.GatewayContainer,
   sync: Effect.Success<CaddySync["Service"]["status"]>,
   reader: Reader = "admin",
+  /** The running gateway is the one this node's spec describes, not an older one still serving. */
+  current = true,
 ): ReadinessCheck => {
   const fenced = reader === "admin" ? fencedOf(sync) : "";
   if (container.state === "unmanaged") {
@@ -134,6 +136,14 @@ export const gatewayVerdict = (
   }
   if (container.state !== "running") {
     return { name: "gateway", ready: false, detail: `Gateway container is ${container.state}` };
+  }
+  // An older gateway answers the same admin socket, so it takes the config: it is not this node's.
+  if (!current) {
+    return {
+      name: "gateway",
+      ready: false,
+      detail: "An older gateway container still serves; alloco is replacing it",
+    };
   }
   if (sync.appliedRevision !== null) {
     return { name: "gateway", ready: true, detail: servingFor(reader, sync) };
@@ -169,11 +179,13 @@ export const heldGatewayCheck = (
   ];
 };
 
-/** One look at the gateway's container and sync state, `None` past `CHECK_TIMEOUT`. */
-const gatewaySeen = Effect.zip(
-  Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
-  Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
-).pipe(Effect.timeoutOption(CHECK_TIMEOUT));
+/**
+ * One consistent look at the gateway's container, spec match and sync state, `None` past
+ * `CHECK_TIMEOUT`. Derived from one inspection so a replacement mid-check cannot mix snapshots.
+ */
+const gatewaySeen = Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.observe).pipe(
+  Effect.timeoutOption(CHECK_TIMEOUT),
+);
 
 const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): ReadinessCheck =>
   Option.match(seen, {
@@ -182,7 +194,7 @@ const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): Re
       ready: false,
       detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
     }),
-    onSome: ([container, sync]) => gatewayVerdict(container, sync, reader),
+    onSome: ({ container, sync, current }) => gatewayVerdict(container, sync, reader, current),
   });
 
 const looks = Effect.all([store, engine, gatewaySeen], { concurrency: "unbounded" });
@@ -200,7 +212,7 @@ export const healthChecks = (observedAt: number) =>
     asHealthCheck([seenStore, seenEngine, gatewayOf(seen, "admin")], observedAt),
     ...Option.match(seen, {
       onNone: () => [],
-      onSome: ([container, sync]) => heldGatewayCheck(container, sync, observedAt),
+      onSome: ({ container, sync }) => heldGatewayCheck(container, sync, observedAt),
     }),
   ]);
 

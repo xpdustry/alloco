@@ -886,6 +886,19 @@ export const definitions = [
     description: `Get how alloco paces the starts it makes on its own, after a reboot, a crash or finding a server stopped that should run: \`maxConcurrentStarts\` servers at once, each holding its turn until ready (a start you ask for never waits), and \`readyTimeoutSeconds\`, how long a start may take to become ready unless the server's own readiness says otherwise. Servers waiting for a turn are \`waiting\` in alloco_unit_get. Returns the \`revision\` alloco_system_starts_set takes. ${needsNode("full")}`,
     success: System.RevisedStartSettings,
   }),
+  bare("alloco_system_settings_get", READS, {
+    description: `Get how this node runs, with the \`revision\` alloco_system_settings_set takes. \`logLevel\`, \`keepSystemBackups\` and \`nodeName\` (\`null\`: the host's name, \`hostName\`) apply live. \`otlpEndpoint\`, the OTLP headers (write-only: \`hasOtlpHeaders\` says whether any are stored) and the gateway's \`gatewayCpuMillis\` and \`gatewayMemoryMib\` apply on restart: \`pendingRestart\` lists those saved but not running yet, and \`restart\` whether alloco_system_restart can apply them here. ${needsNode("full")}`,
+    success: System.NodeSettings,
+  }),
+  tool("alloco_system_settings_set", CHANGES, {
+    description: `Change how this node runs: send the \`revision\` from alloco_system_settings_get and only the settings to change. \`otlpHeaders\` is \`Key=Value\` pairs separated by commas, sealed and never returned: leave it out to keep the stored ones, \`null\` removes them. Use only credentials supplied for this task. A refusal names the field (\`pointer\`) but never echoes its value. Settings that apply on restart are listed in \`pendingRestart\` until alloco_system_restart. ${needsNode("full")}`,
+    parameters: Schema.Struct(System.NodeSettingsUpdate.fields),
+    success: changed(System.NodeSettings),
+  }),
+  bare("alloco_system_restart", writes({ destructive: true, idempotent: false }), {
+    description: `Restart the node so \`pendingRestart\` settings apply: an updater container recreates it with the release it runs, waits for it to answer ready, and brings it back as it ran before if it does not. The node and its API go away for up to a minute; recreating the gateway drops traffic for a few seconds; servers keep running. Refused (\`update_unsupported\`) on a node install.sh did not make, and (\`update_in_progress\`) while an update or restart runs. Ask before restarting a node others use. ${needsNode("full")}`,
+    success: changed(System.SystemRestartStarted),
+  }),
   tool("alloco_system_starts_set", CHANGES, {
     description: `Replace how alloco paces its own starts: send both settings (\`maxConcurrentStarts\` 1-64, \`readyTimeoutSeconds\` 5-3600) with the \`revision\` from alloco_system_starts_get. Starts already under way keep their turn. ${needsNode("full")}`,
     parameters: Schema.Struct(System.RevisedStartSettings.fields),

@@ -1,7 +1,7 @@
 /**
  * One-click updates on the fake node (`pnpm serve:fake`): a release feed answering a release one
  * patch ahead, the node's own Docker holding the running node container, and an updater container
- * that records `running`, then `done` a few seconds later, so the panel's Updates card can be
+ * that records `running`, then `done` (or a restart `rolled_back`) a few seconds later, so the panel's Updates card can be
  * driven end to end without Docker or the network.
  */
 import { VERSION } from "@alloco/contract";
@@ -18,6 +18,7 @@ import { ImageId, SelfContainers } from "#engine/SelfContainers.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { Host } from "#host/Host.ts";
 import type * as Manifest from "#system/Manifest.ts";
+import * as NodeSettings from "#system/NodeSettings.ts";
 import { UPDATER_LABEL, UPDATER_NAME } from "#system/SelfUpdate.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
@@ -27,6 +28,9 @@ const NODE_ID = "fake-node";
 const RUNNING_IMAGE = ImageId.make(`sha256:${"1".repeat(64)}`);
 const RELEASE_IMAGE = ImageId.make(`sha256:${"2".repeat(64)}`);
 const RELEASE_DIGEST = `sha256:${"3".repeat(64)}`;
+
+/** A restart onto a gateway with less memory than this rolls back, as Caddy would not start. */
+const FAILING_BELOW_MIB = 256;
 
 /** The running version's next patch, so the fake release is always newer. */
 const nextPatch = (version: string) => {
@@ -61,8 +65,10 @@ const recordOf = (
   updateId: string,
   stage: UpdateRecord.Stage,
   at: number,
+  restart: boolean,
 ): UpdateRecord.UpdateRecord => ({
   updateId,
+  ...(restart ? { kind: "restart" as const } : {}),
   stage,
   from: {
     containerId: ContainerId.make(NODE_ID),
@@ -82,8 +88,9 @@ const recordOf = (
 
 /**
  * The node's own Docker, with the node container running and the release's image in the registry.
- * Starting the updater records the update `running`, then `done` once `settle` passes; the node
- * itself never restarts, so it keeps reporting `VERSION`.
+ * Starting the updater records the update or restart `running`, then `done` once `settle` passes.
+ * The node itself never restarts: it keeps reporting `VERSION`, and a restart takes on the saved
+ * settings in place, or rolls back when the gateway's memory is under `FAILING_BELOW_MIB`.
  */
 export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
   Layer.effect(
@@ -94,6 +101,7 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
       const host = yield* Host;
       const hostControl = yield* FakeHost.FakeHostControl;
       const scope = yield* Scope.Scope;
+      const settings = yield* NodeSettings.NodeSettings;
       const launch = yield* Effect.orDie(encodeLaunch(LAUNCH));
       yield* hostControl.addDirectory(dataDir);
       yield* hostControl.addFile(`${dataDir}/launch.json`, new TextEncoder().encode(launch));
@@ -107,6 +115,8 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
         labels: {},
         env: {},
       });
+      // The image the node runs, which a restart recreates it with.
+      control.addImage("ghcr.io/xpdustry/alloco:fake", { id: RUNNING_IMAGE, repoDigests: [] });
       control.addRemote(RELEASE.images.alloco, {
         id: RELEASE_IMAGE,
         repoDigests: [RELEASE.images.alloco],
@@ -117,13 +127,26 @@ export const selfContainers = (dataDir: string, settle: Duration.Duration) =>
       control.onStart((container) => {
         const updateId = container.labels[UPDATER_LABEL];
         if (container.name !== UPDATER_NAME || updateId === undefined) return Effect.void;
+        const restart = container.cmd?.includes("--restart") === true;
         return Effect.gen(function* () {
           const at = yield* Clock.currentTimeMillis;
-          yield* write(recordOf(updateId, "running", at));
+          yield* write(recordOf(updateId, "running", at, restart));
           yield* Effect.gen(function* () {
             yield* Effect.sleep(settle);
             const done = yield* Clock.currentTimeMillis;
-            yield* write({ ...recordOf(updateId, "done", at), updatedAt: done });
+            const saved = yield* settings.current;
+            // A gateway under Caddy's own needs never comes up: the restart rolls back.
+            const fails = restart && saved.gatewayMemoryMib < FAILING_BELOW_MIB;
+            if (fails) {
+              yield* write({
+                ...recordOf(updateId, "rolled_back", at, restart),
+                failure: `check: The restarted node failed to start: its gateway never ran with ${saved.gatewayMemoryMib} MiB. Read its log: docker logs alloco-failed`,
+                updatedAt: done,
+              });
+            } else {
+              if (restart) yield* settings.restartInPlace;
+              yield* write({ ...recordOf(updateId, "done", at, restart), updatedAt: done });
+            }
             yield* containers.stop(container.id, { timeoutSeconds: 0 }).pipe(Effect.ignore);
           }).pipe(Effect.forkIn(scope));
         });

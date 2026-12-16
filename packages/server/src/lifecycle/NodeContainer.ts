@@ -23,6 +23,8 @@ export interface Container {
 }
 
 export interface LastUpdate {
+  /** A restart recreates the node with the image it runs; `update` when the record predates it. */
+  readonly kind?: "update" | "restart" | undefined;
   readonly stage: "running" | "rolling_back" | "awaiting_previous" | "done" | "rolled_back";
   readonly version: string;
   readonly failure: string | null;
@@ -89,7 +91,7 @@ export const restartPolicyCheck = (
 
 const iso = (millis: number) => DateTime.formatIso(DateTime.makeUnsafe(millis));
 
-const UPDATE = { id: "last-update", title: "Last update" } as const;
+const UPDATE = { id: "last-update", title: "Last update or restart" } as const;
 
 export const lastUpdateCheck = (
   read: Result.Result<Option.Option<LastUpdate>, string>,
@@ -104,6 +106,7 @@ export const lastUpdateCheck = (
     });
   }
   return Option.map(read.success, (update): Check => {
+    if (update.kind === "restart") return restartCheck(update);
     switch (update.stage) {
       case "done":
         return {
@@ -133,4 +136,36 @@ export const lastUpdateCheck = (
         };
     }
   });
+};
+
+/** A restart's record, worded as one: the release never changed. */
+const restartCheck = (restart: LastUpdate): Check => {
+  switch (restart.stage) {
+    case "done":
+      return {
+        ...UPDATE,
+        status: "pass",
+        found: `Restarted at ${iso(restart.at)}`,
+        effect: "alloco runs with its saved settings.",
+        fix: null,
+      };
+    case "rolled_back":
+      return {
+        ...UPDATE,
+        status: "report",
+        found: `The restart rolled back at ${iso(restart.at)}: ${restart.failure ?? "no reason recorded"}`,
+        effect: "alloco runs as it did before the restart; saved settings still wait for one.",
+        fix: "Fix the reported problem in Node › System, then restart again. Run `alloco update status` for details.",
+      };
+    case "running":
+    case "rolling_back":
+    case "awaiting_previous":
+      return {
+        ...UPDATE,
+        status: "report",
+        found: `Restart: ${restart.stage.replace("_", " ")} since ${iso(restart.at)}`,
+        effect: "Scheduled backups are paused until the restart finishes or rolls back.",
+        fix: "Run `alloco update status` for next steps.",
+      };
+  }
 };

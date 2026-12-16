@@ -53,6 +53,7 @@ import * as Files from "#storage/Files.ts";
 import * as StorageLayer from "#storage/StorageLayer.ts";
 import type * as LoginThrottle from "#system/LoginThrottle.ts";
 import * as NodeBuild from "#system/NodeBuild.ts";
+import * as NodeSettings from "#system/NodeSettings.ts";
 import * as Retention from "#system/Retention.ts";
 import * as SelfUpdate from "#system/SelfUpdate.ts";
 import { SystemBackups } from "#system/SystemBackups.ts";
@@ -84,7 +85,7 @@ export interface NodeOptions {
   /** Port alloco listens on; excluded from organisation port ranges. */
   readonly allocoPort?: number | undefined;
   readonly systemBackupsDir?: string | undefined;
-  readonly keepSystemBackups?: number | undefined;
+  readonly keepSystemBackups?: number | Effect.Effect<number> | undefined;
   readonly gateway?: CaddyContainerOptions.Options | undefined;
   readonly loginThrottle?: LoginThrottle.Options | undefined;
   /** Directory holding `update.json`; scheduled backups pause while an update is unsettled. */
@@ -176,33 +177,37 @@ export const buildDomain = <
       workerImage: node.workerImage,
     }).pipe(Layer.provide(RegistryAuths.layer)),
   );
+  const dataDir = node.dataDir;
+  /** An update or restart not settled yet, which scheduled backups wait out. */
+  const unsettled = Effect.map(Host, (host) =>
+    dataDir === undefined
+      ? undefined
+      : Effect.provideService(UpdateRecord.unsettled(dataDir), Host, host),
+  );
   const system = Layer.merge(
-    SystemLayer.layer({
-      backups: {
-        dir: node.systemBackupsDir ?? `${node.backupsDir}/system`,
-        keepScheduled: node.keepSystemBackups,
-      },
-      gateway: node.gateway,
-      loginThrottle: node.loginThrottle,
-      logs: { dir: node.logDir },
-    }),
+    Layer.unwrap(
+      Effect.map(unsettled, (held) =>
+        SystemLayer.layer({
+          backups: {
+            dir: node.systemBackupsDir ?? `${node.backupsDir}/system`,
+            keepScheduled: node.keepSystemBackups,
+            held,
+          },
+          gateway: node.gateway,
+          loginThrottle: node.loginThrottle,
+          logs: { dir: node.logDir },
+        }),
+      ),
+    ),
     SelfUpdate.layer(node.update).pipe(
       Layer.provide(platform.selfContainers),
       Layer.provide(platform.releases),
     ),
   );
-  const dataDir = node.dataDir;
   const scheduler = Layer.unwrap(
     Effect.gen(function* () {
-      const host = yield* Host;
       const reconciler = yield* UnitReconciler;
-      return BackupScheduler.layer({
-        starting: reconciler.startsPending,
-        held:
-          dataDir === undefined
-            ? undefined
-            : Effect.provideService(UpdateRecord.unsettled(dataDir), Host, host),
-      });
+      return BackupScheduler.layer({ starting: reconciler.startsPending, held: yield* unsettled });
     }),
   );
   const retention = Retention.layer({ volumesDir: node.volumesDir });
@@ -332,5 +337,6 @@ export const background = Layer.effectDiscard(
     yield* dnsChecks;
     yield* resumeOperations;
     yield* gatewayContainer;
+    yield* NodeSettings.recordApplied;
   }),
 );

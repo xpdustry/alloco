@@ -59,6 +59,19 @@ export class SystemGroup extends HttpApiGroup.make("system")
       success: System.SystemUpdateStarted.pipe(HttpApiSchema.status(202)),
       error: UpstreamRefusals,
     }),
+    HttpApiEndpoint.post("restartSystem", "/system/restart", {
+      success: System.SystemRestartStarted.pipe(HttpApiSchema.status(202)),
+      error: UpstreamRefusals,
+    }),
+    HttpApiEndpoint.get("getNodeSettings", "/system/settings", {
+      success: System.NodeSettings,
+      error: Refusals,
+    }),
+    HttpApiEndpoint.patch("updateNodeSettings", "/system/settings", {
+      payload: System.NodeSettingsUpdate,
+      success: System.NodeSettings,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("readSystemLogs", "/system/logs", {
       query: {
         limit: Schema.optional(

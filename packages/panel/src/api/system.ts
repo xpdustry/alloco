@@ -70,9 +70,11 @@ export const useCheckSystemUpdate = () => {
   });
 };
 
-/** An update this page started: what it went to, from what, and when (epoch milliseconds). */
+/** An update or restart this page started: what it went to, from what, and when (epoch milliseconds). */
 export interface StartedUpdate {
   readonly updateId: string;
+  /** A restart keeps the release: only its record says how it went. */
+  readonly kind?: "restart";
   readonly targetVersion: string;
   readonly fromVersion: string;
   readonly at: number;
@@ -122,8 +124,17 @@ const STAGE_LABELS: Readonly<Record<Schemas["SystemUpdateStage"], string>> = {
   rolled_back: "Rolled back",
 };
 
+const RESTART_LABELS: Readonly<Record<Schemas["SystemUpdateStage"], string>> = {
+  running: "Restarting alloco and checking it stays ready",
+  rolling_back: "The restarted node failed; rolling back",
+  awaiting_previous: "Bringing alloco back as it ran before",
+  done: "Restarted",
+  rolled_back: "Rolled back",
+};
+
 /** Where an update this page started stands, from one probe: settled only by its own record. */
 export const progressOf = (started: StartedUpdate, probe: UpdateProbe): UpdateProgress => {
+  const labels = started.kind === "restart" ? RESTART_LABELS : STAGE_LABELS;
   const record = probe.status?.record;
   const ours = record?.updateId === started.updateId ? record : null;
   if (ours?.stage === "done") return { kind: "done", version: ours.targetVersion };
@@ -135,7 +146,7 @@ export const progressOf = (started: StartedUpdate, probe: UpdateProbe): UpdatePr
   if (probe.answering === started.targetVersion && probe.answering !== started.fromVersion) {
     return { kind: "working", label: `alloco ${probe.answering} is up; checking it stays ready` };
   }
-  if (ours !== null) return { kind: "working", label: STAGE_LABELS[ours.stage] };
+  if (ours !== null) return { kind: "working", label: labels[ours.stage] };
   if (
     probe.status !== null &&
     !probe.status.inProgress &&
@@ -254,3 +265,25 @@ export const useUpdateDockerHub = (success: string) =>
       send(api.PUT("/v1/system/registry/docker-hub", { body })),
     { inline: true, success, invalidates: () => [keys.dockerHub] },
   );
+
+export const nodeSettingsQuery = readQuery(keys.nodeSettings, (signal) =>
+  api.GET("/v1/system/settings", { signal }),
+);
+
+export const useUpdateNodeSettings = () =>
+  useAction(
+    (body: Based<Schemas["NodeSettingsUpdate"]>) =>
+      send(api.PATCH("/v1/system/settings", { body })),
+    { inline: true, success: "Node settings saved", invalidates: () => [keys.nodeSettings] },
+  );
+
+export const useRestartSystem = () => {
+  const client = useQueryClient();
+  return useAction(() => read(api.POST("/v1/system/restart")), {
+    inline: true,
+    // Start following immediately. The node may already be going away.
+    after: () => {
+      void client.invalidateQueries({ queryKey: keys.systemUpdate });
+    },
+  });
+};

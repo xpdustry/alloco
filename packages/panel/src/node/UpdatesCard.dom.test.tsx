@@ -54,6 +54,7 @@ const node = (state: { status: Status; offline?: boolean }) => {
         needsRecovery: false,
         record: {
           updateId: "u1",
+          kind: "update",
           stage: "running",
           targetVersion: RELEASE.version,
           failure: null,
@@ -207,6 +208,7 @@ describe("UpdatesCard", () => {
         available: RELEASE,
         record: {
           updateId: "u0",
+          kind: "update",
           stage: "running",
           targetVersion: RELEASE.version,
           failure: null,
@@ -233,6 +235,7 @@ describe("UpdatesCard", () => {
         needsRecovery: true,
         record: {
           updateId: "u0",
+          kind: "update",
           stage: "awaiting_previous",
           targetVersion: RELEASE.version,
           failure: null,
@@ -246,12 +249,35 @@ describe("UpdatesCard", () => {
     await act(async () => root.unmount());
   });
 
+  it("says an interrupted restart is a restart, not a release update", async () => {
+    node({
+      status: {
+        ...IDLE,
+        needsRecovery: true,
+        record: {
+          updateId: "r0",
+          kind: "restart",
+          stage: "running",
+          targetVersion: IDLE.version,
+          failure: null,
+          updatedAt: "2026-12-07T11:55:00.000Z",
+        },
+      },
+    });
+    const root = await mount();
+    await until(() => shown().includes("The restart was interrupted."));
+    expect(shown()).toContain("If the restarted node fails its health check on resume");
+    expect(shown()).not.toContain("previous release");
+    await act(async () => root.unmount());
+  });
+
   it("shows a rolled back update's failure", async () => {
     node({
       status: {
         ...IDLE,
         record: {
           updateId: "u0",
+          kind: "update",
           stage: "rolled_back",
           targetVersion: "1.1.0",
           failure: "1.1.0 failed to start: it never answered",

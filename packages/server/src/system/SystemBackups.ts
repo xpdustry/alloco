@@ -76,14 +76,22 @@ export class SystemBackups extends Context.Service<SystemBackups, Shape>()(
 export interface Options {
   /** Destination directory created with mode `0700`; defaults to `system-backups` beside the database. */
   readonly dir?: string | undefined;
-  readonly keepScheduled?: number | undefined;
+  /** Read at each prune: the node settings change it while the node runs. */
+  readonly keepScheduled?: number | Effect.Effect<number> | undefined;
   readonly every?: Duration.Duration | undefined;
   readonly retryAfter?: Duration.Duration | undefined;
+  /**
+   * True while an update or restart has not settled: a rollback restores the store, not the
+   * backups a scheduled pass pruned meanwhile, the last one from before it among them.
+   */
+  readonly held?: Effect.Effect<boolean> | undefined;
 }
 
 const DEFAULT_KEEP_SCHEDULED = 7;
 const DEFAULT_EVERY = Duration.days(1);
 const DEFAULT_RETRY = Duration.hours(1);
+/** How soon a held scheduled backup looks again whether the update settled. */
+const HELD_RECHECK = Duration.minutes(1);
 const PRIVATE_DIRECTORY = FileMode.of({ owner: { r: true, w: true, x: true } });
 /**
  * Wraps a backup failure with an operator-safe `detail` and keeps the raw error as `cause` for
@@ -104,7 +112,11 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   const room = yield* DiskRoom;
   const authorizer = yield* Authorizer;
   const logger = yield* Logger;
-  const keep = Math.max(1, options.keepScheduled ?? DEFAULT_KEEP_SCHEDULED);
+  const keepScheduled = options.keepScheduled ?? DEFAULT_KEEP_SCHEDULED;
+  const keeping = Effect.map(
+    typeof keepScheduled === "number" ? Effect.succeed(keepScheduled) : keepScheduled,
+    (count) => Math.max(1, count),
+  );
   const every = options.every ?? DEFAULT_EVERY;
   const retryAfter = options.retryAfter ?? DEFAULT_RETRY;
   const scratchDir = path.dirname(writeDb.filename);
@@ -259,6 +271,7 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
   const prune = Effect.gen(function* () {
     const all = yield* manifests;
     const scheduled = Arr.filter(all, (manifest) => manifest.kind === "scheduled");
+    const keep = yield* keeping;
     yield* Effect.forEach(Arr.drop(scheduled, keep), drop, { concurrency: 1, discard: true });
   });
 
@@ -359,8 +372,16 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     if (due > now) yield* Effect.sleep(Duration.millis(due - now));
   });
 
+  const scheduled = Effect.gen(function* () {
+    if (options.held !== undefined && (yield* options.held)) {
+      yield* Effect.logInfo("scheduled system backup held: an update is still settling");
+      return yield* Effect.sleep(HELD_RECHECK);
+    }
+    yield* runScheduled;
+  });
+
   const schedule: Shape["schedule"] = waitForNext.pipe(
-    Effect.andThen(runScheduled),
+    Effect.andThen(scheduled),
     Effect.catchCause((cause) =>
       Effect.andThen(Effect.logError("system backup failed", cause), Effect.sleep(retryAfter)),
     ),

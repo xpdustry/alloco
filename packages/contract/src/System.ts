@@ -9,6 +9,7 @@ import { Cursor } from "./Events.ts";
 import { GatewayStatus } from "./Gateway.ts";
 import * as Ids from "./Ids.ts";
 import { GiB } from "./pure/Bytes.ts";
+import { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS } from "./pure/NodeSettings.ts";
 import { Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -296,15 +297,23 @@ export const SystemUpdateStage = Schema.Literals([
 });
 export type SystemUpdateStage = typeof SystemUpdateStage.Type;
 
+export const SystemUpdateKind = Schema.Literals(["update", "restart"]).annotate({
+  identifier: "SystemUpdateKind",
+  description:
+    "`update`: to another release. `restart`: the same release recreated from `launch.json`, so settings that apply on restart take effect.",
+});
+export type SystemUpdateKind = typeof SystemUpdateKind.Type;
+
 export const SystemUpdateRecord = Schema.Struct({
   updateId: Schema.String,
+  kind: SystemUpdateKind,
   stage: SystemUpdateStage,
   targetVersion: Schema.String,
   failure: Schema.NullOr(Schema.String),
   updatedAt: Schema.DateTimeUtcFromString,
 }).annotate({
   identifier: "SystemUpdateRecord",
-  description: "The current or last update, as the updater recorded it.",
+  description: "The current or last update or restart, as the updater recorded it.",
 });
 export type SystemUpdateRecord = typeof SystemUpdateRecord.Type;
 
@@ -360,3 +369,145 @@ export const SystemUpdateStarted = Schema.Struct({
     "The updater runs beside the node in a detached sibling container: the node stops, the new release starts, and it rolls back automatically if the new release does not stay ready.",
 });
 export type SystemUpdateStarted = typeof SystemUpdateStarted.Type;
+
+export { DEFAULT_NODE_SETTINGS, NODE_SETTINGS_BOUNDS };
+
+export const NodeLogLevel = Schema.Literals([
+  "trace",
+  "debug",
+  "info",
+  "warn",
+  "error",
+  "fatal",
+  "none",
+])
+  .annotate({
+    identifier: "NodeLogLevel",
+    description:
+      "The least severe line alloco writes to its log, and exports. `none` writes no line at all.",
+  })
+  .pipe(listingChoices);
+export type NodeLogLevel = typeof NodeLogLevel.Type;
+
+/** Settings the running node only takes on at its next start. */
+export const NodeRestartSetting = Schema.Literals([
+  "otlpEndpoint",
+  "otlpHeaders",
+  "gatewayCpuMillis",
+  "gatewayMemoryMib",
+]).annotate({ identifier: "NodeRestartSetting" });
+export type NodeRestartSetting = typeof NodeRestartSetting.Type;
+
+const KeepSystemBackups = bounded(
+  NODE_SETTINGS_BOUNDS.keepSystemBackups.minimum,
+  NODE_SETTINGS_BOUNDS.keepSystemBackups.maximum,
+).annotate({
+  description:
+    "How many scheduled `alloco.db` backups to keep; older ones are pruned at the next scheduled backup. Manual ones are kept until deleted. Applies live.",
+});
+const GatewayCpuMillis = bounded(
+  NODE_SETTINGS_BOUNDS.gatewayCpuMillis.minimum,
+  NODE_SETTINGS_BOUNDS.gatewayCpuMillis.maximum,
+).annotate({
+  description:
+    "The gateway container's CPU limit, in thousandths of a CPU. Applies on restart: the gateway is recreated then, dropping traffic for a few seconds.",
+});
+const GatewayMemoryMib = bounded(
+  NODE_SETTINGS_BOUNDS.gatewayMemoryMib.minimum,
+  NODE_SETTINGS_BOUNDS.gatewayMemoryMib.maximum,
+).annotate({
+  description:
+    "The gateway container's memory limit, in MiB. Applies on restart: the gateway is recreated then, dropping traffic for a few seconds.",
+});
+
+export const NodeRestart = Schema.Struct({
+  supported: Schema.Boolean,
+  unsupportedReason: Schema.NullOr(Schema.String),
+}).annotate({
+  identifier: "NodeRestart",
+  description:
+    "Whether this node can restart itself from the panel, CLI or MCP: only a node installed with install.sh (it has a `launch.json`) can. `unsupportedReason` says why not.",
+});
+export type NodeRestart = typeof NodeRestart.Type;
+
+export const NodeSettings = Schema.Struct({
+  logLevel: NodeLogLevel.annotate({
+    description: "The least severe line alloco writes to its log, and exports. Applies live.",
+  }),
+  keepSystemBackups: KeepSystemBackups,
+  nodeName: Schema.NullOr(Schema.String).annotate({
+    description:
+      "The name the node shows itself by; `null` shows `hostName`, the host's own name. Applies live.",
+  }),
+  hostName: Schema.String.annotate({ description: "The host's name: the default `nodeName`." }),
+  otlpEndpoint: Schema.NullOr(Schema.String).annotate({
+    description:
+      "The OTLP/HTTP collector alloco exports traces, metrics and logs to (`/v1/traces`, `/v1/metrics` and `/v1/logs` are appended); `null` exports nothing. Applies on restart.",
+  }),
+  hasOtlpHeaders: Schema.Boolean.annotate({
+    description:
+      "Whether headers are stored for the OTLP exports. They are write-only: never returned. Applies on restart.",
+  }),
+  gatewayCpuMillis: GatewayCpuMillis,
+  gatewayMemoryMib: GatewayMemoryMib,
+  pendingRestart: Schema.Array(NodeRestartSetting).annotate({
+    description:
+      "Saved settings this node does not run with yet: they apply once it restarts (`POST /v1/system/restart`).",
+  }),
+  restart: NodeRestart,
+  host: Schema.NullOr(
+    Schema.Struct({
+      cpuMillis: Schema.Int.annotate({ description: "CPUs the host has, in thousandths." }),
+      memoryMib: Schema.Int.annotate({ description: "Memory the host has, in MiB." }),
+    }),
+  ).annotate({
+    description:
+      "What the host has in all, as Docker reports it: the most the gateway's limits can use. `null` while Docker does not answer.",
+  }),
+  revision: Revision,
+}).annotate({
+  identifier: "NodeSettings",
+  description:
+    "How this node runs: its log level, backups kept and name apply live; the OTLP exporter and gateway limits on restart (`pendingRestart` lists those saved but not running yet). Send the revision you read when saving. Returns `stale_revision` if the settings changed since that read.",
+});
+export type NodeSettings = typeof NodeSettings.Type;
+
+export const NodeSettingsUpdate = Schema.Struct({
+  revision: Revision,
+  logLevel: Schema.optionalKey(NodeLogLevel),
+  keepSystemBackups: Schema.optionalKey(KeepSystemBackups),
+  nodeName: Schema.optionalKey(
+    Schema.NullOr(Schema.String).annotate({
+      description: `Up to ${NODE_SETTINGS_BOUNDS.nodeName.maxLength} characters; \`null\` goes back to the host's name.`,
+    }),
+  ),
+  otlpEndpoint: Schema.optionalKey(
+    Schema.NullOr(Schema.String).annotate({
+      description:
+        "An `http://` or `https://` URL without credentials (send those as `otlpHeaders`); `null` stops exporting.",
+    }),
+  ),
+  otlpHeaders: Schema.optionalKey(
+    Schema.NullOr(Schema.String).annotate({
+      description:
+        "Comma-separated `Key=Value` pairs sent with every export, such as `Authorization=Bearer …`: sealed when stored, never returned. `null` removes them; leaving it out keeps the stored ones.",
+    }),
+  ),
+  gatewayCpuMillis: Schema.optionalKey(GatewayCpuMillis),
+  gatewayMemoryMib: Schema.optionalKey(GatewayMemoryMib),
+}).annotate({
+  identifier: "NodeSettingsUpdate",
+  description:
+    "Send the revision you read and only the settings to change; the rest keep their value.",
+});
+export type NodeSettingsUpdate = typeof NodeSettingsUpdate.Type;
+
+export const SystemRestartStarted = Schema.Struct({
+  restartId: Schema.String,
+  containerId: Schema.String,
+}).annotate({
+  identifier: "SystemRestartStarted",
+  description:
+    "The updater runs beside the node in a detached sibling container: it recreates the node from `launch.json` with the same release, waits for it to answer ready, and brings the node back as it ran before if it does not. Follow it with `GET /v1/system/update`, whose `record` then has `kind: restart`.",
+});
+export type SystemRestartStarted = typeof SystemRestartStarted.Type;

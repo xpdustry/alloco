@@ -17,12 +17,25 @@ export class NodeIdentity extends Context.Service<NodeIdentity, Shape>()(
   "alloco/catalog/NodeIdentity",
 ) {}
 
-const make = Effect.fn("NodeIdentity.make")(function* (identity: Catalog.NodeIdentity) {
+export interface Options {
+  /** The node's name, read at each call: it changes in the node settings while the node runs. */
+  readonly name: string | Effect.Effect<string>;
+  readonly addresses: ReadonlyArray<string>;
+}
+
+const make = Effect.fn("NodeIdentity.make")(function* (options: Options) {
   const authorizer = yield* Authorizer;
+  const name = typeof options.name === "string" ? Effect.succeed(options.name) : options.name;
   return NodeIdentity.of({
-    addresses: identity.addresses,
-    read: (principal) => authorizer.read(principal, () => Effect.succeed(identity)),
+    addresses: options.addresses,
+    read: (principal) =>
+      authorizer.read(principal, () =>
+        Effect.map(name, (named): Catalog.NodeIdentity => ({
+          name: named,
+          addresses: options.addresses,
+        })),
+      ),
   });
 });
 
-export const layer = (identity: Catalog.NodeIdentity) => Layer.effect(NodeIdentity, make(identity));
+export const layer = (options: Options) => Layer.effect(NodeIdentity, make(options));

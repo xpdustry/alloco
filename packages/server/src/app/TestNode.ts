@@ -49,6 +49,7 @@ import * as KeyRing from "#store/KeyRing.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Secrets from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as NodeSettings from "#system/NodeSettings.ts";
 import * as TestSystem from "#system/TestSystem.ts";
 import type * as TestWorker from "#worker/TestWorker.ts";
 import type { WorkerRunner } from "#worker/WorkerRunner.ts";
@@ -201,6 +202,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
   );
   const node = Assembly.background.pipe(
     Layer.provideMerge(domain),
+    Layer.provideMerge(NodeSettings.defaults),
     Layer.provideMerge(FakeDiscord.layer),
     Layer.provideMerge(storeOf(directory, options?.onEvents)),
     Layer.provideMerge(options?.logger ?? silent),

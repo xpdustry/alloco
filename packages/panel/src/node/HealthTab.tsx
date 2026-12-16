@@ -87,6 +87,14 @@ const UPDATE_LABELS: Readonly<Record<Schemas["SystemUpdateStage"], string>> = {
   done: "Updated to",
 };
 
+const RESTART_LABELS: Readonly<Record<Schemas["SystemUpdateStage"], string>> = {
+  running: "Restarting alloco",
+  rolling_back: "Rolling back the restart",
+  awaiting_previous: "Bringing alloco back as it ran before the restart",
+  rolled_back: "Rolled back the restart",
+  done: "Restarted alloco",
+};
+
 /** The health report is a snapshot. An update may have finished, or stopped, since then. */
 function UpdateCheck({ check }: { readonly check: Check }) {
   const update = useQuery(systemUpdateQuery);
@@ -94,7 +102,12 @@ function UpdateCheck({ check }: { readonly check: Check }) {
   if (!status || update.isError || !status.record) return <Problem check={check} />;
   const record = status.record;
   const settled = record.stage === "done" || record.stage === "rolled_back";
-  const label = status.needsRecovery ? "Interrupted update to" : UPDATE_LABELS[record.stage];
+  const restart = record.kind === "restart";
+  const label = restart
+    ? status.needsRecovery
+      ? "Interrupted restart"
+      : RESTART_LABELS[record.stage]
+    : `${status.needsRecovery ? "Interrupted update to" : UPDATE_LABELS[record.stage]} ${record.targetVersion}`;
   return (
     <li className="flex items-start gap-3 px-4 py-3">
       {status.needsRecovery ? (
@@ -104,14 +117,13 @@ function UpdateCheck({ check }: { readonly check: Check }) {
       )}
       <div className="min-w-0 flex-1 space-y-1 text-sm wrap-anywhere">
         <p className="flex flex-wrap items-baseline gap-x-2 font-medium">
-          <span>
-            {label} {record.targetVersion}
-          </span>
+          <span>{label}</span>
           <Time at={record.updatedAt} className="text-xs font-normal text-muted-foreground" />
         </p>
         {settled ? null : (
           <p className="text-muted-foreground">
-            Scheduled backups resume once the update finishes or rolls back.
+            Scheduled backups resume once the {restart ? "restart" : "update"} finishes or rolls
+            back.
           </p>
         )}
         {record.failure ? <p className="text-destructive-foreground">{record.failure}</p> : null}
@@ -119,7 +131,11 @@ function UpdateCheck({ check }: { readonly check: Check }) {
           to={paths.node("system")}
           className="inline-flex min-h-7 items-center gap-1 rounded text-xs font-medium focus-ring hover:underline pointer-coarse:min-h-10"
         >
-          {status.needsRecovery ? "View recovery steps" : "View updates"}{" "}
+          {status.needsRecovery
+            ? "View recovery steps"
+            : restart
+              ? "View node settings"
+              : "View updates"}{" "}
           <Icon name="chevronRight" className="size-3.5" />
         </Link>
       </div>

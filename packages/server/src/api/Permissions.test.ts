@@ -547,6 +547,9 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "system.getSystemUpdate": NODE,
   "system.checkSystemUpdate": NODE,
   "system.startSystemUpdate": { ...NODE, request: body({}) },
+  "system.restartSystem": NODE,
+  "system.getNodeSettings": NODE,
+  "system.updateNodeSettings": { ...NODE, request: body({ revision: 1, logLevel: "debug" }) },
   "system.getStartSettings": NODE,
   "system.updateStartSettings": {
     ...NODE,

@@ -4,6 +4,7 @@ import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import { Reactivity } from "effect/reactivity";
 import { SqlClient, type SqlError } from "effect/sql";
 
@@ -135,6 +136,56 @@ describe("Updater", () => {
       const calls = containers.calls();
       yield* finishes(runOnce(), "done");
       assert.deepStrictEqual(containers.calls(), calls);
+    }).pipe(Effect.provide(world)),
+  );
+
+  /** A restart: the node recreated with the image it runs, as `alloco system restart` asks. */
+  const RESTART = {
+    image: OLD_IMAGE,
+    version: TARGET.version,
+    digest: "sha256:old",
+    restart: true,
+  };
+
+  it.effect("restarts the node with the image it runs, recording a restart", () =>
+    Effect.gen(function* () {
+      const record = yield* finishes(runOnce({ target: RESTART }), "done");
+      assert.strictEqual(record.kind, "restart");
+      assert.strictEqual(record.imageId, OLD_IMAGE_ID);
+      assert.strictEqual(record.from.imageId, OLD_IMAGE_ID);
+      const containers = yield* FakeSelfContainersControl;
+      const node = containers.byName("alloco");
+      assert.strictEqual(node?.image, OLD_IMAGE_ID);
+      assert.isTrue(node?.running);
+      assert.notStrictEqual(node?.id, "old-1");
+      assert.strictEqual(node?.env["ALLOCO_IMAGE_DIGEST"], "sha256:old");
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("refuses a restart onto any image but the one the node runs, touching nothing", () =>
+    Effect.gen(function* () {
+      const { dataDir } = yield* UpdateWorld;
+      yield* stops(
+        runOnce({ target: { ...TARGET, restart: true } }),
+        `a restart recreates the node with the image it runs (${OLD_IMAGE_ID})`,
+      );
+      const record = yield* UpdateRecord.read(dataDir);
+      assert.isTrue(Option.isNone(record), "nothing is recorded");
+      const containers = yield* FakeSelfContainersControl;
+      const node = containers.byName("alloco");
+      assert.strictEqual(node?.id, "old-1");
+      assert.isTrue(node?.running);
+    }).pipe(Effect.provide(world)),
+  );
+
+  it.effect("rolls a restart back when the restarted node does not answer", () =>
+    Effect.gen(function* () {
+      const node = yield* UpdateWorld;
+      node.script.newNode = "down";
+      const record = yield* finishes(runOnce({ target: RESTART }), "rolled_back");
+      assert.strictEqual(record.kind, "restart");
+      assert.include(record.failure, "check: The restarted node failed to start");
+      yield* restored(record);
     }).pipe(Effect.provide(world)),
   );
 

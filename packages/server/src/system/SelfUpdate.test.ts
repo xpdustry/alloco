@@ -238,6 +238,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
             },
             {
               updateId: "u0",
+              kind: "update",
               stage: "rolled_back",
               targetVersion: RELEASE.version,
               failure: "999.0.0 failed to start: it never answered",
@@ -635,4 +636,132 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       }),
     ),
   );
+
+  describe("restart", () => {
+    const RUNNING_ID = ImageId.make(`sha256:${"5".repeat(64)}`);
+    const RUNNING_DIGEST = `sha256:${"6".repeat(64)}`;
+
+    /** The image the node container runs, as an install pulled it: by its digest. */
+    const runningImage = FakeSelfContainersControl.use((containers) =>
+      Effect.sync(() =>
+        containers.addImage("ghcr.io/xpdustry/alloco:old", {
+          id: RUNNING_ID,
+          repoDigests: [`ghcr.io/xpdustry/alloco@${RUNNING_DIGEST}`],
+        }),
+      ),
+    );
+
+    it.effect("refuses on a node install.sh did not make, before touching Docker", () =>
+      updating(
+        ({ admin }) =>
+          Effect.gen(function* () {
+            const updates = yield* SelfUpdate;
+            const support = yield* updates.restartable;
+            assert.isFalse(support.supported);
+            assert.strictEqual(
+              support.unsupportedReason,
+              "This node was not installed with install.sh (no launch.json), so it cannot restart itself.",
+            );
+            const detail = yield* detailOf(updates.restart(admin));
+            assert.strictEqual(detail, support.unsupportedReason);
+            yield* refusedAs(updates.restart(admin), "update_unsupported");
+            const containers = yield* FakeSelfContainersControl;
+            assert.deepStrictEqual(containers.calls(), []);
+          }),
+        { launch: null },
+      ),
+    );
+
+    it.effect("recreates the node through the updater, with the image it runs", () =>
+      updating(
+        ({ admin }) =>
+          Effect.gen(function* () {
+            yield* runningImage;
+            const updates = yield* SelfUpdate;
+            const containers = yield* FakeSelfContainersControl;
+            const host = yield* FakeHostControl;
+            const support = yield* updates.restartable;
+            assert.deepStrictEqual(support, {
+              supported: true,
+              unsupportedReason: null,
+            });
+            const started = yield* updates.restart(admin);
+            const updater = containers.byName(UPDATER_NAME);
+            assert.strictEqual(started.containerId, updater?.id);
+            assert.deepInclude(updater, {
+              // The updater runs the node's own release: no release feed, no version change.
+              image: RUNNING_ID,
+              running: true,
+              restartPolicy: "no",
+              binds: [`${DATA}:/data`, "/var/run:/host/docker-sock:ro"],
+              labels: { [UPDATER_LABEL]: started.restartId },
+              cmd: [
+                "alloco",
+                "update",
+                "run",
+                "--restart",
+                "--target-image",
+                RUNNING_ID,
+                "--target-version",
+                VERSION,
+                "--target-digest",
+                RUNNING_DIGEST,
+                "--data-dir",
+                "/data",
+                "--container",
+                "alloco",
+                "--update-id",
+                started.restartId,
+              ],
+            });
+            assert.deepStrictEqual(containers.calls(), [
+              `create:${UPDATER_NAME}`,
+              `start:${UPDATER_NAME}`,
+            ]);
+            const manifest = yield* host.entry(`${DATA}/${MANIFEST_FILE}`);
+            assert.isUndefined(manifest);
+            const history =
+              yield* TestAccess.select`SELECT verb FROM history_entry WHERE verb LIKE 'system.%'`;
+            assert.deepStrictEqual(history, [["system.restart.started"]]);
+            // Serialized with updates: neither starts while the updater runs.
+            yield* refusedAs(updates.restart(admin), "update_in_progress");
+            yield* updates.check(admin);
+            yield* refusedAs(updates.start(admin), "update_in_progress");
+          }),
+        { imageDigest: RUNNING_DIGEST },
+      ),
+    );
+
+    it.effect("pins an image it cannot match to its digest by its ID", () =>
+      updating(({ admin }) =>
+        Effect.gen(function* () {
+          const containers = yield* FakeSelfContainersControl;
+          containers.addImage("ghcr.io/xpdustry/alloco:old", { id: RUNNING_ID, repoDigests: [] });
+          const updates = yield* SelfUpdate;
+          yield* updates.restart(admin);
+          const cmd = containers.byName(UPDATER_NAME)?.cmd ?? [];
+          assert.strictEqual(cmd[cmd.indexOf("--target-digest") + 1], RUNNING_ID);
+        }),
+      ),
+    );
+
+    it.effect("waits for an interrupted update, and refuses a caller without Node full", () =>
+      updating(({ admin }) =>
+        Effect.gen(function* () {
+          yield* runningImage;
+          const updates = yield* SelfUpdate;
+          const users = yield* Users;
+          const authenticator = yield* Authenticator;
+          yield* UpdateRecord.write(DATA, RECORD("running"));
+          yield* refusedAs(updates.restart(admin), "update_in_progress");
+          yield* UpdateRecord.write(DATA, RECORD("done"));
+          yield* users.create(admin, { username: "eve", password: TestAccess.PASSWORD });
+          const { principal: eve } = yield* authenticator.login("eve", TestAccess.PASSWORD);
+          yield* refusedAs(updates.restart(eve), "Forbidden");
+          const containers = yield* FakeSelfContainersControl;
+          assert.isUndefined(containers.byName(UPDATER_NAME));
+        }),
+      ),
+    );
+  });
 });

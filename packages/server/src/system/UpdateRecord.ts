@@ -51,6 +51,8 @@ export type Stage = typeof Stage.Type;
 
 export const UpdateRecord = Schema.Struct({
   updateId: Schema.NonEmptyString,
+  /** `restart` recreates the node with the image it ran, so settings that apply on restart do. */
+  kind: Schema.Literals(["update", "restart"]).pipe(Schema.optionalKey),
   stage: Stage,
   from: Schema.Struct({
     containerId: ContainerId,

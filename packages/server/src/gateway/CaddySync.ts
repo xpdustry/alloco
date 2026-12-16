@@ -111,6 +111,12 @@ interface Shape {
   /** Forces a reconcile pass that also retries previously rejected configs (e.g., after gateway restart). */
   readonly resync: Effect.Effect<GatewayStatus>;
   readonly status: Effect.Effect<GatewayStatus>;
+  /**
+   * Voids what Caddy was last seen running, as the gateway it was read from is gone or restarted:
+   * no config counts as applied until a read of the one that took its place. A read already in
+   * flight when this runs is dropped.
+   */
+  readonly forget: Effect.Effect<void>;
   /** Hostnames served over HTTPS by the last rendered config (panel first). */
   readonly served: Effect.Effect<ReadonlyArray<string>>;
   /** Constant-time check that a loopback request's `X-Alloco-Proxy` header came from our Caddy. */
@@ -523,9 +529,16 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     };
   });
 
-  const recordSeen = Effect.fn("CaddySync.recordSeen")(function* (running: string | null) {
+  /** Bumped by `forget`: a read begun under an older gateway says nothing of this one. */
+  const gateways = yield* Ref.make(0);
+
+  const recordSeen = Effect.fn("CaddySync.recordSeen")(function* (
+    running: string | null,
+    gateway: number,
+  ) {
     const now = yield* Clock.currentTimeMillis;
     const revisions = yield* Ref.get(rendered);
+    if ((yield* Ref.get(gateways)) !== gateway) return;
     yield* Ref.update(state, (current) => ({
       ...current,
       appliedHash: running,
@@ -533,6 +546,17 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       checkedAt: now,
     }));
   });
+
+  const forget: Shape["forget"] = Ref.update(gateways, (gateway) => gateway + 1).pipe(
+    Effect.andThen(
+      Ref.update(state, (current) => ({
+        ...current,
+        appliedHash: null,
+        appliedRevision: null,
+        checkedAt: null,
+      })),
+    ),
+  );
 
   const recordSynced = (pushed: boolean) =>
     Effect.flatMap(Clock.currentTimeMillis, (now) =>
@@ -577,18 +601,20 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       })),
     );
 
-  const observe = caddy.running.pipe(
-    Effect.tap((running) =>
-      Ref.set(lastRead, Option.some(running.pipe(Option.map(Redacted.value), Option.getOrNull))),
+  const observe = Effect.flatMap(Ref.get(gateways), (gateway) =>
+    caddy.running.pipe(
+      Effect.tap((running) =>
+        Ref.set(lastRead, Option.some(running.pipe(Option.map(Redacted.value), Option.getOrNull))),
+      ),
+      Effect.flatMap((running) => {
+        if (Option.isNone(running)) return Effect.succeed(null);
+        const hash = running.value.pipe(Redacted.value, GatewayConfig.hashOf);
+        return hash === undefined
+          ? CaddyError.make({ operation: "read", detail: "Caddy's config is not JSON" })
+          : Effect.succeed(hash);
+      }),
+      Effect.tap((running) => recordSeen(running, gateway)),
     ),
-    Effect.flatMap((running) => {
-      if (Option.isNone(running)) return Effect.succeed(null);
-      const hash = running.value.pipe(Redacted.value, GatewayConfig.hashOf);
-      return hash === undefined
-        ? CaddyError.make({ operation: "read", detail: "Caddy's config is not JSON" })
-        : Effect.succeed(hash);
-    }),
-    Effect.tap(recordSeen),
   );
 
   /** Deletes fences matching the exact revision read, preserving any fence bumped by a newer drop. */
@@ -1019,6 +1045,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     reconcileNow: reconcile.pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
     resync: reconcileWith(true).pipe(Effect.andThen(retriedOnFailure), Effect.andThen(status)),
     status,
+    forget,
     served: Ref.get(served),
     verifyProxy,
     refreshCloudflare,

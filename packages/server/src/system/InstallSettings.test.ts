@@ -26,8 +26,6 @@ const VALUES: InstallSettings.Values = {
   addressPool: "",
   usernsOffset: undefined,
   logDir: undefined,
-  gatewayCpuMillis: undefined,
-  gatewayMemoryMib: undefined,
 };
 
 describe("install settings", () => {
@@ -130,8 +128,6 @@ describe("install settings", () => {
         addressPool: "10.42.0.0/24",
         usernsOffset: "1e5",
         logDir: "/srv/../etc",
-        gatewayCpuMillis: "1.5",
-        gatewayMemoryMib: "65537",
       }),
       [
         "--root must not hold ., .. or empty segments: /srv/../etc",
@@ -143,8 +139,6 @@ describe("install settings", () => {
         "--node-addresses: 'example.com' is not an IPv4 or IPv6 address",
         "--address-pool: '10.42.0.0/24' is not an IPv4 /16 such as 10.42.0.0/16",
         "--userns-offset is not a subordinate id whose range fits 32 bits: 1e5",
-        "--gateway-cpu-millis is not a whole number from 100 to 64000: 1.5",
-        "--gateway-memory-mib is not a whole number from 128 to 65536: 65537",
       ],
     );
   });
@@ -182,8 +176,6 @@ describe("install settings", () => {
       s3LoopbackOrigins: "",
       addressPool: "",
       usernsOffset: undefined,
-      gatewayCpuMillis: undefined,
-      gatewayMemoryMib: undefined,
       subordinateIds: { uid: true, gid: false },
     });
     assert.deepStrictEqual(Object.keys(launch.env).toSorted(), [
@@ -227,15 +219,14 @@ describe("install settings", () => {
       s3LoopbackOrigins: "",
       addressPool: "",
       usernsOffset: undefined,
-      gatewayCpuMillis: "4000",
-      gatewayMemoryMib: undefined,
       subordinateIds: { uid: false, gid: false },
     };
     const launch = InstallSettings.launchSettingsOf(node, {
       ALLOCO_LOG_LEVEL: "debug",
       ALLOCO_NODE_NAME: "eu-1",
-      // No flag names these two: they stay.
+      // No flag names the pool: it stays.
       ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
+      // Moved into the node settings, so no longer the installer's: the operator's until removed.
       ALLOCO_GATEWAY_MEMORY_MIB: "2048",
       ALLOCO_GATEWAY_CPU_MILLIS: "1000",
       ALLOCO_ORIGINS: "https://edited.example",
@@ -261,7 +252,7 @@ describe("install settings", () => {
       ALLOCO_NODE_NAME: "eu-1",
       ALLOCO_ADDRESS_POOL: "10.43.0.0/16",
       ALLOCO_GATEWAY_MEMORY_MIB: "2048",
-      ALLOCO_GATEWAY_CPU_MILLIS: "4000",
+      ALLOCO_GATEWAY_CPU_MILLIS: "1000",
       ALLOCO_ORIGINS: "https://panel.example",
       ALLOCO_GATEWAY_IMAGE: "gateway@sha256:new",
       ALLOCO_PORT: "4180",

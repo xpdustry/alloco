@@ -9,6 +9,7 @@ import {
   HttpServerRequest,
   HttpServerResponse,
 } from "effect/http";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
@@ -18,8 +19,9 @@ import { Domains } from "#catalog/Domains.ts";
 import { Logger, type Level as LogLevel } from "#observability/Logger.ts";
 import * as Metrics from "#observability/Metrics.ts";
 import * as Initiated from "#ops/Initiated.ts";
+import { SelfUpdate, type Settling, UNREADABLE_RECORD } from "#system/SelfUpdate.ts";
 
-import { MCP_PATH, routeOf } from "./RouteNames.ts";
+import { CONSOLE_PATH, FORWARD_PATH, MCP_PATH, routeOf } from "./RouteNames.ts";
 
 export interface Options {
   readonly port: number;
@@ -248,6 +250,51 @@ export const credentialOf = (
     : { kind: "cookie", secret: Redacted.make(cookie) };
 };
 
+/** Seconds a refused change waits before it is tried again: a settling node answers within a minute. */
+const SETTLING_RETRY_SECONDS = 5;
+
+/**
+ * Changes taken while a restart or update settles: signing in, which a rollback at worst asks
+ * again, and starting an update or restart, which refuses with `update_in_progress` itself.
+ * Signing out is not one: a rollback would bring back the sessions and tokens it revoked.
+ */
+const settlesAnyway = (path: string) =>
+  path === "/v1/auth/login" || path === "/v1/system/update" || path === "/v1/system/restart";
+
+/** WebSockets that change something: a console takes commands, and a forward files its session. */
+const WRITING_STREAMS = new Set([CONSOLE_PATH, FORWARD_PATH]);
+
+/** Whether `request` would change what a rollback undoes, so waits while an update settles. */
+const changes = (request: HttpServerRequest.HttpServerRequest) => {
+  const path = pathOf(request.url);
+  return MUTATING.has(request.method)
+    ? !settlesAnyway(path)
+    : WRITING_STREAMS.has(routeOf(request.method, path));
+};
+
+/**
+ * Refuses a change while a restart or update has not settled: if it rolls back, the store goes
+ * back to its copy from before, and the change, and the record of any operation it began, with it.
+ */
+const settlingResponse = (kind: Settling) =>
+  HttpServerResponse.jsonUnsafe(
+    {
+      type: `${PROBLEM_BASE}/unavailable`,
+      title: "Service unavailable",
+      status: 503,
+      service: "node",
+      detail:
+        kind === "unreadable"
+          ? `alloco cannot tell whether an update or restart is still settling. ${UNREADABLE_RECORD}`
+          : `alloco is finishing ${kind === "restart" ? "a restart" : "an update"}; try again in a moment.`,
+    },
+    {
+      status: 503,
+      contentType: PROBLEM_CONTENT_TYPE,
+      headers: { ...NO_STORE, "retry-after": String(SETTLING_RETRY_SECONDS) },
+    },
+  );
+
 const PROBES = new Set(["/v1/readyz", "/v1/healthz"]);
 
 /** Readiness can return 503 during startup and shutdown. */
@@ -275,6 +322,7 @@ export const layer = (options: Options) =>
     Effect.gen(function* () {
       const logger = yield* Logger;
       const domains = yield* Domains;
+      const updates = yield* SelfUpdate;
       const origins = allowedOrigins(options);
       const hosts = new Set(Arr.map(Arr.fromIterable(origins), (origin) => new URL(origin).host));
       const headers = securityHeaders(origins);
@@ -340,8 +388,14 @@ export const layer = (options: Options) =>
               const started = yield* Clock.currentTimeMillis;
               const answered = Effect.gen(function* () {
                 const refusal = yield* refusalOf(request);
-                if (refusal === undefined) return yield* httpEffect;
-                return refuse(refusal === "unknown host" ? 421 : 403, refusal);
+                if (refusal !== undefined) {
+                  return refuse(refusal === "unknown host" ? 421 : 403, refusal);
+                }
+                if (changes(request)) {
+                  const settling = yield* updates.settling;
+                  if (Option.isSome(settling)) return settlingResponse(settling.value);
+                }
+                return yield* httpEffect;
               });
               // Added once the route is done, however it ends, so it follows the route's own
               // handlers (Effect's MCP 202 and 404 among them) and sees what is really sent.

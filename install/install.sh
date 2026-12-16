@@ -115,5 +115,5 @@ if [[ -n $manifest ]]; then binds+=(-v "$manifest:/manifest.json:ro") && own+=(-
 # `--log-driver none` keeps the one-time bootstrap URL printed at the end out of Docker's log driver.
 docker run --rm --log-driver none --network host --userns host "${binds[@]}" -e ALLOCO_IMAGE -e ALLOCO_BUILDER_IMAGE \
   -e ALLOCO_GATEWAY_IMAGE -e ALLOCO_NODE_ADDRESSES -e ALLOCO_ORIGINS -e ALLOCO_S3_LOOPBACK_ORIGINS \
-  -e ALLOCO_USERNS_OFFSET -e ALLOCO_GATEWAY_CPU_MILLIS -e ALLOCO_GATEWAY_MEMORY_MIB -e ALLOCO_ADDRESS_POOL \
+  -e ALLOCO_USERNS_OFFSET -e ALLOCO_ADDRESS_POOL \
   "$image" alloco install --host-prefix /host --docker-socket "$socket" "${own[@]}" "${args[@]}"
