@@ -4,6 +4,7 @@ import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
@@ -11,6 +12,7 @@ import type * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
+import * as Restarts from "./Restarts.ts";
 
 type Holder = { readonly projectId: Ids.ProjectId } | { readonly unitId: Ids.UnitId };
 
@@ -35,11 +37,22 @@ const holderFlags = {
   unit: Args.flag("unit", Ids.UnitId, "The unit's own variables (unt_...)").pipe(Flag.optional),
 };
 
-const holderOf = ({ project, unit }: Command.Command.Config.Infer<typeof holderFlags>) => {
+const isUnitId = Schema.is(Ids.UnitId);
+const isProjectId = Schema.is(Ids.ProjectId);
+
+/** `firstArgument` is the key: a unit or project ID there was meant for its flag. */
+const holderOf = (
+  { project, unit }: Command.Command.Config.Infer<typeof holderFlags>,
+  firstArgument?: string,
+) => {
   if (Option.isSome(project) && Option.isNone(unit))
     return Effect.succeed<Holder>({ projectId: project.value });
   if (Option.isSome(unit) && Option.isNone(project))
     return Effect.succeed<Holder>({ unitId: unit.value });
+  if (Option.isNone(project) && isUnitId(firstArgument))
+    return usage("pass the unit ID as --unit, not as an argument");
+  if (Option.isNone(unit) && isProjectId(firstArgument))
+    return usage("pass the project ID as --project, not as an argument");
   return usage("pass exactly one of --project or --unit");
 };
 
@@ -123,7 +136,7 @@ const variableSet = Command.make(
   },
   ({ project, unit, key: name, value, file, env, secret, revision }) =>
     Effect.gen(function* () {
-      const holder = yield* holderOf({ project, unit });
+      const holder = yield* holderOf({ project, unit }, name);
       const written = yield* valueOf(value, { file, env }, secret);
       const edited = yield* Calls.send((api) =>
         Effect.flatMap(revisionOf(api, holder, name, revision), (based) =>
@@ -139,6 +152,7 @@ const variableSet = Command.make(
         ),
       );
       yield* showEdited(edited);
+      yield* Restarts.note(holder, "variables");
     }),
 ).pipe(Command.withDescription("Create or change a variable"));
 
@@ -147,7 +161,7 @@ const variableDelete = Command.make(
   { ...holderFlags, key, revision: Args.revision },
   ({ project, unit, key: name, revision }) =>
     Effect.gen(function* () {
-      const holder = yield* holderOf({ project, unit });
+      const holder = yield* holderOf({ project, unit }, name);
       const edited = yield* Calls.send(
         Effect.fnUntraced(function* (api) {
           const based = yield* revisionOf(api, holder, name, revision);
@@ -156,6 +170,7 @@ const variableDelete = Command.make(
         }),
       );
       yield* showEdited(edited);
+      yield* Restarts.note(holder, "variables");
     }),
 ).pipe(Command.withDescription("Delete a variable"));
 
@@ -166,7 +181,7 @@ const variableReveal = Command.make(
   { ...holderFlags, key },
   ({ project, unit, key: name }) =>
     Effect.gen(function* () {
-      const holder = yield* holderOf({ project, unit });
+      const holder = yield* holderOf({ project, unit }, name);
       const revealed = yield* Calls.send((api) =>
         "projectId" in holder
           ? api.catalog.revealProjectSecret({ params: { ...holder, key: name } })

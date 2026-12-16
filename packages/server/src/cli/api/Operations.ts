@@ -200,7 +200,7 @@ const historyList = Command.make(
       History.HistorySearch,
       "Search activity by actor, name, event or detail",
     ).pipe(Flag.optional),
-    before: Args.flag("before", Ids.HistoryEntryId, "Pagination cursor (his_...)").pipe(
+    before: Args.flag("before", Ids.HistoryEntryId, "Pagination cursor (aud_...)").pipe(
       Flag.optional,
     ),
     limit: Args.limit,

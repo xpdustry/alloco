@@ -9,7 +9,7 @@ import { Cursor } from "./Events.ts";
 import { GatewayStatus } from "./Gateway.ts";
 import * as Ids from "./Ids.ts";
 import { GiB } from "./pure/Bytes.ts";
-import { Revision } from "./Scalars.ts";
+import { Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 
@@ -229,11 +229,13 @@ export type DockerHubCredentialUpdate = typeof DockerHubCredentialUpdate.Type;
 export const DEFAULT_SYSTEM_LOG_LIMIT = 100;
 export const MAX_SYSTEM_LOG_LIMIT = 500;
 
-export const SystemLogLevel = Schema.Literals(["DEBUG", "INFO", "WARN", "ERROR"]).annotate({
-  identifier: "SystemLogLevel",
-  description:
-    "A severity bucket: `DEBUG` holds `TRACE` and `DEBUG`, `INFO` holds `INFO` and lines without a known level, and `ERROR` holds `ERROR` and `FATAL`.",
-});
+export const SystemLogLevel = Schema.Literals(["DEBUG", "INFO", "WARN", "ERROR"])
+  .annotate({
+    identifier: "SystemLogLevel",
+    description:
+      "A severity bucket: `DEBUG` holds `TRACE` and `DEBUG`, `INFO` holds `INFO` and lines without a known level, and `ERROR` holds `ERROR` and `FATAL`.",
+  })
+  .pipe(listingChoices);
 export type SystemLogLevel = typeof SystemLogLevel.Type;
 
 export const SystemLogCursor = Schema.String.check(

@@ -172,6 +172,31 @@ export const parseServer = (server: string, flag = "--server") => {
 };
 
 /**
+ * What this run's {@link resolve} dropped: a stored login is sent only to the node it was made on,
+ * so a refusal there says which node that is and how to sign in on it. Names both nodes, never the
+ * login itself.
+ */
+export const loginElsewhere = Effect.map(Settings.Resolved, (resolved) =>
+  Option.fromUndefinedOr(resolved?.elsewhere),
+);
+
+/** Leaves the note out: a refused `auth login` is about the password, not the login stored. */
+export const forgetElsewhere = Effect.map(Settings.Resolved, (resolved) => {
+  if (resolved !== undefined) delete resolved.elsewhere;
+});
+
+/**
+ * `link` as a person can open it: the node leaves a link relative until it knows its public
+ * address, for the client to resolve against the node it called.
+ */
+export const absoluteLink = (link: string) =>
+  Effect.map(Settings.Resolved, (resolved) =>
+    resolved?.origin === undefined || !link.startsWith("/")
+      ? link
+      : new URL(link, resolved.origin).href,
+  );
+
+/**
  * Resolves the server URL and credential in precedence order: flags, environment variables, then
  * stored `config.json`. Stored logins apply only to the server origin they were created for.
  */
@@ -196,5 +221,13 @@ export const resolve = Effect.gen(function* () {
     Option.map(sameNode, (login) => credentialOf(login.credential)),
   );
   const connection: Connection = { server, credential };
+  const resolved = yield* Settings.Resolved;
+  if (resolved !== undefined) {
+    resolved.origin = server.origin;
+    delete resolved.elsewhere;
+    if (Option.isNone(token) && Option.isSome(stored) && Option.isNone(sameNode)) {
+      resolved.elsewhere = `your login is for ${stored.value.server}; this command targets ${server.origin}; sign in with: alloco auth login --server ${server.origin} --username NAME`;
+    }
+  }
   return connection;
 });

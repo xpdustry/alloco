@@ -153,8 +153,8 @@ const labelledIds = (labels: Readonly<Record<string, string>>) =>
   });
 
 /**
- * How long after a boot that could not look the guard looks again, and again, until it reads
- * Docker and every folder: then the mark in `ids.next` goes.
+ * How long after a boot that Docker alone did not answer the guard asks it again, and again, until
+ * it does: then the mark in `ids.next` goes.
  */
 const LOOK_AGAIN = Duration.seconds(30);
 
@@ -163,9 +163,9 @@ const ENGINE_RETRY = { schedule: Schedule.spaced(Duration.millis(500)) };
 
 /**
  * Counter values in Docker: containers, networks and volumes the engine lists as this
- * installation's, and build image tags, which carry no installation.
+ * installation's, and build image tags, which carry no installation. None when it did not answer.
  */
-export const inEngine = Effect.fn("IdGuard.inEngine")(function* (
+const readEngine = Effect.fn("IdGuard.readEngine")(function* (
   engine: EngineShape,
   salt: ShortIds.Salt,
 ) {
@@ -178,12 +178,7 @@ export const inEngine = Effect.fn("IdGuard.inEngine")(function* (
     ],
     { concurrency: "unbounded" },
   ).pipe(Effect.retry(ENGINE_RETRY), Effect.timeoutOption(SCAN_DEADLINE));
-  if (listed._tag === "None") {
-    return yield* unchecked(
-      "Docker could not be read, so the ID counter did not look at its objects",
-      `no answer within ${Duration.format(SCAN_DEADLINE)}`,
-    );
-  }
+  if (Option.isNone(listed)) return Option.none();
   // The engine lists only this installation's objects. A container's labels hold its image's too,
   // which a tenant writes: only its name, which alloco gives it, counts. Networks and volumes have
   // no image.
@@ -195,27 +190,30 @@ export const inEngine = Effect.fn("IdGuard.inEngine")(function* (
       ...labelledIds(found.labels ?? {}),
     ]),
   ];
-  const sightings: IdCounter.Sightings = {
-    seen: Arr.flatMap([...texts, ...images], (text) => IdCounter.countersIn(text, salt)),
-    unchecked: false,
-  };
-  return sightings;
+  return Option.some(
+    Arr.flatMap([...texts, ...images], (text) => IdCounter.countersIn(text, salt)),
+  );
 });
 
-/** Docker and the folders together. */
-const sightingsOf = (engine: EngineShape, folders: Folders, salt: ShortIds.Salt) =>
-  Effect.map(
-    Effect.all([inEngine(engine, salt), inFolders(folders, salt)], { concurrency: "unbounded" }),
-    ([docker, found]): IdCounter.Sightings => ({
-      seen: [...docker.seen, ...found.seen],
-      unchecked: docker.unchecked || found.unchecked,
-    }),
-  );
+/** What `readEngine` saw. A Docker that did not answer leaves the guard unchecked, and says so. */
+export const inEngine = Effect.fn("IdGuard.inEngine")(function* (
+  engine: EngineShape,
+  salt: ShortIds.Salt,
+) {
+  const seen = yield* readEngine(engine, salt);
+  return Option.isSome(seen)
+    ? ({ seen: seen.value, unchecked: false } satisfies IdCounter.Sightings)
+    : yield* unchecked(
+        "Docker could not be read, so the ID counter did not look at its objects",
+        `no answer within ${Duration.format(SCAN_DEADLINE)}`,
+      );
+});
 
 /**
  * The node's minter: settles the counter on what SQLite, `ids.next`, Docker and the folders say,
  * then puts it behind `Ids.make` until the node stops. Built before anything that mints. A boot
- * that could not look keeps looking in the background, so the mark does not outlive the outage.
+ * Docker alone did not answer asks it again in the background, so the mark does not outlive the
+ * outage.
  */
 export const layer = (options: Folders & { readonly dataDir: string }) =>
   Layer.effectDiscard(
@@ -224,7 +222,14 @@ export const layer = (options: Folders & { readonly dataDir: string }) =>
       const readDb = yield* ReadDb.ReadDb;
       const installation = yield* ReadDb.installationId;
       const salt = IdCounter.saltOf(installation);
-      const sightings = yield* sightingsOf(engine, options, salt);
+      const [docker, folders] = yield* Effect.all(
+        [inEngine(engine, salt), inFolders(options, salt)],
+        { concurrency: "unbounded" },
+      );
+      const sightings: IdCounter.Sightings = {
+        seen: [...docker.seen, ...folders.seen],
+        unchecked: docker.unchecked || folders.unchecked,
+      };
       const decision = yield* IdCounter.settle({
         dataDir: options.dataDir,
         inDatabase: readDb.read(IdCounter.highestInDatabase(salt)),
@@ -232,11 +237,13 @@ export const layer = (options: Folders & { readonly dataDir: string }) =>
       });
       const counter = yield* IdCounter.reserving(options.dataDir, decision, salt);
       yield* IdCounter.mintWith(counter);
-      if (!decision.unchecked) return;
+      // Docker only, and not while a folder is unread: each look into a dead network mount would
+      // keep one of Node's four file threads for good. Such a mark stays until a boot reads all.
+      if (!docker.unchecked || folders.unchecked) return;
       yield* Effect.forkScoped(
-        Effect.delay(sightingsOf(engine, options, salt), LOOK_AGAIN).pipe(
-          Effect.repeat({ until: (again) => !again.unchecked }),
-          Effect.flatMap((again) => counter.seenWhole(again.seen)),
+        Effect.delay(readEngine(engine, salt), LOOK_AGAIN).pipe(
+          Effect.repeat({ until: Option.isSome }),
+          Effect.flatMap((again) => counter.seenWhole(Option.getOrElse(again, () => []))),
           Effect.flatMap(({ start }) =>
             start === undefined
               ? Effect.logInfo("ids.counter_checked")

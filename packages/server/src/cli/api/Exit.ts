@@ -16,16 +16,20 @@
  * An operation refused with a problem exits as that problem's status would.
  */
 import { VERSION } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
-import { CliError, Command } from "effect/cli";
+import { CliError, CliOutput, Command } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Logger from "effect/Logger";
 import * as Predicate from "effect/Predicate";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+import * as SchemaIssue from "effect/SchemaIssue";
 
 import * as Render from "./Render.ts";
+import * as Settings from "./Settings.ts";
+import * as Usage from "./Usage.ts";
 
 export const EXIT = {
   ok: 0,
@@ -48,10 +52,39 @@ export class CliExit extends Schema.TaggedError<CliExit>()("CliExit", { code: Sc
   override readonly [Runtime.errorReported] = false;
 }
 
-export const stop = (code: ExitCode, message: string) =>
-  Render.err(message).pipe(Effect.andThen(CliExit.make({ code })));
+/**
+ * Prints `message` on stderr and exits with `code`. Each of its lines is one alloco wrote, kept as a
+ * line break; whatever a line quotes stays escaped within it, so no name can start a line of its own.
+ */
+export const stop = (code: ExitCode, message: string | ReadonlyArray<string>) =>
+  Effect.forEach(Predicate.isString(message) ? [message] : message, Render.err, {
+    concurrency: 1,
+    discard: true,
+  }).pipe(Effect.andThen(CliExit.make({ code })));
 
 export const usage = (message: string) => stop(EXIT.invalid, `error: ${message}`);
+
+const formatIssues = SchemaIssue.makeFormatterStandardSchemaV1();
+
+/** A path as Effect writes one, `["edits"][0]`; `Render.err` escapes what a key could steer. */
+export const pathOf = (path: ReadonlyArray<PropertyKey | { readonly key: PropertyKey }>) =>
+  Arr.join(
+    Arr.map(path, (segment) => {
+      const key = Predicate.isObject(segment) ? segment.key : segment;
+      return Predicate.isNumber(key) ? `[${key}]` : `["${String(key)}"]`;
+    }),
+    "",
+  );
+
+/** Refuses input `subject` names, with each thing its schema found wrong and where, on lines of their own. */
+export const invalidInput = (subject: string, error: Schema.SchemaError) =>
+  stop(
+    EXIT.invalid,
+    Arr.flatMap(formatIssues(error.issue).issues, ({ message, path }, index) => [
+      index === 0 ? `error: ${subject}: ${message}` : `error: ${message}`,
+      ...(path === undefined || path.length === 0 ? [] : [`  at ${pathOf(path)}`]),
+    ]),
+  );
 
 const BY_STATUS: Readonly<Record<number, ExitCode>> = {
   400: EXIT.invalid,
@@ -104,4 +137,6 @@ export const run = <Name extends string, Input, ContextInput, E, R>(
       (error) => stop(EXIT.failed, `error: ${describeFailure(error)}`),
     ),
     Effect.provideService(Logger.LogToStderr, true),
+    Effect.provideService(Settings.Resolved, {}),
+    Effect.provideService(CliOutput.Presenter, Usage.presenter(argv)),
   );

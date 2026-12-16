@@ -10,7 +10,7 @@ import { Conflict, NotFound, ValidationProblem } from "./Errors.ts";
 import { Cursor, EventScope, OperationState, StepState, UnitState } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import * as Ownership from "./pure/Ownership.ts";
-import { Name, Revision } from "./Scalars.ts";
+import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
 const Amount = Schema.Finite.check(Schema.isGreaterThanOrEqualTo(0));
@@ -194,9 +194,11 @@ export const ManagedFileUpdate = Schema.Struct({
 });
 export type ManagedFileUpdate = typeof ManagedFileUpdate.Type;
 
-export const PatchFormat = Schema.Literals(["properties", "ini", "yaml", "json"]).annotate({
-  identifier: "PatchFormat",
-});
+export const PatchFormat = Schema.Literals(["properties", "ini", "yaml", "json"])
+  .annotate({
+    identifier: "PatchFormat",
+  })
+  .pipe(listingChoices);
 export type PatchFormat = typeof PatchFormat.Type;
 
 export const PatchScalar = Schema.Union([Schema.String, Schema.Finite, Schema.Boolean]).annotate({
@@ -245,9 +247,11 @@ export const KeyPatchSet = Schema.Struct({
 });
 export type KeyPatchSet = typeof KeyPatchSet.Type;
 
-export const PowerAction = Schema.Literals(["start", "stop", "restart", "cancel_wait"]).annotate({
-  identifier: "PowerAction",
-});
+export const PowerAction = Schema.Literals(["start", "stop", "restart", "cancel_wait"])
+  .annotate({
+    identifier: "PowerAction",
+  })
+  .pipe(listingChoices);
 export type PowerAction = typeof PowerAction.Type;
 
 export const PowerActionResult = Schema.Struct({

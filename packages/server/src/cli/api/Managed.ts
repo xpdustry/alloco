@@ -13,6 +13,7 @@ import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
+import * as Restarts from "./Restarts.ts";
 
 const yesOrDash = (value: boolean) => (value ? "yes" : "-");
 
@@ -112,7 +113,10 @@ const fileCreate = Command.make(
           },
         }),
       ),
-    ).pipe(Effect.flatMap(showFile)),
+    ).pipe(
+      Effect.tap(showFile),
+      Effect.flatMap(({ unitId }) => Restarts.note({ unitId }, "files")),
+    ),
 ).pipe(Command.withDescription("Have alloco write a file into the container before every start"));
 
 const fileEdit = Command.make(
@@ -145,6 +149,7 @@ const fileEdit = Command.make(
         ),
       );
       yield* showFile(edited);
+      yield* Restarts.note({ unitId: edited.unitId }, "files");
     }),
 ).pipe(Command.withDescription("Change a managed file's content or mode"));
 
@@ -154,12 +159,18 @@ const fileDelete = Command.make(
   ({ file, revision }) =>
     Calls.send((api) =>
       Effect.flatMap(basis(api, file, revision), ({ unitId, based }) =>
-        api.storage.deleteManagedFile({
-          params: { unitId, fileId: file },
-          query: { revision: based },
-        }),
+        Effect.as(
+          api.storage.deleteManagedFile({
+            params: { unitId, fileId: file },
+            query: { revision: based },
+          }),
+          unitId,
+        ),
       ),
-    ).pipe(Effect.andThen(Render.done(`deleted ${file}`, { fileId: file }))),
+    ).pipe(
+      Effect.tap(Render.done(`deleted ${file}`, { fileId: file })),
+      Effect.flatMap((unitId) => Restarts.note({ unitId }, "files")),
+    ),
 ).pipe(Command.withDescription("Stop writing a managed file"));
 
 export const managed = Command.make("managed-file").pipe(

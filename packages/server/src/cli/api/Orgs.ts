@@ -292,7 +292,7 @@ const PortRangeText = Schema.String.check(Schema.isPattern(/^\d+(?:-\d+)?$/u)).p
 const portRange = (description: string) =>
   Argument.String("range").pipe(
     Argument.withDescription(`${description}: FROM-TO, or one PORT`),
-    Argument.mapEffect(Args.parse(PortRangeText)),
+    Argument.mapEffect(Args.parse(PortRangeText, "<range>")),
   );
 
 const showRange = Render.answer(Access.PortRange, (range) => [

@@ -471,8 +471,14 @@ export const tools = Toolkit.make(
     success: Files.FileListing,
   }),
   tool("alloco_files_read", READS, {
-    description: `Read a live file of up to ${MAX_TEXT_CHARS} bytes from a server's volumes, including its octal mode. Returns UTF-8 text or base64 for binary files; see \`encoding\`. For entries marked \`managed\`, this reads the rendered file on disk (literal files need Config read; templated files need Config write / \`secret.reveal\` and may hold rendered secrets). To read a managed file's stored template or literal source without secrets, use alloco_managed_file_get.`,
-    parameters: Schema.Struct(PathParams),
+    description: `Read a live file of up to ${MAX_TEXT_CHARS} bytes from a server's volumes, including its octal mode. Returns UTF-8 text or base64 for binary files; see \`encoding\`. For entries marked \`managed\`, this reads the rendered file on disk (literal files need Config read; templated files need Config write / \`secret.reveal\`). A managed file alloco rendered a secret into is refused unless \`includeSecrets\` is true, so a secret never lands in a transcript unasked. To read a managed file's stored template or literal source without secrets, use alloco_managed_file_get.`,
+    parameters: Schema.Struct({
+      ...PathParams,
+      includeSecrets: Schema.optionalKey(Schema.Boolean).annotate({
+        description:
+          "Read a managed file even though alloco rendered a secret into it. Default false.",
+      }),
+    }),
     success: FileText,
   }),
   tool("alloco_files_write", CHANGES, {
@@ -712,7 +718,7 @@ export const tools = Toolkit.make(
       search: Schema.optionalKey(History.HistorySearch),
       before: Schema.optionalKey(
         Ids.HistoryEntryId.annotate({
-          description: "Pagination cursor from nextBefore (his_...).",
+          description: "Pagination cursor from nextBefore (aud_...).",
         }),
       ),
       limit: limitUpTo(Runtime.MAX_PAGE_LIMIT, "entries"),

@@ -291,7 +291,7 @@ const redirectFlags = {
     Flag.withDescription(
       "301 or 308 (permanent), 302 or 307 (temporary); 307 and 308 keep the method. Default 308",
     ),
-    Flag.mapEffect(Args.parse(Gateway.RedirectStatus)),
+    Flag.mapEffect(Args.parse(Gateway.RedirectStatus, "--redirect-status")),
     Flag.optional,
   ),
   preservePath: Flag.Boolean("preserve-path").pipe(
@@ -356,7 +356,7 @@ export const dnsOrNone = (description: string) =>
   Flag.String("dns").pipe(
     Flag.withMetavar("INTEGRATION"),
     Flag.withDescription(description),
-    Flag.mapEffect(Args.orNone(Ids.IntegrationId)),
+    Flag.mapEffect(Args.orNone(Ids.IntegrationId, "--dns")),
     Flag.optional,
   );
 
@@ -404,7 +404,7 @@ const domainClaim = Command.make(
     dns: Args.flag(
       "dns",
       Ids.IntegrationId,
-      "Cloudflare integration ID (int_...): enables DNS-01 certificates on HTTP ports, and manages A/AAAA records on published TCP/UDP ports (required)",
+      "Cloudflare integration ID (int_...): enables DNS-01 certificates on HTTP ports; required on published TCP/UDP ports, whose A/AAAA records it manages",
     ).pipe(Flag.optional),
     originLock: originLock.pipe(Flag.optional),
     provisionDns,

@@ -17041,6 +17041,16 @@
                   "$ref": "#/components/schemas/FileVersion"
                 },
                 "required": true
+              },
+              "x-alloco-file-secret": {
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "rendered"
+                  ],
+                  "description": "`rendered`: what alloco wrote into this managed file may hold a secret, from a template or not written over yet."
+                },
+                "required": false
               }
             }
           },
@@ -17310,7 +17320,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile.",
+            "description": "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read.",
             "content": {
               "application/octet-stream": {
                 "schema": {

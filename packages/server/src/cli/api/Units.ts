@@ -1,9 +1,10 @@
-import { Catalog, Console, Exec, type Ids, RecipeFormat, Runtime } from "@alloco/contract";
+import { Catalog, Console, Exec, Ids, RecipeFormat, Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import { HttpClientError } from "effect/http";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Stdio from "effect/Stdio";
@@ -13,7 +14,7 @@ import * as Struct from "effect/Struct";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
-import { CliExit, usage } from "./Exit.ts";
+import { CliExit, invalidInput, usage } from "./Exit.ts";
 import { unitForward } from "./Forward.ts";
 import * as Input from "./Input.ts";
 import { showAccepted } from "./Operations.ts";
@@ -87,6 +88,9 @@ const unitLines = (unit: Catalog.Unit, now: DateTime.DateTime) =>
     ["kind", unit.kind],
     ["project", unit.projectId],
     ["state", stateOf(unit)],
+    ...(unit.config?.pendingRestart === true
+      ? [["pending restart", Arr.join(unit.config.pendingRestartReasons, ", ")] as const]
+      : []),
     ["cause", Render.orDash(unit.runtime.cause)],
     ["ready", readyLine(unit, now)],
     ["address", unit.bridgeIp],
@@ -121,6 +125,27 @@ const showLanded = changeAnswer(" (done)");
 const showUnitChanged = (change: Catalog.UnitChange) =>
   Effect.flatMap(Calls.waiting, (waited) => (waited ? showLanded : showStaged)(change));
 
+/**
+ * An edit not waited on answers with the server as it is now. One that pins an image or prepares
+ * volumes is saved only once its operation ends, so the revision `sent` is still there; it then
+ * changes what needs a new container. One saved already (limits applied live) is shown as it is;
+ * `sent` is null for an edit that can only be one of those.
+ */
+const showEditStaged = (sent: number | null) =>
+  Render.answer(Catalog.UnitChange, (change, now) =>
+    change.operationId === null || change.unit.revision !== sent
+      ? [
+          ...unitLines(change.unit, now),
+          ...(change.operationId === null ? [] : [`operation: ${change.operationId}`]),
+        ]
+      : [
+          `accepted, not saved yet: ${change.operationId} saves it; a running server then needs alloco unit restart ${change.unit.id}`,
+          `operation: ${change.operationId}`,
+        ],
+  );
+const showEdited = (change: Catalog.UnitChange, sent: number | null) =>
+  Effect.flatMap(Calls.waiting, (waited) => (waited ? showLanded : showEditStaged(sent))(change));
+
 /** A change answers with the server as it was; once its operation ended, as it is. */
 const landed = {
   reread: (api: Client.V1, change: Catalog.UnitChange) =>
@@ -140,6 +165,14 @@ const withReadiness = Effect.fn("Units.withReadiness")(function* (
     onSome: (check) => ({ ...payload, process: { ...payload.process, readiness: check } }),
   });
 });
+
+/** What `unit create` and `unit edit` take, as their help shows it; tests hold each to its schema. */
+export const EXAMPLES = {
+  create:
+    '{"name":"web","kind":"app","process":{"image":"nginx:1.27"},"ports":[{"containerPort":80,"protocol":"tcp","http":true}]}',
+  build: '{"name":"api","kind":"app","process":{"buildId":"bld_k7m4t9"}}',
+  edit: '{"process":{"cmd":["nginx","-g","daemon off;"]},"limits":{"cpuMillis":500,"memoryMiB":256,"pidsLimit":128}}',
+} as const;
 
 const unitCreate = Command.make(
   "create",
@@ -165,6 +198,16 @@ const unitCreate = Command.make(
   Command.withDescription(
     "Create a server, all of it at once; its operation pins, prepares, installs and starts. --ready says when it counts as ready, which the servers listing it in startsAfter wait for",
   ),
+  Command.withExamples(({ commandPath }) => [
+    {
+      command: `${Arr.join(commandPath, " ")} --project prj_k7m4t9 web.json --wait`,
+      description: `web.json holds ${EXAMPLES.create}`,
+    },
+    {
+      command: `${Arr.join(commandPath, " ")} --project prj_k7m4t9 api.json --wait`,
+      description: `api.json runs a build's image, not an image name: ${EXAMPLES.build}`,
+    },
+  ]),
 );
 
 const EditFile = Schema.Struct({
@@ -174,18 +217,21 @@ const EditFile = Schema.Struct({
 
 interface Shorthand extends Readiness.Given {
   readonly image: Option.Option<string>;
+  readonly build: Option.Option<Ids.BuildId>;
   readonly cpu: Option.Option<number>;
   readonly memory: Option.Option<number>;
 }
 
-const withImage = (edit: typeof EditFile.Type, image: Option.Option<string>) =>
-  Option.match(image, {
-    onNone: () => edit,
-    onSome: (given) => ({
-      ...edit,
-      process: { ...Struct.omit(edit.process ?? {}, ["buildId"]), image: given },
-    }),
-  });
+/** `--image` or `--build` over the file's process: naming one replaces both. */
+const withImage = (edit: typeof EditFile.Type, flags: Shorthand) => {
+  const process = Struct.omit(edit.process ?? {}, ["buildId", "image"]);
+  if (Option.isSome(flags.image))
+    return { ...edit, process: { ...process, image: flags.image.value } };
+  if (Option.isSome(flags.build)) {
+    return { ...edit, process: { ...process, buildId: flags.build.value } };
+  }
+  return edit;
+};
 
 const resizes = (flags: Shorthand) => Option.isSome(flags.cpu) || Option.isSome(flags.memory);
 
@@ -227,7 +273,7 @@ const editRequest = Effect.fn("Units.editRequest")(function* (
   edit: typeof EditFile.Type,
   flags: Shorthand,
 ) {
-  const imaged = withImage(edit, flags.image);
+  const imaged = withImage(edit, flags);
   const readsCheck = Readiness.needsBase(flags) && imaged.process?.readiness === undefined;
   const current =
     imaged.revision === undefined || resizes(flags) || readsCheck
@@ -236,7 +282,7 @@ const editRequest = Effect.fn("Units.editRequest")(function* (
   const sized = current === undefined ? imaged : withLimits(imaged, flags, current.limits);
   const checked = yield* withCheck(sized, flags, current);
   return yield* decodeEdit({ revision: current?.revision, ...checked }).pipe(
-    Effect.catchTags({ SchemaError: (error) => usage(error.message) }),
+    Effect.catchTags({ SchemaError: (error) => invalidInput("the edit", error) }),
   );
 });
 
@@ -252,6 +298,11 @@ const unitEdit = Command.make(
       Flag.withDescription("Run this registry image; the rest of the process is kept"),
       Flag.optional,
     ),
+    build: Args.flag(
+      "build",
+      Ids.BuildId,
+      "Build ID (bld_...): run this build's image; the rest of the process is kept",
+    ).pipe(Flag.optional),
     cpu: Args.cpu.pipe(Flag.optional),
     memory: Args.memory.pipe(Flag.optional),
     ...Readiness.flags,
@@ -259,37 +310,90 @@ const unitEdit = Command.make(
   },
   ({ unit, file, revision, ...flags }) =>
     Effect.gen(function* () {
+      if (Option.isSome(flags.image) && Option.isSome(flags.build)) {
+        return yield* usage("pass --image or --build, not both");
+      }
       if (
         Option.isNone(file) &&
         Option.isNone(flags.image) &&
+        Option.isNone(flags.build) &&
         !resizes(flags) &&
         !Readiness.given(flags)
       ) {
         return yield* usage(
-          "name what to change: an edit.json, --image, --cpu, --memory, --ready or --ready-timeout",
+          "name what to change: an edit.json, --image, --build, --cpu, --memory, --ready or --ready-timeout",
         );
       }
       const given = Option.isNone(file) ? {} : yield* Input.json(EditFile, file.value, "strict");
       const edit = { ...given, ...Args.some("revision", revision) };
+      let sent: number | null = null;
       const change = yield* Calls.send(
         (api) =>
-          Effect.flatMap(editRequest(api, unit, edit, flags), (payload) =>
-            api.catalog.updateUnit({ params: { unitId: unit }, payload }),
-          ),
+          Effect.flatMap(editRequest(api, unit, edit, flags), (payload) => {
+            const stages =
+              payload.process !== undefined ||
+              payload.mounts !== undefined ||
+              payload.recipeRevisionId !== undefined;
+            sent = stages ? payload.revision : null;
+            return api.catalog.updateUnit({ params: { unitId: unit }, payload });
+          }),
         landed,
       );
-      return yield* showUnitChanged(change);
+      return yield* showEdited(change, sent);
     }),
 ).pipe(
   Command.withDescription(
     "Change a server's name, limits, process, recipe revision, start order or mounts, from a file, flags or both (flags win); restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has. Values sent with a move to another recipe revision replace the server's own values for those keys",
   ),
+  Command.withExamples(({ commandPath }) => [
+    {
+      command: `${Arr.join(commandPath, " ")} unt_k7m4t9 --build bld_k7m4t9 --wait`,
+      description: "Run a build's image, keeping the rest of the process",
+    },
+    {
+      command: `${Arr.join(commandPath, " ")} unt_k7m4t9 edit.json`,
+      description: `edit.json holds ${EXAMPLES.edit}`,
+    },
+  ]),
 );
 
+/**
+ * The volumes a server mounts, as far as the caller may read them; none when it may not. A node
+ * that cannot be reached ends the command here rather than making the delete wait for it again.
+ */
+const mountsOf = (unitId: Ids.UnitId) =>
+  Calls.call(
+    Client.connect.pipe(
+      Effect.flatMap((api) =>
+        api.catalog.getUnit({ params: { unitId } }).pipe(
+          Effect.map(({ unit }) => unit.config?.mounts ?? []),
+          Effect.catchIf(
+            (error) => !(HttpClientError.isHttpClientError(error) && error.response === undefined),
+            () => Effect.succeed([]),
+          ),
+        ),
+      ),
+    ),
+  );
+
 const unitDelete = Command.make("delete", { unit: Args.unit }, ({ unit }) =>
-  Calls.send((api) => api.catalog.deleteUnit({ params: { unitId: unit } })).pipe(
-    Effect.flatMap(showAccepted),
-  ),
+  Effect.gen(function* () {
+    // Under --json the answer is the wire's own: nothing to add, so nothing to read first.
+    const json = yield* Settings.Json;
+    const mounts = json ? [] : yield* mountsOf(unit);
+    const accepted = yield* Calls.send((api) =>
+      api.catalog.deleteUnit({ params: { unitId: unit } }),
+    );
+    yield* showAccepted(accepted);
+    if (mounts.length === 0) return;
+    const kept = Arr.dedupeWith(mounts, (one, other) => one.volumeId === other.volumeId);
+    yield* Render.out(
+      `volumes that stay: ${Arr.join(
+        Arr.map(kept, (mount) => `${mount.volumeName} (${mount.volumeId})`),
+        ", ",
+      )}; once the server is gone, alloco volume delete VOLUME deletes one`,
+    );
+  }),
 ).pipe(Command.withDescription("Stop and delete a server; its volumes stay"));
 
 const recipeEndpointOf = (api: Client.V1, phase: "install" | "update" | "reinstall") =>
@@ -444,7 +548,8 @@ const envEntry = (given: string) => {
   return match?.[1] === undefined
     ? Effect.fail(
         CliError.ValidationError.make({
-          message: `invalid --env "${given}": expected KEY=value`,
+          // Never the text itself: it may be a secret without its key.
+          message: "invalid --env: expected KEY=value, the key in letters, digits and _",
         }),
       )
     : Effect.succeed({ key: match[1], value: match[2] ?? "" });

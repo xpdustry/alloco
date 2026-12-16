@@ -5,6 +5,7 @@ import { Actor } from "./Access.ts";
 import { AlertKind, Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import { Place } from "./Runtime.ts";
+import { listingChoices } from "./Scalars.ts";
 
 export { AlertKind };
 
@@ -13,9 +14,11 @@ export const AlertSeverity = Schema.Literals(["warning", "critical"]).annotate({
 });
 export type AlertSeverity = typeof AlertSeverity.Type;
 
-export const AlertState = Schema.Literals(["open", "resolved"]).annotate({
-  identifier: "AlertState",
-});
+export const AlertState = Schema.Literals(["open", "resolved"])
+  .annotate({
+    identifier: "AlertState",
+  })
+  .pipe(listingChoices);
 export type AlertState = typeof AlertState.Type;
 
 const Detail = Schema.Record(

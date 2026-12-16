@@ -152,7 +152,7 @@ const volumeDelete = Command.make(
 
 const policyOrNone = Argument.String("policy").pipe(
   Argument.withDescription("Backup policy ID (bpl_...), or 'none' to detach"),
-  Argument.mapEffect(Args.orNone(Ids.BackupPolicyId)),
+  Argument.mapEffect(Args.orNone(Ids.BackupPolicyId, "<policy>")),
 );
 
 const managedFiles = Flag.ChoiceWithValue("managed-files", [

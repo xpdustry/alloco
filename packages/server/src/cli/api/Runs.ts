@@ -189,7 +189,7 @@ export const metricsCommand = Command.make(
     since: Flag.String("since").pipe(
       Flag.withMetavar("ISO"),
       Flag.withDescription("Only samples and rollups after this ISO-8601 UTC time"),
-      Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString)),
+      Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString, "--since")),
       Flag.optional,
     ),
   },

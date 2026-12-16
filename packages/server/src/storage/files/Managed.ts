@@ -27,12 +27,19 @@ interface Owner {
   readonly unit: Ids.UnitId;
   readonly name: string;
   readonly templated: boolean;
+  /** Whether what alloco last wrote for it holds a secret (`rendered_secret`). */
+  readonly secret: boolean;
 }
 
 export interface ManagedPath {
   readonly relPath: string;
   /** Empty while alloco still needs to redact a dropped secret file that no unit manages. */
   readonly owners: ReadonlyArray<Owner>;
+  /**
+   * A dropped secret file waits here to be blanked (`file_redaction`), even if a file was declared
+   * at the path since: its old bytes are there until the blanking or the next render lands.
+   */
+  readonly pending: boolean;
 }
 
 const PlaceRow = Schema.Struct({
@@ -42,10 +49,12 @@ const PlaceRow = Schema.Struct({
   mount: Schema.String,
   read_only: Schema.Literals([0, 1]),
 });
+const PendingRow = Schema.Struct({ rel_path: Schema.String });
 const FileRow = Schema.Struct({
   unit_id: Ids.UnitId,
   target: Schema.String,
   templated: Schema.Literals([0, 1]),
+  rendered_secret: Schema.Literals([0, 1]),
 });
 
 /** Lists every managed path in `volume` within the caller's snapshot, with its owning units. */
@@ -60,9 +69,13 @@ export const managedIn = Effect.fn("Files.managedIn")(function* (volume: Ids.Vol
     WHERE m.unit_id IN (SELECT unit_id FROM mount WHERE volume_id = ${volume})
   `.pipe(Rows.all(PlaceRow));
   const files = yield* sql`
-    SELECT f.unit_id, f.target, f.templated FROM managed_file f
+    SELECT f.unit_id, f.target, f.templated, f.rendered_secret FROM managed_file f
     WHERE f.kind = 'text' AND f.unit_id IN (SELECT unit_id FROM mount WHERE volume_id = ${volume})
   `.pipe(Rows.all(FileRow));
+  const pending = yield* sql`
+    SELECT rel_path FROM file_redaction WHERE volume_id = ${volume}
+  `.pipe(Rows.all(PendingRow));
+  const waiting = new Set(Arr.map(pending, (row) => row.rel_path));
   const owners = new Map<string, Array<Owner>>();
   for (const file of files) {
     const own = Arr.filter(mounts, (mount) => mount.unit_id === file.unit_id);
@@ -70,14 +83,35 @@ export const managedIn = Effect.fn("Files.managedIn")(function* (volume: Ids.Vol
     if (mount === undefined || mount.volume_id !== volume || mount.read_only === 1) continue;
     const relPath = relativeTo(file.target, mount.mount);
     const found = owners.get(relPath) ?? [];
-    found.push({ unit: file.unit_id, name: mount.unit_name, templated: file.templated === 1 });
+    found.push({
+      unit: file.unit_id,
+      name: mount.unit_name,
+      templated: file.templated === 1,
+      secret: file.rendered_secret === 1,
+    });
     owners.set(relPath, found);
   }
   return Arr.map(Arr.dedupe([...paths, ...owners.keys()]).toSorted(), (relPath): ManagedPath => ({
     relPath,
     owners: owners.get(relPath) ?? [],
+    pending: waiting.has(relPath),
   }));
 });
+
+/** Whether the managed file at `located` holds a secret alloco rendered into it. */
+export const holdsSecret = (paths: ReadonlyArray<ManagedPath>, located: Located) =>
+  Arr.some(
+    paths,
+    (managed) =>
+      managed.relPath === located.relPath &&
+      (managed.pending || Arr.some(managed.owners, (owner) => owner.secret)),
+  );
+
+/**
+ * What alloco last wrote there may hold a secret: a template's rendering, or one switched to
+ * literal text that no start has written over yet.
+ */
+const revealsSecret = (owner: Owner) => owner.templated || owner.secret;
 
 const atOrBelow = (paths: ReadonlyArray<ManagedPath>, relPath: string) =>
   Arr.filter(
@@ -86,7 +120,7 @@ const atOrBelow = (paths: ReadonlyArray<ManagedPath>, relPath: string) =>
   );
 
 const revealOf = (owner: Owner): Check => ({
-  action: owner.templated ? "secret.reveal" : "config.read",
+  action: revealsSecret(owner) ? "secret.reveal" : "config.read",
   targets: { scope: Access.unitScope(owner.unit) },
 });
 
@@ -95,12 +129,12 @@ const changeOf = (owner: Owner): Check => ({
   targets: { scope: Access.unitScope(owner.unit) },
 });
 
-/** Returns whether `viewer` may read `managed`; always false while `owners` is empty (pending redaction). */
+/** Returns whether `viewer` may read `managed`; always false while it waits to be blanked. */
 export const mayReveal = Effect.fn("Files.mayReveal")(function* (
   viewer: Viewer,
   managed: ManagedPath,
 ) {
-  if (managed.owners.length === 0) return false;
+  if (managed.owners.length === 0 || managed.pending) return false;
   const decided = yield* Effect.forEach(managed.owners, (owner) => viewer.decide(revealOf(owner)), {
     concurrency: 1,
   });
@@ -131,7 +165,7 @@ const reasonOf = (use: Use, owner: Owner, at: string, held: string) => {
     at === held ? `${at} is managed by alloco` : `${at} contains the managed file ${held}`;
   switch (use) {
     case "read":
-      return owner.templated
+      return revealsSecret(owner)
         ? `${what}. Opening it requires permission to reveal ${owner.name}'s secrets.`
         : `${what}. Opening it requires permission to read ${owner.name}'s settings.`;
     case "move":
@@ -159,7 +193,9 @@ export const require = Effect.fn("Files.requireManaged")(function* (
       : atOrBelow(paths, located.relPath);
   for (const managed of touched) {
     const held = shownOf(located, managed.relPath);
-    if (managed.owners.length === 0) {
+    // Nobody reads or moves what waits to be blanked; once a server manages the path again,
+    // changing it takes what changing a managed file takes.
+    if (managed.owners.length === 0 || (managed.pending && use !== "change")) {
       return yield* Forbidden.make({
         action: use === "read" ? "secret.reveal" : "config.write",
         reason: `alloco is redacting ${held}. Try again shortly.`,

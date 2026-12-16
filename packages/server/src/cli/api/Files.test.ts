@@ -2,6 +2,7 @@
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Stream from "effect/Stream";
 
 import { PollInterval, PollPatience } from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
@@ -113,4 +114,96 @@ describe("cli/api files", () => {
       assert.strictEqual(ran.reads.length, 2);
     }),
   );
+
+  describe("managed files", () => {
+    const entry = (name: string, managed?: "readable" | "hidden") => ({
+      name,
+      type: "file",
+      size: 12,
+      modifiedAt: "2026-12-06T12:00:00.000Z",
+      mode: "0644",
+      ...(managed === undefined ? {} : { managed }),
+    });
+    const listing = {
+      path: "/data",
+      truncated: false,
+      entries: [
+        entry("server.properties", "readable"),
+        entry("secrets.env", "hidden"),
+        entry("world.dat"),
+      ],
+    };
+    const server = () =>
+      node(({ method, path }) => {
+        if (method === "GET" && path.startsWith(`/v1/units/${UNIT}/files?`)) {
+          return { status: 200, json: listing };
+        }
+        if (method === "PUT") return { status: 200, json: { version: '"v3"' } };
+        return undefined;
+      });
+
+    it.effect("writes stdin with --from -, byte for byte", () =>
+      Effect.gen(function* () {
+        const fake = server();
+        const binary = new Uint8Array([0x00, 0xff, 0xfe, 0x80, 0x0a, 0xc3]);
+        const ran = yield* alloco(
+          ["file", "write", UNIT, "/data/world.dat", "--from", "-", "--version", "*"],
+          fake,
+          { stdin: Stream.make(binary) },
+        );
+        assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+        const put = fake.sent.find((one) => one.method === "PUT");
+        assert.deepStrictEqual(put?.body, binary);
+      }),
+    );
+
+    it.effect("lists which files alloco writes before every start", () =>
+      Effect.gen(function* () {
+        const ran = yield* alloco(["file", "list", UNIT, "/data"], server());
+        assert.strictEqual(ran.code, EXIT.ok);
+        assert.match(ran.out[0] ?? "", / MANAGED$/u);
+        assert.match(ran.out[1] ?? "", /^server\.properties .* yes$/u);
+        assert.match(ran.out[2] ?? "", /^secrets\.env .* hidden$/u);
+        assert.match(ran.out[3] ?? "", /^world\.dat .* -$/u);
+      }),
+    );
+
+    it.effect("warns that a write to a managed file is undone at the next start", () =>
+      Effect.gen(function* () {
+        const write = (at: string) =>
+          alloco(["file", "write", UNIT, at, "--content", "motd=hi", "--version", "*"], server());
+        const managed = yield* write("/data/server.properties");
+        assert.strictEqual(managed.code, EXIT.ok);
+        assert.include(
+          managed.err.join("\n"),
+          "warning: alloco writes /data/server.properties from a managed file before every start",
+        );
+        const plain = yield* write("/data/world.dat");
+        assert.strictEqual(plain.code, EXIT.ok);
+        assert.deepStrictEqual(plain.err, []);
+        const fake = server();
+        const json = yield* alloco(
+          [
+            "file",
+            "write",
+            UNIT,
+            "/data/server.properties",
+            "--content",
+            "x",
+            "--version",
+            "*",
+            "--json",
+          ],
+          fake,
+        );
+        assert.strictEqual(json.code, EXIT.ok);
+        assert.deepStrictEqual(json.err, []);
+        assert.deepStrictEqual(
+          fake.sent.map((one) => one.method),
+          ["PUT"],
+          "under --json nothing is read for a warning",
+        );
+      }),
+    );
+  });
 });

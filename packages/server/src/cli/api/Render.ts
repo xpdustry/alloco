@@ -20,6 +20,11 @@ export const Interactive = Context.Reference<boolean>("alloco/cli/api/Render/Int
   defaultValue: () => NodeTty.isatty(1),
 });
 
+/** Whether stdin is a terminal: a person typing, not an MCP client or a pipe. */
+export const InteractiveIn = Context.Reference<boolean>("alloco/cli/api/Render/InteractiveIn", {
+  defaultValue: () => NodeTty.isatty(0),
+});
+
 /** Whether stderr is a terminal, which stdout being one says nothing about. */
 export const InteractiveErr = Context.Reference<boolean>("alloco/cli/api/Render/InteractiveErr", {
   defaultValue: () => NodeTty.isatty(2),

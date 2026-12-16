@@ -223,6 +223,16 @@ describe("cli/api/Builds", () => {
         fake,
       );
       assert.notStrictEqual(missing.code, EXIT.ok);
+      // A secret typed where its name goes is not repeated, nor what follows it.
+      const misplaced = yield* alloco(
+        [...CREATE, "--ref", "main", "--secret-arg", "hunter2!=s3cr3t"],
+        fake,
+      );
+      assert.strictEqual(misplaced.code, EXIT.invalid);
+      assert.include(misplaced.err.join("\n"), "--secret-arg: the name before = takes letters");
+      assert.notMatch(misplaced.err.join("\n"), /hunter2|s3cr3t/u);
+      const plain = yield* alloco([...CREATE, "--ref", "main", "--arg", "1X=2"], fake);
+      assert.include(plain.err.join("\n"), "--arg 1X=2: 1X is not a valid argument name");
       assert.strictEqual(fake.sent.length, sent);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );

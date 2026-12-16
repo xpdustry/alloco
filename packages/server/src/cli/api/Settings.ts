@@ -1,4 +1,5 @@
 import { CliError, Flag, GlobalFlag } from "effect/cli";
+import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 
@@ -57,5 +58,20 @@ export const Timeout = GlobalFlag.Setting("timeout")({
     Flag.optional,
   ),
 });
+
+/**
+ * What this run's last `Credentials.resolve` found: the node it called, and a login it left out
+ * because it is for another node. `Exit.run` gives each run its own; outside one nothing is kept.
+ */
+interface Resolved {
+  origin?: string;
+  elsewhere?: string;
+}
+export const Resolved = Context.Reference<Resolved | undefined>(
+  "alloco/cli/api/Settings/Resolved",
+  {
+    defaultValue: () => undefined,
+  },
+);
 
 export const all = [Server, Token, Json, Wait, Timeout] as const;

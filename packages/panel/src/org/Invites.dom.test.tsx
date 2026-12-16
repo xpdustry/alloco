@@ -257,9 +257,10 @@ describe("multi-scope invites UI", () => {
     });
     // Created dialog displays all affected scopes with readable names.
     await until(() => expect(document.body.textContent).toContain("Invite link created"));
-    const scopeList = document.body.querySelector('[aria-label="Affected scopes"]');
-    expect(scopeList?.textContent).toContain("Alpha");
-    expect(scopeList?.textContent).toContain("Beta › Survival");
+    const scopes = () => document.body.querySelector('[aria-label="Affected scopes"]')?.textContent;
+    // A server's name is read once the link is there.
+    await until(() => expect(scopes()).toContain("Beta › Survival"));
+    expect(scopes()).toContain("Alpha");
     await view.unmount();
   });
 

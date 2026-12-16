@@ -98,6 +98,7 @@ const login = Command.make(
   ({ username, password }) =>
     Effect.gen(function* () {
       const connection = yield* Credentials.resolve;
+      yield* Credentials.forgetElsewhere;
       if (Option.isNone(username)) return yield* storeToken(connection);
       if (Option.isNone(password)) {
         return yield* usage("--password (or ALLOCO_PASSWORD) is required");

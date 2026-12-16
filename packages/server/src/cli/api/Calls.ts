@@ -10,7 +10,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
 import * as Client from "./Client.ts";
-import { CliExit, EXIT, type ExitCode, ofStatus } from "./Exit.ts";
+import * as Credentials from "./Credentials.ts";
+import { CliExit, EXIT, type ExitCode, ofStatus, pathOf } from "./Exit.ts";
 import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 
@@ -22,6 +23,14 @@ export interface Refusal {
 
 const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 const decodeLocks = Schema.decodeUnknownOption(Schema.Array(Schema.String));
+const decodeIssues = Schema.decodeUnknownOption(
+  Schema.Array(
+    Schema.Struct({
+      path: Schema.Array(Schema.Union([Schema.String, Schema.Finite])),
+      message: Schema.String,
+    }),
+  ),
+);
 
 const placeOf = (scope: Access.Scope) => (scope === Access.NODE_SCOPE ? "the node" : scope);
 
@@ -36,13 +45,20 @@ export const describeRight = (right: Access.MissingRight) => {
   }
 };
 
-const detailLines = (problem: Readonly<Record<string, unknown>>): ReadonlyArray<string> => {
+/** `link` is the problem's `extendUrl` as a person can open it; the wire keeps it as it came. */
+const detailLines = (
+  problem: Readonly<Record<string, unknown>>,
+  link: string | undefined,
+): ReadonlyArray<string> => {
   const lines: Array<string> = [];
   const text = (key: string, label: string) => {
     const value = problem[key];
     if (Predicate.isString(value) && value !== "") lines.push(`  ${label}: ${value}`);
   };
   text("detail", "detail");
+  for (const { path, message } of Option.getOrElse(decodeIssues(problem["errors"]), () => [])) {
+    lines.push(path.length === 0 ? `  ${message}` : `  ${message} at ${pathOf(path)}`);
+  }
   text("code", "code");
   text("id", "id");
   text("service", "service");
@@ -50,9 +66,8 @@ const detailLines = (problem: Readonly<Record<string, unknown>>): ReadonlyArray<
   if (Predicate.isNumber(retryAfter)) lines.push(`  retry after: ${retryAfter}s`);
   const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
   for (const right of missing) lines.push(`  missing: ${describeRight(right)}`);
-  const extendUrl = problem["extendUrl"];
-  if (Predicate.isString(extendUrl) && extendUrl !== "") {
-    lines.push("  the token's owner can add it at:", extendUrl);
+  if (link !== undefined && link !== "") {
+    lines.push("  the token's owner can add it at:", link);
   }
   const locks = Option.getOrElse(decodeLocks(problem["locks"]), () => []);
   if (locks.length > 0) lines.push(`  held by: ${Arr.join(locks, ", ")}`);
@@ -65,6 +80,7 @@ export type Hints = Readonly<Record<number, string>>;
 const fromProblem = (
   problem: Readonly<Record<string, unknown>> & { readonly status: number; readonly title: string },
   hints: Hints = {},
+  link?: string,
 ): Refusal => {
   const hint = hints[problem.status];
   return {
@@ -72,7 +88,7 @@ const fromProblem = (
     wire: hint === undefined ? problem : { ...problem, hint },
     lines: [
       `error: ${problem.title} (${problem.status})`,
-      ...detailLines(problem),
+      ...detailLines(problem, link),
       ...(hint === undefined ? [] : [`  hint: ${hint}`]),
     ],
   };
@@ -81,11 +97,17 @@ const fromProblem = (
 export const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown, hints: Hints) {
   const refused = yield* Refusals.read(error);
   switch (refused._tag) {
-    case "problem":
+    case "problem": {
+      const extendUrl = refused.problem["extendUrl"];
+      const link = Predicate.isString(extendUrl)
+        ? yield* Credentials.absoluteLink(extendUrl)
+        : undefined;
       return fromProblem(
         { ...refused.problem, status: refused.status, title: refused.title },
         hints,
+        link,
       );
+    }
     case "status": {
       const refusal: Refusal = {
         code: ofStatus(refused.status),
@@ -119,11 +141,16 @@ const refuse = Effect.fn("Calls.refuse")(function* (error: unknown, hints: Hints
 });
 
 export const refuseWith = Effect.fn("Calls.refuseWith")(function* (refusal: Refusal) {
+  const elsewhere =
+    refusal.code === EXIT.denied && refusal.wire["status"] === 401
+      ? yield* Credentials.loginElsewhere
+      : Option.none<string>();
   if (yield* Settings.Json) {
     yield* Render.json({ error: refusal.wire });
   } else {
     for (const line of refusal.lines) yield* Render.err(line);
   }
+  if (Option.isSome(elsewhere)) yield* Render.err(`  note: ${elsewhere.value}`);
   return yield* CliExit.make({ code: refusal.code });
 });
 

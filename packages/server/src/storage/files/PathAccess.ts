@@ -141,7 +141,7 @@ export const fileInTheWay =
       ),
     );
 
-export const notRoot = (located: Located) =>
+export const notRoot = <L extends Located>(located: L) =>
   located.relPath === ""
     ? Effect.fail(refused(located.path, "the volume's own mount point"))
     : Effect.succeed(located);

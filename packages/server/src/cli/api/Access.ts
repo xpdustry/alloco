@@ -345,7 +345,9 @@ const also = Flag.String("also").pipe(
     "Another place the same invite joins, beside --project or --unit: project:prj_... or unit:unt_... of the same organisation (repeatable, up to 19)",
   ),
   Flag.atLeast(0),
-  Flag.mapEffect((given) => Effect.forEach(given, Args.parse(Access.Scope), { concurrency: 1 })),
+  Flag.mapEffect((given) =>
+    Effect.forEach(given, Args.parse(Access.Scope, "--also"), { concurrency: 1 }),
+  ),
 );
 
 const decodeInvite = Schema.decodeEffect(Access.InviteCreate);

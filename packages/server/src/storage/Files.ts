@@ -79,10 +79,14 @@ interface ReadResult {
   readonly content: Uint8Array;
   readonly mode: FileMode.FileMode;
   readonly version: string;
+  /** A managed file whose rendering holds a secret, which only a caller who may reveal it reads. */
+  readonly secret: boolean;
 }
 
 interface Download {
   readonly bytes: number;
+  /** As {@link ReadResult}'s. */
+  readonly secret: boolean;
   /** Exactly `bytes`; fails mid-way if the file shrinks or goes while it is sent. */
   readonly content: Stream.Stream<Uint8Array, HostFsError | SymlinkRefused | FileUnreadable>;
 }
@@ -274,7 +278,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
           const located = yield* resolve(unit, path);
           const managed = yield* Managed.managedIn(located.volume.id);
           yield* Managed.require(viewer, located, "read", managed);
-          return located;
+          return { ...located, secret: Managed.holdsSecret(managed, located) };
         }),
       ),
       (seen) => seen.value,
@@ -369,6 +373,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
       content: read.value.content,
       mode: FileMode.fromStat(read.value.info.mode),
       version: versionOf(read.value.content),
+      secret: located.secret,
     };
     return result;
   });
@@ -381,6 +386,7 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
       if (found.value.type !== "file") return yield* refused(path, "not a regular file");
       const result: Download = {
         bytes: found.value.size,
+        secret: located.secret,
         // A file still written to, such as a log, is sent as it was measured.
         content: host.streamFile(located.directory, located.relPath, {
           size: found.value.size,

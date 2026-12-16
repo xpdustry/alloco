@@ -126,7 +126,12 @@ const argSourceOf = Effect.fn("Builds.argSourceOf")(function* (flag: string, giv
   const eq = given.indexOf("=");
   const name = eq === -1 ? given : given.slice(0, eq);
   if (Option.isNone(decodeName(name))) {
-    return yield* usage(`--${flag} ${given}: ${name || "the name"} is not a valid argument name`);
+    // What came with --secret-arg may be the secret itself, typed in the wrong place: name the flag only.
+    return yield* usage(
+      flag === "secret-arg"
+        ? `--${flag}: the name before = takes letters, digits and _, and does not start with a digit`
+        : `--${flag} ${given}: ${name || "the name"} is not a valid argument name`,
+    );
   }
   if (eq === -1 && flag !== "secret-arg") {
     return yield* usage(`--${flag} ${given}: give NAME=VALUE or NAME=@FILE`);
@@ -359,7 +364,7 @@ const buildLog = Command.make(
     id: buildId,
     after: Flag.Int("after").pipe(
       Flag.withDescription("Return lines after this sequence number"),
-      Flag.mapEffect(Args.parse(Wire.BuildLogEntry.fields.seq)),
+      Flag.mapEffect(Args.parse(Wire.BuildLogEntry.fields.seq, "--after")),
       Flag.optional,
     ),
     follow: Flag.Boolean("follow").pipe(

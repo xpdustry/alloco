@@ -813,6 +813,8 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
   const redactDropped: Shape["redactDropped"] = Effect.fn("ManagedFiles.redactDropped")(
     function* (unit, operationId) {
       const due = yield* readDb.read(dueRedactions(unit));
+      // One file that cannot be written keeps its own redaction waiting, not those after it.
+      let failed: HostFsError | undefined;
       for (const row of due) {
         const { directory } = row;
         // The volume is gone, so there is nothing to redact.
@@ -837,12 +839,21 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           const redacted = yield* redact(directory, due.rel_path, due.redacted_content);
           yield* forget(unit, due, redacted);
         }).pipe(Effect.uninterruptible);
-        yield* row.held_by !== null && row.held_by === operationId
-          ? writes.exclusive(row.volume_id, writes.serialize(row.volume_id, task))
-          : writes
-              .direct(row.volume_id, task, { serial: true })
-              // Another operation holds the volume; the next call redacts it.
-              .pipe(Effect.catchTags({ OperationBusy: () => Effect.void }));
+        const pass =
+          row.held_by !== null && row.held_by === operationId
+            ? writes.exclusive(row.volume_id, writes.serialize(row.volume_id, task))
+            : writes
+                .direct(row.volume_id, task, { serial: true })
+                // Another operation holds the volume; the next call redacts it.
+                .pipe(Effect.catchTags({ OperationBusy: () => Effect.void }));
+        yield* pass.pipe(
+          Effect.catchTags({
+            HostFsError: (error) =>
+              Effect.sync(() => {
+                failed ??= error;
+              }),
+          }),
+        );
       }
       // No container binds any source now, so remove the sources of deleted files immediately.
       if (!(yield* hasContainer(unit))) {
@@ -852,6 +863,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
           Arr.map(kept, (file) => sourceOf(file)),
         );
       }
+      if (failed !== undefined) return yield* failed;
     },
   );
 

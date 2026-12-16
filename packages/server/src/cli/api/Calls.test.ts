@@ -1,11 +1,16 @@
 import { Errors } from "@alloco/contract";
+import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
+import * as ConfigProvider from "effect/ConfigProvider";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import { HttpClientError, HttpClientRequest, HttpClientResponse } from "effect/http";
+import * as Option from "effect/Option";
 
 import * as Calls from "./Calls.ts";
+import * as Credentials from "./Credentials.ts";
 import { EXIT } from "./Exit.ts";
 import * as Settings from "./Settings.ts";
 import { parsed } from "./TestNode.ts";
@@ -106,6 +111,28 @@ describe("cli/api/Calls", () => {
     }),
   );
 
+  it.effect("resolves a relative link against the node called, in text only", () =>
+    Effect.gen(function* () {
+      yield* Credentials.resolve.pipe(
+        Effect.provideService(Settings.Server, Option.some("http://127.0.0.1:4180")),
+        Effect.provideService(Settings.Token, Option.none()),
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnvRecord({ HOME: "/nonexistent" })),
+        ),
+      );
+      const link = `/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power%3Awrite%3A${UNIT}`;
+      const problem = Errors.Forbidden.make({
+        missing: [{ kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` }],
+        extendUrl: link,
+      });
+      const human = yield* refused(problem);
+      assert.strictEqual(human.err.at(-1), `http://127.0.0.1:4180${link}`);
+      const json = yield* refused(problem, true);
+      const printed = yield* parsed(json.out[0]);
+      assert.nestedPropertyVal(printed, "error.extendUrl", link);
+    }).pipe(Effect.provideService(Settings.Resolved, {}), Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("prints the problem as JSON on stdout under --json", () =>
     Effect.gen(function* () {
       const conflict = yield* refused(
@@ -133,6 +160,54 @@ describe("cli/api/Calls", () => {
       assert.strictEqual(bare.code, EXIT.failed);
       assert.match(bare.err[0] ?? "", /^error: node returned HTTP 502 for GET /u);
     }),
+  );
+
+  it.effect("says what a request got wrong, and where, each on its own line", () =>
+    Effect.gen(function* () {
+      const bad = yield* refused(
+        statusError(
+          400,
+          '{"title":"Bad Request","status":400,"detail":"Request validation failed","errors":[{"path":["ports",0,"protocol"],"message":"Expected \\"tcp\\" or \\"udp\\""}]}',
+        ),
+      );
+      assert.strictEqual(bad.code, EXIT.invalid);
+      assert.deepStrictEqual(bad.err, [
+        "error: Bad Request (400)",
+        "  detail: Request validation failed",
+        '  Expected "tcp" or "udp" at ["ports"][0]["protocol"]',
+      ]);
+    }),
+  );
+
+  it.effect("says on a 401 which node a dropped login is for", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-calls-" });
+      const config = ConfigProvider.layer(
+        ConfigProvider.fromEnvRecord({ HOME: home, ALLOCO_URL: "http://localhost:4180" }),
+      );
+      yield* Credentials.write({
+        server: "http://127.0.0.1:4180",
+        credential: { kind: "session", secret: "s3cret" },
+      }).pipe(Effect.provide(config));
+      yield* Credentials.resolve.pipe(
+        Effect.provideService(Settings.Server, Option.none()),
+        Effect.provideService(Settings.Token, Option.none()),
+        Effect.provide(config),
+      );
+      const unknown = yield* refused(
+        statusError(401, '{"title":"Sign in or use a valid token","status":401}'),
+      );
+      assert.deepStrictEqual(unknown.err, [
+        "error: Sign in or use a valid token (401)",
+        "  note: your login is for http://127.0.0.1:4180; this command targets http://localhost:4180; sign in with: alloco auth login --server http://localhost:4180 --username NAME",
+      ]);
+      assert.notInclude(unknown.err.join("\n"), "s3cret");
+    }).pipe(
+      Effect.provideService(Settings.Resolved, {}),
+      Effect.scoped,
+      Effect.provide(NodeServices.layer),
+    ),
   );
 
   it.effect("ends 1 when the node cannot be reached or answers nonsense", () =>

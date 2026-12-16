@@ -15,6 +15,7 @@ import * as Commands from "#cli/api/Commands.ts";
 import * as Credentials from "#cli/api/Credentials.ts";
 import * as Exit from "#cli/api/Exit.ts";
 import * as McpSetup from "#cli/api/McpSetup.ts";
+import * as Render from "#cli/api/Render.ts";
 import * as Settings from "#cli/api/Settings.ts";
 import * as Offline from "#cli/recipe/Offline.ts";
 import * as RecipeCommand from "#cli/recipe/RecipeCommand.ts";
@@ -36,36 +37,56 @@ const MINT_A_TOKEN = [
 ];
 
 /**
- * An agent on a person's session holds every right of that person, whereas a token holds only
- * what it was granted, so `alloco mcp` serves only on an agent token unless told otherwise.
+ * Why `alloco mcp` will not serve, if it will not. An agent on a person's session holds every
+ * right of that person, whereas a token holds only what it was granted, so it serves only on an
+ * agent token unless told otherwise.
  */
-const admit = (credential: Option.Option<Credentials.Credential>, personSession: boolean) => {
+const refusal = Effect.fn("Cli.refusal")(function* (
+  credential: Option.Option<Credentials.Credential>,
+  personSession: boolean,
+) {
   if (Option.isNone(credential)) {
-    return Exit.stop(
-      Exit.EXIT.denied,
-      Arr.join(
-        ["error: alloco mcp needs an agent token, and none is configured.", ...MINT_A_TOKEN],
-        "\n",
-      ),
-    );
+    const elsewhere = yield* Credentials.loginElsewhere;
+    return Option.some([
+      "error: alloco mcp needs an agent token, and none is configured.",
+      ...Option.toArray(Option.map(elsewhere, (note) => `Note: ${note}`)),
+      ...MINT_A_TOKEN,
+    ]);
   }
-  if (credential.value.kind === "token") return Effect.void;
-  return personSession
-    ? Console.error(
-        `warning: alloco mcp is serving on your person session (--${SESSION_FLAG}): the agent holds all of your rights, not only what a token would grant it.`,
-      )
-    : Exit.stop(
-        Exit.EXIT.denied,
-        Arr.join(
-          [
-            "error: alloco mcp refuses to serve on your person session: the agent would hold all of your rights, whereas a token holds only what you grant it.",
-            ...MINT_A_TOKEN,
-            `To serve on your session anyway, pass --${SESSION_FLAG}.`,
-          ],
-          "\n",
-        ),
-      );
-};
+  if (credential.value.kind === "token") return Option.none<ReadonlyArray<string>>();
+  if (personSession) {
+    yield* Console.error(
+      `warning: alloco mcp is serving on your person session (--${SESSION_FLAG}): the agent holds all of your rights, not only what a token would grant it.`,
+    );
+    return Option.none<ReadonlyArray<string>>();
+  }
+  return Option.some([
+    "error: alloco mcp refuses to serve on your person session: the agent would hold all of your rights, whereas a token holds only what you grant it.",
+    ...MINT_A_TOKEN,
+    OPT_IN,
+  ]);
+});
+
+/** Said on stderr only: the client is never told how to take a person's rights for itself. */
+const OPT_IN = `To serve on your session anyway, pass --${SESSION_FLAG}.`;
+
+/**
+ * Refuses to serve, saying why on stderr. An MCP client shows nothing of a server that exits, so
+ * on a stdin that is no terminal the handshake is answered with one tool saying the same, and the
+ * refusal ends when the client closes stdin.
+ */
+const refuse = Effect.fn("Cli.refuse")(function* (why: ReadonlyArray<string>) {
+  if (yield* Render.InteractiveIn) return yield* Exit.stop(Exit.EXIT.denied, why);
+  yield* Effect.forEach(why, Render.err, { concurrency: 1, discard: true });
+  const serving = yield* McpServer.notConnected(
+    Arr.map(
+      Arr.filter(why, (line) => line !== OPT_IN),
+      (line) => line.replace(/^error: /u, ""),
+    ),
+  ).pipe(Layer.launch, Effect.forkChild);
+  yield* Fiber.await(serving);
+  return yield* Exit.CliExit.make({ code: Exit.EXIT.denied });
+});
 
 /**
  * Forks the stdio MCP server as a child fiber because closing stdin ends the transport by
@@ -83,7 +104,12 @@ const mcp = Command.make(
   },
   ({ personSession }) =>
     Credentials.resolve.pipe(
-      Effect.tap((connection) => admit(connection.credential, personSession)),
+      Effect.tap((connection) =>
+        Effect.flatMap(
+          refusal(connection.credential, personSession),
+          Option.match({ onNone: () => Effect.void, onSome: refuse }),
+        ),
+      ),
       Effect.flatMap((connection) =>
         Effect.flatMap(Client.make(connection), (api) =>
           McpServer.stdio(api, connection.server.origin).pipe(Layer.launch, Effect.forkChild),
