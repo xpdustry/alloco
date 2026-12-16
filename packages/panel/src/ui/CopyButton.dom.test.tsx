@@ -147,7 +147,8 @@ it("wraps a value like prose without ending a line on a flag's dash", async () =
   vi.stubGlobal("navigator", { clipboard: { writeText } });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  const flags = "-Xmx2g --add-opens=java.base/java.lang=ALL-UNNAMED -XX:+UseG1GC a - b";
+  const flags =
+    "-Xmx2g --add-opens=java.base/java.lang=ALL-UNNAMED -XX:+UseG1GC a - b" + "-".repeat(90) + "x";
   try {
     await act(async () =>
       root.render(

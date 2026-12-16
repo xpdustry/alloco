@@ -156,7 +156,7 @@ export function CopyField({
 /** Display a short label when needed, but always copy the entire value. Pass `hint={false}` to skip the tooltip. */
 /** Keeps each dash with what follows it, so a wrapped `-XX:` flag never ends a line on its dash. */
 const keepDashes = (text: string): ReactNode =>
-  text.split(/(-+[^\s-])/u).map((part, index) =>
+  text.split(/((?<!-)-{1,2}[^\s-])/u).map((part, index) =>
     index % 2 === 1 ? (
       // oxlint-disable-next-line react/no-array-index-key -- parts of one fixed string, in order.
       <span key={index} className="whitespace-nowrap">
