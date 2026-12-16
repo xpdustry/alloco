@@ -22,7 +22,7 @@ import { refuseCustomProcess, refuseUnallowedRecipe } from "#access/Organisation
 import { checkedBy } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located, processInput, sameProcess } from "#catalog/UnitRows.ts";
-import { type RecordUpdate, type Sees, updateRecord } from "#catalog/Units.ts";
+import { type RecordUpdate, type Sees, staleUnit, updateRecord } from "#catalog/Units.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
@@ -44,7 +44,10 @@ import {
   projectKeys,
   invalid,
   mountsOf,
+  movedLayer,
   movedRecipeFiles,
+  type MovedValue,
+  movedValuesOf,
   recipeIdOf,
   recipeOf,
   recordedProcess,
@@ -53,6 +56,7 @@ import {
   fitsMemory,
   sealAll,
   specOfProcess,
+  type StoredVariable,
   specOfRecipe,
   startable,
 } from "./UnitSpecs.ts";
@@ -78,6 +82,8 @@ export interface EditPlan {
   readonly moved: boolean;
   readonly spec: Option.Option<AskedSpec>;
   readonly recipeRevisionId: Ids.RecipeRevisionId | null;
+  /** What `values` sets on the server's own variables with a move. */
+  readonly values: ReadonlyArray<MovedValue>;
   readonly mounts: EditedMounts | null;
   readonly unprepared: ReadonlyArray<WantedMount>;
   readonly liveLimits: boolean;
@@ -93,7 +99,15 @@ export interface Applying {
   readonly secrets: Secrets["Service"];
   /** `null` during pre-step dry-run validation before the image is pinned. */
   readonly pinned: Pinned | null;
+  /** The plan's `values`, sealed before the move reached the journal. */
+  readonly values: ReadonlyArray<StoredVariable>;
 }
+
+/** What a sealed value tells a plan: a secret's plaintext is no longer known. */
+const asMoved = (variable: StoredVariable): MovedValue =>
+  variable.kind === "value"
+    ? { key: variable.key, kind: "value", value: variable.value }
+    : { key: variable.key, kind: "secret" };
 
 export const mountRefusal = (refused: { readonly message: string }) =>
   Effect.fail(Invalid.make({ code: "invalid_volume", detail: refused.message }));
@@ -220,9 +234,56 @@ const unpreparedOf = (mounts: ReadonlyArray<WantedMount>) =>
     { concurrency: 1 },
   );
 
+/**
+ * The revision a server moves to and the values it sets with the move: asked (`given`) or, once
+ * journaled, `sealed`. Refuses a revision its variables would not fit afterwards.
+ */
+const movedWith = Effect.fn("UnitEdits.movedWith")(function* (
+  located: Located,
+  target: Ids.RecipeRevisionId,
+  given: Catalog.UnitUpdate["values"],
+  sealed: ReadonlyArray<StoredVariable> | undefined,
+) {
+  const toRecipe = yield* movedTo(located, target);
+  const values =
+    sealed === undefined ? yield* movedValuesOf(toRecipe, given) : Arr.map(sealed, asMoved);
+  yield* refuseMisfit(
+    located.unit.id,
+    toRecipe,
+    { own: movedLayer(values), writesDefaults: true },
+    " Send its value with the move, or change it in the server's variables first.",
+  );
+  return { toRecipe, values };
+});
+
+/**
+ * Values sent without a move. With the revision the server is already set to they have no move to
+ * go with, and a retry of a move saved since is told the server changed, as any stale edit is.
+ */
+const unmovedValues = Effect.fn("UnitEdits.unmovedValues")(function* (
+  located: Located,
+  input: Catalog.UnitUpdate,
+) {
+  const sent = Object.keys(input.values ?? {}).length > 0;
+  if (!sent || input.recipeRevisionId === undefined) {
+    return yield* movedValuesOf(undefined, input.values);
+  }
+  if (input.revision !== located.unit.revision) {
+    return yield* staleUnit(located.unit, input.revision);
+  }
+  return yield* invalid(
+    "The server is already set to this revision, so the values have no move to go with. Change them in its variables.",
+  );
+});
+
+/**
+ * Plans `input` against the server as it stands. `sealed` are its values once sealed: a step that
+ * saves a journaled move has those, never `input.values`.
+ */
 export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
   located: Located,
   input: Catalog.UnitUpdate,
+  sealed?: ReadonlyArray<StoredVariable>,
 ) {
   const unitId = located.unit.id;
   const { before, from } = yield* recordedProcess(unitId);
@@ -235,15 +296,9 @@ export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
     moved || from !== null || located.unit.recipeId !== null,
   );
   const fromRecipe = from === null ? undefined : yield* recipeOf(from);
-  const toRecipe = moved ? yield* movedTo(located, target) : fromRecipe;
-  if (moved && toRecipe !== undefined) {
-    yield* refuseMisfit(
-      unitId,
-      toRecipe,
-      { writesDefaults: true },
-      " Change it in the server's variables first.",
-    );
-  }
+  const { toRecipe, values } = moved
+    ? yield* movedWith(located, target, input.values, sealed)
+    : { toRecipe: fromRecipe, values: yield* unmovedValues(located, input) };
   const process = asked === null ? null : yield* specOfProcess(located.unit.projectId, asked);
   if (process !== null) yield* startable(process);
   const wanted = moved && toRecipe !== undefined ? specOfRecipe(toRecipe) : process;
@@ -266,6 +321,7 @@ export const planEdit = Effect.fn("UnitEdits.planEdit")(function* (
     moved,
     spec: Option.fromNullishOr(wanted),
     recipeRevisionId: moved ? target : from,
+    values,
     mounts: unchanged ? null : edited,
     unprepared,
     liveLimits,
@@ -322,8 +378,9 @@ const writeMovedDefaults = Effect.fn("UnitEdits.writeMovedDefaults")(function* (
   for (const { key } of empty) {
     yield* sql`DELETE FROM variable WHERE unit_id = ${unit.id} AND key = ${key}`;
   }
-  const existing = new Set(Arr.map(set, (row) => row.key));
   const shared = yield* projectKeys(unit.projectId);
+  // Neither a default nor a made-up secret where the project sets the key: its value is used.
+  const existing = new Set([...Arr.map(set, (row) => row.key), ...shared]);
   const defaults = yield* defaultsOf(plan.toRecipe, [], existing, shared);
   // A value the new revision declares secret keeps working, now sealed like the rest.
   const turnedSecret = Arr.filterMap(set, (row) =>
@@ -398,6 +455,9 @@ export const applyEdit = Effect.fn("UnitEdits.applyEdit")(function* (
     yield* refuseCustomProcess(located.organisationId);
   }
   yield* writeMovedFiles(plan, now);
+  if (plan.moved) {
+    for (const variable of applying.values) yield* writeVariable(unitId, variable, now);
+  }
   yield* writeMovedDefaults(plan, applying.secrets, now);
   const { pinned } = applying;
   if (pinned !== null) {

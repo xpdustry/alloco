@@ -1,0 +1,43 @@
+# A Satisfactory dedicated server through SteamCMD, signed in anonymously. Satisfactory runs on
+# amd64 only. It tells players the reliable port they reach, which a node may publish under
+# another number than its own 8888. It saves every 5 minutes and when the last player leaves;
+# a stop saves nothing, so stopping with players on loses up to 5 minutes. An update fetches the
+# latest release from Steam.
+slug: satisfactory
+name: Satisfactory
+description: Satisfactory dedicated server. Needs 8 GiB of memory, 12 or more for large factories. Claim it in the game's Server Manager.
+architectures: [amd64]
+runtime:
+  image: buildpack-deps:trixie-curl
+  user: { uid: 1000, gid: 1000 }
+  cmd: [/data/start.sh]
+  workingDir: /data/server
+  stopSignal: SIGINT
+  stopGraceSeconds: 120
+  # Saves and settings go under HOME.
+  env: { HOME: /data }
+limits: { cpuMillis: 2000, memoryMiB: 8192 }
+ports:
+  - { name: game, containerPort: 7777, protocol: udp }
+  - { name: api, containerPort: 7777 }
+  - { name: reliable, containerPort: 8888 }
+volumes:
+  - { name: data, target: /data, sizeGiB: 20 }
+tmpfs:
+  - { path: /tmp, sizeMiB: 256 }
+managedFiles:
+  # Runs the game itself, not FactoryServer.sh: its shell would keep the stop signal from the game.
+  - target: /data/start.sh
+    executable: true
+    templated: true
+    content: |
+      #!/bin/sh
+      exec /data/server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame \
+        -Port=7777 -ReliablePort=8888 -ExternalReliablePort={{ALLOCO_PORT_RELIABLE}}
+# The HTTPS API on 7777 answers once players can connect.
+readiness: { type: tcp, port: 7777, timeoutSeconds: 600 }
+wipe:
+  - { volume: data, path: server }
+install:
+  - name: Download the server
+    steamcmd: { appId: 1690800, installDir: /data/server }

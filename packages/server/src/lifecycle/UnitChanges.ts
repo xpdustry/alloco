@@ -26,7 +26,7 @@ import type { ActionTargets } from "#access/Targets.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import * as HostPorts from "#catalog/HostPorts.ts";
 import { fetchProject } from "#catalog/Projects.ts";
-import { fetchUnit } from "#catalog/UnitRows.ts";
+import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
 import { callerSees, insertPort, insertUnit, refuseDependants } from "#catalog/Units.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
@@ -45,6 +45,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import { backupSteps, refuseIfDestinationGone } from "./Backups.ts";
+import * as MovedValues from "./MovedValues.ts";
 import { RECIPE_STEPS, type RecipePhase } from "./RecipeSteps.ts";
 import { appendHistory } from "./reconciler/ReconcileRows.ts";
 import { UnitContainers } from "./UnitContainers.ts";
@@ -68,7 +69,9 @@ import {
   fitsMemory,
   heldDigest,
   recordedProcess,
+  sealAll,
   startable,
+  type StoredVariable,
   unitVariables,
 } from "./UnitSpecs.ts";
 import { UNIT_STEPS } from "./UnitSteps.ts";
@@ -601,13 +604,61 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     unitId: Ids.UnitId,
     input: Catalog.UnitUpdate,
+    values: ReadonlyArray<StoredVariable>,
   ) =>
     fetchUnit(unitId).pipe(
-      Effect.flatMap((current) => UnitEdits.planEdit(current, input)),
+      Effect.flatMap((current) => UnitEdits.planEdit(current, input, values)),
       Effect.flatMap((plan) =>
-        UnitEdits.applyEdit(plan, input, { sees: callerSees(principal), secrets, pinned: null }),
+        UnitEdits.applyEdit(plan, input, {
+          sees: callerSees(principal),
+          secrets,
+          pinned: null,
+          values,
+        }),
       ),
     );
+
+  /**
+   * Seals the secrets a move sets, in a commit of their own, so no plaintext reaches the journal.
+   * Nothing refers to them until the move is saved: a refused move leaves only versions the store
+   * purges as unreferenced (`Secrets.purgeUnreferenced`).
+   */
+  const sealedValues = (
+    principal: PrincipalLoader.Principal,
+    located: Located,
+    plan: UnitEdits.EditPlan,
+  ) => {
+    const plain = Arr.map(plan.values, (value) => ({
+      key: value.key,
+      secret: value.kind === "secret",
+      value: value.value ?? "",
+    }));
+    if (!Arr.some(plain, (value) => value.secret)) {
+      return Effect.succeed(
+        Arr.map(plain, (value): StoredVariable => ({
+          key: value.key,
+          kind: "value",
+          value: value.value,
+        })),
+      );
+    }
+    const unitId = located.unit.id;
+    return authorizer.run(
+      principal,
+      "unit.update",
+      { unit: unitId },
+      () =>
+        Effect.map(sealAll(secrets, located.organisationId, plain), (result) => ({
+          result,
+          events: [],
+        })),
+      {
+        additionalChecks: [
+          { action: "config.write", targets: { scope: Access.unitScope(unitId) } },
+        ],
+      },
+    );
+  };
 
   /**
    * Edits a server against the revision the caller read.
@@ -628,6 +679,16 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   ) {
     const located = yield* readDb.read(fetchUnit(unitId));
     const plan = yield* readDb.read(UnitEdits.planEdit(located, input));
+    const values = yield* sealedValues(principal, located, plan);
+    // What is journaled: the edit without its values, which travel sealed.
+    const request = Struct.omit(input, ["values"]);
+    const moving =
+      values.length === 0
+        ? null
+        : {
+            basis: yield* readDb.read(MovedValues.basisOf(unitId, values)),
+            repeat: yield* readDb.read(MovedValues.repeatOf(values)),
+          };
     const staged = UnitEdits.needsSteps(plan);
     const mounts = plan.mounts;
     const touched =
@@ -662,7 +723,14 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
             workerImage,
             pinning ? UNIT_STEPS.resolve : undefined,
           ),
-          { tag: UNIT_STEPS.commitEdit, input: { unitId, request: input } },
+          {
+            tag: UNIT_STEPS.commitEdit,
+            input: {
+              unitId,
+              request,
+              ...(moving === null ? {} : { values, basis: moving.basis }),
+            },
+          },
           ...limits,
         ]
       : limits;
@@ -680,7 +748,8 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       {
         action: "unit.update",
         targets: { unit: unitId },
-        request: input,
+        // A repeat asks for the same values; a secret counts by its keyed digest.
+        request: moving === null ? request : { ...request, values: moving.repeat },
         kind: "unit.update",
         unitId,
         scope: Access.unitScope(unitId),
@@ -691,10 +760,10 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
         steps,
         write: () =>
           staged
-            ? Effect.as(checkOnly(applyFresh(principal, unitId, input)), [])
+            ? Effect.as(checkOnly(applyFresh(principal, unitId, request, values)), [])
             : Effect.andThen(
                 Locks.assertUnlocked(volumeLocks),
-                applyFresh(principal, unitId, input),
+                applyFresh(principal, unitId, request, values),
               ),
       },
       ready,

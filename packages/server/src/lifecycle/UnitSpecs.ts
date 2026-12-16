@@ -50,7 +50,7 @@ export const refuseRecipeMisfit = Effect.fn("UnitSpecs.refuseRecipeMisfit")(func
   if (problem !== undefined) return yield* invalid(problem);
 });
 
-const StoredVariable = Schema.Union([
+export const StoredVariable = Schema.Union([
   Schema.Struct({
     key: Schema.String,
     kind: Schema.Literal("value"),
@@ -108,6 +108,7 @@ export const specOfRecipe = (recipe: Recipe): ContainerSpec.UnitSpec => {
       ? {}
       : { stopGraceSeconds: runtime.stopGraceSeconds }),
     ...(runtime.stopSignal === undefined ? {} : { stopSignal: runtime.stopSignal }),
+    ...(runtime.env === undefined ? {} : { env: runtime.env }),
     ...readinessOfRecipe(recipe),
   };
 };
@@ -369,7 +370,9 @@ const misfitAfter = Effect.fn("UnitSpecs.misfitAfter")(function* (
   const own = layered(environment.own, change.own);
   const project = layered(environment.project, change.project);
   for (const [key, declared] of Record.toEntries(recipe.variables)) {
-    if (change.writesDefaults === true && declared.default !== undefined && !own.has(key)) {
+    // A move writes no default where the project sets the key: the project's value is used.
+    const writes = !own.has(key) && !project.has(key);
+    if (change.writesDefaults === true && declared.default !== undefined && writes) {
       own.set(key, { kind: "value", value: declared.default });
     }
     const touched =
@@ -384,6 +387,44 @@ const misfitAfter = Effect.fn("UnitSpecs.misfitAfter")(function* (
     }
   }
   return Option.none<Misfit>();
+});
+
+/**
+ * A value a move sets on the server: a secret's plaintext is known while the move is asked, and
+ * only its sealed version once the move is journaled.
+ */
+export type MovedValue =
+  | { readonly key: string; readonly kind: "value"; readonly value: string }
+  | { readonly key: string; readonly kind: "secret"; readonly value?: string | undefined };
+
+/** The server's own variables as `values` leave them, for `refuseMisfit`. */
+export const movedLayer = (values: ReadonlyArray<MovedValue>): Layer =>
+  new Map(Arr.map(values, ({ key, ...held }) => [key, held]));
+
+/**
+ * The values asked with a move to `recipe`. They go with a move only, and only for variables the
+ * revision declares; a secret is one the recipe declares secret, and a secret it makes up left
+ * empty is left to it.
+ */
+export const movedValuesOf = Effect.fn("UnitSpecs.movedValuesOf")(function* (
+  recipe: Recipe | undefined,
+  values: Readonly<Record<string, string>> | undefined,
+) {
+  const asked = Record.toEntries(values ?? {});
+  if (asked.length === 0) return [];
+  if (recipe === undefined) {
+    return yield* invalid("Values go with a move: send the recipeRevisionId they are for.");
+  }
+  const moved: Array<MovedValue> = [];
+  for (const [key, value] of asked) {
+    const declared = RecipeFormat.variableOf(recipe, key);
+    if (declared === undefined) {
+      return yield* invalid(`${recipe.name} declares no ${key}: values are for its variables.`);
+    }
+    if (value === "" && declared.generate !== undefined) continue;
+    moved.push(declared.secret ? { key, kind: "secret", value } : { key, kind: "value", value });
+  }
+  return moved;
 });
 
 /** Refuses `change` when `recipe` would not fit what `unit` runs it with afterwards. */

@@ -91,6 +91,7 @@ const RecipeRow = Schema.Struct({
   slug: Schema.String,
   name: Schema.String,
   share_groups_json: Catalog.ShareGroup.pipe(Schema.Array, Schema.fromJsonString),
+  builtin: Schema.Int,
   revision: Schema.Int,
   created_at: Schema.Int,
   revision_id: Ids.RecipeRevisionId,
@@ -129,6 +130,7 @@ const recipeOf = (row: typeof RecipeRow.Type): Catalog.Recipe => ({
   slug: row.slug,
   name: row.name,
   shareGroups: row.share_groups_json,
+  builtIn: row.builtin === 1,
   latestRevision: revisionOf({
     id: row.revision_id,
     recipe_id: row.id,
@@ -177,8 +179,8 @@ const visibleTo = (viewer: Viewer) =>
 const selectRecipes = (where: Where) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT r.id, r.slug, r.name, r.share_groups_json, r.revision, r.created_at,
-        v.id AS revision_id, v.number, v.yaml, v.hash, v.created_at AS revision_created_at
+      SELECT r.id, r.slug, r.name, r.share_groups_json, r.builtin_hash IS NOT NULL AS builtin,
+        r.revision, r.created_at, v.id AS revision_id, v.number, v.yaml, v.hash, v.created_at AS revision_created_at
       FROM recipe r
       JOIN recipe_revision v ON v.recipe_id = r.id
         AND v.number = (SELECT max(number) FROM recipe_revision WHERE recipe_id = r.id)

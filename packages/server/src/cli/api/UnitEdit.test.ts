@@ -36,6 +36,41 @@ describe("cli/api unit edit", () => {
     }),
   );
 
+  it.effect("moves to a revision with the values it needs, in one request", () =>
+    Effect.gen(function* () {
+      const file = `{"recipeRevisionId":"rcv_01m9xsgm61ed5t7t0ey2fer4dq","values":{"APP_NAME":"shop"}}`;
+      const ran = yield* run(["-"], file);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.sent, [
+        READ,
+        patch({
+          revision: 4,
+          recipeRevisionId: "rcv_01m9xsgm61ed5t7t0ey2fer4dq",
+          values: { APP_NAME: "shop" },
+        }),
+      ]);
+    }),
+  );
+
+  it.effect("sends escaped values as written, decoding them once", () =>
+    Effect.gen(function* () {
+      for (const value of ["$${{literal}}", "$$${{literal}}"]) {
+        const values = { APP_NAME: value };
+        const file = `{"recipeRevisionId":"rcv_01m9xsgm61ed5t7t0ey2fer4dq","values":{"APP_NAME":"${value}"}}`;
+        const ran = yield* run(["-"], file);
+        assert.strictEqual(ran.code, EXIT.ok, value);
+        assert.deepStrictEqual(
+          ran.sent,
+          [
+            READ,
+            patch({ revision: 4, recipeRevisionId: "rcv_01m9xsgm61ed5t7t0ey2fer4dq", values }),
+          ],
+          value,
+        );
+      }
+    }),
+  );
+
   it.effect("sends the revision given, without reading", () =>
     Effect.gen(function* () {
       const ran = yield* run(["--image", "nginx:1.29", "--revision", "2"]);

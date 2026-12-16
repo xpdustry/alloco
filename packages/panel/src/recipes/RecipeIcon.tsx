@@ -32,6 +32,7 @@ const GAMES = {
   mindustry: Hexagon,
   satisfactory: Factory,
   terraria: Trees,
+  velocity: Network,
 } as const;
 
 export function RecipeIcon({

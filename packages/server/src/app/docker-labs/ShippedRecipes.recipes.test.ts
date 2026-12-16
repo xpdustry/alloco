@@ -7,21 +7,18 @@ import type { Recipe } from "@alloco/contract/recipe-format";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import * as Path from "effect/Path";
-import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import { as, jsonText } from "#api/TestHttp.ts";
+import { as } from "#api/TestHttp.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as RecipeRunner from "#recipe-core/RecipeRunner.ts";
-import * as Parser from "#recipe-format/Parser.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BuiltinRecipes from "../BuiltinRecipes.ts";
 import * as TestNode from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
+import * as Shipped from "./Shipped.ts";
 
 const GiB = 1024 * 1024 * 1024;
 
@@ -48,36 +45,13 @@ const RECIPES: ReadonlyArray<RecipeSpec> = [
     command: "version",
     answer: "Version: Mindustry",
   },
+  {
+    slug: "terraria",
+    values: { WORLD_SIZE: "1" },
+    command: "save",
+    answer: "Backing up world file",
+  },
 ];
-
-const shipped = Effect.fn("Recipes.shipped")(function* (slug: string) {
-  const fs = yield* FileSystem.FileSystem;
-  const path = yield* Path.Path;
-  const yaml = yield* fs.readFileString(path.join(BuiltinRecipes.DEFAULT_DIR, `${slug}.yaml`));
-  const parsed = Parser.parse(yaml);
-  if (Result.isFailure(parsed)) {
-    return yield* Effect.die(`recipes/${slug}.yaml: ${Arr.join(parsed.failure.issues, "; ")}`);
-  }
-  return parsed.success.recipe;
-});
-
-const seededRevision = Effect.fn("Recipes.seededRevision")(function* (
-  scene: Pick<TestNode.Node, "send" | "cookie">,
-  slug: string,
-) {
-  const listed = yield* scene
-    .send("/v1/recipes", { cookie: scene.cookie })
-    .pipe(Effect.flatMap((sent) => as(Catalog.RecipeList)(sent.json)));
-  const found = Arr.findFirst(listed.recipes, (recipe) => recipe.slug === slug);
-  if (found._tag === "None") {
-    const slugs = Arr.join(
-      Arr.map(listed.recipes, (recipe) => recipe.slug),
-      ", ",
-    );
-    return yield* Effect.die(`the seeder left no ${slug} recipe, only: ${slugs}`);
-  }
-  return found.value.latestRevision.id;
-});
 
 const consoleMark = Effect.fn("Recipes.consoleMark")(function* (unitId: Ids.UnitId) {
   const broker = yield* ConsoleBroker;
@@ -145,20 +119,6 @@ const savedThenStopped = Effect.fn("Recipes.savedThenStopped")(function* (
   );
 });
 
-const backedUp = Effect.fn("Recipes.backedUp")(function* (
-  scene: Pick<TestNode.Node, "send" | "cookie">,
-  volumeId: Ids.VolumeId,
-) {
-  const sent = yield* scene.send(`/v1/volumes/${volumeId}/backups`, {
-    method: "POST",
-    cookie: scene.cookie,
-  });
-  const body = yield* jsonText(sent.json);
-  assert.strictEqual(sent.status, 202, body);
-  const { operationId } = yield* TestNode.decodeAccepted(sent.json);
-  return yield* TestNode.done(operationId);
-});
-
 const backupOf = Effect.fn("Recipes.backupOf")(function* (
   scene: Pick<TestNode.Node, "send" | "cookie" | "project">,
   volumeId: Ids.VolumeId,
@@ -181,10 +141,10 @@ const backupOf = Effect.fn("Recipes.backupOf")(function* (
 const runRecipe = (spec: RecipeSpec) =>
   Lab.live(() =>
     Effect.gen(function* () {
-      const recipe = yield* shipped(spec.slug);
+      const recipe = yield* Shipped.shipped(spec.slug);
       yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
       const scene = yield* TestNode.signedIn(`recipe-${spec.slug}`);
-      const revision = yield* seededRevision(scene, spec.slug);
+      const revision = yield* Shipped.seededRevision(scene, spec.slug);
       yield* Lab.imageId(recipe.runtime.image);
 
       const created = yield* TestNode.created(scene, {
@@ -212,7 +172,7 @@ const runRecipe = (spec: RecipeSpec) =>
       assert.include(said, spec.answer);
 
       const beforeBackup = yield* consoleMark(unitId);
-      yield* backedUp(scene, mount.volumeId);
+      yield* Shipped.backedUp(scene, mount.volumeId);
       yield* savedThenStopped(unitId, recipe, beforeBackup);
       yield* ready(unitId, recipe, beforeBackup);
       yield* observed(scene, unitId, "running");

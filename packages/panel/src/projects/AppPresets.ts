@@ -12,64 +12,25 @@ export interface AppPreset {
   readonly id: string;
   readonly title: string;
   readonly description: string;
-  readonly tone: "database" | "web" | "service";
+  readonly tone: "web" | "service";
   readonly name: string;
   readonly image: string;
   readonly ports: ReadonlyArray<PortDraft>;
   readonly dataPath: string;
   readonly dataSizeGiB: number;
   readonly variables: ReadonlyArray<PresetVariable>;
-  readonly command?: ReadonlyArray<string>;
-  readonly tmpfs?: ReadonlyArray<string>;
   readonly cores: string;
   readonly memoryGiB: string;
 }
 
-const privatePort = (container: number): PortDraft => ({
+const httpPort = (container: number): PortDraft => ({
   container: String(container),
   protocol: "tcp",
-  exposure: "private",
+  exposure: "http",
   host: "",
 });
 
-const httpPort = (container: number): PortDraft => ({
-  ...privatePort(container),
-  exposure: "http",
-});
-
 export const APP_PRESETS: ReadonlyArray<AppPreset> = [
-  {
-    id: "postgres",
-    title: "PostgreSQL",
-    description: "Relational database",
-    tone: "database",
-    name: "postgres",
-    image: "postgres:18",
-    ports: [privatePort(5432)],
-    dataPath: "/var/lib/postgresql",
-    dataSizeGiB: 10,
-    variables: [
-      { key: "POSTGRES_USER", value: "postgres", secret: false },
-      { key: "POSTGRES_PASSWORD", value: "", secret: true, generate: true },
-    ],
-    cores: "1",
-    memoryGiB: "1",
-  },
-  {
-    id: "valkey",
-    title: "Redis / Valkey",
-    description: "In-memory key-value store",
-    tone: "database",
-    name: "valkey",
-    image: "valkey/valkey:8-alpine",
-    ports: [privatePort(6379)],
-    dataPath: "/data",
-    dataSizeGiB: 2,
-    variables: [],
-    command: ["valkey-server", "--save", "60", "1", "--appendonly", "yes"],
-    cores: "0.5",
-    memoryGiB: "0.5",
-  },
   {
     id: "grafana",
     title: "Grafana",

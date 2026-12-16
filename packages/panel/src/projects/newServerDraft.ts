@@ -221,8 +221,6 @@ export const withPreset = (draft: Draft, preset: AppPreset): Draft =>
         ...switched(draft, "preset", preset.name),
         preset: preset.id,
         image: preset.image,
-        command: (preset.command ?? []).join("\n"),
-        tmpfs: (preset.tmpfs ?? []).join("\n"),
         cores: preset.cores,
         memoryGiB: preset.memoryGiB,
         mounts: [newMount(preset.dataPath, "data", preset.dataSizeGiB)],

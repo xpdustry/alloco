@@ -34,15 +34,17 @@ import { ManagedFiles, placesOf, recordRedactions } from "#storage/ManagedFiles.
 import { claimVolume, settleOwnership } from "#storage/VolumeMounts.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
+import type { Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
 import * as ImagePins from "./ImagePins.ts";
+import * as MovedValues from "./MovedValues.ts";
 import { UnitContainers, writeDesired } from "./UnitContainers.ts";
 import * as UnitEdits from "./UnitEdits.ts";
 import { UnitReconciler } from "./UnitReconciler.ts";
-import { AskedSpec, heldDigest, recordedProcess } from "./UnitSpecs.ts";
+import { AskedSpec, heldDigest, recordedProcess, StoredVariable } from "./UnitSpecs.ts";
 import * as VolumeMounters from "./VolumeMounters.ts";
 
 export const UNIT_STEPS = OperationSteps.UNIT;
@@ -94,7 +96,14 @@ const Resolved = Schema.Struct({
 });
 const decodeResolved = Schema.decodeUnknownEffect(Resolved);
 
-const CommitEditInput = Schema.Struct({ unitId: Ids.UnitId, request: Catalog.UnitUpdate });
+const CommitEditInput = Schema.Struct({
+  unitId: Ids.UnitId,
+  /** The edit without its `values`: those come sealed. */
+  request: Catalog.UnitUpdate,
+  values: Schema.optionalKey(Schema.Array(StoredVariable)),
+  /** What each of `values` replaced when the move was asked for; absent before it was kept. */
+  basis: Schema.optionalKey(MovedValues.Basis),
+});
 const CommitEditCheckpoint = Schema.Struct({ committed: Schema.Boolean });
 
 const CreateInput = Schema.Struct({ made: Schema.Array(Ids.VolumeId) });
@@ -116,6 +125,10 @@ const isRefused = Schema.is(StepRefused);
 /** Maps a refusal to `StepRefused`: the step wrote nothing, and retrying would not help. */
 const refuse = (refused: { readonly message: string }) =>
   StepRefused.make({ reason: refused.message });
+
+/** A refusal a client acts on, as it would on the same answer to the request itself. */
+const refuseConflict = ({ code, detail }: Conflict) =>
+  StepRefused.make({ reason: detail, problem: Errors.Conflict.make({ code, detail }) });
 
 /**
  * The request already checked that its caller sees every unit the edit starts after, so the
@@ -373,13 +386,17 @@ const make = Effect.gen(function* () {
     stepIdx: number,
     input: typeof CommitEditInput.Type,
   ) {
+    if (input.basis !== undefined)
+      yield* MovedValues.refuseSavedMeanwhile(input.unitId, input.basis);
     const located = yield* fetchUnit(input.unitId);
-    const plan = yield* UnitEdits.planEdit(located, input.request);
+    const values = input.values ?? [];
+    const plan = yield* UnitEdits.planEdit(located, input.request, values);
     const pinned = yield* pinnedFor(operationId, plan);
     const events = yield* UnitEdits.applyEdit(plan, input.request, {
       sees: ALREADY_CHECKED,
       secrets,
       pinned,
+      values,
     });
     yield* Journal.writeStepStateInTx(operationId, stepIdx, '{"committed":true}');
     return { result: undefined, events };
@@ -392,7 +409,7 @@ const make = Effect.gen(function* () {
       if (Option.isNone(saved)) {
         yield* context
           .commitStepData(commitBody(context.operationId, context.stepIdx, input))
-          .pipe(Effect.catchTags({ Invalid: refuse, Conflict: refuse, NotFound: refuse }));
+          .pipe(Effect.catchTags({ Invalid: refuse, Conflict: refuseConflict, NotFound: refuse }));
       }
       // The edit is saved. If the host refuses to remove a file, the watcher retries it later.
       yield* managedFiles.redactDropped(input.unitId, context.operationId).pipe(

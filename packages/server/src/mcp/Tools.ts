@@ -519,7 +519,7 @@ export const tools = Toolkit.make(
     success: started(Catalog.UnitChange),
   }),
   tool("alloco_unit_edit", CHANGES, {
-    description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. \`process\` changes only the fields you send (lists replace whole; \`null\` resets one), so \`{"image": …}\` keeps cmd, user and tmpfs. Limits apply immediately. Process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`). ${READINESS} ${WAITS}`,
+    description: `Edit a server's name, limits, process, recipe revision, start order or full mount list. Send the \`revision\` from alloco_unit_get. If the server changed, returns \`stale_revision\` without changes. \`process\` changes only the fields you send (lists replace whole; \`null\` resets one), so \`{"image": …}\` keeps cmd, user and tmpfs. Limits apply immediately. Process, recipe and mount changes apply on the next restart (\`config.pendingRestart\`). A move to another revision takes \`values\` for the variables that revision declares and needs, saved with it or not at all; they replace the server's own values for those keys. ${READINESS} ${WAITS}`,
     parameters: awaitable({ ...UnitParams, ...Catalog.UnitUpdate.fields }),
     success: started(Catalog.UnitChange),
   }),

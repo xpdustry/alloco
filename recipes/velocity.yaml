@@ -1,0 +1,61 @@
+# A Velocity 4 proxy through PaperMC's Fill API: the latest stable build of the newest 4.x, checked
+# against its published SHA-256. Its first install writes velocity.toml from the jar's own default
+# with modern forwarding on; after that the file is the owner's, kept through updates and
+# reinstalls. The forwarding secret is made up per server: give it to each Paper server behind
+# the proxy (paper-global.yml, proxies.velocity.secret). An update fetches the latest 4.x build.
+slug: velocity
+name: Velocity
+description: Velocity 4, a Minecraft proxy in front of your Paper servers. List them in velocity.toml.
+runtime:
+  image: eclipse-temurin:25-jre
+  user: { uid: 1000, gid: 1000 }
+  cmd: [java, -XX:MaxRAMPercentage=75.0, -jar, velocity.jar]
+  workingDir: /server
+  console: true
+  stopGraceSeconds: 30
+limits: { cpuMillis: 1000, memoryMiB: 1024 }
+ports:
+  - { name: proxy, containerPort: 25565 }
+volumes:
+  - { name: server, target: /server, sizeGiB: 2 }
+tmpfs:
+  - { path: /tmp, sizeMiB: 64 }
+variables:
+  FORWARDING_SECRET:
+    description: The secret Paper servers check players against. Copy it into each one's paper-global.yml.
+    secret: true
+    generate: { length: 48 }
+managedFiles:
+  - { target: /server/forwarding.secret, content: "{{FORWARDING_SECRET}}", templated: true }
+readiness: { type: console, doneLine: "Done (", timeoutSeconds: 300 }
+lifecycle:
+  stop: [end]
+wipe:
+  - { volume: server, path: velocity.jar }
+install:
+  - name: Download Velocity
+    shell:
+      script: |
+        ua="alloco/0.1 (+https://github.com/xpdustry/alloco)"
+        api=https://fill.papermc.io/v3/projects/velocity
+        version=$(curl -fsSL -A "$ua" "$api" |
+          jq -er '[.versions | to_entries[] | select(.key | startswith("4.")) | .value[]
+            | select(test("SNAPSHOT") | not)] | first // error("no Velocity 4 release")')
+        build=$(curl -fsSL -A "$ua" "$api/versions/$version/builds" |
+          jq -er '[.[] | select(.channel == "STABLE")] | max_by(.id) // error("no stable build")')
+        url=$(printf '%s' "$build" | jq -er '.downloads."server:default".url')
+        sha=$(printf '%s' "$build" | jq -er '.downloads."server:default".checksums.sha256')
+        curl -fsSL -A "$ua" -o velocity.jar.download "$url"
+        printf '%s  velocity.jar.download\n' "$sha" | sha256sum -c -
+        mv -f velocity.jar.download velocity.jar
+  - name: Write velocity.toml once, with modern forwarding
+    shell:
+      script: |
+        if [ -e velocity.toml ]; then
+          echo "velocity.toml is kept as it is"
+          exit 0
+        fi
+        unzip -p velocity.jar default-velocity.toml |
+          sed 's/^player-info-forwarding-mode = .*/player-info-forwarding-mode = "MODERN"/' > velocity.toml.new
+        grep -q '^player-info-forwarding-mode = "MODERN"$' velocity.toml.new
+        mv velocity.toml.new velocity.toml

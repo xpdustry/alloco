@@ -1,0 +1,97 @@
+# A Terraria server running TShock 6 from its GitHub releases, for this node's architecture,
+# checked against the SHA-256 GitHub publishes. TShock's REST API stays off and unpublished, and
+# its setup code is only in the console. An update fetches the latest TShock 6 release, which
+# moves the world to a newer Terraria: worlds do not go back.
+slug: terraria
+name: Terraria
+description: Terraria with TShock 6. Join, then type the /setup code from the console to become its admin.
+runtime:
+  image: mcr.microsoft.com/dotnet/runtime:9.0
+  user: { uid: 1000, gid: 1000 }
+  cmd:
+    - /data/server/TShock.Server
+    - -config
+    - /data/serverconfig.txt
+    - -configpath
+    - /data/tshock
+    - -logpath
+    - /data/tshock/logs
+    - -crashdir
+    - /data/tshock/crashes
+    - -worldselectpath
+    - /data/worlds
+  workingDir: /data/server
+  console: true
+  stopGraceSeconds: 60
+  # .NET unpacks TShock into HOME, and Terraria keeps its own files there.
+  env: { HOME: /data }
+limits: { cpuMillis: 2000, memoryMiB: 1024 }
+ports:
+  - { name: game, containerPort: 7777 }
+volumes:
+  - { name: data, target: /data, sizeGiB: 5 }
+tmpfs:
+  - { path: /tmp, sizeMiB: 64 }
+variables:
+  WORLD_SIZE:
+    description: The world's size when it is first made. 1 small, 2 medium, 3 large, which needs about 2 GiB of memory.
+    type: choice
+    options: ["1", "2", "3"]
+    default: "2"
+  DIFFICULTY:
+    description: The world's difficulty when it is first made. 0 classic, 1 expert, 2 master, 3 journey.
+    type: choice
+    options: ["0", "1", "2", "3"]
+    default: "0"
+  JOIN_PASSWORD:
+    description: What players type to join. Left empty, anyone may join.
+    default: ""
+managedFiles:
+  - target: /data/serverconfig.txt
+    templated: true
+    content: |
+      world=/data/worlds/world.wld
+      autocreate={{WORLD_SIZE}}
+      difficulty={{DIFFICULTY}}
+      worldname={{ALLOCO_SERVER}}
+      port=7777
+keyPatches:
+  - target: /data/tshock/config.json
+    format: json
+    entries: [{ key: Settings.ServerPassword, value: "{{JOIN_PASSWORD}}" }]
+readiness: { type: console, doneLine: Server started, timeoutSeconds: 900 }
+lifecycle:
+  save: { command: save, doneLine: Backing up world file }
+  stop: [exit]
+wipe:
+  - { volume: data, path: server }
+  - { volume: data, path: .net }
+install:
+  - name: Download TShock
+    shell:
+      script: |
+        case "$(uname -m)" in
+          x86_64) arch=x64 ;;
+          aarch64) arch=arm64 ;;
+          *) echo "TShock has no build for $(uname -m)" >&2; exit 1 ;;
+        esac
+        release=$(curl -fsSL -H "Accept: application/vnd.github+json" \
+          "https://api.github.com/repos/Pryaxis/TShock/releases?per_page=30" |
+          jq -er '[.[] | select((.draft | not) and (.prerelease | not) and (.tag_name | startswith("v6.")))]
+            | first // error("no TShock 6 release")')
+        asset=$(printf '%s' "$release" | jq -er --arg arch "$arch" \
+          '[.assets[] | select(.name | endswith("-linux-" + $arch + "-Release.zip"))] | first
+            // error("no linux-" + $arch + " build")')
+        url=$(printf '%s' "$asset" | jq -er .browser_download_url)
+        sha=$(printf '%s' "$asset" | jq -er '.digest | ltrimstr("sha256:")')
+        download="$TMPDIR/tshock"
+        rm -rf "$download" && mkdir -p "$download"
+        curl -fsSL -o "$download/tshock.zip" "$url"
+        printf '%s  %s\n' "$sha" "$download/tshock.zip" | sha256sum -c -
+        # The zip holds one tar, which keeps the files' modes.
+        unzip -q "$download/tshock.zip" -d "$download"
+        mkdir -p server worlds tshock
+        tar -xf "$download"/*.tar -C server
+        rm -rf "$download"
+        # Its join password is set before the first start, which writes the rest.
+        [ -e tshock/config.json ] || echo '{}' > tshock/config.json

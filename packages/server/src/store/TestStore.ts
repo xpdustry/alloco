@@ -1,6 +1,8 @@
 import { type Events, FileMode, Ids } from "@alloco/contract";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
+import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
+import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
 import { assert } from "@effect/vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -16,6 +18,7 @@ import * as CommitHooks from "./CommitHooks.ts";
 import * as Failpoints from "./Failpoints.ts";
 import * as KeyRing from "./KeyRing.ts";
 import * as ReadDb from "./ReadDb.ts";
+import { migrationsThrough } from "./Schema.ts";
 import * as Secrets from "./Secrets.ts";
 import * as WriteDb from "./WriteDb.ts";
 
@@ -43,6 +46,25 @@ export const databaseFile = (directory: string) => `${directory}/alloco.db`;
 export const keyFile = (directory: string) => `${directory}/master.key`;
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
+
+/** A database file in `directory` that the migrations up to `id` built, as that build left it. */
+export const builtThrough = Effect.fn("TestStore.builtThrough")(function* (
+  directory: string,
+  id: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  // As the store makes it: private, whatever the umask.
+  yield* fs.writeFile(databaseFile(directory), new Uint8Array(), { mode: PRIVATE_FILE });
+  yield* fs.chmod(databaseFile(directory), PRIVATE_FILE);
+  yield* Effect.scoped(
+    Effect.gen(function* () {
+      const sql = yield* SqliteClient.make({ filename: databaseFile(directory) });
+      yield* SqliteMigrator.run({ loader: migrationsThrough(id) }).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+    }),
+  ).pipe(Effect.orDie);
+});
 
 let migrated: Uint8Array | undefined;
 

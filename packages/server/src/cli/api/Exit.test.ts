@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Runtime from "effect/Runtime";
 
-import { CliExit, EXIT, endsOnInterrupt, ofStatus, run, teardown } from "./Exit.ts";
+import { CliExit, EXIT, endsOnInterrupt, interrupt, ofStatus, run, teardown } from "./Exit.ts";
 import { exitCode } from "./TestOutput.ts";
 
 const greet = Command.make("greet", { code: Argument.Int("code") }, ({ code }) =>
@@ -53,6 +53,8 @@ describe("cli/api/Exit", () => {
   it.effect("exits 130 on Ctrl-C, and 0 once the command is one Ctrl-C ends", () =>
     Effect.gen(function* () {
       const codes: Array<number> = [];
+      // Test files may share a process, and another may have run such a command before.
+      interrupt.ends = false;
       const interrupted = Exit.interrupt(1);
       teardown(interrupted, (code) => codes.push(code));
       yield* endsOnInterrupt;

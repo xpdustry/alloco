@@ -81,6 +81,7 @@ const recipe = (yaml: string) => ({
   slug: "paper",
   name: "Paper",
   shareGroups: [],
+  builtIn: false,
   latestRevision: { id: REVISION, recipeId: RECIPE, number: 3, hash: "h", createdAt: AT, yaml },
   revision: 3,
   createdAt: AT,

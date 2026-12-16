@@ -502,11 +502,11 @@ ports:
 
 describe("a preset's secrets", () => {
   it("are generated, and keep a name already typed", () => {
-    const postgres = presetOf("postgres");
-    if (postgres === undefined) throw new Error("No PostgreSQL preset.");
-    const draft = withPreset({ ...EMPTY, name: "db" }, postgres);
-    expect(draft.name).toBe("db");
-    const password = draft.variables.find((row) => row.key === "POSTGRES_PASSWORD");
+    const grafana = presetOf("grafana");
+    if (grafana === undefined) throw new Error("No Grafana preset.");
+    const draft = withPreset({ ...EMPTY, name: "charts" }, grafana);
+    expect(draft.name).toBe("charts");
+    const password = draft.variables.find((row) => row.key === "GF_SECURITY_ADMIN_PASSWORD");
     expect(password?.secret).toBe(true);
     expect(password?.value).toHaveLength(24);
   });

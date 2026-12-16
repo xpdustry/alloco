@@ -921,6 +921,33 @@ export const containerLogs = Effect.fn("Lab.containerLogs")(function* (label: st
 const probeImage = build("alloco-lab/probe", PROBE_DOCKERFILE);
 
 /**
+ * What `python3 -I - args…` prints, given `program` on standard input, from a probe sharing the
+ * network of `container`: a client that reaches a server's private ports on 127.0.0.1.
+ */
+export const besideServer = Effect.fn("Lab.besideServer")(function* (
+  container: string,
+  program: string,
+  args: ReadonlyArray<string> = [],
+) {
+  const image = yield* probeImage;
+  return yield* docker(
+    [
+      "run",
+      "--rm",
+      "-i",
+      "--network",
+      `container:${container}`,
+      image,
+      "python3",
+      "-I",
+      "-",
+      ...args,
+    ],
+    program,
+  );
+});
+
+/**
  * The probe server, `python3 -c PROGRAM <name> <mode>`. `serve` greets every TCP connection on
  * 8080 with `hello from <name>` and answers console lines, one line back each: `ping`,
  * `fill <path> <bytes>` (1 MiB writes until done or refused, then fsync), `rm <path>`,

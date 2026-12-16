@@ -69,7 +69,7 @@ const BY_STATUS: Readonly<Record<number, ExitCode>> = {
  * Whether the command running is one Ctrl-C ends as it should, as `unit forward`'s: `teardown`
  * then exits 0, where an interrupted wait exits 130.
  */
-const interrupt = { ends: false };
+export const interrupt = { ends: false };
 
 export const endsOnInterrupt = Effect.sync(() => {
   interrupt.ends = true;

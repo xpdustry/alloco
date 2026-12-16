@@ -80,6 +80,7 @@ const RECIPES_READ = {
         slug: "paper",
         name: "Paper",
         shareGroups: [],
+        builtIn: false,
         latestRevision: {
           id: "rcv_01m83gn9e8ef7bz15dxksj99sv",
           recipeId: RECIPE,

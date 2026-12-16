@@ -345,6 +345,18 @@
               ],
               "title": "Stop signal",
               "description": "The signal that asks the server to stop. Left out, the image's own."
+            },
+            "env": {
+              "type": "object",
+              "patternProperties": {
+                "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              },
+              "additionalProperties": false,
+              "title": "Environment",
+              "description": "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables."
             }
           },
           "required": [
