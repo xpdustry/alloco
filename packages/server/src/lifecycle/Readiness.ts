@@ -127,6 +127,8 @@ export const gatewayVerdict = (
   container: System.GatewayContainer,
   sync: Effect.Success<CaddySync["Service"]["status"]>,
   reader: Reader = "admin",
+  /** The running gateway is the one this node's spec describes, not an older one still serving. */
+  current = true,
 ): ReadinessCheck => {
   const fenced = reader === "admin" ? fencedOf(sync) : "";
   if (container.state === "unmanaged") {
@@ -134,6 +136,14 @@ export const gatewayVerdict = (
   }
   if (container.state !== "running") {
     return { name: "gateway", ready: false, detail: `Gateway container is ${container.state}` };
+  }
+  // An older gateway answers the same admin socket, so it takes the config: it is not this node's.
+  if (!current) {
+    return {
+      name: "gateway",
+      ready: false,
+      detail: "An older gateway container still serves; alloco is replacing it",
+    };
   }
   if (sync.appliedRevision !== null) {
     return { name: "gateway", ready: true, detail: servingFor(reader, sync) };
@@ -170,9 +180,13 @@ export const heldGatewayCheck = (
 };
 
 /** One look at the gateway's container and sync state, `None` past `CHECK_TIMEOUT`. */
-const gatewaySeen = Effect.zip(
-  Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
-  Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
+const gatewaySeen = Effect.all(
+  [
+    Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.status),
+    Effect.flatMap(CaddySync, (caddySync) => caddySync.status),
+    Effect.flatMap(CaddyContainer, (caddyContainer) => caddyContainer.current),
+  ],
+  { concurrency: "unbounded" },
 ).pipe(Effect.timeoutOption(CHECK_TIMEOUT));
 
 const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): ReadinessCheck =>
@@ -182,7 +196,7 @@ const gatewayOf = (seen: Effect.Success<typeof gatewaySeen>, reader: Reader): Re
       ready: false,
       detail: `No response within ${Duration.format(CHECK_TIMEOUT)}`,
     }),
-    onSome: ([container, sync]) => gatewayVerdict(container, sync, reader),
+    onSome: ([container, sync, current]) => gatewayVerdict(container, sync, reader, current),
   });
 
 const looks = Effect.all([store, engine, gatewaySeen], { concurrency: "unbounded" });

@@ -42,6 +42,11 @@ import * as Limits from "./Limits.ts";
 
 interface Shape {
   readonly status: Effect.Effect<System.GatewayContainer>;
+  /**
+   * Whether the gateway running is the one this node's spec describes, its limits included: false
+   * while an older one still serves, before or after a replacement that has not finished.
+   */
+  readonly current: Effect.Effect<boolean>;
   /** Creates, replaces, or starts the gateway container to match this node's spec; rearms held restarts, restarting a gateway they were held on. The config push that follows is the caller's. */
   readonly ensureRunning: Effect.Effect<System.GatewayContainer, GatewayRuntimeFailed>;
   /** Stops the gateway container and disables automatic healing until `ensureRunning` is called. */
@@ -543,7 +548,20 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
     yield* Effect.forkScoped(recheck);
   });
 
-  return CaddyContainer.of({ status, ensureRunning, stop, keepRunning });
+  const runsToSpec: Shape["current"] = own.pipe(
+    Effect.map((all) =>
+      all.some((found) => found.labels[Label.spec] === specLabel && stateOf(found) === "running"),
+    ),
+    Effect.orElseSucceed(() => false),
+  );
+
+  return CaddyContainer.of({
+    status,
+    current: runsToSpec,
+    ensureRunning,
+    stop,
+    keepRunning,
+  });
 });
 
 /** Returns a no-op `unmanaged` service when `options` is undefined. */
@@ -553,6 +571,7 @@ export const layer = (options: Options | undefined) =>
         CaddyContainer,
         CaddyContainer.of({
           status: Effect.succeed(unmanaged),
+          current: Effect.succeed(true),
           ensureRunning: Effect.succeed(unmanaged),
           stop: Effect.succeed(unmanaged),
           keepRunning: Effect.void,

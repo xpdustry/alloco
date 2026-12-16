@@ -391,9 +391,22 @@ layer(TestStore.platform, { buildPerTest: true })("system/NodeSettings", (it) =>
     () =>
       Effect.gen(function* () {
         const directory = yield* TestStore.dataDir;
-        yield* save({ gatewayMemoryMib: 4096, otlpEndpoint: "http://127.0.0.1:4318" }).pipe(
+        const marked = Effect.flatMap(
+          NodeSettings.NodeSettings,
+          (settings) => settings.markApplied,
+        );
+        // The node ran, its gateway took the limits, and an admin saved new ones.
+        yield* marked.pipe(
+          Effect.andThen(save({ gatewayMemoryMib: 4096, otlpEndpoint: "http://127.0.0.1:4318" })),
           boot(directory, { env: {}, hostName: "host-1" }),
         );
+        // The restarted node boots with them, but its gateway never runs to them.
+        yield* Effect.gen(function* () {
+          const settings = yield* NodeSettings.NodeSettings;
+          assert.strictEqual(settings.boot.gatewayMemoryMib, 4096);
+        }).pipe(boot(directory, { env: {}, hostName: "host-1" }));
+        const found = yield* columns.pipe(boot(directory, { env: {}, hostName: "host-1" }));
+        assert.include(String(found[0]?.[1]), '"gatewayMemoryMib":1024');
         yield* Effect.gen(function* () {
           const settings = yield* NodeSettings.NodeSettings;
           assert.strictEqual(settings.boot.gatewayMemoryMib, 1024);

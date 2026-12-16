@@ -273,6 +273,11 @@ const settingsOf = (row: typeof Row.Type): Settings => ({
 interface Shape {
   /** The settings that apply on restart as this boot took them on. */
   readonly boot: Applied;
+  /**
+   * Records `boot` as what the node runs with, once its gateway took on the limits: a rolled-back
+   * node boots with the last settings that worked, never with ones it may have failed on.
+   */
+  readonly markApplied: Effect.Effect<void>;
   /** The saved settings, as of the last commit. */
   readonly current: Effect.Effect<Settings>;
   readonly keepSystemBackups: Effect.Effect<number>;
@@ -385,15 +390,22 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
       ? lastApplied.value
       : appliedOf(settings);
   const bootJson = yield* Effect.orDie(encodeApplied(boot));
-  if (row.applied !== bootJson) {
-    yield* commits.commit(
-      SqlClient.SqlClient.use((sql) =>
-        sql`UPDATE installation SET node_applied_json = ${bootJson} WHERE singleton = 1`.pipe(
-          Effect.as({ result: undefined }),
-        ),
-      ),
-    );
-  }
+  const markApplied: Shape["markApplied"] =
+    row.applied === bootJson
+      ? Effect.void
+      : commits
+          .commit(
+            SqlClient.SqlClient.use((sql) =>
+              sql`UPDATE installation SET node_applied_json = ${bootJson} WHERE singleton = 1`.pipe(
+                Effect.as({ result: undefined }),
+              ),
+            ),
+          )
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("node.settings.applied_unrecorded", cause),
+            ),
+          );
   const live = yield* Ref.make(settings);
   yield* level.set(logLevelOf(settings.logLevel));
 
@@ -493,6 +505,7 @@ const make = Effect.fn("NodeSettings.make")(function* (options: Options) {
 
   return NodeSettings.of({
     boot,
+    markApplied,
     current: Ref.get(live),
     keepSystemBackups: Effect.map(Ref.get(live), (saved) => saved.keepSystemBackups),
     nodeName: Effect.map(Ref.get(live), (saved) => saved.nodeName ?? options.hostName),

@@ -16,10 +16,12 @@ import * as TestClock from "effect/testing/TestClock";
 import { Engine } from "#engine/Engine.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { Label } from "#engine/Labels.ts";
+import { MiB } from "#gateway/BoundedBody.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { CaddySync, stateOf } from "#gateway/CaddySync.ts";
 import * as GatewayConfig from "#gateway/Config.ts";
 import { FakeCaddyControl } from "#gateway/FakeCaddy.ts";
+import * as Readiness from "#lifecycle/Readiness.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -99,6 +101,59 @@ const onGateway = <A, E, R>(test: (world: TestLifecycle.World) => Effect.Effect<
   TestLifecycle.world(test, { checkEvery: Duration.seconds(30) });
 
 layer(TestStore.platform, { buildPerTest: true })("gateway recovery", (it) => {
+  it.effect(
+    "is not ready while an older gateway still serves, as a stalled replacement leaves it",
+    () =>
+      onGateway(() =>
+        Effect.gen(function* () {
+          const dir = yield* TestStore.dataDir;
+          const control = yield* FakeEngineControl;
+          yield* control.addImage(GATEWAY_IMAGE);
+          const options = {
+            image: GATEWAY_IMAGE,
+            adminSocket: `${dir}/gateway/admin.sock`,
+            logDir: `${dir}/gateway-logs`,
+          };
+          // The gateway the node ran before its restart, with the limits it had then.
+          yield* Effect.flatMap(CaddyContainer, (before) => before.ensureRunning).pipe(
+            Effect.provide(
+              TestSystem.layer({
+                gateway: { ...options, resources: { cpuMillis: 1000, memoryBytes: 512 * MiB } },
+              }),
+            ),
+          );
+          yield* Effect.gen(function* () {
+            const caddyContainer = yield* CaddyContainer;
+            const caddySync = yield* CaddySync;
+            // It answers the same admin socket, so it takes the restarted node's config.
+            yield* caddySync.resync;
+            const synced = yield* caddySync.status;
+            assert.isNotNull(synced.appliedRevision);
+            const stale = yield* caddyContainer.current;
+            assert.isFalse(stale);
+            const [, , waiting] = yield* Readiness.check;
+            assert.deepStrictEqual(waiting, {
+              name: "gateway",
+              ready: false,
+              detail: "An older gateway container still serves; alloco is replacing it",
+            });
+
+            yield* caddyContainer.ensureRunning;
+            const replaced = yield* caddyContainer.current;
+            assert.isTrue(replaced);
+            const [, , ready] = yield* Readiness.check;
+            assert.isTrue(ready?.ready, ready?.detail);
+          }).pipe(
+            Effect.provide(
+              TestSystem.layer({
+                gateway: { ...options, resources: { cpuMillis: 2000, memoryBytes: 1024 * MiB } },
+              }),
+            ),
+          );
+        }),
+      ),
+  );
+
   it.effect("unpauses a gateway a snapshot left paused, and checks its config again", () =>
     onGateway(() =>
       managed(
