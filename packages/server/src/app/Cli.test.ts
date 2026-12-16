@@ -838,7 +838,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_managed_file_get",
             "alloco_managed_files_edit",
           ]);
-          assert.strictEqual(names.length, 63);
+          assert.strictEqual(names.length, 64);
           const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
           assert.isFalse(Arr.some(listed.tools, (tool) => /\bapproval/iu.test(tool.description)));
           assert.includeMembers(

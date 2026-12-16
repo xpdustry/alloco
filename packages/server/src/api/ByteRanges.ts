@@ -1,7 +1,7 @@
 /**
- * RFC 9110 `Range: bytes=…` for one range, which is all a media player asks for. Anything this
- * does not understand (another unit, several ranges, a malformed one) is ignored, as the RFC
- * allows: the whole file is sent instead.
+ * RFC 9110 `Range: bytes=…` for one range, which is all a media player or the panel's file viewer
+ * asks for. Anything this does not understand (another unit, several ranges, a malformed one) is
+ * ignored, as the RFC allows: the whole file is sent instead.
  */
 /** `length` bytes from `offset`: what storage streams of a file. */
 export interface ByteRange {

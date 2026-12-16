@@ -317,6 +317,30 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             });
             const askedText = yield* jsonText(asked);
             assert.include(askedText, SECRET_MARKER);
+            // A search shows lines of the file, so it holds back the same secret.
+            const unaskedSearch = yield* asHost("alloco_files_search", {
+              unitId,
+              path: "/data/server.properties",
+              query: "=",
+            }).pipe(Effect.flip, Effect.flatMap(refusal));
+            assert.strictEqual(unaskedSearch.status, 428);
+            const unaskedSearchText = yield* jsonText(unaskedSearch);
+            assert.notInclude(unaskedSearchText, SECRET_MARKER);
+            const deniedSearch = yield* asOperator("alloco_files_search", {
+              unitId,
+              path: "/data/server.properties",
+              query: "=",
+              includeSecrets: true,
+            }).pipe(Effect.flip, Effect.flatMap(refusal));
+            assert.strictEqual(deniedSearch.status, 403);
+            const [askedSearch] = yield* asHost("alloco_files_search", {
+              unitId,
+              path: "/data/server.properties",
+              query: SECRET_MARKER,
+              includeSecrets: true,
+            });
+            const askedSearchText = yield* jsonText(askedSearch);
+            assert.include(askedSearchText, SECRET_MARKER);
             const [plain] = yield* asHost("alloco_files_read", {
               unitId,
               path: "/data/zz-motd.txt",

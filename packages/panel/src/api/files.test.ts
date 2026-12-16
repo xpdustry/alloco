@@ -8,6 +8,7 @@ import {
   fileDownloadHref,
   replacedEntries,
   landingUnknown,
+  readFileRange,
   uploadFile,
 } from "./files.ts";
 import { keys } from "./keys.ts";
@@ -212,5 +213,58 @@ describe("uploading a file", () => {
     const unsent = node([], 502);
     await expect(send()).rejects.toMatchObject({ status: 502 });
     expect(aborted(unsent)).toBe(true);
+  });
+});
+
+describe("a range read a node or proxy answered with the whole file", () => {
+  const MiB = 1024 * 1024;
+  /** A 64 MiB file sent whole, counting the bytes the browser read of it. */
+  const whole = (headers: Readonly<Record<string, string>>) => {
+    const sent = { bytes: 0, cancelled: false };
+    const chunk = new Uint8Array(MiB).map((_, index) => index % 251);
+    vi.stubGlobal("fetch", async () => {
+      let left = 64;
+      const body = new ReadableStream<Uint8Array>({
+        pull: (controller) => {
+          if (left === 0) return controller.close();
+          left -= 1;
+          sent.bytes += chunk.length;
+          controller.enqueue(chunk.slice());
+        },
+        cancel: () => {
+          sent.cancelled = true;
+        },
+      });
+      return new Response(body, { status: 200, headers });
+    });
+    return sent;
+  };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("reads only up to the span asked for, then stops the download", async () => {
+    const sent = whole({ "content-length": String(64 * MiB) });
+    const read = await readFileRange("unt_1", "/data/latest.log", { from: MiB + 3, to: MiB + 10 });
+    expect(read).toEqual({
+      // Each MiB repeats bytes 0, 1, 2… up to 250.
+      bytes: Uint8Array.from([3, 4, 5, 6, 7, 8, 9]),
+      start: MiB + 3,
+      size: 64 * MiB,
+    });
+    expect(sent.bytes).toBeLessThanOrEqual(4 * MiB);
+    expect(sent.cancelled).toBe(true);
+  });
+
+  it("fails, reading nothing whole, when it cannot tell where the file ends", async () => {
+    const sent = whole({});
+    await expect(
+      readFileRange("unt_1", "/data/latest.log", { last: 256 * 1024 }),
+    ).rejects.toMatchObject({ title: "Could not read part of this file." });
+    await expect(
+      readFileRange("unt_1", "/data/latest.log", { from: 0, to: 8192 }),
+    ).rejects.toMatchObject({ title: "Could not read part of this file." });
+    expect(sent.bytes).toBeLessThanOrEqual(4 * MiB);
   });
 });

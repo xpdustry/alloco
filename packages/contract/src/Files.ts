@@ -78,13 +78,59 @@ export const FileSaved = Schema.Struct({ version: FileVersion }).annotate({
 });
 export type FileSaved = typeof FileSaved.Type;
 
-export const FileDownload = Schema.Uint8Array.pipe(
-  HttpApiSchema.asUint8Array({ contentType: "application/octet-stream" }),
+const downloadBody = (status: 200 | 206) =>
+  Schema.Uint8Array.pipe(
+    HttpApiSchema.asUint8Array({ contentType: "application/octet-stream" }),
+    HttpApiSchema.status(status),
+  ).annotate({
+    description:
+      status === 200
+        ? "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read. Without a `Range`, with one it cannot honour, or with any `If-Range`, the whole file is sent."
+        : "The one `Range` asked for (`bytes=a-b`, `a-` or `-n`), its place in the file in `Content-Range`: what a viewer pages through a file too large to read whole. A range starting past the end answers `416` with `Content-Range: bytes */size`.",
+  });
+
+/** The whole file (`200`) or a range of it (`206`). */
+export const FileDownload = [downloadBody(200), downloadBody(206)] as const;
+
+/** Most matches one search returns. */
+export const SEARCH_LIMIT = 500;
+export const SEARCH_DEFAULT_LIMIT = 200;
+
+export const SearchText = Schema.String.check(
+  Schema.isMinLength(1),
+  Schema.isMaxLength(1024),
+  Schema.isPattern(/^[^\r\n]*$/u),
 ).annotate({
-  identifier: "FileDownload",
+  identifier: "SearchText",
   description:
-    "A regular file of any size, streamed as an attachment (`Content-Disposition` names it). `Content-Length` is its size when the download began: the stream ends early if the file shrinks or goes meanwhile. `x-alloco-file-secret: rendered` marks a managed file holding a secret, as on a read.",
+    "Literal text to find within a line, never a pattern: `.` or `*` match only themselves.",
 });
+
+export const FileSearchMatch = Schema.Struct({
+  line: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
+  offset: Count,
+  text: Schema.String,
+  from: Count,
+  to: Count,
+  clippedBefore: Schema.Boolean,
+  clippedAfter: Schema.Boolean,
+}).annotate({
+  identifier: "FileSearchMatch",
+  description:
+    "One match: its 1-based `line` and the `offset` of its first byte in the file. `text` is its line, or the part of a long line around it (`clippedBefore` and `clippedAfter` say a side was cut); the match spans `from` to `to` in it, counted in UTF-16 code units.",
+});
+export type FileSearchMatch = typeof FileSearchMatch.Type;
+
+export const FileSearch = Schema.Struct({
+  size: Count,
+  matches: Schema.Array(FileSearchMatch),
+  truncated: Schema.Boolean,
+}).annotate({
+  identifier: "FileSearch",
+  description:
+    "Every match of a literal text in a file, in order, read from disk as it is now. `size` is the file's size when the search began; bytes written after it are not searched. `truncated`: the search stopped at `limit` matches, and there may be more. Case-insensitive searches fold each character of the query and the file alike, to its Unicode lowercase where that keeps its length in UTF-8 (ASCII letters always fold); a character that would change length (`İ`, `ẞ`, the Kelvin sign) matches only itself.",
+});
+export type FileSearch = typeof FileSearch.Type;
 
 const mediaBody = (contentType: string, status: 200 | 206) =>
   Schema.Uint8Array.pipe(
@@ -110,13 +156,20 @@ export const FileMedia = [
  */
 export const FILE_SECRET_HEADER = "x-alloco-file-secret";
 
-export const FileContent = HttpApiSchema.WithHeaders(FileBytes, {
-  [FILE_MODE_HEADER]: OctalFileMode,
-  [FILE_VERSION_HEADER]: FileVersion,
+const SecretHeader = {
   [FILE_SECRET_HEADER]: Schema.optionalKey(Schema.Literal("rendered")).annotate({
     description:
       "`rendered`: what alloco wrote into this managed file may hold a secret, from a template or not written over yet.",
   }),
+};
+
+/** A search, marked as a read is when its file may hold a rendered secret. */
+export const FileSearched = HttpApiSchema.WithHeaders(FileSearch, SecretHeader);
+
+export const FileContent = HttpApiSchema.WithHeaders(FileBytes, {
+  [FILE_MODE_HEADER]: OctalFileMode,
+  [FILE_VERSION_HEADER]: FileVersion,
+  ...SecretHeader,
 });
 
 export const FileTarget = Schema.Struct({ path: FilePath }).annotate({

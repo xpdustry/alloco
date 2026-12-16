@@ -16,6 +16,7 @@ import { HttpApiBuilder, HttpApiSchema } from "effect/http-api";
 
 import { Files } from "#storage/Files.ts";
 import { refused, versionOf, type WriteBase } from "#storage/files/PathAccess.ts";
+import * as TextSearch from "#storage/files/TextSearch.ts";
 import { Invalid } from "#store/Errors.ts";
 
 import * as ByteRanges from "./ByteRanges.ts";
@@ -73,16 +74,20 @@ const disposition = (type: "attachment" | "inline", path: string) => {
 
 type Download = Effect.Success<ReturnType<Files["Service"]["download"]>>;
 
-/** The file inline, typed by its extension, whole or the one range a player seeks to. */
-const mediaOf = (path: string, range: string | undefined, download: Download) => {
-  const media = Media.of(path);
-  if (media === undefined) {
-    return Effect.fail(refused(path, "not an image, video or audio file a browser shows"));
-  }
+/**
+ * The file whole, or the one range asked for (RFC 9110 §14): `206` with its `Content-Range`, or
+ * `416` past the end. `range` is `undefined` when an `If-Range` came along: neither route offers a
+ * validator one could match (§13.1.5), so the whole file is sent.
+ */
+const rangedOf = (
+  download: Download,
+  range: string | undefined,
+  contentType: string,
+  base: Readonly<Record<string, string>>,
+) => {
   const headers = {
+    ...base,
     "accept-ranges": "bytes",
-    "content-disposition": disposition("inline", path),
-    "content-security-policy": MEDIA_POLICY,
     "cache-control": "no-store",
     "x-content-type-options": "nosniff",
     ...(download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" } : {}),
@@ -90,33 +95,47 @@ const mediaOf = (path: string, range: string | undefined, download: Download) =>
   const asked = ByteRanges.ask(range, download.bytes);
   switch (asked._tag) {
     case "unsatisfiable":
-      return Effect.succeed(
-        HttpServerResponse.empty({
-          status: 416,
-          headers: { ...headers, "content-range": ByteRanges.contentRange(download.bytes) },
-        }),
-      );
+      return HttpServerResponse.empty({
+        status: 416,
+        headers: { ...headers, "content-range": ByteRanges.contentRange(download.bytes) },
+      });
     case "range":
-      return Effect.succeed(
-        HttpServerResponse.stream(download.content(asked.range), {
-          status: 206,
-          contentType: media.contentType,
-          contentLength: asked.range.length,
-          headers: {
-            ...headers,
-            "content-range": ByteRanges.contentRange(download.bytes, asked.range),
-          },
-        }),
-      );
+      return HttpServerResponse.stream(download.content(asked.range), {
+        status: 206,
+        contentType,
+        contentLength: asked.range.length,
+        headers: {
+          ...headers,
+          "content-range": ByteRanges.contentRange(download.bytes, asked.range),
+        },
+      });
     case "whole":
-      return Effect.succeed(
-        HttpServerResponse.stream(download.content(), {
-          contentType: media.contentType,
-          contentLength: download.bytes,
-          headers,
-        }),
-      );
+      return HttpServerResponse.stream(download.content(), {
+        contentType,
+        contentLength: download.bytes,
+        headers,
+      });
   }
+};
+
+/** `Range`, unless an `If-Range` makes it conditional on a validator these routes never send. */
+const rangeOf = (headers: {
+  readonly range?: string | undefined;
+  readonly "if-range"?: string | undefined;
+}) => (headers["if-range"] === undefined ? headers.range : undefined);
+
+/** The file inline, typed by its extension, whole or the one range a player seeks to. */
+const mediaOf = (path: string, range: string | undefined, download: Download) => {
+  const media = Media.of(path);
+  if (media === undefined) {
+    return Effect.fail(refused(path, "not an image, video or audio file a browser shows"));
+  }
+  return Effect.succeed(
+    rangedOf(download, range, media.contentType, {
+      "content-disposition": disposition("inline", path),
+      "content-security-policy": MEDIA_POLICY,
+    }),
+  );
 };
 
 const baseOf = (path: string, createOnly: boolean, ifMatch: string | undefined) =>
@@ -178,32 +197,41 @@ export const layer = HttpApiBuilder.group(
           onUnit(params.unitId, query.path),
         ),
       )
-      .handle("downloadFile", ({ params, query }) =>
+      .handle("downloadFile", ({ headers, params, query }) =>
         call(files.download, params.unitId, query.path).pipe(
           Effect.map((download) =>
-            HttpServerResponse.stream(download.content(), {
-              contentType: "application/octet-stream",
-              contentLength: download.bytes,
-              headers: {
-                "content-disposition": disposition("attachment", query.path),
-                "cache-control": "no-store",
-                "x-content-type-options": "nosniff",
-                ...(download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" } : {}),
-              },
+            rangedOf(download, rangeOf(headers), "application/octet-stream", {
+              "content-disposition": disposition("attachment", query.path),
             }),
           ),
           onUnit(params.unitId, query.path),
         ),
       )
+      .handle("searchFile", ({ params, query }) =>
+        call((principal) =>
+          Effect.gen(function* () {
+            const download = yield* files.download(principal, params.unitId, query.path);
+            const result = yield* TextSearch.search(download.content(), {
+              query: query.query,
+              caseSensitive: query.caseSensitive === true,
+              limit: query.limit ?? Wire.SEARCH_DEFAULT_LIMIT,
+            }).pipe(
+              Effect.catchTags({ FileUnreadable: (unread) => refused(query.path, unread.reason) }),
+            );
+            if (result._tag === "binary") {
+              return yield* refused(query.path, "not a text file: it holds binary data");
+            }
+            return HttpApiSchema.withHeaders({
+              body: { size: download.bytes, matches: result.matches, truncated: result.truncated },
+              headers: download.secret ? { [Wire.FILE_SECRET_HEADER]: "rendered" as const } : {},
+            });
+          }),
+        ).pipe(onUnit(params.unitId, query.path)),
+      )
       .handle("previewFile", ({ headers, params, query }) =>
         call((principal) =>
           Effect.flatMap(files.download(principal, params.unitId, query.path), (download) =>
-            // RFC 9110 §13.1.5: with no validator offered, no `If-Range` can match.
-            mediaOf(
-              query.path,
-              headers["if-range"] === undefined ? headers.range : undefined,
-              download,
-            ),
+            mediaOf(query.path, rangeOf(headers), download),
           ),
         ).pipe(onUnit(params.unitId, query.path)),
       )

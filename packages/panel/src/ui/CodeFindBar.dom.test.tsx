@@ -45,6 +45,7 @@ it("opens find for a toolbar outside the editor, without replace when read-only"
       templated={false}
       wrap={wrap}
       onChange={vi.fn()}
+      onWindow={vi.fn()}
     />
   );
   const { root, render } = await mount(editor(false));

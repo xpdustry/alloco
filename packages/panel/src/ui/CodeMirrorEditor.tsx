@@ -30,21 +30,15 @@ import {
   highlightActiveLineGutter,
   highlightSpecialChars,
   keymap,
-  lineNumbers,
   type ViewUpdate,
 } from "@codemirror/view";
 import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type Ref } from "react";
 
 import { CodeFindBar, NO_FIND, type Find } from "./CodeFindBar.tsx";
 import { languageOf } from "./codeLanguages.ts";
-import {
-  countMatches,
-  firstMatchFrom,
-  formatMatches,
-  seedOf,
-  type FindAction,
-} from "./codeSearch.ts";
+import { formatMatches, scanMatches, seedOf, type FindAction } from "./codeSearch.ts";
 import { adoptEditorStyles, codeTheme } from "./codeTheme.ts";
+import { external, numberedLines, windowOf, type CodeWindow } from "./codeWindow.ts";
 import { echoed, emit } from "./echoes.ts";
 
 /** What a toolbar outside the editor can ask of it. */
@@ -66,10 +60,21 @@ interface Props {
   /** Changes when the owner did not take what the box sent: the box goes back to `text`. */
   readonly revision?: number | undefined;
   readonly onChange: (text: string) => void;
+  /** The editor showing a window of a larger file, once mounted; `null` once gone. */
+  readonly onWindow: (window: CodeWindow | null) => void;
 }
 
-/** Marks the change that puts back the owner's text: it is not sent again. */
-const restoring = Annotation.define<boolean>();
+/** A document this long is searched once typing pauses, not on every key. */
+const LARGE_DOC_CHARS = 256 * 1024;
+const SEARCH_PAUSE_MS = 150;
+
+/** Marks the selection a search made: its count is already known. */
+const counted = Annotation.define<boolean>();
+
+interface Status {
+  readonly text: string;
+  readonly invalid: boolean;
+}
 
 /** The one span that differs between two texts, so the cursor outside it stays put. */
 const changeOf = (from: string, to: string) => {
@@ -139,19 +144,66 @@ const queryOf = (find: Find) =>
     regexp: find.regexp,
   });
 
-const statusOf = (state: EditorState | null, find: Find) => {
-  if (state === null || find.search === "") return null;
-  const query = queryOf(find);
-  return query.valid
-    ? { text: formatMatches(countMatches(state, query)), invalid: false }
-    : { text: "Invalid", invalid: true };
-};
-
 const reveal = (from: number, to = from) =>
   EditorView.scrollIntoView(EditorSelection.range(from, to), { yMargin: 64 });
 
+/** The search a find bar opens on: the selected text, read as literal text, never a pattern. */
+const openedFind = (
+  find: Find,
+  state: EditorState,
+  { replacing }: { replacing: boolean },
+): Find => ({
+  ...find,
+  search: (find.regexp ? null : seedOf(state)) ?? find.search,
+  replacing,
+});
+
+/** Runs `run` now on a short text, or once typing pauses on a long one. */
+const whenPaused = (
+  editor: EditorView | null,
+  pause: { current: ReturnType<typeof setTimeout> | undefined },
+  run: () => void,
+) => {
+  clearTimeout(pause.current);
+  if ((editor?.state.doc.length ?? 0) < LARGE_DOC_CHARS) run();
+  else pause.current = setTimeout(run, SEARCH_PAUSE_MS);
+};
+
+/**
+ * Counts the matches of `find` and, given an anchor, selects the one at or after it: one pass
+ * over the text.
+ */
+const searchIn = (
+  editor: EditorView | null,
+  find: Find,
+  /** `false`: count only, the selection left as it is. */
+  anchor: number | false,
+  show: (status: Status | null) => void,
+) => {
+  if (editor === null) return;
+  if (find.search === "") return show(null);
+  const query = queryOf(find);
+  if (!query.valid) return show({ text: "Invalid", invalid: true });
+  const scan = scanMatches(editor.state, query, anchor === false ? null : anchor);
+  show({ text: formatMatches(scan.count), invalid: false });
+  if (scan.match === null) return;
+  editor.dispatch({
+    selection: EditorSelection.single(scan.match.from, scan.match.to),
+    effects: reveal(scan.match.from, scan.match.to),
+    userEvent: "select.search",
+    annotations: counted.of(true),
+  });
+};
+
+/** Whether an update may change what the search counts: not the selection it made itself. */
+const recounts = (update: ViewUpdate) =>
+  !update.transactions.some((each) => each.annotation(counted)) &&
+  (update.docChanged ||
+    update.selectionSet ||
+    getSearchQuery(update.state) !== getSearchQuery(update.startState));
+
 const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
-  lineNumbers(),
+  numberedLines,
   highlightSpecialChars(),
   history(),
   drawSelection(),
@@ -199,8 +251,19 @@ const stateOf = (props: Props, hooks: Hooks, parent: HTMLElement) =>
   });
 
 export function CodeMirrorEditor(props: Props) {
-  const { text, readOnly, label, id, describedBy, filename, templated, wrap, revision, onChange } =
-    props;
+  const {
+    text,
+    readOnly,
+    label,
+    id,
+    describedBy,
+    filename,
+    templated,
+    wrap,
+    revision,
+    onChange,
+    onWindow,
+  } = props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const emitted = useRef<ReadonlyArray<string>>([]);
@@ -208,27 +271,34 @@ export function CodeMirrorEditor(props: Props) {
   const [find, setFind] = useState<Find>(NO_FIND);
   const [open, setOpen] = useState(false);
   const [focusKey, setFocusKey] = useState(0);
-  const [snapshot, setSnapshot] = useState<EditorState | null>(null);
+  const [status, setStatus] = useState<Status | null>(null);
+  const pause = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   const showQuery = (editor: EditorView, next: Find) =>
     editor.dispatch({ effects: setSearchQuery.of(queryOf(next)) });
 
+  /**
+   * Counts the matches of `next` and, when `seek`ing, selects the one at or after the anchor: one
+   * pass over the text, once typing pauses in a large one.
+   */
+  const search = (next: Find, anchorAt: () => number | false) =>
+    whenPaused(view.current, pause, () => searchIn(view.current, next, anchorAt(), setStatus));
+  const recount = (next: Find) => search(next, () => false);
+  const seek = (next: Find) => search(next, () => anchor.current);
+
   const openFind = (replace: boolean) => {
     const editor = view.current;
     if (editor === null) return;
-    const next: Find = {
-      ...find,
-      // Treat selected text as literal search text, never a regex pattern.
-      search: (find.regexp ? null : seedOf(editor.state)) ?? find.search,
+    const next = openedFind(find, editor.state, {
       replacing: !readOnly && (replace || (open && find.replacing)),
-    };
+    });
     anchor.current = editor.state.selection.main.from;
     setFind(next);
     setOpen(true);
     setFocusKey((key) => key + 1);
     openSearchPanel(editor);
     showQuery(editor, next);
-    setSnapshot(editor.state);
+    recount(next);
   };
 
   useImperativeHandle(props.ref, () => ({
@@ -237,6 +307,7 @@ export function CodeMirrorEditor(props: Props) {
   }));
 
   const closeFind = () => {
+    clearTimeout(pause.current);
     setOpen(false);
     const editor = view.current;
     if (editor === null) return;
@@ -250,13 +321,7 @@ export function CodeMirrorEditor(props: Props) {
     if (editor === null) return;
     showQuery(editor, next);
     if (next.replace !== find.replace && next.search === find.search) return;
-    const match = firstMatchFrom(editor.state, queryOf(next), anchor.current);
-    if (match === null) return;
-    editor.dispatch({
-      selection: EditorSelection.single(match.from, match.to),
-      effects: reveal(match.from, match.to),
-      userEvent: "select.search",
-    });
+    seek(next);
   };
 
   const act = (action: FindAction) => {
@@ -313,32 +378,34 @@ export function CodeMirrorEditor(props: Props) {
 
   const updated = useEffectEvent((update: ViewUpdate) => {
     if (update.docChanged) anchor.current = update.changes.mapPos(anchor.current);
-    if (update.docChanged && !update.transactions.some((each) => each.annotation(restoring))) {
+    if (update.docChanged && !update.transactions.some((each) => each.annotation(external))) {
       const next = update.state.doc.toString();
       emitted.current = emit(emitted.current, next);
       onChange(next);
     }
-    const searched = getSearchQuery(update.state) !== getSearchQuery(update.startState);
-    if (open && (update.docChanged || update.selectionSet || searched)) setSnapshot(update.state);
+    if (open && recounts(update)) recount(find);
   });
 
   const hooks = useEffectEvent((): Hooks => ({ command, updated }));
+  /** Mounts the view; an owner paging a larger file through it takes it until it is destroyed. */
   const mount = useEffectEvent((parent: HTMLDivElement) => {
     adoptEditorStyles();
     const editor = new EditorView({ parent, state: stateOf(props, hooks(), parent) });
     view.current = editor;
-    return editor;
+    onWindow(windowOf(editor));
+    return () => {
+      onWindow(null);
+      clearTimeout(pause.current);
+      view.current = null;
+      editor.destroy();
+    };
   });
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- owns the CodeMirror view mounted in this host, destroyed on unmount.
   useEffect(() => {
     const parent = host.current;
     if (parent === null) return;
-    const editor = mount(parent);
-    return () => {
-      view.current = null;
-      editor.destroy();
-    };
+    return mount(parent);
   }, []);
 
   const grammar = languageOf(filename);
@@ -369,6 +436,7 @@ export function CodeMirrorEditor(props: Props) {
     if (!open) return;
     openSearchPanel(editor);
     showQuery(editor, find);
+    recount(find);
   });
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- replaces the view's document when the text changes from outside it, as on a reload from disk.
@@ -385,7 +453,7 @@ export function CodeMirrorEditor(props: Props) {
     const doc = editor?.state.doc.toString();
     if (editor === null || doc === undefined || doc === text) return;
     emitted.current = [];
-    editor.dispatch({ changes: changeOf(doc, text), annotations: restoring.of(true) });
+    editor.dispatch({ changes: changeOf(doc, text), annotations: external.of(true) });
   });
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- puts back the last text the owner took when it refused what the box sent.
@@ -411,7 +479,7 @@ export function CodeMirrorEditor(props: Props) {
       {open ? (
         <CodeFindBar
           find={find}
-          status={statusOf(snapshot, find)}
+          status={status}
           readOnly={readOnly}
           focusKey={focusKey}
           onFind={changeFind}
