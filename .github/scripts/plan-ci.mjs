@@ -130,7 +130,7 @@ export function pullRequest(head, cwd) {
 // Keep matrix sizes and the set of successes needed for reuse together.
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
-export const dockerShards = shards(2);
+export const dockerShards = shards(5);
 const browserShards = shards(2);
 
 export function matrices(jobs) {

@@ -8,6 +8,7 @@ import * as NodeURL from "node:url";
 
 import {
   changedFiles,
+  dockerShards,
   incremental,
   plan,
   planPush,
@@ -125,8 +126,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const passed = new Set([
     "Browser (1/2)",
     "Browser (2/2)",
-    "Labs (1/2)",
-    "Labs (2/2)",
+    ...dockerShards.map((shard) => `Labs (${shard})`),
     "Unit tests (1/3)",
     "Unit tests (2/3)",
     "Deep tests",
@@ -146,7 +146,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(incremental(all, fix, new Set()), all);
   const labFix = plan(["packages/server/src/app/docker-labs/VolumeTrees.ts"]);
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, labFix.labs);
-  passed.delete("Labs (1/2)");
+  passed.delete("Labs (1/5)");
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
 });
 
@@ -196,8 +196,7 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     "Deep tests",
     "Browser (1/2)",
     "Browser (2/2)",
-    "Labs (1/2)",
-    "Labs (2/2)",
+    ...dockerShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before, passed, green: true };
   const planned = (lookup) => planPush(files, lookup, cwd).selected;
@@ -240,7 +239,7 @@ await NodeTest.test(
     NodeAssert.deepEqual(pullRequest(head, cwd), { base, checkpoint: head });
     NodeAssert.deepEqual(pullRequest(base, cwd), {});
     NodeAssert.deepEqual(changedFiles(base, cwd), ["README.md"]);
-    const passed = new Set(["Labs (1/2)", "Labs (2/2)"]);
+    const passed = new Set(dockerShards.map((shard) => `Labs (${shard})`));
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd).labs, []);
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: "missing", passed }, cwd), plan([]));
     git("switch", "-qc", "other", base);
