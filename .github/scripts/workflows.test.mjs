@@ -92,3 +92,55 @@ await NodeTest.test("CLI builds pass only on success or a planned skip", () => {
     }
   }
 });
+
+await NodeTest.test("Check blocks failures and unexpected skips including a failed plan", () => {
+  const { jobs } = workflow("ci");
+  const check = jobs.check;
+  NodeAssert.match(check.if, /always\(\)/u);
+  const gates = ["unit", "deep", "root", "smoke", "docker"];
+  const plan = { check_mode: "full", image_alloco: "true", image_gateway: "false" };
+  const needs = Object.fromEntries(check.needs.map((name) => [name, { result: "success" }]));
+  needs.plan.outputs = plan;
+  for (const key of gates) plan[key] = "true";
+  const passes = () =>
+    NodeChildProcess.spawnSync("bash", ["-ec", check.steps[0].run], {
+      env: { ...NodeProcess.env, RESULTS: JSON.stringify(needs) },
+    }).status === 0;
+  NodeAssert.ok(passes());
+  for (const name of check.needs) {
+    for (const bad of ["failure", "skipped", "cancelled"]) {
+      needs[name].result = bad;
+      NodeAssert.ok(!passes(), name + " " + bad);
+    }
+    needs[name].result = "success";
+  }
+  for (const name of gates) {
+    plan[name] = "false";
+    needs[name].result = "skipped";
+    NodeAssert.ok(passes());
+    delete plan[name];
+    NodeAssert.ok(!passes());
+    plan[name] = "true";
+    needs[name].result = "success";
+  }
+  for (const name of ["check_mode", "image_alloco", "image_gateway"]) {
+    const saved = plan[name];
+    delete plan[name];
+    NodeAssert.ok(!passes());
+    plan[name] = saved;
+  }
+});
+
+await NodeTest.test("only complete suites report the merge-tree checkpoint", () => {
+  const { jobs } = workflow("ci");
+  for (const key of ["unit", "deep", "docker", "smoke"]) {
+    const job = jobs[key];
+    const marker = job.steps.find(
+      (step) => step.name === "Full suite at ${{ needs.plan.outputs.checkpoint }}",
+    );
+    NodeAssert.match(marker.run, /^pnpm test/u);
+    if (key === "unit" || key === "docker") NodeAssert.ok(marker.if);
+    NodeAssert.ok(jobs.check.needs.includes(key));
+  }
+  NodeAssert.equal(workflow("release").jobs.verify.permissions.actions, "read");
+});

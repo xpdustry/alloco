@@ -132,6 +132,9 @@ jobs:
   # image builds, and Docker labs).
   verify:
     name: Verify
+    permissions:
+      contents: read
+      actions: read
     needs: prepare
     uses: ./.github/workflows/ci.yaml
     with:
