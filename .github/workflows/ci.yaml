@@ -341,3 +341,22 @@ jobs:
     with:
       ref: ${{ inputs.ref }}
       upload: false
+
+  # A skipped reusable workflow emits no per-architecture checks. Give branch
+  # protection one stable name and accept a skip only when the plan calls for it.
+  cli-result:
+    name: CLI builds
+    needs: [plan, cli]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Verify the planned CLI builds
+        env:
+          PLANNED: ${{ needs.plan.outputs.cli }}
+          RESULT: ${{ needs.cli.result }}
+        run: |
+          case "$PLANNED:$RESULT" in
+            true:success|false:skipped) exit 0 ;;
+            *) echo "CLI builds planned=$PLANNED, result=$RESULT"; exit 1 ;;
+          esac
