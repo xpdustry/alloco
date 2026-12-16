@@ -4,6 +4,10 @@
 
 <p align="center">A simple PaaS for your web apps and game servers. Because deploying software should be sweet and tasteful.</p>
 
+<p align="center">
+  <img alt="The Fleet page on desktop and phone: nine projects with their servers, CPU and memory" src=".github/assets/screenshots/fleet.webp" />
+</p>
+
 ---
 
 - **Fully containerized:** everything runs in Docker, with no host configuration needed.
@@ -12,6 +16,12 @@
 - **Secure by default:** isolated and restricted containers, isolated networks, per-org budgets and roles, encrypted secrets, and hardened workloads.
 - **Batteries included:** Docker Git builds, scheduled local and S3 backups, and shareable file access.
 - **AI-native:** practically all functionality is available to your agents via HTTP, CLI, and MCP.
+
+<p align="center">
+  <img alt="A Mindustry server's overview on desktop and phone: live metrics and its console" src=".github/assets/screenshots/server.webp" />
+  <img alt="Editing the server's config.yaml on desktop and phone" src=".github/assets/screenshots/files.webp" />
+  <img alt="The server console answering commands on desktop and phone" src=".github/assets/screenshots/console.webp" />
+</p>
 
 > [!WARNING]
 > `alloco` is in alpha: the API is unstable and can change in breaking ways.
