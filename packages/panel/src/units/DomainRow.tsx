@@ -53,7 +53,7 @@ function PrimaryBadge() {
         className="relative z-10 shrink-0 gap-1"
         aria-description={PRIMARY_HINT}
       >
-        <Icon name="star" className="size-3" />
+        <Icon name="star" className="size-3 fill-current" />
         Primary
       </Badge>
     </Tooltip>
