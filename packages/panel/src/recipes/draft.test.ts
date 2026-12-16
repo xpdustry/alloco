@@ -54,9 +54,10 @@ const expectReads = (text: string, value: Json) =>
   expect(JSON.stringify(parse(text))).toBe(JSON.stringify(value));
 
 /** Leaf paths of a value: where the form shows a field. */
-const leavesOf = (value: Json, path: ReadonlyArray<string | number> = []): ReadonlyArray<
-  ReadonlyArray<string | number>
-> =>
+const leavesOf = (
+  value: Json,
+  path: ReadonlyArray<string | number> = [],
+): ReadonlyArray<ReadonlyArray<string | number>> =>
   Array.isArray(value)
     ? value.flatMap((item, index) => leavesOf(item, [...path, index]))
     : typeof value === "object" && value !== null
@@ -207,27 +208,26 @@ install:
       "w",
     ]);
     expect(draftOf(editText(text, [push(["new"], "w")])).root["new"]).toEqual(["w"]);
-    expect(draftOf(editText(text, [move(["list"], 0, 1)])).root["list"]).toEqual([
-      "y",
-      "x",
-      "z",
-    ]);
+    expect(draftOf(editText(text, [move(["list"], 0, 1)])).root["list"]).toEqual(["y", "x", "z"]);
     // A rename keeps the key's place.
-    expect(
-      Object.keys(draftOf(editText(text, [rename([], "a", "first")])).root),
-    ).toEqual(["first", "list", "variables"]);
+    expect(Object.keys(draftOf(editText(text, [rename([], "a", "first")])).root)).toEqual([
+      "first",
+      "list",
+      "variables",
+    ]);
     // A removal drops maps it empties, but never a variable.
     expect(draftOf(editText("a:\n  b:\n    c: 1\nd: 2\n", [remove(["a", "b", "c"])])).root).toEqual(
       { d: 2 },
     );
-    expect(draftOf(editText(text, [remove(["variables", "A", "secret"])])).root["variables"]).toEqual(
-      { A: {} },
-    );
+    expect(
+      draftOf(editText(text, [remove(["variables", "A", "secret"])])).root["variables"],
+    ).toEqual({ A: {} });
     expect(draftOf(editText("a:\n  b: 1\n", [remove(["a", "b"], true)])).root).toEqual({ a: {} });
   });
 
   it("quotes a variable's name YAML would read as something else", () => {
-    const renamed = (to: string) => editText("variables:\n  A: {}\n", [rename(["variables"], "A", to)]);
+    const renamed = (to: string) =>
+      editText("variables:\n  A: {}\n", [rename(["variables"], "A", to)]);
     expect(renamed("NULL")).toBe('variables:\n  "NULL": {}\n');
     expect(renamed("TRUE")).toBe('variables:\n  "TRUE": {}\n');
     expect(renamed("1")).toBe('variables:\n  "1": {}\n');
@@ -269,7 +269,12 @@ install:
   it("writes short lists and maps of one-line values on one line", () => {
     const text = yamlOf({
       cmd: ["java", "-jar", "server.jar"],
-      long: ["/data/server/TerrariaServer.bin.x86_64", "-config", "/config/serverconfig.txt", "-ip"],
+      long: [
+        "/data/server/TerrariaServer.bin.x86_64",
+        "-config",
+        "/config/serverconfig.txt",
+        "-ip",
+      ],
       user: { uid: 1000, gid: 1000 },
       nested: [{ name: "a", list: ["x"] }],
       lines: ["one\ntwo\n"],
@@ -325,7 +330,9 @@ d: [*c, *c, *c, *c, *c, *c, *c, *c, *c, *c]
   it("leaves a quoted key, and an empty file, to the form", () => {
     expect(draftOf('variables:\n  "true": {}\n  "1": {}\n').yamlOnly).toBeNull();
     expect(draftOf("").yamlOnly).toBeNull();
-    expect(editText("# only a comment\n", [set(["slug"], "x")])).toBe("# only a comment\nslug: x\n");
+    expect(editText("# only a comment\n", [set(["slug"], "x")])).toBe(
+      "# only a comment\nslug: x\n",
+    );
   });
 });
 

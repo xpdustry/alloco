@@ -1187,7 +1187,7 @@ export function StepFields({
                     describedBy={described}
                     label={`Script of ${name}`}
                     filename="install.sh"
-                        className="h-64 resize-y md:h-96"
+                    className="h-64 resize-y md:h-96"
                     text={textAt(step, ["shell", "script"])}
                     readOnly={editor.readOnly}
                     onChange={(text) => editor.change(scriptPath, [set(scriptPath, text)])}

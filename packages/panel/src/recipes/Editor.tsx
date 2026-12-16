@@ -112,7 +112,9 @@ function RawYaml({ label }: { readonly label: string }) {
       <CardHeader
         title="YAML"
         description={
-          editor.readOnly ? undefined : "Form edits rewrite the YAML. Only the comment at the top is kept."
+          editor.readOnly
+            ? undefined
+            : "Form edits rewrite the YAML. Only the comment at the top is kept."
         }
         actions={
           editor.readOnly ? undefined : (

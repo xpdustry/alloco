@@ -10,7 +10,7 @@
   "ignorePatterns": [
     "LICENSE.md",
     "pnpm-lock.yaml",
-    "recipes/",
+    "/recipes/",
     "**/node_modules/",
     "dist/",
     "packages/contract/openapi.json",

@@ -341,7 +341,8 @@ export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft => {
   }
   if (same(value, draft.root) || !isObj(value)) return draft;
   const next = draftOf(yamlOf(value, headerOf(draft.text), usesCrlf(draft.text)));
-  if (!same(next.root, value)) throw new Error("The YAML written for a form edit reads back differently.");
+  if (!same(next.root, value))
+    throw new Error("The YAML written for a form edit reads back differently.");
   return next;
 };
 

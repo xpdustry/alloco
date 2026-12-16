@@ -350,7 +350,12 @@ const added = (editor: RecipeEditor, path: Path, op: Op, item: Json): Added => {
 
 const addStep = (editor: RecipeEditor, kind: StepKind): Sheet => {
   const index = listAt(editor.root, ["install"]).length;
-  const add = added(editor, ["install", index], push(["install"], NEW_STEPS[kind]), NEW_STEPS[kind]);
+  const add = added(
+    editor,
+    ["install", index],
+    push(["install"], NEW_STEPS[kind]),
+    NEW_STEPS[kind],
+  );
   return { kind: "step", index, added: add };
 };
 
