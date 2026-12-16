@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
+import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
@@ -119,11 +119,14 @@ const input = (label: string) => {
   return field;
 };
 
+let root: Root | null = null;
+
 const mount = async () => {
   const host = document.body.appendChild(document.createElement("div"));
   const client = createQueryClient({ retryDelay: 0 });
+  root = createRoot(host);
   await act(async () =>
-    createRoot(host).render(
+    root?.render(
       <QueryClientProvider client={client}>
         <NodeSettingsCard />
       </QueryClientProvider>,
@@ -132,7 +135,11 @@ const mount = async () => {
 };
 
 describe("NodeSettingsCard", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await act(async () => {
+      root?.unmount();
+    });
+    root = null;
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
   });
