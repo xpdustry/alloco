@@ -1,4 +1,4 @@
-import { Api, type Backups, Files, Ids } from "@alloco/contract";
+import { Api, Backups, Files, Ids } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
@@ -206,14 +206,16 @@ const fileWrite = Command.make(
     }),
 ).pipe(Command.withDescription("Write or overwrite a file in a unit's volumes"));
 
-/** Sends a change the node does as an operation and waits for it to end. */
+/** Sends a change the node does as an operation, waits for it, and says `done` once it ended. */
 const settled = <E, R>(
   request: (api: Client.V1) => Effect.Effect<Backups.OperationAccepted, E, R>,
+  done: string,
 ) =>
-  Effect.flatMap(Client.connect, (api) =>
-    Effect.flatMap(Calls.call(request(api)), (accepted) =>
-      Calls.awaitOperation(api, accepted.operationId),
-    ),
+  Effect.flatMap(
+    Calls.sendFollowed(request),
+    Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
+      ended === null ? Calls.startedLine(operationId) : `${done} (${operationId})`,
+    ]),
   );
 
 const fileMkdir = Command.make("mkdir", { unit: Args.unit, path }, ({ unit, path: at }) =>
@@ -223,10 +225,11 @@ const fileMkdir = Command.make("mkdir", { unit: Args.unit, path }, ({ unit, path
 ).pipe(Command.withDescription("Create a directory"));
 
 const fileDelete = Command.make("delete", { unit: Args.unit, path }, ({ unit, path: at }) =>
-  settled((api) => api.files.deleteFile({ params: { unitId: unit }, payload: { path: at } })).pipe(
-    Effect.andThen(Render.done(`deleted ${at}`, { path: at })),
+  settled(
+    (api) => api.files.deleteFile({ params: { unitId: unit }, payload: { path: at } }),
+    `deleted ${at}`,
   ),
-).pipe(Command.withDescription("Delete a file or directory, waiting until it is gone"));
+).pipe(Command.withDescription("Delete a file or directory, and wait until it is gone"));
 
 const showRoots = Render.answer(Files.FileRoots, (roots) =>
   Render.table(
@@ -257,10 +260,11 @@ const fileRename = Command.make(
     to: pathArgument("to", "New path; never replaces what is there"),
   },
   ({ unit, from, to }) =>
-    settled((api) =>
-      api.files.renameFile({ params: { unitId: unit }, payload: { from, to } }),
-    ).pipe(Effect.andThen(Render.done(`moved ${from} to ${to}`, { from, to }))),
-).pipe(Command.withDescription("Rename or move a file or directory"));
+    settled(
+      (api) => api.files.renameFile({ params: { unitId: unit }, payload: { from, to } }),
+      `moved ${from} to ${to}`,
+    ),
+).pipe(Command.withDescription("Rename or move a file or directory, and wait until it moved"));
 
 const fileExtract = Command.make(
   "extract",
@@ -271,13 +275,19 @@ const fileExtract = Command.make(
     replace: replace("existing files (directories are merged either way)"),
   },
   ({ unit, archive, into, replace: replaced }) =>
-    settled((api) =>
-      api.files.extractArchive({
-        params: { unitId: unit },
-        payload: { archive, into, replace: replaced },
-      }),
-    ).pipe(Effect.andThen(Render.done(`extracted ${archive} into ${into}`, { archive, into }))),
-).pipe(Command.withDescription("Extract an archive inside a unit's volumes"));
+    settled(
+      (api) =>
+        api.files.extractArchive({
+          params: { unitId: unit },
+          payload: { archive, into, replace: replaced },
+        }),
+      `extracted ${archive} into ${into}`,
+    ),
+).pipe(
+  Command.withDescription(
+    "Extract an archive inside a unit's volumes, and wait until all of it landed",
+  ),
+);
 
 const fileCompress = Command.make(
   "compress",
@@ -291,15 +301,19 @@ const fileCompress = Command.make(
     replace: replace("an existing archive"),
   },
   ({ unit, source, archive, replace: replaced }) =>
-    settled((api) =>
-      api.files.compressArchive({
-        params: { unitId: unit },
-        payload: { source, archive, replace: replaced },
-      }),
-    ).pipe(
-      Effect.andThen(Render.done(`compressed ${source} into ${archive}`, { source, archive })),
+    settled(
+      (api) =>
+        api.files.compressArchive({
+          params: { unitId: unit },
+          payload: { source, archive, replace: replaced },
+        }),
+      `compressed ${source} into ${archive}`,
     ),
-).pipe(Command.withDescription("Compress a file or directory inside a unit's volumes"));
+).pipe(
+  Command.withDescription(
+    "Compress a file or directory inside a unit's volumes, and wait until the archive is written",
+  ),
+);
 
 /** Exactly `length` bytes of `local` from `offset`, read without holding the rest of the file. */
 const chunkOf = Effect.fn("Files.chunkOf")(function* (
@@ -358,15 +372,20 @@ const upload = Effect.fn("Files.upload")(function* (
   });
   const abort = Effect.ignore(api.files.abortUpload({ params }));
   const accepted = yield* send.pipe(Effect.onError(() => abort));
+  const show = Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
+    ended === null
+      ? `sent ${Bytes.format(totalBytes)} for ${at}; ${Calls.startedLine(operationId)}`
+      : `uploaded ${Bytes.format(totalBytes)} to ${at} (${operationId})`,
+  ]);
+  // Not waited on, an upload whose operation fails is not aborted here: the node forgets it at
+  // its `expiresAt`, as one left half-sent.
+  if (!(yield* Calls.waiting)) return yield* show({ answer: accepted, operation: null });
   // Accepted, the node owns the upload until its operation ends: neither a failed read of it nor
   // Ctrl-C says anything about the upload. Refused, it would hold its size against the volume.
   const operation = yield* Calls.operationEnd(api, accepted.operationId);
   if (operation.finishedAt !== null && operation.state !== "done") yield* abort;
   yield* Calls.ended(operation);
-  yield* Render.done(`uploaded ${Bytes.format(totalBytes)} to ${at}`, {
-    path: at,
-    bytes: totalBytes,
-  });
+  yield* show({ answer: accepted, operation });
 });
 
 const fileUpload = Command.make(
@@ -378,7 +397,11 @@ const fileUpload = Command.make(
     version,
   },
   ({ unit, path: at, local, version: base }) => upload(unit, at, local, base),
-).pipe(Command.withDescription("Upload a local file of any size, one chunk at a time"));
+).pipe(
+  Command.withDescription(
+    "Upload a local file of any size, one chunk at a time, and wait until the node wrote it in place",
+  ),
+);
 
 export const file = Command.make("file").pipe(
   Command.withDescription("Read and edit files inside a unit's volumes"),

@@ -1,4 +1,4 @@
-import { Backups, Events, History, Ids, Runtime } from "@alloco/contract";
+import { Events, History, Ids, Runtime } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -7,16 +7,6 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import * as Render from "./Render.ts";
-
-const showStarted = Render.answer(Backups.OperationAccepted, ({ operationId }) => [
-  `started ${operationId}; wait for it with: alloco operation wait ${operationId}`,
-]);
-const showDone = Render.answer(Backups.OperationAccepted, ({ operationId }) => [
-  `${operationId} done`,
-]);
-
-export const showAccepted = (accepted: Backups.OperationAccepted) =>
-  Effect.flatMap(Calls.waiting, (waited) => (waited ? showDone : showStarted)(accepted));
 
 const operationRow = (operation: Runtime.Operation) => [
   operation.id,
@@ -59,6 +49,11 @@ const showOperation = Render.answer(Runtime.OperationSnapshot, (snapshot) =>
   operationLines(snapshot.operation),
 );
 const showFinal = Render.answer(Runtime.Operation, operationLines);
+const showRecovered = Calls.outcome(Runtime.Operation, (recovered, ended) =>
+  ended === null
+    ? [...operationLines(recovered), Calls.startedLine(recovered.id)]
+    : operationLines(ended),
+);
 
 const showLog = Render.answer(Runtime.OperationLog, (log) => [
   ...Arr.flatMap(log.entries, (entry) => [
@@ -109,13 +104,14 @@ const operationGet = Command.make("get", { operation: Args.operation }, ({ opera
 const operationWait = Command.make("wait", { operation: Args.operation }, ({ operation }) =>
   Effect.gen(function* () {
     const api = yield* Client.connect;
-    const last = yield* Calls.operationEnd(api, operation);
+    // The read is this command's own: a refused one exits as refused, 3 or 4.
+    const last = yield* Calls.operationEnd(api, operation, {}, false);
     const finished = yield* Calls.ended(last);
     return yield* showFinal(finished);
   }),
 ).pipe(
   Command.withDescription(
-    "Wait for an operation to end (--timeout to give up waiting). Exits 0 when done, 7 or its problem's code when not, 8 on timeout",
+    "Wait for an operation to end (--timeout to give up waiting). Exits 0 when done, 7 or its problem's code when not, 3 or 4 when it cannot be read, 8 when the wait stopped first (timed out or lost the node)",
   ),
 );
 
@@ -151,18 +147,19 @@ const operationRecover = Command.make(
     ),
   },
   ({ operation, decision }) =>
-    Calls.send(
+    Calls.sendFollowed(
       (api) =>
         api.operations.recoverOperation({
           params: { operationId: operation },
           payload: { decision },
         }),
-      {
-        until: decision === "abandon" ? "stopped" : "done",
-        reread: (_api, _recovered, finished) => Effect.succeed(finished),
-      },
-    ).pipe(Effect.flatMap(showFinal)),
-).pipe(Command.withDescription("Retry or abandon an operation needing attention"));
+      { until: decision === "abandon" ? "stopped" : "done" },
+    ).pipe(Effect.flatMap(showRecovered)),
+).pipe(
+  Command.withDescription(
+    "Retry or abandon an operation needing attention, and wait until it ended: done for a retry, any end for abandon",
+  ),
+);
 
 export const operation = Command.make("operation").pipe(
   Command.withDescription("Inspect and recover durable operations"),

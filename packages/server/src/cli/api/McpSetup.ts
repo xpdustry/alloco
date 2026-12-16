@@ -30,9 +30,10 @@ const decision = (api: Client.V1, pollKey: string) =>
       .pipe(Effect.catchTags({ NotFound: () => Effect.succeed({ status: "expired" } as const) })),
     {
       settled: (outcome) => outcome.status !== "pending",
-      waitingFor: "Waiting for approval…",
+      waitingFor: () => "Waiting for approval…",
       keepsGoing: "nothing was stored",
       followUp: AGAIN,
+      unknown: "whether it was approved is unknown, and nothing was stored",
       timedOut: () => ({
         code: EXIT.waitTimedOut,
         wire: { title: "wait timed out" },

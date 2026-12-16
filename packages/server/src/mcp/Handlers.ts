@@ -59,13 +59,13 @@ const STALE_HINT =
   "This changed since you read it. Read it again and review your change before retrying.";
 
 const RECIPE_HINT =
-  "This organisation does not run that recipe: pick one alloco_recipes_list returns for its `organisationId`, or ask someone holding Node write on the node to allow it.";
+  "This organisation does not run that recipe: pick one alloco_recipes_list returns for its `orgId`, or ask someone holding Node write on the node to allow it.";
 
 const REPORT_HINT =
   "alloco_node_status still says whether the engine and gateway are up and how much room the node has.";
 
 const RECIPES_ONLY_HINT =
-  "This organisation only runs recipe servers: create it from a `recipeRevisionId` alloco_recipes_list returns for its `organisationId`, not from an image, process or build. Only someone holding Node write on the node can change that.";
+  "This organisation only runs recipe servers: create it from a `recipeRevisionId` alloco_recipes_list returns for its `orgId`, not from an image, process or build. Only someone holding Node write on the node can change that.";
 
 /** The node's reason for refusing a custom workload in an organisation that only runs recipes. */
 const RECIPES_ONLY = "This organisation only runs recipes.";
@@ -598,6 +598,35 @@ const scopeOf = ({
   return Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
 };
 
+/** Where a list looks, as `alloco_history_list` and the other lists take it. */
+interface PlaceGiven {
+  readonly orgId: Ids.OrgId | undefined;
+  readonly projectId: Ids.ProjectId | undefined;
+  readonly unitId: Ids.UnitId | undefined;
+  readonly node: true | undefined;
+}
+
+/** The place one of a list's IDs names, or `node`; none when none was given. */
+const placeOf = (
+  { orgId, projectId, unitId, node }: PlaceGiven,
+  required: boolean,
+): Effect.Effect<{ readonly scope?: Runtime.Place }, Refused> => {
+  const given: ReadonlyArray<Runtime.Place> = [
+    ...(orgId === undefined ? [] : [`org:${orgId}` as const]),
+    ...(projectId === undefined ? [] : [`project:${projectId}` as const]),
+    ...(unitId === undefined ? [] : [`unit:${unitId}` as const]),
+    ...(node === undefined ? [] : ["node" as const]),
+  ];
+  const [scope, ...more] = given;
+  if (more.length > 0 || (required && scope === undefined)) {
+    const how = required ? "exactly one" : "at most one";
+    return Effect.fail(
+      refused(400, `Pass ${how} of \`orgId\`, \`projectId\`, \`unitId\` or \`node\`.`, {}),
+    );
+  }
+  return Effect.succeed(scope === undefined ? {} : { scope });
+};
+
 /**
  * Adds a `next` naming the running servers a change saved for the next start left to restart; a
  * server that is not running starts with it anyway. Says nothing when the servers are unreadable.
@@ -926,11 +955,12 @@ const extendUrl = Effect.fn("Handlers.extendUrl")(function* (
 const handlers = (api: V1, origin: string) =>
   tools.toLayer({
     alloco_overview: () => call(overview(api)),
-    alloco_recipes_list: (query) =>
+    alloco_recipes_list: ({ orgId }) =>
       call(
-        Effect.map(api.catalog.listRecipes({ query }), (list) => ({
-          recipes: Arr.map(list.recipes, recipeSummary),
-        })),
+        Effect.map(
+          api.catalog.listRecipes({ query: orgId === undefined ? {} : { organisationId: orgId } }),
+          (list) => ({ recipes: Arr.map(list.recipes, recipeSummary) }),
+        ),
       ),
     alloco_recipe_get: ({ recipeId, revisionId }) => call(recipeDetail(api, recipeId, revisionId)),
     alloco_project_create: ({ orgId, ...payload }) =>
@@ -1047,7 +1077,10 @@ const handlers = (api: V1, origin: string) =>
         })),
       ),
     alloco_volume_edit: ({ edit }) => change(volumeEdit(api, edit)),
-    alloco_operations_list: (query) => call(api.operations.listOperations({ query })),
+    alloco_operations_list: ({ orgId, projectId, unitId, node, ...query }) =>
+      Effect.flatMap(placeOf({ orgId, projectId, unitId, node }, false), (place) =>
+        call(api.operations.listOperations({ query: { ...query, ...place } })),
+      ),
     alloco_operation_get: ({ operationId, logAfter }) =>
       call(
         Effect.all(
@@ -1107,7 +1140,13 @@ const handlers = (api: V1, origin: string) =>
           Effect.map(api.builds.getBuild({ params: { buildId } }), (read) => read.build),
         stops: true,
       }),
-    alloco_history_list: (query) => call(api.history.listHistory({ query })),
+    alloco_history_list: ({ orgId, projectId, unitId, node, ...query }) =>
+      Effect.flatMap(placeOf({ orgId, projectId, unitId, node }, true), (place) =>
+        Option.match(Option.fromUndefinedOr(place.scope), {
+          onNone: () => Effect.die("placeOf requires a place"),
+          onSome: (scope) => call(api.history.listHistory({ query: { ...query, scope } })),
+        }),
+      ),
     alloco_capabilities_check: ({ checks }) => call(api.access.check({ payload: { checks } })),
     alloco_token_extend_url: (params) => extendUrl(api, origin, params),
     alloco_node_status: () => call(api.health.nodeStatus()),
@@ -1121,15 +1160,18 @@ const handlers = (api: V1, origin: string) =>
     alloco_system_builds_set: (payload) => change(api.system.updateBuildSettings({ payload })),
     alloco_system_domains_get: () => call(api.gateway.getDomainSettings()),
     alloco_system_domains_set: (payload) => change(api.gateway.updateDomainSettings({ payload })),
-    alloco_alerts_list: ({ state, limit, ...query }) =>
-      call(
-        api.alerts.listAlerts({
-          query: {
-            ...query,
-            ...(state === "all" ? {} : { state: state ?? "open" }),
-            limit: limit ?? ALERT_PAGE.default,
-          },
-        }),
+    alloco_alerts_list: ({ state, limit, orgId, projectId, unitId, node, ...query }) =>
+      Effect.flatMap(placeOf({ orgId, projectId, unitId, node }, false), (place) =>
+        call(
+          api.alerts.listAlerts({
+            query: {
+              ...query,
+              ...place,
+              ...(state === "all" ? {} : { state: state ?? "open" }),
+              limit: limit ?? ALERT_PAGE.default,
+            },
+          }),
+        ),
       ),
     alloco_alert_update: ({ alertId, action }) =>
       change(

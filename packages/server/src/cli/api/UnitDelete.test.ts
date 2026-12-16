@@ -2,7 +2,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 
 import { EXIT } from "./Exit.ts";
-import { alloco, CURSOR, node, UNIT, unitJson } from "./TestNode.ts";
+import { alloco, type Answer, CURSOR, node, operationAt, UNIT, unitJson } from "./TestNode.ts";
 
 const OPERATION = "op_01m83gn9e8ef7bz15dxksj99sv";
 const WORLD = "vol_01m83gn9e8ef7bz15dxksj99sv";
@@ -22,11 +22,14 @@ const mounted = {
   },
 };
 
-const server = node(({ method }) =>
-  method === "GET"
-    ? { status: 200, json: { cursor: CURSOR, unit: mounted } }
-    : { status: 202, json: { operationId: OPERATION } },
-);
+/** A node that deletes at once: the operation a delete starts is done when first read. */
+const deleting = (unitRead: Answer) =>
+  node(({ method, path }) => {
+    if (method !== "GET") return { status: 202, json: { operationId: OPERATION } };
+    return path.startsWith("/v1/operations/") ? operationAt(OPERATION, "done") : unitRead;
+  });
+
+const server = deleting({ status: 200, json: { cursor: CURSOR, unit: mounted } });
 
 describe("cli/api unit delete", () => {
   it.effect("names the volumes it kept, once each, in text only", () =>
@@ -41,16 +44,12 @@ describe("cli/api unit delete", () => {
 
   it.effect("reads nothing first under --json", () =>
     Effect.gen(function* () {
-      const fake = node(({ method }) =>
-        method === "GET"
-          ? { status: 200, json: { cursor: CURSOR, unit: mounted } }
-          : { status: 202, json: { operationId: OPERATION } },
-      );
+      const fake = deleting({ status: 200, json: { cursor: CURSOR, unit: mounted } });
       const json = yield* alloco(["unit", "delete", UNIT, "--json"], fake);
       assert.strictEqual(json.code, EXIT.ok);
       assert.deepStrictEqual(
-        fake.sent.map((one) => one.method),
-        ["DELETE"],
+        fake.sent.map((one) => `${one.method} ${one.path}`),
+        [`DELETE /v1/units/${UNIT}`, `GET /v1/operations/${OPERATION}`],
       );
     }),
   );
@@ -62,11 +61,7 @@ describe("cli/api unit delete", () => {
       assert.strictEqual(ran.code, EXIT.failed);
       assert.lengthOf(down.sent, 1);
       assert.include(ran.err.join("\n"), "cannot reach node");
-      const denied = node(({ method }) =>
-        method === "GET"
-          ? { status: 403, json: { title: "Forbidden", status: 403 } }
-          : { status: 202, json: { operationId: OPERATION } },
-      );
+      const denied = deleting({ status: 403, json: { title: "Forbidden", status: 403 } });
       const blind = yield* alloco(["unit", "delete", UNIT], denied);
       assert.strictEqual(blind.code, EXIT.ok, "a caller who may not read it still deletes it");
       const nowhere = yield* alloco(["unit", "delete", UNIT, "--server", "not-a-url"], denied);

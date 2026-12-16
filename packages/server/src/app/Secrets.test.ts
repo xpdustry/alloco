@@ -154,9 +154,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
           const results = <E, R>(tool: Stream.Stream<{ readonly encodedResult: unknown }, E, R>) =>
             Stream.runCollect(tool).pipe(Effect.map(Arr.map((one) => one.encodedResult)));
           const unitTool = yield* kit.handle("alloco_unit_get", { unitId: first.id });
-          const historyTool = yield* kit.handle("alloco_history_list", {
-            scope: `unit:${first.id}`,
-          });
+          const historyTool = yield* kit.handle("alloco_history_list", { unitId: first.id });
           const operationTool = yield* kit.handle("alloco_operation_get", { operationId });
           const mcp = {
             unit: yield* results(unitTool),

@@ -1,4 +1,5 @@
 import { Catalog, Ids } from "@alloco/contract";
+import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -9,6 +10,7 @@ import * as Schema from "effect/Schema";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import type * as Client from "./Client.ts";
+import * as EnvFile from "./EnvFile.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
@@ -116,45 +118,171 @@ const valueOf = Effect.fn("Variables.valueOf")(function* (
 
 const showEdited = Render.answer(Catalog.VariableList.fields.variables, variableRows);
 
+/** What `--dotenv` prints: the keys it set, and those it kept secret, never a value. */
+const showFileSet = Render.answer(
+  Schema.Struct({
+    set: Schema.Array(Catalog.VariableKey),
+    keptSecret: Schema.Array(Catalog.VariableKey),
+  }),
+  ({ set, keptSecret }) => [
+    `set ${set.join(", ")}`,
+    ...(keptSecret.length === 0
+      ? []
+      : [
+          `kept ${keptSecret.join(", ")} secret, as before; delete one first to store it as a plain value`,
+        ]),
+  ],
+);
+
+/** The variable `name` as it is now, if there is one. */
+const existing = (api: Client.V1, holder: Holder, name: string) =>
+  Effect.map(listVariables(api, holder), (list) =>
+    Arr.findFirst(list.variables, (variable) => variable.key === name),
+  );
+
+/** What the node takes in one request. */
+const MAX_DOTENV_BYTES = 32 * Bytes.MiB;
+
+/** Every variable of an env file, in one request: all of them or none. */
+const setFromFile = Effect.fn("Variables.setFromFile")(function* (
+  holder: Holder,
+  from: string,
+  secret: boolean,
+) {
+  const text = yield* Input.bounded(from, MAX_DOTENV_BYTES);
+  if (Option.isNone(text)) return yield* usage("--dotenv: the file is larger than 32 MiB");
+  const parsed = EnvFile.parse(text.value);
+  if (parsed._tag === "Problem") return yield* usage(`--dotenv: ${parsed.problem}`);
+  const { entries } = parsed;
+  const most = Catalog.MAX_VARIABLE_EDITS;
+  if (entries.length > most) {
+    return yield* usage(`--dotenv: sets ${entries.length} variables; at most ${most} at once`);
+  }
+  // A secret already stays one: without --secret the file would make it readable to all.
+  let keptSecret: ReadonlyArray<string> = [];
+  yield* Calls.send((api) =>
+    Effect.flatMap(listVariables(api, holder), (list) => {
+      const now = new Map(Arr.map(list.variables, (one) => [one.key, one] as const));
+      const keeps = (name: string) => !secret && now.get(name)?.kind === "secret";
+      keptSecret = Arr.filter(
+        Arr.map(entries, (entry) => entry.key),
+        keeps,
+      );
+      return editVariables(
+        api,
+        holder,
+        Arr.map(entries, ({ key: name, value }) => ({
+          op: "set" as const,
+          key: name,
+          kind: secret || keeps(name) ? ("secret" as const) : ("value" as const),
+          value,
+          revision: now.get(name)?.revision ?? null,
+        })),
+      );
+    }),
+  );
+  yield* showFileSet({ set: Arr.map(entries, (entry) => entry.key), keptSecret });
+});
+
 const variableSet = Command.make(
   "set",
   {
     ...holderFlags,
-    key,
+    key: key.pipe(Argument.optional),
     value: Argument.String("value").pipe(
       Argument.withDescription("The value, for a variable that is not secret"),
       Argument.optional,
     ),
     ...Input.secretFlags("value", "the value"),
+    // Not --env-file: Node takes that one itself wherever it stands, even in the built CLI, and
+    // exits before alloco runs when the file is `-` or missing.
+    dotenv: Flag.String("dotenv").pipe(
+      Flag.withMetavar("FILE"),
+      Flag.withDescription(
+        "Set every KEY=VALUE of this .env file (- for stdin) in one change, all or none, in place of KEY and its value",
+      ),
+      Flag.optional,
+    ),
     secret: Flag.Boolean("secret").pipe(
       Flag.withDescription(
-        "Store it as a secret: listed hidden, read back only by an explicit reveal",
+        "Store it as a secret, or with --dotenv all of them: listed hidden, read back only by an explicit reveal. Without it, a variable that is a secret already stays one",
       ),
       Flag.withDefault(false),
     ),
     revision: Args.revision,
   },
-  ({ project, unit, key: name, value, file, env, secret, revision }) =>
+  ({ project, unit, key: given, value, file, env, dotenv, secret, revision }) =>
     Effect.gen(function* () {
+      if (Option.isSome(dotenv)) {
+        if (
+          Option.isSome(given) ||
+          Option.isSome(value) ||
+          Option.isSome(file) ||
+          Option.isSome(env) ||
+          Option.isSome(revision)
+        ) {
+          return yield* usage(
+            "--dotenv sets every variable of the file: pass no KEY, value or --revision with it",
+          );
+        }
+        const holder = yield* holderOf({ project, unit });
+        yield* setFromFile(holder, dotenv.value, secret);
+        return yield* Restarts.note(holder, "variables");
+      }
+      const name = Option.getOrUndefined(given);
       const holder = yield* holderOf({ project, unit }, name);
+      if (name === undefined) return yield* usage("pass KEY and its value, or --dotenv FILE");
       const written = yield* valueOf(value, { file, env }, secret);
-      const edited = yield* Calls.send((api) =>
-        Effect.flatMap(revisionOf(api, holder, name, revision), (based) =>
-          editVariables(api, holder, [
+      const refusal = EnvFile.refusalOf(name, written);
+      if (refusal !== undefined) return yield* usage(refusal);
+      let kept = false;
+      const edited = yield* Calls.send(
+        Effect.fnUntraced(function* (api) {
+          // Without --secret, a secret already stays one: it would turn readable to all.
+          const now =
+            secret && Option.isSome(revision) ? Option.none() : yield* existing(api, holder, name);
+          const wasSecret = !secret && Option.exists(now, (variable) => variable.kind === "secret");
+          if (wasSecret && Option.isSome(value)) {
+            return yield* usage(
+              `${name} is a secret, which never goes on the command line: pass --value-file (- for stdin) or --value-env, or delete it first to store a plain value`,
+            );
+          }
+          kept = wasSecret;
+          return yield* editVariables(api, holder, [
             {
               op: "set",
               key: name,
-              kind: secret ? "secret" : "value",
+              kind: secret || wasSecret ? "secret" : "value",
               value: written,
-              revision: based,
+              revision: Option.getOrElse(revision, () =>
+                Option.match(now, { onNone: () => null, onSome: (variable) => variable.revision }),
+              ),
             },
-          ]),
-        ),
+          ]);
+        }),
       );
       yield* showEdited(edited);
+      if (kept) {
+        yield* Render.err(
+          `note: ${name} stays a secret, as before; delete it first to store it as a plain value`,
+        );
+      }
       yield* Restarts.note(holder, "variables");
     }),
-).pipe(Command.withDescription("Create or change a variable"));
+).pipe(
+  Command.withDescription("Create or change a variable, or every variable of a .env file at once"),
+  Command.withExamples(({ commandPath }) => [
+    {
+      command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 MOTD "Welcome"`,
+      description: "Set one variable",
+    },
+    {
+      command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 --dotenv .env.secrets --secret`,
+      description:
+        "Set each KEY=VALUE of a file as a secret, without putting a value on the command line",
+    },
+  ]),
+);
 
 const variableDelete = Command.make(
   "delete",

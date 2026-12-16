@@ -108,22 +108,37 @@ describe("cli/api unit edit", () => {
               ? { status: 200, json: { cursor: CURSOR, unit: unitJson(4) } }
               : { status: 200, json: { unit: unitJson(saved), operationId } },
           );
-        const staged = yield* alloco(["unit", "edit", UNIT, "--image", "nginx:1.29"], answering(4));
+        const staged = yield* alloco(
+          ["unit", "edit", UNIT, "--image", "nginx:1.29", "--no-wait"],
+          answering(4),
+        );
         assert.strictEqual(staged.code, EXIT.ok);
         assert.deepStrictEqual(staged.out, [
           `accepted, not saved yet: ${operationId} saves it; a running server then needs alloco unit restart ${UNIT}`,
-          `operation: ${operationId}`,
+          `operation: ${operationId}; follow it with: alloco operation wait ${operationId}`,
         ]);
         // New limits are saved at once and applied to the running server by the operation.
-        const live = yield* alloco(["unit", "edit", UNIT, "--cpu", "0.5"], answering(5));
+        const live = yield* alloco(
+          ["unit", "edit", UNIT, "--cpu", "0.5", "--no-wait"],
+          answering(5),
+        );
         assert.strictEqual(live.code, EXIT.ok);
         assert.notMatch(live.out.join("\n"), /not saved|restart/u);
         assert.include(live.out, "revision: 5");
-        assert.include(live.out, `operation: ${operationId}`);
+        assert.include(
+          live.out,
+          `operation: ${operationId}; follow it with: alloco operation wait ${operationId}`,
+        );
         // Limits saved before, which the container still lacks: applied again, nothing left to save.
-        const again = yield* alloco(["unit", "edit", UNIT, "--cpu", "0.5"], answering(4));
+        const again = yield* alloco(
+          ["unit", "edit", UNIT, "--cpu", "0.5", "--no-wait"],
+          answering(4),
+        );
         assert.notMatch(again.out.join("\n"), /not saved|restart/u);
-        assert.include(again.out, `operation: ${operationId}`);
+        assert.include(
+          again.out,
+          `operation: ${operationId}; follow it with: alloco operation wait ${operationId}`,
+        );
       }),
   );
 

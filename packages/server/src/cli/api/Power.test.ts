@@ -1,5 +1,5 @@
 /**
- * `--wait` on a power command reads the server until what was asked of it landed: the node answers
+ * A power command reads the server until what was asked of it landed: the node answers
  * a start as soon as it is admitted, so its answer alone says nothing of the run.
  */
 import { assert, describe, it } from "@effect/vitest";
@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 
 import * as Calls from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
+import { InteractiveErr } from "./Render.ts";
 import { alloco, CURSOR, node, parsed, UNIT, unitJson } from "./TestNode.ts";
 
 interface Seen {
@@ -82,14 +83,18 @@ const run = Effect.fn("run")(function* (
     read += 1;
     return { status: 200, json: { cursor: CURSOR, unit: reads[Math.min(read, reads.length) - 1] } };
   });
-  const ran = yield* alloco(argv, fake).pipe(Effect.provideService(Calls.PollInterval, interval));
+  // As on a terminal, where the wait says what it waits for.
+  const ran = yield* alloco(argv, fake).pipe(
+    Effect.provideService(Calls.PollInterval, interval),
+    Effect.provideService(InteractiveErr, true),
+  );
   return { ...ran, requests: Arr.map(fake.sent, ({ method, path }) => `${method} ${path}`) };
 });
 
-describe("cli/api unit power --wait", () => {
-  it.live("answers a start at once unless asked to wait", () =>
+describe("cli/api unit power waits", () => {
+  it.live("answers a start at once with --no-wait", () =>
     Effect.gen(function* () {
-      const ran = yield* run(["unit", "start", UNIT], "start", [STARTING]);
+      const ran = yield* run(["unit", "start", UNIT, "--no-wait"], "start", [STARTING]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.requests, [`POST /v1/units/${UNIT}/actions/start`]);
       assert.deepStrictEqual(ran.out, [`start: ${UNIT} is starting`]);
@@ -98,12 +103,7 @@ describe("cli/api unit power --wait", () => {
 
   it.live("follows a start until its run is ready, not merely running", () =>
     Effect.gen(function* () {
-      const ran = yield* run(["unit", "start", UNIT, "--wait"], "start", [
-        STARTING,
-        UNREADY,
-        UNREADY,
-        READY,
-      ]);
+      const ran = yield* run(["unit", "start", UNIT], "start", [STARTING, UNREADY, UNREADY, READY]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.requests, [
         `POST /v1/units/${UNIT}/actions/start`,
@@ -113,23 +113,26 @@ describe("cli/api unit power --wait", () => {
         READ,
       ]);
       assert.deepStrictEqual(ran.out, [`start: ${UNIT} is running, ready`]);
-      assert.deepStrictEqual(ran.err, [`Waiting for ${UNIT} to be ready…`]);
+      assert.deepStrictEqual(ran.err, [
+        `Waiting for ${UNIT} to be ready; Ctrl-C stops waiting, not the start.`,
+      ]);
     }),
   );
 
-  it.live("prints the landed state as JSON, and nothing else", () =>
+  it.live("prints the landed state as JSON, and nothing else on stdout", () =>
     Effect.gen(function* () {
-      const ran = yield* run(["unit", "restart", UNIT, "--wait", "--json"], "restart", [
-        UNREADY,
-        READY,
-      ]);
+      const ran = yield* run(["unit", "restart", UNIT, "--json"], "restart", [UNREADY, READY]);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.isEmpty(ran.err);
+      // Progress stays on stderr, for the person at the terminal.
+      assert.deepStrictEqual(ran.err, [
+        `Waiting for ${UNIT} to be ready again; Ctrl-C stops waiting, not the restart.`,
+      ]);
       const printed = yield* parsed(ran.out.join("\n"));
       assert.deepStrictEqual(printed, {
         unitId: UNIT,
         action: "restart",
         state: "running",
+        operation: null,
       });
     }),
   );
@@ -137,7 +140,7 @@ describe("cli/api unit power --wait", () => {
   it.live("exits 7 with the cause when the start did not take", () =>
     Effect.gen(function* () {
       const cause = "The image registry.example/paper:1 is not on this node.";
-      const failed = yield* run(["unit", "start", UNIT, "--wait"], "start", [
+      const failed = yield* run(["unit", "start", UNIT], "start", [
         STARTING,
         unitAt({ observedState: "stopped", cause }),
       ]);
@@ -150,17 +153,17 @@ describe("cli/api unit power --wait", () => {
         unitAt({ observedState: "halted" }),
       ]);
       assert.strictEqual(halted.code, EXIT.operationFailed);
-      const stopped = yield* run(["unit", "start", UNIT, "--wait"], "start", [STARTING, STOPPING]);
+      const stopped = yield* run(["unit", "start", UNIT], "start", [STARTING, STOPPING]);
       assert.strictEqual(stopped.code, EXIT.operationFailed, "somebody stopped it meanwhile");
     }),
   );
 
   it.live("follows a stop until nothing runs", () =>
     Effect.gen(function* () {
-      const ran = yield* run(["unit", "stop", UNIT, "--wait"], "stop", [STOPPING, STOPPED]);
+      const ran = yield* run(["unit", "stop", UNIT], "stop", [STOPPING, STOPPED]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.out, [`stop: ${UNIT} is stopped`]);
-      const restarted = yield* run(["unit", "stop", UNIT, "--wait"], "stop", [STOPPING, STARTING]);
+      const restarted = yield* run(["unit", "stop", UNIT], "stop", [STOPPING, STARTING]);
       assert.strictEqual(restarted.code, EXIT.operationFailed, "somebody started it meanwhile");
     }),
   );
@@ -177,11 +180,11 @@ describe("cli/api unit power --wait", () => {
       const printed = yield* parsed(ran.out.join("\n"));
       assert.deepStrictEqual(printed, {
         error: {
-          title: "wait timed out",
+          title: "accepted, end unknown",
+          reason: "--timeout passed",
           unitId: UNIT,
           action: "start",
           state: "running",
-          ready: false,
         },
       });
       assert.deepStrictEqual(
@@ -194,7 +197,7 @@ describe("cli/api unit power --wait", () => {
   it.live("follows the run a restart opened until it is ready", () =>
     Effect.gen(function* () {
       const ran = yield* run(
-        ["unit", "restart", UNIT, "--wait", "--json"],
+        ["unit", "restart", UNIT, "--json"],
         "restart",
         [
           unitAt({ observedState: "starting", runId: null }),
@@ -216,6 +219,7 @@ describe("cli/api unit power --wait", () => {
         action: "restart",
         state: "running",
         runId: NEW_RUN,
+        operation: null,
       });
     }),
   );
@@ -223,7 +227,7 @@ describe("cli/api unit power --wait", () => {
   it.live("exits 7 when another run took over before the one it followed was ready", () =>
     Effect.gen(function* () {
       const restarted = yield* run(
-        ["unit", "restart", UNIT, "--wait"],
+        ["unit", "restart", UNIT],
         "restart",
         [
           unitAt({ observedState: "running", runId: NEW_RUN }),
@@ -233,12 +237,12 @@ describe("cli/api unit power --wait", () => {
       );
       assert.strictEqual(restarted.code, EXIT.operationFailed);
       assert.deepStrictEqual(restarted.err, [
-        `Waiting for ${UNIT} to be ready again…`,
+        `Waiting for ${UNIT} to be ready again; Ctrl-C stops waiting, not the restart.`,
         `error: ${UNIT} did not restart: run ${LATER_RUN} took over from ${NEW_RUN} before it was ready`,
         `  read it with: alloco unit get ${UNIT}`,
       ]);
       const started = yield* run(
-        ["unit", "start", UNIT, "--wait"],
+        ["unit", "start", UNIT],
         "start",
         [
           unitAt({ observedState: "starting", runId: null }),
@@ -249,7 +253,7 @@ describe("cli/api unit power --wait", () => {
       );
       assert.strictEqual(started.code, EXIT.operationFailed, "a start follows its first run");
       const landed = yield* run(
-        ["unit", "start", UNIT, "--wait"],
+        ["unit", "start", UNIT],
         "start",
         [
           unitAt({ observedState: "starting", runId: null }),
@@ -303,11 +307,11 @@ describe("cli/api unit power --wait", () => {
       const printed = yield* parsed(together.out.join("\n"));
       assert.deepStrictEqual(printed, {
         error: {
-          title: "wait timed out",
+          title: "accepted, end unknown",
+          reason: "--timeout passed",
           unitId: UNIT,
           action: "restart",
           state: "running",
-          ready: false,
         },
       });
     }),
@@ -315,7 +319,7 @@ describe("cli/api unit power --wait", () => {
 
   it.live("never waits on a cancelled dependency wait", () =>
     Effect.gen(function* () {
-      const ran = yield* run(["unit", "cancel-wait", UNIT, "--wait"], "cancel_wait", [STARTING]);
+      const ran = yield* run(["unit", "cancel-wait", UNIT], "cancel_wait", [STARTING]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.requests, [`POST /v1/units/${UNIT}/actions/cancel-wait`]);
     }),

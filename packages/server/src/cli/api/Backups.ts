@@ -11,7 +11,6 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
-import { showAccepted } from "./Operations.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 import * as Transfers from "./Transfers.ts";
@@ -68,11 +67,24 @@ const backupGet = Command.make("get", { backup: backupId }, ({ backup }) =>
   Calls.read((api) => api.backups.getBackup({ params: { backupId: backup } }), showBackup),
 ).pipe(Command.withDescription("Show a backup's state, size, checksum, and destination"));
 
+const showBackedUp = Calls.outcome(Backups.BackupAccepted, ({ operationId, backupId }, ended) => [
+  ended === null
+    ? `backing up as ${backupId}; ${Calls.startedLine(operationId)}`
+    : `backed up as ${backupId} (${operationId})`,
+]);
+
 const backupCreate = Command.make("create", { volume: Args.volume }, ({ volume }) =>
-  Calls.send((api) => api.backups.backUpVolume({ params: { volumeId: volume }, query: {} })).pipe(
-    Effect.flatMap(showAccepted),
-  ),
-).pipe(Command.withDescription("Start an immediate volume backup"));
+  Calls.sendFollowed((api) =>
+    api.backups.backUpVolume({ params: { volumeId: volume }, query: {} }),
+  ).pipe(Effect.flatMap(showBackedUp)),
+).pipe(Command.withDescription("Back up a volume now, and wait until the backup is stored"));
+
+const showRestored = (backup: Ids.BackupId) =>
+  Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
+    ended === null
+      ? `restoring ${backup}; ${Calls.startedLine(operationId)}`
+      : `restored ${backup} (${operationId})`,
+  ]);
 
 const backupDelete = Command.make("delete", { backup: backupId }, ({ backup }) =>
   Calls.send((api) => api.backups.deleteBackup({ params: { backupId: backup } })).pipe(
@@ -95,15 +107,15 @@ const backupRestore = Command.make(
     ),
   },
   ({ backup, into, keepStopped }) =>
-    Calls.send((api) =>
+    Calls.sendFollowed((api) =>
       api.backups.restoreBackup({
         params: { backupId: backup },
         payload: { ...Args.some("volumeId", into), ...(keepStopped ? { keepStopped } : {}) },
       }),
-    ).pipe(Effect.flatMap(showAccepted)),
+    ).pipe(Effect.flatMap(showRestored(backup))),
 ).pipe(
   Command.withDescription(
-    "Restore a backup: stops the servers mounting the volume, takes a safety backup, and starts them again",
+    "Restore a backup: stops the servers mounting the volume, takes a safety backup, and starts them again. Waits until the files are back and those servers were asked to start: not until they are ready",
   ),
 );
 

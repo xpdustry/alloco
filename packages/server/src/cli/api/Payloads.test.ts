@@ -446,7 +446,7 @@ describe("cli/api payloads", () => {
       ] as const)
         yield* expectWrite(command, `DELETE ${path}`, undefined, reads);
       const logs = answering({}, reads);
-      yield* alloco(["unit", "run", "logs", RUN], logs);
+      yield* alloco(["unit", "logs", UNIT, RUN], logs);
       assert.include(
         logs.sent.map((one) => one.path),
         `/v1/units/${UNIT}/runs/${RUN}/logs`,

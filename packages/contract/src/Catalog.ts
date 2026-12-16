@@ -380,7 +380,10 @@ export type VariableKind = typeof VariableKind.Type;
 export const VariableValue = Schema.String.check(Schema.isMaxLength(65_536))
   .pipe(
     Schema.decodeTo(
-      Schema.String,
+      // No process starts with one: the container would fail, long after the value was taken.
+      Schema.String.check(
+        Schema.makeFilter((value) => !value.includes("\0") || "A variable cannot hold a NUL byte."),
+      ),
       SchemaTransformation.transformEffect({
         decode: (written: string, options) => {
           const stored = VariableValues.unescape(written);
@@ -443,8 +446,11 @@ export const RevealedSecret = Schema.Struct({ value: Schema.String }).annotate({
 });
 export type RevealedSecret = typeof RevealedSecret.Type;
 
+/** Most variables one edit changes. */
+export const MAX_VARIABLE_EDITS = 256;
+
 export const VariableEdits = Schema.Struct({
-  edits: Schema.Array(VariableEdit).check(Schema.isMaxLength(256)),
+  edits: Schema.Array(VariableEdit).check(Schema.isMaxLength(MAX_VARIABLE_EDITS)),
 }).annotate({ identifier: "VariableEdits", description: "Each key appears at most once." });
 export type VariableEdits = typeof VariableEdits.Type;
 

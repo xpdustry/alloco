@@ -10,7 +10,8 @@
  * | `4`  | not found or hidden (`404`)                                   |
  * | `5`  | state conflict: stale revision, busy, or budget (`409`)       |
  * | `7`  | what was waited on failed: an operation, a start or a stop    |
- * | `8`  | `--timeout` passed; what was waited on keeps going            |
+ * | `8`  | stopped waiting before the end was known (`--timeout`, lost   |
+ * |      | the node, a refused read); what was waited on keeps going     |
  * | `130`| interrupted; what was waited on keeps going                   |
  *
  * An operation refused with a problem exits as that problem's status would.

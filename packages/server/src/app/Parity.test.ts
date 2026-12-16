@@ -170,8 +170,8 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "runtime.runReinstall": { cli: "unit reinstall", mcp: "alloco_unit_recipe" },
   "runtime.cancelUnitWait": { cli: "unit cancel-wait", mcp: "alloco_unit_power" },
   "runtime.getUnitMetrics": { cli: "unit metrics", mcp: "alloco_unit_metrics" },
-  "runtime.listUnitRuns": { cli: "unit run list", mcp: "alloco_unit_runs" },
-  "runtime.readRunLogs": { cli: "unit run logs", mcp: "alloco_run_logs" },
+  "runtime.listUnitRuns": { cli: "unit runs", mcp: "alloco_unit_runs" },
+  "runtime.readRunLogs": { cli: "unit logs", mcp: "alloco_run_logs" },
   "runtime.getOrganisationUsage": { cli: "org usage", mcp: SETTINGS },
   "runtime.recheckNodeHealth": { cli: "health recheck", mcp: NODE },
 

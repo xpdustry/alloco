@@ -165,7 +165,7 @@ describe("cli/api output", () => {
       const list = yield* run(["unit", "list", "--project", hostileUnit.projectId]);
       const alerts = yield* run(["alert", "list"]);
       const refused = yield* run(["unit", "delete", UNIT]);
-      const started = yield* run(["unit", "start", UNIT, "--wait"]);
+      const started = yield* run(["unit", "start", UNIT]);
       const lines = Arr.flatMap([get, list, alerts, refused, started], (ran) => [
         ...ran.out,
         ...ran.err,

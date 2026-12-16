@@ -1,4 +1,4 @@
-/** `alloco unit logs` is `unit run logs` where people look first, finding the run by itself. */
+/** `alloco unit runs` lists a unit's runs, and `alloco unit logs` prints one, the newest by default. */
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -59,17 +59,39 @@ describe("cli/api/Runs unit logs", () => {
     }),
   );
 
-  it.effect("reads the run it is given, as `unit run logs` does", () =>
+  it.effect("reads the run it is given", () =>
     Effect.gen(function* () {
       const fake = ran([run(RUNNING, 9, false)]);
-      const alias = yield* alloco(["unit", "logs", UNIT, OLDEST], fake);
-      const full = yield* alloco(["unit", "run", "logs", OLDEST], fake);
-      assert.deepStrictEqual(alias.out, full.out);
-      assert.deepStrictEqual(paths(fake), [
-        `/v1/units/${UNIT}/runs/${OLDEST}/logs`,
-        `/v1/resources/${OLDEST}/parent`,
-        `/v1/units/${UNIT}/runs/${OLDEST}/logs`,
-      ]);
+      const shown = yield* alloco(["unit", "logs", UNIT, OLDEST], fake);
+      assert.strictEqual(shown.code, EXIT.ok);
+      assert.deepStrictEqual(paths(fake), [`/v1/units/${UNIT}/runs/${OLDEST}/logs`]);
+    }),
+  );
+
+  it.effect("lists the runs of the unit it is given", () =>
+    Effect.gen(function* () {
+      const fake = ran([run(RUNNING, null, false), run(CRASHED, 4, true)]);
+      const listed = yield* alloco(["unit", "runs", UNIT], fake);
+      assert.strictEqual(listed.code, EXIT.ok, Arr.join(listed.err, "\n"));
+      assert.match(listed.out[0] ?? "", /^RUN /u);
+      assert.lengthOf(listed.out, 3);
+      assert.deepStrictEqual(paths(fake), [`/v1/units/${UNIT}/runs`]);
+    }),
+  );
+
+  it.effect("says where unit run went", () =>
+    Effect.gen(function* () {
+      for (const argv of [
+        ["unit", "run", "list", "--unit", UNIT],
+        ["unit", "run", "logs", OLDEST],
+      ]) {
+        const old = yield* alloco(argv, ran([]));
+        assert.strictEqual(old.code, EXIT.invalid);
+        assert.include(
+          old.err,
+          "error: alloco unit run is gone: alloco unit runs UNIT lists the runs, alloco unit logs UNIT [RUN] prints one",
+        );
+      }
     }),
   );
 

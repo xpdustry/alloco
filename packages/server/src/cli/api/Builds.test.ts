@@ -19,6 +19,7 @@ import {
   buildJson,
   BUILD,
   OPERATION,
+  operationAt,
   PROJECT,
   REPOSITORY,
 } from "./TestNode.ts";
@@ -35,12 +36,14 @@ const SUCCEEDED = buildJson({
   finishedAt: "2026-11-23T10:05:00.000Z",
 });
 
+/** A node that starts each build, and whose build operations are done when first read. */
 const accepting = () =>
-  node(({ method, path }) =>
-    method === "POST" && path === `/v1/projects/${PROJECT}/builds`
-      ? { status: 202, json: { operationId: OPERATION, buildId: BUILD } }
-      : undefined,
-  );
+  node(({ method, path }) => {
+    if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
+      return { status: 202, json: { operationId: OPERATION, buildId: BUILD } };
+    }
+    return path === `/v1/operations/${OPERATION}` ? operationAt(OPERATION, "done") : undefined;
+  });
 
 const CREATE = ["build", "create", "--project", PROJECT, "--repository", REPOSITORY];
 
@@ -117,9 +120,10 @@ describe("cli/api/Builds", () => {
         fake,
       );
       assert.strictEqual(started.code, EXIT.ok);
-      assert.deepStrictEqual(started.out, [
-        `started ${BUILD} (${OPERATION}); stream logs with: alloco build log ${BUILD} --follow`,
+      assert.deepStrictEqual(started.err, [
+        `building ${BUILD} (${OPERATION}); stream its log with: alloco build log ${BUILD} --follow`,
       ]);
+      assert.deepStrictEqual(started.out, [`built ${BUILD} (${OPERATION})`]);
       assert.deepStrictEqual(fake.sent[0], {
         method: "POST",
         path: `/v1/projects/${PROJECT}/builds`,
@@ -132,11 +136,20 @@ describe("cli/api/Builds", () => {
         },
       });
 
+      const queued = yield* alloco([...CREATE, "--ref", "main", "--no-wait"], fake);
+      assert.deepStrictEqual(queued.out, [
+        `started ${BUILD} (${OPERATION}); stream its log with: alloco build log ${BUILD} --follow`,
+      ]);
       const json = yield* alloco([...CREATE, "--ref", "main", "--json"], fake);
       const printedJson = yield* parsed(json.out.join("\n"));
-      assert.deepStrictEqual(printedJson, {
+      assert.deepInclude(printedJson, { operationId: OPERATION, buildId: BUILD });
+      assert.nestedPropertyVal(printedJson, "operation.state", "done");
+      const unwaited = yield* alloco([...CREATE, "--ref", "main", "--json", "--no-wait"], fake);
+      const unwaitedJson = yield* parsed(unwaited.out.join("\n"));
+      assert.deepStrictEqual(unwaitedJson, {
         operationId: OPERATION,
         buildId: BUILD,
+        operation: null,
       });
       const posted = Arr.filter(fake.sent, (one) => one.method === "POST");
       assert.deepStrictEqual(posted[1]?.body, { repository: REPOSITORY, ref: "main" });
@@ -156,7 +169,7 @@ describe("cli/api/Builds", () => {
         fake,
       );
       assert.strictEqual(withArgs.code, EXIT.ok);
-      assert.deepStrictEqual(fake.sent.at(-1)?.body, {
+      assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
         repository: REPOSITORY,
         ref: "main",
         args: { VERSION: { value: "1.2=rc" }, NPM_TOKEN: { value: "s3cret", secret: true } },
@@ -190,7 +203,7 @@ describe("cli/api/Builds", () => {
       ).pipe(Effect.provideService(Render.Interactive, true));
       assert.strictEqual(read.code, EXIT.ok);
       assert.notInclude(read.err.join("\n"), "warning");
-      assert.deepStrictEqual(fake.sent.at(-1)?.body, {
+      assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
         repository: REPOSITORY,
         ref: "main",
         args: {
@@ -212,7 +225,7 @@ describe("cli/api/Builds", () => {
       const piped = yield* alloco(inline, fake).pipe(
         Effect.provideService(Render.Interactive, false),
       );
-      assert.deepStrictEqual(piped.err, []);
+      assert.notInclude(piped.err.join("\n"), "warning");
 
       const sent = fake.sent.length;
       const unset = yield* alloco([...CREATE, "--ref", "main", "--secret-arg", "NPM_TOKEN"], fake);
@@ -248,7 +261,7 @@ describe("cli/api/Builds", () => {
 
       const fits = yield* alloco([...CREATE, "--ref", "main", "--arg", `A=@${dir}/largest`], fake);
       assert.strictEqual(fits.code, EXIT.ok);
-      assert.deepStrictEqual(fake.sent.at(-1)?.body, {
+      assert.deepStrictEqual(fake.sent.findLast((one) => one.method === "POST")?.body, {
         repository: REPOSITORY,
         ref: "main",
         args: { A: { value: largest } },
@@ -270,11 +283,32 @@ describe("cli/api/Builds", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("waits for nothing when the build to cancel had already ended", () =>
+    Effect.gen(function* () {
+      // The operation that built it is pruned: any other read answers 404.
+      const fake = node(({ method, path }) =>
+        method === "POST" && path === `/v1/builds/${BUILD}/cancel`
+          ? { status: 200, json: SUCCEEDED }
+          : undefined,
+      );
+      const ran = yield* alloco(["build", "cancel", BUILD], fake);
+      assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+      assert.lengthOf(fake.sent, 1);
+    }),
+  );
+
   it.effect("cancels a build, and ends each refusal with its status's code", () =>
     Effect.gen(function* () {
       const fake = node(({ method, path }) => {
         if (method === "POST" && path === `/v1/builds/${BUILD}/cancel`) {
           return { status: 200, json: buildJson() };
+        }
+        if (path === `/v1/operations/${OPERATION}`) return operationAt(OPERATION, "cancelled");
+        if (path === `/v1/builds/${BUILD}`) {
+          return {
+            status: 200,
+            json: { cursor: CURSOR, build: buildJson({ state: "cancelled" }) },
+          };
         }
         if (method === "POST" && path === `/v1/projects/${PROJECT}/builds`) {
           return {
@@ -296,7 +330,8 @@ describe("cli/api/Builds", () => {
       assert.deepInclude(fake.sent[0], { method: "POST", path: `/v1/builds/${BUILD}/cancel` });
       const json = yield* alloco(["build", "cancel", BUILD, "--json"], fake);
       const printedJson = yield* parsed(json.out.join("\n"));
-      assert.deepStrictEqual(printedJson, buildJson());
+      assert.deepInclude(printedJson, buildJson({ state: "cancelled" }));
+      assert.nestedPropertyVal(printedJson, "operation.state", "cancelled");
 
       const busy = yield* alloco([...CREATE, "--ref", "main"], fake);
       assert.strictEqual(busy.code, EXIT.conflict);

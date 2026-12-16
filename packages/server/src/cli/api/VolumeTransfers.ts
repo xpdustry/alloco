@@ -1,5 +1,5 @@
 /** `alloco volume export` and `alloco volume import`: a volume's data as one `.tar.zst`. */
-import { Api, Ids } from "@alloco/contract";
+import { Api, Backups, Ids } from "@alloco/contract";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -11,7 +11,6 @@ import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
 import { EXIT, stop, usage } from "./Exit.ts";
-import { showAccepted } from "./Operations.ts";
 import * as Transfers from "./Transfers.ts";
 
 const decodeDownload = HttpApiClient.decodeResponse(Api, {
@@ -24,16 +23,29 @@ const decodeUpload = HttpApiClient.decodeResponse(Api, {
   endpoint: "uploadVolumeArchive",
 });
 
-/** Copies the volume on the node as an export, waits for the copy, then streams it to `out`. */
+const showCopying = (out: string) =>
+  Calls.outcome(Backups.BackupAccepted, ({ operationId, backupId }) => [
+    `copying into ${backupId}; ${Calls.startedLine(operationId)}`,
+    `then download it with: alloco backup download ${backupId} --out ${out}`,
+  ]);
+
+/**
+ * Copies the volume on the node as an export, waits for the copy, then streams it to `out`; with
+ * `--no-wait`, says how to download the copy once it is there.
+ */
 const exportTo = Effect.fn("VolumeTransfers.exportTo")(function* (
   volume: Ids.VolumeId,
   out: string,
 ) {
   const api = yield* Client.connect;
-  const { operationId, backupId } = yield* Calls.call(
+  const accepted = yield* Calls.call(
     api.backups.backUpVolume({ params: { volumeId: volume }, query: { kind: "export" } }),
   );
-  yield* Calls.awaitOperation(api, operationId);
+  if (!(yield* Calls.waiting)) {
+    return yield* showCopying(out)({ answer: accepted, operation: null });
+  }
+  const { operationId, backupId } = accepted;
+  const operation = yield* Calls.awaitOperation(api, operationId, undefined, { backupId });
   const response = yield* Calls.call(
     api.backups.downloadBackup({ params: { backupId }, responseMode: "response-only" }),
   );
@@ -41,7 +53,13 @@ const exportTo = Effect.fn("VolumeTransfers.exportTo")(function* (
     decode: decodeDownload,
     what: volume,
     shown: "downloading",
-    details: { volumeId: volume, operationId, backupId, path: out },
+    details: {
+      volumeId: volume,
+      operationId,
+      backupId,
+      path: out,
+      operation: yield* Calls.operationWire(operation),
+    },
   });
 });
 
@@ -65,14 +83,13 @@ const volumeExport = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Download a volume's files as a .tar.zst, pausing the servers writing it for the copy; managed files are left out",
+    "Download a volume's files as a .tar.zst, pausing the servers writing it for the copy; managed files are left out. Waits for the copy, then downloads it; --no-wait only starts the copy, kept a few hours for alloco backup download",
   ),
 );
 
 /**
- * Uploads `local` with its length, then restores the volume from it, following the restore with
- * `--wait`. A refused or failed restore leaves the upload listed, to restore again without
- * sending it.
+ * Uploads `local` with its length, then restores the volume from it and waits for the restore. A
+ * refused or failed restore leaves the upload listed, to restore again without sending it.
  */
 const importFrom = Effect.fn("VolumeTransfers.importFrom")(function* (
   volume: Ids.VolumeId,
@@ -108,8 +125,12 @@ const importFrom = Effect.fn("VolumeTransfers.importFrom")(function* (
     }),
     { 403: retry, 409: retry, 422: retry, 503: retry },
   );
-  if (yield* Calls.waiting) yield* Calls.awaitOperation(api, accepted.operationId, retry);
-  yield* showAccepted(accepted);
+  const outcome = yield* Calls.followed(api, accepted, { hint: retry });
+  yield* Calls.outcome(Backups.OperationAccepted, ({ operationId }, ended) => [
+    ended === null
+      ? `importing ${local} into ${volume}; ${Calls.startedLine(operationId)}`
+      : `imported ${local} into ${volume} (${operationId})`,
+  ])(outcome);
 });
 
 const volumeImport = Command.make(
@@ -136,7 +157,7 @@ const volumeImport = Command.make(
       : usage("import replaces the volume's contents; pass --replace"),
 ).pipe(
   Command.withDescription(
-    "Replace a volume's files with an archive: stops the servers mounting it, takes a safety backup, lands the files, and starts them again",
+    "Replace a volume's files with an archive: stops the servers mounting it, takes a safety backup, lands the files, and starts them again. Waits until the files landed and those servers were asked to start: not until they are ready",
   ),
 );
 

@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 
 import { PollInterval, PollPatience } from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
+import { InteractiveErr } from "./Render.ts";
 import { type Answer, alloco, node, operationAt } from "./TestNode.ts";
 
 const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
@@ -50,7 +51,15 @@ describe("cli/api files", () => {
       ]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.strictEqual(ran.reads.length, 3);
-      assert.deepStrictEqual(ran.out, ["extracted /data/world.zip into /data/world"]);
+      assert.deepStrictEqual(ran.out, [
+        `extracted /data/world.zip into /data/world (${OPERATION})`,
+      ]);
+      const unwaited = yield* extracting([], ["--no-wait"]);
+      assert.strictEqual(unwaited.code, EXIT.ok);
+      assert.isEmpty(unwaited.reads);
+      assert.deepStrictEqual(unwaited.out, [
+        `started ${OPERATION}; follow it with: alloco operation wait ${OPERATION}`,
+      ]);
     }),
   );
 
@@ -76,17 +85,19 @@ describe("cli/api files", () => {
     }),
   );
 
-  it.live("says once which operation it waits for, unless asked for JSON", () =>
+  it.live("says once which operation it waits for on a terminal, and nothing elsewhere", () =>
     Effect.gen(function* () {
       const running = [
         operationAt(OPERATION, "running"),
         operationAt(OPERATION, "running"),
         operationAt(OPERATION, "done"),
       ];
-      const ran = yield* extracting(running);
-      assert.deepStrictEqual(ran.err, [`Waiting for operation ${OPERATION}…`]);
-      const json = yield* extracting(running, ["--json"]);
-      assert.deepStrictEqual(json.err, []);
+      const ran = yield* extracting(running).pipe(Effect.provideService(InteractiveErr, true));
+      assert.deepStrictEqual(ran.err, [
+        `Waiting for files.extract ${OPERATION} to end; Ctrl-C stops waiting, not the operation.`,
+      ]);
+      const piped = yield* extracting(running).pipe(Effect.provideService(InteractiveErr, false));
+      assert.deepStrictEqual(piped.err, []);
     }),
   );
 
@@ -102,16 +113,17 @@ describe("cli/api files", () => {
       assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
       assert.strictEqual(ran.reads.length, 5);
       const gone = yield* extracting([operationAt(OPERATION, "running"), { status: 504 }]);
-      assert.strictEqual(gone.code, EXIT.failed);
+      assert.strictEqual(gone.code, EXIT.waitTimedOut, "whether it ended is unknown");
       assert.isAbove(gone.reads.length, 3);
     }),
   );
 
-  it.live("stops at once on a read the node refused", () =>
+  it.live("stops at once on a read the node refused, saying the extract was accepted", () =>
     Effect.gen(function* () {
       const ran = yield* extracting([operationAt(OPERATION, "running"), { status: 404 }]);
-      assert.strictEqual(ran.code, EXIT.notFound);
+      assert.strictEqual(ran.code, EXIT.waitTimedOut);
       assert.strictEqual(ran.reads.length, 2);
+      assert.match(ran.err[0] ?? "", /^error: accepted, but its end is unknown: /u);
     }),
   );
 
