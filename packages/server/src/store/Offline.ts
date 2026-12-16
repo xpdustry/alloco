@@ -91,6 +91,21 @@ export const transact = Effect.fn("Offline.transact")(function* <A>(
   return result;
 });
 
+/** Runs `statements` on a read-only connection, which a live node does not notice. */
+export const read = Effect.fn("Offline.read")(function* <A>(
+  filename: string,
+  statements: Effect.Effect<A, SqlError.SqlError | Schema.SchemaError, SqlClient.SqlClient>,
+) {
+  return yield* Effect.scoped(
+    Effect.provideServiceEffect(statements, SqlClient.SqlClient, open(filename, true)),
+  ).pipe(
+    Effect.catchTags({
+      SqlError: (error) => error.pipe(fromSqlError("offline.read"), Effect.fail),
+      SchemaError: (cause) => StoreError.make({ operation: "offline.read", cause }),
+    }),
+  );
+});
+
 const decodeUnfinished = Schema.decodeUnknownEffect(
   Schema.Array(Schema.Struct({ id: Schema.String, kind: Schema.String, state: Schema.String })),
 );

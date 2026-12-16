@@ -47,20 +47,23 @@ class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRef
   }
 }
 
-const refuse = (detail: string) => RecoveryRefused.make({ detail });
+export const refuse = (detail: string) => RecoveryRefused.make({ detail });
 
 const { ASIDE, DATABASE, KEY_FILE, SIDECARS, STAGED } = Preflight;
 
-/** Holds `updater.lock`, then `store.lock`, in the updater's order: no update or node runs alongside. */
-const exclusively = Effect.fn("Recovery.exclusively")(function* (dataDir: string) {
-  const host = yield* Host;
-  const path = yield* Path.Path;
-  yield* holdUpdaterLock(dataDir).pipe(
+/** Holds `updater.lock`: no update, install or recovery runs alongside. */
+export const holdUpdater = (dataDir: string) =>
+  holdUpdaterLock(dataDir).pipe(
     Effect.catchTags({
       LockHeld: () =>
         refuse(`An update or install is using ${dataDir}/updater.lock. Wait for it to finish.`),
     }),
   );
+
+/** Holds `store.lock`: no node runs on `dataDir`. */
+export const holdStore = Effect.fn("Recovery.holdStore")(function* (dataDir: string) {
+  const host = yield* Host;
+  const path = yield* Path.Path;
   const lock = path.join(dataDir, "store.lock");
   yield* host.acquireStoreLock(lock).pipe(
     Effect.catchTags({
@@ -69,11 +72,14 @@ const exclusively = Effect.fn("Recovery.exclusively")(function* (dataDir: string
   );
 });
 
+/** Holds `updater.lock`, then `store.lock`, in the updater's order: no update or node runs alongside. */
+const exclusively = (dataDir: string) => Effect.andThen(holdUpdater(dataDir), holdStore(dataDir));
+
 /**
  * Refuses while `update.json` records an update not yet settled: its rollback would put the
  * pre-update database back over the change. Called with `updater.lock` held, so no updater runs.
  */
-const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
+export const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(function* (
   dataDir: string,
 ) {
   const file = `${dataDir}/update.json`;
@@ -91,7 +97,7 @@ const refuseUnsettledUpdate = Effect.fn("Recovery.refuseUnsettledUpdate")(functi
 });
 
 /** Builds an offline store layer with no event publishers attached. */
-const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
+export const offlineStore = (dataDir: string, passwordHash?: Credentials.PasswordHash) =>
   Credentials.layer({ passwordHash }).pipe(
     Layer.provideMerge(KeyRing.layer({ path: `${dataDir}/${KEY_FILE}`, readOnly: true })),
     Layer.provideMerge(Commit.layer),
@@ -115,7 +121,7 @@ const installationOf = SqlClient.SqlClient.use(
  * nothing else looked at, so the gap unless `ids.next` already holds it unchecked. The next boot
  * looks at Docker and the folders.
  */
-const countOffline = Effect.fn("Recovery.countOffline")(function* (
+export const countOffline = Effect.fn("Recovery.countOffline")(function* (
   dataDir: string,
   sql: SqlClient.SqlClient,
 ) {

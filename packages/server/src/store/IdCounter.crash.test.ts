@@ -16,6 +16,8 @@ const CHILD = NodeURL.fileURLToPath(new URL("IdCounterChild.ts", import.meta.url
 const PACKAGE = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
 
 const RUNS = 12;
+/** About 12 s alone; a loaded machine took over 30. */
+const TIMEOUT_MS = 90_000;
 
 /** Runs the child until it has handed out at least `atLeast` IDs, then SIGKILLs it. */
 const mintThenKill = Effect.fn("mintThenKill")(function* (directory: string, atLeast: number) {
@@ -50,21 +52,24 @@ const mintThenKill = Effect.fn("mintThenKill")(function* (directory: string, atL
 });
 
 layer(TestStore.platform, { buildPerTest: true })("ID counter (SIGKILL)", (it) => {
-  it.effect("hands no ID out twice across kills, mid-reservation ones included", () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-ids-crash-" });
-      yield* TestStore.boot(TestStore.database(directory))(Effect.void);
-      const handed: Array<string> = [];
-      for (let run = 0; run < RUNS; run++) {
-        // Kill points spread over several blocks: 1024 values each.
-        const ids = yield* mintThenKill(directory, 500 + ((run * 977) % 4000));
-        handed.push(...ids);
-      }
-      assert.isAbove(handed.length, RUNS * 500);
-      // One counter for every prefix: no suffix twice, whatever prefix it went out under.
-      const suffixes = handed.map((id) => id.slice(id.indexOf("_") + 1));
-      assert.lengthOf(new Set(suffixes), suffixes.length);
-    }),
+  it.effect(
+    "hands no ID out twice across kills, mid-reservation ones included",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-ids-crash-" });
+        yield* TestStore.boot(TestStore.database(directory))(Effect.void);
+        const handed: Array<string> = [];
+        for (let run = 0; run < RUNS; run++) {
+          // Kill points spread over several blocks: 1024 values each.
+          const ids = yield* mintThenKill(directory, 500 + ((run * 977) % 4000));
+          handed.push(...ids);
+        }
+        assert.isAbove(handed.length, RUNS * 500);
+        // One counter for every prefix: no suffix twice, whatever prefix it went out under.
+        const suffixes = handed.map((id) => id.slice(id.indexOf("_") + 1));
+        assert.lengthOf(new Set(suffixes), suffixes.length);
+      }),
+    TIMEOUT_MS,
   );
 });

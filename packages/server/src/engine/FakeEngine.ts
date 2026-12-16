@@ -192,6 +192,8 @@ interface Shape {
     options?: { readonly image?: string; readonly mounts?: ReadonlyArray<Mount> },
   ) => Effect.Effect<ContainerId>;
   readonly plantForeignNetwork: (name: string, labels: Labels) => Effect.Effect<NetworkId>;
+  /** Lists `container` among `network`'s, as `docker network connect` would. */
+  readonly connectNetwork: (network: NetworkId, container: ContainerId) => Effect.Effect<void>;
   readonly plantForeignVolume: (name: string, labels: Labels) => Effect.Effect<void>;
   readonly emit: (event: Omit<EngineEvent, "timeNano">) => Effect.Effect<void>;
   /** Waits until at least `count` event streams have subscribed. */
@@ -1306,6 +1308,13 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       networks.set(id, { id, name, labels, subnets: [], ipv6: false, containers: [] });
       return id;
     }),
+    connectNetwork: (network, container) =>
+      Effect.sync(() => {
+        const found = networks.get(network);
+        if (found !== undefined) {
+          networks.set(network, { ...found, containers: [...found.containers, container] });
+        }
+      }),
     plantForeignVolume: (name, labels) =>
       Effect.sync(() => {
         volumes.set(name, {
