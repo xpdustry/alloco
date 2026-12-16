@@ -20,6 +20,7 @@ import {
   done,
   edited,
   game,
+  powered,
   IMAGE,
   type Node,
   recipeOf,
@@ -167,6 +168,31 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
     ),
   );
 
+  it.effect("runs a recipe's fixed values over the server's own variables", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const yaml = DATABASE.replace(
+          "stopSignal: SIGINT",
+          "stopSignal: SIGINT\n  env: { HOME: /var/lib/postgresql, LANG: C.UTF-8 }",
+        );
+        const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
+        // A variable of the same name the recipe does not declare still loses to the fixed value.
+        yield* created(
+          node,
+          database(node, revision, {
+            variables: [{ key: "HOME", kind: "value", value: "/root" }],
+          }),
+        );
+        const [server] = yield* serverBodies;
+        const env = server?.body.Env ?? [];
+        assert.include(env, "HOME=/var/lib/postgresql");
+        assert.include(env, "LANG=C.UTF-8");
+        assert.notInclude(env, "HOME=/root");
+      }),
+    ),
+  );
+
   it.effect("makes up each server's secret, sealed and out of the journal", () =>
     booted(
       Effect.gen(function* () {
@@ -267,6 +293,42 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
           yield* shareSecret(node, "POSTGRES_PASSWORD", "shared-by-the-project");
           yield* edited(node, sharing.id, { recipeRevisionId: later });
           yield* ownRowIs(sharing.id, "POSTGRES_PASSWORD", []);
+        }),
+      ),
+  );
+
+  it.effect(
+    "keeps the secret a server holds when its new revision makes up another, out of the journal",
+    () =>
+      booted(
+        Effect.gen(function* () {
+          const node = yield* setUp();
+          const first = yield* recipeOf(node, { slug: "db", name: "Database", yaml: DATABASE });
+          const unit = yield* created(node, database(node, first));
+          const held = TestAccess.select`
+            SELECT key, kind, value IS NULL, secret_version_id FROM variable
+            WHERE unit_id = ${unit.id} ORDER BY key
+          `;
+          const [password] = yield* held;
+          const yaml = DATABASE.replace(
+            "variables:\n",
+            "variables:\n  ADMIN_TOKEN: { secret: true, generate: { length: 24 } }\n",
+          );
+          const later = yield* revise(node, unit.recipeId ?? "", yaml);
+          yield* edited(node, unit.id, { recipeRevisionId: later });
+
+          const [token, kept] = yield* held;
+          assert.deepStrictEqual(token?.slice(0, 3), ["ADMIN_TOKEN", "secret", 1]);
+          assert.deepStrictEqual(kept, password, "the secret it held is not made up again");
+          yield* powered(node, unit.id, "restart");
+          const env = (yield* serverBodies).at(-1)?.body.Env ?? [];
+          const made = Arr.findFirst(env, (line) => /^ADMIN_TOKEN=[A-Za-z0-9]{24}$/u.test(line));
+          assert.isTrue(made._tag === "Some", "the restarted server runs on the made-up secret");
+          const value = made._tag === "Some" ? made.value.slice("ADMIN_TOKEN=".length) : "unset";
+          const rows =
+            yield* TestAccess.select`SELECT input_json FROM operation UNION ALL SELECT checkpoint_json FROM operation_step`;
+          const journal = yield* jsonText(rows);
+          assert.notInclude(journal, value);
         }),
       ),
   );

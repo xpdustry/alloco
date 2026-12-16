@@ -208,6 +208,27 @@ describe("RecipeFormat", () => {
     ]);
   });
 
+  it("runs with fixed values beside the variables, never in place of one", () => {
+    const runtime = { ...BASE.runtime, env: { HOME: "/data" } };
+    const checked = RecipeFormat.validate({ ...BASE, runtime });
+    if (Result.isFailure(checked))
+      return assert.fail(checked.failure.map(RecipeFormat.issueText).join("; "));
+    assert.deepStrictEqual(checked.success.runtime.env, { HOME: "/data" });
+    assert.deepStrictEqual(problemsOf({ ...BASE, runtime, variables: { HOME: {} } }), [
+      { path: ["runtime", "env", "HOME"], message: "HOME is a variable: set it there" },
+    ]);
+    assert.deepStrictEqual(
+      problemsOf({ ...BASE, runtime: { ...BASE.runtime, env: { "1HOME": "/data" } } }),
+      [
+        {
+          path: ["runtime", "env", "1HOME"],
+          message:
+            "must be a variable name: letters, digits and _, not starting with a digit, at most 128 long",
+        },
+      ],
+    );
+  });
+
   it("refuses a recipe on an architecture it does not list", () => {
     const checked = RecipeFormat.validate({ ...BASE, architectures: ["amd64"] });
     if (Result.isFailure(checked)) return assert.fail("valid");

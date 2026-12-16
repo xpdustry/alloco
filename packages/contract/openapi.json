@@ -30576,6 +30576,10 @@
               "$ref": "#/components/schemas/ShareGroup"
             }
           },
+          "builtIn": {
+            "type": "boolean",
+            "description": "Shipped with alloco. It still is once edited, but an edit stops the node from bringing it up to newer shipped versions."
+          },
           "latestRevision": {
             "$ref": "#/components/schemas/RecipeRevision"
           },
@@ -30591,6 +30595,7 @@
           "slug",
           "name",
           "shareGroups",
+          "builtIn",
           "latestRevision",
           "revision",
           "createdAt"
@@ -32003,6 +32008,9 @@
           "recipeRevisionId": {
             "$ref": "#/components/schemas/RecipeRevisionId"
           },
+          "values": {
+            "$ref": "#/components/schemas/InstallValues_1"
+          },
           "startsAfter": {
             "type": "array",
             "items": {
@@ -32054,6 +32062,16 @@
         "minLength": 1,
         "maxLength": 64,
         "description": "Ignored."
+      },
+      "InstallValues_1": {
+        "type": "object",
+        "patternProperties": {
+          "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
+            "$ref": "#/components/schemas/VariableValueEncoded"
+          }
+        },
+        "additionalProperties": false,
+        "description": "With `recipeRevisionId` only: the server's own values for variables that revision declares, saved with the move or not at all. They replace what the server holds for those keys; if one of them is saved again before the move is, the move is refused `stale_revision`. Secrets the recipe declares are sealed; an empty one it makes up is made up."
       },
       "ProcessPatch": {
         "type": "object",

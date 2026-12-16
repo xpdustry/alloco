@@ -201,7 +201,8 @@ const withLimits = (edit: typeof EditFile.Type, flags: Shorthand, current: Catal
       }
     : edit;
 
-const decodeEdit = Schema.decodeUnknownEffect(Catalog.UnitUpdate);
+// The file is already decoded: check the edit as it stands, without decoding `values` again.
+const decodeEdit = Schema.decodeUnknownEffect(Schema.toType(Catalog.UnitUpdate));
 
 const withCheck = Effect.fn("Units.withCheck")(function* (
   edit: typeof EditFile.Type,
@@ -281,7 +282,7 @@ const unitEdit = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Change a server's name, limits, process, recipe revision, start order or mounts, from a file, flags or both (flags win); restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has",
+    "Change a server's name, limits, process, recipe revision, start order or mounts, from a file, flags or both (flags win); restart to apply what needs a new container (a new --ready applies from the next start). Without --revision or one in the file, the current one is read first. --ready replaces the check; --ready-timeout alone changes only the timeout of the check it has. Values sent with a move to another recipe revision replace the server's own values for those keys",
   ),
 );
 

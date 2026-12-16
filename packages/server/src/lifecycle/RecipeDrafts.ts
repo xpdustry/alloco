@@ -105,7 +105,10 @@ const normalized = (path: string) => {
 const commandOf = (process: Catalog.UnitProcess) =>
   process.cmd === null || process.cmd.length === 0 ? null : process.cmd;
 
-const runtimeOf = (process: Catalog.UnitProcess, stopSignal: string | undefined) => ({
+const runtimeOf = (
+  process: Catalog.UnitProcess,
+  recorded: { readonly stopSignal?: string; readonly env?: Readonly<Record<string, string>> } = {},
+) => ({
   image: process.image,
   user: process.user ?? process.runsAs,
   ...(process.entrypoint === null ? {} : { entrypoint: process.entrypoint }),
@@ -113,7 +116,8 @@ const runtimeOf = (process: Catalog.UnitProcess, stopSignal: string | undefined)
   ...(process.workingDir === null ? {} : { workingDir: normalized(process.workingDir) }),
   ...(process.console ? { console: true } : {}),
   ...(process.stopGraceSeconds === null ? {} : { stopGraceSeconds: process.stopGraceSeconds }),
-  ...(stopSignal === undefined ? {} : { stopSignal }),
+  ...(recorded.stopSignal === undefined ? {} : { stopSignal: recorded.stopSignal }),
+  ...(recorded.env === undefined ? {} : { env: recorded.env }),
 });
 
 /** What a server holds that the draft does not, in the words `leftOut` uses. */
@@ -223,7 +227,7 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
     slug: slugOf(unit.name),
     name: unit.name,
     kind: unit.kind,
-    runtime: runtimeOf(process, before?.stopSignal),
+    runtime: runtimeOf(process, before ?? undefined),
     limits: unit.limits,
     ...(ports.length === 0 ? {} : { ports: portsOf(ports) }),
     ...(volumes.length === 0 ? {} : { volumes }),

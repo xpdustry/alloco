@@ -4,17 +4,12 @@
  */
 import * as NodeSqlite from "node:sqlite";
 
-import * as SqliteClient from "@effect/sql-sqlite-node/SqliteClient";
-import * as SqliteMigrator from "@effect/sql-sqlite-node/SqliteMigrator";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
-import * as FileSystem from "effect/FileSystem";
-import { Reactivity } from "effect/reactivity";
 import * as Schema from "effect/Schema";
-import { SqlClient } from "effect/sql";
 
 import * as Preflight from "./Preflight.ts";
-import { LATEST_MIGRATION, migrationsThrough } from "./Schema.ts";
+import { LATEST_MIGRATION } from "./Schema.ts";
 import * as TestStore from "./TestStore.ts";
 
 const HostnamesJson = Schema.fromJsonString(Schema.Array(Schema.String));
@@ -24,21 +19,7 @@ const decodeHostnames = Schema.decodeUnknownEffect(HostnamesJson);
 /** Migrations `1` to `last`. */
 const through = (last: number) => Array.from({ length: last }, (_, index) => index + 1);
 
-/** A database file in `directory` that the migrations up to `id` built, as that build left it. */
-const builtThrough = Effect.fn("builtThrough")(function* (directory: string, id: number) {
-  const fs = yield* FileSystem.FileSystem;
-  // As the store makes it: private, whatever the umask.
-  yield* fs.writeFile(TestStore.databaseFile(directory), new Uint8Array(), { mode: 0o600 });
-  yield* fs.chmod(TestStore.databaseFile(directory), 0o600);
-  yield* Effect.scoped(
-    Effect.gen(function* () {
-      const sql = yield* SqliteClient.make({ filename: TestStore.databaseFile(directory) });
-      yield* SqliteMigrator.run({ loader: migrationsThrough(id) }).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-      );
-    }),
-  ).pipe(Effect.provide(Reactivity.layer), Effect.orDie);
-});
+const { builtThrough } = TestStore;
 
 const withFile = <A>(file: string, use: (db: NodeSqlite.DatabaseSync) => A) => {
   const db = new NodeSqlite.DatabaseSync(file);

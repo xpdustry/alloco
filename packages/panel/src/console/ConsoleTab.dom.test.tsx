@@ -158,6 +158,7 @@ const installFetchStub = ({
             slug: recipe.slug,
             name: recipe.name,
             shareGroups: [],
+            builtIn: false,
             latestRevision: {
               id: `rev_${recipe.id}`,
               recipeId: recipe.id,

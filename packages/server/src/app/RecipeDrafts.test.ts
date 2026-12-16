@@ -362,7 +362,7 @@ readiness: { type: tcp, port: 5432 }
     ),
   );
 
-  it.effect("keeps a recipe server's stop signal in its draft", () =>
+  it.effect("keeps a recipe server's stop signal and fixed values in its draft", () =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
@@ -374,6 +374,7 @@ runtime:
   image: ${NAMED}
   user: { uid: 1000, gid: 1000 }
   stopSignal: SIGINT
+  env: { HOME: /var/lib/postgresql }
 `;
         const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
         yield* withNamedImage;
@@ -384,6 +385,7 @@ runtime:
         const parsed = Parser.parse(draft.yaml);
         if (Result.isFailure(parsed)) return assert.fail(draft.yaml);
         assert.strictEqual(parsed.success.recipe.runtime.stopSignal, "SIGINT");
+        assert.deepStrictEqual(parsed.success.recipe.runtime.env, { HOME: "/var/lib/postgresql" });
       }),
     ),
   );

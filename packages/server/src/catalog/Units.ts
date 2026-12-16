@@ -464,6 +464,13 @@ const recordChanges = (unit: Catalog.Unit, input: RecordUpdate) =>
   (input.limits !== undefined && !sameLimits(input.limits, unit.limits)) ||
   (input.startsAfter !== undefined && !sameUnits(input.startsAfter, unit.startsAfter));
 
+/** The answer to an edit made against a revision of `unit` that is no longer its own. */
+export const staleUnit = (unit: Catalog.Unit, requested: number) =>
+  Conflict.make({
+    code: "stale_revision",
+    detail: `The server changed (revision ${unit.revision}, requested ${requested}). Reload and retry.`,
+  });
+
 /**
  * Updates catalog fields inside the caller's transaction with optimistic revision locking.
  * Skips the write and revision bump when nothing changed and `touched` is false; callers handle
@@ -477,12 +484,7 @@ export const updateRecord = Effect.fn("Units.updateRecord")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const { unit } = current;
-  if (input.revision !== unit.revision) {
-    return yield* Conflict.make({
-      code: "stale_revision",
-      detail: `The server changed (revision ${unit.revision}, requested ${input.revision}). Reload and retry.`,
-    });
-  }
+  if (input.revision !== unit.revision) return yield* staleUnit(unit, input.revision);
   const changes = recordChanges(unit, input);
   if (!changes && !touched) return false;
   const name = input.name ?? unit.name;

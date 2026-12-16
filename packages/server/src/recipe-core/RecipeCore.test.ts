@@ -1,3 +1,8 @@
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import * as NodeOS from "node:os";
+import * as NodeProcess from "node:process";
+
 import { FileMode, Ids, Ownership } from "@alloco/contract";
 import { TestRecipeVariables } from "@alloco/contract/pure";
 import { type Recipe, valueIssues } from "@alloco/contract/recipe-format";
@@ -739,6 +744,70 @@ describe("recipe-core/Steps", () => {
     const plain = asked(paper);
     if (Result.isFailure(plain)) return assert.fail("a spec");
     assert.isUndefined(plain.success.stopSignal);
+  });
+
+  it("runs SteamCMD again after it fails to install, never after a refused sign-in", () => {
+    const [step] = compiled(parsed(VALHEIM).recipe, "install", {
+      STEAM_USER: "gaben",
+      STEAM_PASS: "pw",
+    });
+    /** Runs the step on a SteamCMD that exits `first`, then 0: its exit code and calls. */
+    const ranAfter = (first: number) => {
+      const scratch = NodeFS.mkdtempSync(`${NodeOS.tmpdir()}/alloco-steamcmd-`);
+      try {
+        const calls = `${scratch}/calls`;
+        NodeFS.mkdirSync(`${scratch}/steamcmd`);
+        NodeFS.writeFileSync(
+          `${scratch}/steamcmd/steamcmd.sh`,
+          `#!/bin/sh\necho "$*" >> "${calls}"\n[ "$(wc -l < "${calls}")" -gt 1 ] || exit ${first}\n`,
+          { mode: FileMode.of({ owner: { r: true, w: true, x: true } }) },
+        );
+        const ran = NodeChildProcess.spawnSync(
+          "sh",
+          ["-eu", "-c", step?.request.command[0] ?? ""],
+          {
+            env: {
+              // oxlint-disable-next-line effecttsgo/process-env -- the shell finds mkdir where this host keeps it
+              PATH: NodeProcess.env["PATH"],
+              ALLOCO_SCRATCH: scratch,
+              ALLOCO_STEAM_DIR: `${scratch}/game`,
+              ALLOCO_STEAM_APP: "896660",
+              ALLOCO_STEAM_BETA: "",
+              ALLOCO_STEAM_VALIDATE: "0",
+              ALLOCO_STEAM_USER: "gaben",
+              ALLOCO_STEAM_PASSWORD: "pw",
+            },
+            encoding: "utf8",
+          },
+        );
+        return { code: ran.status, calls: NodeFS.readFileSync(calls, "utf8").trim().split("\n") };
+      } finally {
+        NodeFS.rmSync(scratch, { recursive: true, force: true });
+      }
+    };
+    // "Missing configuration", or a SteamCMD that stopped while updating itself.
+    const failed = ranAfter(8);
+    assert.strictEqual(failed.code, 0);
+    assert.lengthOf(failed.calls, 2);
+    assert.match(failed.calls[1] ?? "", /\+login gaben pw \+app_update 896660 \+quit$/u);
+    // A wrong password is not tried again.
+    const refused = ranAfter(5);
+    assert.strictEqual(refused.code, 5);
+    assert.lengthOf(refused.calls, 1);
+  });
+
+  it("runs the container with the recipe's fixed values over its variables", () => {
+    const fixed = { ...paper, runtime: { ...paper.runtime, env: { RCON_PASSWORD: "fixed" } } };
+    const spec = Steps.runtimeSpec(fixed, {
+      name: "alloco.test.unit",
+      image: RUNTIME,
+      volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
+      values: { ...values(paper, { RCON_PASSWORD: "pw" }), LANG: "C" },
+      network: { mode: "bridge", network: "bridge" },
+    });
+    if (Result.isFailure(spec)) return assert.fail("a spec");
+    assert.strictEqual(spec.success.env?.["RCON_PASSWORD"], "fixed");
+    assert.strictEqual(spec.success.env?.["LANG"], "C");
   });
 });
 

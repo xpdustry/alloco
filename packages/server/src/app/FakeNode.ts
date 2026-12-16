@@ -17,6 +17,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
+import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import type * as Types from "effect/Types";
 
@@ -54,6 +55,7 @@ import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import * as UnitProbes from "#lifecycle/UnitProbes.ts";
 import * as Logger from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as Parser from "#recipe-format/Parser.ts";
 import * as VolumeProvisioner from "#storage/VolumeProvisioner.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
@@ -281,10 +283,23 @@ const seedWorld = Effect.fn("FakeNode.seedWorld")(function* (volume: Ids.VolumeI
   }
 });
 
+const shippedImages = Effect.map(BuiltinRecipes.read(BuiltinRecipes.DEFAULT_DIR), (recipes) =>
+  Arr.dedupe(
+    Arr.flatMap(recipes, (recipe) =>
+      Result.match(Parser.parse(recipe.yaml), {
+        onFailure: () => [],
+        onSuccess: (parsed) => [parsed.recipe.runtime.image],
+      }),
+    ),
+  ),
+);
+
 const seed = Effect.fn("FakeNode.seed")(function* (travel: FakeShowcase.Travel | undefined) {
   const showcase = travel !== undefined;
   const control = yield* FakeEngineControl;
-  const images = [GAME_IMAGE, APP_IMAGE, ...(showcase ? FakeShowcase.IMAGES : [])];
+  // The showcase seeds the shipped recipes: a server made from one pulls its image.
+  const shipped = showcase ? yield* shippedImages : [];
+  const images = [GAME_IMAGE, APP_IMAGE, ...(showcase ? [...FakeShowcase.IMAGES, ...shipped] : [])];
   yield* Effect.forEach(
     [WORKER, ...images],
     (image) => control.addImage(image, showcase ? FakeShowcase.imageOf(image) : undefined),

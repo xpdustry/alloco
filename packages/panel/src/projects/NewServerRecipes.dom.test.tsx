@@ -35,6 +35,7 @@ const recipe = (slug: string, name: string, yaml: string): Schemas["Recipe"] => 
   slug,
   name,
   shareGroups: [],
+  builtIn: false,
   revision: 1,
   createdAt: "",
   latestRevision: {

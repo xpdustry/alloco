@@ -119,6 +119,13 @@ const RuntimeSpec = Schema.Struct({
       description: "The signal that asks the server to stop. Left out, the image's own.",
     }),
   ),
+  env: Schema.optionalKey(
+    Schema.Record(VariableName, Schema.String.check(Schema.isMaxLength(4096))).annotate({
+      title: "Environment",
+      description:
+        "Fixed values the server always runs with, such as HOME. What a person may set belongs in variables.",
+    }),
+  ),
 });
 
 const DEFAULT_LIMITS = { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 } as const;
@@ -833,6 +840,14 @@ const consoleIssues = (recipe: Recipe) => [
   ),
 ];
 
+// A fixed value would hide the variable of the same name from the server, whatever it is set to.
+const envIssues = (recipe: Recipe) =>
+  Arr.filterMap(Object.keys(recipe.runtime.env ?? {}), (name) =>
+    variableOf(recipe, name) === undefined
+      ? Result.failVoid
+      : Result.succeed(at(["runtime", "env", name], `${name} is a variable: set it there`)),
+  );
+
 const architectureIssues = (recipe: Recipe) =>
   Arr.map(repeats(recipe.architectures ?? []), ({ value, index }) =>
     at(["architectures", index], `${value} is listed twice`),
@@ -846,6 +861,7 @@ const semanticIssues = (recipe: Recipe): ReadonlyArray<Issue> => [
   ...volumeIssues(recipe),
   ...portIssues(recipe),
   ...consoleIssues(recipe),
+  ...envIssues(recipe),
   ...architectureIssues(recipe),
   ...Arr.flatMap(PHASES, (phase) => stepIssues(recipe, phase, recipe[phase] ?? [])),
   ...Arr.filterMap(Record.toEntries(recipe.variables), ([name, variable]) =>
@@ -960,11 +976,13 @@ const readinessUnionIssues = (raw: unknown, issues: ReadonlyArray<Issue>): Reado
   return [...others.slice(0, first), keeps, ...others.slice(first)];
 };
 
+const isName = (path: Path) =>
+  (path.length === 2 && path[0] === "variables") ||
+  (path.length === 3 && path[0] === "runtime" && path[1] === "env");
+
 // A variable whose name is refused reads as a key the record does not take: say what a name is.
 const named = (issue: Issue): Issue =>
-  issue.path.length === 2 && issue.path[0] === "variables" && issue.message === EXCESS
-    ? at(issue.path, NAME_RULE)
-    : issue;
+  isName(issue.path) && issue.message === EXCESS ? at(issue.path, NAME_RULE) : issue;
 
 const schemaIssues = (raw: unknown, issue: SchemaIssue.Issue): ReadonlyArray<Issue> => {
   const flat = Arr.map(formatIssues(issue).issues, (entry) =>

@@ -342,6 +342,10 @@ export const Recipe = Schema.Struct({
   slug: Schema.String,
   name: Name,
   shareGroups: Schema.Array(ShareGroup),
+  builtIn: Schema.Boolean.annotate({
+    description:
+      "Shipped with alloco. It still is once edited, but an edit stops the node from bringing it up to newer shipped versions.",
+  }),
   latestRevision: RecipeRevision,
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,
@@ -675,6 +679,12 @@ export const UnitUpdate = Schema.Struct({
   limits: Schema.optionalKey(UnitLimits),
   process: Schema.optionalKey(ProcessPatch),
   recipeRevisionId: Schema.optionalKey(Ids.RecipeRevisionId),
+  values: Schema.optionalKey(
+    InstallValues.annotate({
+      description:
+        "With `recipeRevisionId` only: the server's own values for variables that revision declares, saved with the move or not at all. They replace what the server holds for those keys; if one of them is saved again before the move is, the move is refused `stale_revision`. Secrets the recipe declares are sealed; an empty one it makes up is made up.",
+    }),
+  ),
   startsAfter: Ids.UnitId.pipe(Schema.Array, Schema.optionalKey),
   mounts: MountInput.pipe(Schema.Array, Schema.check(Schema.isMaxLength(64)), Schema.optionalKey),
 }).annotate({

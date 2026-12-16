@@ -41,22 +41,22 @@ const DEFAULT_VOLUME_GIB = 10;
 /** Matches what the node reads of a saved revision (`recipe-format/Parser.ts`). */
 const MAX_ALIASES = 100;
 
-type Fields = Readonly<Record<string, unknown>>;
+export type Fields = Readonly<Record<string, unknown>>;
 
-const isFields = (value: unknown): value is Fields =>
+export const isFields = (value: unknown): value is Fields =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const fieldsOf = (value: unknown): Fields => (isFields(value) ? value : {});
+export const fieldsOf = (value: unknown): Fields => (isFields(value) ? value : {});
 
-const listOf = (value: unknown): ReadonlyArray<Fields> =>
+export const listOf = (value: unknown): ReadonlyArray<Fields> =>
   Array.isArray(value) ? value.map(fieldsOf) : [];
 
-const textOf = (value: unknown) => (typeof value === "string" ? value : null);
+export const textOf = (value: unknown) => (typeof value === "string" ? value : null);
 
 const intOf = (value: unknown) =>
   typeof value === "number" && Number.isInteger(value) ? value : null;
 
-const rootOf = (yaml: string): Fields => {
+export const rootOf = (yaml: string): Fields => {
   try {
     const document = parseDocument(yaml, { uniqueKeys: true });
     return document.errors.length > 0

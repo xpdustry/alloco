@@ -9,6 +9,7 @@ const recipe = (slug: string, name: string, yaml = "") => ({
   createdAt: "",
   revision: 1,
   shareGroups: [],
+  builtIn: false,
   latestRevision: { number: 1, id: "rev", hash: "", recipeId: slug, createdAt: "", yaml },
 });
 

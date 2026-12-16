@@ -92,7 +92,17 @@ set -- "$@" +app_update "$ALLOCO_STEAM_APP"
 if [ -n "\${ALLOCO_STEAM_BETA:-}" ]; then set -- "$@" -beta "$ALLOCO_STEAM_BETA"; fi
 if [ "$ALLOCO_STEAM_VALIDATE" = "1" ]; then set -- "$@" validate; fi
 mkdir -p "$ALLOCO_STEAM_DIR"
-"$steamcmd_dir/steamcmd.sh" "$@" +quit
+# SteamCMD from its tarball updates itself first and may exit before the app's turn, and a first
+# app_update may fail for "Missing configuration": both exit 8, and a run again gets past them. A
+# refused sign-in exits otherwise and is not tried again.
+tries=1
+while :; do
+  code=0
+  "$steamcmd_dir/steamcmd.sh" "$@" +quit || code=$?
+  if [ "$code" -ne 8 ] || [ "$tries" -ge 3 ]; then exit "$code"; fi
+  tries=$((tries + 1))
+  echo "SteamCMD exited 8; trying again ($tries of 3)" >&2
+done
 `;
 
 const GITHUB_RELEASE_SCRIPT = `if [ -n "$ALLOCO_GH_TAG" ]; then release="tags/$ALLOCO_GH_TAG"; else release=latest; fi
@@ -296,7 +306,7 @@ export const runtimeSpec = (
       ...(recipe.runtime.cmd === undefined ? {} : { cmd: recipe.runtime.cmd }),
       ...(recipe.runtime.workingDir === undefined ? {} : { workingDir: recipe.runtime.workingDir }),
       ...(recipe.runtime.stopSignal === undefined ? {} : { stopSignal: recipe.runtime.stopSignal }),
-      env: inputs.values,
+      env: { ...inputs.values, ...recipe.runtime.env },
       resources: limits,
       ...(recipe.tmpfs.length === 0 ? {} : { tmpfs: tmpfsOf(recipe.tmpfs) }),
       mounts,

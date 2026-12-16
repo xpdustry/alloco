@@ -1,0 +1,28 @@
+# PostgreSQL 18 from the official image. A major version changes how data is stored on disk, so
+# this recipe stays on 18: an update pulls the newest 18.x, and 19 will be a recipe of its own,
+# reached by a dump and restore into a new server.
+slug: postgresql
+name: PostgreSQL
+description: PostgreSQL 18, a database for the other servers of its project.
+kind: app
+runtime:
+  image: postgres:18
+  user: { uid: 999, gid: 999 }
+  stopSignal: SIGINT
+  stopGraceSeconds: 60
+limits: { cpuMillis: 1000, memoryMiB: 512 }
+ports:
+  - { name: sql, containerPort: 5432 }
+volumes:
+  - { name: data, target: /var/lib/postgresql, sizeGiB: 10 }
+tmpfs:
+  - { path: /var/run/postgresql, sizeMiB: 16 }
+variables:
+  POSTGRES_PASSWORD:
+    description: The postgres user's password. Read once, when the database is first made.
+    secret: true
+    generate: { length: 32 }
+  POSTGRES_DB:
+    description: A database to make at the start, such as app. Left empty, only postgres.
+# Its first start runs a private server on a socket to set things up: only the real one listens on TCP.
+readiness: { type: tcp, port: 5432, timeoutSeconds: 300 }

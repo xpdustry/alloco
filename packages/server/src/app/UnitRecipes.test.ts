@@ -374,7 +374,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         );
         assert.strictEqual(
           move.detail,
-          "MODE must be one of: hard. Change it in the server's variables first.",
+          "MODE must be one of: hard. Send its value with the move, or change it in the server's variables first.",
         );
         const kept = yield* unitOf(node, unit.id);
         assert.strictEqual(kept.config?.pinnedRecipeRevisionId, revision);
@@ -474,7 +474,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         const ill = yield* move(typed);
         assert.strictEqual(
           ill.detail,
-          "PVP must be true or false (the project's value). Change it in the server's variables first.",
+          "PVP must be true or false (the project's value). Send its value with the move, or change it in the server's variables first.",
         );
         yield* accepted(variableEdit(node, project, { op: "remove", key: "PVP" }));
         yield* accepted(
@@ -485,16 +485,32 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit recipes", (it) => {
         const kept = yield* unitOf(node, unit.id);
         assert.strictEqual(kept.config?.pinnedRecipeRevisionId, rich);
 
-        // A move writes the revision's defaults as the server's own: the project's SLOTS stays its own.
+        // A move writes no default where the project sets the key: the project's SLOTS is used, so
+        // it must fit the revision.
         yield* accepted(variableEdit(node, project, { op: "remove", key: "PVP" }));
         yield* accepted(
           variableEdit(node, project, { op: "set", key: "SLOTS", kind: "value", value: "500" }),
+        );
+        const tooMany = yield* refused(
+          node.send(`/v1/units/${unit.id}`, {
+            method: "PATCH",
+            cookie: node.cookie,
+            json: { revision: (yield* unitOf(node, unit.id)).revision, recipeRevisionId: typed },
+          }),
+          422,
+        );
+        assert.strictEqual(
+          tooMany.detail,
+          "SLOTS must be between 1 and 100 (the project's value). Send its value with the move, or change it in the server's variables first.",
+        );
+        yield* accepted(
+          variableEdit(node, project, { op: "set", key: "SLOTS", kind: "value", value: "50" }),
         );
         yield* edited(node, unit.id, { recipeRevisionId: typed });
         const slots = yield* TestAccess.select`
           SELECT value FROM variable WHERE unit_id = ${unit.id} AND key = 'SLOTS'
         `;
-        assert.deepStrictEqual(slots, [["10"]]);
+        assert.deepStrictEqual(slots, [], "the project's 50 is used, not the default 10");
       }),
     ),
   );

@@ -1540,7 +1540,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
   }
 });
 
-test("reviews a PostgreSQL preset, resets the new server form, and selects startup dependencies", async ({
+test("reviews a Grafana preset, resets the new server form, and selects startup dependencies", async ({
   page,
   node,
 }) => {
@@ -1551,25 +1551,25 @@ test("reviews a PostgreSQL preset, resets the new server form, and selects start
   await filter.fill("not-a-source");
   await expect(main.getByText("No matching sources")).toBeVisible();
   await expect(next).toHaveCount(0);
-  await filter.fill("postgres:18");
-  await main.getByRole("button", { name: /^PostgreSQL/u }).press("Enter");
+  await filter.fill("grafana/grafana");
+  await main.getByRole("button", { name: /^Grafana/u }).press("Enter");
   await expect(main.getByRole("heading", { name: "Basics", level: 2 })).toBeFocused();
-  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("postgres");
+  await expect(main.getByLabel("Name", { exact: true })).toHaveValue("grafana");
   await next.click();
-  await expect(main.getByLabel("Volume name", { exact: true })).toHaveValue("postgres_data");
+  await expect(main.getByLabel("Volume name", { exact: true })).toHaveValue("grafana_data");
   await next.click();
-  const password = main.getByLabel("Value of POSTGRES_PASSWORD", { exact: true });
+  const password = main.getByLabel("Value of GF_SECURITY_ADMIN_PASSWORD", { exact: true });
   const generated = await password.inputValue();
   expect(generated).not.toBe("");
   await expect(password).toHaveAttribute("type", "password");
   const variables = main.getByRole("list", { name: "Environment variables" });
   await variables.getByRole("checkbox", { name: "Secret" }).first().click();
-  await variables.getByRole("button", { name: "Show POSTGRES_USER" }).click();
-  await variables.getByRole("button", { name: "Remove variable POSTGRES_USER" }).click();
+  await variables.getByRole("button", { name: "Show GF_SECURITY_ADMIN_USER" }).click();
+  await variables.getByRole("button", { name: "Remove variable GF_SECURITY_ADMIN_USER" }).click();
   await expect(password).toHaveAttribute("type", "password");
   await next.click();
   await expect(main.getByRole("heading", { name: "Review" })).toBeFocused();
-  await expect(main.getByText("POSTGRES_PASSWORD=(secret)")).toBeVisible();
+  await expect(main.getByText("GF_SECURITY_ADMIN_PASSWORD=(secret)")).toBeVisible();
   await expect(main).not.toContainText(generated);
   const reset = main.getByRole("button", { name: "Reset form" });
   await reset.click();
@@ -2205,9 +2205,9 @@ test("rechecks a saved Git build before opening the new server form", async ({ p
   await expect(unavailable).toHaveCount(0);
   ready.resolve();
   await expect(unavailable).toBeVisible();
-  await main.getByRole("button", { name: /^PostgreSQL/u }).click();
+  await main.getByRole("button", { name: /^Grafana/u }).click();
   await expect(main.getByText("Step 2 of 5")).toBeVisible();
-  await expect(name).toHaveValue("postgres");
+  await expect(name).toHaveValue("grafana");
 });
 
 test("checks a saved draft's build by its own ID, and tells a refusal from a failure", async ({

@@ -1,0 +1,28 @@
+# MariaDB 12.3, a long-term release, from the official image. Each MariaDB release changes how data
+# is stored, so this recipe stays on 12.3: an update pulls the newest 12.3.x, and a later release
+# will be a recipe of its own, reached by a dump and restore into a new server.
+slug: mariadb
+name: MariaDB
+description: MariaDB 12.3, a MySQL-compatible database for the other servers of its project.
+kind: app
+runtime:
+  image: mariadb:12.3
+  user: { uid: 999, gid: 999 }
+  stopGraceSeconds: 60
+limits: { cpuMillis: 1000, memoryMiB: 512 }
+ports:
+  - { name: sql, containerPort: 3306 }
+volumes:
+  - { name: data, target: /var/lib/mysql, sizeGiB: 10 }
+tmpfs:
+  - { path: /run/mysqld, sizeMiB: 16 }
+  - { path: /tmp, sizeMiB: 64 }
+variables:
+  MARIADB_ROOT_PASSWORD:
+    description: The root user's password. Read once, when the database is first made.
+    secret: true
+    generate: { length: 32 }
+  MARIADB_DATABASE:
+    description: A database to make at the start, such as app.
+# Its first start runs a private server without networking to set things up: only the real one listens.
+readiness: { type: tcp, port: 3306, timeoutSeconds: 300 }

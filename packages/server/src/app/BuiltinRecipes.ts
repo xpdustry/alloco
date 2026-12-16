@@ -20,7 +20,8 @@ export const DEFAULT_DIR = NodeURL.fileURLToPath(new URL("../../../../recipes", 
 
 const isYaml = (file: string) => file.endsWith(".yaml") || file.endsWith(".yml");
 
-const read = Effect.fn("BuiltinRecipes.read")(function* (dir: string) {
+/** The recipes shipped in `dir` that parse, in file order. */
+export const read = Effect.fn("BuiltinRecipes.read")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const logger = yield* Logger;

@@ -6,6 +6,7 @@ import { useCapability } from "../api/capabilities.ts";
 import { useRedeploy } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { recipeQuery } from "../api/orgAdmin.ts";
+import { dataOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
@@ -20,6 +21,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { RecipeRunDialog } from "./Maintenance.tsx";
+import { SwitchRevisionDialog, useCanSwitch, useStanding } from "./SwitchRevision.tsx";
 
 type Unit = Schemas["Unit"];
 type Process = Schemas["UnitProcess"];
@@ -60,6 +62,42 @@ function RecipeLink({ recipe }: { readonly recipe: string }) {
     <Link to={paths.recipe(recipe)} className="truncate underline-offset-4 hover:underline">
       {read.data?.recipe.name ?? "Open recipe"}
     </Link>
+  );
+}
+
+/** The revision the server is set to and, quietly, that a newer one exists. */
+function RecipeRevision({ unit }: { readonly unit: Unit }) {
+  const { current, revisions } = useStanding(unit);
+  const number = dataOf(current)?.number;
+  const newest = dataOf(revisions)?.[0];
+  if (number === undefined) return null;
+  return (
+    <span className="flex shrink-0 items-baseline gap-2 text-muted-foreground tabular-nums">
+      <span>#{number}</span>
+      {newest !== undefined && newest.number > number ? (
+        <span className="text-xs">#{newest.number} is out</span>
+      ) : null}
+    </span>
+  );
+}
+
+function SwitchRevision({ unit }: { readonly unit: Unit }) {
+  const allowed = useCanSwitch(unit);
+  const [asking, setAsking] = useState(false);
+  if (!allowed) return null;
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="toolbar"
+        data-compact-control="toolbar"
+        className="text-xs text-muted-foreground"
+        onClick={() => setAsking(true)}
+      >
+        Switch revision
+      </Button>
+      {asking ? <SwitchRevisionDialog unit={unit} onClose={() => setAsking(false)} /> : null}
+    </>
   );
 }
 
@@ -267,7 +305,11 @@ function Image({
   const heading = (
     <>
       <h2 className="text-sm font-medium">{staged ? "Next image" : "Image"}</h2>
-      {unit.recipeId !== null ? null : build !== undefined ? (
+      {unit.recipeId !== null ? (
+        unit.config?.pinnedRecipeRevisionId == null ? null : (
+          <SwitchRevision unit={unit} />
+        )
+      ) : build !== undefined ? (
         <RebuildButton org={org} build={build} linked />
       ) : (
         <Link
@@ -293,6 +335,7 @@ function Image({
       {unit.recipeId === null ? null : (
         <Row label="Recipe">
           <RecipeLink recipe={unit.recipeId} />
+          <RecipeRevision unit={unit} />
         </Row>
       )}
       {process.buildId === null ? null : (

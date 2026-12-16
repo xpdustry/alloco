@@ -33,6 +33,7 @@ const recipeAt = (revision: number, latest: number, yaml: string): Schemas["Reci
   slug: "paper",
   name: "Paper",
   shareGroups: [],
+  builtIn: false,
   revision,
   createdAt: "2026-11-23T00:00:00.000Z",
   latestRevision: revisionOf(latest, yaml),
