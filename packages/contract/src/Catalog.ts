@@ -56,7 +56,10 @@ export type UnitLimits = typeof UnitLimits.Type;
 
 export const DEFAULT_LIMITS: UnitLimits = { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 512 };
 
-export const UnitKind = Schema.Literals(["app", "game"]).annotate({ identifier: "UnitKind" });
+export const UnitKind = Schema.Literals(["app", "game"]).annotate({
+  identifier: "UnitKind",
+  description: "A backup pauses an `app` and stops a `game`, so the game saves first.",
+});
 export type UnitKind = typeof UnitKind.Type;
 
 export const WantedState = Schema.Literals(["running", "stopped"]).annotate({
@@ -233,7 +236,7 @@ export const UnitSetup = Schema.Struct({
 }).annotate({
   identifier: "UnitSetup",
   description:
-    "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without Configuration read); retry with the install action (a game) or a start (an app), or delete the server. `at` is when it last changed.",
+    "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without Configuration read); retry with the install action (a server made from a recipe) or a start, or delete the server. `at` is when it last changed.",
 });
 export type UnitSetup = typeof UnitSetup.Type;
 
@@ -662,7 +665,7 @@ export const UnitCreate = Schema.Struct({
   start: Schema.optionalKey(Schema.Boolean),
 }).annotate({
   identifier: "UnitCreate",
-  description: `Creates a server and its resources atomically. Invalid names, ports, budgets, mounts or start order leave no resources behind. Image pinning or volume ownership failures also undo creation. Later failures leave a server with failed setup; see \`setup\` for details. Run an install to retry, or delete the server. Deletion also removes newly created volumes and their files unless another server mounts them or a backup references them. Repeating a completed create returns \`name_taken\`. Apps use \`process\`; games use \`recipeRevisionId\`, installed onto their mounts with \`values\`. The returned operation pins the image, prepares volumes, installs the recipe and starts the server when \`start\` is true. Limits default to the recipe's limits, or ${DEFAULT_LIMITS.cpuMillis} CPU millis, ${DEFAULT_LIMITS.memoryMiB} MiB and ${DEFAULT_LIMITS.pidsLimit} processes.`,
+  description: `Creates a server and its resources atomically. Invalid names, ports, budgets, mounts or start order leave no resources behind. Image pinning or volume ownership failures also undo creation. Later failures leave a server with failed setup; see \`setup\` for details. Run an install to retry, or delete the server. Deletion also removes newly created volumes and their files unless another server mounts them or a backup references them. Repeating a completed create returns \`name_taken\`. A server runs a \`process\`, or a recipe's by \`recipeRevisionId\`, installed onto its mounts with \`values\`; its \`kind\` is then the recipe's. The returned operation pins the image, prepares volumes, installs the recipe and starts the server when \`start\` is true. Limits default to the recipe's limits, or ${DEFAULT_LIMITS.cpuMillis} CPU millis, ${DEFAULT_LIMITS.memoryMiB} MiB and ${DEFAULT_LIMITS.pidsLimit} processes.`,
 });
 export type UnitCreate = typeof UnitCreate.Type;
 
@@ -677,7 +680,7 @@ export const UnitUpdate = Schema.Struct({
 }).annotate({
   identifier: "UnitUpdate",
   description:
-    "Replaces each supplied field, except `process`, which merges field by field (`ProcessPatch`). `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. A game's process must match its recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion.",
+    "Replaces each supplied field, except `process`, which merges field by field (`ProcessPatch`). `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. The process of a server made from a recipe must match the recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion.",
 });
 export type UnitUpdate = typeof UnitUpdate.Type;
 
@@ -719,6 +722,49 @@ export const RecipeUpdate = Schema.Struct({
   description: "New YAML appends a revision; earlier revisions stay as they were.",
 });
 export type RecipeUpdate = typeof RecipeUpdate.Type;
+
+export const RecipeCheck = Schema.Struct({ yaml: RecipeYaml }).annotate({
+  identifier: "RecipeCheck",
+  description: "Recipe YAML to check without saving it.",
+});
+export type RecipeCheck = typeof RecipeCheck.Type;
+
+export const RecipeProblem = Schema.Struct({
+  path: Schema.Array(Schema.Union([Schema.String, Schema.Int])),
+  message: Schema.String,
+}).annotate({
+  identifier: "RecipeProblem",
+  description:
+    "Why the node would refuse a recipe, at `path` in its document: keys and list indexes from the top, `[]` for the whole document.",
+});
+export type RecipeProblem = typeof RecipeProblem.Type;
+
+export const RecipeChecked = Schema.Struct({ problems: Schema.Array(RecipeProblem) }).annotate({
+  identifier: "RecipeChecked",
+  description:
+    "Every problem saving the YAML would be refused for; none when the node would take it.",
+});
+export type RecipeChecked = typeof RecipeChecked.Type;
+
+export const RecipeDraft = Schema.Struct({
+  yaml: Schema.String,
+  leftOut: Schema.Array(Schema.String).annotate({
+    description: "What the draft does not carry over, one line each.",
+  }),
+  copied: Schema.Array(Schema.String).annotate({
+    description:
+      "What the draft copies as the server has it written and could hold something private, one line each: each plain variable's value, the command and the entrypoint. Names only, never the values.",
+  }),
+  problems: Schema.Array(RecipeProblem).annotate({
+    description:
+      "What saving the draft as it is would be refused for, as `POST /v1/recipe-checks` answers.",
+  }),
+}).annotate({
+  identifier: "RecipeDraft",
+  description:
+    "A recipe drafted from a server, to review and save as a new recipe. Sealed secrets, host ports, domains, volume contents and IDs stay out: each secret becomes a variable every server sets. Plain values are copied as written, so review `copied` before saving: a saved recipe is readable wherever it is allowed.",
+});
+export type RecipeDraft = typeof RecipeDraft.Type;
 
 export const ProjectList = Schema.Struct({
   cursor: Cursor,

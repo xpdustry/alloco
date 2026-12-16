@@ -1,10 +1,12 @@
 import { FileMode, Ids } from "@alloco/contract";
+import { type Recipe, stepsOf } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -17,8 +19,8 @@ import { Host } from "#host/Host.ts";
 import * as RecipeRunner from "#recipe-core/RecipeRunner.ts";
 import * as Steps from "#recipe-core/Steps.ts";
 import { RecipeNotReady } from "#recipe-format/Errors.ts";
+import { madeUpSecret } from "#recipe-format/Generated.ts";
 import * as Parser from "#recipe-format/Parser.ts";
-import { type Recipe, stepsOf } from "#recipe-format/Schema.ts";
 import { SMALL_LIMITS } from "#worker/Specs.ts";
 import { WorkerRunner } from "#worker/WorkerRunner.ts";
 
@@ -92,7 +94,32 @@ const skippedFeatures = (recipe: Recipe, info: EngineInfo): ReadonlyArray<string
     ...(recipe.ports.length > 0
       ? ["published ports: test container stays on the default bridge"]
       : []),
+    ...Option.match(unwatchedCheck(recipe), {
+      onNone: () => [],
+      onSome: (type) => [`readiness: its ${type} check is not watched; the server need only run`],
+    }),
   ];
+};
+
+/** The readiness check this test does not watch: only console lines are read here. */
+const unwatchedCheck = (recipe: Recipe) => {
+  const readiness = recipe.readiness;
+  return "type" in readiness && readiness.type !== "console" && readiness.type !== "running"
+    ? Option.some(readiness.type)
+    : Option.none();
+};
+
+/** The given values, and a made-up secret for each variable that generates one and is not given. */
+const withMadeUp = (recipe: Recipe, sets: Readonly<Record<string, string>>) => {
+  const madeUp = Arr.filterMap(Object.entries(recipe.variables), ([name, variable]) =>
+    variable.generate !== undefined && (sets[name] ?? "") === ""
+      ? Result.succeed([name, madeUpSecret(variable.generate.length)] as const)
+      : Result.failVoid,
+  );
+  return {
+    values: { ...sets, ...Object.fromEntries(madeUp) },
+    names: Arr.map(madeUp, ([name]) => name),
+  };
 };
 
 const usesRuntimeImage = (recipe: Recipe) =>
@@ -216,7 +243,7 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
     }
     yield* say(
       Option.match(ready, {
-        onNone: () => "ready: running",
+        onNone: () => (Option.isSome(unwatchedCheck(recipe)) ? "running" : "ready: running"),
         onSome: (line) => `ready: ${line.text}`,
       }),
     );
@@ -300,9 +327,13 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
           RecipeUnreadable.make({ path: args.recipePath, detail: error.message }),
         ),
       );
-    const { recipe, hash } = yield* Effect.fromResult(Parser.parse(text));
+    const { recipe, hash } = yield* Effect.fromResult(Parser.parseNew(text));
     yield* say(`recipe ${recipe.slug} ${hash}`);
-    const values = yield* Effect.fromResult(Steps.resolveValues(recipe, args.sets, SECRET_VERSION));
+    const given = withMadeUp(recipe, args.sets);
+    for (const name of given.names) yield* say(`made up: ${name}`);
+    const values = yield* Effect.fromResult(
+      Steps.resolveValues(recipe, given.values, SECRET_VERSION),
+    );
     const info = yield* engine.info;
     for (const skipped of skippedFeatures(recipe, info)) yield* say(`skipped: ${skipped}`);
 

@@ -1,5 +1,6 @@
 import { FileMode, Ids, Ownership } from "@alloco/contract";
 import { TestRecipeVariables } from "@alloco/contract/pure";
+import { type Recipe, valueIssues } from "@alloco/contract/recipe-format";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, it, layer } from "@effect/vitest";
@@ -23,7 +24,6 @@ import type { ContainerId, EnvValue } from "#engine/Objects.ts";
 import * as FakeHost from "#host/FakeHost.ts";
 import { Host, layer as hostLayer } from "#host/Host.ts";
 import * as Parser from "#recipe-format/Parser.ts";
-import { type Recipe, valueIssues } from "#recipe-format/Schema.ts";
 import * as Specs from "#worker/Specs.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 import { WorkerRunner } from "#worker/WorkerRunner.ts";
@@ -130,7 +130,7 @@ const parsed = (text: string): Parser.ParsedRecipe => {
 };
 
 const issuesOf = (text: string): ReadonlyArray<string> => {
-  const result = Parser.parse(text);
+  const result = Parser.parseNew(text);
   return Result.isFailure(result) ? result.failure.issues : [];
 };
 
@@ -172,7 +172,9 @@ const plain = (value: EnvValue | undefined) =>
 describe("recipe-format/Parser", () => {
   it("parses game recipes and fills finite defaults", () => {
     assert.deepStrictEqual(paper.limits, { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 });
-    assert.deepStrictEqual(paper.ports, [{ name: "game", containerPort: 25565, protocol: "tcp" }]);
+    assert.deepStrictEqual(paper.ports, [
+      { name: "game", containerPort: 25565, protocol: "tcp", http: false },
+    ]);
     assert.deepStrictEqual(paper.lifecycle.backup, "stop");
     assert.strictEqual(paper.install.length, 2);
     assert.strictEqual(paper.variables["RCON_PASSWORD"]?.secret, true);
@@ -266,6 +268,90 @@ install:
     assert.isTrue(issuesOf("- just\n- a list\n").length > 0);
   });
 
+  it("finds a repeated key in any map, and says where", () => {
+    const result = Parser.parse(`
+slug: a
+name: a
+runtime: { image: x, user: { uid: 1000, gid: 1000 } }
+variables:
+  A: {}
+  B: {}
+  A: {}
+`);
+    assert.isTrue(Result.isFailure(result));
+    if (Result.isSuccess(result)) return;
+    assert.deepStrictEqual(result.failure.at, [
+      { path: ["variables"], message: "Map keys must be unique: A is repeated at line 8" },
+    ]);
+  });
+
+  const emptyPorts = (count: number) =>
+    `slug: a\nname: a\nruntime: { image: x, user: { uid: 1000, gid: 1000 } }\nports: [${Arr.join(
+      Arr.replicate("{}", count),
+      ",",
+    )}]\n`;
+
+  it("reports at most MAX_PROBLEMS problems, the last saying how many more there are", () => {
+    // Each empty port lacks its name and its container port.
+    const issues = issuesOf(emptyPorts(300));
+    assert.strictEqual(issues.length, Parser.MAX_PROBLEMS);
+    assert.strictEqual(issues.at(-1), `and ${600 - Parser.MAX_PROBLEMS + 1} more problems`);
+  });
+
+  it("refuses more than MAX_TOKENS tokens before reading them", () => {
+    assert.deepStrictEqual(issuesOf(emptyPorts(Parser.MAX_TOKENS)), [
+      `more than ${Parser.MAX_TOKENS} YAML tokens: shorten its lists or maps`,
+    ]);
+  });
+
+  it("refuses an alias in a new recipe, which repeats a long value for one token", () => {
+    const aliased =
+      "slug: &slug a\nname: *slug\nruntime: { image: x, user: { uid: 1000, gid: 1000 } }\n";
+    assert.isTrue(Result.isSuccess(Parser.parse(aliased)), "a saved revision may hold one");
+    assert.deepStrictEqual(issuesOf(aliased), [
+      "yaml: aliases (*name) are not supported: write the value out where it is used",
+    ]);
+  });
+
+  it("still reads a saved revision past the limits of a new one", () => {
+    const entries = Arr.join(
+      Arr.makeBy(100, (index) => `{ key: k${index}, value: v }`),
+      ", ",
+    );
+    const patches = Arr.makeBy(
+      12,
+      (index) => `  - { target: /data/${index}.ini, format: properties, entries: [${entries}] }`,
+    );
+    const saved = `slug: a
+name: A
+runtime: { image: x, user: { uid: 1000, gid: 1000 } }
+volumes: [{ name: data, target: /data }]
+keyPatches:
+${Arr.join(patches, "\n")}
+`;
+    assert.lengthOf(issuesOf(saved), 1);
+    const read = Parser.parse(saved);
+    assert.isTrue(
+      Result.isSuccess(read),
+      Result.isFailure(read) ? Arr.join(read.failure.issues, "; ") : "",
+    );
+  });
+
+  // A benchmark: `ALLOCO_BENCH=1` runs it. 12,000 problems compared pair by pair took 49 seconds
+  // and held the node meanwhile; one pass takes well under a second.
+  // oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the benchmark runs on request
+  it.skipIf(process.env["ALLOCO_BENCH"] !== "1")(
+    "checks thousands of problems in one pass, not one per pair",
+    () => {
+      // oxlint-disable-next-line alloco/no-wall-clock-in-tests -- a benchmark behind ALLOCO_BENCH
+      const started = performance.now();
+      const issues = issuesOf(emptyPorts(6000));
+      // oxlint-disable-next-line alloco/no-wall-clock-in-tests -- a benchmark behind ALLOCO_BENCH
+      assert.isBelow(performance.now() - started, 5000);
+      assert.strictEqual(issues.length, Parser.MAX_PROBLEMS);
+    },
+  );
+
   it("names every schema problem by path, unknown keys included", () => {
     const issues = issuesOf(`
 slug: Paper
@@ -349,16 +435,16 @@ install:
   - github_release: { repo: a/b, assetPattern: x, dest: /a }
 `);
     assert.deepStrictEqual(issues, [
-      "volumes: a is declared twice",
-      "volumes: two volumes mount at /a",
-      "ports: game is declared twice",
-      "ports: 1/tcp is declared twice",
-      "lifecycle: save and stop commands need runtime.console: true",
+      "volumes[1].name: a is declared twice",
+      "volumes[1].target: two volumes mount at /a",
+      "ports[1].name: game is declared twice",
+      "ports[1].containerPort: 1/tcp is declared twice",
+      "lifecycle.stop: stop commands need runtime.console: true",
       "install[0].steamcmd.installDir: must be inside a declared volume",
       "install[0].steamcmd.login.username: names no declared variable",
       "install[0].steamcmd.login.password: must name a secret variable",
       "install[1].github_release.dest: a downloaded file cannot replace a volume",
-      "variables.NEEDED: a required variable takes no default",
+      "variables.NEEDED.default: a required variable takes no default",
     ]);
   });
 });
@@ -429,20 +515,20 @@ describe("recipe-format typed variables", () => {
 `),
       ),
       [
-        "variables.A: min and max are for integer variables, not string",
-        "variables.B: min 5 is above max 4",
-        "variables.C: options are for choice variables, not boolean",
-        "variables.D: a choice variable lists its options",
-        "variables.E: an option cannot be empty",
-        "variables.E: option a is listed twice",
-        "variables.G: only string variables can be secret",
-        "variables.H: default must be true or false",
-        "variables.I: default must be at most 3",
-        "variables.J: default must be a whole number, such as 7 or -3",
-        "variables.K: default must be one of: a, b",
-        "variables.N: default cannot be empty for a typed variable; leave it out instead",
-        "variables.O: default cannot be empty for a typed variable; leave it out instead",
-        "variables.P: default cannot be empty for a typed variable; leave it out instead",
+        "variables.A.min: min and max are for integer variables, not string",
+        "variables.B.min: min 5 is above max 4",
+        "variables.C.options: options are for choice variables, not boolean",
+        "variables.D.type: a choice variable lists its options",
+        "variables.E.options: an option cannot be empty",
+        "variables.E.options: option a is listed twice",
+        "variables.G.secret: only string variables can be secret",
+        "variables.H.default: default must be true or false",
+        "variables.I.default: default must be at most 3",
+        "variables.J.default: default must be a whole number, such as 7 or -3",
+        "variables.K.default: default must be one of: a, b",
+        "variables.N.default: default cannot be empty for a typed variable; leave it out instead",
+        "variables.O.default: default cannot be empty for a typed variable; leave it out instead",
+        "variables.P.default: default cannot be empty for a typed variable; leave it out instead",
       ],
     );
   });
@@ -490,6 +576,11 @@ describe("recipe-format typed variables", () => {
 
 describe("recipe-core/Steps", () => {
   it("resolves values: defaults, required, unknown, and secrets redacted", () => {
+    const inherited = Steps.resolveValues(paper, { toString: "x" }, "v1");
+    assert.deepStrictEqual(Result.isFailure(inherited) ? inherited.failure.issues : [], [
+      "toString is not a variable of paper",
+      "RCON_PASSWORD is required",
+    ]);
     const missing = Steps.resolveValues(paper, { NOPE: "x" }, "v1");
     assert.isTrue(Result.isFailure(missing));
     if (Result.isFailure(missing)) {
@@ -631,6 +722,23 @@ describe("recipe-core/Steps", () => {
       volumes: [],
     });
     assert.isTrue(Result.isFailure(unmapped));
+  });
+
+  it("stops the runtime container with the recipe's signal, and leaves the image's otherwise", () => {
+    const asked = (recipe: Recipe) =>
+      Steps.runtimeSpec(recipe, {
+        name: "alloco.test.unit",
+        image: RUNTIME,
+        volumes: inputsFor(paper, { RCON_PASSWORD: "pw" }).volumes,
+        values: values(paper, { RCON_PASSWORD: "pw" }),
+        network: { mode: "bridge", network: "bridge" },
+      });
+    const signalled = asked({ ...paper, runtime: { ...paper.runtime, stopSignal: "SIGINT" } });
+    if (Result.isFailure(signalled)) return assert.fail("a spec");
+    assert.strictEqual(signalled.success.stopSignal, "SIGINT");
+    const plain = asked(paper);
+    if (Result.isFailure(plain)) return assert.fail("a spec");
+    assert.isUndefined(plain.success.stopSignal);
   });
 });
 

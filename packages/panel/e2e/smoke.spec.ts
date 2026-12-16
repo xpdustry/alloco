@@ -1684,7 +1684,9 @@ test(
       await expect(next).toBeEnabled();
       await next.click();
       await expect(page.getByText("Step 3 of 3")).toBeVisible();
-      await expect(page.getByText(/^25565\/tcp, public port 4500\d$/u)).toBeVisible();
+      await expect(
+        page.getByText(/^25565\/tcp, public: open to the internet on port 4500\d$/u),
+      ).toBeVisible();
       await expect(
         page.getByRole("button", { name: "Customize resources & network" }),
       ).toBeVisible();

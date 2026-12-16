@@ -1,11 +1,11 @@
 import { Ids } from "@alloco/contract";
+import { stepsOf, type Phase, type Recipe } from "@alloco/contract/recipe-format";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import { recipeAt } from "#catalog/RecipeRevisions.ts";
-import { stepsOf, type Phase, type Recipe } from "#recipe-format/Schema.ts";
 import * as Rows from "#store/Rows.ts";
 
 const RevisionRow = Schema.Struct({ recipe_revision_id: Schema.NullOr(Ids.RecipeRevisionId) });

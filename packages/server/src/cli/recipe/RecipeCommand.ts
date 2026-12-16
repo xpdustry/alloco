@@ -8,7 +8,8 @@ import * as Str from "effect/String";
 
 import { EXIT, type RecipeTestArgs } from "./Runner.ts";
 
-const SET = /^(?<key>[A-Z_][A-Z0-9_]*)=(?<value>.*)$/su;
+// Names as recipes and servers take them (`Catalog.VariableKey`).
+const SET = /^(?<key>[A-Za-z_][A-Za-z0-9_]{0,127})=(?<value>.*)$/su;
 
 const invalid = (message: string) => CliError.ValidationError.make({ message });
 

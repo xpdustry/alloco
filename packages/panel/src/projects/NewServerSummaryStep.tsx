@@ -74,7 +74,7 @@ export function SummaryStep({
   });
   return (
     <div className="flex flex-col gap-4">
-      <PortReach ports={ports} draft={draft} change={change} />
+      <PortReach ports={ports} facts={facts} draft={draft} change={change} />
       <div className="grid items-start gap-5 @4xl/form:grid-cols-3 @4xl/form:gap-8">
         <dl className="min-w-0 divide-y @4xl/form:col-span-2">
           {rows.map((row) => (

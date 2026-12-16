@@ -425,6 +425,53 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
       }),
   );
 
+  it.effect(
+    "marks as built-in only a recipe still holding the one shipped YAML it was seeded with",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 12);
+        const paper = "sha256:850bfb6f636f2c976d0b69d64b3c1b2e99b26d798492ca5abb8b49e15f518aa6";
+        const mindustry = "sha256:9a73b643a249fd2b42e5ebef994ca7eb0f55123790bd48973cc87de2df95e0c9";
+        const recipe = (n: number, slug: string, deleted: number | null) =>
+          `INSERT INTO recipe (id, slug, name, created_at, updated_at, deleted_at)
+         VALUES ('rcp_0000000000000000000000000${n}', '${slug}', '${slug}', 1, 1, ${deleted ?? "NULL"})`;
+        const revision = (n: number, recipe: number, number: number, hash: string) =>
+          `INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
+         VALUES ('rcv_0000000000000000000000000${n}', 'rcp_0000000000000000000000000${recipe}',
+           ${number}, 'slug: x', '${hash}', 1)`;
+        withFile(file, (db) => {
+          for (const statement of [
+            // Seeded and never edited.
+            recipe(1, "paper", null),
+            revision(1, 1, 1, paper),
+            // Seeded, then edited.
+            recipe(2, "mindustry", null),
+            revision(2, 2, 1, mindustry),
+            revision(3, 2, 2, "sha256:edited"),
+            // Seeded, then deleted.
+            recipe(3, "paper", 2),
+            revision(4, 3, 1, paper),
+            // Another recipe holding a shipped YAML under its own slug.
+            recipe(4, "velocity", null),
+            revision(5, 4, 1, paper),
+          ]) {
+            db.exec(statement);
+          }
+        });
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        assert.deepStrictEqual(rowsOf(file, "SELECT slug, builtin_hash FROM recipe ORDER BY id"), [
+          { slug: "paper", builtin_hash: paper },
+          { slug: "mindustry", builtin_hash: null },
+          { slug: "paper", builtin_hash: null },
+          { slug: "velocity", builtin_hash: null },
+        ]);
+      }),
+  );
+
   it.effect("keeps migrated approvals within 64 entries of at most 253 characters", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;

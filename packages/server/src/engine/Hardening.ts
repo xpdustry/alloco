@@ -100,6 +100,7 @@ export interface CreateBody {
   readonly Entrypoint?: ReadonlyArray<string>;
   readonly Cmd?: ReadonlyArray<string>;
   readonly WorkingDir?: string;
+  readonly StopSignal?: string;
   readonly ExposedPorts?: Readonly<Record<string, Readonly<Record<string, never>>>>;
   readonly OpenStdin: boolean;
   readonly StdinOnce: false;
@@ -311,10 +312,11 @@ const sysctlsOf = (network: NetworkAttachment): Pick<HostConfigBody, "Sysctls"> 
 
 const processOf = (
   spec: ContainerCreateSpec,
-): Pick<CreateBody, "Entrypoint" | "Cmd" | "WorkingDir"> => ({
+): Pick<CreateBody, "Entrypoint" | "Cmd" | "WorkingDir" | "StopSignal"> => ({
   ...(spec.entrypoint === undefined ? {} : { Entrypoint: spec.entrypoint }),
   ...(spec.cmd === undefined ? {} : { Cmd: spec.cmd }),
   ...(spec.workingDir === undefined ? {} : { WorkingDir: spec.workingDir }),
+  ...(spec.stopSignal === undefined ? {} : { StopSignal: spec.stopSignal }),
 });
 
 const hostConfigOf = (spec: ContainerCreateSpec, node: NodeContext): HostConfigBody => {

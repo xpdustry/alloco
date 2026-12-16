@@ -48,7 +48,7 @@ import {
   createOf,
   EMPTY,
   isModified,
-  kindOf,
+  fromRecipe,
   newServerDrafts,
   reachableStep,
   stepProblem,
@@ -80,7 +80,7 @@ type Recipe = Schemas["Recipe"];
 const DEFAULT_RECIPE_OWNER: Owner = { uid: DEFAULT_OWNER, gid: DEFAULT_OWNER };
 
 const ownerFor = (draft: Draft, recipe: Recipe | undefined): Owner | null => {
-  if (kindOf(draft) === "app") return userOf(draft);
+  if (!fromRecipe(draft)) return userOf(draft);
   if (recipe === undefined) return DEFAULT_RECIPE_OWNER;
   return recipeOwnerOf(recipe.latestRevision.yaml) ?? DEFAULT_RECIPE_OWNER;
 };
@@ -439,6 +439,7 @@ const useWizard = (org: string, project: string, custom: Capability) => {
     ranges: listOf(ports.ranges),
     claims: ports.claims,
     recipeVariables: listOf(facts?.variables),
+    ...(facts === undefined ? {} : { recipeKind: facts.kind }),
     recipesOnly: !custom.allowed,
     offered: dataOf(catalog.recipesRead)?.map((each) => each.latestRevision.id),
     deployable: drafted.deployable,
@@ -559,6 +560,7 @@ function StepBody({
         patch={(next) => change((previous) => ({ ...previous, ...next }))}
         usage={usage}
         recipeVariables={listOf(facts?.variables)}
+        recipeKind={facts?.kind}
         build={build}
         onCustomize={onCustomize}
       />

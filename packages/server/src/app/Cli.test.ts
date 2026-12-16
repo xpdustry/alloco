@@ -618,6 +618,40 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         }).pipe(Effect.scoped),
       );
 
+      it.effect("checks recipe YAML without saving it, and drafts a recipe from a server", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const fs = yield* FileSystem.FileSystem;
+          const { paper } = yield* signedIn(env);
+          const file = `${env["HOME"]}/recipe.yaml`;
+          const yaml = [
+            "slug: db",
+            "name: Database",
+            "kind: app",
+            "runtime: { image: postgres:18, user: { uid: 999, gid: 999 } }",
+            "readiness: { type: tcp, port: 5432 }",
+            "",
+          ].join("\n");
+          yield* fs.writeFileString(file, yaml);
+          const fine = yield* expect(0, ["recipe", "check", file], env);
+          assert.strictEqual(fine.out.trim(), "ok");
+          yield* fs.writeFileString(file, yaml.replace("port: 5432", "port: 0"));
+          const refused = yield* expect(2, ["recipe", "check", file], env);
+          assert.include(refused.out, "readiness.port: Expected a value between 1 and 65535");
+          assert.include(refused.err, "the node would refuse this recipe");
+          const listed = yield* expect(0, ["recipe", "list"], env);
+          assert.notInclude(listed.out, "Database", "a check saves nothing");
+
+          const draft = yield* expect(0, ["unit", "recipe-draft", paper], env);
+          assert.match(draft.out, /^slug: paper$/mu);
+          assert.match(draft.out, /^# left out: Its recipe's install steps/mu);
+          assert.match(draft.out, /^# copied as written, review it: The command\.$/mu);
+          yield* expect(0, ["unit", "edit", paper, "--memory", "12M"], env);
+          const small = yield* expect(0, ["unit", "recipe-draft", paper], env);
+          assert.match(small.out, /^# to fix before saving: limits\.memoryMiB: Expected a value/mu);
+        }).pipe(Effect.scoped),
+      );
+
       it.effect("keeps the offline recipe test under the same root and exit codes", () =>
         Effect.gen(function* () {
           const env = yield* environment();

@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./pure": "./src/pure/index.ts"
+    "./pure": "./src/pure/index.ts",
+    "./recipe-format": "./src/RecipeFormat.ts"
   },
   "scripts": {
     "gen:api": "node src/exportOpenApi.ts openapi.json",

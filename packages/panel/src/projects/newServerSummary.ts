@@ -4,7 +4,7 @@ import type { Schemas } from "../api/client.ts";
 import type { BudgetDelta } from "../org/budgetPreview.ts";
 import { capabilitiesIn } from "../units/processText.ts";
 import { presetOf } from "./AppPresets.ts";
-import { kindOf, quick, newVolumeNames, type Draft } from "./newServerDraft.ts";
+import { fromRecipe, quick, newVolumeNames, type Draft } from "./newServerDraft.ts";
 import { exposureOf, protocolsOf, type PortDraft } from "./portDraft.ts";
 import type { RecipeVariable } from "./recipeFacts.ts";
 
@@ -54,7 +54,7 @@ const portText = (port: PortDraft) => {
   const reach = {
     private: "private",
     http: "domains over HTTP",
-    public: `public port ${port.host.trim()}`,
+    public: `public: open to the internet on port ${port.host.trim()}`,
   }[exposureOf(port)];
   return `${port.container.trim()}/${protocols}, ${reach}`;
 };
@@ -84,7 +84,7 @@ const processRows = (
   draft: Draft,
   variables: ReadonlyArray<RecipeVariable>,
 ): ReadonlyArray<SummaryRow> =>
-  kindOf(draft) === "game"
+  fromRecipe(draft)
     ? variables.flatMap((variable) =>
         optionalRow(
           variable.key,
@@ -139,7 +139,7 @@ export const summaryOf = (draft: Draft, known: SummaryNames): ReadonlyArray<Summ
     label: "Ports",
     value: listOr(
       draft.ports.map(portText),
-      kindOf(draft) === "game" ? "Recipe defaults (private)" : "None",
+      fromRecipe(draft) ? "Recipe defaults (private)" : "None",
     ),
   },
   ...optionalRow(

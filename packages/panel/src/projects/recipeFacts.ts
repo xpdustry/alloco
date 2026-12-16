@@ -9,9 +9,12 @@ export interface RecipeVariable extends RecipeVariables.Typed {
   /** In `VariableValue` escaping, like the values the panel sends. */
   readonly defaultValue: string | null;
   readonly secret: boolean;
+  /** Left empty, the node makes up a secret for each new server. */
+  readonly generated: boolean;
 }
 
 export interface RecipeFacts {
+  readonly kind: "app" | "game";
   readonly variables: ReadonlyArray<RecipeVariable>;
   readonly volumes: ReadonlyArray<{
     readonly name: string;
@@ -22,6 +25,7 @@ export interface RecipeFacts {
     readonly name: string | null;
     readonly containerPort: number;
     readonly protocol: string;
+    readonly http: boolean;
   }>;
   readonly limits: {
     readonly cpuMillis: number | null;
@@ -34,7 +38,7 @@ export interface RecipeFacts {
 
 const DEFAULT_VOLUME_GIB = 10;
 
-/** Matches the node's YAML alias limit (`recipe-format/Parser.ts`). */
+/** Matches what the node reads of a saved revision (`recipe-format/Parser.ts`). */
 const MAX_ALIASES = 100;
 
 type Fields = Readonly<Record<string, unknown>>;
@@ -78,6 +82,7 @@ const variablesOf = (root: Fields): ReadonlyArray<RecipeVariable> =>
       defaultValue: textOf(fields["default"]),
       required: fields["required"] === true,
       secret: fields["secret"] === true,
+      generated: intOf(fieldsOf(fields["generate"])["length"]) !== null,
       type: typeOf(fields["type"]),
       min: intOf(fields["min"]) ?? undefined,
       max: intOf(fields["max"]) ?? undefined,
@@ -104,7 +109,7 @@ const TYPE_WORDS: Readonly<Record<RecipeVariables.Type, string>> = {
 
 /** What the recipe expects: its type and bounds, and its description unless a checkbox shows it. */
 export const recipeHintOf = (variable: RecipeVariable) => ({
-  type: `${TYPE_WORDS[variable.type]}${boundsOf(variable)}`,
+  type: variable.generated ? "Recipe secret" : `${TYPE_WORDS[variable.type]}${boundsOf(variable)}`,
   description:
     variable.type === "boolean" || variable.description === "" ? null : variable.description,
 });
@@ -120,6 +125,7 @@ const factsOf = (root: Fields): RecipeFacts => {
   const limits = fieldsOf(root["limits"]);
   const processes = intOf(limits["pidsLimit"]);
   return {
+    kind: root["kind"] === "app" ? "app" : "game",
     variables: variablesOf(root),
     volumes: listOf(root["volumes"]).flatMap((volume) => {
       const name = textOf(volume["name"]);
@@ -137,6 +143,7 @@ const factsOf = (root: Fields): RecipeFacts => {
               name: textOf(port["name"]),
               containerPort,
               protocol: textOf(port["protocol"]) ?? "tcp",
+              http: port["http"] === true,
             },
           ];
     }),

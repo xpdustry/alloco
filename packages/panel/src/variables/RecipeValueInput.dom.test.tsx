@@ -11,6 +11,7 @@ const FLAG: RecipeVariable = {
   defaultValue: null,
   required: true,
   secret: false,
+  generated: false,
   type: "boolean",
 };
 

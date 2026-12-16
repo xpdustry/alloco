@@ -282,6 +282,8 @@ interface ContainerCreateBase {
   readonly entrypoint?: ReadonlyArray<string>;
   readonly cmd?: ReadonlyArray<string>;
   readonly workingDir?: string;
+  /** Sent to stop the container; the image's `STOPSIGNAL` without one. */
+  readonly stopSignal?: string;
   readonly env?: Readonly<Record<string, EnvValue>>;
   readonly resources: LiveResourceUpdate;
   readonly tmpfs?: ReadonlyArray<TmpfsMount>;

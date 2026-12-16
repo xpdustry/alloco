@@ -1,0 +1,1421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/Recipe",
+  "$defs": {
+    "Name": {
+      "type": "string",
+      "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "ShareGroup": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "$ref": "#/$defs/Name"
+        },
+        "gid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "name",
+        "gid"
+      ],
+      "additionalProperties": false
+    },
+    "TmpfsPath": {
+      "type": "string",
+      "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)$",
+      "maxLength": 4096
+    },
+    "TmpfsModeOctal": {
+      "type": "string",
+      "pattern": "^[01][0-7]{3}$",
+      "default": "1777"
+    },
+    "PatchFormat": {
+      "type": "string",
+      "enum": [
+        "properties",
+        "ini",
+        "yaml",
+        "json"
+      ],
+      "title": "Format"
+    },
+    "PatchScalar": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        }
+      ],
+      "title": "Value"
+    },
+    "Port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "UnitReadiness": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "running"
+              ]
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "tcp"
+              ]
+            },
+            "port": {
+              "$ref": "#/$defs/Port"
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            },
+            "probeTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            }
+          },
+          "required": [
+            "type",
+            "port"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "http"
+              ]
+            },
+            "port": {
+              "$ref": "#/$defs/Port"
+            },
+            "path": {
+              "type": "string",
+              "pattern": "^\\/[\\x21-\\x7e]*$",
+              "maxLength": 2048
+            },
+            "expectedStatus": {
+              "type": "integer",
+              "minimum": 200,
+              "maximum": 599,
+              "description": "A final status, 200 to 599. The check reads only the final response, never an interim 1xx, and follows no redirect."
+            },
+            "intervalSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 60
+            },
+            "probeTimeoutSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 30
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            }
+          },
+          "required": [
+            "type",
+            "port",
+            "path"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "docker"
+              ]
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "enum": [
+                "console"
+              ]
+            },
+            "doneLine": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "timeoutSeconds": {
+              "type": "integer",
+              "minimum": 5,
+              "maximum": 3600
+            }
+          },
+          "required": [
+            "type",
+            "doneLine"
+          ],
+          "additionalProperties": false
+        }
+      ],
+      "description": "When a run counts as ready, which is what servers that start after this one wait for. `running`: as soon as its container runs. `tcp`: once `port` accepts a connection on the server's own address. `http`: once a GET of `path` on `port` answers `expectedStatus`, or any 2xx or 3xx without one. `docker`: once the image's `HEALTHCHECK` reports healthy. `console`: once a line of its output holds `doneLine`. A check is tried every `intervalSeconds` (default 2) and given `probeTimeoutSeconds` (default 2) to answer. `timeoutSeconds` after the start got its turn, alloco stops waiting: the servers after it start anyway and an alert says so, while the run is still checked, less often, and is ready if it passes. Left out, the node's start settings decide. Readiness is decided once per run and is not a health check: a run that passed stays ready until it ends and is not checked again, so a check that would fail later neither stops the server nor holds back one that starts after it. Each new run starts unready."
+    },
+    "RelativePath": {
+      "type": "string",
+      "pattern": "^(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*$",
+      "maxLength": 4096,
+      "title": "Path"
+    },
+    "Recipe": {
+      "type": "object",
+      "properties": {
+        "slug": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "title": "Slug",
+          "description": "The recipe's short name in URLs."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "title": "Name"
+        },
+        "description": {
+          "type": "string",
+          "title": "Description"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "app",
+            "game"
+          ],
+          "title": "Kind",
+          "description": "`game` servers stop for a backup so they save first, and their volumes start empty. `app` servers, such as databases, pause for a backup, and a volume the image declares starts with the image's files. A server keeps its kind for good: moving it to a revision of the other kind is refused.",
+          "default": "game"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "architectures": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": [
+              "amd64",
+              "arm64"
+            ]
+          },
+          "minItems": 1,
+          "title": "Architectures",
+          "description": "The node architectures the recipe runs on. Left out, any."
+        },
+        "runtime": {
+          "type": "object",
+          "properties": {
+            "image": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4096,
+              "title": "Image",
+              "description": "The container image the server runs, such as postgres:18. Pin a major version."
+            },
+            "user": {
+              "type": "object",
+              "properties": {
+                "uid": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                },
+                "gid": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 2147483647
+                }
+              },
+              "required": [
+                "uid",
+                "gid"
+              ],
+              "additionalProperties": false,
+              "title": "User",
+              "description": "Who the server and its install steps run as. Its volumes belong to this user."
+            },
+            "cmd": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Command",
+              "description": "Left out, the image's own command runs."
+            },
+            "workingDir": {
+              "type": "string",
+              "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+              "maxLength": 4096,
+              "title": "Working directory",
+              "description": "Left out, the image's own working directory."
+            },
+            "entrypoint": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "title": "Entrypoint",
+              "description": "Left out, the image's own entrypoint."
+            },
+            "console": {
+              "type": "boolean",
+              "title": "Console",
+              "description": "Keep standard input open so people can type commands.",
+              "default": false
+            },
+            "stopGraceSeconds": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 600,
+              "title": "Stop grace",
+              "description": "Seconds the server gets to stop before it is killed. Left out, 10."
+            },
+            "stopSignal": {
+              "type": "string",
+              "enum": [
+                "SIGTERM",
+                "SIGINT",
+                "SIGQUIT",
+                "SIGHUP",
+                "SIGUSR1",
+                "SIGUSR2"
+              ],
+              "title": "Stop signal",
+              "description": "The signal that asks the server to stop. Left out, the image's own."
+            }
+          },
+          "required": [
+            "image",
+            "user"
+          ],
+          "additionalProperties": false
+        },
+        "limits": {
+          "type": "object",
+          "properties": {
+            "cpuMillis": {
+              "type": "integer",
+              "minimum": 10,
+              "maximum": 1024000,
+              "title": "CPU",
+              "description": "Thousandths of a CPU core.",
+              "default": 1000
+            },
+            "memoryMiB": {
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 4194304,
+              "title": "Memory",
+              "description": "In MiB.",
+              "default": 1024
+            },
+            "pidsLimit": {
+              "type": "integer",
+              "minimum": 16,
+              "maximum": 65536,
+              "title": "Processes",
+              "default": 512
+            }
+          },
+          "additionalProperties": false
+        },
+        "ports": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                "title": "Name"
+              },
+              "containerPort": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535,
+                "title": "Container port"
+              },
+              "protocol": {
+                "type": "string",
+                "enum": [
+                  "tcp",
+                  "udp"
+                ],
+                "title": "Protocol",
+                "default": "tcp"
+              },
+              "http": {
+                "type": "boolean",
+                "title": "HTTP",
+                "description": "The port speaks HTTP, so a domain can route to it.",
+                "default": false
+              }
+            },
+            "required": [
+              "name",
+              "containerPort"
+            ],
+            "additionalProperties": false
+          },
+          "title": "Ports"
+        },
+        "volumes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                "title": "Name"
+              },
+              "target": {
+                "type": "string",
+                "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                "maxLength": 4096,
+                "title": "Mount path"
+              },
+              "shareGroup": {
+                "$ref": "#/$defs/ShareGroup"
+              },
+              "sizeGiB": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4096,
+                "title": "Size",
+                "description": "The size offered when a server is created, in GiB."
+              }
+            },
+            "required": [
+              "name",
+              "target"
+            ],
+            "additionalProperties": false
+          },
+          "title": "Volumes",
+          "description": "Where the server keeps its data."
+        },
+        "tmpfs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "$ref": "#/$defs/TmpfsPath"
+              },
+              "sizeMiB": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65536,
+                "default": 64
+              },
+              "mode": {
+                "$ref": "#/$defs/TmpfsModeOctal"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          },
+          "title": "In-memory directories",
+          "description": "Writable directories on a read-only image, emptied at each start.",
+          "maxItems": 16
+        },
+        "variables": {
+          "type": "object",
+          "patternProperties": {
+            "^[A-Za-z_][A-Za-z0-9_]{0,127}$": {
+              "type": "object",
+              "properties": {
+                "description": {
+                  "type": "string",
+                  "title": "Help"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "string",
+                    "boolean",
+                    "integer",
+                    "choice"
+                  ],
+                  "title": "Type",
+                  "default": "string"
+                },
+                "default": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "maxLength": 65536
+                    }
+                  ],
+                  "title": "Default",
+                  "description": "Set on each new server that gives no value. Write $${{ for a literal ${{."
+                },
+                "required": {
+                  "type": "boolean",
+                  "title": "Required",
+                  "default": false
+                },
+                "secret": {
+                  "type": "boolean",
+                  "title": "Secret",
+                  "description": "Stored encrypted and hidden. A secret has no default.",
+                  "default": false
+                },
+                "min": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991,
+                  "title": "Minimum"
+                },
+                "max": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991,
+                  "title": "Maximum"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "maxLength": 65536
+                  },
+                  "minItems": 1,
+                  "maxItems": 256,
+                  "title": "Options"
+                },
+                "generate": {
+                  "type": "object",
+                  "properties": {
+                    "length": {
+                      "type": "integer",
+                      "minimum": 16,
+                      "maximum": 256,
+                      "title": "Length",
+                      "description": "In letters and digits."
+                    }
+                  },
+                  "required": [
+                    "length"
+                  ],
+                  "additionalProperties": false,
+                  "title": "Generate",
+                  "description": "Make up this secret for each server: when it is created, or moves to a revision that adds it. A value given then, or one its project sets, is kept instead."
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false,
+          "title": "Variables",
+          "description": "What each server sets, by name: given to the server and its steps as environment variables, and to templated files as {{NAME}}."
+        },
+        "managedFiles": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                "maxLength": 4096,
+                "title": "Path"
+              },
+              "content": {
+                "type": "string",
+                "title": "Content"
+              },
+              "executable": {
+                "type": "boolean",
+                "title": "Executable"
+              },
+              "templated": {
+                "type": "boolean",
+                "title": "Templated",
+                "description": "Replace {{NAME}} with the server's variable NAME when the file is written."
+              }
+            },
+            "required": [
+              "target",
+              "content"
+            ],
+            "additionalProperties": false,
+            "title": "Managed file",
+            "description": "A file alloco writes before each start, replacing what is there."
+          },
+          "title": "Managed files"
+        },
+        "keyPatches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target": {
+                "type": "string",
+                "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                "maxLength": 4096,
+                "title": "File",
+                "description": "A file inside a declared volume."
+              },
+              "format": {
+                "$ref": "#/$defs/PatchFormat"
+              },
+              "entries": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "key": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096,
+                      "title": "Key"
+                    },
+                    "value": {
+                      "$ref": "#/$defs/PatchScalar"
+                    }
+                  },
+                  "required": [
+                    "key",
+                    "value"
+                  ],
+                  "additionalProperties": false
+                },
+                "maxItems": 256,
+                "title": "Entries",
+                "description": "Set before each start; other keys are kept."
+              }
+            },
+            "required": [
+              "target",
+              "format",
+              "entries"
+            ],
+            "additionalProperties": false,
+            "title": "Key patch",
+            "description": "Keys alloco sets in a configuration file the server also writes."
+          },
+          "title": "Key patches"
+        },
+        "readiness": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UnitReadiness"
+            },
+            {
+              "type": "object",
+              "properties": {
+                "doneLine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 21600000
+                }
+              },
+              "additionalProperties": false,
+              "title": "Console line (first format)",
+              "description": "Still read. Write `{ type: console, doneLine: ... }` instead.",
+              "deprecated": true
+            }
+          ],
+          "title": "Readiness",
+          "description": "When a run counts as ready, as a server's own check: `{ type: tcp, port: 5432 }`, `{ type: http, port: 3000, path: / }`, `{ type: docker }`, `{ type: console, doneLine: ... }` or `{ type: running }`. Left out, as soon as it runs."
+        },
+        "lifecycle": {
+          "type": "object",
+          "properties": {
+            "save": {
+              "type": "object",
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "title": "Command",
+                  "description": "Typed into the console."
+                },
+                "doneLine": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 512,
+                  "title": "Done line",
+                  "description": "Text in the output line that says the save finished."
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 21600000,
+                  "title": "Timeout",
+                  "description": "In milliseconds.",
+                  "default": 60000
+                }
+              },
+              "required": [
+                "command",
+                "doneLine"
+              ],
+              "additionalProperties": false,
+              "title": "Save",
+              "description": "How to ask the server to save, before a backup stops it."
+            },
+            "stop": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "title": "Stop commands",
+              "description": "Typed into the console in order before the server is stopped."
+            }
+          },
+          "additionalProperties": false,
+          "title": "Lifecycle",
+          "description": "Console commands for saving and stopping. Both need runtime.console: true."
+        },
+        "wipe": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "volume": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+                "title": "Volume"
+              },
+              "path": {
+                "$ref": "#/$defs/RelativePath"
+              }
+            },
+            "required": [
+              "volume",
+              "path"
+            ],
+            "additionalProperties": false
+          },
+          "title": "Wiped on reinstall",
+          "description": "Paths removed before a reinstall; the rest of each volume stays."
+        },
+        "install": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "shell": {
+                    "type": "object",
+                    "properties": {
+                      "image": {
+                        "type": "string",
+                        "enum": [
+                          "installer",
+                          "runtime"
+                        ],
+                        "title": "Image",
+                        "description": "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+                        "default": "installer"
+                      },
+                      "script": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 65536,
+                        "title": "Script",
+                        "description": "Run by sh in the first volume, with the variables in its environment."
+                      }
+                    },
+                    "required": [
+                      "script"
+                    ],
+                    "additionalProperties": false,
+                    "title": "Shell"
+                  }
+                },
+                "required": [
+                  "shell"
+                ],
+                "additionalProperties": false,
+                "title": "Shell step"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "steamcmd": {
+                    "type": "object",
+                    "properties": {
+                      "appId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "title": "App ID",
+                        "description": "The dedicated server's Steam app."
+                      },
+                      "beta": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "title": "Beta branch"
+                      },
+                      "validate": {
+                        "type": "boolean",
+                        "title": "Validate",
+                        "description": "Check every installed file against Steam.",
+                        "default": false
+                      },
+                      "installDir": {
+                        "type": "string",
+                        "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                        "maxLength": 4096,
+                        "title": "Install directory",
+                        "description": "Inside a declared volume."
+                      },
+                      "login": {
+                        "type": "object",
+                        "properties": {
+                          "username": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                            "title": "Username variable"
+                          },
+                          "password": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                            "title": "Password variable",
+                            "description": "Names a secret variable."
+                          }
+                        },
+                        "required": [
+                          "username",
+                          "password"
+                        ],
+                        "additionalProperties": false,
+                        "title": "Steam login",
+                        "description": "The variables holding a Steam account. Left out, an anonymous login."
+                      }
+                    },
+                    "required": [
+                      "appId",
+                      "installDir"
+                    ],
+                    "additionalProperties": false,
+                    "title": "SteamCMD"
+                  }
+                },
+                "required": [
+                  "steamcmd"
+                ],
+                "additionalProperties": false,
+                "title": "SteamCMD step"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "github_release": {
+                    "type": "object",
+                    "properties": {
+                      "repo": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$",
+                        "title": "Repository",
+                        "description": "owner/name on GitHub."
+                      },
+                      "tag": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "title": "Tag",
+                        "description": "Left out, the latest release."
+                      },
+                      "assetPattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "title": "Asset pattern",
+                        "description": "A jq regex matched against the release's file names; the first match is taken."
+                      },
+                      "dest": {
+                        "type": "string",
+                        "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                        "maxLength": 4096,
+                        "title": "Destination",
+                        "description": "Inside a declared volume."
+                      },
+                      "extract": {
+                        "type": "boolean",
+                        "title": "Extract",
+                        "description": "Unpack the archive into the destination.",
+                        "default": false
+                      }
+                    },
+                    "required": [
+                      "repo",
+                      "assetPattern",
+                      "dest"
+                    ],
+                    "additionalProperties": false,
+                    "title": "GitHub release"
+                  }
+                },
+                "required": [
+                  "github_release"
+                ],
+                "additionalProperties": false,
+                "title": "GitHub release step"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "title": "Install steps",
+          "description": "Run on the server's volumes before its first start."
+        },
+        "update": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "shell": {
+                    "type": "object",
+                    "properties": {
+                      "image": {
+                        "type": "string",
+                        "enum": [
+                          "installer",
+                          "runtime"
+                        ],
+                        "title": "Image",
+                        "description": "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+                        "default": "installer"
+                      },
+                      "script": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 65536,
+                        "title": "Script",
+                        "description": "Run by sh in the first volume, with the variables in its environment."
+                      }
+                    },
+                    "required": [
+                      "script"
+                    ],
+                    "additionalProperties": false,
+                    "title": "Shell"
+                  }
+                },
+                "required": [
+                  "shell"
+                ],
+                "additionalProperties": false,
+                "title": "Shell step"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "steamcmd": {
+                    "type": "object",
+                    "properties": {
+                      "appId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "title": "App ID",
+                        "description": "The dedicated server's Steam app."
+                      },
+                      "beta": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "title": "Beta branch"
+                      },
+                      "validate": {
+                        "type": "boolean",
+                        "title": "Validate",
+                        "description": "Check every installed file against Steam.",
+                        "default": false
+                      },
+                      "installDir": {
+                        "type": "string",
+                        "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                        "maxLength": 4096,
+                        "title": "Install directory",
+                        "description": "Inside a declared volume."
+                      },
+                      "login": {
+                        "type": "object",
+                        "properties": {
+                          "username": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                            "title": "Username variable"
+                          },
+                          "password": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                            "title": "Password variable",
+                            "description": "Names a secret variable."
+                          }
+                        },
+                        "required": [
+                          "username",
+                          "password"
+                        ],
+                        "additionalProperties": false,
+                        "title": "Steam login",
+                        "description": "The variables holding a Steam account. Left out, an anonymous login."
+                      }
+                    },
+                    "required": [
+                      "appId",
+                      "installDir"
+                    ],
+                    "additionalProperties": false,
+                    "title": "SteamCMD"
+                  }
+                },
+                "required": [
+                  "steamcmd"
+                ],
+                "additionalProperties": false,
+                "title": "SteamCMD step"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "github_release": {
+                    "type": "object",
+                    "properties": {
+                      "repo": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$",
+                        "title": "Repository",
+                        "description": "owner/name on GitHub."
+                      },
+                      "tag": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "title": "Tag",
+                        "description": "Left out, the latest release."
+                      },
+                      "assetPattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "title": "Asset pattern",
+                        "description": "A jq regex matched against the release's file names; the first match is taken."
+                      },
+                      "dest": {
+                        "type": "string",
+                        "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                        "maxLength": 4096,
+                        "title": "Destination",
+                        "description": "Inside a declared volume."
+                      },
+                      "extract": {
+                        "type": "boolean",
+                        "title": "Extract",
+                        "description": "Unpack the archive into the destination.",
+                        "default": false
+                      }
+                    },
+                    "required": [
+                      "repo",
+                      "assetPattern",
+                      "dest"
+                    ],
+                    "additionalProperties": false,
+                    "title": "GitHub release"
+                  }
+                },
+                "required": [
+                  "github_release"
+                ],
+                "additionalProperties": false,
+                "title": "GitHub release step"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "title": "Update steps",
+          "description": "Left out, the install steps."
+        },
+        "reinstall": {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "shell": {
+                    "type": "object",
+                    "properties": {
+                      "image": {
+                        "type": "string",
+                        "enum": [
+                          "installer",
+                          "runtime"
+                        ],
+                        "title": "Image",
+                        "description": "`installer`, alloco's image with curl, jq, unzip and SteamCMD, or `runtime`, the server's own.",
+                        "default": "installer"
+                      },
+                      "script": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 65536,
+                        "title": "Script",
+                        "description": "Run by sh in the first volume, with the variables in its environment."
+                      }
+                    },
+                    "required": [
+                      "script"
+                    ],
+                    "additionalProperties": false,
+                    "title": "Shell"
+                  }
+                },
+                "required": [
+                  "shell"
+                ],
+                "additionalProperties": false,
+                "title": "Shell step"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "steamcmd": {
+                    "type": "object",
+                    "properties": {
+                      "appId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647,
+                        "title": "App ID",
+                        "description": "The dedicated server's Steam app."
+                      },
+                      "beta": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "title": "Beta branch"
+                      },
+                      "validate": {
+                        "type": "boolean",
+                        "title": "Validate",
+                        "description": "Check every installed file against Steam.",
+                        "default": false
+                      },
+                      "installDir": {
+                        "type": "string",
+                        "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                        "maxLength": 4096,
+                        "title": "Install directory",
+                        "description": "Inside a declared volume."
+                      },
+                      "login": {
+                        "type": "object",
+                        "properties": {
+                          "username": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                            "title": "Username variable"
+                          },
+                          "password": {
+                            "type": "string",
+                            "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$",
+                            "title": "Password variable",
+                            "description": "Names a secret variable."
+                          }
+                        },
+                        "required": [
+                          "username",
+                          "password"
+                        ],
+                        "additionalProperties": false,
+                        "title": "Steam login",
+                        "description": "The variables holding a Steam account. Left out, an anonymous login."
+                      }
+                    },
+                    "required": [
+                      "appId",
+                      "installDir"
+                    ],
+                    "additionalProperties": false,
+                    "title": "SteamCMD"
+                  }
+                },
+                "required": [
+                  "steamcmd"
+                ],
+                "additionalProperties": false,
+                "title": "SteamCMD step"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 4096,
+                    "title": "Name",
+                    "description": "Shown in the step log."
+                  },
+                  "timeoutMs": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 21600000,
+                    "title": "Timeout",
+                    "description": "In milliseconds. Left out, 30 minutes."
+                  },
+                  "github_release": {
+                    "type": "object",
+                    "properties": {
+                      "repo": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9._-]+$",
+                        "title": "Repository",
+                        "description": "owner/name on GitHub."
+                      },
+                      "tag": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 4096,
+                        "title": "Tag",
+                        "description": "Left out, the latest release."
+                      },
+                      "assetPattern": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256,
+                        "title": "Asset pattern",
+                        "description": "A jq regex matched against the release's file names; the first match is taken."
+                      },
+                      "dest": {
+                        "type": "string",
+                        "pattern": "^\\/(?:(?!\\.\\.?(?:\\/|$))[^/\\0]+(?:\\/(?!\\.\\.?(?:\\/|$))[^/\\0]+)*)?$",
+                        "maxLength": 4096,
+                        "title": "Destination",
+                        "description": "Inside a declared volume."
+                      },
+                      "extract": {
+                        "type": "boolean",
+                        "title": "Extract",
+                        "description": "Unpack the archive into the destination.",
+                        "default": false
+                      }
+                    },
+                    "required": [
+                      "repo",
+                      "assetPattern",
+                      "dest"
+                    ],
+                    "additionalProperties": false,
+                    "title": "GitHub release"
+                  }
+                },
+                "required": [
+                  "github_release"
+                ],
+                "additionalProperties": false,
+                "title": "GitHub release step"
+              }
+            ]
+          },
+          "maxItems": 64,
+          "title": "Reinstall steps",
+          "description": "Left out, the install steps."
+        }
+      },
+      "required": [
+        "slug",
+        "name",
+        "runtime"
+      ],
+      "additionalProperties": false,
+      "title": "Recipe",
+      "description": "A recipe's YAML document, before the node's checks across fields."
+    }
+  }
+}

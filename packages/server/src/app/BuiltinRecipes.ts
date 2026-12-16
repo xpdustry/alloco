@@ -1,4 +1,7 @@
-/** Seeds shipped `recipes/*.yaml` files on boot, logging and skipping invalid files so bad recipes never block startup. */
+/**
+ * Seeds shipped `recipes/*.yaml` files on boot, and brings built-ins nobody edited up to them.
+ * Logs and skips invalid files so bad recipes never block startup.
+ */
 import * as NodeURL from "node:url";
 
 import type { Catalog } from "@alloco/contract";
@@ -28,7 +31,7 @@ const read = Effect.fn("BuiltinRecipes.read")(function* (dir: string) {
     files,
     Effect.fnUntraced(function* (file) {
       const yaml = yield* fs.readFileString(path.join(dir, file));
-      const result = Parser.parse(yaml);
+      const result = Parser.parseNew(yaml);
       if (Result.isFailure(result)) {
         yield* logger.emit(
           "recipe.builtin.invalid",
@@ -54,10 +57,15 @@ export const seed = Effect.fn("BuiltinRecipes.seed")(function* (dir: string) {
   const logger = yield* Logger;
   yield* read(dir).pipe(
     Effect.flatMap(recipes.seed),
-    Effect.flatMap((added) =>
-      added.length === 0
-        ? Effect.void
-        : logger.emit("recipe.builtin.seeded", { slugs: Arr.join(added, ", ") }),
+    Effect.flatMap(({ added, updated }) =>
+      Effect.andThen(
+        added.length === 0
+          ? Effect.void
+          : logger.emit("recipe.builtin.seeded", { slugs: Arr.join(added, ", ") }),
+        updated.length === 0
+          ? Effect.void
+          : logger.emit("recipe.builtin.updated", { slugs: Arr.join(updated, ", ") }),
+      ),
     ),
     Effect.catch((error) =>
       logger.emit("recipe.builtin.failed", { error: String(error) }, "error"),

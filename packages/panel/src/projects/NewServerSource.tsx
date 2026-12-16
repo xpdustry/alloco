@@ -325,7 +325,10 @@ const optionsOf = (
   const image = custom.allowed && matches(query, "Custom image", "Docker", "Container registry");
   const git =
     custom.allowed && createBuild.allowed && matches(query, "Git repository", "New build");
-  const games = (dataOf(recipes) ?? []).filter((recipe) => matchesRecipe(recipe, query));
+  const matched = (dataOf(recipes) ?? []).filter((recipe) => matchesRecipe(recipe, query));
+  const isApp = (recipe: Schemas["Recipe"]) => profileOf(recipe.latestRevision).kind === "app";
+  const games = matched.filter((recipe) => !isApp(recipe));
+  const apps = matched.filter(isApp);
   const images =
     custom.allowed && buildList.allowed
       ? (dataOf(builds) ?? []).filter(
@@ -350,9 +353,21 @@ const optionsOf = (
     !image &&
     !presets.length &&
     !games.length &&
+    !apps.length &&
     !images.length;
 
-  return { image, git, presets, games, images, searching, loading, noMatches, olderToSearch };
+  return {
+    image,
+    git,
+    presets,
+    games,
+    apps,
+    images,
+    searching,
+    loading,
+    noMatches,
+    olderToSearch,
+  };
 };
 
 export const useSourceFilter = (reads: Reads) => {
@@ -413,6 +428,45 @@ function SourceToolbar({
   );
 }
 
+function RecipeGroups({
+  games,
+  apps,
+  portsReady,
+  recipesOnly,
+  draft,
+  onRecipe,
+}: {
+  readonly games: ReadonlyArray<Schemas["Recipe"]>;
+  readonly apps: ReadonlyArray<Schemas["Recipe"]>;
+  readonly portsReady: boolean;
+  readonly recipesOnly: boolean;
+  readonly draft: Draft;
+  readonly onRecipe: (recipe: Schemas["Recipe"]) => void;
+}) {
+  const choice = (recipe: Schemas["Recipe"]) => (
+    <Choice
+      key={recipe.id}
+      recipe={recipe}
+      disabled={!portsReady}
+      title={recipe.name}
+      detail={<RecipeResources profile={profileOf(recipe.latestRevision)} />}
+      picked={draft.source === "recipe" && draft.recipe === recipe.latestRevision.id}
+      onPick={() => onRecipe(recipe)}
+    />
+  );
+  const hint = recipesOnly ? "This organisation only runs recipes" : undefined;
+  return (
+    <>
+      {games.length ? (
+        <Group title="Game servers" hint={portsReady ? hint : "Checking available ports…"}>
+          {games.map(choice)}
+        </Group>
+      ) : null}
+      {apps.length ? <Group title="App recipes">{apps.map(choice)}</Group> : null}
+    </>
+  );
+}
+
 export function SourceStep({
   org,
   filter,
@@ -445,7 +499,8 @@ export function SourceStep({
   const { recipes, custom } = filter.reads;
   if (recipes.state === "empty" && custom.state === "denied")
     return <NoRecipes org={org} admin={admin} />;
-  const { setQuery, presets, games, images, loading, noMatches, searching, olderToSearch } = filter;
+  const { setQuery, presets, games, apps, images, loading, noMatches, searching, olderToSearch } =
+    filter;
   return (
     <div className="flex flex-col gap-5">
       <SourceToolbar
@@ -455,30 +510,14 @@ export function SourceStep({
         onImage={onImage}
       />
       <SourceErrors {...filter.reads} />
-      {games.length ? (
-        <Group
-          title="Game servers"
-          hint={
-            !portsReady
-              ? "Checking available ports…"
-              : recipesOnly
-                ? "This organisation only runs recipes"
-                : undefined
-          }
-        >
-          {games.map((recipe) => (
-            <Choice
-              key={recipe.id}
-              recipe={recipe}
-              disabled={!portsReady}
-              title={recipe.name}
-              detail={<RecipeResources profile={profileOf(recipe.latestRevision)} />}
-              picked={draft.source === "recipe" && draft.recipe === recipe.latestRevision.id}
-              onPick={() => onRecipe(recipe)}
-            />
-          ))}
-        </Group>
-      ) : null}
+      <RecipeGroups
+        games={games}
+        apps={apps}
+        portsReady={portsReady}
+        recipesOnly={recipesOnly}
+        draft={draft}
+        onRecipe={onRecipe}
+      />
       {presets.length ? (
         <Group compact title="Apps and services">
           {presets.map((preset) => (

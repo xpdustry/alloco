@@ -754,7 +754,7 @@ const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean
   const accessoryVisible = activeComposerFocus && !keyboard.dismissed;
   const recipes = useQuery({
     ...recipesQuery,
-    enabled: isMobile && canType && unit.kind === "game" && unit.recipeId !== null,
+    enabled: isMobile && canType && unit.recipeId !== null,
     retry: false,
   });
   const chips = isMobile && canType ? chipsForRecipe(unit, recipes.data?.recipes) : NO_CHIPS;

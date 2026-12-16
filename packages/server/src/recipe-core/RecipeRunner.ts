@@ -1,4 +1,10 @@
 import type { Ids } from "@alloco/contract";
+import {
+  type Lifecycle,
+  type Readiness,
+  RelativePath,
+  type WipeEntry,
+} from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -15,12 +21,6 @@ import {
   RecipeStepFailed,
   RecipeWipeRefused,
 } from "#recipe-format/Errors.ts";
-import {
-  type Lifecycle,
-  type Readiness,
-  RelativePath,
-  type WipeEntry,
-} from "#recipe-format/Schema.ts";
 import type { WorkerLimits } from "#worker/Specs.ts";
 import type { WorkerError, WorkerResult, WorkerRunner } from "#worker/WorkerRunner.ts";
 
@@ -121,17 +121,31 @@ export interface ReadinessOptions {
   readonly exited?: Effect.Effect<number, Failure> | undefined;
 }
 
+// What the node's start settings give a console check without its own wait, here five minutes.
+const DEFAULT_CONSOLE_TIMEOUT_SECONDS = 300;
+
+/** The console line a recipe's readiness waits for; other checks are not watched here. */
+const consoleLineOf = (readiness: Readiness) => {
+  if (!("type" in readiness)) {
+    const { doneLine, timeoutMs } = readiness;
+    return doneLine === undefined ? undefined : { doneLine, timeoutMs };
+  }
+  if (readiness.type !== "console") return undefined;
+  const timeoutSeconds = readiness.timeoutSeconds ?? DEFAULT_CONSOLE_TIMEOUT_SECONDS;
+  return { doneLine: readiness.doneLine, timeoutMs: timeoutSeconds * 1000 };
+};
+
 export const awaitReadiness = Effect.fn("RecipeRunner.awaitReadiness")(function* (
   broker: Broker,
   unitId: string,
   readiness: Readiness,
   options: ReadinessOptions = {},
 ) {
-  const doneLine = readiness.doneLine;
-  if (doneLine === undefined) return Option.none<ConsoleLine>();
+  const wanted = consoleLineOf(readiness);
+  if (wanted === undefined) return Option.none<ConsoleLine>();
   const wait = broker
-    .waitForLine(unitId, doneLine, {
-      timeoutMs: readiness.timeoutMs,
+    .waitForLine(unitId, wanted.doneLine, {
+      timeoutMs: wanted.timeoutMs,
       afterSeq: options.afterSeq,
     })
     .pipe(Effect.mapError((error) => RecipeNotReady.make({ unitId, reason: error.message })));

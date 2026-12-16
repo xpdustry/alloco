@@ -134,6 +134,8 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
     readonly host?: typeof FakeHost.layer;
     readonly directory?: string;
     readonly onEvents?: (events: ReadonlyArray<Events.SequencedEvent>) => Effect.Effect<void>;
+    /** The node's event log; silent unless a test reads it. */
+    readonly logger?: typeof silent;
     readonly onHelper?: (
       body: CreateBody,
     ) => Effect.Effect<
@@ -198,7 +200,7 @@ export const booted = Effect.fn("booted")(function* <A, E, R>(
   const node = Assembly.background.pipe(
     Layer.provideMerge(domain),
     Layer.provideMerge(storeOf(directory, options?.onEvents)),
-    Layer.provideMerge(silent),
+    Layer.provideMerge(options?.logger ?? silent),
   );
   return yield* Effect.gen(function* () {
     const control = yield* FakeEngine.FakeEngineControl;

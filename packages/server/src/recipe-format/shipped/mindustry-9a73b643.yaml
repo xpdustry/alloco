@@ -1,0 +1,35 @@
+# A Mindustry dedicated server from the latest Anuken/Mindustry release, hosting a random map in
+# survival. An update fetches the latest release again.
+slug: mindustry
+name: Mindustry
+description: Mindustry dedicated server, from the official GitHub releases.
+runtime:
+  image: eclipse-temurin:21-jre
+  user: { uid: 1000, gid: 1000 }
+  # The server runs its arguments as console commands, comma-separated.
+  cmd: [java, -XX:MaxRAMPercentage=75.0, -jar, server.jar, host]
+  workingDir: /srv
+  console: true
+  stopGraceSeconds: 30
+limits: { cpuMillis: 2000, memoryMiB: 1024 }
+ports:
+  - { name: game, containerPort: 6567, protocol: tcp }
+  - { name: game-udp, containerPort: 6567, protocol: udp }
+volumes:
+  - { name: srv, target: /srv, sizeGiB: 5 }
+tmpfs:
+  - { path: /tmp, sizeMiB: 128 }
+readiness:
+  doneLine: Opened a server on port
+  timeoutMs: 120000
+lifecycle:
+  save: { command: save alloco, doneLine: "Saved to " }
+  stop: [exit]
+wipe:
+  - { volume: srv, path: server.jar }
+install:
+  - name: Download the server
+    github_release:
+      repo: Anuken/Mindustry
+      assetPattern: '^server-release\.jar$'
+      dest: /srv/server.jar

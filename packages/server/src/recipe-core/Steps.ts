@@ -1,4 +1,15 @@
 import { FileMode, type Ids } from "@alloco/contract";
+import {
+  type Phase,
+  type Recipe,
+  type RecipeTmpfs,
+  STEP_KINDS,
+  type Step,
+  type StepImage,
+  stepsOf,
+  valueIssues,
+  variableOf,
+} from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
@@ -12,16 +23,6 @@ import type {
   TmpfsMount,
 } from "#engine/Objects.ts";
 import { RecipeValuesInvalid } from "#recipe-format/Errors.ts";
-import {
-  type Phase,
-  type Recipe,
-  type RecipeTmpfs,
-  STEP_KINDS,
-  type Step,
-  type StepImage,
-  stepsOf,
-  valueIssues,
-} from "#recipe-format/Schema.ts";
 import { SCRATCH } from "#worker/contained/Leftovers.ts";
 import type { WorkerLimits, WorkerRequest } from "#worker/Specs.ts";
 
@@ -292,8 +293,9 @@ export const runtimeSpec = (
       user: recipe.runtime.user,
       ...(groups.length === 0 ? {} : { groupAdd: groups }),
       ...(recipe.runtime.entrypoint === undefined ? {} : { entrypoint: recipe.runtime.entrypoint }),
-      cmd: recipe.runtime.cmd,
-      workingDir: recipe.runtime.workingDir,
+      ...(recipe.runtime.cmd === undefined ? {} : { cmd: recipe.runtime.cmd }),
+      ...(recipe.runtime.workingDir === undefined ? {} : { workingDir: recipe.runtime.workingDir }),
+      ...(recipe.runtime.stopSignal === undefined ? {} : { stopSignal: recipe.runtime.stopSignal }),
       env: inputs.values,
       resources: limits,
       ...(recipe.tmpfs.length === 0 ? {} : { tmpfs: tmpfsOf(recipe.tmpfs) }),
@@ -310,10 +312,10 @@ export const resolveValues = (
   given: Readonly<Record<string, string>>,
   secretVersion: string,
 ): Result.Result<Readonly<Record<string, EnvValue>>, RecipeValuesInvalid> => {
-  const unknown = Arr.filter(Record.keys(given), (name) => recipe.variables[name] === undefined);
+  const unknown = Arr.filter(Record.keys(given), (name) => variableOf(recipe, name) === undefined);
   const missing = Arr.filter(
     Record.toEntries(recipe.variables),
-    ([name, variable]) => variable.required && given[name] === undefined,
+    ([name, variable]) => variable.required && !Record.has(given, name),
   );
   const issues = [
     ...Arr.map(unknown, (name) => `${name} is not a variable of ${recipe.slug}`),
@@ -323,7 +325,7 @@ export const resolveValues = (
   if (issues.length > 0) return Result.fail(RecipeValuesInvalid.make({ issues }));
   return Result.succeed(
     Record.map(recipe.variables, (variable, name): EnvValue => {
-      const value = given[name] ?? variable.default ?? "";
+      const value = (Record.has(given, name) ? given[name] : variable.default) ?? "";
       return variable.secret ? { secret: Redacted.make(value), version: secretVersion } : value;
     }),
   );

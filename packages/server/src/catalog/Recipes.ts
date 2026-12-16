@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
@@ -61,12 +62,18 @@ interface Shape {
     recipe: Ids.RecipeId,
   ) => Effect.Effect<void, RunFailure<Conflict | NotFound>>;
   /**
-   * Seeds built-in recipes at boot, skipping any slug that ever existed (including soft-deleted
-   * ones) so admin edits and deletions persist. Returns newly inserted slugs.
+   * Seeds built-in recipes at boot: a slug that never existed is inserted, and a built-in nobody
+   * edited gains a revision when its shipped YAML changed. A deleted or edited recipe, or one
+   * that only shares the slug, is left as it is; no server moves to the new revision.
    */
   readonly seed: (
     builtins: ReadonlyArray<Catalog.RecipeCreate>,
-  ) => Effect.Effect<ReadonlyArray<string>, CommitFailure>;
+  ) => Effect.Effect<Seeded, CommitFailure>;
+}
+
+interface Seeded {
+  readonly added: ReadonlyArray<string>;
+  readonly updated: ReadonlyArray<string>;
 }
 
 interface RevisionPage {
@@ -229,8 +236,13 @@ const fetchRevision = Effect.fn("Recipes.fetchRevision")(function* (
 const shareGroupsJson = (groups: ReadonlyArray<Catalog.ShareGroup>) =>
   encodeShareGroups(groups).pipe(Effect.catchTags({ SchemaError: Effect.die }));
 
+/** What saving `yaml` as a recipe would be refused for, each problem at its path. */
+export const checked = (yaml: string): Catalog.RecipeChecked => ({
+  problems: Parser.problemsOf(yaml),
+});
+
 const refuseInvalid = (yaml: string) =>
-  Effect.mapError(Effect.fromResult(Parser.parse(yaml)), (invalid) =>
+  Effect.mapError(Effect.fromResult(Parser.parseNew(yaml)), (invalid) =>
     Invalid.make({ code: "invalid_recipe", detail: invalid.message }),
   );
 
@@ -286,20 +298,78 @@ const applyUpdate = Effect.fn("Recipes.applyUpdate")(function* (
   `;
 });
 
-const insertRecipe = Effect.fn("Recipes.insertRecipe")(function* (input: Catalog.RecipeCreate) {
+const insertRecipe = Effect.fn("Recipes.insertRecipe")(function* (
+  input: Catalog.RecipeCreate,
+  builtin: boolean,
+) {
   const sql = yield* SqlClient.SqlClient;
   const id = yield* Ids.make("rcp");
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
-    INSERT INTO recipe (id, slug, name, share_groups_json, created_at, updated_at)
+    INSERT INTO recipe (id, slug, name, share_groups_json, builtin_hash, created_at, updated_at)
     VALUES (${id}, ${input.slug}, ${input.name},
-      ${yield* shareGroupsJson(input.shareGroups ?? [])}, ${now}, ${now})
+      ${yield* shareGroupsJson(input.shareGroups ?? [])},
+      ${builtin ? hashOf(input.yaml) : null}, ${now}, ${now})
   `;
   yield* appendRevision(id, 1, input.yaml, now);
   return {
     id,
     event: resourceChanged({ scope: "node", resourceId: id, revision: 1, kind: "recipe", now }),
   };
+});
+
+const BuiltinRow = Schema.Struct({
+  id: Ids.RecipeId,
+  slug: Schema.String,
+  name: Schema.String,
+  builtin_hash: Schema.String,
+  revision: Schema.Int,
+  number: Schema.Int,
+  hash: Schema.String,
+  yaml: Schema.String,
+});
+
+/** Live built-ins whose latest revision is still the shipped YAML they were seeded with. */
+const unedited = SqlClient.SqlClient.use((sql) =>
+  sql`
+    SELECT r.id, r.slug, r.name, r.builtin_hash, r.revision, v.number, v.hash, v.yaml FROM recipe r
+    JOIN recipe_revision v ON v.recipe_id = r.id
+      AND v.number = (SELECT max(number) FROM recipe_revision WHERE recipe_id = r.id)
+    WHERE r.deleted_at IS NULL AND r.builtin_hash IS NOT NULL AND v.hash = r.builtin_hash
+  `.pipe(Rows.all(BuiltinRow)),
+);
+
+/** The name the recipe's shipped YAML gave it, which the recipe keeps until someone renames it. */
+const shippedName = (yaml: string) =>
+  Result.match(Parser.parse(yaml), {
+    onFailure: () => undefined,
+    onSuccess: ({ recipe }) => recipe.name,
+  });
+
+/**
+ * Appends `builtin`'s shipped YAML as the recipe's next revision, and takes its name unless someone
+ * renamed the recipe; servers stay where they are.
+ */
+const updateBuiltin = Effect.fn("Recipes.updateBuiltin")(function* (
+  row: typeof BuiltinRow.Type,
+  builtin: Catalog.RecipeCreate,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const now = yield* Clock.currentTimeMillis;
+  yield* appendRevision(row.id, row.number + 1, builtin.yaml, now);
+  const name = row.name === shippedName(row.yaml) ? builtin.name : row.name;
+  yield* sql`
+    UPDATE recipe SET name = ${name}, builtin_hash = ${hashOf(builtin.yaml)},
+      revision = revision + 1, updated_at = ${now}
+    WHERE id = ${row.id}
+  `;
+  return resourceChanged({
+    scope: "node",
+    resourceId: row.id,
+    revision: row.revision + 1,
+    kind: "recipe",
+    now,
+  });
 });
 
 /** Includes soft-deleted slugs so deleted built-ins are not re-seeded on reboot. */
@@ -348,7 +418,7 @@ const make = Effect.gen(function* () {
       {},
       Effect.fn("Recipes.create")(function* () {
         yield* refuseTakenSlug(input.slug);
-        const { id, event } = yield* insertRecipe(input);
+        const { id, event } = yield* insertRecipe(input, false);
         return { result: yield* fetchRecipe(id), events: [event] };
       }),
     );
@@ -415,16 +485,30 @@ const make = Effect.gen(function* () {
       Effect.fn("Recipes.seed")(function* () {
         const known = yield* knownSlugs;
         const fresh = Arr.filter(builtins, (builtin) => !known.has(builtin.slug));
+        const kept = yield* unedited;
+        const stale = Arr.filterMap(builtins, (builtin) => {
+          const row = kept.find((each) => each.slug === builtin.slug);
+          return row === undefined || row.builtin_hash === hashOf(builtin.yaml)
+            ? Result.failVoid
+            : Result.succeed([row, builtin] as const);
+        });
         // Built-in recipes are validated in tests; an invalid built-in is a build defect.
         const added = yield* Effect.forEach(
           fresh,
-          (builtin) => insertRecipe(builtin).pipe(Effect.catchTags({ Invalid: Effect.die })),
+          (builtin) => insertRecipe(builtin, true).pipe(Effect.catchTags({ Invalid: Effect.die })),
           { concurrency: 1 },
         );
-        return {
-          result: Arr.map(fresh, (builtin) => builtin.slug),
-          events: Arr.map(added, (each) => each.event),
+        const updated = yield* Effect.forEach(
+          stale,
+          ([row, builtin]) =>
+            updateBuiltin(row, builtin).pipe(Effect.catchTags({ Invalid: Effect.die })),
+          { concurrency: 1 },
+        );
+        const seeded: Seeded = {
+          added: Arr.map(fresh, (builtin) => builtin.slug),
+          updated: Arr.map(stale, ([row]) => row.slug),
         };
+        return { result: seeded, events: [...Arr.map(added, (each) => each.event), ...updated] };
       }),
     );
 

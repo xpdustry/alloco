@@ -80,6 +80,11 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
       success: accepted,
       error: EngineRefusals,
     }),
+    HttpApiEndpoint.get("draftUnitRecipe", "/units/:unitId/recipe-draft", {
+      params: UnitParams,
+      success: Catalog.RecipeDraft,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("listPorts", "/units/:unitId/ports", {
       params: UnitParams,
       success: Catalog.PortList,
@@ -147,6 +152,11 @@ export class CatalogGroup extends HttpApiGroup.make("catalog")
     HttpApiEndpoint.post("createRecipe", "/recipes", {
       payload: Catalog.RecipeCreate,
       success: created(Catalog.Recipe),
+      error: Refusals,
+    }),
+    HttpApiEndpoint.post("checkRecipe", "/recipe-checks", {
+      payload: Catalog.RecipeCheck,
+      success: Catalog.RecipeChecked,
       error: Refusals,
     }),
     HttpApiEndpoint.get("getRecipe", "/recipes/:recipeId", {

@@ -6,6 +6,7 @@
  * container keeps its old config until the next restart, and `config.pendingRestart` says so.
  */
 import { Access, Catalog, type Events, Ids, type Runtime } from "@alloco/contract";
+import type { Recipe, Volume as RecipeVolume } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -36,7 +37,6 @@ import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as Repeats from "#ops/Repeats.ts";
 import type * as Steps from "#ops/Steps.ts";
-import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { ManagedFiles, refuseSharedPlaces } from "#storage/ManagedFiles.ts";
 import { preparationSteps } from "#storage/VolumeProvisioner.ts";
 import { DEFAULT_VOLUMES_DIR, volumeChanged, writersOf } from "#storage/VolumeRows.ts";
@@ -61,6 +61,7 @@ import {
   recipeIdOf,
   recipeOf,
   refuseMisfit,
+  refuseRecipeMisfit,
   runningRecipe,
   specOfProcess,
   specOfRecipe,
@@ -152,7 +153,7 @@ const prepareAll = (
     }),
   );
 
-/** Runs a game's recipe on its writable volumes, stopping their other writers meanwhile. */
+/** Runs a server's recipe on its writable volumes, stopping their other writers meanwhile. */
 const recipeRun = (
   unitId: Ids.UnitId,
   revision: Ids.RecipeRevisionId,
@@ -360,16 +361,14 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     input: Catalog.UnitCreate,
   ) {
     const revision = input.recipeRevisionId;
-    if (revision !== undefined && input.kind !== "game") {
-      return yield* invalid("Only a game runs a recipe.");
-    }
     if (revision !== undefined && input.process !== undefined) {
       return yield* invalid(
-        "A game runs its recipe's process: name a process or a recipe revision.",
+        "A server made from a recipe runs its recipe's process: name a process or a recipe revision.",
       );
     }
     // The recipe revision was validated when written, by the same parser used here.
     const recipe = revision === undefined ? undefined : yield* readDb.read(recipeOf(revision));
+    if (recipe !== undefined) yield* refuseRecipeMisfit(recipe, input.kind, false);
     const asked =
       input.process === undefined
         ? undefined
@@ -471,8 +470,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     );
     const located = yield* fetchUnit(unitId);
     for (const port of ports) yield* insertPort(located, port, { nodePorts, inUse });
-    const org = project.organisationId;
-    const variables = yield* unitVariables(secrets, org, recipe, values, given);
+    const variables = yield* unitVariables(secrets, project, recipe, values, given);
     for (const variable of variables) yield* writeVariable(unitId, variable, now);
     if (recipe !== undefined) yield* refuseMisfit(unitId, recipe, {});
     yield* writeFiles(unitId, filesOf(recipe), now);
@@ -522,6 +520,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       Arr.map(recipe?.ports ?? [], (port) => ({
         containerPort: port.containerPort,
         protocol: port.protocol,
+        ...(port.http ? { http: true } : {}),
       }));
     const publishes = Arr.some(ports, (port) => (port.hostPort ?? null) !== null);
     // Only a server started at once must find its ports free now; a stopped one is checked at start.
@@ -775,7 +774,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     const plan = yield* readDb.read(
       Effect.gen(function* () {
         const located = yield* fetchUnit(unitId);
-        const { revision, recipe } = yield* runningRecipe(located.unit.id, located.unit.kind);
+        const { revision, recipe } = yield* runningRecipe(located.unit.id, located.unit.recipeId);
         const mounts = yield* mountsOf(unitId);
         if (phase === "reinstall") yield* refuseReadOnlyWipe(recipe, mounts);
         const writable = Arr.map(
@@ -825,7 +824,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           ...prepareAll(
             unitId,
             Arr.map(mounts, (mount) => ({ volumeId: mount.volume_id, target: mount.target })),
-            true,
+            located.unit.kind === "game",
             workerImage,
           ),
           ...recipeRun(
