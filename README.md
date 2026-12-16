@@ -186,7 +186,7 @@ For quick feedback, run a test file or ask Vitest which tests import your edits.
 
 ```sh
 pnpm test Exit.test.ts
-pnpm test --changed
+pnpm exec vitest run --changed  # include deep tests too
 pnpm test:docker -- Snapshots.docker.test.ts
 ```
 
@@ -195,6 +195,6 @@ run the suite that uses it. `pnpm check:static` runs the source checks without t
 
 On pull requests, **Plan** shows the suites selected for the whole PR. A follow-up
 push can reuse a successful full suite from the previous head for up to a day if
-its tested tree matched that head. Rerunning the workflow ignores previous results.
+its tested tree matched that head. Choose **Re-run all jobs** to ignore previous results.
 Use **Run workflow** on CI for a full run. CI also runs in full on non-docs pushes
 to master and before releases.

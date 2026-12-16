@@ -5,6 +5,7 @@ import * as NodeModule from "node:module";
 import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
+import { incremental, matrices, plan } from "./plan-ci.mjs";
 import { labShards } from "./run-selected.mjs";
 
 const { parse } = NodeModule.createRequire(
@@ -99,11 +100,11 @@ await NodeTest.test("Check blocks failures and unexpected skips including a fail
   const { jobs } = workflow("ci");
   const check = jobs.check;
   NodeAssert.match(check.if, /always\(\)/u);
-  const gates = ["unit", "deep", "root", "smoke", "docker"];
+  const gates = { unit: "unit", deep: "deep", root: "root", browser: "smoke", labs: "docker" };
   const plan = { check_mode: "full", image_alloco: "true", image_gateway: "false" };
   const needs = Object.fromEntries(check.needs.map((name) => [name, { result: "success" }]));
   needs.plan.outputs = plan;
-  for (const key of gates) plan[key] = "true";
+  for (const key of Object.values(gates)) plan[key] = "true";
   const passes = () =>
     NodeChildProcess.spawnSync("bash", ["-ec", check.steps[0].run], {
       env: { ...NodeProcess.env, RESULTS: JSON.stringify(needs) },
@@ -116,13 +117,13 @@ await NodeTest.test("Check blocks failures and unexpected skips including a fail
     }
     needs[name].result = "success";
   }
-  for (const name of gates) {
-    plan[name] = "false";
+  for (const [name, key] of Object.entries(gates)) {
+    plan[key] = "false";
     needs[name].result = "skipped";
     NodeAssert.ok(passes());
-    delete plan[name];
+    delete plan[key];
     NodeAssert.ok(!passes());
-    plan[name] = "true";
+    plan[key] = "true";
     needs[name].result = "success";
   }
   for (const name of ["check_mode", "image_alloco", "image_gateway"]) {
@@ -141,13 +142,90 @@ await NodeTest.test("only complete suites report the merge-tree checkpoint", () 
       (step) => step.name === "Full suite at ${{ needs.plan.outputs.checkpoint }}",
     );
     NodeAssert.match(marker.run, key === "labs" ? /run-selected.mjs docker/u : /^pnpm test/u);
-    if (key === "unit" || key === "labs") NodeAssert.ok(marker.if);
-    NodeAssert.ok(jobs.check.needs.includes({ browser: "smoke", labs: "docker" }[key] ?? key));
+    if (key !== "deep") {
+      const field = (key === "labs" ? "lab" : key) + "_shards";
+      NodeAssert.equal(
+        job.strategy.matrix.shard,
+        "${{ fromJSON(needs.plan.outputs." + field + ") }}",
+      );
+      NodeAssert.equal(jobs.plan.outputs[field], "${{ steps.plan.outputs." + field + " }}");
+      NodeAssert.ok(marker.run.includes("${{ matrix.shard }}"));
+      NodeAssert.ok(job.name.endsWith("(${{ matrix.shard }})"));
+    }
+    if (key === "unit" || key === "labs") {
+      const field = key === "unit" ? "tests" : "labs";
+      NodeAssert.equal(marker.if, "matrix.shard != 'selected'");
+      const selected = job.steps.find((step) => step.env?.FILTERS);
+      NodeAssert.equal(selected.if, "matrix.shard == 'selected'");
+      NodeAssert.equal(selected.env.FILTERS, "${{ needs.plan.outputs." + field + " }}");
+      NodeAssert.equal(
+        selected.run,
+        "node .github/scripts/run-selected.mjs " + (key === "unit" ? "unit" : "docker"),
+      );
+    }
+    NodeAssert.ok(jobs.check.needs.includes(key));
   }
   NodeAssert.deepEqual(jobs.docker.needs, ["plan", "labs"]);
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
-  NodeAssert.deepEqual(jobs.browser.strategy.matrix.shard, [1, 2]);
+  NodeAssert.deepEqual(matrices(plan([])), {
+    unit_shards: ["1/3", "2/3", "3/3"],
+    browser_shards: ["1/2", "2/2"],
+    lab_shards: ["1/2", "2/2"],
+  });
+  const selected = matrices(
+    plan([
+      "packages/server/src/cli/api/Exit.test.ts",
+      "packages/server/src/app/docker-labs/VolumeTrees.ts",
+    ]),
+  );
+  NodeAssert.deepEqual(selected.unit_shards, ["selected"]);
+  NodeAssert.deepEqual(selected.lab_shards, ["selected"]);
   NodeAssert.equal(workflow("release").jobs.verify.permissions.actions, "read");
+});
+
+await NodeTest.test("the names GitHub reports unlock reuse only with every shard", () => {
+  const { jobs } = workflow("ci");
+  const full = plan([]);
+  const docs = plan(["README.md"]);
+  const { unit_shards, browser_shards, lab_shards } = matrices(full);
+  const names = (job, shards) =>
+    shards.map((shard) => job.name.replace("${{ matrix.shard }}", shard));
+  const passed = new Set([
+    ...names(jobs.unit, unit_shards),
+    jobs.deep.name,
+    ...names(jobs.browser, browser_shards),
+    ...names(jobs.labs, lab_shards),
+  ]);
+  const result = incremental(full, docs, passed);
+  NodeAssert.deepEqual(result, { ...full, tests: [], deep: false, smoke: false, labs: [] });
+  for (const name of passed) {
+    const partial = new Set(passed);
+    partial.delete(name);
+    NodeAssert.notDeepEqual(incremental(full, docs, partial), result);
+  }
+});
+
+await NodeTest.test("invalid shard names and filters fail before starting a test runner", () => {
+  for (const [args, filters] of [
+    [["docker", "3/2"], ["should-not-run"]],
+    [["unit"], ["--passWithNoTests"]],
+    [["unit"], []],
+    [["unknown"], ["test.ts"]],
+  ]) {
+    const attempt = NodeChildProcess.spawnSync(
+      NodeProcess.execPath,
+      [".github/scripts/run-selected.mjs", ...args],
+      {
+        env: { ...NodeProcess.env, FILTERS: JSON.stringify(filters) },
+        encoding: "utf8",
+      },
+    );
+    NodeAssert.equal(attempt.status, 1);
+    NodeAssert.match(
+      attempt.stderr,
+      /Error: (?:Invalid test suite|Missing or invalid test filters)/u,
+    );
+  }
 });
 
 await NodeTest.test("the two lab shards cover every Docker test exactly once", () => {
@@ -155,4 +233,22 @@ await NodeTest.test("the two lab shards cover every Docker test exactly once", (
   NodeAssert.equal(shards.length, 2);
   const labs = Array.from(NodeFS.globSync("packages/server/src/**/*.docker.test.ts"));
   NodeAssert.deepEqual(shards.flat().sort(), labs.sort());
+});
+
+await NodeTest.test("stable browser and lab gates require the entire matrix to succeed", () => {
+  const { jobs } = workflow("ci");
+  for (const [gate, matrix] of [
+    ["smoke", "browser"],
+    ["docker", "labs"],
+  ]) {
+    const job = jobs[gate];
+    NodeAssert.equal(job.if, "always() && needs.plan.outputs." + gate + " == 'true'");
+    for (const result of ["success", "skipped", "cancelled", "failure"]) {
+      const script = job.steps[0].run.replace("${{ needs." + matrix + ".result }}", result);
+      NodeAssert.equal(
+        NodeChildProcess.spawnSync("bash", ["-ec", script]).status,
+        result === "success" ? 0 : 1,
+      );
+    }
+  }
 });

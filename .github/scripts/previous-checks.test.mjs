@@ -42,7 +42,7 @@ await NodeTest.test("only successful jobs with a matching full-suite step count"
 
 await NodeTest.test("unavailable, stale, fork and unrelated results cannot narrow the plan", () => {
   for (const changes of [
-    { status: "in_progress" },
+    { status: "queued" },
     { head_sha: "b".repeat(40) },
     { created_at: "2001-01-01" },
     { head_repository: { full_name: "fork/repo" } },
@@ -58,3 +58,28 @@ await NodeTest.test("unavailable, stale, fork and unrelated results cannot narro
     undefined,
   );
 });
+
+await NodeTest.test("a fast push can reuse jobs that finished before cancellation", () => {
+  const running = { ...run, status: "in_progress" };
+  const result = previousChecks(
+    env,
+    api(running, [success, { ...success, name: "Labs (1/2)", conclusion: null }]),
+  );
+  NodeAssert.deepEqual([...result.passed], ["Deep tests"]);
+});
+
+await NodeTest.test(
+  "one empty cancellation cannot hide a prior full run or erase a failure",
+  () => {
+    const recent = { ...run, id: 124, conclusion: "cancelled" };
+    const request = (jobs) => (path) => {
+      if (path.includes("/workflows/")) return { workflow_runs: [recent, run] };
+      return { jobs: path.includes("/124/") ? jobs : [success] };
+    };
+    NodeAssert.deepEqual([...previousChecks(env, request([])).passed], ["Deep tests"]);
+    NodeAssert.equal(
+      previousChecks(env, request([{ ...success, conclusion: "failure" }])),
+      undefined,
+    );
+  },
+);

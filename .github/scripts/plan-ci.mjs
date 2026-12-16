@@ -47,12 +47,18 @@ function selection(file, exists) {
     return { smoke: true };
   if (file.startsWith("packages/panel/src/") || file.startsWith("packages/panel/public/"))
     return { tests: ["packages/panel/src/"], smoke: true, image_alloco: true };
-  // Subprocess tests load the CLI by path. Updater and InstallDrill run the
-  // system CLI in containers, so changes there still take the full path.
+  // InstallDrill invokes the unified CLI in the checkout image, including
+  // command registration. Updater calls the system CLI directly.
   if (/^packages\/server\/src\/cli\/(api|recipe)\//u.test(file))
     return {
-      tests: ["packages/server/src/cli/", "Cli.test.ts", "CliArgv.test.ts"],
+      tests: [
+        "packages/server/src/cli/",
+        "Cli.test.ts",
+        "CliArgv.test.ts",
+        "packages/server/src/app/Parity.test.ts",
+      ],
       cli: true,
+      labs: [lab("InstallDrill")],
       image_alloco: true,
     };
   if (file === "docker/gateway.Dockerfile")
@@ -120,20 +126,28 @@ export function pullRequest(head, cwd) {
   }
 }
 
+// Keep matrix sizes and the set of successes needed for reuse together.
+const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
+const unitShards = shards(3);
+export const dockerShards = shards(2);
+const browserShards = shards(2);
+
+export function matrices(jobs) {
+  return {
+    unit_shards: jobs.tests[0] === "*" ? unitShards : ["selected"],
+    lab_shards: jobs.labs[0] === "*" ? dockerShards : ["selected"],
+    browser_shards: browserShards,
+  };
+}
+
 // Only use a previous head when its full job ran on that exact tree. Static
 // checks, root rows and versioned artifacts always follow the whole PR plan.
 export function incremental(jobs, delta, passed) {
   const next = { ...jobs };
-  if (passed.has("Labs (1)") && passed.has("Labs (2)") && jobs.labs[0] === "*")
-    next.labs = delta.labs;
-  if (passed.has("Browser (1/2)") && passed.has("Browser (2/2)") && !delta.smoke)
-    next.smoke = false;
-  if (
-    ["Unit tests (1/3)", "Unit tests (2/3)", "Unit tests (3/3)", "Deep tests"].every((name) =>
-      passed.has(name),
-    ) &&
-    jobs.tests[0] === "*"
-  ) {
+  const complete = (name, shards) => shards.every((shard) => passed.has(name + " (" + shard + ")"));
+  if (complete("Labs", dockerShards) && jobs.labs[0] === "*") next.labs = delta.labs;
+  if (complete("Browser", browserShards) && !delta.smoke) next.smoke = false;
+  if (complete("Unit tests", unitShards) && passed.has("Deep tests") && jobs.tests[0] === "*") {
     next.tests = delta.tests;
     next.deep = delta.deep;
   }
@@ -158,18 +172,21 @@ export function sincePrevious(jobs, previous, cwd = NodeProcess.cwd()) {
   }
 }
 
-if (import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
+if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
   const { PR_HEAD_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = NodeProcess.env;
   const { base, checkpoint = "" } = pullRequest(PR_HEAD_SHA);
   const files = changedFiles(base);
   const jobs = plan(files);
   const previous =
-    files.length && jobs.check_mode === "full" && !files.some((file) => file.startsWith(".github/"))
+    files.length &&
+    (jobs.smoke || jobs.tests[0] === "*" || jobs.labs[0] === "*") &&
+    !files.some((file) => file.startsWith(".github/"))
       ? previousChecks()
       : undefined;
   const selected = previous ? sincePrevious(jobs, previous) : jobs;
   const outputs = {
     ...selected,
+    ...matrices(selected),
     checkpoint,
     unit: selected.tests.length > 0,
     docker: selected.labs.length > 0,
@@ -186,6 +203,9 @@ if (import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
       files.length
         ? "Compared " + files.length + " paths against " + base
         : "No usable PR diff. Running everything.",
+      base && !checkpoint
+        ? "The PR head and the tested merge have different trees. Subsequent pushes cannot reuse this run."
+        : "",
       previous
         ? "Full results available from " + previous.url + " for " + [...previous.passed].join(", ")
         : "",

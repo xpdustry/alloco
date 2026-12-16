@@ -34,18 +34,22 @@ export function previousChecks(env = NodeProcess.env, request = api) {
   try {
     const prefix = "repos/" + repo + "/actions/";
     const runs = request(prefix + "workflows/ci.yaml/runs?event=pull_request&head_sha=" + before);
-    const run = runs.workflow_runs.find(
+    const candidates = runs.workflow_runs.filter(
       (candidate) =>
         candidate.head_sha === before &&
         candidate.head_repository?.full_name === repo &&
         candidate.pull_requests.some((pr) => String(pr.number) === PR_NUMBER) &&
-        candidate.status === "completed" &&
+        ["completed", "in_progress"].includes(candidate.status) &&
         Date.now() - Date.parse(candidate.created_at) < 24 * 3600_000,
     );
-    if (!run) return;
-    const { jobs } = request(prefix + "runs/" + run.id + "/jobs?per_page=100");
-    const passed = passedChecks(jobs, before);
-    if (passed.size) return { before, passed, url: run.html_url };
+    // A follow-up can arrive before the cancellation gates finish. Read only
+    // finished jobs, never combine two attempts, and look past one empty cancellation.
+    for (const run of candidates.slice(0, 2)) {
+      const { jobs } = request(prefix + "runs/" + run.id + "/jobs?per_page=100");
+      const passed = passedChecks(jobs, before);
+      if (passed.size) return { before, passed, url: run.html_url };
+      if (run.conclusion !== "cancelled" || jobs.some((job) => job.conclusion === "failure")) break;
+    }
   } catch {
     console.log("Previous check results unavailable. Using the whole PR.");
   }

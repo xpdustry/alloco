@@ -16,6 +16,9 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   NodeAssert.equal(mixed.check_mode, "full");
   NodeAssert.ok(mixed.smoke && mixed.image_alloco && mixed.cli);
   NodeAssert.equal(mixed.root, false);
+  const install = ["packages/server/src/app/docker-labs/InstallDrill.docker.test.ts"];
+  NodeAssert.deepEqual(mixed.labs, install);
+  NodeAssert.deepEqual(plan(["packages/server/src/cli/recipe/Offline.ts"]).labs, install);
   NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).labs[0], "*");
 });
 
@@ -113,8 +116,8 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const passed = new Set([
     "Browser (1/2)",
     "Browser (2/2)",
-    "Labs (1)",
-    "Labs (2)",
+    "Labs (1/2)",
+    "Labs (2/2)",
     "Unit tests (1/3)",
     "Unit tests (2/3)",
     "Deep tests",
@@ -134,7 +137,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(incremental(all, fix, new Set()), all);
   const labFix = plan(["packages/server/src/app/docker-labs/VolumeTrees.ts"]);
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, labFix.labs);
-  passed.delete("Labs (1)");
+  passed.delete("Labs (1/2)");
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
 });
 
@@ -173,7 +176,7 @@ await NodeTest.test(
     NodeAssert.deepEqual(pullRequest(head, cwd), { base, checkpoint: head });
     NodeAssert.deepEqual(pullRequest(base, cwd), {});
     NodeAssert.deepEqual(changedFiles(base, cwd), ["README.md"]);
-    const passed = new Set(["Labs (1)", "Labs (2)"]);
+    const passed = new Set(["Labs (1/2)", "Labs (2/2)"]);
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd).labs, []);
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: "missing", passed }, cwd), plan([]));
     git("switch", "-qc", "other", base);
@@ -187,3 +190,51 @@ await NodeTest.test(
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd), plan([]));
   },
 );
+
+await NodeTest.test(
+  "CLI and panel filters cover every test Vitest finds through imports",
+  async () => {
+    const { createVitest } = await import("vitest/node");
+    const ctx = await createVitest("test", { watch: false });
+    try {
+      const groups = [["packages/panel/src"]];
+      // Vitest only collects the server project on Linux.
+      if (NodeOS.platform() === "linux")
+        groups.push(["packages/server/src/cli/api", "packages/server/src/cli/recipe"]);
+      for (const dirs of groups) {
+        const files = NodeChildProcess.execFileSync("git", ["ls-files", "-z", ...dirs], {
+          encoding: "utf8",
+        })
+          .split("\0")
+          .filter((file) => file && !file.includes(".test."));
+        const filters = plan(files).tests;
+        NodeAssert.ok(!filters.includes("*"));
+        ctx.config.related = files.map((file) => NodePath.resolve(file));
+        const specs = await ctx.getRelevantTestSpecifications();
+        NodeAssert.ok(specs.length);
+        for (const spec of specs) {
+          const path = NodePath.relative(".", spec.moduleId);
+          NodeAssert.ok(
+            filters.some((filter) => path.includes(filter)),
+            "Missing from selection: " + path,
+          );
+        }
+      }
+    } finally {
+      await ctx.close();
+    }
+  },
+);
+
+await NodeTest.test("individually selected tests cannot double as imported helpers", () => {
+  const sources = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "packages", "oxlint"], {
+    encoding: "utf8",
+  });
+  for (const file of sources.split("\0").filter((file) => /\.tsx?$/u.test(file))) {
+    const imported =
+      /\b(?:from\s+|import\s*\(?\s*|require\s*\(\s*)["'][^"'\n]+\.test(?:\.tsx?)?["']/u.exec(
+        NodeFS.readFileSync(file, "utf8"),
+      );
+    NodeAssert.equal(imported, null, file + " imports a test. Move shared setup into a helper.");
+  }
+});

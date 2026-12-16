@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional explicit tag (vX.Y.Z or vX.Y.Z-pre); leave blank for auto CalVer
+        description: Optional tag (vX.Y.Z or vX.Y.Z-pre). Leave blank for auto CalVer. For a backfill, run the workflow from that tag.
         required: false
         type: string
 
