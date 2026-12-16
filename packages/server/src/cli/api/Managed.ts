@@ -2,6 +2,7 @@ import { Ids, Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
+import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -14,6 +15,7 @@ import * as Input from "./Input.ts";
 import * as Parents from "./Parents.ts";
 import * as Render from "./Render.ts";
 import * as Restarts from "./Restarts.ts";
+import * as Settings from "./Settings.ts";
 
 const yesOrDash = (value: boolean) => (value ? "yes" : "-");
 
@@ -35,7 +37,14 @@ const showFile = Render.answer(Runtime.ManagedFile, (file) => [
   `${file.id} ${file.target} (revision ${file.revision})`,
 ]);
 
-const showContent = Render.answer(Runtime.ManagedFile, (file) => [file.content]);
+const showFileJson = Render.answer(Runtime.ManagedFile, () => []);
+
+/** Like `file read`: the text as it is when piped, its tabs and lines kept on a terminal. */
+const showContent = Effect.fn("Managed.showContent")(function* (file: Runtime.ManagedFile) {
+  if (yield* Settings.Json) return yield* showFileJson(file);
+  const interactive = yield* Render.Interactive;
+  yield* interactive ? Render.out(Render.program(file.content)) : Console.log(file.content);
+});
 
 const fileId = Args.argument("file", Ids.ManagedFileId, "Managed file ID (mfl_...)");
 

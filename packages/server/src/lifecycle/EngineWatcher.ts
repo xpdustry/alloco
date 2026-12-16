@@ -70,6 +70,11 @@ export interface Options {
 
 /** Node probe cadence while the engine is online (must stay below `STALE_AFTER_MS`). */
 const HEALTH_EVERY_MS = 15 * 60_000;
+/**
+ * Cadence while the last report has a degraded check. A boot during an update or restart finds
+ * the gateway not yet serving and the restart not yet done: that should not stand for 15 minutes.
+ */
+const HEALTH_DEGRADED_EVERY_MS = 60_000;
 
 const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
   const engine = yield* Engine;
@@ -85,6 +90,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
   const passes = yield* Ref.make(0);
   const reconciles = yield* Ref.make(0);
   const healthAt = yield* Ref.make<number | null>(null);
+  const healthEvery = yield* Ref.make(HEALTH_EVERY_MS);
   const healthMarkedDown = yield* Ref.make(false);
   const pollIntervalMs = options.pollIntervalMs ?? 5000;
   const backoffBaseMs = options.eventsBackoffBaseMs ?? 1000;
@@ -144,9 +150,19 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
     yield* step("boot", reconciler.boot);
     const monoNow = yield* monoMillis;
     const lastHealth = yield* Ref.get(healthAt);
-    if (full || lastHealth === null || monoNow - lastHealth >= HEALTH_EVERY_MS) {
+    if (full || lastHealth === null || monoNow - lastHealth >= (yield* Ref.get(healthEvery))) {
       yield* Ref.set(healthAt, monoNow);
-      yield* step("nodeHealth", probe.runSystem);
+      yield* step(
+        "nodeHealth",
+        Effect.tap(probe.runSystem, (report) =>
+          Ref.set(
+            healthEvery,
+            report.checks.some((check) => check.status === "degraded")
+              ? HEALTH_DEGRADED_EVERY_MS
+              : HEALTH_EVERY_MS,
+          ),
+        ),
+      );
       yield* Ref.set(healthMarkedDown, false);
     }
     yield* Ref.update(reconciles, (n) => n + 1);
