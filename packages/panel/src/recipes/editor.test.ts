@@ -116,15 +116,36 @@ describe("recipe copies", () => {
     ]);
   });
 
-  it("copies the current display name while preserving scripts and comments", () => {
-    const source = recipeAt(3, 2, "name: Old # keep\nslug: paper\nscript: |\n  name: Old\n");
-    const copy = copyYamlOf(source);
-    expect(copy).toBe("name: Paper copy # keep\nslug: paper-copy\nscript: |\n  name: Old\n");
+  it("copies the current display name, keeping scripts and the comment at the top", () => {
+    const source = recipeAt(
+      3,
+      2,
+      "# top\nname: Old # dropped\nslug: paper\nscript: |\n  name: Old\n",
+    );
+    const { text: copy, problem } = copyYamlOf(source);
+    expect(problem).toBeNull();
+    expect(copy).toBe("# top\nname: Paper copy\nslug: paper-copy\nscript: |\n  name: Old\n");
     expect(creationOf(draftOf(copy).root)).toEqual({
       entry: { name: "Paper copy", slug: "paper-copy" },
     });
     expect(slugProblemOf("paper-copy", source)).toContain("Duplicate");
     expect(slugProblemOf("paper", source)).toBeNull();
+  });
+
+  it("keeps the source as it is, and says why, when the form cannot rename the copy", () => {
+    // Written out by the form, these 6,000 items take more YAML tokens than the node reads.
+    const yaml = `slug: paper\nname: Paper\nruntime:\n  cmd: [${Array(6000).fill("a").join(",")}]\n`;
+    const copy = copyYamlOf(recipeAt(3, 2, yaml));
+    expect(copy.text).toBe(yaml);
+    expect(copy.problem).toContain("YAML editor");
+  });
+
+  it("keeps a YAML-only source as it is and reports why on copy", () => {
+    const yaml = "slug: paper\nname: !!str Paper\n";
+    const copy = copyYamlOf(recipeAt(3, 2, yaml));
+    expect(copy.text).toBe(yaml);
+    expect(copy.problem).toContain("Paper");
+    expect(copy.problem).toContain("tags");
   });
 });
 

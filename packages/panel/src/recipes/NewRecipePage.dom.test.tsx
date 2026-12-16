@@ -241,6 +241,15 @@ describe("a new recipe", () => {
     expect(document.body.textContent).toContain("A copy of Games, revision 4.");
   });
 
+  it("says when the form cannot rename a copy, keeping the source's YAML", async () => {
+    const yaml = `${GAMES.latestRevision.yaml}  cmd: [${Array(6000).fill("a").join(",")}]\n`;
+    node({ games: () => ({ ...GAMES, latestRevision: { ...GAMES.latestRevision, yaml } }) });
+    await mount("/node/recipes/new?copy=rcp_games");
+    await until(() => expect(button(/^Review and create$/u)).toBeDefined());
+    expect(document.body.textContent).toContain("This copy keeps the name and ID of Games");
+    expect(document.body.textContent).toContain("make it in the YAML editor");
+  });
+
   it("keeps a way back on a phone, and offers to ask again when the node could not say who may", async () => {
     let answers = false;
     node({ gate: () => answers });

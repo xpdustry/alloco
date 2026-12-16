@@ -226,13 +226,21 @@ describe("recipe editor", () => {
     ]);
   });
 
-  it("edits a CRLF file spaced by hand in place, keeping its line endings", async () => {
-    const text = crlf("slug: paper\nname:   Paper   # shown\nruntime:\n  image: a\n");
+  it("writes a CRLF file again with CRLF, keeping only the comment at the top", async () => {
+    const text = crlf("# top\nslug: paper\nname:   Paper   # dropped\nruntime:\n  image: a\n");
     await mount(text, text);
     await press(button(/^Name/u));
     await until(() => expect(dialog()).not.toBeNull());
     await typed(field("name"), "Paper 2");
-    expect(shown()).toBe(text.replace("Paper   #", "Paper 2   #"));
+    expect(shown()).toBe(crlf("# top\nslug: paper\nname: Paper 2\nruntime: { image: a }\n"));
+  });
+
+  it("says in the YAML that form edits rewrite it", async () => {
+    await mount(RECIPE, RECIPE);
+    await press(button(/^YAML$/u));
+    expect(document.body.textContent).toContain(
+      "Form edits rewrite the YAML. Only the comment at the top is kept.",
+    );
   });
 
   it("writes into a half-written map, and points a field the YAML holds otherwise to the YAML", async () => {
@@ -240,7 +248,7 @@ describe("recipe editor", () => {
     await press(button(/^Container/u));
     await until(() => expect(dialog()).not.toBeNull());
     await typed(field("runtime.image"), "a");
-    expect(shown()).toBe("slug: s\nname: x\nruntime:\n  image: a\n");
+    expect(shown()).toBe("slug: s\nname: x\nruntime: { image: a }\n");
     await act(async () => root?.unmount());
     document.body.innerHTML = "";
     await mount("", "slug: s\nname: x\nruntime: 5\n");
@@ -384,10 +392,31 @@ describe("recipe editor", () => {
     const wait = field("readiness.timeoutMs");
     expect(wait.value).toBe("300");
     await typed(wait, "abc");
-    expect(shown()).toContain("  timeoutMs: abc\n");
+    expect(draftOf(shown()).root["readiness"]).toMatchObject({ timeoutMs: "abc" });
     expect(field("readiness.timeoutMs").value).toBe("abc");
     expect(field("readiness.timeoutMs").getAttribute("aria-invalid")).toBe("true");
     expect(dialog()?.textContent).toContain("Use a whole number.");
+  });
+
+  it("keeps the draft and says so where the edit was made when the form cannot write it", async () => {
+    // Written out by the form, these 6,000 items take more YAML tokens than the node reads.
+    const text = `${RECIPE}description: x\ncmd: [${Array(6000).fill("a").join(",")}]\n`;
+    await mount(text, text);
+    await press(button(/^Name/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    await typed(field("name"), "Renamed");
+    await until(() =>
+      expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain(
+        "The change was not made: make it in the YAML editor.",
+      ),
+    );
+    expect(shown()).toBe(text);
+    expect(field("name").value).toBe("Database");
+    await press(button(/^Done$/u));
+    await until(() => expect(dialog()).toBeNull());
+    expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("YAML editor");
+    await press(button(/^Open YAML$/u));
+    await until(() => expect(document.body.querySelector('[role="alert"]')).toBeNull());
   });
 
   it("asks the node about no text past 256 KiB, counted in bytes", async () => {
@@ -434,7 +463,9 @@ variables:
     if (!box) throw new Error("a default of two lines has no box of lines");
     expect(box.value).toBe("part one\npart two");
     await typed(box, "part one\npart two!");
-    expect(shown()).toBe(text.replace("part two\n", "part two!\n"));
+    const message = () => draftOf(shown()).root["variables"];
+    expect(message()).toMatchObject({ MESSAGE: { default: "part one\npart two!" } });
+    expect(shown()).toContain("    default: |-\n      part one\n      part two!\n");
     await press(button(/^Done$/u));
     await until(() => expect(dialog()).toBeNull());
     await press(button(/^MODE/u));
@@ -449,7 +480,7 @@ variables:
     const folder = dialog()?.querySelector('[data-path="runtime.workingDir"]');
     expect(folder?.querySelector("input")).toBeNull();
     expect(folder?.textContent).toContain("This value spans lines");
-    expect(shown()).toBe(text.replace("part two\n", "part two!\n"));
+    expect(draftOf(shown()).root["runtime"]).toEqual({ image: "a", workingDir: "/data\nmore" });
   });
 
   it("puts back the text from before Add when the new item's sheet closes untouched", async () => {
@@ -467,7 +498,7 @@ variables:
     expect(shown()).toBe(text);
   });
 
-  it("stays on a step the text refused to move, saying so once", async () => {
+  it("moves a step with a comment between steps, staying on its sheet", async () => {
     const text =
       "slug: s\nname: n\ninstall: [{name: one, shell: {script: a}}, # after one\n  {name: two, shell: {script: b}}]\n";
     await mount(text, text);
@@ -475,13 +506,13 @@ variables:
     await until(() => expect(dialog()).not.toBeNull());
     await press(button(/^Later$/u));
     expect(dialog()?.querySelector("h2")?.textContent).toBe("one");
-    expect(shown()).toBe(text);
-    const notices = [...(dialog()?.querySelectorAll("button") ?? [])].filter(
-      (each) => each.textContent === "Open YAML",
-    );
-    expect(notices).toHaveLength(1);
-    await typed(field("install.0.name"), "first");
-    expect(shown()).toContain("{name: first, shell: {script: a}}, # after one");
+    expect(draftOf(shown()).root["install"]).toEqual([
+      { name: "two", shell: { script: "b" } },
+      { name: "one", shell: { script: "a" } },
+    ]);
+    expect(dialog()?.textContent).not.toContain("Open YAML");
+    await typed(field("install.1.name"), "first");
+    expect(shown()).toContain("  - name: first\n");
   });
 
   it("closes a port's sheet when a newer saved revision moves the ports under it", async () => {
@@ -534,7 +565,7 @@ managedFiles:
     expect(dialog()?.textContent).toContain("Fill in {{NAME}} variables before writing it");
   });
 
-  it("takes out the option deleted and keeps the comment of the one that stays", async () => {
+  it("takes out the option deleted", async () => {
     const text =
       "slug: s\nname: n\nvariables:\n  MODE:\n    type: choice\n    options:\n      - alpha\n      - beta # keep on beta\n";
     await mount(text, text);
@@ -545,23 +576,21 @@ managedFiles:
     );
     if (!box) throw new Error("no options box");
     await typed(box, "beta");
-    expect(shown()).toBe(text.replace("      - alpha\n", ""));
+    expect(shown()).toBe(
+      "slug: s\nname: n\nvariables:\n  MODE:\n    type: choice\n    options: [ beta ]\n",
+    );
   });
 
-  it("leaves nothing of a refused edit in its control, and drops the notice with its sheet", async () => {
+  it("edits a command written with a comment inside it", async () => {
     const text =
       "slug: s\nname: n\nruntime:\n  image: alpine\n  user: {uid: 1000, gid: 1000}\n  cmd: [sh, # run shell\n    -c, echo]\n";
     await mount(text, text);
     await press(button(/^Container/u));
     await until(() => expect(dialog()).not.toBeNull());
-    const command = field("runtime.cmd");
-    await typed(command, "bash -x echo");
-    expect(shown()).toBe(text);
-    expect(field("runtime.cmd").value).toBe("sh -c echo");
-    expect(dialog()?.textContent).toContain("moving a comment");
-    await press(button(/^Done$/u));
-    await until(() => expect(dialog()).toBeNull());
-    expect(document.body.textContent).not.toContain("moving a comment");
+    await typed(field("runtime.cmd"), "bash -x echo");
+    expect(field("runtime.cmd").value).toBe("bash -x echo");
+    expect(shown()).toContain("  cmd: [ bash, -x, echo ]\n");
+    expect(shown()).not.toContain("# run shell");
   });
 
   it("sends a default to the YAML when the options it chooses from are", async () => {
@@ -591,5 +620,74 @@ managedFiles:
     );
     const described = box?.getAttribute("aria-describedby") ?? "";
     expect(document.getElementById(described)?.textContent).toBe("Must stay a secret.");
+  });
+
+  it("refuses Add port on a non-list ports map with a visible warning", async () => {
+    const text = "slug: s\nname: n\nports: {}\n";
+    await mount(text, text);
+    await press(button(/^Add port$/u));
+    await until(() =>
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("YAML editor"),
+    );
+    expect(dialog()).toBeNull();
+    expect(shown()).toBe(text);
+  });
+
+  it("keeps the current step sheet open when moving, removing, or renaming is refused", async () => {
+    const text = `slug: db
+name: Database
+runtime:
+  image: alpine
+  cmd: [${Array(6000).fill("a").join(",")}]
+variables:
+  FOO: {}
+install:
+  - name: First
+    shell: { script: echo 1 }
+  - name: Second
+    shell: { script: echo 2 }
+`;
+    await mount(text, text);
+    await press(button(/^1\. First/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    await press(button(/^Later$/u));
+    await until(() =>
+      expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("YAML editor"),
+    );
+    expect(dialog()?.textContent).toContain("Step 1 of 2");
+    await press(button(/^Remove First$/u));
+    expect(dialog()).not.toBeNull();
+    expect(shown()).toBe(text);
+    await press(button(/^Done$/u));
+    await until(() => expect(dialog()).toBeNull());
+    await press(button(/^FOO/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    const nameInput = dialog()?.querySelector<HTMLInputElement>(
+      '[data-path="variables.FOO"] input',
+    );
+    if (!nameInput) throw new Error("no variable name input");
+    await typed(nameInput, "BAR");
+    await key(nameInput, "Enter");
+    await until(() => expect(nameInput.value).toBe("FOO"));
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("YAML editor");
+    expect(shown()).toBe(text);
+  });
+
+  it("does not resurrect a cleared refusal banner when the draft returns to the earlier text", async () => {
+    const text = "slug: s\nname: Alpha\nports: {}\n";
+    await mount(text, text);
+    await press(button(/^Add port$/u));
+    await until(() =>
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("YAML editor"),
+    );
+    await press(button(/^Name/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    await typed(field("name"), "Beta");
+    await until(() => expect(dialog()?.querySelector('[role="alert"]')).toBeNull());
+    await typed(field("name"), "Alpha");
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    await press(button(/^Done$/u));
+    await until(() => expect(dialog()).toBeNull());
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
   });
 });

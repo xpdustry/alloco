@@ -53,12 +53,38 @@ import { KIND_LABELS, kindOf, READINESS_LABELS, stepNameOf, TYPE_LABELS } from "
 
 const grid = "grid gap-4 sm:grid-cols-2";
 
-/** A value the form cannot change without rewriting more than it means to. */
+/** A value only the YAML can show or change. */
 export function AsYaml({ reason }: { readonly reason: string }) {
   const editor = useEditor();
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed px-3 py-2 text-xs">
       <span className="min-w-0 flex-1 text-muted-foreground">{reason}</span>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="ml-auto pointer-coarse:min-h-11"
+        onClick={editor.openYaml}
+      >
+        <Icon name="code" />
+        Open YAML
+      </Button>
+    </div>
+  );
+}
+
+/** Why the last form edit was not made, with the way to make it in the YAML. */
+export function RefusedEdit({ className }: { readonly className?: string }) {
+  const editor = useEditor();
+  if (editor.refused === null) return null;
+  return (
+    <div
+      role="alert"
+      className={cn(
+        "flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm",
+        className,
+      )}
+    >
+      <span className="min-w-0 flex-1 text-destructive-foreground">{editor.refused}</span>
       <Button
         size="sm"
         variant="ghost"
@@ -81,8 +107,8 @@ const fitsControl = (text: string, multiline = false) =>
   !text.includes("\r") && (multiline || !text.includes("\n"));
 
 /**
- * Where a field sits, so a problem can open its sheet and focus it. A field the text cannot take
- * an edit for, as written, points to the YAML instead.
+ * Where a field sits, so a problem can open its sheet and focus it. A field holding what the form
+ * cannot show points to the YAML instead.
  */
 function Slot({
   path,
@@ -417,9 +443,8 @@ function CommandField() {
               value={typed ?? lineOf(args)}
               onChange={(event) => {
                 const text = event.target.value;
-                // The line shows what was typed only once the text took it.
-                if (editor.change(path, listEdit(path, args, argsOf(text))) !== null)
-                  setTyped(text);
+                editor.change(path, listEdit(path, args, argsOf(text)));
+                setTyped(text);
               }}
               onBlur={() => setTyped(null)}
             />
@@ -592,7 +617,7 @@ export function ResourceFields() {
                   [
                     next.length === all.length || next.length === 0
                       ? remove(["architectures"])
-                      : set(["architectures"], next, "flow"),
+                      : set(["architectures"], next),
                   ],
                 );
               }}
@@ -709,16 +734,17 @@ function VariableName({
   const taken = typed !== name && variableNamesOf(editor.root).includes(typed);
   const path = ["variables", name];
   const error = taken ? `Another variable is called ${typed}.` : editor.problemAt(path);
-  /** False when the text refused the rename: the sheet stays open on its notice. */
   const commit = () => {
     if (typed === name || typed === "" || taken) {
       setTyped(name);
       return true;
     }
-    const renamed = editor.change(["variables", typed], [rename(["variables"], name, typed)]);
-    if (renamed === null) setTyped(name);
-    else onRenamed(typed);
-    return renamed !== null;
+    if (editor.change(["variables", typed], [rename(["variables"], name, typed)]) !== null) {
+      onRenamed(typed);
+      return true;
+    }
+    setTyped(name);
+    return false;
   };
   return (
     <Slot path={path}>
@@ -1075,9 +1101,9 @@ export function FileFields({
                 label={`Content of ${basename(target)}`}
                 filename={basename(target)}
                 templated={getIn(file, ["templated"]) === true}
-                revision={editor.refusals}
                 className="h-56 resize-y"
                 text={textAt(file, ["content"])}
+                revision={editor.revision}
                 readOnly={editor.readOnly}
                 onChange={(text) =>
                   editor.change([...path, "content"], [set([...path, "content"], text)])
@@ -1191,9 +1217,9 @@ export function StepFields({
                     describedBy={described}
                     label={`Script of ${name}`}
                     filename="install.sh"
-                    revision={editor.refusals}
                     className="h-64 resize-y md:h-96"
                     text={textAt(step, ["shell", "script"])}
+                    revision={editor.revision}
                     readOnly={editor.readOnly}
                     onChange={(text) => editor.change(scriptPath, [set(scriptPath, text)])}
                   />

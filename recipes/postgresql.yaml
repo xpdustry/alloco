@@ -24,6 +24,4 @@ variables:
     generate: { length: 32 }
   POSTGRES_DB:
     description: Database to create on first start, e.g. app. Leave blank to use postgres.
-# TCP, not the console: its ready line comes first from the setup server of a first start. After a
-# crash, TCP opens up to a second before queries work, and clients retry.
 readiness: { type: tcp, port: 5432, timeoutSeconds: 300 }

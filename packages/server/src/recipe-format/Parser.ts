@@ -1,4 +1,5 @@
 import { RecipeFormat } from "@alloco/contract";
+import { RecipeLimits } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 import * as Yaml from "yaml";
@@ -14,14 +15,11 @@ export interface ParsedRecipe {
   readonly hash: string;
 }
 
-export const MAX_RECIPE_BYTES = 262_144;
+export const MAX_RECIPE_BYTES = RecipeLimits.MAX_BYTES;
 /** Aliases a saved revision may use; a new one may use none (`parseNew`). */
 const MAX_ALIASES = 100;
-/**
- * YAML tokens a new recipe may hold, about 40 times the largest shipped one. Reading costs by the
- * token, not by the byte: at the size limit, short items would hold the node for seconds.
- */
-export const MAX_TOKENS = 20_000;
+/** YAML tokens a new recipe may hold: the panel checks a form edit against the same limit. */
+export const MAX_TOKENS = RecipeLimits.MAX_TOKENS;
 /** Problems reported at most, the last saying how many more there are. */
 export const MAX_PROBLEMS = 100;
 

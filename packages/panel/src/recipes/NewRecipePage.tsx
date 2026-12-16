@@ -163,27 +163,37 @@ function FromServer({ unit }: { readonly unit: string }) {
 
 function Copy({ recipe }: { readonly recipe: string }) {
   const source = useQuery(recipeQuery(recipe));
-  const start = useStart(source, ({ recipe: from }) => ({
-    text: copyYamlOf(from),
-    shareGroups: from.shareGroups,
-    note:
-      from.shareGroups.length > 0 ? (
-        <p className="flex flex-wrap items-center gap-2 text-sm">
-          It also takes {from.name}&apos;s share groups: <ShareGroups groups={from.shareGroups} />
-        </p>
-      ) : undefined,
-    notice: (
-      <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
-        A copy of {from.name}, revision {from.latestRevision.number}. Give it a new name and ID.
-        {from.shareGroups.length > 0 ? (
-          <>
-            {" "}
-            Its share groups come along: <ShareGroups groups={from.shareGroups} />
-          </>
-        ) : null}
-      </p>
-    ),
-  }));
+  const start = useStart(source, ({ recipe: from }) => {
+    const copy = copyYamlOf(from);
+    return {
+      text: copy.text,
+      shareGroups: from.shareGroups,
+      note:
+        from.shareGroups.length > 0 ? (
+          <p className="flex flex-wrap items-center gap-2 text-sm">
+            It also takes {from.name}&apos;s share groups: <ShareGroups groups={from.shareGroups} />
+          </p>
+        ) : undefined,
+      notice: (
+        <>
+          <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+            A copy of {from.name}, revision {from.latestRevision.number}. Give it a new name and ID.
+            {from.shareGroups.length > 0 ? (
+              <>
+                {" "}
+                Its share groups come along: <ShareGroups groups={from.shareGroups} />
+              </>
+            ) : null}
+          </p>
+          {copy.problem === null ? null : (
+            <p role="alert" className="text-sm text-destructive-foreground">
+              {copy.problem}
+            </p>
+          )}
+        </>
+      ),
+    };
+  });
   return start === null ? <Waiting query={source} /> : <NewRecipe start={start} />;
 }
 
