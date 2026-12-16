@@ -22,10 +22,8 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { as } from "#api/TestHttp.ts";
-import * as BuildObjects from "#builds/BuildObjects.ts";
 import { Builds } from "#builds/Builds.ts";
 import { canonicalJson } from "#engine/CanonicalJson.ts";
-import { Engine } from "#engine/Engine.ts";
 import { EngineWatcher } from "#lifecycle/EngineWatcher.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -33,14 +31,23 @@ import * as Rows from "#store/Rows.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as TestNode from "../TestNode.ts";
+import {
+  BASE,
+  certificates,
+  commit,
+  git,
+  gitServer,
+  HOST,
+  OTHER,
+  PORT,
+  runtime,
+  trustingWorker,
+} from "./BuildGit.ts";
 import * as Lab from "./Lab.ts";
 import { xfsProject, xfsWithProjectQuotas } from "./Xfs.ts";
 
 const GiB = 1024 ** 3;
 const DISK = 2 * GiB;
-const PORT = 8443;
-const HOST = "git.alloco-lab.test";
-const OTHER = "other.alloco-lab.test";
 const TOKEN = "lab-git-token";
 const TREE = Schema.Struct({ owner_id: Schema.String, quota_project_id: Schema.Int });
 /** What the git server logs of each request. */
@@ -48,64 +55,9 @@ const decodeRequest = Schema.decodeUnknownEffect(
   Schema.fromJsonString(Schema.Struct({ host: Schema.String, auth: Schema.Boolean })),
 );
 
-/** Smart HTTP over TLS: `git http-backend` behind Basic auth, one root per host name. */
-const SERVER = String.raw`
-import * as fs from "node:fs";
-import * as https from "node:https";
-import { spawn } from "node:child_process";
-const [root, key, cert, token, log] = process.argv.slice(2);
-const expected = "Basic " + Buffer.from("x-access-token:" + token).toString("base64");
-https.createServer({ key: fs.readFileSync(key), cert: fs.readFileSync(cert) }, (req, res) => {
-  const host = (req.headers.host ?? "").split(":")[0];
-  const auth = req.headers.authorization;
-  fs.appendFileSync(log, JSON.stringify({ host, url: req.url, auth: auth !== undefined }) + "\n");
-  if (auth !== expected) {
-    res.writeHead(401, { "WWW-Authenticate": 'Basic realm="lab"' });
-    res.end();
-    return;
-  }
-  const url = new URL(req.url, "https://lab");
-  const child = spawn("git", ["http-backend"], {
-    env: {
-      PATH: process.env.PATH,
-      GIT_PROJECT_ROOT: root + "/" + host,
-      GIT_HTTP_EXPORT_ALL: "1",
-      PATH_INFO: decodeURIComponent(url.pathname),
-      QUERY_STRING: url.search.slice(1),
-      REQUEST_METHOD: req.method,
-      CONTENT_TYPE: req.headers["content-type"] ?? "",
-      HTTP_CONTENT_ENCODING: req.headers["content-encoding"] ?? "",
-      GIT_PROTOCOL: req.headers["git-protocol"] ?? "",
-      REMOTE_USER: "lab",
-    },
-  });
-  req.pipe(child.stdin);
-  let head = Buffer.alloc(0);
-  let headed = false;
-  child.stdout.on("data", (chunk) => {
-    if (headed) return void res.write(chunk);
-    head = Buffer.concat([head, chunk]);
-    const end = head.indexOf("\r\n\r\n");
-    if (end < 0) return;
-    let status = 200;
-    const headers = {};
-    for (const line of head.subarray(0, end).toString().split("\r\n")) {
-      const at = line.indexOf(":");
-      const name = line.slice(0, at);
-      const value = line.slice(at + 1).trim();
-      if (name.toLowerCase() === "status") status = Number.parseInt(value, 10);
-      else headers[name] = value;
-    }
-    res.writeHead(status, headers);
-    headed = true;
-    res.write(head.subarray(end + 4));
-  });
-  child.stdout.on("end", () => res.end());
-}).listen(${PORT});
-`;
-
-const MAIN_DOCKERFILE = `FROM alpine:3.21
-RUN apk add --no-cache git
+const MAIN_DOCKERFILE = `${BASE}
+RUN git --version
+ENV HOME=/tmp
 WORKDIR /src
 COPY . .
 RUN git config --global --add safe.directory '*' \\
@@ -119,35 +71,15 @@ RUN git config --global --add safe.directory '*' \\
  * says, so `lsattr` reports where the file ended up), then allocates extents past the cap without
  * dirtying gigabytes of buffered page cache that can OOM-kill the builder container.
  */
-const FULL_DOCKERFILE = `FROM alpine:3.21
+const FULL_DOCKERFILE = `${BASE}
 RUN touch /mine; chattr -p 7 /mine; chattr -P /; echo "project=$(lsattr -p /mine | cut -d ' ' -f 1)"
 RUN i=0; while [ "$i" -lt 48 ]; do fallocate -l 67108864 "/fill.$i" || break; i=$((i+1)); done; echo "filled=$i"; exit 1
 `;
 
 /** A layer that grows the cache past what is kept between builds, slowly enough to watch. */
-const BLOAT_DOCKERFILE = `FROM alpine:3.21
+const BLOAT_DOCKERFILE = `${BASE}
 RUN fallocate -l 671088640 /blob && sleep 3
 `;
-
-const git = (dir: string, args: ReadonlyArray<string>) =>
-  Lab.host("git", ["-C", dir, "-c", "user.name=lab", "-c", "user.email=lab@alloco.test", ...args]);
-
-/** Writes `files` into the work tree at `dir` and commits them all. */
-const commit = Effect.fn("commit")(function* (
-  dir: string,
-  message: string,
-  files: Readonly<Record<string, string>>,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  for (const [path, content] of Object.entries(files)) {
-    yield* fs.makeDirectory(`${dir}/${path}`.replace(/\/[^/]*$/u, ""), { recursive: true });
-    yield* fs.writeFileString(`${dir}/${path}`, content);
-  }
-  yield* git(dir, ["add", "--all"]);
-  yield* git(dir, ["commit", "--quiet", "--message", message]);
-  const made = yield* git(dir, ["rev-parse", "HEAD"]);
-  return Str.trim(made);
-});
 
 /** A submodule at `lib`, recorded at `sub`'s commit and fetched from `url`. */
 const withSubmodule = Effect.fn("withSubmodule")(function* (dir: string, url: string, sub: string) {
@@ -175,6 +107,7 @@ const repositories = Effect.fn("repositories")(function* (root: string) {
   yield* fs.makeDirectory(`${work}/app`);
   const app = `${work}/app`;
   yield* git(app, ["init", "--quiet", "--initial-branch", "main"]);
+  yield* runtime(app);
   yield* commit(app, "first", { Dockerfile: MAIN_DOCKERFILE, "README.md": "lab\n" });
   yield* git(app, ["tag", "--annotate", "v1.0.0", "--message", "v1.0.0"]);
   yield* withSubmodule(app, `https://${HOST}:${PORT}/sub.git`, sub);
@@ -212,118 +145,6 @@ const repositories = Effect.fn("repositories")(function* (root: string) {
   return { head };
 });
 
-/** A CA and the server certificate it signs for both host names. */
-const certificates = Effect.fn("certificates")(function* (dir: string) {
-  yield* Lab.host("openssl", [
-    "req",
-    "-x509",
-    "-newkey",
-    "ec",
-    "-pkeyopt",
-    "ec_paramgen_curve:prime256v1",
-    "-nodes",
-    "-days",
-    "1",
-    "-subj",
-    "/CN=alloco lab CA",
-    "-keyout",
-    `${dir}/ca.key`,
-    "-out",
-    `${dir}/ca.pem`,
-    "-addext",
-    "basicConstraints=critical,CA:TRUE",
-    "-addext",
-    "keyUsage=critical,keyCertSign",
-  ]);
-  yield* Lab.host("openssl", [
-    "req",
-    "-new",
-    "-newkey",
-    "ec",
-    "-pkeyopt",
-    "ec_paramgen_curve:prime256v1",
-    "-nodes",
-    "-subj",
-    `/CN=${HOST}`,
-    "-keyout",
-    `${dir}/key.pem`,
-    "-out",
-    `${dir}/server.csr`,
-  ]);
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.writeFileString(
-    `${dir}/san.ext`,
-    `subjectAltName=DNS:${HOST},DNS:${OTHER}\nextendedKeyUsage=serverAuth\n`,
-  );
-  yield* Lab.host("openssl", [
-    "x509",
-    "-req",
-    "-in",
-    `${dir}/server.csr`,
-    "-CA",
-    `${dir}/ca.pem`,
-    "-CAkey",
-    `${dir}/ca.key`,
-    "-CAcreateserial",
-    "-days",
-    "1",
-    "-extfile",
-    `${dir}/san.ext`,
-    "-out",
-    `${dir}/cert.pem`,
-  ]);
-  return yield* fs.readFileString(`${dir}/ca.pem`);
-});
-
-/** Alloco's image, its git trusting the lab's CA. */
-const trustingWorker = Effect.fn("trustingWorker")(function* (ca: string) {
-  // BuildKit resolves a FROM by name, not by a bare image id.
-  const { workerImage: worker } = yield* Lab.settings;
-  return yield* Lab.build(
-    "alloco-lab/worker-lab-ca",
-    `FROM ${worker}\nCOPY <<'PEM' /etc/alloco-lab/ca.pem\n${ca}PEM\nENV GIT_SSL_CAINFO=/etc/alloco-lab/ca.pem\n`,
-  );
-});
-
-/** The git server, on the builds network under both names, for the scope. */
-const gitServer = Effect.fn("gitServer")(function* (dir: string, image: string) {
-  const engine = yield* Engine;
-  const network = yield* BuildObjects.ensureNetwork(engine);
-  const fs = yield* FileSystem.FileSystem;
-  yield* fs.writeFileString(`${dir}/server.mjs`, SERVER);
-  yield* fs.writeFileString(`${dir}/requests.log`, "");
-  const name = `alloco-lab-git-${engine.installation}`;
-  yield* Effect.acquireRelease(
-    Lab.docker([
-      "run",
-      "--detach",
-      "--name",
-      name,
-      "--user",
-      "0:0",
-      "--network",
-      network,
-      "--network-alias",
-      HOST,
-      "--network-alias",
-      OTHER,
-      "--volume",
-      `${dir}:/lab`,
-      "--entrypoint",
-      "node",
-      image,
-      "/lab/server.mjs",
-      "/lab",
-      "/lab/key.pem",
-      "/lab/cert.pem",
-      TOKEN,
-      "/lab/requests.log",
-    ]),
-    () => Effect.ignore(Lab.docker(["rm", "--force", name])),
-  );
-  return `${dir}/requests.log`;
-});
-
 /** The quota id `owner`'s build directory holds, by the node's table. */
 const quotaIdOf = Effect.fn("quotaIdOf")(function* (owner: string) {
   const rows = yield* ReadDb.use((readDb) =>
@@ -354,7 +175,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: build disks", (it
           () =>
             Effect.scoped(
               Effect.gen(function* () {
-                const requests = yield* gitServer(served, worker);
+                const requests = yield* gitServer(served, worker, TOKEN);
                 const scene = yield* TestNode.signedIn("builds");
                 const builds = yield* Builds;
                 const runner = yield* OperationRunner;
@@ -434,7 +255,7 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: build disks", (it
                 // 2. The second build of the project reuses the warm cache.
                 const second = yield* build("main");
                 assert.strictEqual(second.build.state, "succeeded", second.build.error ?? "");
-                assert.match(second.text, /RUN apk add --no-cache git\n#\d+ CACHED/u);
+                assert.match(second.text, /RUN git --version\n#\d+ CACHED/u);
                 const warm = yield* xfsProject(mount, cacheId);
                 assert.isAtMost(warm.usedBytes, DISK / 4);
 

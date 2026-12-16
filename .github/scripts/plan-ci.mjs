@@ -33,6 +33,7 @@ function selection(file, exists) {
   if (/^packages\/server\/src\/app\/docker-labs\/[\w-]+\.docker\.test\.ts$/u.test(file)) {
     return exists(file) ? { labs: [file] } : full;
   }
+  if (file === labDir + "BuildGit.ts") return { labs: ["BuildDisks", "Builds"].map(lab) };
   if (file === labDir + "VolumeTrees.ts")
     return { labs: ["RestoreTree", "Snapshots", "VolumeTransfer"].map(lab) };
   if (/\.(docker|recipes)\.test\.ts$/u.test(file)) return full;

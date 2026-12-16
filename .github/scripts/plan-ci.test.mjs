@@ -103,15 +103,17 @@ await NodeTest.test(
     const dir = "packages/server/src/app/docker-labs/";
     const snapshots = dir + "Snapshots.docker.test.ts";
     NodeAssert.deepEqual(plan([snapshots]).labs, [snapshots]);
-    const consumers = NodeFS.readdirSync(dir)
-      .filter(
-        (file) =>
-          file.endsWith(".docker.test.ts") &&
-          NodeFS.readFileSync(dir + file, "utf8").includes("VolumeTrees.ts"),
-      )
-      .map((file) => dir + file)
-      .sort();
-    NodeAssert.deepEqual(plan([snapshots, dir + "VolumeTrees.ts"]).labs, consumers);
+    for (const helper of ["BuildGit.ts", "VolumeTrees.ts"]) {
+      const consumers = NodeFS.readdirSync(dir)
+        .filter(
+          (file) =>
+            file.endsWith(".docker.test.ts") &&
+            NodeFS.readFileSync(dir + file, "utf8").includes(helper),
+        )
+        .map((file) => dir + file)
+        .sort();
+      NodeAssert.deepEqual(plan([dir + helper]).labs, consumers);
+    }
     for (const helper of ["Lab.ts", "Dind.ts", "CheckoutImages.ts", "New.ts"])
       NodeAssert.deepEqual(plan([dir + helper]), plan([]));
   },
