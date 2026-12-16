@@ -4,7 +4,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { keptFamily, keyOf } from "../api/kept.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { sessionDrafts } from "../drafts/sessionDraft.ts";
 import { json } from "../test/dom.ts";
 import { FileEditor } from "./FileEditor.tsx";
 
@@ -20,11 +22,19 @@ const serve = () => {
       const { checks }: { checks: ReadonlyArray<unknown> } = await request.json();
       return json({ decisions: checks.map(() => ({ status: "allow", missing: [] })) });
     }
+    if (request.method === "PUT") return json({ version: '"2"' });
     read.push(url.pathname.slice(url.pathname.lastIndexOf("/") + 1));
     return new Response(SVG, { headers: { etag: '"1"' } });
   });
   return read;
 };
+
+/** Unsaved edits kept from before, made on the SVG as it was read. */
+const keep = (path: string, text: string) =>
+  sessionDrafts(keptFamily).write(keyOf("usr_1", "unt_1", path), {
+    base: { file: { kind: "text", text: SVG, bom: false, eol: "\n" }, version: '"1"' },
+    text,
+  });
 
 const settle = () => act(async () => vi.advanceTimersByTimeAsync(50));
 
@@ -188,15 +198,24 @@ describe("a media file", () => {
     await unmount();
   });
 
+  it("tells an SVG's size as saved, not as it was opened", async () => {
+    serve();
+    const mine = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 2"><circle r="1"/></svg>\n`;
+    keep("/data/logo.svg", mine);
+    const { unmount } = await render("/data/logo.svg", SVG.length);
+    expect(document.querySelector("img")).toBeNull();
+    await press(named("button", "Save"));
+    expect(document.body.textContent).not.toContain("Unsaved");
+    await entries();
+    await press(named("[role^=menuitem]", "Show preview"));
+    expect(document.querySelector("img")).not.toBeNull();
+    expect(document.body.textContent).toContain(`SVG${mine.length} B`);
+    await unmount();
+  });
+
   it("keeps an SVG's unsaved edits within reach when the file outgrew the editor", async () => {
     const read = serve();
-    const { keptFamily, keyOf } = await import("../api/kept.ts");
-    const { sessionDrafts } = await import("../drafts/sessionDraft.ts");
-    const mine = '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>\n';
-    sessionDrafts(keptFamily).write(keyOf("usr_1", "unt_1", "/data/logo.svg"), {
-      base: { file: { kind: "text", text: SVG, bom: false, eol: "\n" }, version: '"1"' },
-      text: mine,
-    });
+    keep("/data/logo.svg", '<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>\n');
     const { unmount } = await render("/data/logo.svg", 3 * Bytes.MiB);
     // Too large to read as text now: the draft is all there is to recover, never the disk's.
     expect(read).toEqual([]);

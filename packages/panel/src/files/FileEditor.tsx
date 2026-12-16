@@ -103,6 +103,21 @@ export const keptOf = (read: FileRead, draft: EditorDraft | null) => {
 const strandedOf = (draft: EditorDraft | null) =>
   draft === null ? null : { latest: draft.base, unshown: { version: "*" } };
 
+/** What the editor opens on: the file read as text, a draft over it, or nothing yet. */
+const shownOf = (editable: boolean, loaded: FileRead | undefined, draft: EditorDraft | null) => {
+  if (!editable) return strandedOf(draft);
+  return loaded === undefined ? null : keptOf(loaded, draft);
+};
+
+/** The file's size as the last save here left it: the size it was opened at is stale from then. */
+const useSavedSize = (path: string, size: number) => {
+  const [saved, setSaved] = useState<{ readonly path: string; readonly bytes: number } | null>(
+    null,
+  );
+  const bytes = saved?.path === path ? saved.bytes : size;
+  return [bytes, (stored: number) => setSaved({ path, bytes: stored })] as const;
+};
+
 function Notice({
   children,
   actions,
@@ -330,6 +345,7 @@ const useSave = ({
   unshown,
   view,
   setDraft,
+  onSaved,
 }: {
   readonly unit: string;
   readonly path: string;
@@ -338,6 +354,7 @@ const useSave = ({
   readonly unshown: NonTextVersion | null;
   readonly view: ReturnType<typeof editorView>;
   readonly setDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
+  readonly onSaved: (bytes: number) => void;
 }) => {
   const [action, setAction] = useState<SaveAction | null>(null);
   const client = useQueryClient();
@@ -355,6 +372,7 @@ const useSave = ({
         throw error;
       });
     if (result === undefined) return false;
+    onSaved(content.byteLength);
     // Preserve text typed during the in-flight write as edits against the newly saved version.
     setDraft((current) => savedDraft(current, { file: saved, version: result.version }));
     return true;
@@ -510,6 +528,7 @@ function Editor({
   onSaveAs,
   onDraft,
   clearDraft,
+  onSaved,
   onClose,
   onOpen,
 }: {
@@ -524,6 +543,7 @@ function Editor({
   readonly onSaveAs: (asking: boolean) => void;
   readonly clearDraft: () => void;
   readonly onDraft: (update: (current: EditorDraft | null) => EditorDraft | null) => void;
+  readonly onSaved: (bytes: number) => void;
   readonly onClose: () => void;
   readonly onOpen: (path: string, size: number) => void;
 }) {
@@ -547,6 +567,7 @@ function Editor({
     unshown,
     view,
     setDraft,
+    onSaved,
   });
   return (
     <div
@@ -768,6 +789,7 @@ export function FileEditor({
   readonly onOpen: (path: string, size: number) => void;
 }) {
   const editable = size <= EDITABLE_BYTES;
+  const [bytes, setSaved] = useSavedSize(path, size);
   // Store the draft above the editor so a non-text read cannot discard it, and persist it in sessionStorage across 401 re-logins.
   const person = useQuery(meQuery).data?.person.id;
   const [draft, setDraft, clearDraft] = useKeptDraft(person, unit, path);
@@ -775,13 +797,7 @@ export function FileEditor({
   const previewing = preview !== undefined;
   const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable && !previewing });
   const loaded = content.data;
-  const kept = previewing
-    ? null
-    : editable
-      ? loaded === undefined
-        ? null
-        : keptOf(loaded, draft)
-      : strandedOf(draft);
+  const kept = previewing ? null : shownOf(editable, loaded, draft);
   const code = useCodeView();
   const [savingAs, setSavingAs] = useState(false);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
@@ -790,7 +806,7 @@ export function FileEditor({
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
         {previewing ? null : (
           <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
-            <DataSize bytes={size} />
+            <DataSize bytes={bytes} />
           </span>
         )}
         {pin}
@@ -809,7 +825,7 @@ export function FileEditor({
         />
       </FileHeader>
       {previewing ? (
-        <MediaPreview unit={unit} path={path} size={size} media={preview} />
+        <MediaPreview unit={unit} path={path} size={bytes} media={preview} />
       ) : kept === null ? (
         <NoText
           unit={unit}
@@ -837,6 +853,7 @@ export function FileEditor({
           onSaveAs={setSavingAs}
           onDraft={setDraft}
           clearDraft={clearDraft}
+          onSaved={setSaved}
           onClose={onClose}
           onOpen={onOpen}
         />
