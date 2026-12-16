@@ -434,6 +434,10 @@
     transparent
   );
 }
+/* A token's grants: where, then what, the place giving way first on a narrow row. */
+@utility grid-cols-grant-summary {
+  grid-template-columns: fit-content(40%) minmax(0, 1fr);
+}
 /* Builds stack the Git ref under the repository until both fit side by side. */
 @utility grid-cols-build-details {
   grid-template-columns: max-content minmax(0, 1fr);

@@ -93,6 +93,10 @@
     z-index: -1;
     border-radius: var(--radius-md);
   }
+  /* A round mark, like the account's avatar, gets a round highlight. */
+  &[data-round]::after {
+    border-radius: 9999px;
+  }
   &[data-active]::before {
     left: calc(var(--sidebar-rail-inset) - 0.375rem);
   }

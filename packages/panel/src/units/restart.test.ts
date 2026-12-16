@@ -22,10 +22,25 @@ describe("restartSummary", () => {
 });
 
 describe("restartNoteText", () => {
-  it("says what /tmp keeps until the next restart", () => {
+  it("says the limit is live and what /tmp keeps until the next restart", () => {
     expect(
       restartNoteText({ code: "tmp_size_stale", paths: ["/tmp"], sizeMiB: 512, nextSizeMiB: 1024 }),
-    ).toBe("/tmp stays at 512 MiB until next restart, then 1 GiB.");
+    ).toBe(
+      "The new memory limit is live. Temporary storage in /tmp keeps its 512 MiB cap until the next restart, which grows it to 1 GiB.",
+    );
+  });
+
+  it("says a lower limit shrinks it", () => {
+    expect(
+      restartNoteText({
+        code: "tmp_size_stale",
+        paths: ["/var/tmp", "/dev/shm"],
+        sizeMiB: 128,
+        nextSizeMiB: 64,
+      }),
+    ).toBe(
+      "The new memory limit is live. Temporary storage in /var/tmp and /dev/shm keeps its 128 MiB cap until the next restart, which shrinks it to 64 MiB.",
+    );
   });
 
   it("lists every path it holds", () => {
@@ -36,6 +51,6 @@ describe("restartNoteText", () => {
         sizeMiB: 128,
         nextSizeMiB: 256,
       }),
-    ).toBe("/tmp, /var/tmp and /dev/shm stay at 128 MiB until next restart, then 256 MiB.");
+    ).toContain("in /tmp, /var/tmp and /dev/shm keeps its 128 MiB cap");
   });
 });

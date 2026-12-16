@@ -43,10 +43,13 @@ const listed = (paths: ReadonlyArray<string>) =>
     ? (paths[0] ?? "")
     : `${paths.slice(0, -1).join(", ")} and ${paths.at(-1) ?? ""}`;
 
-/** An advisory the next restart settles, in one sentence. */
+/**
+ * An advisory the next restart settles, in plain words: the memory limit already changed, and the
+ * tmpfs it sizes only follows on restart.
+ */
 export const restartNoteText = (note: Schemas["RestartNote"]) => {
   const size = Bytes.format(note.sizeMiB * Bytes.MiB);
   const next = Bytes.format(note.nextSizeMiB * Bytes.MiB);
-  const verb = note.paths.length === 1 ? "stays" : "stay";
-  return `${listed(note.paths)} ${verb} at ${size} until next restart, then ${next}.`;
+  const change = note.nextSizeMiB < note.sizeMiB ? "shrinks" : "grows";
+  return `The new memory limit is live. Temporary storage in ${listed(note.paths)} keeps its ${size} cap until the next restart, which ${change} it to ${next}.`;
 };

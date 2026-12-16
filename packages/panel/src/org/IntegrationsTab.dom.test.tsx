@@ -105,6 +105,27 @@ describe("IntegrationsTab", () => {
     await tab.unmount();
   });
 
+  it("names the integration and its provider without repeating the kind", async () => {
+    const tab = await mount([
+      integration("int_zone", "example.com"),
+      { ...integration("int_git", "https://git.example.com/team"), kind: "git" },
+      { ...integration("int_r2", "https://abc.r2.cloudflarestorage.com"), kind: "s3" },
+      { ...integration("int_ghcr", "ghcr.io"), kind: "registry" },
+      stoppedWebhook,
+    ]);
+    for (const name of [
+      "Cloudflare DNS",
+      "Git",
+      "S3 storage, Cloudflare",
+      "Image registry, GitHub",
+      "Discord",
+    ]) {
+      expect(tab.host.querySelector(`[role="img"][aria-label="${name}"]`)).not.toBeNull();
+    }
+    expect(tab.host.textContent).not.toContain("Token stored");
+    await tab.unmount();
+  });
+
   it("still lists each connected integration", async () => {
     const tab = await mount();
     const items = [...tab.host.querySelectorAll("li")].map((each) => each.textContent ?? "");

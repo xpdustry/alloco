@@ -387,12 +387,15 @@ function Release() {
 function SidebarDropdown({
   position,
   label,
+  round = false,
   mark,
   summary,
   children,
 }: {
   readonly position: "top" | "bottom";
   readonly label: string;
+  /** Round the collapsed rail's button to match a round mark, like an avatar. */
+  readonly round?: boolean;
   readonly mark: ReactNode;
   readonly summary: ReactNode;
   readonly children: ReactNode;
@@ -415,6 +418,7 @@ function SidebarDropdown({
                 size="lg"
                 tooltip={label}
                 aria-label={label}
+                data-round={round ? "" : undefined}
                 className="bg-background/40 inset-ring inset-ring-sidebar-border aria-expanded:bg-sidebar-accent aria-expanded:text-sidebar-accent-foreground"
               />
             }
@@ -516,6 +520,7 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
     <SidebarDropdown
       position="bottom"
       label={`Account menu, ${name}`}
+      round
       mark={
         <Avatar aria-hidden>
           <AvatarFallback className="font-semibold">{name.charAt(0).toUpperCase()}</AvatarFallback>

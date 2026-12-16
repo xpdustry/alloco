@@ -52,6 +52,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## Simple Icons
+
+`src/ui/BrandIcons.tsx` carries the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
+Open Containers Initiative, MinIO and Backblaze as drawn by Simple Icons 16.41.0
+(https://simpleicons.org, https://github.com/simple-icons/simple-icons), released under CC0 1.0
+Universal. The Git logo is by Jason Long, licensed under CC BY 3.0
+(https://creativecommons.org/licenses/by/3.0/). The marks are trademarks of their owners and name
+the service an integration connects to; they imply no endorsement.
+
 ## Fonts
 
 The panel bundles three typefaces under the SIL Open Font License 1.1:

@@ -236,15 +236,14 @@ export const credentialOf = (
     : { kind: "cookie", secret: Redacted.make(cookie) };
 };
 
-const requestLogLevel = (method: string, path: string, status: number): LogLevel => {
+const PROBES = new Set(["/v1/readyz", "/v1/healthz"]);
+
+/** Readiness can return 503 during startup and shutdown. */
+export const requestLogLevel = (method: string, path: string, status: number): LogLevel => {
+  if (status === 503 && path === "/v1/readyz") return "debug";
   if (status >= 500) return "error";
   if (status >= 400) return "info";
-  if (
-    path === "/v1/readyz" ||
-    path === "/v1/healthz" ||
-    path.startsWith("/assets/") ||
-    path.startsWith("/favicon")
-  ) {
+  if (PROBES.has(path) || path.startsWith("/assets/") || path.startsWith("/favicon")) {
     return "trace";
   }
   // A waiting CLI claims its pairing every second.

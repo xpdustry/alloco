@@ -2,6 +2,7 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
 const { parse } = NodeModule.createRequire(
@@ -73,4 +74,21 @@ await NodeTest.test("triage only blocks merges included since the previous relea
   NodeAssert.equal(result.status, 1, result.stderr);
   NodeAssert.match(result.stdout, /previous=v1/u);
   NodeAssert.deepEqual(result.stdout.match(/#\d+/gu), ["#2"]);
+});
+
+await NodeTest.test("CLI builds pass only on success or a planned skip", () => {
+  const job = workflow("ci").jobs["cli-result"];
+  NodeAssert.deepEqual(job.needs, ["plan", "cli"]);
+  NodeAssert.match(job.if, /always\(\)/u);
+  for (const planned of ["true", "false", ""]) {
+    for (const result of ["success", "failure", "cancelled", "skipped"]) {
+      const expected =
+        (planned === "true" && result === "success") ||
+        (planned === "false" && result === "skipped");
+      const run = NodeChildProcess.spawnSync("bash", ["-ec", job.steps[0].run], {
+        env: { ...NodeProcess.env, PLANNED: planned, RESULT: result },
+      });
+      NodeAssert.equal(run.status, expected ? 0 : 1, planned + ":" + result);
+    }
+  }
 });
