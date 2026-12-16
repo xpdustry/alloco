@@ -298,7 +298,12 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.deepStrictEqual([...((yield* Ref.get(head)) ?? [])], [0x28, 0xb5, 0x2f, 0xfd]);
 
             assert.deepStrictEqual((yield* backups.checkArchives).missing, []);
-            yield* bucket.remove(`${scene.volume.id}/${older.id}.tar.zst`);
+            const [key] = yield* (yield* ReadDb).read(
+              SqlClient.SqlClient.use(
+                (sql) => sql`SELECT object_key FROM backup WHERE id = ${older.id}`.values,
+              ),
+            );
+            yield* bucket.remove(String(key?.[0]));
             assert.deepStrictEqual((yield* backups.checkArchives).missing, [older.id]);
             const after = (yield* backups.get(scene.admin, older.id)).value;
             assert.strictEqual(after.state, "missing");

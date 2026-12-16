@@ -24,6 +24,7 @@ import * as TestStore from "#store/TestStore.ts";
 import { Backups } from "./Backups.ts";
 import {
   excludedBy,
+  keyOf,
   managedEula,
   MiB,
   onNode,
@@ -91,7 +92,12 @@ layer(TestStore.platform, { buildPerTest: true })("uploads", (it) => {
         sha256: sha256Hex(ARCHIVE),
         includesManagedFiles: false,
       });
-      yield* expectValue(storedOf(scene), [`${record.id}.upload`]);
+      const key = yield* keyOf(record.id);
+      assert.match(
+        key,
+        new RegExp(`^${scene.volume.id}/${record.id}\\.[0-9a-z]{8}\\.upload$`, "u"),
+      );
+      yield* expectValue(storedOf(scene), [key.slice(key.indexOf("/") + 1)]);
 
       const operation = yield* ran(backups.restore(scene.admin, record.id, { keepStopped: false }));
       assert.strictEqual(operation.state, "done", operation.error ?? "");

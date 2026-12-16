@@ -130,10 +130,13 @@ layer(TestStore.platform, { buildPerTest: true })("session routes", (it) => {
         if (current._tag === "None") return assert.fail("this session is missing");
         assert.strictEqual(current.value.userAgent, firefox);
         assert.strictEqual(current.value.ip, "198.51.100.23");
-        const [blank, long] = sessions;
-        assert.isNull(blank?.userAgent);
-        assert.isNull(blank?.ip);
-        assert.strictEqual(long?.userAgent, "x".repeat(512));
+        // Signed in within the same millisecond here, so in no set order.
+        const others = Arr.filter(sessions, (session) => !session.current);
+        assert.isTrue(others.some((session) => session.userAgent === null && session.ip === null));
+        assert.include(
+          Arr.map(others, (session) => session.userAgent),
+          "x".repeat(512),
+        );
       }),
     );
   });

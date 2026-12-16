@@ -31,15 +31,20 @@ export const resolveLink = Effect.fn("Links.resolveLink")(function* (
   code: string,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  // Keep the expressions identical to the indexes in migration 0011.
+  // A long ID's code is its last ten characters, a short one's its whole suffix. Keep `substr`
+  // identical to the indexes in migration 0011.
+  const coded = (column: string, prefix: string) =>
+    sql`(${sql.literal(column)} = ${`${prefix}_${code}`} OR (substr(${sql.literal(column)}, -10) = ${code}
+      AND length(${sql.literal(column)}) = ${prefix.length + 27}))`;
   const lookups = {
-    org: sql`SELECT id, id AS organisationId FROM organisation WHERE substr(id, -10) = ${code} LIMIT 2`,
+    org: sql`
+      SELECT id, id AS organisationId FROM organisation WHERE ${coded("id", "org")} LIMIT 2`,
     project: sql`
       SELECT id, organisation_id AS organisationId FROM project
-      WHERE substr(id, -10) = ${code} LIMIT 2`,
+      WHERE ${coded("id", "prj")} LIMIT 2`,
     unit: sql`
       SELECT u.id, p.organisation_id AS organisationId FROM unit u
-      JOIN project p ON p.id = u.project_id WHERE substr(u.id, -10) = ${code} LIMIT 2`,
+      JOIN project p ON p.id = u.project_id WHERE ${coded("u.id", "unt")} LIMIT 2`,
   };
   const [target, other] = yield* lookups[kind].pipe(Rows.all(Resources.LinkTarget));
   if (target === undefined || other !== undefined || !(yield* visible(viewer, target.id))) {

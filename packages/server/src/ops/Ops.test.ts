@@ -1098,6 +1098,32 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
     ),
   );
 
+  it.effect("resumes unfinished operations in the order they were made, whatever their IDs", () =>
+    onNode((node0) =>
+      node0.boot(registry({ step: done }))(
+        Effect.gen(function* () {
+          // Short IDs from a scrambled counter: the earlier operation's ID sorts last.
+          const [earlier, later] = ["op_zt9k7m", "op_0k7m4t"];
+          yield* TestStore.write(
+            SqlClient.SqlClient.use(
+              (sql) => sql`
+                INSERT INTO operation (id, kind, actor, state, scope, created_at)
+                VALUES (${later}, 'x', 'system', 'running', 'node', 2),
+                  (${earlier}, 'x', 'system', 'running', 'node', 1)
+              `,
+            ),
+          );
+          const readDb = yield* ReadDb;
+          const active = yield* readDb.read(Journal.listActive);
+          assert.deepStrictEqual(active, [earlier, later]);
+          yield* TestStore.write(
+            SqlClient.SqlClient.use((sql) => sql`DELETE FROM operation WHERE kind = 'x'`),
+          );
+        }),
+      ),
+    ),
+  );
+
   it.effect("drives an operation whose submitter is interrupted while it commits", () =>
     onNode((node0) =>
       node0.boot(registry({ step: done }))(
@@ -1827,7 +1853,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const recorded = yield* TestAccess.select`
                 SELECT operation_id, json_extract(detail_json, '$.decision'), organisation_id,
                   project_id, unit_id
-                FROM history_entry WHERE verb = 'operation.recovered' ORDER BY at, id
+                FROM history_entry WHERE verb = 'operation.recovered' ORDER BY at, seq
               `;
             assert.deepStrictEqual(
               Arr.map(recorded, (row) => Arr.join(Arr.map(row, String), ":")),
@@ -1838,7 +1864,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             );
             const details = yield* TestAccess.select`
                 SELECT detail_json FROM history_entry WHERE verb = 'operation.recovered'
-                ORDER BY at, id
+                ORDER BY at, seq
               `;
             assert.deepStrictEqual(
               Arr.map(details, ([detail]) => String(detail)),
@@ -2176,6 +2202,8 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
         const { admin, paper, lobby } = yield* scene();
         const operationRunner = yield* OperationRunner;
         const first = yield* submit(admin, paper, ["copy"], { autoRun: false });
+        // Submitted later, so resumed later.
+        yield* TestClock.adjust("1 millis");
         const second = yield* submit(admin, lobby, ["copy"], { autoRun: false });
         // Read #1 lists them; read #2 is the first one's adoption.
         yield* failReadAt(2);

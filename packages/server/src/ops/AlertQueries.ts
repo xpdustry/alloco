@@ -65,7 +65,7 @@ export class AlertQueries extends Context.Service<AlertQueries, Shape>()(
   "alloco/ops/AlertQueries",
 ) {}
 
-const ALERTS: Filed = { table: "alert", scope: "scope", at: "raised_at" };
+const ALERTS: Filed = { table: "alert", scope: "scope", at: "raised_at", tie: "id" };
 const IdRow = Schema.Struct({ id: Ids.AlertId });
 const ScopeRow = Schema.Struct({ scope: Runtime.Place });
 

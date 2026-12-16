@@ -553,6 +553,18 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     ),
   );
 
+  const addUnseen = Effect.flatMap(readDb.read(ReconcileRows.viewRows()), (rows) =>
+    SubscriptionRef.update(views, (known) => {
+      const unseen = Arr.filter(rows, (row) => !known.has(row.id));
+      if (unseen.length === 0) return known;
+      const added = new Map(known);
+      for (const row of unseen) {
+        added.set(row.id, viewOf(row, starting.has(row.id), refusing.get(row.id)));
+      }
+      return added;
+    }),
+  );
+
   const wakeQueue = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
     const existing = wakes.get(unitId);
     if (existing !== undefined) return existing;
@@ -1707,6 +1719,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
           (unit) => unit.unitId,
         ),
       );
+    } else {
+      // Units made since are gathered too, not started first come, first served. The others
+      // keep what memory learned of them.
+      yield* addUnseen.pipe(Effect.ignore);
     }
     yield* watchEngine;
     const current = yield* SubscriptionRef.get(views);

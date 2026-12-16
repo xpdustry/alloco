@@ -9258,7 +9258,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404.",
+            "description": "The resource and owning organisation for a panel link. The code is a long ID's last ten characters, or a short ID's whole suffix. Missing, ambiguous and inaccessible links all return 404.",
             "content": {
               "application/json": {
                 "schema": {
@@ -22701,12 +22701,12 @@
       },
       "EventScope": {
         "type": "string",
-        "pattern": "^(?:node|org:org_[0-7][0-9a-hjkmnp-tv-z]{25}|project:prj_[0-7][0-9a-hjkmnp-tv-z]{25}|unit:unt_[0-7][0-9a-hjkmnp-tv-z]{25}|person:per_[0-7][0-9a-hjkmnp-tv-z]{25})$",
+        "pattern": "^(?:node|org:org_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})|project:prj_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})|unit:unt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})|person:per_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12}))$",
         "description": "Where an event belongs: the node, an organisation, a project, a unit or a person."
       },
       "AnyId": {
         "type": "string",
-        "pattern": "^(?:alr|aud|bak|bld|bpl|dnr|dom|ins|int|inv|mem|mfl|op|org|per|prj|prt|rcp|rcv|rng|rol|run|sbk|scv|ses|shr|spc|tok|unt|upl|val|var|vol)_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^(?:ins_[0-7][0-9a-hjkmnp-tv-z]{25}|(?:alr|aud|bak|bld|bpl|dnr|dom|int|inv|mem|mfl|op|org|per|prj|prt|rcp|rcv|rng|rol|run|sbk|scv|ses|shr|spc|tok|unt|upl|val|var|vol)_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12}))$"
       },
       "UnitState": {
         "type": "string",
@@ -22987,7 +22987,7 @@
       },
       "HistoryEntryId": {
         "type": "string",
-        "pattern": "^aud_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^aud_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "HistoryAppendedEvent": {
         "type": "object",
@@ -23550,11 +23550,11 @@
       },
       "UnitId": {
         "type": "string",
-        "pattern": "^unt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^unt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "RunId": {
         "type": "string",
-        "pattern": "^run_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^run_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "UnitMetricsEvent": {
         "type": "object",
@@ -24154,7 +24154,7 @@
       },
       "OperationId": {
         "type": "string",
-        "pattern": "^op_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^op_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "ConflictEncoded": {
         "type": "object",
@@ -24254,7 +24254,7 @@
       },
       "VolumeId": {
         "type": "string",
-        "pattern": "^vol_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^vol_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "ConflictCode": {
         "type": "string",
@@ -24486,11 +24486,11 @@
       },
       "ProjectId": {
         "type": "string",
-        "pattern": "^prj_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^prj_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "OrgId": {
         "type": "string",
-        "pattern": "^org_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^org_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "Level": {
         "type": "string",
@@ -24550,7 +24550,7 @@
       },
       "SystemBackupId": {
         "type": "string",
-        "pattern": "^sbk_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^sbk_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "SystemBackup": {
         "type": "object",
@@ -25234,7 +25234,7 @@
       },
       "IntegrationId": {
         "type": "string",
-        "pattern": "^int_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^int_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "GatewayError": {
         "type": "object",
@@ -25355,7 +25355,7 @@
       },
       "PersonId": {
         "type": "string",
-        "pattern": "^per_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^per_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "PasswordReset": {
         "type": "object",
@@ -25434,11 +25434,11 @@
       },
       "RoleId": {
         "type": "string",
-        "pattern": "^rol_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^rol_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "MembershipId": {
         "type": "string",
-        "pattern": "^mem_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^mem_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "PersonUpdate": {
         "type": "object",
@@ -25657,7 +25657,7 @@
       },
       "TokenId": {
         "type": "string",
-        "pattern": "^tok_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^tok_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "BuildState": {
         "type": "string",
@@ -25708,7 +25708,7 @@
       },
       "BuildId": {
         "type": "string",
-        "pattern": "^bld_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^bld_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "BuildLog": {
         "type": "object",
@@ -25878,7 +25878,7 @@
       },
       "BuildId_1": {
         "type": "string",
-        "pattern": "^bld_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "pattern": "^bld_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$",
         "description": "An earlier build of this project whose arguments, secret values included, this one starts from; `args` replaces or drops them by name. A rebuild names the build it repeats."
       },
       "BuildArgInputs": {
@@ -25966,7 +25966,7 @@
       },
       "BackupId": {
         "type": "string",
-        "pattern": "^bak_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^bak_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "RestoreRequest": {
         "type": "object",
@@ -25983,7 +25983,7 @@
       },
       "VolumeId_1": {
         "type": "string",
-        "pattern": "^vol_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "pattern": "^vol_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$",
         "description": "The volume to restore into, of the backup's project: the backed-up volume when left out, which may be gone since. A volume no server mounted yet is prepared first."
       },
       "PayloadTooLargeEncoded": {
@@ -26254,7 +26254,7 @@
       },
       "BackupPolicyId": {
         "type": "string",
-        "pattern": "^bpl_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^bpl_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "BackupAccepted": {
         "type": "object",
@@ -26444,7 +26444,7 @@
       },
       "UploadId": {
         "type": "string",
-        "pattern": "^upl_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^upl_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "Upload": {
         "type": "object",
@@ -27005,11 +27005,11 @@
       },
       "PortId": {
         "type": "string",
-        "pattern": "^prt_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^prt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "DomainClaimId": {
         "type": "string",
-        "pattern": "^dom_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^dom_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "HttpDomain": {
         "type": "object",
@@ -27581,7 +27581,7 @@
       },
       "PortId_1": {
         "type": "string",
-        "pattern": "^prt_[0-7][0-9a-hjkmnp-tv-z]{25}$",
+        "pattern": "^prt_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$",
         "description": "An HTTP port of any unit of the domain's organisation that the caller may change the network of."
       },
       "DomainRedirect": {
@@ -28291,7 +28291,7 @@
       },
       "AlertId": {
         "type": "string",
-        "pattern": "^alr_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^alr_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "AlertList": {
         "type": "object",
@@ -29678,7 +29678,7 @@
       },
       "ManagedFileId": {
         "type": "string",
-        "pattern": "^mfl_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^mfl_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "ManagedFile": {
         "type": "object",
@@ -30038,7 +30038,7 @@
       },
       "AllocationId": {
         "type": "string",
-        "pattern": "^val_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^val_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "ContainerGid": {
         "type": "integer",
@@ -30281,7 +30281,7 @@
       },
       "PortRangeId": {
         "type": "string",
-        "pattern": "^rng_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^rng_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "LinkTarget": {
         "type": "object",
@@ -30308,11 +30308,11 @@
           "organisationId"
         ],
         "additionalProperties": false,
-        "description": "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404."
+        "description": "The resource and owning organisation for a panel link. The code is a long ID's last ten characters, or a short ID's whole suffix. Missing, ambiguous and inaccessible links all return 404."
       },
       "LinkCode": {
         "type": "string",
-        "pattern": "^[0-9a-hjkmnp-tv-z]{10}$"
+        "pattern": "^[0-9a-hjkmnp-tv-z]{6,12}$"
       },
       "LinkKind": {
         "type": "string",
@@ -30324,7 +30324,7 @@
       },
       "RecipeId": {
         "type": "string",
-        "pattern": "^rcp_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^rcp_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "Recipe": {
         "type": "object",
@@ -30400,7 +30400,7 @@
       },
       "RecipeRevisionId": {
         "type": "string",
-        "pattern": "^rcv_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^rcv_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "ShareGroup": {
         "type": "object",
@@ -30653,7 +30653,7 @@
       },
       "VariableId": {
         "type": "string",
-        "pattern": "^var_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^var_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "VariableEdits": {
         "type": "object",
@@ -32683,7 +32683,7 @@
       },
       "ShareId": {
         "type": "string",
-        "pattern": "^shr_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^shr_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "Share": {
         "type": "object",
@@ -32921,7 +32921,7 @@
       },
       "InviteId": {
         "type": "string",
-        "pattern": "^inv_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^inv_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "InviteCreated": {
         "type": "object",
@@ -33802,7 +33802,7 @@
       },
       "SessionId": {
         "type": "string",
-        "pattern": "^ses_[0-7][0-9a-hjkmnp-tv-z]{25}$"
+        "pattern": "^ses_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "Login": {
         "type": "object",

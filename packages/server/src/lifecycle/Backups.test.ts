@@ -50,6 +50,7 @@ import {
   firstRecord,
   takeBackup,
   includeManagedFiles,
+  keyOf,
   managedEula,
   MiB,
   onNode,
@@ -239,6 +240,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       onNode(function* (scene, backups) {
         yield* retainOne(scene);
         const source = yield* takeBackup(scene, "scheduled");
+        const archive = `${scene.backupsDir}/${yield* keyOf(source.id)}`;
         yield* TestClock.adjust("1 hour");
         yield* Ref.set(scene.script.aroundRemove, (key, remove) =>
           remove.pipe(
@@ -253,7 +255,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         );
         const pruned = yield* ran(backups.scheduled(scene.volume.id));
         assert.strictEqual(pruned.state, "done", "its own backup is done");
-        const archive = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`;
         yield* expectValue(exists(archive), false);
         const records = yield* recordsOf(scene);
         assert.isFalse(
@@ -287,12 +288,13 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       yield* retainOne(scene);
 
       const old = yield* takeBackup(scene, "scheduled");
+      const oldKey = yield* keyOf(old.id);
       yield* TestClock.adjust("1 hour");
       const firstRemoving = yield* Deferred.make<void>();
       const letRemove = yield* Deferred.make<void>();
       const attempts = yield* Ref.make(0);
       yield* Ref.set(scene.script.aroundRemove, (key, remove) =>
-        key.endsWith(`/${old.id}.tar.zst`)
+        key.endsWith(oldKey)
           ? Effect.flatMap(
               Ref.getAndUpdate(attempts, (n) => n + 1),
               (n) =>
@@ -477,9 +479,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
           Arr.map(Arr.fromIterable(chunks), (chunk) => Buffer.from(chunk)),
         );
         assert.strictEqual(bytes.length, source.sizeBytes);
-        const stored = yield* Effect.promise(() =>
-          NodeFSP.readFile(`${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`),
-        );
+        const archive = `${scene.backupsDir}/${yield* keyOf(source.id)}`;
+        const stored = yield* Effect.promise(() => NodeFSP.readFile(archive));
         assert.isTrue(bytes.equals(stored));
       }),
   );
@@ -515,6 +516,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
     onNode(function* (scene, backups, operationRunner) {
       const volumes = yield* Volumes.Volumes;
       const source = yield* takeBackup(scene);
+      const archive = `${scene.backupsDir}/${yield* keyOf(source.id)}`;
       const copy = yield* volumes.create(scene.admin, scene.project.id, {
         name: "world-copy",
         capBytes: 64 * MiB,
@@ -567,7 +569,6 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       yield* expectValue(backups.settle, [source.id]);
       const left = yield* recordsOf(scene);
       assert.isFalse(left.some((record) => record.id === source.id));
-      const archive = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`;
       yield* expectValue(exists(archive), false);
     }),
   );
@@ -575,7 +576,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
   it.effect("fails a download whose archive no longer matches what was recorded", () =>
     onNode(function* (scene, backups) {
       const source = yield* takeBackup(scene);
-      const path = `${scene.backupsDir}/${scene.volume.id}/${source.id}.tar.zst`;
+      const path = `${scene.backupsDir}/${yield* keyOf(source.id)}`;
       const stored = yield* Effect.promise(() => NodeFSP.readFile(path));
       stored[0] = (stored[0] ?? 0) ^ 0xff;
       yield* Effect.promise(() => NodeFSP.writeFile(path, stored));
@@ -999,7 +1000,9 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         );
         yield* write(pinBeforeRestore(scene.volume.id, latest));
         yield* Effect.flatMap(Backups, (backups) => backups.settle);
-        const kept = (yield* TestAccess.select`SELECT id FROM backup`).map((row) => String(row[0]));
+        const kept = (yield* TestAccess.select`SELECT id FROM backup ORDER BY seq`).map((row) =>
+          String(row[0]),
+        );
         const [pin] = yield* TestAccess.select`SELECT restore_safety_id FROM volume`;
         // Retention keeps the pinned copy and the newest three others, by the ids before it ran.
         const expected: { readonly pin: string; readonly kept: ReadonlyArray<unknown> } =
@@ -1243,7 +1246,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         ),
       );
       const source = yield* takeBackup(scene, "scheduled");
-      const key = `node-a/${scene.volume.id}/${source.id}.tar.zst`;
+      const key = `node-a/${yield* keyOf(source.id)}`;
       assert.isTrue(stub.objects.has(key));
       const reads = () => Arr.filter(stub.requests, (line) => line === `GET ${key}`).length;
       assert.strictEqual(reads(), 0, "storing checked the object without downloading it");
@@ -1326,11 +1329,17 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       const failed = Arr.filter(before, (record) => record.state === "failed");
       assert.lengthOf(safety, Retention.SAFETY_BACKUPS_KEPT + 2);
       assert.lengthOf(failed, 3);
+      const dropped = Arr.drop(safety, Retention.SAFETY_BACKUPS_KEPT);
+      const archives = yield* Effect.forEach(
+        dropped,
+        (record) => Effect.map(keyOf(record.id), (key) => `${scene.backupsDir}/${key}`),
+        { concurrency: 1 },
+      );
       const deleted = yield* backups.settle;
       // Newest first: the oldest safety backups go; failures stay as evidence for their days.
       assert.sameMembers(
         [...deleted],
-        Arr.map(Arr.drop(safety, Retention.SAFETY_BACKUPS_KEPT), (record) => record.id),
+        Arr.map(dropped, (record) => record.id),
       );
       const DAY = 24 * 60 * 60 * 1000;
       const now = yield* Clock.currentTimeMillis;
@@ -1342,10 +1351,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
         Arr.map(after, (record) => record.kind),
         [...Arr.replicate("safety", Retention.SAFETY_BACKUPS_KEPT), "manual"],
       );
-      for (const record of Arr.drop(safety, Retention.SAFETY_BACKUPS_KEPT)) {
-        const archive = `${scene.backupsDir}/${scene.volume.id}/${record.id}.tar.zst`;
-        yield* expectValue(exists(archive), false);
-      }
+      for (const archive of archives) yield* expectValue(exists(archive), false);
       yield* expectValue(backups.settle, []);
     }),
   );

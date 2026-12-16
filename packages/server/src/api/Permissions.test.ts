@@ -10,6 +10,7 @@ import {
   Runtime,
   System,
 } from "@alloco/contract";
+import { IdSuffix } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -377,7 +378,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "catalog.deleteRecipe": RECIPE_WRITE,
   "catalog.resolveLink": {
     ...SERVER_READ,
-    params: (ids) => ({ kind: "unit", code: ids.unitId.slice(-10) }),
+    params: (ids) => ({ kind: "unit", code: IdSuffix.linkCodeOf(ids.unitId) }),
   },
   // Hidden reads as missing: whoever may not list the parent gets 404, never 403.
   "catalog.getResourceParent": {
@@ -634,7 +635,7 @@ const oracle = Effect.fn("Permissions.oracle")(function* <C extends Call>(
         const named = yield* encodeJson(request.json ?? null).pipe(Effect.orDie);
         // A short link names only the code. A full ID in its refusal would disclose the target.
         const given =
-          endpoint.key === "catalog.resolveLink" ? { code: ids.unitId.slice(-10) } : ids;
+          endpoint.key === "catalog.resolveLink" ? { code: IdSuffix.linkCodeOf(ids.unitId) } : ids;
         return {
           key: endpoint.key,
           asked: mask(given, `${endpoint.method} ${route} ${named}`),
@@ -883,10 +884,11 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
         ["project", project.id],
         ["unit", first.id],
       ] as const) {
-        const link = yield* send.get(`/v1/links/${kind}/${id.slice(-10)}`, cookie);
+        const link = yield* send.get(`/v1/links/${kind}/${IdSuffix.linkCodeOf(id)}`, cookie);
         assert.deepStrictEqual(link.json, { id, organisationId: org }, kind);
       }
-      yield* answersProblem(send.get(`/v1/links/unit/${second.id.slice(-10)}`, cookie), 404);
+      const hidden = IdSuffix.linkCodeOf(second.id);
+      yield* answersProblem(send.get(`/v1/links/unit/${hidden}`, cookie), 404);
       yield* answersProblem(send.get("/v1/links/unit/short", cookie), 400);
     }),
   );
@@ -894,21 +896,51 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
   it.effect(
     "never reassigns a deleted organisation's link, even when a live ID matches",
     withAdmin(function* ({ send, cookie }, { org }) {
-      const code = org.slice(-10);
-      const old = `org_1111111111111111${code}`;
+      // A live long ID and a deleted one with its last ten digits, a live short ID and a deleted
+      // long one ending in it, and a deleted organisation alone.
+      const live = "org_2222222222222222k7m4t9k7m4";
+      const short = "org_0k7m4t9k7m";
       yield* (yield* CommitCoordinator).commit(
         SqlClient.SqlClient.use((sql) =>
           Effect.as(
             sql`INSERT INTO organisation (id, name, created_at, updated_at, deleted_at)
-                  VALUES (${old}, 'retired', 1, 1, 2),
+                  VALUES (${live}, 'live', 1, 1, NULL),
+                         ('org_1111111111111111k7m4t9k7m4', 'retired', 1, 1, 2),
+                         (${short}, 'short', 1, 1, NULL),
+                         ('org_11111111111111110k7m4t9k7m', 'older', 1, 1, 2),
                          ('org_1111111111111111zzzzzzzzzz', 'gone', 1, 1, 2)`,
             { result: undefined },
           ),
         ),
       );
-      yield* answersProblem(send.get(`/v1/links/org/${code}`, cookie), 404);
+      yield* answersProblem(send.get("/v1/links/org/k7m4t9k7m4", cookie), 404);
+      yield* answersProblem(send.get("/v1/links/org/0k7m4t9k7m", cookie), 404);
       yield* answersProblem(send.get("/v1/links/org/zzzzzzzzzz", cookie), 404);
+      yield* answers(send.get(`/v1/orgs/${live}`, cookie), 200);
       yield* answers(send.get(`/v1/orgs/${org}`, cookie), 200);
+    }),
+  );
+
+  it.effect(
+    "resolves a short ID's link by its whole suffix, of whatever length",
+    withAdmin(function* ({ send, cookie }) {
+      const ids = ["org_k7m4t9", "org_k7m4t9k7m4", "org_k7m4t9k7m4t9"];
+      yield* (yield* CommitCoordinator).commit(
+        SqlClient.SqlClient.use((sql) =>
+          Effect.as(
+            sql`INSERT INTO organisation (id, name, created_at, updated_at)
+                  VALUES (${ids[0]}, 'six', 1, 1), (${ids[1]}, 'ten', 1, 1),
+                         (${ids[2]}, 'twelve', 1, 1)`,
+            { result: undefined },
+          ),
+        ),
+      );
+      for (const id of ids) {
+        const link = yield* send.get(`/v1/links/org/${IdSuffix.linkCodeOf(id)}`, cookie);
+        assert.deepStrictEqual(link.json, { id, organisationId: id });
+      }
+      // Never by a part of one: only a long ID is linked by its last ten digits.
+      yield* answersProblem(send.get("/v1/links/org/m4t9k7m4t9", cookie), 404);
     }),
   );
 

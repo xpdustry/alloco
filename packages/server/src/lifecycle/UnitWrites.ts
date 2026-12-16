@@ -7,7 +7,13 @@ import { SqlClient } from "effect/sql";
 
 import { attachMount, detachMount, type MountRequest } from "#storage/VolumeMounts.ts";
 import * as VolumeQuota from "#storage/VolumeQuota.ts";
-import { checkBudget, fetchVolume, refuseTakenName, volumeChanged } from "#storage/VolumeRows.ts";
+import {
+  allocationDirectoryOf,
+  checkBudget,
+  fetchVolume,
+  refuseTakenName,
+  volumeChanged,
+} from "#storage/VolumeRows.ts";
 import * as Rows from "#store/Rows.ts";
 
 import type { RecipeFiles, StoredVariable } from "./UnitSpecs.ts";
@@ -120,10 +126,10 @@ export const insertVolume = Effect.fn("UnitWrites.insertVolume")(function* (
     VALUES (${volume.volumeId}, ${project.id}, ${volume.name}, ${volume.capBytes},
       ${volume.shareGroupGid}, ${now}, ${now})
   `;
+  const directory = yield* allocationDirectoryOf(volumesDir, volume.volumeId, allocation);
   yield* sql`
     INSERT INTO volume_allocation (id, volume_id, directory, quota_project_id, created_at)
-    VALUES (${allocation}, ${volume.volumeId}, ${`${volumesDir}/${volume.volumeId}.${allocation}`},
-      ${quotaProject}, ${now})
+    VALUES (${allocation}, ${volume.volumeId}, ${directory}, ${quotaProject}, ${now})
   `;
 });
 

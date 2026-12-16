@@ -123,7 +123,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         yield* projects.delete(admin, project.id);
         const filed = yield* select`
             SELECT verb, organisation_id, project_id, unit_id, place, detail_json
-            FROM history_entry WHERE verb LIKE 'project.%' ORDER BY at, id
+            FROM history_entry WHERE verb LIKE 'project.%' ORDER BY at, seq
           `;
         const place = `project:${project.id}`;
         assert.deepStrictEqual(filed, [

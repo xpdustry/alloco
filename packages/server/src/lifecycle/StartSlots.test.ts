@@ -1,3 +1,4 @@
+import type { Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
@@ -164,6 +165,7 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           const second = yield* server(scene, "second");
           yield* desire(second.id, LISTENS);
           const third = yield* server(scene, "third");
+          yield* desire(third.id, LISTENS);
 
           // The node's start of `first` has its turn and hangs in `docker start`.
           const held = yield* Deferred.make<void>();
@@ -176,17 +178,23 @@ layer(TestStore.platform, { buildPerTest: true })("start slots and readiness dea
           yield* reconciler.start(scene.admin, first.id);
           yield* unitIs(first.id, (unit) => unit.run !== null);
           yield* recorded;
-          yield* expectValue(statesOf([first.id, second.id, third.id]), [
-            "running",
-            "running",
-            `waiting: ${QUEUED_CAUSE}`,
-          ]);
+          // Whichever of the two passed first has the turn `first` gave back; the other waits.
+          yield* expectValue(statesOf([first.id]), ["running"]);
+          const waits = `waiting: ${QUEUED_CAUSE}`;
+          yield* check(statesOf([second.id, third.id]), (actual) =>
+            assert.sameMembers([...actual], ["running", waits]),
+          );
+          const [turn, next] = yield* Effect.map(
+            statesOf([second.id, third.id]),
+            (states): readonly [Ids.UnitId, Ids.UnitId] =>
+              states[0] === "running" ? [second.id, third.id] : [third.id, second.id],
+          );
 
-          // `second` runs unready on the turn `first` gave back: asking for it frees that too.
-          yield* reconciler.start(scene.admin, second.id);
+          // It runs unready on that turn: asking for it frees that too.
+          yield* reconciler.start(scene.admin, turn);
           yield* recorded;
-          yield* expectValue(statesOf([third.id]), ["running"]);
-          yield* check(runtimeOf(second.id), (actual) => assert.isNull(actual.readyAt));
+          yield* expectValue(statesOf([next]), ["running"]);
+          yield* check(runtimeOf(turn), (actual) => assert.isNull(actual.readyAt));
         },
         { probe },
       );

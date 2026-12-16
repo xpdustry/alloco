@@ -37,7 +37,7 @@ import {
   type RecordType,
 } from "#gateway/CloudflareDns.ts";
 import type { CloudflareDnsError } from "#gateway/Errors.ts";
-import { ReadDb } from "#store/ReadDb.ts";
+import { installationId, ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
@@ -74,11 +74,18 @@ export const verificationOf = (hostname: string, token: string) => ({
   value: `${VERIFICATION_PREFIX}${token}`,
 });
 
-/** Ownership comment written on every Cloudflare record alloco creates. */
-const markerOf = (row: Ids.DnsRecordId) => `alloco ${row}`;
+/**
+ * Ownership comment written on every Cloudflare record alloco creates. The installation keeps
+ * nodes sharing a zone apart, as their record IDs need not be.
+ */
+const markerOf = (installation: string, row: Ids.DnsRecordId) => `alloco ${installation} ${row}`;
 
-/** Matches a Cloudflare record created for `row` by exact type, name, and ownership comment. */
+/**
+ * Matches a Cloudflare record created for `row` by exact type, name, and ownership comment, with
+ * or without the installation: records made before it was in the comment are still this node's.
+ */
 const madeFor = (
+  installation: string,
   found: ReadonlyArray<FoundRecord>,
   row: { readonly id: Ids.DnsRecordId; readonly type: string; readonly name: string },
 ) =>
@@ -86,7 +93,8 @@ const madeFor = (
     (candidate) =>
       candidate.type === row.type &&
       candidate.name === row.name &&
-      candidate.comment === markerOf(row.id),
+      (candidate.comment === markerOf(installation, row.id) ||
+        candidate.comment === `alloco ${row.id}`),
   );
 
 /** `verification_token` is `NULL` exactly on a `direct` claim, which has no TXT record. */
@@ -282,6 +290,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
   const cloudflare = yield* CloudflareDns;
   const identity = yield* NodeIdentity;
   const bus = yield* EventBus;
+  const installation = yield* installationId;
   const addresses = addressesOf(identity.addresses);
   const lock = yield* Semaphore.make(1);
   /** Recent refusals by record key, with the wanted state they were refused for. */
@@ -467,7 +476,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       name: record.name,
       content: record.content,
       proxied: record.proxied,
-      comment: markerOf(row),
+      comment: markerOf(installation, row),
     });
 
     const create = Effect.fn("DnsRecords.create")(function* (
@@ -528,7 +537,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       record: Wanted,
     ) {
       const found = yield* list(token, row.zone_id, row.name);
-      const mine = madeFor(found, row);
+      const mine = madeFor(installation, found, row);
       if (mine !== undefined) {
         yield* adopt(row.id, mine.id);
         ours.add(mine.id);
@@ -565,7 +574,10 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
       const token = yield* tokenFor(row.integration_id);
       const recordId =
         row.record_id ??
-        (yield* Effect.map(list(token, row.zone_id, row.name), (found) => madeFor(found, row)?.id));
+        (yield* Effect.map(
+          list(token, row.zone_id, row.name),
+          (found) => madeFor(installation, found, row)?.id,
+        ));
       if (recordId !== undefined) {
         if (row.record_id === null) yield* adopt(row.id, recordId);
         yield* cloudflare.deleteRecord(token, row.zone_id, recordId).pipe(

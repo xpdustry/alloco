@@ -17,7 +17,7 @@ export const LinkTarget = Schema.Struct({
 }).annotate({
   identifier: "LinkTarget",
   description:
-    "The resource and owning organisation for a panel link. The code is the last ten characters of the ID. Missing, ambiguous and inaccessible links all return 404.",
+    "The resource and owning organisation for a panel link. The code is a long ID's last ten characters, or a short ID's whole suffix. Missing, ambiguous and inaccessible links all return 404.",
 });
 export type LinkTarget = typeof LinkTarget.Type;
 

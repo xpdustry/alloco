@@ -1,7 +1,8 @@
-import { Access } from "@alloco/contract";
+import { Access, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import { SqlClient } from "effect/sql";
 
 import { Memberships } from "#access/Memberships.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -112,6 +113,54 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
           const hidden = yield* changes(limited, scope);
           assert.isEmpty(hidden);
         }),
+      ),
+  );
+
+  it.effect(
+    "keeps one millisecond's entries in the order they were written, whatever their IDs",
+    () =>
+      TestAccess.world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const project = yield* TestAccess.project(org, "games");
+          const unit = yield* TestAccess.unit(project, "paper");
+          // Short IDs from a scrambled counter: each entry's ID sorts before the one written ahead of it.
+          const written = ["aud_zt9k7m", "aud_k7m4t9", "aud_0k7m4t"] as const;
+          const verbs = ["unit.start", "unit.stop", "unit.start"] as const;
+          yield* TestStore.write(
+            SqlClient.SqlClient.use((sql) =>
+              Effect.forEach(
+                written,
+                (id, index) => sql`
+                INSERT INTO history_entry
+                  (id, at, organisation_id, project_id, unit_id, actor, verb, detail_json)
+                VALUES (${id}, 5, ${org}, ${project}, ${unit}, 'system', ${verbs[index]},
+                  ${index === 1 ? '{"reason":"Restarting."}' : "{}"})
+              `,
+                { concurrency: 1, discard: true },
+              ),
+            ),
+          );
+          const queries = yield* History.HistoryQueries;
+          const scope = Access.unitScope(unit);
+          const page = (before?: Ids.HistoryEntryId) =>
+            Effect.map(queries.list(admin, { scope, before, limit: 2 }), ({ value }) => value);
+          const first = yield* page();
+          const rest = yield* page(first.nextBefore ?? undefined);
+          assert.deepStrictEqual(
+            [...first.items, ...rest.items].map((entry): string => entry.id),
+            [...written].reverse(),
+          );
+          const { value: restarts } = yield* queries.list(admin, {
+            scope,
+            search: "restart",
+            limit: 50,
+          });
+          assert.deepStrictEqual(
+            restarts.items.map((entry): string => entry.id),
+            ["aud_0k7m4t", "aud_k7m4t9"],
+            "a start right after a restart's stop is part of the restart",
+          );
+        }).pipe(Effect.provide(History.layer)),
       ),
   );
 

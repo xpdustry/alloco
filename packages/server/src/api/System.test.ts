@@ -201,7 +201,8 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           409,
         );
         const listed = yield* send.get("/v1/people", cookie).pipe(bodyAs(System.PersonList));
-        assert.deepStrictEqual(
+        // Both made in the same millisecond here, so in no set order.
+        assert.sameDeepMembers(
           Arr.map(listed.people, (person) => [
             person.username,
             person.activeSessionCount,

@@ -326,6 +326,16 @@ export const checkBudget = Effect.fn("Volumes.checkBudget")(function* (
   }
 });
 
+/**
+ * Where a new allocation keeps its files; the row keeps the path. The random part keeps it apart
+ * from a directory this node made for the same IDs before a rollback.
+ */
+export const allocationDirectoryOf = (
+  volumesDir: string,
+  volume: Ids.VolumeId,
+  allocation: Ids.AllocationId,
+) => Effect.map(Ids.nonce, (nonce) => `${volumesDir}/${volume}.${allocation}.${nonce}`);
+
 export const refuseTakenName = Effect.fn("Volumes.refuseTakenName")(function* (
   project: Ids.ProjectId,
   name: string,

@@ -300,6 +300,25 @@ describe("volume transfers", () => {
     await page.unmount();
   });
 
+  it("offers the export made last and follows a new one, whatever their IDs", async () => {
+    // Short IDs from a scrambled counter: the newer export's ID sorts first.
+    const newer = "bak_0k7m4t";
+    node({
+      backups: [
+        { ...exportOf("done"), id: newer, createdAt: "2026-12-07T13:00:00.000Z" },
+        { ...exportOf("done"), id: "bak_zt9k7m" },
+      ],
+    });
+    const page = await mount(USED);
+    await until(() => expect(page.button("Download export…")).toBeDefined());
+    await act(async () => page.button("Download export…")?.click());
+    await until(() => expect(link("Download archive")).toBeDefined());
+    expect(link("Download archive")?.getAttribute("href")).toBe(`/v1/backups/${newer}/archive`);
+    await act(async () => page.button("Export again")?.click());
+    await until(() => expect(page.text()).toContain("Exporting world…"));
+    await page.unmount();
+  });
+
   it("starts a new export past a failed or expired one", async () => {
     const asked = node({
       backups: [

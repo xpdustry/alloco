@@ -103,6 +103,9 @@ export default defineConfig(({ mode }) => {
       testTimeout: 30_000,
       reporters: ["default", privilegedRows(rootRun)],
       env: mode === "fuzz" ? FUZZ_ENV : {},
+      // `ALLOCO_TEST_IDS=short pnpm test` mints short IDs in scrambled order, as a counter will.
+      setupFiles:
+        process.env["ALLOCO_TEST_IDS"] === "short" ? ["packages/contract/src/TestIdsSetup.ts"] : [],
       // A tag not defined below fails the run, so these two decide which rows need root and which
       // need a refusal root would override.
       strictTags: true,

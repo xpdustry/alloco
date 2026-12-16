@@ -4,8 +4,9 @@ import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
+import { integrationsQuery } from "../api/orgAdmin.ts";
 import { createQueryClient } from "../api/queryClient.ts";
-import { answerChecks, json } from "../test/dom.ts";
+import { answerChecks, json, press, typed, until } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 
@@ -40,9 +41,10 @@ const mount = async () => {
   });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
+  const client = createQueryClient({ retryDelay: 0 });
   await act(async () =>
     root.render(
-      <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
+      <QueryClientProvider client={client}>
         <TooltipProvider>
           <IntegrationsTab org={ORG} />
         </TooltipProvider>
@@ -55,7 +57,7 @@ const mount = async () => {
       expect(provider("Cloudflare DNS")?.getAttribute("aria-description")).toContain("connected"),
     );
   });
-  return { host, provider, unmount: () => act(async () => root.unmount()) };
+  return { host, client, provider, unmount: () => act(async () => root.unmount()) };
 };
 
 describe("IntegrationsTab", () => {
@@ -82,6 +84,47 @@ describe("IntegrationsTab", () => {
     const items = [...tab.host.querySelectorAll("li")].map((each) => each.textContent ?? "");
     expect(items.some((each) => each.includes("xpdustry.com"))).toBe(true);
     expect(items.some((each) => each.includes("xpdustry.dev"))).toBe(true);
+    await tab.unmount();
+  });
+
+  it("tells an open edit when the integration changed elsewhere", async () => {
+    // B27: the dialog follows the live list, so it sees a change the stream brought in.
+    const tab = await mount();
+    await press(tab.host.querySelector('button[aria-label="Actions for xpdustry.com"]'));
+    await until(() =>
+      expect(
+        [...document.body.querySelectorAll("[role=menuitem]")].find(
+          (each) => each.textContent === "Edit",
+        ),
+      ).toBeDefined(),
+    );
+    await press(
+      [...document.body.querySelectorAll("[role=menuitem]")].find(
+        (each) => each.textContent === "Edit",
+      ),
+    );
+    const dialog = () => document.body.querySelector("[role=dialog]");
+    await until(() => expect(dialog()?.textContent).toContain("Edit xpdustry.com"));
+    const name = dialog()?.querySelector<HTMLInputElement>("input");
+    if (name === null || name === undefined) throw new Error("the dialog has no field");
+    await typed(name, "main zone");
+    const moved = "This changed while you were editing.";
+    expect(dialog()?.textContent).not.toContain(moved);
+
+    await act(async () =>
+      tab.client.setQueryData(integrationsQuery(ORG).queryKey, {
+        cursor: "c2",
+        integrations: [
+          {
+            ...integration("int_01m83gn9e8ef7bz15dxksj99sv", "xpdustry.com"),
+            name: "renamed elsewhere",
+            revision: 2,
+          },
+          integration("int_01m83gn9e8ef7bz15dxksj99sw", "xpdustry.dev"),
+        ],
+      }),
+    );
+    await until(() => expect(dialog()?.textContent).toContain(moved));
     await tab.unmount();
   });
 });

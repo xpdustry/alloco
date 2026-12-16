@@ -2,7 +2,7 @@ import { IdSuffix } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 
-const { SUFFIX_PATTERN, LINK_LENGTH, LINK_PATTERN } = IdSuffix;
+const { SUFFIX_PATTERN, LINK_PATTERN, linkCodeOf } = IdSuffix;
 const FULL = new RegExp(
   `^/o/(org_${SUFFIX_PATTERN})(?:/servers/(unt_${SUFFIX_PATTERN})|/projects/(prj_${SUFFIX_PATTERN}))?(?=[/?#]|$)`,
   "u",
@@ -14,9 +14,9 @@ export const panelHref = (to: string) => {
   const [prefix, org, unit, project] = FULL.exec(to) ?? [];
   if (prefix === undefined || org === undefined) return to;
   const rest = to.slice(prefix.length);
-  if (unit !== undefined) return `/servers/${unit.slice(-LINK_LENGTH)}${rest}`;
-  if (project !== undefined) return `/projects/${project.slice(-LINK_LENGTH)}${rest}`;
-  return `/o/${org.slice(-LINK_LENGTH)}${rest}`;
+  if (unit !== undefined) return `/servers/${linkCodeOf(unit)}${rest}`;
+  if (project !== undefined) return `/projects/${linkCodeOf(project)}${rest}`;
+  return `/o/${linkCodeOf(org)}${rest}`;
 };
 
 /** A pasted link lacks the full IDs carried by in-app navigation. */

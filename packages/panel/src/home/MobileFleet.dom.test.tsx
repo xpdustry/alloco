@@ -242,7 +242,8 @@ describe("MobileFleet Home", () => {
     await act(async () => {
       filter.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     });
-    expect(globalThis.location.pathname).toMatch(/\/servers\/unt_backend$/u);
+    // The sample's `unt_backend` reads as a short ID, so its link is its suffix.
+    expect(globalThis.location.pathname).toMatch(/\/servers\/backend$/u);
 
     await chooseState(view.host, "Stopped");
     await typed(filter, "");

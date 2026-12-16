@@ -58,7 +58,7 @@ const readinessOf = (unitId: Ids.UnitId) =>
 const alertsOn = (unitId: Ids.UnitId) =>
   TestAccess.select`
     SELECT kind, severity, occurrences, resolved_at IS NOT NULL, summary FROM alert
-    WHERE scope = ${`unit:${unitId}`} ORDER BY raised_at, id
+    WHERE scope = ${`unit:${unitId}`} ORDER BY raised_at, resolved_at IS NULL, resolved_at
   `;
 
 const { limitStarts, exits } = TestLifecycle;
@@ -328,10 +328,11 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
             yield* desire(unit.id, LISTENS);
             return unit;
           });
-          const zeta = yield* listening("zeta", []);
-          const alpha = yield* listening("alpha", []);
-          const beta = yield* listening("beta", []);
+          // Made out of turn: neither when a unit was made nor its ID decides its turn.
           const gamma = yield* listening("gamma", []);
+          const beta = yield* listening("beta", []);
+          const alpha = yield* listening("alpha", []);
+          const zeta = yield* listening("zeta", []);
           const web = yield* listening("web", [zeta.id]);
           const all = [zeta.id, alpha.id, beta.id, gamma.id, web.id];
           yield* wantRunning(all);
@@ -639,16 +640,21 @@ layer(TestStore.platform, { buildPerTest: true })("readiness, the start queue an
       );
       yield* wantRunning([first.id, second.id]);
       yield* automatic;
-      // One fits: the other is refused as a start is, not left waiting for a turn it cannot use.
-      yield* expectValue(statesOf([first.id]), ["running"]);
-      yield* check(runtimeOf(second.id), (actual) => assert.strictEqual(actual.run, null));
-      yield* check(runtimeOf(second.id), (actual) =>
-        assert.notStrictEqual(actual.cause, QUEUED_CAUSE),
+      // One fits, whichever asked first: the other is refused as a start is, not left waiting
+      // for a turn it cannot use.
+      yield* check(statesOf([first.id, second.id]), (states) => assert.include(states, "running"));
+      const [one, other] = yield* Effect.map(
+        statesOf([first.id, second.id]),
+        (states): readonly [Ids.UnitId, Ids.UnitId] =>
+          states[0] === "running" ? [first.id, second.id] : [second.id, first.id],
       );
+      yield* expectValue(statesOf([one]), ["running"]);
+      yield* check(runtimeOf(other), (actual) => assert.strictEqual(actual.run, null));
+      yield* check(runtimeOf(other), (actual) => assert.notStrictEqual(actual.cause, QUEUED_CAUSE));
       yield* check(TestOps.budgetHolds, (actual) =>
         assert.deepStrictEqual(
           Arr.map(actual, ([unit]) => unit),
-          [first.id],
+          [one],
         ),
       );
     }),

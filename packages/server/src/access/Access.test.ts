@@ -279,7 +279,10 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [wrongPassword, unknown],
           ["InvalidCredentials", "InvalidCredentials"],
         );
-        assert.match(Redacted.value(first.secret), /^ses_[0-9a-z]{26}\.[\w-]{43}$/u);
+        assert.match(
+          Redacted.value(first.secret),
+          new RegExp(`^ses_${Ids.SUFFIX_PATTERN}\\.[\\w-]{43}$`, "u"),
+        );
         assert.deepStrictEqual(cookie, first.principal);
         assert.deepStrictEqual([tampered, asBearer], ["Unauthenticated", "Unauthenticated"]);
         assert.notInclude(String(stored[0]?.[0]), Redacted.value(first.secret));
@@ -697,18 +700,19 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [everyHolderCovered.levels.config, everyHolderCovered.revision],
           ["full", 3],
         );
-        assert.deepStrictEqual(
-          Arr.map(listed, ({ builtIn: fixed, holders, name }) => [name, fixed, holders]),
-          [
-            ["Owner", true, 3],
-            ["Host", true, 0],
-            ["Operator", true, 0],
-            ["Viewer", true, 0],
-            ["Manager", false, 1],
-            ["Caretaker", false, 1],
-            ["Everything", false, 0],
-          ],
-        );
+        const rows = Arr.map(listed, ({ builtIn: fixed, holders, name }) => [name, fixed, holders]);
+        assert.deepStrictEqual(rows.slice(0, 4), [
+          ["Owner", true, 3],
+          ["Host", true, 0],
+          ["Operator", true, 0],
+          ["Viewer", true, 0],
+        ]);
+        // Made in the same millisecond here: their own come after the built-ins, in no set order.
+        assert.sameDeepMembers(rows.slice(4), [
+          ["Manager", false, 1],
+          ["Caretaker", false, 1],
+          ["Everything", false, 0],
+        ]);
         assert.deepStrictEqual(
           held._tag === "Conflict" ? held.detail : held._tag,
           "This role is still assigned (1). Remove those assignments first.",
@@ -717,7 +721,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           Arr.filter(names(afterDelete), (name) => name === "Caretaker" || name === "Manager"),
           ["Manager"],
         );
-        assert.strictEqual(manager, listed[4]?.id);
+        assert.strictEqual(manager, listed.find((role) => role.name === "Manager")?.id);
         assert.strictEqual(viewerLists, "NotFound", "sam's only membership was removed");
       }),
     ),
@@ -1341,7 +1345,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         yield* TestClock.adjust("1 hour");
         const expired = yield* refusal(authenticator.authenticateBearer(secret));
 
-        assert.match(created.secret, /^tok_[0-9a-z]{26}\.[\w-]{43}$/u);
+        assert.match(created.secret, new RegExp(`^tok_${Ids.SUFFIX_PATTERN}\\.[\\w-]{43}$`, "u"));
         assert.deepStrictEqual(bearer, { kind: "token", id: created.token.id });
         assert.deepStrictEqual(badSecrets, ["Unauthenticated", "Unauthenticated"]);
         assert.notInclude(String(stored[0]?.[0]), created.secret);

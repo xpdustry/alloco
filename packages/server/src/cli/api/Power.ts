@@ -69,8 +69,9 @@ const standing = (
     return unit.wantedState === "running" ? "missed" : "pending";
   }
   const run = runOf(unit);
-  // Run IDs are UUIDv7s from one node, so a run opened later sorts after.
-  if (Predicate.isString(followed) && run !== null && run > followed) return "replaced";
+  // The node closes the run before, and records the one it names, before it answers: any other
+  // run read since came later, even when the followed one ended before a poll saw it.
+  if (Predicate.isString(followed) && run !== null && run !== followed) return "replaced";
   if (run !== null && (followed === undefined || run === followed) && unit.runtime.ready) {
     return "landed";
   }

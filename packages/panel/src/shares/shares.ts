@@ -1,3 +1,5 @@
+import { IdSuffix } from "@alloco/contract/pure";
+
 import type { Schemas } from "../api/client.ts";
 
 type Share = Schemas["Share"];
@@ -26,7 +28,7 @@ export const receiverChoices = <O extends { readonly id: string }>(
   taken: ReadonlySet<string>,
 ): ReadonlyArray<O> => orgs.filter((org) => org.id !== own && !taken.has(org.id));
 
-const ORG_ID = /^org_[0-7][0-9a-hjkmnp-tv-z]{25}$/u;
+const ORG_ID = new RegExp(`^org_${IdSuffix.SUFFIX_PATTERN}$`, "u");
 
 const typedOrgId = (text: string): string | null => {
   const id = text.trim();

@@ -375,7 +375,12 @@ const unchanged = (error: { readonly message: string }) =>
  */
 const refuseLost = (lost: VolumeLost) => Effect.fail(StepRefused.make({ reason: lost.message }));
 
-const objectKeyOf = (volume: Ids.VolumeId, backup: Ids.BackupId) => `${volume}/${backup}.tar.zst`;
+/**
+ * Where a new backup goes; its row keeps the key. The random part keeps it apart from a key that
+ * another node sharing the bucket, or this one before a rollback, made for the same IDs.
+ */
+const objectKeyOf = (volume: Ids.VolumeId, backup: Ids.BackupId) =>
+  Effect.map(Ids.nonce, (nonce) => `${volume}/${backup}.${nonce}.tar.zst`);
 
 export const BackupRow = Schema.Struct({
   id: Ids.BackupId,
@@ -759,6 +764,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     context: Steps.StepContext,
     input: typeof StoreInput.Type,
     volume: CopySource,
+    key: string,
   ) {
     const now = yield* Clock.currentTimeMillis;
     const destination = yield* Effect.orDie(encodeDestination(input.destination));
@@ -772,7 +778,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
               kind, format, object_key, state, managed_files, seq, created_at, expires_at)
           VALUES (${input.backupId}, ${volume.projectId}, ${input.policyId}, ${volume.id},
             ${volume.name}, ${destination}, ${input.kind}, 'tar.zst',
-            ${objectKeyOf(volume.id, input.backupId)}, 'running', ${volume.managedFiles ? 1 : 0},
+            ${key}, 'running', ${volume.managedFiles ? 1 : 0},
             ${volume.seq}, ${volume.capturedAt}, ${expiresAt})
           ON CONFLICT (id) DO UPDATE SET state = 'running', finished_at = NULL
         `,
@@ -926,10 +932,10 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const upload = Effect.fn("BackupSteps.upload")(function* (
     input: typeof StoreInput.Type,
     volume: CopySource,
+    key: string,
   ) {
     const archiveKey = `${input.backupId}/${ARCHIVE}`;
     const destination = yield* resolve(input.destination, volume.organisationId, backupsDir);
-    const key = objectKeyOf(volume.id, input.backupId);
     if (input.destination.kind === "local") {
       // Read the size from the scratch store: what the copy left there, or nothing to store.
       const archive = yield* store.head(scratch, archiveKey);
@@ -974,11 +980,15 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     const existing = yield* readDb.read(readBackup(input.backupId));
     const volume = yield* copiedSource(context, input);
     if (Option.isNone(existing) || existing.value.state !== "done") {
-      yield* insertRunning(context, input, volume);
+      // A retry keeps the key its first attempt recorded.
+      const key = Option.isSome(existing)
+        ? existing.value.object_key
+        : yield* objectKeyOf(volume.id, input.backupId);
+      yield* insertRunning(context, input, volume, key);
       const { snapshot } = volume;
       const packed =
         snapshot === undefined ? Effect.void : pack(context, input, snapshot, checkpoint);
-      const written = yield* Effect.andThen(packed, upload(input, volume)).pipe(
+      const written = yield* Effect.andThen(packed, upload(input, volume, key)).pipe(
         Effect.tapError(() => finish(context, volume, input, null)),
       );
       yield* finish(context, volume, input, written);

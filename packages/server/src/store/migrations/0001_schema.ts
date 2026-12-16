@@ -944,7 +944,7 @@ export const migration = Effect.gen(function* () {
     concurrency: 1,
     discard: true,
   });
-  const id = yield* Ids.make("ins");
+  const id = yield* Ids.random("ins");
   const now = yield* Clock.currentTimeMillis;
   yield* sql`
     INSERT INTO installation (singleton, id, created_at, updated_at)
