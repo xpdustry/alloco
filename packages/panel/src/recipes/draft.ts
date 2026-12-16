@@ -71,14 +71,22 @@ const NOT_PLAIN =
   "A value here is one only YAML can hold, such as a date, .inf or a number too large to keep exactly, so this recipe opens as YAML. Write it as text to edit it in the form.";
 
 /** Text, a number the form can write back exactly, true, false, null, and lists and maps of them. */
-const isPlain = (value: unknown): boolean => {
+const isPlain = (value: unknown, seen = new Set<object>()): boolean => {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (typeof value === "number")
     return Number.isFinite(value) && (!Number.isInteger(value) || Number.isSafeInteger(value));
-  if (Array.isArray(value)) return value.every(isPlain);
-  if (typeof value !== "object") return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return (proto === Object.prototype || proto === null) && Object.values(value).every(isPlain);
+  if (typeof value !== "object" || seen.has(value)) return false;
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) return value.every((item) => isPlain(item, seen));
+    const proto: unknown = Object.getPrototypeOf(value);
+    return (
+      (proto === Object.prototype || proto === null) &&
+      Object.values(value).every((item) => isPlain(item, seen))
+    );
+  } finally {
+    seen.delete(value);
+  }
 };
 
 /** Why the form would write this document back as something else; null when it would not. */
@@ -116,8 +124,13 @@ export const draftOf = (text: string): Draft => {
     return { text, root: {}, parseProblem: null, yamlOnly: NOT_A_MAP };
   const formless = formlessOf(doc);
   if (!isPlain(value ?? null)) {
-    // The review still compares it: as JSON, a date is its text and .inf is null.
-    const root: unknown = JSON.parse(JSON.stringify(value));
+    // The review still compares it: as JSON, a date is its text and .inf is null. Cycles stay empty.
+    let root: unknown = {};
+    try {
+      root = JSON.parse(JSON.stringify(value));
+    } catch {
+      root = {};
+    }
     const yamlOnly = formless ?? NOT_PLAIN;
     return { text, root: isObj(root) ? root : {}, parseProblem: null, yamlOnly };
   }
@@ -385,7 +398,7 @@ const quoteWhereNeeded = (node: unknown) => {
 };
 
 /** A directive, such as `%YAML 1.2`, or the `---` that starts the document. */
-const PREAMBLE = /^(?:%.*|---(?:[ \t]+#.*)?)$/u;
+const PREAMBLE = /^(?:%.*|---[ \t]*(?:#.*)?)$/u;
 
 /** The comment lines at the top of the text, before its first key. A `%YAML` or `---` goes. */
 export const headerOf = (text: string) => {
@@ -449,7 +462,9 @@ export const edited = (draft: Draft, ops: ReadonlyArray<Op>): Draft | Refusal =>
   let value: Json = draft.root;
   for (const op of ops) {
     const next = applied(value, op);
-    if (next === FAIL || next === undefined) return draft;
+    if (next === FAIL || next === undefined) {
+      return refusal("This part of the recipe does not have the shape the form edits.");
+    }
     value = next;
   }
   if (same(value, draft.root) || !isObj(value)) return draft;

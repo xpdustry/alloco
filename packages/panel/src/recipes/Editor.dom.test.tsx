@@ -621,4 +621,73 @@ managedFiles:
     const described = box?.getAttribute("aria-describedby") ?? "";
     expect(document.getElementById(described)?.textContent).toBe("Must stay a secret.");
   });
+
+  it("refuses Add port on a non-list ports map with a visible warning", async () => {
+    const text = "slug: s\nname: n\nports: {}\n";
+    await mount(text, text);
+    await press(button(/^Add port$/u));
+    await until(() =>
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("YAML editor"),
+    );
+    expect(dialog()).toBeNull();
+    expect(shown()).toBe(text);
+  });
+
+  it("keeps the current step sheet open when moving, removing, or renaming is refused", async () => {
+    const text = `slug: db
+name: Database
+runtime:
+  image: alpine
+  cmd: [${Array(6000).fill("a").join(",")}]
+variables:
+  FOO: {}
+install:
+  - name: First
+    shell: { script: echo 1 }
+  - name: Second
+    shell: { script: echo 2 }
+`;
+    await mount(text, text);
+    await press(button(/^1\. First/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    await press(button(/^Later$/u));
+    await until(() =>
+      expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("YAML editor"),
+    );
+    expect(dialog()?.textContent).toContain("Step 1 of 2");
+    await press(button(/^Remove First$/u));
+    expect(dialog()).not.toBeNull();
+    expect(shown()).toBe(text);
+    await press(button(/^Done$/u));
+    await until(() => expect(dialog()).toBeNull());
+    await press(button(/^FOO/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    const nameInput = dialog()?.querySelector<HTMLInputElement>(
+      '[data-path="variables.FOO"] input',
+    );
+    if (!nameInput) throw new Error("no variable name input");
+    await typed(nameInput, "BAR");
+    await key(nameInput, "Enter");
+    await until(() => expect(nameInput.value).toBe("FOO"));
+    expect(dialog()?.querySelector('[role="alert"]')?.textContent).toContain("YAML editor");
+    expect(shown()).toBe(text);
+  });
+
+  it("does not resurrect a cleared refusal banner when the draft returns to the earlier text", async () => {
+    const text = "slug: s\nname: Alpha\nports: {}\n";
+    await mount(text, text);
+    await press(button(/^Add port$/u));
+    await until(() =>
+      expect(document.body.querySelector('[role="alert"]')?.textContent).toContain("YAML editor"),
+    );
+    await press(button(/^Name/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    await typed(field("name"), "Beta");
+    await until(() => expect(dialog()?.querySelector('[role="alert"]')).toBeNull());
+    await typed(field("name"), "Alpha");
+    expect(dialog()?.querySelector('[role="alert"]')).toBeNull();
+    await press(button(/^Done$/u));
+    await until(() => expect(dialog()).toBeNull());
+    expect(document.body.querySelector('[role="alert"]')).toBeNull();
+  });
 });

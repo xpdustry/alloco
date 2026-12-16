@@ -240,15 +240,16 @@ install:
     expect(draftOf(renamed("TRUE")).yamlOnly).toBeNull();
   });
 
-  it("gives back the same draft for an edit that changes nothing or does not fit", () => {
-    const draft = draftOf("name: x # kept\nruntime: 5\nlist: [a]\n");
+  it("gives back the same draft for no-op edits, and refuses edits that do not fit", () => {
+    const draft = draftOf("name: x # kept\nruntime: 5\nlist: [a]\nports: {}\n");
     expect(edit(draft, [set(["name"], "x")])).toBe(draft);
     expect(edit(draft, [remove(["missing"])])).toBe(draft);
-    expect(edit(draft, [set(["runtime", "image"], "a")])).toBe(draft);
-    expect(edit(draft, [move(["list"], 0, 1)])).toBe(draft);
-    expect(edit(draft, [rename([], "name", "list")])).toBe(draft);
-    // All or nothing: one op that does not fit leaves the others out too.
-    expect(edit(draft, [set(["name"], "y"), push(["runtime"], 1)])).toBe(draft);
+    expect(isRefusal(edited(draft, [set(["runtime", "image"], "a")]))).toBe(true);
+    expect(isRefusal(edited(draft, [move(["list"], 0, 1)]))).toBe(true);
+    expect(isRefusal(edited(draft, [rename([], "name", "list")]))).toBe(true);
+    expect(isRefusal(edited(draft, [push(["ports"], { name: "http" })]))).toBe(true);
+    // All or nothing: one op that does not fit refuses the whole edit.
+    expect(isRefusal(edited(draft, [set(["name"], "y"), push(["runtime"], 1)]))).toBe(true);
   });
 
   it("writes into a half-written map", () => {
@@ -388,6 +389,7 @@ describe("the comment at the top", () => {
     ["a version directive", "%YAML 1.2\n---\n# top\nname: x\n"],
     ["a comment before the directive", "# top\n%YAML 1.2\n---\nname: x\n"],
     ["a document start", "# top\n---\nname: x\n"],
+    ["a document start with trailing spaces", "---   \n# top\nname: x\n"],
     ["a document start with a comment", "# top\n--- # gone\nname: x\n"],
     [
       "a directive between comments",
@@ -444,6 +446,15 @@ describe("the YAML only", () => {
     // The review still reads it as plain values.
     expect(JSON.parse(JSON.stringify(draft.root))).toEqual(draft.root);
     expect(edit(draft, [set(["name"], "Next")])).toBe(draft);
+  });
+
+  it("keeps a recipe with cyclic aliases without crashing", () => {
+    for (const text of ["a: &a [*a]\n", "a: &a {b: *a}\n"]) {
+      const draft = draftOf(text);
+      expect(draft.parseProblem).toBeNull();
+      expect(draft.yamlOnly).toContain("aliases");
+      expect(draft.root).toEqual({});
+    }
   });
 
   it("keeps a recipe whose aliases expand too far", () => {

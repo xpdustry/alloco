@@ -306,8 +306,7 @@ function StepMoves({
   const editor = useEditor();
   const count = listAt(editor.root, ["install"]).length;
   const moveTo = (to: number) => {
-    editor.change(["install"], [move(["install"], index, to)]);
-    onMoved(to);
+    if (editor.change(["install"], [move(["install"], index, to)]) !== null) onMoved(to);
   };
   if (count <= 1) return null;
   return (
@@ -375,8 +374,7 @@ function SheetBody({
 }) {
   const editor = useEditor();
   const removeItem = (path: Path) => {
-    editor.change(path.slice(0, 1), [remove(path)]);
-    onClose();
+    if (editor.change(path.slice(0, 1), [remove(path)]) !== null) onClose();
   };
   switch (sheet.kind) {
     case "about":

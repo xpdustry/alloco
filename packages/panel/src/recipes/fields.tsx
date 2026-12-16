@@ -737,10 +737,14 @@ function VariableName({
   const commit = () => {
     if (typed === name || typed === "" || taken) {
       setTyped(name);
-      return;
+      return true;
     }
-    editor.change(["variables", typed], [rename(["variables"], name, typed)]);
-    onRenamed(typed);
+    if (editor.change(["variables", typed], [rename(["variables"], name, typed)]) !== null) {
+      onRenamed(typed);
+      return true;
+    }
+    setTyped(name);
+    return false;
   };
   return (
     <Slot path={path}>
@@ -764,8 +768,7 @@ function VariableName({
               if (event.key === "Escape" && typed !== name) {
                 event.preventDefault();
                 event.stopPropagation();
-                commit();
-                onClose();
+                if (commit()) onClose();
               }
             }}
           />
@@ -1100,6 +1103,7 @@ export function FileFields({
                 templated={getIn(file, ["templated"]) === true}
                 className="h-56 resize-y"
                 text={textAt(file, ["content"])}
+                revision={editor.revision}
                 readOnly={editor.readOnly}
                 onChange={(text) =>
                   editor.change([...path, "content"], [set([...path, "content"], text)])
@@ -1215,6 +1219,7 @@ export function StepFields({
                     filename="install.sh"
                     className="h-64 resize-y md:h-96"
                     text={textAt(step, ["shell", "script"])}
+                    revision={editor.revision}
                     readOnly={editor.readOnly}
                     onChange={(text) => editor.change(scriptPath, [set(scriptPath, text)])}
                   />

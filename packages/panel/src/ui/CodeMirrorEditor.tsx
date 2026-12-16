@@ -14,6 +14,7 @@ import {
   setSearchQuery,
 } from "@codemirror/search";
 import {
+  Annotation,
   Compartment,
   EditorSelection,
   EditorState,
@@ -62,8 +63,27 @@ interface Props {
   readonly wrap: boolean;
   readonly ref?: Ref<CodeHandle> | undefined;
   readonly filename?: string | undefined;
+  /** Changes when the owner did not take what the box sent: the box goes back to `text`. */
+  readonly revision?: number | undefined;
   readonly onChange: (text: string) => void;
 }
+
+/** Marks the change that puts back the owner's text: it is not sent again. */
+const restoring = Annotation.define<boolean>();
+
+/** The one span that differs between two texts, so the cursor outside it stays put. */
+const changeOf = (from: string, to: string) => {
+  let start = 0;
+  while (start < from.length && start < to.length && from[start] === to[start]) start += 1;
+  let end = 0;
+  while (
+    end < from.length - start &&
+    end < to.length - start &&
+    from[from.length - 1 - end] === to[to.length - 1 - end]
+  )
+    end += 1;
+  return { from: start, to: from.length - end, insert: to.slice(start, to.length - end) };
+};
 
 type Command = "find" | "replace" | "next" | "previous" | "close";
 
@@ -179,7 +199,8 @@ const stateOf = (props: Props, hooks: Hooks, parent: HTMLElement) =>
   });
 
 export function CodeMirrorEditor(props: Props) {
-  const { text, readOnly, label, id, describedBy, filename, templated, wrap, onChange } = props;
+  const { text, readOnly, label, id, describedBy, filename, templated, wrap, revision, onChange } =
+    props;
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
   const emitted = useRef<ReadonlyArray<string>>([]);
@@ -292,7 +313,7 @@ export function CodeMirrorEditor(props: Props) {
 
   const updated = useEffectEvent((update: ViewUpdate) => {
     if (update.docChanged) anchor.current = update.changes.mapPos(anchor.current);
-    if (update.docChanged) {
+    if (update.docChanged && !update.transactions.some((each) => each.annotation(restoring))) {
       const next = update.state.doc.toString();
       emitted.current = emit(emitted.current, next);
       onChange(next);
@@ -358,6 +379,19 @@ export function CodeMirrorEditor(props: Props) {
     if (awaited !== null) emitted.current = awaited;
     else if (text !== editor.state.doc.toString()) reload(editor);
   }, [text]);
+
+  const restore = useEffectEvent(() => {
+    const editor = view.current;
+    const doc = editor?.state.doc.toString();
+    if (editor === null || doc === undefined || doc === text) return;
+    emitted.current = [];
+    editor.dispatch({ changes: changeOf(doc, text), annotations: restoring.of(true) });
+  });
+
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- puts back the last text the owner took when it refused what the box sent.
+  useEffect(() => {
+    if (revision !== undefined) restore();
+  }, [revision]);
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- update editor settings in place to keep the selection and undo history.
   useEffect(() => {

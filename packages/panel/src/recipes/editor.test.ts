@@ -139,6 +139,14 @@ describe("recipe copies", () => {
     expect(copy.text).toBe(yaml);
     expect(copy.problem).toContain("YAML editor");
   });
+
+  it("keeps a YAML-only source as it is and reports why on copy", () => {
+    const yaml = "slug: paper\nname: !!str Paper\n";
+    const copy = copyYamlOf(recipeAt(3, 2, yaml));
+    expect(copy.text).toBe(yaml);
+    expect(copy.problem).toContain("Paper");
+    expect(copy.problem).toContain("tags");
+  });
 });
 
 describe("recipe revisions", () => {

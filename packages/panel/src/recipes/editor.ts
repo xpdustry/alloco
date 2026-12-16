@@ -62,7 +62,14 @@ export const slugProblemOf = (slug: unknown, recipe: Recipe) => {
  */
 export const copyYamlOf = (source: Recipe) => {
   const yaml = source.latestRevision.yaml;
-  const copy = edited(draftOf(yaml), [
+  const draft = draftOf(yaml);
+  if (draft.parseProblem !== null || draft.yamlOnly !== null) {
+    return {
+      text: yaml,
+      problem: `This copy keeps the name and ID of ${source.name}. ${draft.parseProblem?.message ?? draft.yamlOnly}`,
+    };
+  }
+  const copy = edited(draft, [
     set(["slug"], `${source.slug.slice(0, 58)}-copy`),
     set(["name"], `${source.name.slice(0, MAX_NAME - 5)} copy`),
   ]);

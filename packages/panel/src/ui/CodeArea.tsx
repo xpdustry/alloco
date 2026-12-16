@@ -48,6 +48,7 @@ export function CodeArea({
   flush = false,
   ref,
   className,
+  revision,
   onChange,
 }: {
   readonly id?: string;
@@ -62,6 +63,8 @@ export function CodeArea({
   readonly flush?: boolean;
   readonly ref?: Ref<CodeHandle> | undefined;
   readonly className?: string;
+  /** Changes when the owner did not take the text the box sent: it goes back to `text`. */
+  readonly revision?: number;
   readonly onChange: (text: string) => void;
 }) {
   return (
@@ -85,6 +88,7 @@ export function CodeArea({
           templated={templated}
           wrap={wrap}
           ref={ref}
+          revision={revision}
           onChange={onChange}
         />
       </Suspense>

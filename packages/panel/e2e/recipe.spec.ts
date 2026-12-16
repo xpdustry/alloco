@@ -500,3 +500,28 @@ test("reads a run's saved logs in the side sheet, focused on the sheet @mobile",
   await expect(sheet).toHaveCount(0);
   await expect(logs).toBeFocused();
 });
+
+test("restores the script box when a form edit is refused for size", async ({ page, node }) => {
+  const base =
+    'slug: refused-script-e2e\nname: Refused Script\nkind: app\nruntime: {image: "alpine:3", user: {uid: 1000, gid: 1000}}\nvolumes: [{name: data, target: /data}]\ninstall: [{name: One, shell: {script: echo1}}]\n';
+  const made = await node.call<{ readonly id: string }>("POST", "/v1/recipes", {
+    slug: "refused-script-e2e",
+    name: "Refused Script",
+    yaml: base,
+  });
+  try {
+    await page.goto(`/node/recipes/${made.id}`);
+    const sheet = page.getByRole("dialog");
+    await page.getByRole("button", { name: /^1\. One/u }).click();
+    await sheet.locator(".cm-line", { hasText: "echo1" }).click();
+    await page.keyboard.press("End");
+    await page.keyboard.insertText("x".repeat(262_145));
+    await expect(sheet.getByRole("alert")).toContainText("256 KiB");
+    await expect(sheet.locator(".cm-content")).toHaveText("echo1");
+    await sheet.getByRole("textbox", { name: "Name" }).fill("Renamed");
+    await expect(sheet.getByRole("alert")).toHaveCount(0);
+    await expect(sheet.locator(".cm-content")).toHaveText("echo1");
+  } finally {
+    await node.call("DELETE", `/v1/recipes/${made.id}`);
+  }
+});

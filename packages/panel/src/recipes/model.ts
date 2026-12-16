@@ -152,6 +152,8 @@ export const useRecipeEditor = ({
   const [refused, setRefused] = useState<{ readonly text: string; readonly why: string } | null>(
     null,
   );
+  // Incremented on refusal so code boxes restore the last accepted text.
+  const [revision, setRevision] = useState(0);
   // Two edits in one event, such as a rename and closing its sheet, each build on the last.
   const latest = useRef(draft);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- edits build on the draft the page last rendered.
@@ -195,6 +197,8 @@ export const useRecipeEditor = ({
     documentProblems: visible.filter((problem) => problem.path.length === 0),
     /** Why the last form edit was not made, while the text is as it was then. */
     refused: refused !== null && refused.text === draft.text ? refused.why : null,
+    /** Increments when a form edit is refused, so controlled code boxes put back the last text. */
+    revision,
     jump,
     openYaml: () => setMode("yaml"),
     openForm: () => {
@@ -211,9 +215,11 @@ export const useRecipeEditor = ({
       setTouched((now) => (now === "all" ? now : [...now, path]));
       if (isRefusal(next)) {
         setRefused({ text: latest.current.text, why: next.refused });
+        setRevision((count) => count + 1);
         return null;
       }
       if (next === latest.current) return next;
+      setRefused(null);
       latest.current = next;
       onDraft(next);
       return next;
@@ -226,6 +232,7 @@ export const useRecipeEditor = ({
           ? typed.replaceAll("\n", "\r\n")
           : typed;
       const next = draftOf(text);
+      setRefused(null);
       latest.current = next;
       onDraft(next);
     },
