@@ -87,8 +87,9 @@ function PowerButton({
   );
 }
 
-function SetupRetry({ unit }: { readonly unit: Unit }) {
-  const app = unit.kind === "app";
+export function SetupRetry({ unit }: { readonly unit: Unit }) {
+  // A recipe's server retries its install; any other retries its start.
+  const app = unit.recipeId === null;
   const gate = useCapability({
     action: app ? "power.start" : "power.update",
     targets: { unit: unit.id },

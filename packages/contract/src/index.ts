@@ -43,6 +43,7 @@ export * as History from "./History.ts";
 export * as Ids from "./Ids.ts";
 export * as Ownership from "./pure/Ownership.ts";
 export * as Pairings from "./Pairings.ts";
+export * as RecipeFormat from "./RecipeFormat.ts";
 export * as Refusals from "./Refusals.ts";
 export * as Resources from "./Resources.ts";
 export * as Runtime from "./Runtime.ts";

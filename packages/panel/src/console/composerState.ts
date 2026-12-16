@@ -112,12 +112,12 @@ const RECIPE_CHIPS: Readonly<Record<string, ReadonlyArray<CommandChip>>> = {
   ],
 };
 
-/** Returns quick-fill chips only when a game unit matches a known shipped recipe slug. */
+/** Returns quick-fill chips only when a server's recipe is a known shipped one. */
 export const chipsForRecipe = (
-  unit: Pick<Schemas["Unit"], "kind" | "recipeId">,
+  unit: Pick<Schemas["Unit"], "recipeId">,
   recipes: ReadonlyArray<Pick<Schemas["Recipe"], "id" | "slug">> | undefined,
 ): ReadonlyArray<CommandChip> => {
-  if (unit.kind !== "game" || unit.recipeId === null || recipes === undefined) return NO_CHIPS;
+  if (unit.recipeId === null || recipes === undefined) return NO_CHIPS;
   const recipe = recipes.find((each) => each.id === unit.recipeId);
   if (recipe === undefined) return NO_CHIPS;
   return RECIPE_CHIPS[recipe.slug] ?? NO_CHIPS;

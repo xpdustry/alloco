@@ -17,7 +17,7 @@ import { randomSecret } from "./AppPresets.ts";
 import {
   claimsFor,
   EMPTY_VARIABLE,
-  kindOf,
+  fromRecipe,
   published,
   variableProblem,
   type Draft,
@@ -46,16 +46,19 @@ const ASK_ADMIN = "An organisation admin can add a public port range under Organ
 /** Says why a game's port stays private, which leaves players unable to join from the internet. */
 export function PortReach({
   ports,
+  facts,
   draft,
   change,
 }: {
   readonly ports: OrgPorts;
+  readonly facts: RecipeFacts | undefined;
   readonly draft: Draft;
   readonly change: (next: (draft: Draft) => Draft) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const shut = draft.ports.filter((port) => exposureOf(port) === "private");
-  if (kindOf(draft) !== "game" || shut.length === 0 || ports.ranges === undefined) return null;
+  const game = fromRecipe(draft) && facts?.kind === "game";
+  if (!game || shut.length === 0 || ports.ranges === undefined) return null;
   const room = { ranges: ports.ranges, claims: ports.claims };
   const opened = published(draft.ports, room);
   const which = `${shut.length === 1 ? "Port" : "Ports"} ${listed(shut.map((port) => port.container))}`;
@@ -472,10 +475,10 @@ export function NetworkStep({
       <Ports
         ports={ports}
         list={draft.ports}
-        recipePorts={kindOf(draft) === "game" ? recipePortsText(facts) : null}
+        recipePorts={fromRecipe(draft) ? recipePortsText(facts) : null}
         onChange={(next) => change((previous) => ({ ...previous, ports: next }))}
       >
-        <PortReach ports={ports} draft={draft} change={change} />
+        <PortReach ports={ports} facts={facts} draft={draft} change={change} />
       </Ports>
       <Variables
         rows={draft.variables}

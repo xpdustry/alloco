@@ -10,12 +10,13 @@ import { NodeHealth } from "#catalog/NodeHealth.ts";
 import { NodeIdentity } from "#catalog/NodeIdentity.ts";
 import { parentOf } from "#catalog/Parents.ts";
 import { Projects } from "#catalog/Projects.ts";
-import { Recipes } from "#catalog/Recipes.ts";
+import { checked, Recipes } from "#catalog/Recipes.ts";
 import { Units } from "#catalog/Units.ts";
 import { type Owner, Variables } from "#catalog/Variables.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import { gatewayOverlay } from "#lifecycle/NodeProbe.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
+import * as RecipeDrafts from "#lifecycle/RecipeDrafts.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { checkProjectEdits, checkRecipeEdits } from "#lifecycle/UnitSpecs.ts";
 
@@ -116,6 +117,14 @@ export const layer = HttpApiBuilder.group(
             .pipe(concealed(params.unitId)),
         ),
       )
+      .handle("draftUnitRecipe", ({ params }) =>
+        Effect.map(
+          call((principal) =>
+            authorizer.read(principal, (viewer) => RecipeDrafts.draftOf(viewer, params.unitId)),
+          ),
+          (seen) => seen.value,
+        ),
+      )
       .handle("listPorts", ({ params }) => snapshot("ports", units.ports, params.unitId))
       .handle("addPort", ({ params, payload }) => call(units.addPort, params.unitId, payload))
       .handle("updatePort", ({ params, payload }) =>
@@ -138,6 +147,17 @@ export const layer = HttpApiBuilder.group(
       )
       .handle("listRecipes", ({ query }) => snapshot("recipes", recipes.list, query.organisationId))
       .handle("createRecipe", ({ payload }) => call(recipes.create, payload))
+      .handle("checkRecipe", ({ payload }) =>
+        call((principal) =>
+          authorizer.read(principal, (viewer) =>
+            // Only those who may save a recipe check one: nobody else can use the answer.
+            Effect.andThen(
+              viewer.require("recipe.write", {}),
+              Effect.sync(() => checked(payload.yaml)),
+            ),
+          ),
+        ).pipe(Effect.map(({ value }) => value)),
+      )
       .handle("getRecipe", ({ params }) => snapshot("recipe", recipes.get, params.recipeId))
       .handle("listRecipeRevisions", ({ params, query }) =>
         call(recipes.revisions, params.recipeId, {

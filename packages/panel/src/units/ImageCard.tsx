@@ -196,7 +196,7 @@ function Redeploy({ unit }: { readonly unit: Unit }) {
 export const imageActionKind = (unit: Unit): "update" | "redeploy" | null => {
   const process = unit.config?.process;
   if (process == null) return null;
-  if (unit.kind === "game" && unit.recipeId !== null) return "update";
+  if (unit.recipeId !== null) return "update";
   return process.buildId === null ? "redeploy" : null;
 };
 
@@ -267,7 +267,7 @@ function Image({
   const heading = (
     <>
       <h2 className="text-sm font-medium">{staged ? "Next image" : "Image"}</h2>
-      {unit.kind === "game" && unit.recipeId !== null ? null : build !== undefined ? (
+      {unit.recipeId !== null ? null : build !== undefined ? (
         <RebuildButton org={org} build={build} linked />
       ) : (
         <Link

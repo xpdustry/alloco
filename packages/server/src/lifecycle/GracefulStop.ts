@@ -6,6 +6,7 @@
  * `SIGKILL`. Console save failures are logged and never block signaling.
  */
 import type { Ids } from "@alloco/contract";
+import type { Lifecycle } from "@alloco/contract/recipe-format";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -15,7 +16,6 @@ import { Engine } from "#engine/Engine.ts";
 import type { ContainerId } from "#engine/Objects.ts";
 import { Logger } from "#observability/Logger.ts";
 import * as RecipeRunner from "#recipe-core/RecipeRunner.ts";
-import type { Lifecycle } from "#recipe-format/Schema.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";

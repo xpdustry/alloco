@@ -9,6 +9,7 @@
  */
 import { Ids } from "@alloco/contract";
 import { OperationSteps } from "@alloco/contract/pure";
+import { type Recipe, variableOf } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -31,7 +32,6 @@ import * as Journal from "#ops/Journal.ts";
 import * as Steps from "#ops/Steps.ts";
 import * as RecipeRunner from "#recipe-core/RecipeRunner.ts";
 import * as RecipeCompile from "#recipe-core/Steps.ts";
-import type { Recipe } from "#recipe-format/Schema.ts";
 import { fetchVolume, writersOf } from "#storage/VolumeRows.ts";
 import { VolumeWrites } from "#storage/VolumeWrites.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -236,7 +236,7 @@ const make = Effect.gen(function* () {
     recipe: Recipe,
     inputs: ContainerSpec.SpecInputs,
   ) {
-    const rows = Arr.filter(inputs.variables, (row) => recipe.variables[row.key] !== undefined);
+    const rows = Arr.filter(inputs.variables, (row) => variableOf(recipe, row.key) !== undefined);
     const sealed = Arr.map(Environment.secretsOf(rows), (secret) => secret.version);
     const openedById = new Map<Ids.SecretVersionId, Redacted.Redacted<string>>();
     for (const version of sealed) {

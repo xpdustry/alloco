@@ -319,7 +319,7 @@ export const tools = Toolkit.make(
   }),
   tool("alloco_recipes_list", READS, {
     description:
-      "List the recipes games can be created from, without their YAML; with `organisationId`, only those that organisation may run. Pass a recipe's `latestRevision.id` as `recipeRevisionId` to alloco_unit_create; read its YAML (variables, ports, volumes it expects) with alloco_recipe_get.",
+      "List the recipes servers can be created from, without their YAML; with `organisationId`, only those that organisation may run. Pass a recipe's `latestRevision.id` as `recipeRevisionId` to alloco_unit_create; read its YAML (variables, ports, volumes it expects) with alloco_recipe_get.",
     parameters: Schema.Struct({ organisationId: Schema.optionalKey(OrgId) }),
     success: Schema.Struct({ recipes: Schema.Array(RecipeSummary) }),
   }),
@@ -514,7 +514,7 @@ export const tools = Toolkit.make(
     success: changed(Schema.NullOr(ManagedFileSummary)),
   }),
   tool("alloco_unit_create", CREATES, {
-    description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order (\`startsAfter\`), all or nothing; \`start\` starts it once ready. ${READINESS} Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; games take a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`organisationId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else). Returns the unit and the \`operationId\` preparing it (null when nothing runs). ${WAITS}`,
+    description: `Create a unit in a project with its process or recipe revision, limits, mounts (new volumes too), ports, variables and start order (\`startsAfter\`), all or nothing; \`start\` starts it once ready. ${READINESS} Apps run either a registry \`image\` or a succeeded \`buildId\`, never both; a server made from a recipe takes a \`recipeRevisionId\` from alloco_recipes_list (pass the organisation's \`organisationId\`: an organisation whose \`recipePolicy\` in alloco_overview is \`recipesOnly\` runs nothing else) and the \`kind\` its YAML names, \`game\` when it names none. Returns the unit and the \`operationId\` preparing it (null when nothing runs). ${WAITS}`,
     parameters: awaitable({ projectId: ProjectId, ...Catalog.UnitCreate.fields }),
     success: started(Catalog.UnitChange),
   }),
@@ -529,7 +529,7 @@ export const tools = Toolkit.make(
     success: started(Backups.OperationAccepted),
   }),
   tool("alloco_unit_recipe", CHANGES, {
-    description: `Run a game unit's recipe: \`install\`, \`update\` (a safety backup of each writable volume first), or \`reinstall\` (safety backups, then the recipe's wipe set is deleted). Other units writing to its volumes are stopped and started again. Returns \`operationId\`; repeating it while it runs returns the same one. ${WAITS}`,
+    description: `Run the recipe of a unit made from one: \`install\`, \`update\` (a safety backup of each writable volume first), or \`reinstall\` (safety backups, then the recipe's wipe set is deleted). Other units writing to its volumes are stopped and started again. Returns \`operationId\`; repeating it while it runs returns the same one. ${WAITS}`,
     parameters: awaitable({
       ...UnitParams,
       phase: Schema.Literals(["install", "update", "reinstall"]),

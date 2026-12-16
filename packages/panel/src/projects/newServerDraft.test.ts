@@ -232,6 +232,7 @@ describe("a recipe's YAML", () => {
         defaultValue: "26.3",
         required: false,
         secret: false,
+        generated: false,
         type: "string",
         min: undefined,
         max: undefined,
@@ -243,6 +244,7 @@ describe("a recipe's YAML", () => {
         defaultValue: null,
         required: true,
         secret: false,
+        generated: false,
         type: "boolean",
         min: undefined,
         max: undefined,
@@ -254,6 +256,7 @@ describe("a recipe's YAML", () => {
         defaultValue: null,
         required: true,
         secret: true,
+        generated: false,
         type: "string",
         min: undefined,
         max: undefined,
@@ -261,7 +264,9 @@ describe("a recipe's YAML", () => {
       },
     ]);
     expect(facts.volumes).toEqual([{ name: "data", target: "/data", sizeGiB: 10 }]);
-    expect(facts.ports).toEqual([{ name: "game", containerPort: 25565, protocol: "tcp" }]);
+    expect(facts.ports).toEqual([
+      { name: "game", containerPort: 25565, protocol: "tcp", http: false },
+    ]);
     expect(facts.limits).toEqual({ cpuMillis: 2000, memoryMiB: 4096, pidsLimit: null });
     expect(facts.installs).toBe(true);
   });
@@ -303,6 +308,7 @@ describe("a recipe's YAML", () => {
 
   it("reads nothing from YAML the node would refuse", () => {
     const nothing = {
+      kind: "game",
       variables: [],
       volumes: [],
       ports: [],
@@ -340,6 +346,37 @@ describe("a recipe's YAML", () => {
     });
   });
 
+  it("makes an app of an app recipe, routing its HTTP port and leaving its generated secret empty", () => {
+    const facts = recipeFactsOf(`kind: app
+ports:
+  - { name: sql, containerPort: 5432 }
+  - { name: web, containerPort: 8080, http: true }
+variables:
+  POSTGRES_PASSWORD: { secret: true, generate: { length: 32 } }
+`);
+    const context = { ...NO_PORTS, recipeVariables: facts.variables, recipeKind: facts.kind };
+    const draft = withRecipe({ ...EMPTY, name: "db" }, "rrv_1", facts, NO_PORTS);
+    expect(draft.ports.map((port) => [port.container, port.exposure])).toEqual([
+      ["5432", "private"],
+      ["8080", "http"],
+    ]);
+    expect(stepProblem("basics", draft, context)).toBeNull();
+    expect(createOf(draft, context)).toMatchObject({
+      kind: "app",
+      recipeRevisionId: "rrv_1",
+      ports: [
+        { containerPort: 5432, protocol: "tcp" },
+        { containerPort: 8080, protocol: "tcp", http: true },
+      ],
+    });
+    const [generated] = facts.variables;
+    // An existing server's variable dialog never makes a secret up.
+    expect(generated && recipeHintOf(generated)).toEqual({
+      type: "Recipe secret",
+      description: null,
+    });
+  });
+
   it("refuses a boolean holding anything but true or false", () => {
     const facts = recipeFactsOf(PAPER);
     const context = { ...NO_PORTS, recipeVariables: facts.variables };
@@ -359,6 +396,7 @@ describe("a recipe's YAML", () => {
         description: "",
         defaultValue: null,
         secret: false,
+        generated: false,
       };
       const missing =
         variable.type === "boolean" ? "Tick “V” to continue." : "Enter a value for V.";
@@ -377,6 +415,48 @@ describe("a recipe's YAML", () => {
       { container: "6567", protocol: "both", exposure: "public", host: "30001" },
       { container: "6859", protocol: "tcp", exposure: "public", host: "30000" },
     ]);
+  });
+
+  it("opens a game recipe's ports to the internet, and never an app recipe's on its own", () => {
+    const room = { ranges: [{ fromPort: 32000, toPort: 32010 }], claims: [] };
+    const game = recipeFactsOf("ports:\n  - { name: game, containerPort: 25565 }\n");
+    const app = recipeFactsOf(`kind: app
+ports:
+  - { name: sql, containerPort: 5432 }
+  - { name: web, containerPort: 8080, http: true }
+`);
+    const exposures = (facts: typeof app, ports: typeof room) =>
+      withRecipe(EMPTY, "rrv_1", facts, ports).ports.map((port) => [
+        port.container,
+        port.exposure,
+        port.host,
+      ]);
+    expect(exposures(game, room)).toEqual([["25565", "public", "32000"]]);
+    expect(exposures(game, NO_PORTS)).toEqual([["25565", "private", ""]]);
+    const appPorts = [
+      ["5432", "private", ""],
+      ["8080", "http", ""],
+    ];
+    expect(exposures(app, room)).toEqual(appPorts);
+    expect(exposures(app, NO_PORTS)).toEqual(appPorts);
+  });
+
+  it("says plainly in Review which port is open to the internet", () => {
+    const room = { ranges: [{ fromPort: 32000, toPort: 32010 }], claims: [] };
+    const facts = recipeFactsOf("ports:\n  - { name: game, containerPort: 25565 }\n");
+    const rows = summaryOf(withRecipe(EMPTY, "rrv_1", facts, room), {
+      recipe: "Test",
+      build: undefined,
+      names: new Map(),
+      variables: [],
+      installs: false,
+    });
+    expect(rows).toContainEqual(
+      expect.objectContaining({
+        label: "Ports",
+        value: "25565/tcp, public: open to the internet on port 32000",
+      }),
+    );
   });
 
   it("keeps ports private when the organisation has no free public port", () => {

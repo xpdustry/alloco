@@ -105,6 +105,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "catalog.revealProjectSecret": READS,
   "catalog.editUnitVariables": { base: ["body.edits[].revision"] },
   "catalog.revealUnitSecret": READS,
+  "catalog.checkRecipe": READS,
   "catalog.createRecipe": CREATES,
   "catalog.updateRecipe": REVISION,
   "catalog.deleteRecipe": REMOVES,

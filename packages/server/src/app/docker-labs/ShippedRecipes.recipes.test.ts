@@ -3,6 +3,7 @@
  * Runs weekly and on demand, never on PRs, so upstream outages do not block merges.
  */
 import { Backups, Catalog, type Ids } from "@alloco/contract";
+import type { Recipe } from "@alloco/contract/recipe-format";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -16,7 +17,6 @@ import { as, jsonText } from "#api/TestHttp.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as RecipeRunner from "#recipe-core/RecipeRunner.ts";
 import * as Parser from "#recipe-format/Parser.ts";
-import type { Recipe } from "#recipe-format/Schema.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as BuiltinRecipes from "../BuiltinRecipes.ts";

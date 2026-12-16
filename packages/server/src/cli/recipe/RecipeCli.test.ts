@@ -121,6 +121,8 @@ describe("cli/recipe/RecipeCommand", () => {
         "--set",
         "MC_VERSION=1.21.4",
         "--set=MOTD=a=b c",
+        "--set",
+        "database__client=mysql",
         "--start",
         "--out",
         "/work/out",
@@ -132,7 +134,7 @@ describe("cli/recipe/RecipeCommand", () => {
       assert.strictEqual(invocation.code, VERDICT);
       assert.deepStrictEqual(invocation.args, {
         recipePath: "/work/paper.yaml",
-        sets: { MC_VERSION: "1.21.4", MOTD: "a=b c" },
+        sets: { MC_VERSION: "1.21.4", MOTD: "a=b c", database__client: "mysql" },
         start: true,
         out: "/work/out",
         keep: true,
@@ -183,7 +185,7 @@ describe("cli/recipe/RecipeCommand", () => {
         [["test", "r.yaml", "--force"], /Unrecognized flag: --force/u],
         [["test", "r.yaml", "--out"], /Missing value for flag --out/u],
         [["test", "r.yaml", "--out="], /flag --out/u],
-        [["test", "r.yaml", "--set", "lower=x"], /^invalid --set "lower=x": expected KEY=VALUE$/u],
+        [["test", "r.yaml", "--set", "1st=x"], /^invalid --set "1st=x": expected KEY=VALUE$/u],
         [["test", "r.yaml", "--set", "A=1", "--set", "A=2"], /^duplicate --set key "A"$/u],
         [["test", "r.yaml", "--start=maybe"], /--start/u],
         [["test", "r.yaml"], missingImage, {}],
@@ -272,6 +274,8 @@ const pinned = Effect.fn("pinned")(function* (ref: string) {
 
 interface Outcome {
   readonly code: number;
+  /** The server container's environment, as the engine was asked to create it. */
+  readonly serverEnv: ReadonlyArray<string>;
   readonly lines: ReadonlyArray<string>;
   readonly containers: number;
   readonly volumes: ReadonlyArray<string>;
@@ -352,7 +356,18 @@ const runCli = Effect.fn("runCli")(function* (
       const containers = (yield* engine.listContainers()).length;
       const left = yield* engine.listVolumes();
       const volumes = Arr.map(left, (volume) => volume.name);
-      const outcome: Outcome = { code, lines, containers, volumes, stdin, host: hostControl };
+      const made = yield* control.created;
+      const server = made.find(({ body }) => body.Labels[Label.kind] === "server");
+      const serverEnv = server?.body.Env ?? [];
+      const outcome: Outcome = {
+        code,
+        serverEnv,
+        lines,
+        containers,
+        volumes,
+        stdin,
+        host: hostControl,
+      };
       return outcome;
     }),
     context,
@@ -380,6 +395,45 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
         assert.deepStrictEqual(outcome.stdin, ["save-all flush", "stop"]);
         assert.strictEqual(outcome.containers, 0);
         assert.deepStrictEqual(outcome.volumes, []);
+      }),
+    );
+
+    it.effect("watches a typed console line as it does the first format's", () =>
+      Effect.gen(function* () {
+        const typed = PAPER.replace(
+          'readiness:\n  doneLine: "For help, type"',
+          'readiness: { type: console, doneLine: "For help, type" }',
+        );
+        const outcome = yield* runCli(typed, { sets: { MC_VERSION: "1.21.4" }, start: true });
+        assert.strictEqual(outcome.code, Runner.EXIT.passed, Arr.join(outcome.lines, "\n"));
+        assert.isTrue(has(outcome.lines, /^ready: Done \(1\.2s\)! For help/u));
+      }),
+    );
+
+    it.effect("makes up the secrets a recipe generates, and says which checks it skips", () =>
+      Effect.gen(function* () {
+        const app = `
+slug: db
+name: Database
+kind: app
+runtime:
+  image: ${RUNTIME}
+  user: { uid: 1000, gid: 1000 }
+  stopSignal: SIGINT
+variables:
+  DB_PASSWORD: { secret: true, generate: { length: 32 } }
+  GIVEN: { secret: true, generate: { length: 16 } }
+readiness: { type: tcp, port: 5432 }
+`;
+        const outcome = yield* runCli(app, { sets: { GIVEN: "chosen-here" }, start: true });
+        assert.strictEqual(outcome.code, Runner.EXIT.passed, Arr.join(outcome.lines, "\n"));
+        assert.isTrue(has(outcome.lines, /^made up: DB_PASSWORD$/u));
+        assert.isFalse(has(outcome.lines, /^made up: GIVEN$/u));
+        assert.isTrue(has(outcome.serverEnv, /^DB_PASSWORD=[A-Za-z0-9]{32}$/u));
+        assert.include([...outcome.serverEnv], "GIVEN=chosen-here");
+        assert.isTrue(has(outcome.lines, /^skipped: readiness: its tcp check is not watched/u));
+        assert.isTrue(has(outcome.lines, /^running$/u));
+        assert.isFalse(has(outcome.lines, /^ready:/u), "nothing it did not watch is called ready");
       }),
     );
 

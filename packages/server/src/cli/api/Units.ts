@@ -1,4 +1,4 @@
-import { Catalog, Console, Exec, type Ids, Runtime } from "@alloco/contract";
+import { Catalog, Console, Exec, type Ids, RecipeFormat, Runtime } from "@alloco/contract";
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
@@ -340,6 +340,25 @@ const unitGet = Command.make("get", { unit: Args.unit }, ({ unit }) =>
   Calls.read((api) => api.catalog.getUnit({ params: { unitId: unit } }), showUnit),
 ).pipe(Command.withDescription("Show unit state, limits, process, and mounts"));
 
+// One line each: the renderer escapes a newline inside a line.
+const showDraft = Render.answer(Catalog.RecipeDraft, (draft) => [
+  ...draft.yaml.trimEnd().split("\n"),
+  ...Arr.map(draft.leftOut, (line) => `# left out: ${line}`),
+  ...Arr.map(draft.copied, (line) => `# copied as written, review it: ${line}`),
+  ...Arr.map(
+    draft.problems,
+    (problem) => `# to fix before saving: ${RecipeFormat.issueText(problem)}`,
+  ),
+]);
+
+const unitRecipeDraft = Command.make("recipe-draft", { unit: Args.unit }, ({ unit }) =>
+  Calls.read((api) => api.catalog.draftUnitRecipe({ params: { unitId: unit } }), showDraft),
+).pipe(
+  Command.withDescription(
+    "Print a draft recipe of a unit to review and save, without its secrets, host ports or data",
+  ),
+);
+
 const unitRename = Command.make(
   "rename",
   { unit: Args.unit, name: Args.newName, revision: Args.revision },
@@ -522,9 +541,10 @@ export const unit = Command.make("unit").pipe(
     unitEdit,
     unitRename,
     unitDelete,
-    recipeRun("install", "Run a game's recipe install onto its volumes"),
-    recipeRun("update", "Back up a game's volumes, then run its recipe update"),
-    recipeRun("reinstall", "Back up a game's volumes, wipe its recipe's wipe set, then reinstall"),
+    unitRecipeDraft,
+    recipeRun("install", "Run a unit's recipe install onto its volumes"),
+    recipeRun("update", "Back up a unit's volumes, then run its recipe update"),
+    recipeRun("reinstall", "Back up a unit's volumes, wipe its recipe's wipe set, then reinstall"),
     unitRedeploy,
     Power.command(
       "start",

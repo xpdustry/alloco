@@ -110,6 +110,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "catalog.getUnit": { cli: "unit get", mcp: "alloco_unit_get" },
   "catalog.updateUnit": { cli: "unit edit", mcp: "alloco_unit_edit" },
   "catalog.deleteUnit": { cli: "unit delete", mcp: "alloco_unit_delete" },
+  "catalog.draftUnitRecipe": { cli: "unit recipe-draft", mcp: NODE },
   "catalog.listPorts": { cli: "port list", mcp: "alloco_unit_get" },
   "catalog.addPort": { cli: "port add", mcp: "alloco_ports_edit" },
   "catalog.updatePort": { cli: "port edit", mcp: "alloco_ports_edit" },
@@ -127,6 +128,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
     mcp: not("Secret values never leave through a tool."),
   },
   "catalog.listRecipes": { cli: "recipe list", mcp: "alloco_recipes_list" },
+  "catalog.checkRecipe": { cli: "recipe check", mcp: NODE },
   "catalog.createRecipe": { cli: "recipe create", mcp: NODE },
   "catalog.getRecipe": { cli: "recipe get", mcp: "alloco_recipe_get" },
   "catalog.listRecipeRevisions": {

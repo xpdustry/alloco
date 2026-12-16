@@ -4,10 +4,16 @@
  * transaction so the written plan always matches current state.
  */
 import { Access, Catalog, type Events, Ids } from "@alloco/contract";
+import {
+  type Recipe,
+  variableOf,
+  type Volume as RecipeVolume,
+} from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Struct from "effect/Struct";
@@ -20,7 +26,6 @@ import { type RecordUpdate, type Sees, updateRecord } from "#catalog/Units.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
-import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { placesOf, recordRedactions, refuseSharedPlaces } from "#storage/ManagedFiles.ts";
 import { settleOwnership } from "#storage/VolumeMounts.ts";
 import { isPrepared } from "#storage/VolumeProvisioner.ts";
@@ -36,6 +41,7 @@ import {
   askedSpec,
   declaredShareGroup,
   defaultsOf,
+  projectKeys,
   invalid,
   mountsOf,
   movedRecipeFiles,
@@ -43,6 +49,7 @@ import {
   recipeOf,
   recordedProcess,
   refuseMisfit,
+  refuseRecipeMisfit,
   fitsMemory,
   sealAll,
   specOfProcess,
@@ -128,12 +135,13 @@ const movedTo = Effect.fn("UnitEdits.movedTo")(function* (
   located: Located,
   revision: Ids.RecipeRevisionId,
 ) {
-  if (located.unit.kind !== "game") return yield* invalid("Only a game runs a recipe.");
   const recipeId = yield* recipeIdOf(revision);
   if (recipeId !== located.unit.recipeId) {
-    return yield* invalid("A game moves only to another revision of its own recipe.");
+    return yield* invalid("A server moves only to another revision of its own recipe.");
   }
-  return yield* recipeOf(revision);
+  const recipe = yield* recipeOf(revision);
+  yield* refuseRecipeMisfit(recipe, located.unit.kind, true);
+  return recipe;
 });
 
 /** `patch` merged one level deep over the saved process; a `null` it names reads as left out. */
@@ -175,7 +183,7 @@ const askedProcess = Effect.fn("UnitEdits.askedProcess")(function* (
   }
   if (fromRecipe) {
     return yield* invalid(
-      "A game runs its recipe's process: move it to another revision of its recipe instead.",
+      "A server made from a recipe runs its recipe's process: move it to another revision of its recipe instead.",
     );
   }
   return process;
@@ -287,6 +295,12 @@ const writeMovedFiles = Effect.fn("UnitEdits.writeMovedFiles")(function* (
   yield* writeFiles(unitId, moved.files, now);
 });
 
+const OwnRow = Schema.Struct({
+  key: Schema.String,
+  kind: Schema.String,
+  value: Schema.NullOr(Schema.String),
+});
+
 const writeMovedDefaults = Effect.fn("UnitEdits.writeMovedDefaults")(function* (
   plan: EditPlan,
   secrets: Secrets["Service"],
@@ -295,11 +309,29 @@ const writeMovedDefaults = Effect.fn("UnitEdits.writeMovedDefaults")(function* (
   if (!plan.moved) return;
   const sql = yield* SqlClient.SqlClient;
   const { unit, organisationId } = plan.located;
-  const keys = yield* sql`SELECT key FROM variable WHERE unit_id = ${unit.id}`.pipe(
-    Rows.all(Schema.Struct({ key: Schema.String })),
+  const own = yield* sql`SELECT key, kind, value FROM variable WHERE unit_id = ${unit.id}`.pipe(
+    Rows.all(OwnRow),
   );
-  const defaults = defaultsOf(plan.toRecipe, [], new Set(Arr.map(keys, (row) => row.key)));
-  const sealed = yield* sealAll(secrets, organisationId, defaults);
+  const declaredAs = (key: string) => plan.toRecipe && variableOf(plan.toRecipe, key);
+  // As when a server is made, an empty value for a secret the recipe makes up is one left empty.
+  const [empty, set] = Arr.partition(own, (row) =>
+    row.kind === "value" && row.value === "" && declaredAs(row.key)?.generate !== undefined
+      ? Result.succeed(row)
+      : Result.fail(row),
+  );
+  for (const { key } of empty) {
+    yield* sql`DELETE FROM variable WHERE unit_id = ${unit.id} AND key = ${key}`;
+  }
+  const existing = new Set(Arr.map(set, (row) => row.key));
+  const shared = yield* projectKeys(unit.projectId);
+  const defaults = yield* defaultsOf(plan.toRecipe, [], existing, shared);
+  // A value the new revision declares secret keeps working, now sealed like the rest.
+  const turnedSecret = Arr.filterMap(set, (row) =>
+    row.kind === "value" && row.value !== null && declaredAs(row.key)?.secret === true
+      ? Result.succeed({ key: row.key, value: row.value, secret: true })
+      : Result.failVoid,
+  );
+  const sealed = yield* sealAll(secrets, organisationId, [...defaults, ...turnedSecret]);
   for (const variable of sealed) yield* writeVariable(unit.id, variable, now);
 });
 

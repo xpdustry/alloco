@@ -56,6 +56,8 @@ export const UnitSpec = Schema.Struct({
   shmSizeBytes: Schema.optionalKey(Id),
   console: Schema.optionalKey(Schema.Boolean),
   stopGraceSeconds: Schema.optionalKey(Id),
+  /** A recipe's stop signal; the image's own without one. */
+  stopSignal: Schema.optionalKey(Schema.String),
   readiness: Schema.optionalKey(Catalog.UnitReadiness),
 });
 export type UnitSpec = typeof UnitSpec.Type;
@@ -305,6 +307,7 @@ export const build = (
     ...(spec.entrypoint === undefined ? {} : { entrypoint: spec.entrypoint }),
     ...(spec.cmd === undefined ? {} : { cmd: spec.cmd }),
     ...(spec.workingDir === undefined ? {} : { workingDir: spec.workingDir }),
+    ...(spec.stopSignal === undefined ? {} : { stopSignal: spec.stopSignal }),
     env: { ...context.env, ...spec.env },
     resources: liveLimits(unit.limits),
     ...(spec.tmpfs === undefined ? {} : { tmpfs: spec.tmpfs }),

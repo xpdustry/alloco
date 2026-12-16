@@ -8,8 +8,8 @@ import { MEMORY_STOPS, stopsAround } from "../ui/sliderStops.ts";
 import { ProcessAdvanced, TextArgs } from "../units/ProcessFields.tsx";
 import { RecipeValueInput } from "../variables/RecipeValueInput.tsx";
 import { sourceName, shortCommit } from "./buildView.ts";
-import { kindOf, quick, recipeValueProblem, type Draft } from "./newServerDraft.ts";
-import { checkLabelOf, type RecipeVariable } from "./recipeFacts.ts";
+import { fromRecipe, quick, recipeValueProblem, type Draft } from "./newServerDraft.ts";
+import { checkLabelOf, type RecipeFacts, type RecipeVariable } from "./recipeFacts.ts";
 
 export type Change = <K extends keyof Draft>(key: K, value: Draft[K]) => void;
 export type Patch = (patch: Partial<Draft>) => void;
@@ -17,6 +17,12 @@ export type Patch = (patch: Partial<Draft>) => void;
 function Required() {
   return <span className="text-destructive"> *</span>;
 }
+
+/** A variable's help, and that the node makes up a secret this form leaves empty. */
+const hintOf = (variable: RecipeVariable) =>
+  variable.generated
+    ? [variable.description, "Made up for this server if left empty."].filter(Boolean).join(" ")
+    : variable.description || undefined;
 
 function RecipeValue({
   variable,
@@ -59,12 +65,7 @@ function RecipeValue({
     </span>
   );
   return (
-    <Field
-      label={label}
-      hint={variable.description || undefined}
-      error={shown}
-      className="sm:col-span-3"
-    >
+    <Field label={label} hint={hintOf(variable)} error={shown} className="sm:col-span-3">
       {(id, hint) => (
         <RecipeValueInput
           id={id}
@@ -204,6 +205,7 @@ export function BasicsStep({
   patch,
   usage,
   recipeVariables,
+  recipeKind,
   build,
   onCustomize,
 }: {
@@ -212,17 +214,18 @@ export function BasicsStep({
   readonly patch: Patch;
   readonly usage: Schemas["OrganisationUsage"] | undefined;
   readonly recipeVariables: ReadonlyArray<RecipeVariable>;
+  readonly recipeKind: RecipeFacts["kind"] | undefined;
   readonly build: Schemas["Build"] | undefined;
   readonly onCustomize: () => void;
 }) {
-  const game = kindOf(draft) === "game";
+  const recipe = fromRecipe(draft);
   return (
     <div className="grid gap-4 sm:grid-cols-3">
       {draft.source === "image" ? <ImageField draft={draft} set={set} /> : null}
       <Field
         label="Name"
         className={
-          game || draft.source === "image" ? "sm:col-span-3" : "@max-xl/form:sm:col-span-3"
+          recipe || draft.source === "image" ? "sm:col-span-3" : "@max-xl/form:sm:col-span-3"
         }
       >
         {(id) => (
@@ -230,13 +233,13 @@ export function BasicsStep({
             autoCapitalize="none"
             autoCorrect="off"
             id={id}
-            placeholder={game ? "survival" : "web"}
+            placeholder={recipe && recipeKind === "game" ? "survival" : "web"}
             value={draft.name}
             onChange={(event) => set("name", event.target.value)}
           />
         )}
       </Field>
-      {game ? (
+      {recipe ? (
         <RecipeValues variables={recipeVariables} draft={draft} set={set} />
       ) : (
         <Process draft={draft} build={build} set={set} patch={patch} />

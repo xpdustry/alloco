@@ -1,4 +1,4 @@
-import { Catalog, Ids } from "@alloco/contract";
+import { Catalog, Ids, RecipeFormat } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import { Argument, Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
@@ -8,7 +8,7 @@ import * as Schema from "effect/Schema";
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
 import * as Client from "./Client.ts";
-import { usage } from "./Exit.ts";
+import { EXIT, stop, usage } from "./Exit.ts";
 import * as Input from "./Input.ts";
 import * as Render from "./Render.ts";
 
@@ -222,6 +222,28 @@ const recipeUpdate = Command.make(
   ),
 );
 
+const showChecked = Render.answer(Catalog.RecipeChecked, (checked) =>
+  checked.problems.length === 0
+    ? ["ok"]
+    : Arr.map(checked.problems, (problem) => RecipeFormat.issueText(problem)),
+);
+
+const recipeCheck = Command.make("check", { yaml: yamlFile }, ({ yaml }) =>
+  Effect.gen(function* () {
+    const text = yield* Input.text(yaml);
+    const checked = yield* Calls.send((api) =>
+      api.catalog.checkRecipe({ payload: { yaml: text } }),
+    );
+    yield* showChecked(checked);
+    if (checked.problems.length > 0)
+      return yield* stop(EXIT.invalid, "error: the node would refuse this recipe");
+  }),
+).pipe(
+  Command.withDescription(
+    "Check recipe YAML the way the node would, without saving it (Node write)",
+  ),
+);
+
 const recipeDelete = Command.make("delete", { recipe: recipeId }, ({ recipe }) =>
   Calls.send((api) => api.catalog.deleteRecipe({ params: { recipeId: recipe } })).pipe(
     Effect.andThen(Render.done(`deleted ${recipe}`, { recipeId: recipe })),
@@ -236,6 +258,7 @@ export const recipe = <const Extras extends ReadonlyArray<Command.Command.Any>>(
       recipeGet,
       recipeYaml,
       recipeRevisions,
+      recipeCheck,
       recipeCreate,
       recipeUpdate,
       recipeDelete,

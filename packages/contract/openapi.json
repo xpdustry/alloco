@@ -7179,6 +7179,121 @@
         }
       }
     },
+    "/v1/units/{unitId}/recipe-draft": {
+      "get": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "catalog.draftUnitRecipe",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A recipe drafted from a server, to review and save as a new recipe. Sealed secrets, host ports, domains, volume contents and IDs stay out: each secret becomes a variable every server sets. Plain values are copied as written, so review `copied` before saving: a saved recipe is readable wherever it is allowed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeDraft"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/units/{unitId}/ports": {
       "get": {
         "tags": [
@@ -8619,6 +8734,122 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/RecipeCreate"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
+    "/v1/recipe-checks": {
+      "post": {
+        "tags": [
+          "catalog"
+        ],
+        "operationId": "catalog.checkRecipe",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Every problem saving the YAML would be refused for; none when the node would take it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecipeChecked"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RecipeCheck"
               }
             }
           },
@@ -30539,6 +30770,66 @@
         ],
         "additionalProperties": false
       },
+      "RecipeChecked": {
+        "type": "object",
+        "properties": {
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecipeProblem"
+            }
+          }
+        },
+        "required": [
+          "problems"
+        ],
+        "additionalProperties": false,
+        "description": "Every problem saving the YAML would be refused for; none when the node would take it."
+      },
+      "RecipeProblem": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                }
+              ]
+            }
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "message"
+        ],
+        "additionalProperties": false,
+        "description": "Why the node would refuse a recipe, at `path` in its document: keys and list indexes from the top, `[]` for the whole document."
+      },
+      "RecipeCheck": {
+        "type": "object",
+        "properties": {
+          "yaml": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 262144
+          }
+        },
+        "required": [
+          "yaml"
+        ],
+        "additionalProperties": false,
+        "description": "Recipe YAML to check without saving it."
+      },
       "RecipeCreate": {
         "type": "object",
         "properties": {
@@ -30899,6 +31190,43 @@
           "ports"
         ],
         "additionalProperties": false
+      },
+      "RecipeDraft": {
+        "type": "object",
+        "properties": {
+          "yaml": {
+            "type": "string"
+          },
+          "leftOut": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the draft does not carry over, one line each."
+          },
+          "copied": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the draft copies as the server has it written and could hold something private, one line each: each plain variable's value, the command and the entrypoint. Names only, never the values."
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RecipeProblem"
+            },
+            "description": "What saving the draft as it is would be refused for, as `POST /v1/recipe-checks` answers."
+          }
+        },
+        "required": [
+          "yaml",
+          "leftOut",
+          "copied",
+          "problems"
+        ],
+        "additionalProperties": false,
+        "description": "A recipe drafted from a server, to review and save as a new recipe. Sealed secrets, host ports, domains, volume contents and IDs stay out: each secret becomes a variable every server sets. Plain values are copied as written, so review `copied` before saving: a saved recipe is readable wherever it is allowed."
       },
       "UnitChange": {
         "type": "object",
@@ -31508,7 +31836,7 @@
           "at"
         ],
         "additionalProperties": false,
-        "description": "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without Configuration read); retry with the install action (a game) or a start (an app), or delete the server. `at` is when it last changed."
+        "description": "The operation that created the server, until it ends `done`, a later operation on the server does, or the server runs. `failed` or `cancelled` says why in `error` (`null` without Configuration read); retry with the install action (a server made from a recipe) or a start, or delete the server. `at` is when it last changed."
       },
       "UnitRuntime": {
         "type": "object",
@@ -31653,7 +31981,8 @@
         "enum": [
           "app",
           "game"
-        ]
+        ],
+        "description": "A backup pauses an `app` and stops a `game`, so the game saves first."
       },
       "UnitUpdate": {
         "type": "object",
@@ -31691,7 +32020,7 @@
           "revision"
         ],
         "additionalProperties": false,
-        "description": "Replaces each supplied field, except `process`, which merges field by field (`ProcessPatch`). `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. A game's process must match its recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion."
+        "description": "Replaces each supplied field, except `process`, which merges field by field (`ProcessPatch`). `mounts` replaces the full mount list; omitted volumes are detached without deleting their data. Returns `stale_revision` without changes if the server changed since `revision`. Values from `config.process` and `config.mounts` can be sent back unchanged. The process of a server made from a recipe must match the recipe. An unchanged save writes nothing and starts no operation. Limits apply to running servers immediately (if Docker refuses live limits, the new limits stay saved and `config.pendingRestart` is true). Process, recipe and mount changes apply on the next restart (`config.pendingRestart`); saving does not restart the server. When an edit needs image pinning or volume preparation, the catalog changes commit atomically once preparation finishes; follow `operationId` to see when the edit lands. While an operation runs, an identical request returns that operation; other requests return `busy` with its ID. Use start and stop actions for power, and `DELETE` for deletion."
       },
       "MountInput": {
         "type": "object",
@@ -32000,7 +32329,7 @@
           "kind"
         ],
         "additionalProperties": false,
-        "description": "Creates a server and its resources atomically. Invalid names, ports, budgets, mounts or start order leave no resources behind. Image pinning or volume ownership failures also undo creation. Later failures leave a server with failed setup; see `setup` for details. Run an install to retry, or delete the server. Deletion also removes newly created volumes and their files unless another server mounts them or a backup references them. Repeating a completed create returns `name_taken`. Apps use `process`; games use `recipeRevisionId`, installed onto their mounts with `values`. The returned operation pins the image, prepares volumes, installs the recipe and starts the server when `start` is true. Limits default to the recipe's limits, or 1000 CPU millis, 1024 MiB and 512 processes."
+        "description": "Creates a server and its resources atomically. Invalid names, ports, budgets, mounts or start order leave no resources behind. Image pinning or volume ownership failures also undo creation. Later failures leave a server with failed setup; see `setup` for details. Run an install to retry, or delete the server. Deletion also removes newly created volumes and their files unless another server mounts them or a backup references them. Repeating a completed create returns `name_taken`. A server runs a `process`, or a recipe's by `recipeRevisionId`, installed onto its mounts with `values`; its `kind` is then the recipe's. The returned operation pins the image, prepares volumes, installs the recipe and starts the server when `start` is true. Limits default to the recipe's limits, or 1000 CPU millis, 1024 MiB and 512 processes."
       },
       "VariableInput": {
         "type": "object",

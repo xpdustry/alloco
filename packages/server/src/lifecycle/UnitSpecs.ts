@@ -1,6 +1,7 @@
 /** Shared validation and normalization for unit specs, images, variables, and recipe files. */
-import { Catalog, FileMode, Ids, Runtime } from "@alloco/contract";
+import { Catalog, FileMode, Ids, RecipeFormat, Runtime } from "@alloco/contract";
 import { RecipeVariables } from "@alloco/contract/pure";
+import type { Recipe, Volume as RecipeVolume } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -15,9 +16,10 @@ import { imageTag } from "#builds/BuildKit.ts";
 import * as BuildRows from "#builds/BuildRows.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { recipeAt } from "#catalog/RecipeRevisions.ts";
+import { NodeArchitecture } from "#host/Architecture.ts";
 import * as RecipeCompile from "#recipe-core/Steps.ts";
+import { madeUpSecret } from "#recipe-format/Generated.ts";
 import { readinessOfRecipe } from "#recipe-format/Readiness.ts";
-import type { Recipe, Volume as RecipeVolume } from "#recipe-format/Schema.ts";
 import { Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import type { Secrets } from "#store/Secrets.ts";
@@ -25,6 +27,28 @@ import type { Secrets } from "#store/Secrets.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 
 export const invalid = (detail: string) => Invalid.make({ code: "invalid_unit", detail });
+
+const article = (kind: Catalog.UnitKind) => (kind === "app" ? "an app" : "a game");
+
+/**
+ * Refuses a recipe whose servers are another kind than `kind`, or that does not run on this node.
+ * A new server can take the recipe's kind; a server moving to a revision keeps its own.
+ */
+export const refuseRecipeMisfit = Effect.fn("UnitSpecs.refuseRecipeMisfit")(function* (
+  recipe: Recipe,
+  kind: Catalog.UnitKind,
+  moving: boolean,
+) {
+  if (recipe.kind !== kind) {
+    const advice = moving ? "a server keeps its kind" : `use kind ${recipe.kind}`;
+    return yield* invalid(
+      `${recipe.name} makes ${article(recipe.kind)}, not ${article(kind)}: ${advice}.`,
+    );
+  }
+  const architecture = yield* NodeArchitecture;
+  const problem = RecipeFormat.architectureProblem(recipe, architecture);
+  if (problem !== undefined) return yield* invalid(problem);
+});
 
 const StoredVariable = Schema.Union([
   Schema.Struct({
@@ -76,13 +100,14 @@ export const specOfRecipe = (recipe: Recipe): ContainerSpec.UnitSpec => {
     image: runtime.image,
     user: runtime.user,
     ...(runtime.entrypoint === undefined ? {} : { entrypoint: runtime.entrypoint }),
-    cmd: runtime.cmd,
-    workingDir: runtime.workingDir,
+    ...(runtime.cmd === undefined ? {} : { cmd: runtime.cmd }),
+    ...(runtime.workingDir === undefined ? {} : { workingDir: runtime.workingDir }),
     console: runtime.console,
     ...(recipe.tmpfs.length === 0 ? {} : { tmpfs: RecipeCompile.tmpfsOf(recipe.tmpfs) }),
     ...(runtime.stopGraceSeconds === undefined
       ? {}
       : { stopGraceSeconds: runtime.stopGraceSeconds }),
+    ...(runtime.stopSignal === undefined ? {} : { stopSignal: runtime.stopSignal }),
     ...readinessOfRecipe(recipe),
   };
 };
@@ -251,7 +276,7 @@ export const declaredFiles = (recipe: Recipe): RecipeFiles => ({
 });
 
 const kindProblem = (recipe: Recipe | undefined, variable: PlainVariable) => {
-  const declared = recipe?.variables[variable.key];
+  const declared = recipe && RecipeFormat.variableOf(recipe, variable.key);
   if (declared === undefined) return undefined;
   if (declared.secret && !variable.secret) {
     return `${variable.key} is a secret of the recipe: set it as one.`;
@@ -429,18 +454,43 @@ export const checkProjectEdits = Effect.fn("UnitSpecs.checkProjectEdits")(functi
   }
 });
 
+const KeyRow = Schema.Struct({ key: Schema.String });
+
+/** The keys `project` sets for all its servers. */
+export const projectKeys = (project: Ids.ProjectId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT key FROM variable WHERE project_id = ${project}`.pipe(
+      Rows.all(KeyRow),
+      Effect.map((rows) => new Set(Arr.map(rows, (row) => row.key))),
+    ),
+  );
+
+/**
+ * The values `recipe` gives each variable neither `given` nor `existing` sets: its default, or a
+ * secret made up now where it says to generate one. A secret the project already sets (`shared`)
+ * is not made up: the project's value is the one its servers agree on, such as a proxy's
+ * forwarding secret.
+ */
 export const defaultsOf = (
   recipe: Recipe | undefined,
   given: ReadonlyArray<PlainVariable>,
   existing: ReadonlySet<string>,
-): ReadonlyArray<PlainVariable> => {
-  const named = new Set(Arr.map(given, (variable) => variable.key));
-  return Arr.filterMap(Record.toEntries(recipe?.variables ?? {}), ([key, declared]) =>
-    declared.default === undefined || named.has(key) || existing.has(key)
-      ? Result.failVoid
-      : Result.succeed({ key, value: declared.default, secret: declared.secret }),
-  );
-};
+  shared: ReadonlySet<string>,
+) =>
+  Effect.sync((): ReadonlyArray<PlainVariable> => {
+    const named = new Set(Arr.map(given, (variable) => variable.key));
+    return Arr.filterMap(Record.toEntries(recipe?.variables ?? {}), ([key, declared]) => {
+      if (named.has(key) || existing.has(key)) return Result.failVoid;
+      if (declared.generate !== undefined) {
+        if (shared.has(key)) return Result.failVoid;
+        const value = madeUpSecret(declared.generate.length);
+        return Result.succeed({ key, value, secret: true });
+      }
+      return declared.default === undefined
+        ? Result.failVoid
+        : Result.succeed({ key, value: declared.default, secret: declared.secret });
+    });
+  });
 
 export const declaredShareGroup = (declared: ReadonlyArray<RecipeVolume>, target: string) =>
   Option.getOrNull(
@@ -514,20 +564,22 @@ const plainOf = (variables: ReadonlyArray<Catalog.VariableInput> | undefined) =>
 
 export const unitVariables = Effect.fn("UnitSpecs.unitVariables")(function* (
   secrets: Secrets["Service"],
-  org: Ids.OrgId,
+  project: Catalog.Project,
   recipe: Recipe | undefined,
-  values: Readonly<Record<string, string>>,
+  asked: Readonly<Record<string, string>>,
   given: ReadonlyArray<Catalog.VariableInput>,
 ) {
-  const variables = plainOf(given);
+  // An empty value for a secret the recipe makes up is one left empty: it is made up.
+  const declaredAs = (key: string) => recipe && RecipeFormat.variableOf(recipe, key);
+  const unset = (key: string, value: string) =>
+    value === "" && declaredAs(key)?.generate !== undefined;
+  const values = Record.filter(asked, (value, key) => !unset(key, value));
+  const variables = plainOf(Arr.filter(given, (variable) => !unset(variable.key, variable.value)));
   if (recipe === undefined && Record.size(values) > 0) {
-    return yield* invalid("Install values are for a game's recipe.");
+    return yield* invalid("Install values are for a server made from a recipe.");
   }
   if (recipe !== undefined) {
-    const declared = Arr.filter(
-      variables,
-      (variable) => recipe.variables[variable.key] !== undefined,
-    );
+    const declared = Arr.filter(variables, (variable) => declaredAs(variable.key) !== undefined);
     const asked = { ...values, ...Record.fromEntries(Arr.map(declared, (v) => [v.key, v.value])) };
     const resolved = RecipeCompile.resolveValues(recipe, asked, "plan");
     if (Result.isFailure(resolved)) return yield* invalid(resolved.failure.message);
@@ -535,11 +587,13 @@ export const unitVariables = Effect.fn("UnitSpecs.unitVariables")(function* (
   const fromValues = Arr.map(Record.toEntries(values), ([key, value]) => ({
     key,
     value,
-    secret: recipe?.variables[key]?.secret === true,
+    secret: declaredAs(key)?.secret === true,
   }));
   const all = [...fromValues, ...variables];
   yield* checkKinds(recipe, all);
-  return yield* sealAll(secrets, org, [...all, ...defaultsOf(recipe, all, new Set())]);
+  const shared = yield* projectKeys(project.id);
+  const defaults = yield* defaultsOf(recipe, all, new Set(), shared);
+  return yield* sealAll(secrets, project.organisationId, [...all, ...defaults]);
 });
 
 export const recordedProcess = Effect.fn("UnitSpecs.recordedProcess")(function* (unit: Ids.UnitId) {
@@ -571,9 +625,9 @@ export const heldDigest = Effect.fn("UnitSpecs.heldDigest")(function* (
 
 export const runningRecipe = Effect.fn("UnitSpecs.runningRecipe")(function* (
   unitId: Ids.UnitId,
-  kind: Catalog.UnitKind,
+  recipeId: Ids.RecipeId | null,
 ) {
-  if (kind !== "game") return yield* invalid(`${unitId} runs no recipe.`);
+  if (recipeId === null) return yield* invalid(`${unitId} runs no recipe.`);
   const { from: revision } = yield* recordedProcess(unitId);
   if (revision === null) return yield* invalid(`${unitId} runs no recipe revision yet.`);
   const recipe = yield* recipeOf(revision);

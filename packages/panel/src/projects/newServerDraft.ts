@@ -130,8 +130,8 @@ export const addedMount = (mounts: ReadonlyArray<MountDraft>, mode: MountMode): 
 };
 export const EMPTY_VARIABLE: VariableRow = { key: "", value: "", secret: false };
 
-export const kindOf = (draft: Pick<Draft, "source">): Schemas["UnitKind"] =>
-  draft.source === "recipe" ? "game" : "app";
+/** The draft runs a recipe's process, which fills in what the person would otherwise type. */
+export const fromRecipe = (draft: Pick<Draft, "source">) => draft.source === "recipe";
 
 const gibOf = (mib: number | null, fallback: string) =>
   mib === null ? fallback : String(Math.round((mib / 1024) * 1000) / 1000);
@@ -173,19 +173,23 @@ export const published = (
     return [...made, host === null ? port : { ...port, exposure: "public", host: String(host) }];
   }, []);
 
+/** A recipe's ports, each private unless the recipe says it speaks HTTP. */
 export const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
   const protocols = new Map<number, ReadonlySet<string>>();
+  const http = new Set<number>();
   for (const port of facts.ports) {
     const protocol = port.protocol === "udp" ? "udp" : "tcp";
     protocols.set(
       port.containerPort,
       new Set([...(protocols.get(port.containerPort) ?? []), protocol]),
     );
+    if (port.http && protocol === "tcp") http.add(port.containerPort);
   }
   return [...protocols].map(([container, each]) => ({
     ...EMPTY_PORT,
     container: String(container),
     protocol: each.size > 1 ? "both" : each.has("udp") ? "udp" : "tcp",
+    ...(http.has(container) ? { exposure: "http" as const } : {}),
   }));
 };
 
@@ -202,7 +206,8 @@ export const withRecipe = (
     recipe,
     recipeSecrets: facts.variables.filter((each) => each.secret).map((each) => each.key),
     mounts: facts.volumes.map((volume) => newMount(volume.target, volume.name, volume.sizeGiB)),
-    ports: published(recipePortsOf(facts), room),
+    // A game's players join over the internet; an app, such as a database, stays private.
+    ports: facts.kind === "game" ? published(recipePortsOf(facts), room) : recipePortsOf(facts),
     cores: coresOf(facts.limits.cpuMillis, fresh.cores),
     memoryGiB: gibOf(facts.limits.memoryMiB, fresh.memoryGiB),
     processes: String(facts.limits.pidsLimit ?? EMPTY.processes),
@@ -279,6 +284,8 @@ export interface DraftContext {
   readonly ranges: ReadonlyArray<Pick<Schemas["PortRange"], "fromPort" | "toPort">>;
   readonly claims: ReadonlyArray<Claim>;
   readonly recipeVariables?: ReadonlyArray<RecipeVariable>;
+  /** What the picked recipe makes. */
+  readonly recipeKind?: Schemas["UnitKind"];
   /** The person may only run recipes here: no image, preset or build. */
   readonly recipesOnly?: boolean;
   /** Latest revisions of the recipes this organisation may run, once listed. */
@@ -402,7 +409,7 @@ const recipeValuesProblem = (draft: Draft, context: DraftContext) => {
 
 /** Why the `/dev/shm` typed on Basics does not fit the memory picked on Resources. */
 export const shmFitProblem = (draft: Draft) =>
-  kindOf(draft) === "game" ? null : shmProblem(shmBytesIn(draft.shmMiB), limitsOf(draft).memoryMiB);
+  fromRecipe(draft) ? null : shmProblem(shmBytesIn(draft.shmMiB), limitsOf(draft).memoryMiB);
 
 const basicsProblem = (draft: Draft, context: DraftContext) =>
   firstFailure([
@@ -410,7 +417,7 @@ const basicsProblem = (draft: Draft, context: DraftContext) =>
     [draft.name.trim() === "", "Enter a server name."],
     [draft.source === "preset" && draft.image.trim() === "", "Enter a container image."],
   ]) ??
-  (kindOf(draft) === "game" ? null : processTextProblem(draft)) ??
+  (fromRecipe(draft) ? null : processTextProblem(draft)) ??
   recipeValuesProblem(draft, context);
 
 const resourcesProblem = (draft: Draft) => {
@@ -441,7 +448,7 @@ export type StepId = Step["id"];
 
 /** A game skips the steps its recipe already fills in, until asked to customize them. */
 export const quick = (draft: Pick<Draft, "source" | "customize">) =>
-  kindOf(draft) === "game" && !draft.customize;
+  fromRecipe(draft) && !draft.customize;
 
 const OPTIONAL: ReadonlySet<StepId> = new Set(["resources", "network"]);
 
@@ -485,7 +492,7 @@ const valuesOf = (draft: Draft, context: DraftContext) => {
 };
 
 const runsOf = (draft: Draft, context: DraftContext) =>
-  kindOf(draft) === "game"
+  fromRecipe(draft)
     ? { recipeRevisionId: draft.recipe, ...valuesOf(draft, context) }
     : { process: processOf(draft) };
 
@@ -518,7 +525,7 @@ const listsOf = (draft: Draft) => {
 export const createOf = (draft: Draft, context: DraftContext): Schemas["UnitCreate"] | string =>
   missingOf(draft, context) ?? {
     name: draft.name.trim(),
-    kind: kindOf(draft),
+    kind: fromRecipe(draft) ? (context.recipeKind ?? "game") : "app",
     limits: limitsOf(draft),
     start: draft.start,
     ...listsOf(draft),

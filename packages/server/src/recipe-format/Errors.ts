@@ -1,8 +1,15 @@
 import * as Arr from "effect/Array";
 import * as Schema from "effect/Schema";
 
+const Issue = Schema.Struct({
+  path: Schema.Array(Schema.Union([Schema.String, Schema.Int])),
+  message: Schema.String,
+});
+
 export class RecipeInvalid extends Schema.TaggedError<RecipeInvalid>()("RecipeInvalid", {
   issues: Schema.Array(Schema.String),
+  /** The same problems, each at its path in the document, when the document was read. */
+  at: Schema.optionalKey(Schema.Array(Issue)),
 }) {
   override get message() {
     return `invalid recipe:\n${Arr.join(

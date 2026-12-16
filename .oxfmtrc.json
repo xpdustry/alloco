@@ -13,6 +13,7 @@
     "**/node_modules/",
     "dist/",
     "packages/contract/openapi.json",
+    "packages/contract/recipe.schema.json",
     "packages/panel/src/api/schema.d.ts"
   ]
 }

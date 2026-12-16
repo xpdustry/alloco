@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 
+import * as TestAccess from "#access/TestAccess.ts";
 import { Recipes } from "#catalog/Recipes.ts";
 import { world } from "#catalog/TestCatalog.ts";
 import * as Logger from "#observability/Logger.ts";
@@ -32,10 +33,21 @@ layer(TestStore.platform, { buildPerTest: true })("app/BuiltinRecipes", (it) => 
           revision: paper.revision,
         });
         yield* recipes.delete(admin, mindustry.id);
-        yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
+        // A later alloco ships both again, changed: neither the edit nor the deletion moves.
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-recipes-" });
+        for (const file of ["mindustry.yaml", "paper.yaml"]) {
+          const shipped = yield* fs.readFileString(`${BuiltinRecipes.DEFAULT_DIR}/${file}`);
+          yield* fs.writeFileString(`${dir}/${file}`, `${shipped}# changed\n`);
+        }
+        yield* BuiltinRecipes.seed(dir);
 
         const after = yield* recipes.list(admin);
         assert.deepStrictEqual(slugsOf(after.value), ["paper"]);
+        const deleted = yield* TestAccess.select`
+          SELECT count(*) FROM recipe_revision WHERE recipe_id = ${mindustry.id}
+        `;
+        assert.deepStrictEqual(deleted, [[1]], "a deleted built-in gains no revision");
         assert.strictEqual(after.value[0]?.name, "Our Paper");
         assert.strictEqual(after.value[0]?.latestRevision.yaml, ours);
       }),

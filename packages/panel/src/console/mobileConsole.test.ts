@@ -121,24 +121,23 @@ describe("quick-fill command chips", () => {
     { id: "rcp_custom", slug: "custom-game" },
   ];
 
-  it("returns chips only for reliably known shipped game recipes", () => {
-    expect(chipsForRecipe({ kind: "game", recipeId: "rcp_mindustry" }, recipes)).toEqual([
+  it("returns chips only for reliably known shipped recipes", () => {
+    expect(chipsForRecipe({ recipeId: "rcp_mindustry" }, recipes)).toEqual([
       { label: "status", insert: "status" },
       { label: "save", insert: "save" },
       { label: "say", insert: "say " },
     ]);
-    expect(chipsForRecipe({ kind: "game", recipeId: "rcp_paper" }, recipes)).toEqual([
+    expect(chipsForRecipe({ recipeId: "rcp_paper" }, recipes)).toEqual([
       { label: "list", insert: "list" },
       { label: "tps", insert: "tps" },
       { label: "say", insert: "say " },
     ]);
   });
 
-  it("never guesses chips for unknown recipes, apps, or missing recipe data", () => {
-    expect(chipsForRecipe({ kind: "game", recipeId: "rcp_custom" }, recipes)).toEqual([]);
-    expect(chipsForRecipe({ kind: "game", recipeId: null }, recipes)).toEqual([]);
-    expect(chipsForRecipe({ kind: "app", recipeId: "rcp_mindustry" }, recipes)).toEqual([]);
-    expect(chipsForRecipe({ kind: "game", recipeId: "rcp_mindustry" }, undefined)).toEqual([]);
+  it("never guesses chips for unknown recipes, servers without one, or missing recipe data", () => {
+    expect(chipsForRecipe({ recipeId: "rcp_custom" }, recipes)).toEqual([]);
+    expect(chipsForRecipe({ recipeId: null }, recipes)).toEqual([]);
+    expect(chipsForRecipe({ recipeId: "rcp_mindustry" }, undefined)).toEqual([]);
   });
 });
 
