@@ -116,7 +116,7 @@ const mintToken = Effect.fn("ManagedFiles.mintToken")(function* (
   return yield* send("/v1/me/tokens", {
     method: "POST",
     cookie,
-    json: { name, grants },
+    json: { expiresAt: null, name, grants },
   }).pipe(
     Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
     Effect.flatMap((sent) => as(Created)(sent.json)),

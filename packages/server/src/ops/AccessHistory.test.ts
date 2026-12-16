@@ -173,7 +173,11 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
           const grants: ReadonlyArray<Access.TokenGrant> = [
             { scope: Access.NODE_SCOPE, roleId: Access.NODE_VIEWER_ROLE_ID },
           ];
-          const { token, secret } = yield* tokens.mint(admin, { name: "laptop", grants });
+          const { token, secret } = yield* tokens.mint(admin, {
+            expiresAt: null,
+            name: "laptop",
+            grants,
+          });
           yield* tokens.update(admin, token.id, { name: "new name" });
           yield* tokens.revoke(admin, token.id);
           const rows = yield* changes(admin, Access.NODE_SCOPE);

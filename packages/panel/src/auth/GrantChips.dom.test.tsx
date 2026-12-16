@@ -14,6 +14,7 @@ const directory: GrantDirectory = {
   ),
   failure: null,
   roleName: () => "Operator",
+  orgsLoading: false,
   rolesLoading: false,
   levelsOfRole: () => undefined,
   rolesOn: () => [],

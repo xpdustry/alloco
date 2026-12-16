@@ -95,6 +95,7 @@ layer(TestStore.platform, { buildPerTest: true })("session routes", (it) => {
 
         const minted = yield* send
           .post("/v1/me/tokens", laptop, {
+            expiresAt: null,
             name: "agent",
             grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
           })

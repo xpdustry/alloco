@@ -78,6 +78,10 @@ type Row =
   | { readonly kind: "add"; readonly change: Change; readonly picked: boolean }
   | { readonly kind: "checking" | "held" | "above"; readonly change: Change };
 
+/** What the token holds now: under a role this person cannot read, that is not known. */
+const fromText = (from: Change["from"]) =>
+  from === null ? "None" : from === "unknown" ? "Unknown" : LEVEL_LABELS[from];
+
 function ChangeRow({
   row,
   place,
@@ -137,12 +141,12 @@ function ChangeRow({
               Above your access
             </Badge>
           ) : null}
-          {row.kind === "add" || row.kind === "checking" ? (
+          {row.kind === "add" || (row.kind === "checking" && from !== "unknown") ? (
             <span
-              aria-label={`${from === null ? "None" : LEVEL_LABELS[from]} to ${level}`}
+              aria-label={`${fromText(from)} to ${level}`}
               className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground"
             >
-              {from === null ? "None" : LEVEL_LABELS[from]}
+              {fromText(from)}
               <span aria-hidden>→</span>
               <b className="font-medium text-foreground">{level}</b>
             </span>
@@ -180,7 +184,7 @@ function ExtensionCard({
   const me = useMe();
   const update = useUpdateToken();
   const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
-  const plan = planExtension(token.grants, extension.add);
+  const plan = planExtension(token.grants, extension.add, directory.levelsOfRole);
   const asked = plan.changes.filter((change) => change.state !== "held");
   const gates = useCapabilities(
     asked.map(({ addition }) => ({
@@ -190,6 +194,8 @@ function ExtensionCard({
   );
   const rows = plan.changes.map((change): Row => {
     if (change.state === "held") return { kind: "held", change };
+    // Until the roles are read, what the token holds through one is not known yet.
+    if (change.from === "unknown" && directory.rolesLoading) return { kind: "checking", change };
     const gate = gates[asked.indexOf(change)];
     if (gate?.allowed === true) {
       return { kind: "add", change, picked: !unpicked.has(slotOf(change.addition)) };
@@ -277,6 +283,7 @@ function ExtensionCard({
                         ...planExtension(
                           token.grants,
                           picked.map((change) => change.addition),
+                          directory.levelsOfRole,
                         ).grants,
                       ],
                     },

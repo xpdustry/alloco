@@ -57,6 +57,17 @@ describe("Access", () => {
     );
   });
 
+  it("asks every new token for an expiry: a date, or null for never", () => {
+    const isMint = Schema.is(Schema.toType(Access.TokenMint));
+    const decode = Schema.decodeUnknownOption(Access.TokenMint);
+    const base = { name: "agent", grants: [] };
+    assert.isTrue(decode({ ...base, expiresAt: "2027-06-30T00:00:00Z" })._tag === "Some");
+    assert.isTrue(decode({ ...base, expiresAt: null })._tag === "Some");
+    // Left out, it used to mean never without a word.
+    assert.isTrue(decode(base)._tag === "None");
+    assert.isFalse(isMint(base));
+  });
+
   it("refuses a scope whose kind and id disagree", () => {
     assert.deepStrictEqual(
       Arr.map(

@@ -1,16 +1,20 @@
 import type * as NodeCrypto from "node:crypto";
 import * as NodeModule from "node:module";
 
+import { FileMode } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Redacted from "effect/Redacted";
+import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
+import * as KeyFile from "#store/KeyFile.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as Credentials from "./Credentials.ts";
@@ -82,7 +86,77 @@ const heldArgon2 = Effect.acquireRelease(
   (native) => Effect.sync(native.restore),
 );
 
+/**
+ * What v2026.12.6 itself left on a throwaway node (the W1d upgrade drill on a VM since deleted): its
+ * `master.key`, a token it minted, and the digest it stored. Made by that release, not by this code.
+ */
+const V2026_12_6 = {
+  key: "48314fa20e6c5005e771ca2ac872413d1f9616a2a185ff88fca0f914da943cbc\n",
+  secret: "tok_01m9y68yxjeyxr3wsweffym8kd.IITUjYQu134nNraWggegbXsEbntgR_3SWBtN-GoWWdc",
+  digest: "b24de64101c03804fd345fd1d0edccbe867a74d98845d5aa4566ae04b986fb66",
+};
+
 layer(TestStore.platform, { buildPerTest: true })("access/Credentials", (it) => {
+  it.effect("verifies a token v2026.12.6 minted, and refuses it with the prefix put in front", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const directory = yield* TestStore.dataDir;
+      const key = KeyFile.keyOf(Buffer.from(V2026_12_6.key.trim(), "hex"));
+      yield* TestStore.boot(TestStore.database(directory))(
+        TestStore.write(
+          SqlClient.SqlClient.use(
+            (sql) =>
+              sql`UPDATE installation SET key_fingerprint = ${KeyFile.fingerprintOf(key)} WHERE singleton = 1`,
+          ),
+        ),
+      );
+      yield* fs.writeFileString(TestStore.keyFile(directory), V2026_12_6.key, {
+        mode: FileMode.of({ owner: { r: true, w: true } }),
+      });
+      const [kept, prefixed, id] = yield* TestStore.boot(
+        Credentials.layer().pipe(Layer.provideMerge(TestStore.layer(directory))),
+      )(
+        Effect.gen(function* () {
+          const credentials = yield* Credentials.Credentials;
+          const old = Redacted.make(V2026_12_6.secret);
+          const withPrefix = Redacted.make(`${Credentials.TOKEN_PREFIX}${V2026_12_6.secret}`);
+          return [
+            yield* credentials.matches("token", old, V2026_12_6.digest),
+            yield* credentials.matches("token", withPrefix, V2026_12_6.digest),
+            Credentials.tokenIdOf(withPrefix),
+          ] as const;
+        }),
+      );
+      assert.isTrue(kept);
+      // The same row is found, and the digest refuses it like any wrong secret.
+      assert.isFalse(prefixed);
+      assert.strictEqual(id, "tok_01m9y68yxjeyxr3wsweffym8kd");
+    }),
+  );
+
+  it.effect("mints a token as alloco_tok_<id>.<43>, which a scanner and the reader both know", () =>
+    withCredentials()(
+      Effect.gen(function* () {
+        const credentials = yield* Credentials.Credentials;
+        const minted = yield* credentials.mint("token", "tok_k7m4t9");
+        const secret = Redacted.value(minted.secret);
+        const session = yield* credentials.mint("session", "ses_k7m4t9");
+        // The pattern beside TOKEN_PREFIX, for secret scanners: both shapes, nothing around them.
+        const scanner = /\b(?:alloco_)?tok_[0-9a-z]{6,26}\.[A-Za-z0-9_-]{43}/gu;
+        assert.match(secret, /^alloco_tok_k7m4t9\.[A-Za-z0-9_-]{43}$/u);
+        assert.deepStrictEqual(`Bearer ${secret}, then ${V2026_12_6.secret}.`.match(scanner), [
+          secret,
+          V2026_12_6.secret,
+        ]);
+        assert.strictEqual(Credentials.tokenIdOf(minted.secret), "tok_k7m4t9");
+        const verified = yield* credentials.matches("token", minted.secret, minted.hash);
+        assert.isTrue(verified);
+        // Sessions keep their form.
+        assert.match(Redacted.value(session.secret), /^ses_k7m4t9\./u);
+      }),
+    ),
+  );
+
   it.effect("hashes with RFC 9106's 64 MiB Argon2id by default and verifies it", () =>
     withCredentials()(
       Effect.gen(function* () {

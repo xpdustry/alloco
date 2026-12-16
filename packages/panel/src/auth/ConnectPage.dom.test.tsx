@@ -1,3 +1,4 @@
+import { BuiltInRoles } from "@alloco/contract/pure";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,11 +14,21 @@ const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
 const CODE = "BCDF-GHJK";
 
-const open = async () => {
+/** `orgsHeld` holds the organisations until it settles; `org` is the one the page was opened in. */
+const open = async ({
+  org = ORG,
+  orgsHeld,
+  node = ME.node,
+}: {
+  readonly org?: string | null;
+  readonly orgsHeld?: Promise<void>;
+  readonly node?: typeof ME.node;
+} = {}) => {
   const decided: Array<{ readonly path: string; readonly body: unknown }> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/orgs") {
+      await orgsHeld;
       return json({ cursor: "c1", organisations: [{ id: ORG, name: "xpdustry" }] });
     }
     if (path === `/v1/orgs/${ORG}/projects`) return json({ cursor: "c1", projects: [] });
@@ -49,8 +60,8 @@ const open = async () => {
   await act(async () =>
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
-        <MeContext value={ME}>
-          <ConnectPage org={ORG} />
+        <MeContext value={{ ...ME, node }}>
+          <ConnectPage org={org} />
         </MeContext>
       </QueryClientProvider>,
     ),
@@ -93,6 +104,31 @@ describe("Connect an agent", () => {
       body: { code: CODE, token: { name: "mcp@laptop", expiresAt: expect.any(String) } },
     });
     expect(document.body.textContent).toContain("nothing to copy");
+    await page.unmount();
+  });
+
+  // Without one, it would start on Node Viewer; with one remembered from the last visit, it would
+  // approve an organisation it cannot name yet.
+  it.each([
+    ["without an organisation", null],
+    ["with the organisation visited last", ORG],
+  ])("waits for the organisations before it picks where the agent starts, %s", async (_, org) => {
+    const orgs = Promise.withResolvers<void>();
+    const page = await open({
+      org,
+      orgsHeld: orgs.promise,
+      node: { ...ME.node, power: "read", network: "read", node: "read" },
+    });
+    await page.enter(CODE);
+    await until(() => expect(document.body.textContent).toContain("Connect mcp@laptop?"));
+    expect(page.button("Approve")).toBeUndefined();
+    await act(async () => orgs.resolve());
+    await until(() => expect(page.button("Approve")?.disabled).toBe(false));
+    await act(async () => page.button("Approve")?.click());
+    await until(() => expect(page.decided).toHaveLength(1));
+    expect(page.decided[0]).toMatchObject({
+      body: { token: { grants: [{ scope: `org:${ORG}`, roleId: BuiltInRoles.VIEWER_ROLE_ID }] } },
+    });
     await page.unmount();
   });
 

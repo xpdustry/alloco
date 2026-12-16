@@ -99,6 +99,7 @@ export const ValidationCode = Schema.Literals([
   "dependency_cycle",
   "files_command_failed",
   "invalid_exec",
+  "invalid_expiry",
   "invalid_backup_policy",
   "invalid_build_args",
   "invalid_build_source",

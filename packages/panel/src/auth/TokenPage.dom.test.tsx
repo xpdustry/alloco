@@ -1,3 +1,4 @@
+import { BuiltInRoles } from "@alloco/contract/pure";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -7,7 +8,7 @@ import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
 import { navigate } from "../navigation/router.ts";
-import { json, until } from "../test/dom.ts";
+import { answerChecks, delivered, json, until } from "../test/dom.ts";
 import { ADA as ME } from "../test/fixtures.ts";
 import { TokenPage } from "./TokenPage.tsx";
 
@@ -189,5 +190,117 @@ describe("TokenPage", () => {
     await until(() => expect(theirs.host.textContent).toContain("Token not found"));
     expect(theirs.button(/^Add/u)).toBeUndefined();
     await theirs.unmount();
+  });
+});
+
+const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
+const ROLE = "rol_01kbx6z1yq8wqz3y3m2v9n4t5r";
+
+/** A token following `role` on the organisation, whose roles are listed once `listed` settles. */
+const openOnRole = async (
+  role: string,
+  {
+    listable = true,
+    listed,
+  }: { readonly listable?: boolean; readonly listed?: Promise<void> } = {},
+) => {
+  const token: Schemas["AgentToken"] = {
+    ...DEPLOY,
+    grants: [{ scope: `org:${ORG}`, roleId: role }],
+  };
+  const deployer: Schemas["Role"] = {
+    id: ROLE,
+    organisationId: ORG,
+    name: "Deployer",
+    builtIn: false,
+    revision: 1,
+    holders: 1,
+    levels: { ...ME.node, data: "write" },
+  };
+  const sent: Array<unknown> = [];
+  const asked = Promise.withResolvers<void>();
+  navigate(`/account/tokens/${TOKEN}?add=data:read:${ORG}&add=config:write:${ORG}`, {
+    replace: true,
+  });
+  vi.stubGlobal("fetch", async (request: Request) => {
+    const path = new URL(request.url).pathname;
+    if (path === "/v1/me/tokens") return json({ cursor: "c1", tokens: [token] });
+    if (path === `/v1/me/tokens/${TOKEN}`) {
+      sent.push(await request.json());
+      return json(token);
+    }
+    if (path === "/v1/orgs")
+      return json({ cursor: "c1", organisations: [{ id: ORG, name: "xpdustry" }] });
+    if (path === `/v1/orgs/${ORG}/projects`) return json({ cursor: "c1", projects: [] });
+    if (path === `/v1/orgs/${ORG}/roles`) {
+      asked.resolve();
+      await listed;
+      return json({ cursor: "c1", roles: [deployer] });
+    }
+    if (path === "/v1/checks") {
+      return answerChecks(request, (check) => check.action !== "role.list" || listable);
+    }
+    return json({}, 404);
+  });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  await act(async () =>
+    root.render(
+      <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
+        <MeContext value={ME}>
+          <TokenPage token={TOKEN} />
+        </MeContext>
+      </QueryClientProvider>,
+    ),
+  );
+  const add = () =>
+    [...host.querySelectorAll("button")].find((each) => each.textContent?.startsWith("Add"));
+  const change = (from: string) => host.querySelector(`[aria-label^="${from} to "]`);
+  return {
+    host,
+    sent,
+    add,
+    change,
+    /** Settles once the page asked for the role list. */
+    rolesAsked: asked.promise,
+    unmount: () => act(async () => root.unmount()),
+  };
+};
+
+describe("TokenPage on a token that follows a role", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  it("counts what the role gives on that scope", async () => {
+    const page = await openOnRole(BuiltInRoles.VIEWER_ROLE_ID);
+    await until(() => expect(page.host.textContent).toContain("Already granted"));
+    expect(page.change("Read")?.getAttribute("aria-label")).toBe("Read to Write");
+    expect(page.change("None")).toBeNull();
+    await page.unmount();
+  });
+
+  it("says Unknown, never None, under a role this person cannot read", async () => {
+    const page = await openOnRole(ROLE, { listable: false });
+    await until(() => expect(page.change("Unknown")).not.toBeNull());
+    expect(page.change("None")).toBeNull();
+    await page.unmount();
+  });
+
+  it("cannot be confirmed before the roles are read", async () => {
+    // Fable 7: confirmed early, it stored a level the role already gives.
+    const listed = Promise.withResolvers<void>();
+    const page = await openOnRole(ROLE, { listed: listed.promise });
+    await act(async () => page.rolesAsked);
+    await delivered();
+    expect(page.change("Unknown")).toBeNull();
+    expect(page.add()?.disabled).toBe(true);
+    await act(async () => listed.resolve());
+    await until(() => expect(page.host.textContent).toContain("Already granted"));
+    // Deployer gives Data write and no Config: once read, the role answers both rows.
+    expect(page.change("None")?.getAttribute("aria-label")).toBe("None to Write");
+    expect(page.change("Unknown")).toBeNull();
+    await page.unmount();
   });
 });

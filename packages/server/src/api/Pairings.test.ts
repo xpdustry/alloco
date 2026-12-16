@@ -38,6 +38,7 @@ const decide = (
 ) => send(`/v1/me/pairings/${how}`, { method: "POST", json, ...caller });
 
 const viewer = (scope: Access.Scope) => ({
+  expiresAt: null,
   name: "agent",
   grants: [{ scope, roleId: Access.VIEWER_ROLE_ID }],
 });

@@ -15,6 +15,7 @@ layer(TestStore.platform, { buildPerTest: true })("node identity", (it) => {
         const bob = yield* signIn(send, "bob");
         const token = yield* send
           .post("/v1/me/tokens", bob, {
+            expiresAt: null,
             name: "reader",
             grants: [{ scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID }],
           })

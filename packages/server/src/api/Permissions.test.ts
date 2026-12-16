@@ -214,6 +214,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
         token: {
           name: "agent",
           grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }],
+          expiresAt: null,
         },
       },
     }),
@@ -312,6 +313,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
       json: {
         name: "x",
         grants: [{ scope: `org:${ids.orgId}`, roleId: Access.VIEWER_ROLE_ID }],
+        expiresAt: null,
       },
     }),
   },
@@ -753,6 +755,7 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
     roleId: Access.VIEWER_ROLE_ID,
   }).pipe(bodyAs(Access.InviteCreated));
   const token = yield* post("/v1/me/tokens", {
+    expiresAt: null,
     name: "agent",
     grants: [{ scope: `org:${orgId}`, roleId: Access.VIEWER_ROLE_ID }],
   }).pipe(bodyAs(Created));
@@ -1049,6 +1052,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
           const owner = yield* holding(send, cookie, "erin", org, Access.OWNER_ROLE_ID);
           const { secret: bearer } = yield* send
             .post("/v1/me/tokens", owner, {
+              expiresAt: null,
               name: "agent",
               grants: [{ scope: `org:${org}`, roleId: Access.OWNER_ROLE_ID }],
             })

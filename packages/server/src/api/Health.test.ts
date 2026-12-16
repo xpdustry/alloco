@@ -138,7 +138,9 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
     "reads Node Health with Node read, a token's within its owner's",
     withAdmin(function* ({ send, cookie }, { org }) {
       const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-        send.post("/v1/me/tokens", owner, { name: "agent", grants }).pipe(bodyAs(Created));
+        send
+          .post("/v1/me/tokens", owner, { expiresAt: null, name: "agent", grants })
+          .pipe(bodyAs(Created));
       const bare = yield* tokenOf(cookie, []);
       const refusal = yield* forbidden(send("/v1/node/health", { bearer: bare.secret }));
       assert.deepStrictEqual(refusal.missing, [
@@ -166,7 +168,9 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       const bob = yield* signIn(send, "bob");
       yield* TestLifecycle.engineHost(6, 6000);
       const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-        send.post("/v1/me/tokens", owner, { name: "reader", grants }).pipe(bodyAs(Created));
+        send
+          .post("/v1/me/tokens", owner, { expiresAt: null, name: "reader", grants })
+          .pipe(bodyAs(Created));
       const token = yield* tokenOf(bob, [
         { scope: Access.unitScope(second.id), roleId: Access.VIEWER_ROLE_ID },
       ]);

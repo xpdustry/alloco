@@ -38,7 +38,11 @@ import {
 
 const tokenFor = (node: Node, grants: ReadonlyArray<Access.TokenGrant>) =>
   node
-    .send("/v1/me/tokens", { method: "POST", cookie: node.cookie, json: { name: "agent", grants } })
+    .send("/v1/me/tokens", {
+      method: "POST",
+      cookie: node.cookie,
+      json: { expiresAt: null, name: "agent", grants },
+    })
     .pipe(
       Effect.flatMap((sent) => as(Created)(sent.json)),
       Effect.map((minted) => minted.secret),
@@ -242,7 +246,11 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
           .send("/v1/me/tokens", {
             method: "POST",
             cookie: bob,
-            json: { name: "bobs", grants: [{ scope, roleId: Access.OWNER_ROLE_ID }] },
+            json: {
+              expiresAt: null,
+              name: "bobs",
+              grants: [{ scope, roleId: Access.OWNER_ROLE_ID }],
+            },
           })
           .pipe(Effect.flatMap((sent) => as(Created)(sent.json)));
         const restart = () =>

@@ -173,6 +173,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
 
       const token = yield* send
         .post("/v1/me/tokens", cookie, {
+          expiresAt: null,
           name: "reader",
           grants: [{ scope: Access.NODE_SCOPE, category: "node", level: "read" }],
         })

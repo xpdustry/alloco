@@ -6,7 +6,6 @@ import type { Schemas } from "../api/client.ts";
 import { useMe } from "../navigation/me.ts";
 import { matrixRows } from "../org/grid.ts";
 import { PermissionMatrix, useMatrixGates } from "../org/PermissionMatrix.tsx";
-import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyField } from "../ui/CopyButton.tsx";
@@ -22,20 +21,27 @@ import { levelText } from "./GrantChips.tsx";
 import { NODE_SCOPE, placeLabel, sameGrants, scopeOptions, type TokenGrant } from "./grants.ts";
 import {
   draftsOfGrants,
+  emptyDraft,
   EXPIRIES,
   type Expiry,
   expiresAtOf,
   filledWith,
   grantedOn,
   grantsOfDrafts,
-  holdsExactly,
+  isBuiltInRole,
   MAX_TOKEN_NAME,
-  NO_LEVELS,
   type ScopeDraft,
+  type ShownScope,
+  shownOf,
   startDrafts,
   withScopeLevel,
 } from "./tokenDraft.ts";
-import { type GrantDirectory, type ScopeRole, useGrantDirectory } from "./useGrantDirectory.ts";
+import {
+  type GrantDirectory,
+  type ScopeRole,
+  useGrantDirectory,
+  useLoadedOnce,
+} from "./useGrantDirectory.ts";
 
 type Token = Schemas["AgentToken"];
 
@@ -155,8 +161,17 @@ function NodeReadHint({
   );
 }
 
-const reachText = (draft: ScopeDraft) => {
+/** A role and what is held beside it above what it gives, as GrantChips says it: "Operator + Config write +1". */
+const followedText = (shown: ShownScope, role: string) => {
+  const [first, ...rest] = shown.extras;
+  if (first === undefined) return role;
+  const extra = levelText({ category: first, level: shown.beside[first] });
+  return `${role} + ${extra}${rest.length === 0 ? "" : ` +${rest.length}`}`;
+};
+
+const reachText = (draft: ShownScope, role: string | null) => {
   const held = grantedOn(draft);
+  if (role !== null) return followedText(draft, role);
   if (held.length === 0) return "No permissions yet";
   const first = held[0];
   return first !== undefined && held.length === 1
@@ -166,6 +181,7 @@ const reachText = (draft: ScopeDraft) => {
 
 function ScopeRow({
   label,
+  role,
   draft,
   selected,
   pending,
@@ -173,13 +189,15 @@ function ScopeRow({
   onRemove,
 }: {
   readonly label: string;
-  readonly draft: ScopeDraft;
+  /** The role the scope follows, by name. */
+  readonly role: string | null;
+  readonly draft: ShownScope;
   readonly selected: boolean;
   readonly pending: boolean;
   readonly onPick: () => void;
   readonly onRemove: () => void;
 }) {
-  const empty = grantedOn(draft).length === 0;
+  const empty = role === null && grantedOn(draft).length === 0;
   return (
     <div
       className={cn(
@@ -201,7 +219,7 @@ function ScopeRow({
               empty ? "text-muted-foreground/70 italic" : "text-muted-foreground",
             )}
           >
-            {reachText(draft)}
+            {reachText(draft, role)}
           </span>
         </button>
       </Tooltip>
@@ -219,55 +237,6 @@ function ScopeRow({
   );
 }
 
-function KeptRoles({
-  directory,
-  kept,
-  pending,
-  onRemove,
-}: {
-  readonly directory: GrantDirectory;
-  readonly kept: ReadonlyArray<TokenGrant>;
-  readonly pending: boolean;
-  readonly onRemove: (index: number) => void;
-}) {
-  if (kept.length === 0) return null;
-  return (
-    <div className="flex flex-col gap-1.5 border-t border-border pt-3">
-      <span className="text-xs text-muted-foreground">Roles kept</span>
-      <div className="flex flex-wrap gap-1">
-        {kept.map((grant, index) => {
-          const place = placeLabel(directory.places, grant.scope);
-          const what =
-            "roleId" in grant ? directory.roleName(grant.scope, grant.roleId) : levelText(grant);
-          return (
-            <Badge
-              key={
-                "roleId" in grant
-                  ? `${grant.scope}:${grant.roleId}`
-                  : `${grant.scope}:${grant.category}`
-              }
-              tone="outline"
-              className="max-w-full gap-1.5 pr-1"
-            >
-              <span className="truncate">{place}</span>
-              <span className="text-muted-foreground">{what}</span>
-              <button
-                type="button"
-                disabled={pending}
-                aria-label={`Remove ${what} on ${place}`}
-                className="inline-flex size-4 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
-                onClick={() => onRemove(index)}
-              >
-                <Icon name="close" className="size-3" />
-              </button>
-            </Badge>
-          );
-        })}
-      </div>
-    </div>
-  );
-}
-
 /** Every scope the token acts on, what it holds there, and the one control that adds another. */
 function ScopeList({
   directory,
@@ -279,7 +248,7 @@ function ScopeList({
   onRemove,
 }: {
   readonly directory: GrantDirectory;
-  readonly drafts: ReadonlyArray<ScopeDraft>;
+  readonly drafts: ReadonlyArray<ShownScope>;
   readonly current: string | undefined;
   readonly pending: boolean;
   readonly onPick: (scope: string) => void;
@@ -301,6 +270,7 @@ function ScopeList({
             <ScopeRow
               key={draft.scope}
               label={placeLabel(directory.places, draft.scope)}
+              role={draft.role === null ? null : directory.roleName(draft.scope, draft.role)}
               draft={draft}
               selected={draft.scope === current}
               pending={pending}
@@ -323,37 +293,47 @@ function ScopeList({
   );
 }
 
-/** Fills the scope with one of the roles it lives under; one beyond this person's own access is off. */
+/**
+ * Makes the scope follow one of the roles it lives under; one beyond this person's own access is off.
+ * With levels held above the role, it names both and picking the role again drops them.
+ */
 function RoleFill({
   roles,
   draft,
+  followed,
   tokenId,
   onFill,
 }: {
   readonly roles: ReadonlyArray<ScopeRole>;
-  readonly draft: ScopeDraft;
+  readonly draft: ShownScope;
+  /** What the scope follows, as its row says it. */
+  readonly followed: string | null;
   readonly tokenId: string | null;
   readonly onFill: (draft: ScopeDraft) => void;
 }) {
   const gates = useCapabilities(
-    roles.map((role) => checkOf(tokenId, grantsOfDrafts([filledWith(draft, role.levels)]))),
+    roles.map((role) => checkOf(tokenId, grantsOfDrafts([filledWith(draft.scope, role.id)]))),
   );
   if (roles.length === 0) return null;
-  const matched = roles.find((role) => holdsExactly(draft, role.levels))?.id ?? "";
+  const listed = roles.some((role) => role.id === draft.role);
+  const matched = listed && draft.extras.length === 0 ? (draft.role ?? "") : "";
   const choices = roles.map((role, at) => ({
     value: role.id,
     label: role.name,
     disabled: gates[at]?.allowed !== true,
   }));
   const fill = (id: string) => {
-    const role = roles.find((each) => each.id === id);
-    if (role !== undefined) onFill(filledWith(draft, role.levels));
+    if (roles.some((each) => each.id === id)) onFill(filledWith(draft.scope, id));
   };
   return (
     <Select
-      aria-label="Fill from role"
-      className="h-7 w-40 shrink-0 max-sm:w-full pointer-coarse:h-10"
-      placeholder="Fill from role…"
+      // Base UI puts back the value it mounted with when the shown one leaves the list, and says
+      // so as a change: remounted when the followed role stops being listed, that changes nothing.
+      // Only then: a remount on every pick would drop keyboard focus out of the dialog.
+      key={String(draft.role !== null && !listed)}
+      aria-label="Role to follow"
+      className="h-7 w-60 shrink-0 max-sm:w-full pointer-coarse:h-10"
+      placeholder={followed ?? "Follow a role…"}
       value={matched}
       options={choices}
       onValueChange={fill}
@@ -361,14 +341,43 @@ function RoleFill({
   );
 }
 
+/** A role on the scope this person cannot read, and whether the token holds it already. */
+interface Unread {
+  readonly id: string;
+  readonly saved: boolean;
+}
+
+/** What the pane says about the scope's role: one it cannot read, or one it left. */
+const noteOf = (
+  unread: Unread | null,
+  unreadName: string | null,
+  left: string | null,
+  leftName: string | null,
+) => {
+  if (unread !== null && unreadName !== null) {
+    return unread.saved
+      ? `${unreadName} can no longer be read here. The token keeps it, and levels set here add to it.`
+      : `${unreadName} can no longer be read here, so what it gives is not shown.`;
+  }
+  if (left === null || leftName === null) return null;
+  return isBuiltInRole(left)
+    ? `Set by hand instead of ${leftName}.`
+    : `Set by hand: later changes to ${leftName} no longer reach this scope.`;
+};
+
 function ScopePane({
   directory,
   draft,
+  left,
+  unread,
   tokenId,
   onChange,
 }: {
   readonly directory: GrantDirectory;
-  readonly draft: ScopeDraft | undefined;
+  readonly draft: ShownScope | undefined;
+  /** The role this scope followed when the form opened, if it no longer does. */
+  readonly left: string | null;
+  readonly unread: Unread | null;
   readonly tokenId: string | null;
   readonly onChange: (draft: ScopeDraft) => void;
 }) {
@@ -386,6 +395,9 @@ function ScopePane({
     );
   }
   const label = placeLabel(directory.places, draft.scope);
+  const role = draft.role === null ? null : directory.roleName(draft.scope, draft.role);
+  const nameOf = (id: string | null) => (id === null ? null : directory.roleName(draft.scope, id));
+  const note = noteOf(unread, nameOf(unread?.id ?? null), left, nameOf(left));
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -395,6 +407,7 @@ function ScopePane({
         <RoleFill
           roles={directory.rolesOn(draft.scope)}
           draft={draft}
+          followed={role === null ? null : followedText(draft, role)}
           tokenId={tokenId}
           onFill={onChange}
         />
@@ -406,6 +419,15 @@ function ScopePane({
         gateOf={gateOf}
         onChange={(category, level) => onChange(withScopeLevel(draft, category, level))}
       />
+      {note === null ? null : (
+        <p
+          role="note"
+          className="flex items-start gap-1.5 text-xs text-pretty text-muted-foreground"
+        >
+          <Icon name="info" className="mt-0.5 size-3.5 shrink-0" />
+          {note}
+        </p>
+      )}
     </div>
   );
 }
@@ -413,7 +435,6 @@ function ScopePane({
 interface Start {
   readonly name: string;
   readonly drafts: ReadonlyArray<ScopeDraft>;
-  readonly kept: ReadonlyArray<TokenGrant>;
 }
 
 /** Why the form cannot be sent yet, or what sending it does: the footer always says one. */
@@ -425,13 +446,25 @@ interface Status {
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
-const reachOf = (grants: ReadonlyArray<TokenGrant>, renameOnly: boolean): Status => {
+/** What the grants allow: levels counted one per category, and roles this person cannot read apart. */
+interface Reach {
+  readonly permissions: number;
+  readonly unread: number;
+}
+
+const reachWords = ({ permissions, unread }: Reach) =>
+  [
+    ...(permissions === 0 && unread > 0 ? [] : [plural(permissions, "permission")]),
+    ...(unread === 0 ? [] : [plural(unread, "unreadable role")]),
+  ].join(" and ");
+
+const reachOf = (grants: ReadonlyArray<TokenGrant>, reach: Reach, renameOnly: boolean): Status => {
   const scopes = new Set(grants.map((grant) => grant.scope)).size;
   const text = renameOnly
     ? "Only the name changes."
     : grants.length === 0
       ? "Removes every permission."
-      : `${plural(grants.length, "permission")} on ${plural(scopes, "scope")}.`;
+      : `${reachWords(reach)} on ${plural(scopes, "scope")}.`;
   return { ready: true, text, tone: "quiet" };
 };
 
@@ -441,12 +474,14 @@ const statusOf = ({
   token,
   name,
   grants,
+  reach,
   regranted,
   whole,
 }: {
   readonly token: Token | null;
   readonly name: string;
   readonly grants: ReadonlyArray<TokenGrant>;
+  readonly reach: Reach;
   readonly regranted: boolean;
   readonly whole: Capability;
 }): Status => {
@@ -460,7 +495,7 @@ const statusOf = ({
       tone: whole.state === "checking" ? "quiet" : "denied",
     };
   }
-  return reachOf(grants, token !== null && !regranted);
+  return reachOf(grants, reach, token !== null && !regranted);
 };
 
 const TONES: Readonly<Record<Status["tone"], string>> = {
@@ -528,12 +563,37 @@ const wordsOf = (token: Token | null, asked: Asked | undefined) => {
     : { title: `Edit ${token.name}`, save: "Save changes", cancel: "Cancel" };
 };
 
-/** What a new token starts as: read-only on `org`, or on the node without one. */
+/** What the drafts allow: a role this person cannot read is not counted as any number of levels. */
+const reachOfDrafts = (shown: ReadonlyArray<ShownScope>): Reach => ({
+  permissions: shown.reduce((sum, draft) => sum + grantedOn(draft).length, 0),
+  unread: shown.filter((draft) => draft.role !== null && draft.roleLevels === undefined).length,
+});
+
+/** What the picked scope's pane says about its role; a new token has nothing to keep or leave yet. */
+const notesOf = (
+  saved: boolean,
+  origin: ReadonlyArray<ScopeDraft>,
+  current: ShownScope | undefined,
+) => {
+  const was = saved ? (origin.find((draft) => draft.scope === current?.scope)?.role ?? null) : null;
+  const role = current?.role ?? null;
+  return {
+    left: role === null && current !== undefined ? was : null,
+    unread:
+      role !== null && current?.roleLevels === undefined ? { id: role, saved: was === role } : null,
+  };
+};
+
+/**
+ * What a new token starts as: read-only on `org`, or on the node without one. The form keeps the
+ * scope it opens with, so it waits for `loaded`: until the organisations answer, `org` may be one
+ * remembered from the last visit, unnamed or gone. Its role is built in, so nothing else is needed.
+ */
 export const useNewToken = (org: string | null, name = "") => {
   const directory = useGrantDirectory();
   const onNode = useMe().node.node !== "none";
   const drafts = startDrafts(org ?? directory.orgs[0]?.id ?? null, onNode);
-  return { directory, start: { name, drafts, kept: [] } };
+  return { directory, start: { name, drafts }, loaded: useLoadedOnce(directory.orgsLoading) };
 };
 
 export function TokenForm({
@@ -568,20 +628,21 @@ export function TokenForm({
   const [name, setName] = useState(origin.name);
   const [expiry, setExpiry] = useState<Expiry>("30");
   const [drafts, setDrafts] = useState(origin.drafts);
-  const [kept, setKept] = useState(origin.kept);
   const [picked, setPicked] = useState(origin.drafts[0]?.scope);
   const tokenId = token?.id ?? null;
-  const grants: ReadonlyArray<TokenGrant> = [...grantsOfDrafts(drafts), ...kept];
-  const regranted = !sameGrants(grants, [...grantsOfDrafts(origin.drafts), ...origin.kept]);
+  const grants: ReadonlyArray<TokenGrant> = grantsOfDrafts(drafts);
+  const regranted = !sameGrants(grants, grantsOfDrafts(origin.drafts));
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;
-  const status = statusOf({ token, name: name.trim(), grants, regranted, whole });
-  const node = drafts.find((draft) => draft.scope === NODE_SCOPE);
+  // Roles are read live, so a role changed while the form is open shows what it gives now.
+  const shown = drafts.map((draft) => shownOf(draft, directory.levelsOfRole));
+  const reach = reachOfDrafts(shown);
+  const status = statusOf({ token, name: name.trim(), grants, reach, regranted, whole });
+  const node = shown.find((draft) => draft.scope === NODE_SCOPE);
   const offerNode =
-    useMe().node.node !== "none" &&
-    (node === undefined || node.levels.node === "none") &&
-    !kept.some((grant) => grant.scope === NODE_SCOPE);
-  const current = drafts.find((draft) => draft.scope === picked) ?? drafts[0];
+    useMe().node.node !== "none" && (node === undefined || node.levels.node === "none");
+  const current = shown.find((draft) => draft.scope === picked) ?? shown[0];
+  const { left, unread } = notesOf(token !== null, origin.drafts, current);
   return (
     <Dialog
       open
@@ -614,21 +675,15 @@ export function TokenForm({
           <div className="flex min-w-0 flex-col gap-2 md:w-60 md:shrink-0 md:gap-3">
             <ScopeList
               directory={directory}
-              drafts={drafts}
+              drafts={shown}
               current={current?.scope}
               pending={pending}
               onPick={setPicked}
               onAdd={(scope) => {
-                setDrafts([...drafts, { scope, levels: NO_LEVELS }]);
+                setDrafts([...drafts, emptyDraft(scope)]);
                 setPicked(scope);
               }}
               onRemove={(scope) => setDrafts(drafts.filter((draft) => draft.scope !== scope))}
-            />
-            <KeptRoles
-              directory={directory}
-              kept={kept}
-              pending={pending}
-              onRemove={(index) => setKept((was) => was.filter((_, at) => at !== index))}
             />
             {offerNode ? (
               <NodeReadHint
@@ -636,14 +691,14 @@ export function TokenForm({
                 pending={pending}
                 onAdd={() => {
                   const next = withScopeLevel(
-                    node ?? { scope: NODE_SCOPE, levels: NO_LEVELS },
+                    node ?? shownOf(emptyDraft(NODE_SCOPE), directory.levelsOfRole),
                     "node",
                     "read",
                   );
                   setDrafts(
                     node === undefined
                       ? [...drafts, next]
-                      : drafts.map((draft) => (draft === node ? next : draft)),
+                      : drafts.map((draft) => (draft.scope === NODE_SCOPE ? next : draft)),
                   );
                   setPicked(NODE_SCOPE);
                 }}
@@ -653,6 +708,8 @@ export function TokenForm({
           <ScopePane
             directory={directory}
             draft={current}
+            left={left}
+            unread={unread}
             tokenId={tokenId}
             onChange={(next) =>
               setDrafts(drafts.map((draft) => (draft.scope === next.scope ? next : draft)))
@@ -693,6 +750,21 @@ function MintedDialog({
   );
 }
 
+/** What a form shows while the permissions it opens with are still loading. */
+export function LoadingForm({
+  title,
+  onClose,
+}: {
+  readonly title: string;
+  readonly onClose: () => void;
+}) {
+  return (
+    <Dialog open side="wide" onClose={onClose} title={title}>
+      <p className="text-sm text-muted-foreground">Loading permissions…</p>
+    </Dialog>
+  );
+}
+
 function MintForm({
   org,
   onMinted,
@@ -702,8 +774,9 @@ function MintForm({
   readonly onMinted: (secret: string | null) => void;
   readonly onClose: () => void;
 }) {
-  const { directory, start } = useNewToken(org);
+  const { directory, start, loaded } = useNewToken(org);
   const mint = useMintToken();
+  if (!loaded) return <LoadingForm title="New token" onClose={onClose} />;
   return (
     <TokenForm
       token={null}
@@ -716,7 +789,7 @@ function MintForm({
           {
             name,
             grants: [...grants],
-            ...(expiresAt === null ? {} : { expiresAt }),
+            expiresAt,
           },
           { onSuccess: (created) => onMinted(secretOf(created)) },
         )
@@ -754,18 +827,15 @@ export function EditTokenDialog({
 }) {
   const directory = useGrantDirectory();
   const update = useUpdateToken();
-  const drafted = draftsOfGrants(token.grants, directory.levelsOfRole);
-  if (drafted.kept.length > 0 && directory.rolesLoading) {
-    return (
-      <Dialog open side="wide" onClose={onClose} title={`Edit ${token.name}`}>
-        <p className="text-sm text-muted-foreground">Loading permissions…</p>
-      </Dialog>
-    );
+  // Only the first load: a project appearing elsewhere reloads the directory under the open form.
+  const loaded = useLoadedOnce(directory.rolesLoading);
+  if (!loaded) {
+    return <LoadingForm title={`Edit ${token.name}`} onClose={onClose} />;
   }
   return (
     <TokenForm
       token={token}
-      start={{ name: token.name, ...drafted }}
+      start={{ name: token.name, drafts: draftsOfGrants(token.grants) }}
       directory={directory}
       pending={update.isPending}
       error={update.error}

@@ -719,7 +719,9 @@ export const InviteSignUp = Schema.Struct({
 export const TokenMint = Schema.Struct({
   name: Name,
   grants: Schema.Array(TokenGrant),
-  expiresAt: Schema.optionalKey(Schema.DateTimeUtcFromString),
+  expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
+    description: "When the token stops working, in the future; null for never. Always given.",
+  }),
 }).annotate({ identifier: "TokenMint" });
 export type TokenMint = typeof TokenMint.Type;
 

@@ -106,6 +106,7 @@ layer(TestStore.platform, { buildPerTest: true })("api secrets", (it) => {
             method: "POST",
             cookie,
             json: {
+              expiresAt: null,
               name: "agent",
               grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
             },

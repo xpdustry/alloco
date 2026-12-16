@@ -249,6 +249,7 @@ const mintFor = (at: Scene, org: Ids.OrgId, cookie: string, name: string, expire
       method: "POST",
       cookie,
       json: {
+        expiresAt: null,
         name,
         grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
         ...(expiresAt === undefined ? {} : { expiresAt }),
@@ -686,6 +687,7 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
               method: "POST",
               cookie,
               json: {
+                expiresAt: null,
                 name: "tunnel",
                 grants: [{ scope: Access.orgScope(world.org), roleId: Access.OWNER_ROLE_ID }],
               },

@@ -15,7 +15,7 @@ import { capturing, exitCode } from "./TestOutput.ts";
 
 const NODE = "https://panel.example.com";
 const POLL_KEY = "private-poll-key";
-const SECRET = "tok_01m83gn9e8ef7bz15dxksj99sv.one-time-secret";
+const SECRET = "alloco_tok_k7m4t9.one-time-secret";
 const CODE = "BCDF-GHJK";
 
 const APPROVED = {

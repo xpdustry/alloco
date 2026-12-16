@@ -107,19 +107,45 @@ const grantsFlag = (least: number, description: string) =>
 
 const tokenId = Args.argument("token", Ids.TokenId, "Token ID (tok_...)");
 
+const decodeDate = Schema.decodeUnknownOption(Schema.DateTimeUtcFromString);
+const DAYS = /^(?<days>[1-9]\d{0,4})d$/u;
+
+/** `--expires-at`: a date, or a number of days from when the command runs. */
+const expiryOf = (given: string) => {
+  const text = given.trim();
+  const days = DAYS.exec(text)?.groups?.["days"];
+  if (days !== undefined) {
+    return Effect.succeed((now: DateTime.Utc) => DateTime.add(now, { days: Number(days) }));
+  }
+  // Date.parse reads a bare number as a year: 3650 without its `d` would be the year 3650.
+  const date = /^\d+$/u.test(text) ? Option.none() : decodeDate(text);
+  return Option.match(date, {
+    onNone: () =>
+      Effect.fail(
+        CliError.ValidationError.make({
+          message:
+            "invalid --expires-at: expected a date such as 2027-06-30T00:00:00Z, or days such as 30d",
+        }),
+      ),
+    onSome: (at) => Effect.succeed((): DateTime.Utc => at),
+  });
+};
+
 const tokensMint = Command.make(
   "mint",
   {
     name: Args.name("Token label"),
     grants: grantsFlag(1, "What the token may do, within what you hold"),
     expiresAt: Flag.String("expires-at").pipe(
-      Flag.withMetavar("ISO"),
-      Flag.withDescription("Expiration timestamp in ISO-8601 UTC (default 30 days)"),
-      Flag.mapEffect(Args.parse(Schema.DateTimeUtcFromString)),
+      Flag.withMetavar("WHEN"),
+      Flag.withDescription(
+        "When it stops working: an ISO-8601 UTC date, or a number of days such as 30d (this or --never is required)",
+      ),
+      Flag.mapEffect(expiryOf),
       Flag.optional,
     ),
     never: Flag.Boolean("never").pipe(
-      Flag.withDescription("Keep the token valid until explicitly revoked"),
+      Flag.withDescription("Keep the token valid until revoked (this or --expires-at is required)"),
       Flag.withDefault(false),
     ),
     store: Flag.Boolean("store").pipe(
@@ -131,13 +157,16 @@ const tokensMint = Command.make(
     Effect.gen(function* () {
       if (never && Option.isSome(expiresAt))
         return yield* usage("choose either --never or --expires-at");
+      if (!never && Option.isNone(expiresAt)) {
+        return yield* usage(
+          "say when the token stops working: --expires-at 2027-06-30T00:00:00Z or --expires-at 30d, or --never",
+        );
+      }
       const now = yield* DateTime.now;
-      const expiry = Option.getOrElse(expiresAt, () => DateTime.add(now, { days: 30 }));
+      const expiry = Option.isSome(expiresAt) ? expiresAt.value(now) : null;
       const connection = yield* Credentials.resolve;
       const created = yield* Calls.send((api) =>
-        api.access.mintToken({
-          payload: { name, grants, ...(never ? {} : { expiresAt: expiry }) },
-        }),
+        api.access.mintToken({ payload: { name, grants, expiresAt: expiry } }),
       );
       if (store) {
         yield* Credentials.write({

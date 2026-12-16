@@ -29,7 +29,9 @@ import {
 const PANEL = "panel.example.com";
 
 const mint = (send: Send, cookie: string, grants: ReadonlyArray<Access.TokenGrant>) =>
-  send.post("/v1/me/tokens", cookie, { name: "agent", grants }).pipe(bodyAs(Created));
+  send
+    .post("/v1/me/tokens", cookie, { expiresAt: null, name: "agent", grants })
+    .pipe(bodyAs(Created));
 
 const viewerOn = (org: Ids.OrgId): ReadonlyArray<Access.TokenGrant> => [
   { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
@@ -153,7 +155,11 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         .pipe(bodyAs(Access.InviteCreated));
       const bearer = agent.secret;
       const personOnly = [
-        send("/v1/me/tokens", { method: "POST", bearer, json: { name: "child", grants: [] } }),
+        send("/v1/me/tokens", {
+          method: "POST",
+          bearer,
+          json: { expiresAt: null, name: "child", grants: [] },
+        }),
         send(`/v1/me/tokens/${agent.token.id}`, {
           method: "PATCH",
           bearer,

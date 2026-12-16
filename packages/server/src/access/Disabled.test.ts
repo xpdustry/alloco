@@ -33,6 +33,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Disabled", (it) => {
         );
         const session = yield* authenticator.login("kim", TestAccess.PASSWORD);
         const minted = yield* tokens.mint(session.principal, {
+          expiresAt: null,
           name: "agent",
           grants: [{ scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID }],
         });

@@ -666,18 +666,21 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           [
             refusal(
               tokens.mint(lena.principal, {
+                expiresAt: null,
                 name: "n",
                 grants: [{ scope: NODE, category: "node", level: "read" }],
               }),
             ),
             refusal(
               tokens.mint(lena.principal, {
+                expiresAt: null,
                 name: "n",
                 grants: [{ scope: NODE, roleId: Access.NODE_VIEWER_ROLE_ID }],
               }),
             ),
             refusal(
               tokens.mint(lena.principal, {
+                expiresAt: null,
                 name: "n",
                 grants: [{ scope: orgScope, category: "access", level: "full" }],
               }),
@@ -686,6 +689,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           { concurrency: 1 },
         );
         const minted = yield* tokens.mint(lena.principal, {
+          expiresAt: null,
           name: "deployer",
           grants: [
             { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
@@ -706,6 +710,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           }),
         );
         const nodeWide = yield* tokens.mint(admin, {
+          expiresAt: null,
           name: "operator",
           grants: [
             { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },

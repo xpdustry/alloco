@@ -209,7 +209,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
       withMount(function* ({ send, cookie, base }, world) {
         const viewer = { scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID };
         const minted = yield* send
-          .post("/v1/me/tokens", cookie, { name: "agent", grants: [viewer] })
+          .post("/v1/me/tokens", cookie, { expiresAt: null, name: "agent", grants: [viewer] })
           .pipe(bodyAs(Created));
         const post = (action: string, json: unknown) =>
           send(`${base}/files/${action}`, { method: "POST", bearer: minted.secret, json });
