@@ -37,16 +37,22 @@ export const sharingAcl = (path: string) =>
   ].join("\n");
 
 /** One line per entry below `/v`: name, type, mode, uid, size, inode, link target, contents. */
-export const LISTING = [
-  "cd /v",
-  "find . -mindepth 1 | LC_ALL=C sort | while IFS= read -r path; do",
-  '  line=$(stat -c "%F|%a|%u|%s|%i" "$path")',
-  '  link=""; sum=""',
-  '  if [ -L "$path" ]; then link=$(readlink "$path"); fi',
-  '  if [ -f "$path" ] && [ ! -L "$path" ]; then sum=$(sha256sum "$path" | cut -d" " -f1); fi',
-  '  printf "%s|%s|%s|%s\\n" "$path" "$line" "$link" "$sum"',
-  "done",
-].join("\n");
+const listing = (find: string) =>
+  [
+    "cd /v",
+    `find . -mindepth 1 ${find} | LC_ALL=C sort | while IFS= read -r path; do`,
+    '  line=$(stat -c "%F|%a|%u|%s|%i" "$path")',
+    '  link=""; sum=""',
+    '  if [ -L "$path" ]; then link=$(readlink "$path"); fi',
+    '  if [ -f "$path" ] && [ ! -L "$path" ]; then sum=$(sha256sum "$path" | cut -d" " -f1); fi',
+    '  printf "%s|%s|%s|%s\\n" "$path" "$line" "$link" "$sum"',
+    "done",
+  ].join("\n");
+
+export const LISTING = listing("-print");
+
+// Keep the directory itself, but never stat files the writer can rename during the walk.
+export const SNAPSHOT_LISTING = listing("-path ./live -prune -print -o -print");
 
 export interface Entry {
   readonly type: string;
