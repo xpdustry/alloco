@@ -10,6 +10,8 @@ export type Glyph =
   | "text"
   | "table"
   | "image"
+  | "video"
+  | "audio"
   | "database"
   | "key"
   | "file";
@@ -25,7 +27,9 @@ const EXTENSIONS: ReadonlyArray<readonly [FileGlyph, string]> = [
   ["archive", "zip tar gz tgz xz txz zst tzst bz2 7z rar jar war"],
   ["text", "txt md markdown log rst"],
   ["table", "csv tsv"],
-  ["image", "png jpg jpeg gif webp svg ico bmp"],
+  ["image", "png jpg jpeg gif webp avif svg ico bmp"],
+  ["video", "mp4 m4v webm ogv mov mkv avi"],
+  ["audio", "mp3 ogg oga opus wav flac m4a aac"],
   ["database", "db sqlite sqlite3"],
   ["key", "pem key crt cer pub p12 jks"],
 ];

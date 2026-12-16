@@ -118,6 +118,10 @@ export const fileContentQuery = (unit: string, path: string) =>
 export const fileDownloadHref = (unit: string, path: string) =>
   `/v1/units/${encodeURIComponent(unit)}/files/download?${new URLSearchParams({ path }).toString()}`;
 
+/** Same origin, so the session cookie goes along: an `<img>`, `<video>` or `<audio>` reads it whole or by range. */
+export const fileMediaHref = (unit: string, path: string) =>
+  `/v1/units/${encodeURIComponent(unit)}/files/media?${new URLSearchParams({ path }).toString()}`;
+
 const headerOf = (response: Response, name: string) => {
   const value = response.headers.get(name);
   if (value === null) throw new Error(`Missing expected response header: ${name}.`);

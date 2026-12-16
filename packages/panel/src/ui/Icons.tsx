@@ -21,6 +21,7 @@ import {
   FolderPlus,
   Globe,
   HardDrive,
+  Image as ImageIcon,
   History,
   House,
   Inbox,
@@ -33,6 +34,7 @@ import {
   MemoryStick,
   Monitor,
   MoreHorizontal,
+  Music,
   Pencil,
   Pin,
   PinOff,
@@ -123,6 +125,8 @@ const GLYPHS = {
   smartphone: Smartphone,
   wrap: WrapText,
   star: Star,
+  music: Music,
+  image: ImageIcon,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof GLYPHS;

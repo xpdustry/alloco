@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, Media } from "@alloco/contract/pure";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
@@ -24,7 +24,6 @@ import { isSaveShortcut } from "../ui/CodeArea.tsx";
 import { copy } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -37,6 +36,7 @@ import { downloadAs, nameOf } from "./download.ts";
 import { FileCode } from "./FileCode.tsx";
 import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
+import { DownloadState, MediaPreview } from "./MediaPreview.tsx";
 import { TextDiff } from "./TextDiff.tsx";
 import { parentOf } from "./workspace.ts";
 
@@ -620,33 +620,6 @@ function Editor({
   );
 }
 
-function DownloadInstead({
-  unit,
-  path,
-  title,
-  reason,
-}: {
-  readonly unit: string;
-  readonly path: string;
-  readonly title: string;
-  readonly reason: string;
-}) {
-  return (
-    <EmptyState
-      icon="file"
-      title={title}
-      action={
-        <Button size="sm" onClick={() => downloadAs(unit, path, nameOf(path))}>
-          <Icon name="download" />
-          Download
-        </Button>
-      }
-    >
-      {reason} Download the file to open it locally.
-    </EmptyState>
-  );
-}
-
 /** Why there is no text to edit: too large, still loading or failed, or not text at all. */
 function NoText({
   unit,
@@ -663,7 +636,7 @@ function NoText({
 }) {
   if (!editable) {
     return (
-      <DownloadInstead
+      <DownloadState
         unit={unit}
         path={path}
         title="Too large to edit in browser"
@@ -673,7 +646,7 @@ function NoText({
   }
   if (content === undefined) return fallback;
   return (
-    <DownloadInstead
+    <DownloadState
       unit={unit}
       path={path}
       title="Cannot edit in browser"
@@ -681,6 +654,50 @@ function NoText({
     />
   );
 }
+
+/** An SVG is a picture and text both: shown as a picture, its source a menu entry away. */
+const sourceEntries = ({
+  source,
+  dirty,
+  onSource,
+}: {
+  readonly source: boolean;
+  readonly dirty: boolean;
+  readonly onSource: (source: boolean) => void;
+}): ReadonlyArray<MenuEntry> => [
+  source
+    ? {
+        key: "preview",
+        label: "Show preview",
+        icon: "image",
+        group: "view",
+        disabled: dirty,
+        reason: "Save or discard your edits to see the file as it is on disk.",
+        onSelect: () => onSource(false),
+      }
+    : {
+        key: "source",
+        label: "Edit source",
+        icon: "code",
+        group: "view",
+        onSelect: () => onSource(true),
+      },
+];
+
+/**
+ * Whether the file shows as itself (an image, video or audio file) or as text. An SVG small enough
+ * to edit is both: it opens on its source only when asked, or with edits still unsaved.
+ */
+const useShown = (path: string, editable: boolean, dirty: boolean) => {
+  const media = Media.of(path);
+  const svg = media?.contentType === "image/svg+xml" && editable;
+  const [source, setSource] = useState(dirty);
+  return {
+    /** What the file shows as, when it shows as itself. */
+    preview: svg && source ? undefined : media,
+    sourceMenu: svg ? sourceEntries({ source, dirty, onSource: setSource }) : [],
+  };
+};
 
 /** Download needs the file on disk; the other entries need its text on screen. */
 const fileEntries = ({
@@ -742,21 +759,25 @@ export function FileEditor({
   readonly onOpen: (path: string, size: number) => void;
 }) {
   const editable = size <= EDITABLE_BYTES;
-  const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable });
   // Store the draft above the editor so a non-text read cannot discard it, and persist it in sessionStorage across 401 re-logins.
   const person = useQuery(meQuery).data?.person.id;
   const [draft, setDraft, clearDraft] = useKeptDraft(person, unit, path);
+  const { preview, sourceMenu } = useShown(path, editable, draft !== null);
+  const previewing = preview !== undefined;
+  const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable && !previewing });
   const loaded = content.data;
-  const kept = !editable || loaded === undefined ? null : keptOf(loaded, draft);
+  const kept = !editable || previewing || loaded === undefined ? null : keptOf(loaded, draft);
   const code = useCodeView();
   const [savingAs, setSavingAs] = useState(false);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
-        <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
-          <DataSize bytes={size} />
-        </span>
+        {previewing ? null : (
+          <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
+            <DataSize bytes={size} />
+          </span>
+        )}
         {pin}
         <FileMenu
           entries={[
@@ -767,11 +788,14 @@ export function FileEditor({
               onDownload: () => downloadAs(unit, path, nameOf(path)),
               onSaveAs: () => setSavingAs(true),
             }),
+            ...sourceMenu,
             ...entries,
           ]}
         />
       </FileHeader>
-      {kept === null ? (
+      {previewing ? (
+        <MediaPreview unit={unit} path={path} size={size} media={preview} />
+      ) : kept === null ? (
         <NoText
           unit={unit}
           path={path}
