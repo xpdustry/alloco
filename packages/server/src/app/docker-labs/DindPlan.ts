@@ -189,16 +189,20 @@ const picked = (files: ReadonlyArray<string>, filters: ReadonlyArray<string>) =>
 const isPassthroughFilter = (filter: string) => filter.startsWith("-") || filter.includes(":");
 
 /** Longest-processing-time (LPT) bin packing across at most `shards` bins, dropping empty bins. */
-export const pack = (files: ReadonlyArray<string>, shards: number) => {
+export const pack = (
+  files: ReadonlyArray<string>,
+  shards: number,
+  weigh: (file: string) => number = weightOf,
+) => {
   const bins = Arr.makeBy(Math.max(1, Math.min(shards, files.length)), () => ({
     files: new Array<string>(),
     weight: 0,
   }));
-  const longestFirst = [...files].sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
+  const longestFirst = [...files].sort((a, b) => weigh(b) - weigh(a) || a.localeCompare(b));
   for (const file of longestFirst) {
     const lightest = bins.reduce((best, bin) => (bin.weight < best.weight ? bin : best));
     lightest.files.push(file);
-    lightest.weight += weightOf(file);
+    lightest.weight += weigh(file);
   }
   return Arr.filter(bins, (bin) => bin.files.length > 0);
 };

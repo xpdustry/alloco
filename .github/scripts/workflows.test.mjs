@@ -2,16 +2,12 @@ import * as NodeAssert from "node:assert/strict";
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
+import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
 import { incremental, matrices, plan } from "./plan-ci.mjs";
-import {
-  planRecipeShards,
-  recipeImagesFor,
-  recipeShards,
-  shippedRecipeImages,
-} from "./recipes.mjs";
+import { planRecipeShards, RECIPE_SUFFIX, recipeShards } from "./recipes.mjs";
 import { dindShard, labArgs, labShards } from "./run-selected.mjs";
 
 const { parse } = NodeModule.createRequire(
@@ -310,7 +306,7 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
   }
 });
 
-await NodeTest.test("recipe shards cover every recipe test file and shipped upstream image", () => {
+await NodeTest.test("recipe shards cover every recipe test file and every shipped recipe", () => {
   const { recipes } = workflow("recipes").jobs;
   NodeAssert.deepEqual(recipes.strategy.matrix.shard, recipeShards);
   NodeAssert.equal(recipes.strategy["fail-fast"], false);
@@ -334,17 +330,17 @@ await NodeTest.test("recipe shards cover every recipe test file and shipped upst
   NodeAssert.deepEqual(shards[0], [
     "packages/server/src/app/docker-labs/Satisfactory.recipes.test.ts",
   ]);
-  const files = Array.from(NodeFS.globSync("packages/server/src/**/*.recipes.test.ts"));
+  const files = Array.from(NodeFS.globSync(`packages/server/src/**/*${RECIPE_SUFFIX}`));
   NodeAssert.deepEqual(
     shards.flat().toSorted((a, b) => a.localeCompare(b)),
     files.toSorted((a, b) => a.localeCompare(b)),
   );
 
-  const shipped = shippedRecipeImages();
-  const prepared = new Set(shards.flatMap((group) => recipeImagesFor(group, shipped)));
-  NodeAssert.ok(prepared.has("caddy:2-alpine"));
-  for (const [slug, image] of shipped) {
-    NodeAssert.ok(prepared.has(image), `missing upstream image ${image} for ${slug}`);
+  // A recipe shipped without a live check would pass this gate unseen.
+  const sources = files.map((file) => NodeFS.readFileSync(file, "utf8")).join("\n");
+  for (const recipe of NodeFS.globSync("recipes/*.yaml")) {
+    const slug = NodePath.basename(recipe, ".yaml");
+    NodeAssert.ok(sources.includes(`"${slug}"`), `no recipe test makes ${slug}`);
   }
 });
 
