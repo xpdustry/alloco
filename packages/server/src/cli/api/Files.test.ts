@@ -6,7 +6,7 @@ import * as Stream from "effect/Stream";
 
 import { PollInterval, PollPatience } from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
-import { InteractiveErr } from "./Render.ts";
+import { Interactive, InteractiveErr } from "./Render.ts";
 import { type Answer, alloco, node, operationAt } from "./TestNode.ts";
 
 const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
@@ -110,7 +110,7 @@ describe("cli/api files", () => {
         { status: 503 },
         operationAt(OPERATION, "done"),
       ]);
-      assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+      assert.strictEqual(ran.code, EXIT.ok);
       assert.strictEqual(ran.reads.length, 5);
       const gone = yield* extracting([operationAt(OPERATION, "running"), { status: 504 }]);
       assert.strictEqual(gone.code, EXIT.waitTimedOut, "whether it ended is unknown");
@@ -166,7 +166,7 @@ describe("cli/api files", () => {
           fake,
           { stdin: Stream.make(binary) },
         );
-        assert.strictEqual(ran.code, EXIT.ok, ran.err.join("\n"));
+        assert.strictEqual(ran.code, EXIT.ok);
         const put = fake.sent.find((one) => one.method === "PUT");
         assert.deepStrictEqual(put?.body, binary);
       }),
@@ -218,6 +218,50 @@ describe("cli/api files", () => {
           ["PUT"],
           "under --json nothing is read for a warning",
         );
+      }),
+    );
+  });
+
+  describe("managed-file show", () => {
+    const FILE = "mfl_01m83gn9e8ef7bz15dxksj99sv";
+    const CONTENT = "{\n\tadmin off\n}\n";
+    const shown = (interactive: boolean, flags: ReadonlyArray<string> = []) =>
+      alloco(
+        ["managed-file", "show", FILE, ...flags],
+        node(({ method, path }) => {
+          if (method !== "GET") return undefined;
+          if (path === `/v1/resources/${FILE}/parent`) {
+            return { status: 200, json: { id: FILE, parentId: UNIT } };
+          }
+          if (path === `/v1/units/${UNIT}/managed-files`) {
+            const file = {
+              id: FILE,
+              unitId: UNIT,
+              target: "/etc/caddy/Caddyfile",
+              executable: false,
+              templated: false,
+              content: CONTENT,
+              bytes: CONTENT.length,
+              large: false,
+              revision: 2,
+              createdAt: "2026-12-16T00:00:00.000Z",
+            };
+            return { status: 200, json: { cursor: "0:1", files: [file] } };
+          }
+          return undefined;
+        }),
+      ).pipe(Effect.provideService(Interactive, interactive));
+
+    it.effect("prints the text with its lines and tabs, on a terminal or piped", () =>
+      Effect.gen(function* () {
+        for (const interactive of [true, false]) {
+          const ran = yield* shown(interactive);
+          assert.strictEqual(ran.code, EXIT.ok);
+          assert.strictEqual(ran.out.join("\n"), CONTENT);
+        }
+        const json = yield* shown(false, ["--json"]);
+        assert.strictEqual(json.code, EXIT.ok);
+        assert.include(json.out.join("\n"), '"content": "{\\n\\tadmin off\\n}\\n"');
       }),
     );
   });
