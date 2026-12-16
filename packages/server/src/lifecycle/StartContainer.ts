@@ -343,7 +343,7 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
   ) {
     const { facts } = inputs.unit;
     const previous = facts.appliedContainerId;
-    const found = yield* inspectUnitContainer(engine, facts.unitId);
+    const found = yield* inspectUnitContainer(engine, facts.unitId, previous);
     if (Option.isSome(found) && found.value.state.running) {
       const containerId = found.value.id;
       if (containerId !== previous || facts.appliedSpecId === null) {

@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 
 import { Label, objectName } from "#engine/Labels.ts";
 import { ContainerId, type LiveMounter } from "#engine/Objects.ts";
+import { unitContainerName } from "#engine/UnitContainer.ts";
 
 import * as QuietVolume from "./QuietVolume.ts";
 
@@ -56,11 +57,25 @@ const server = (state: LiveMounter["state"]): LiveMounter => ({
   mounts: [volume(TARGET.engineVolume)],
 });
 
+/** The store records the server's container as the unit's. */
+const RECORDED = new Map([[UNIT, "server000000"]]);
+
 /** Labelled as the unit's server, under another name: not alloco's, so never quiesced. */
 const lookAlike = (state: LiveMounter["state"]): LiveMounter => ({
   ...server(state),
   id: ContainerId.make("impostor0000"),
   name: "impostor",
+});
+
+/** Named exactly as alloco names the unit's server now, which Docker no longer refuses beside a legacy name. */
+const copy = (state: LiveMounter["state"]): LiveMounter => ({
+  ...server(state),
+  id: ContainerId.make("copy00000000"),
+  name: unitContainerName(INSTALLATION, UNIT, {
+    organisation: "Acme",
+    project: "Games",
+    unit: "Paper",
+  }),
 });
 
 const engine = (live: ReadonlyArray<LiveMounter>) => ({
@@ -95,6 +110,7 @@ describe("QuietVolume", () => {
       const found = yield* QuietVolume.liveMounters(
         engine([container("other", row.mounts), container("away", [bind("/srv/other")])]),
         [TARGET],
+        RECORDED,
       );
       assert.deepStrictEqual(
         found.map((mounter) => ({ name: mounter.name, readOnly: mounter.readOnly })),
@@ -112,7 +128,7 @@ describe("QuietVolume", () => {
   ] as const)("calls a volume an allowed $state server mounts quiet: $quiet", (row) =>
     Effect.gen(function* () {
       const checked = yield* Effect.result(
-        QuietVolume.requireQuiet(engine([server(row.state)]), [TARGET], policy([UNIT])),
+        QuietVolume.requireQuiet(engine([server(row.state)]), [TARGET], policy([UNIT]), RECORDED),
       );
       assert.strictEqual(checked._tag === "Success", row.quiet);
     }),
@@ -120,11 +136,53 @@ describe("QuietVolume", () => {
 
   it.effect("never takes a look-alike of an allowed server for it, paused or not", () =>
     Effect.gen(function* () {
-      const found = yield* QuietVolume.liveMounters(engine([lookAlike("paused")]), [TARGET]);
+      const found = yield* QuietVolume.liveMounters(
+        engine([lookAlike("paused")]),
+        [TARGET],
+        RECORDED,
+      );
       const { quiesce, blockers } = QuietVolume.judge(found, policy([UNIT]));
       assert.deepStrictEqual(
         [quiesce.length, blockers.map((mounter) => mounter.name)],
         [0, ["impostor"]],
+      );
+    }),
+  );
+
+  it.effect.each([
+    { copy: "running", server: "running" },
+    { copy: "running", server: "paused" },
+    { copy: "paused", server: "running" },
+    { copy: "running", server: "stopped" },
+  ] as const)(
+    "blocks on a $copy copy named like the $server server, and quiesces only the recorded one",
+    (row) =>
+      Effect.gen(function* () {
+        const live =
+          row.server === "stopped" ? [copy(row.copy)] : [server(row.server), copy(row.copy)];
+        const found = yield* QuietVolume.liveMounters(engine(live), [TARGET], RECORDED);
+        const { quiesce, blockers } = QuietVolume.judge(found, policy([UNIT]));
+        assert.deepStrictEqual(
+          [quiesce.map((mounter) => mounter.name), blockers.map((mounter) => mounter.name)],
+          [row.server === "stopped" ? [] : [objectName(INSTALLATION, UNIT)], [copy(row.copy).name]],
+        );
+        const checked = yield* Effect.result(
+          QuietVolume.requireQuiet(engine(live), [TARGET], policy([UNIT]), RECORDED),
+        );
+        assert.strictEqual(checked._tag, "Failure", "a backup never runs beside the copy");
+      }),
+  );
+
+  it.effect("blocks on a server named for its unit until the store records it", () =>
+    Effect.gen(function* () {
+      const found = yield* QuietVolume.liveMounters(
+        engine([server("paused")]),
+        [TARGET],
+        new Map(),
+      );
+      assert.deepStrictEqual(
+        QuietVolume.judge(found, policy([UNIT])).blockers.map((mounter) => mounter.name),
+        [objectName(INSTALLATION, UNIT)],
       );
     }),
   );

@@ -230,11 +230,13 @@ const make = Effect.fn("VolumeProvisioner.make")(function* (options: Options = {
     engineVolume: string,
     directory: string,
   ) =>
-    QuietVolume.requireQuiet(engine, [{ volumeId: volume.id, engineVolume, directory }], {
-      operationId: context.operationId,
-      stepIdx: context.stepIdx,
-      allowed: new Set(),
-    });
+    QuietVolume.requireQuiet(
+      engine,
+      [{ volumeId: volume.id, engineVolume, directory }],
+      { operationId: context.operationId, stepIdx: context.stepIdx, allowed: new Set() },
+      // With no unit allowed every writer blocks, whichever unit it serves.
+      new Map(),
+    );
 
   const record = (context: Steps.StepContext, allocation: Ids.AllocationId, done: Done) =>
     context.commitStepData(Effect.as(recordPreparation(allocation, done), { result: undefined }));

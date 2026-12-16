@@ -20,6 +20,7 @@ import {
 import type { Forbidden } from "#access/Errors.ts";
 import type { Check } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
 import { objectName } from "#engine/Labels.ts";
@@ -564,7 +565,8 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
     const backing = yield* targetOf(volume);
     if (backing === null) return;
     // `ALLOCO_NODE_CONTAINER` comes from node configuration; a malformed value is a defect.
-    const mounters = yield* QuietVolume.liveMounters(engine, [backing.target]).pipe(
+    const recorded = yield* readDb.read(AppliedContainers.all);
+    const mounters = yield* QuietVolume.liveMounters(engine, [backing.target], recorded).pipe(
       Effect.catchTags({ ConfigError: Effect.die }),
     );
     if (mounters.length === 0) return;

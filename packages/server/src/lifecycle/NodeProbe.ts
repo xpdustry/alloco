@@ -24,6 +24,7 @@ import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { BuildKit, type Probe } from "#builds/BuildKit.ts";
 import * as AddressPool from "#catalog/AddressPool.ts";
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { unknownBecause } from "#catalog/NodeHealth.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineError, EngineOffline } from "#engine/Errors.ts";
@@ -798,7 +799,7 @@ const orphanedObjects = (
   };
 };
 
-/** Reports unit-labeled containers not holding the unit's canonical name (advisory only). */
+/** Reports unit-labeled containers that are not the unit's server (`UnitContainer.holdingOf`; advisory only). */
 const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummary>>): Check => {
   const base = { id: "stray-servers", title: "Servers alloco did not start" };
   if (Option.isNone(strays)) {
@@ -828,10 +829,10 @@ const strayServers = (strays: Option.Option<ReadonlyArray<ContainerSummary>>): C
   return {
     ...base,
     status: "report",
-    found: `${plural(strays.value.length, "container")} carry a server's labels under another name: ${Arr.join(named, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
+    found: `${plural(strays.value.length, "container")} carry a server's labels but are not the container alloco runs for it: ${Arr.join(named, ", ")}${more > 0 ? ` and ${more} more` : ""}`,
     effect:
       "alloco neither runs, stops nor removes them, and refuses backups, restores and file jobs on the volumes they mount: a running one may write to them beside the server.",
-    fix: "Someone ran a second copy of the server, or renamed its container. Check what it is with `docker inspect`, then stop and remove it with `docker rm -f`, or rename it back if it is the server itself.",
+    fix: "Someone ran a second copy of the server. Check what it is with `docker inspect`, then stop and remove it with `docker rm -f`. Two listed for one server mean alloco recorded neither as it and acts on neither: remove the one that is not the server.",
   };
 };
 const findLostOrNone = (engine: EngineShape, readDb: ReadDb["Service"]) =>
@@ -1008,7 +1009,8 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
   const findOrphans = Effect.gen(function* () {
     const containers = yield* engine.listContainers();
     const volumes = yield* engine.listVolumes();
-    const strays = straysOf(engine.installation, containers);
+    const recorded = yield* readDb.read(AppliedContainers.all);
+    const strays = straysOf(engine.installation, containers, recorded);
     const claimed = Arr.getSomes([
       ...Arr.map(containers, (container) => claimOf("container", container.name, container.labels)),
       ...Arr.map(volumes, (volume) => claimOf("volume", volume.name, volume.labels)),

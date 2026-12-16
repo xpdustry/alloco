@@ -988,7 +988,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           assert.strictEqual(outcome._tag, "started");
           const created = yield* control.created;
           const { body } = Option.getOrThrow(
-            Arr.findLast(created, (made) => made.name.endsWith(unit.id)),
+            Arr.findLast(created, (made) => made.name.includes(`.${unit.id}.`)),
           );
           return { cmd: body.Cmd, sysctls: body.HostConfig.Sysctls };
         });

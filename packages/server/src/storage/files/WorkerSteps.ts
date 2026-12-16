@@ -14,6 +14,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
+import * as AppliedContainers from "#catalog/AppliedContainers.ts";
 import { Engine } from "#engine/Engine.ts";
 import { Host } from "#host/Host.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
@@ -296,8 +297,11 @@ export const steps = Effect.gen(function* () {
       stepIdx: context.stepIdx,
       allowed: new Set(Arr.map(writers, (writer) => writer.unitId)),
     };
-    const check = Effect.flatMap(QuietVolume.liveMounters(engine, [target], policy), (mounters) =>
-      QuietVolume.refuseBlockers(QuietVolume.judge(mounters, policy).blockers),
+    const check = readDb.read(AppliedContainers.all).pipe(
+      Effect.flatMap((recorded) => QuietVolume.liveMounters(engine, [target], recorded, policy)),
+      Effect.flatMap((mounters) =>
+        QuietVolume.refuseBlockers(QuietVolume.judge(mounters, policy).blockers),
+      ),
     );
     // Return pre-touch refusals directly so the step releases all locks immediately.
     yield* check.pipe(
