@@ -15,6 +15,7 @@
     "typecheck:panel": "tsrs -p packages/panel",
     "typecheck:e2e": "tsrs -p packages/panel/e2e",
     "typecheck:oxlint": "tsrs -p oxlint",
+    "typecheck:marketing": "tsrs -p marketing",
     "fallow": "node packages/panel/genApi.ts && fallow",
     "test": "vitest run --project=!deep",
     "test:deep": "vitest run --project=deep",
@@ -38,6 +39,7 @@
     "alloco": "node packages/server/src/app/Cli.ts",
     "check": "node packages/panel/genApi.ts && pnpm run --no-bail --aggregate-output \"/^(format:check|gen:api:check|lint|typecheck|fallow|test)$/\"",
     "print:version": "node packages/server/src/app/PrintVersion.ts",
+    "screenshots": "pnpm build:panel && pnpm --filter @alloco/marketing screenshots",
     "test:e2e": "pnpm --filter @alloco/panel test:e2e"
   },
   "devDependencies": {

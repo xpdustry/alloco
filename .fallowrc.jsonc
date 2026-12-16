@@ -23,6 +23,8 @@
     "packages/server/src/app/docker-labs/CheckoutImages.ts",
     "vitest.docker.config.ts",
     "vitest.recipes.config.ts",
+    // `pnpm screenshots`: the README's screenshots, shot on the showcase fake node.
+    "marketing/screenshots.ts",
   ],
   "framework": [
     {
@@ -98,6 +100,7 @@
       { "name": "contract", "patterns": ["packages/contract/**"] },
       { "name": "panel", "patterns": ["packages/panel/**"] },
       { "name": "lint", "patterns": ["oxlint/**"] },
+      { "name": "marketing", "patterns": ["marketing/**"] },
     ],
     "rules": [
       { "from": "observability", "allow": [] },
@@ -353,6 +356,8 @@
       // The panel reads the server only through generated OpenAPI types and zero-Effect contract/pure.
       { "from": "panel", "allow": ["contract-pure"] },
       { "from": "lint", "allow": [] },
+      // The README's screenshots read the panel's styles as files and drive it in a browser.
+      { "from": "marketing", "allow": [] },
     ],
   },
 }

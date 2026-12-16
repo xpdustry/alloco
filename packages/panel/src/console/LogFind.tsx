@@ -49,7 +49,9 @@ const reveal = (box: HTMLElement) => {
   });
 };
 
-/** Follow the tail until the reader scrolls away. A search temporarily owns the viewport. */
+/**
+ * Follow the tail until the reader scrolls away. A search temporarily owns the viewport.
+ */
 export const useLogViewport = (
   follow: boolean,
   onFollow: (follow: boolean) => void,
@@ -63,15 +65,18 @@ export const useLogViewport = (
   const targetKey = hit === undefined ? null : `${hit.seq}/${hit.from}/${hit.to}`;
   const pinnedAt = useRef<number | null>(null);
   const lastHeight = useRef<number | null>(null);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- disable browser scroll anchoring on mobile console so keyboard resize and tail pinning stay predictable.
+  // A pinned log at its line cap drops a line for each it adds: scroll anchoring would hold the
+  // oldest visible line in place and creep the view up, so it only anchors while the reader reads.
+  const unanchored = anchorNone || pin;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- disable browser scroll anchoring on mobile console and while pinned, so keyboard resize and tail pinning stay predictable.
   useLayoutEffect(() => {
     const box = viewportRef.current;
-    if (box === null || !anchorNone) return;
+    if (box === null || !unanchored) return;
     box.style.overflowAnchor = "none";
     return () => {
       box.style.overflowAnchor = "";
     };
-  }, [anchorNone]);
+  }, [unanchored]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scroll before paint on resize and when a new line or search hit arrives.
   useLayoutEffect(() => {
     const box = viewportRef.current;

@@ -1,5 +1,6 @@
 packages:
   - packages/*
+  - marketing
 strictPeerDependencies: true
 engineStrict: true
 autoInstallPeers: false

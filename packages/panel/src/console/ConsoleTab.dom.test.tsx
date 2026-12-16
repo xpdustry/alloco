@@ -509,6 +509,33 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     expect(viewport.scrollTop).toBe(120);
     expect(host.textContent).toContain("Jump to latest");
   });
+
+  it("lets a pinned overview console scroll lines in, and anchors it once the reader scrolls away", async () => {
+    setMobileViewport(false);
+    installFetchStub();
+    installSocketStub();
+    const { host } = await mountConsole(<ConsolePreview org="org_1" unit={makeUnit("unt_full")} />);
+    const viewport = host.querySelector<HTMLDivElement>('[role="log"]');
+    expect(viewport).not.toBeNull();
+    if (viewport === null) return;
+    // At its line cap the log drops a line for each it adds. Anchoring would hold the oldest
+    // visible line in place and creep the view up, so a pinned log is never anchored.
+    expect(viewport.style.overflowAnchor).toBe("none");
+
+    Object.defineProperty(viewport, "scrollHeight", { configurable: true, get: () => 1974 });
+    Object.defineProperty(viewport, "clientHeight", { configurable: true, get: () => 240 });
+    // The first scroll sees the new height as a resize and keeps the log pinned.
+    await act(async () => {
+      viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    expect(viewport.scrollTop).toBe(1974);
+    await act(async () => {
+      viewport.scrollTop = 1000;
+      viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
+    });
+    // Reading older lines, the view stays on them as new lines arrive.
+    expect(viewport.style.overflowAnchor).toBe("");
+  });
 });
 
 it("prioritises lost connections over a previous command error in previews and the full console", () => {
