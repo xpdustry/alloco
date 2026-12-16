@@ -140,14 +140,19 @@ export function matrices(jobs) {
   };
 }
 
-// Only use a previous head when its full job ran on that exact tree. Static
-// checks, root rows and versioned artifacts always follow the whole PR plan.
-export function incremental(jobs, delta, passed) {
-  const next = { ...jobs };
+// A docs-only follow-up can use the normal docs plan after a green full run.
+// With partial results, reuse only complete suites. Keep root, static and builds.
+export function incremental(jobs, delta, passed, green = false) {
   const complete = (name, shards) => shards.every((shard) => passed.has(name + " (" + shard + ")"));
-  if (complete("Labs", dockerShards) && jobs.labs[0] === "*") next.labs = delta.labs;
-  if (complete("Browser", browserShards) && !delta.smoke) next.smoke = false;
-  if (complete("Unit tests", unitShards) && passed.has("Deep tests") && jobs.tests[0] === "*") {
+  const labs = complete("Labs", dockerShards);
+  const browser = complete("Browser", browserShards);
+  const units = complete("Unit tests", unitShards) && passed.has("Deep tests");
+  if (green && units && browser && labs && delta.check_mode === "format") return delta;
+
+  const next = { ...jobs };
+  if (labs && jobs.labs[0] === "*") next.labs = delta.labs;
+  if (browser && !delta.smoke) next.smoke = false;
+  if (units && jobs.tests[0] === "*") {
     next.tests = delta.tests;
     next.deep = delta.deep;
   }
@@ -161,10 +166,13 @@ export function sincePrevious(jobs, previous, cwd = NodeProcess.cwd()) {
     // Unlike the PR diff, identical trees are meaningful here. A failed
     // comparison is never equivalent to zero changes.
     const delta = diff(before, cwd);
+    // Compare CI inputs to the tested tree, including deletions and base changes.
+    if (delta.some((file) => file.startsWith(".github/"))) return jobs;
     return incremental(
       jobs,
       affected(delta, (file) => NodeFS.existsSync(NodePath.join(cwd, file))),
       passed,
+      previous.green && delta.length > 0,
     );
   } catch {
     console.log("Previous tree unavailable. Using the whole PR.");
@@ -172,18 +180,20 @@ export function sincePrevious(jobs, previous, cwd = NodeProcess.cwd()) {
   }
 }
 
+export function planPush(files, lookup = previousChecks, cwd = NodeProcess.cwd()) {
+  const jobs = plan(files, (file) => NodeFS.existsSync(NodePath.join(cwd, file)));
+  const previous =
+    files.length && (jobs.smoke || jobs.tests[0] === "*" || jobs.labs[0] === "*")
+      ? lookup()
+      : undefined;
+  return { selected: previous ? sincePrevious(jobs, previous, cwd) : jobs, previous };
+}
+
 if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
   const { PR_HEAD_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = NodeProcess.env;
   const { base, checkpoint = "" } = pullRequest(PR_HEAD_SHA);
   const files = changedFiles(base);
-  const jobs = plan(files);
-  const previous =
-    files.length &&
-    (jobs.smoke || jobs.tests[0] === "*" || jobs.labs[0] === "*") &&
-    !files.some((file) => file.startsWith(".github/"))
-      ? previousChecks()
-      : undefined;
-  const selected = previous ? sincePrevious(jobs, previous) : jobs;
+  const { selected, previous } = planPush(files);
   const outputs = {
     ...selected,
     ...matrices(selected),

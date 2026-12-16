@@ -47,7 +47,13 @@ export function previousChecks(env = NodeProcess.env, request = api) {
     for (const run of candidates.slice(0, 2)) {
       const { jobs } = request(prefix + "runs/" + run.id + "/jobs?per_page=100");
       const passed = passedChecks(jobs, before);
-      if (passed.size) return { before, passed, url: run.html_url };
+      if (passed.size)
+        return {
+          before,
+          passed,
+          url: run.html_url,
+          green: run.status === "completed" && run.conclusion === "success",
+        };
       if (run.conclusion !== "cancelled" || jobs.some((job) => job.conclusion === "failure")) break;
     }
   } catch {

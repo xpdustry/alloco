@@ -196,11 +196,13 @@ await NodeTest.test("the names GitHub reports unlock reuse only with every shard
     ...names(jobs.browser, browser_shards),
     ...names(jobs.labs, lab_shards),
   ]);
+  NodeAssert.deepEqual(incremental(full, docs, passed, true), docs);
   const result = incremental(full, docs, passed);
   NodeAssert.deepEqual(result, { ...full, tests: [], deep: false, smoke: false, labs: [] });
   for (const name of passed) {
     const partial = new Set(passed);
     partial.delete(name);
+    NodeAssert.equal(incremental(full, docs, partial, true).check_mode, "full");
     NodeAssert.notDeepEqual(incremental(full, docs, partial), result);
   }
 });

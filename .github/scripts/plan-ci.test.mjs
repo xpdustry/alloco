@@ -6,7 +6,14 @@ import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
 import * as NodeURL from "node:url";
 
-import { changedFiles, incremental, plan, pullRequest, sincePrevious } from "./plan-ci.mjs";
+import {
+  changedFiles,
+  incremental,
+  plan,
+  planPush,
+  pullRequest,
+  sincePrevious,
+} from "./plan-ci.mjs";
 
 await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected checks", () => {
   NodeAssert.equal(plan(["README.md"]).check_mode, "format");
@@ -141,26 +148,81 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
 });
 
+function testRepo(t) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "plan-pr-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const cwd = NodePath.join(dir, "checkout");
+  const git = (...args) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: dir, encoding: "utf8" },
+    ).trim();
+  return { dir, cwd, git };
+}
+
+await NodeTest.test("a README follow-up reuses the tested CI tree even on a workflow PR", (t) => {
+  const { dir, cwd, git } = testRepo(t);
+  const ci = ".github/workflows/ci.yaml";
+  git("init", "-q");
+  NodeFS.mkdirSync(NodePath.join(dir, ".github/workflows"), { recursive: true });
+  const commit = (file, contents) => {
+    NodeFS.writeFileSync(NodePath.join(dir, file), contents);
+    git("add", file);
+    git("commit", "-qm", file);
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit("README.md", "old");
+  commit(ci, "name: CI");
+  const before = commit("README.md", "instructions");
+  commit("README.md", "old");
+  git("clone", "-q", "--depth=1", NodeURL.pathToFileURL(dir).href, cwd);
+  const files = changedFiles(base, dir);
+  NodeAssert.deepEqual(files, [ci]);
+  const passed = new Set([
+    "Unit tests (1/3)",
+    "Unit tests (2/3)",
+    "Unit tests (3/3)",
+    "Deep tests",
+    "Browser (1/2)",
+    "Browser (2/2)",
+    "Labs (1/2)",
+    "Labs (2/2)",
+  ]);
+  const previous = { before, passed, green: true };
+  const planned = (lookup) => planPush(files, lookup, cwd).selected;
+  NodeAssert.deepEqual(
+    planned(() => previous),
+    plan(["README.md"]),
+  );
+  NodeAssert.deepEqual(
+    planned(() => undefined),
+    plan([]),
+  );
+  NodeAssert.equal(planned(() => ({ ...previous, green: false })).check_mode, "full");
+
+  // A change to the workflow itself invalidates even a complete green run.
+  commit(ci, "name: Different");
+  git("-C", cwd, "fetch", "-q", "--depth=1", "origin", "HEAD");
+  git("-C", cwd, "checkout", "-q", "--detach", "FETCH_HEAD");
+  NodeAssert.deepEqual(
+    planned(() => previous),
+    plan([]),
+  );
+});
+
 await NodeTest.test(
   "a depth-two stack uses the actual merge parent and verifies the previous tree",
   (t) => {
-    const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "plan-stack-"));
-    t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
-    const cwd = NodePath.join(dir, "checkout");
-    const git = (...args) =>
-      NodeChildProcess.execFileSync(
-        "git",
-        [
-          "-c",
-          "user.name=Test",
-          "-c",
-          "user.email=test@example.org",
-          "-c",
-          "commit.gpgsign=false",
-          ...args,
-        ],
-        { cwd: dir, encoding: "utf8" },
-      ).trim();
+    const { dir, cwd, git } = testRepo(t);
     git("init", "-q", "-b", "base");
     git("commit", "-qm", "event base", "--allow-empty");
     git("commit", "-qm", "stack parent", "--allow-empty");

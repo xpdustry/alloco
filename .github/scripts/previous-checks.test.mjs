@@ -14,6 +14,7 @@ const run = {
   id: 123,
   head_sha: before,
   status: "completed",
+  conclusion: "success",
   head_repository: { full_name: env.GITHUB_REPOSITORY },
   pull_requests: [{ number: 7 }],
   created_at: new Date().toISOString(),
@@ -59,12 +60,19 @@ await NodeTest.test("unavailable, stale, fork and unrelated results cannot narro
   );
 });
 
+await NodeTest.test("only a completed green workflow can reduce a follow-up to formatting", () => {
+  NodeAssert.equal(previousChecks(env, api(run)).green, true);
+  for (const conclusion of ["failure", "cancelled", null])
+    NodeAssert.equal(previousChecks(env, api({ ...run, conclusion })).green, false);
+});
+
 await NodeTest.test("a fast push can reuse jobs that finished before cancellation", () => {
   const running = { ...run, status: "in_progress" };
   const result = previousChecks(
     env,
     api(running, [success, { ...success, name: "Labs (1/2)", conclusion: null }]),
   );
+  NodeAssert.equal(result.green, false);
   NodeAssert.deepEqual([...result.passed], ["Deep tests"]);
 });
 
