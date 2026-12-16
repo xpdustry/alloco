@@ -137,14 +137,16 @@ test("shows an SVG as a picture that runs no script, its source a menu entry awa
   await page.waitForLoadState("load");
   expect(await page.title()).not.toBe("ran");
   expect(dialogs).toEqual([]);
-  // The browser says so; that refusal is the point, not a problem.
-  const blocked = problems.findIndex((each) =>
+  // The browser says so, once or more; that refusal is the point, not a problem. Leave the file
+  // first, so no later report of it lands after the count.
+  await page.goto("about:blank");
+  const refused = (each: string) =>
     each.includes(
       "the document's frame is sandboxed and the 'allow-scripts' permission is not set",
-    ),
-  );
-  expect(blocked, problems.join("\n")).toBeGreaterThanOrEqual(0);
-  problems.splice(blocked, 1);
+    );
+  expect(problems.filter(refused), problems.join("\n")).not.toEqual([]);
+  const others = problems.filter((each) => !refused(each));
+  problems.splice(0, problems.length, ...others);
 });
 
 test("fits an image and its actions on a phone @phone", async ({ page, node }) => {
