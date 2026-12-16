@@ -212,7 +212,7 @@ describe("cli/api alert acknowledge and resolve", () => {
         },
       });
       assert.strictEqual(refused.code, EXIT.denied);
-      assert.include(refused.err.join("\n"), `missing: power write on unit:${UNIT}`);
+      assert.include(refused.err.join("\n"), `missing: Power write on server ${UNIT}`);
     }),
   );
 

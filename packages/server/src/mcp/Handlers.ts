@@ -10,7 +10,7 @@ import {
   Refusals,
   Runtime,
 } from "@alloco/contract";
-import { Printable, TokenExtension } from "@alloco/contract/pure";
+import { MissingRights, Printable, TokenExtension } from "@alloco/contract/pure";
 import type { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -82,23 +82,12 @@ const hintOf = (status: number, problem: Readonly<Record<string, unknown>>) => {
 
 const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 
-const rightOf = (right: Access.MissingRight) => {
-  switch (right.kind) {
-    case "level":
-      return `${right.category}:${right.level} on ${right.scope}`;
-    case "membership":
-      return `a membership on ${right.scope}`;
-    case "person":
-      return "a person signed in";
-  }
-};
-
 /** What a 403 that names missing rights tells the agent to do about them. */
 const missingHint = (
   missing: ReadonlyArray<Access.MissingRight>,
   extendUrl: string | undefined,
 ) => {
-  const lacks = `Missing ${missing.map(rightOf).join(", ")}.`;
+  const lacks = MissingRights.sentence(missing);
   if (extendUrl !== undefined) {
     return `${lacks} Hand \`extendUrl\` to the token's owner: opening it adds exactly these grants. Retrying before they have is pointless.`;
   }

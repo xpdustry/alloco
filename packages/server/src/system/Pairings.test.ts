@@ -18,6 +18,7 @@ const CREATED: Access.AgentTokenCreated = {
     name: "mcp",
     ownerId: Ids.PersonId.make("per_01m83gn9e8ef7bz15dxksj99sv"),
     grants: [],
+    followsOwner: false,
     createdAt: DateTime.makeUnsafe(0),
     lastUsedAt: null,
     expiresAt: null,

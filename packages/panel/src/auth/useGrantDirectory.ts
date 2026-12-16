@@ -16,7 +16,6 @@ import {
 import { useMe } from "../navigation/me.ts";
 import {
   BUILT_IN_ROLES,
-  builtInRolesOf,
   inRoleOrder,
   NODE_BUILT_IN_ROLES,
   NODE_HOME,
@@ -38,6 +37,8 @@ export interface GrantDirectory {
   readonly levelsOfRole: (scope: string, role: string) => Schemas["Levels"] | undefined;
   /** The roles `scope` lives under, in role order: the node's, or its organisation's built-ins and the custom ones this person can list. */
   readonly rolesOn: (scope: string) => ReadonlyArray<ScopeRole>;
+  /** Whether what `scope` holds has answered: an organisation's projects, a project's servers. */
+  readonly settledUnder: (scope: string) => boolean;
 }
 
 /**
@@ -108,7 +109,22 @@ export const useGrantDirectory = (): GrantDirectory => {
       scope === NODE_SCOPE ? NODE_HOME : places.find((place) => place.scope === scope)?.org;
     if (home === undefined) return [];
     const custom = (orgRoles(scope) ?? []).filter((role) => !role.builtIn);
-    return inRoleOrder([...builtInRolesOf(home), ...custom], home);
+    // On the node, the organisations' built-in roles are held in every organisation.
+    const builtIn =
+      home === NODE_HOME ? [...NODE_BUILT_IN_ROLES, ...BUILT_IN_ROLES] : BUILT_IN_ROLES;
+    return inRoleOrder([...builtIn, ...custom], home);
+  };
+  const settledUnder = (scope: string) => {
+    const place = places.find((each) => each.scope === scope);
+    const read =
+      place?.kind === "org"
+        ? projectReads[orgs.findIndex((each) => each.id === place.org)]
+        : place?.kind === "project"
+          ? unitReads[projects.findIndex((each) => `project:${each.id}` === scope)]
+          : undefined;
+    return place === undefined || place.kind === "node" || place.kind === "unit"
+      ? true
+      : read !== undefined && read.state !== "loading";
   };
   return {
     orgs,
@@ -122,5 +138,6 @@ export const useGrantDirectory = (): GrantDirectory => {
         (each) => each.id === role,
       )?.levels,
     rolesOn,
+    settledUnder,
   };
 };

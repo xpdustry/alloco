@@ -24,7 +24,7 @@ import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { type Change, planExtension } from "./extension.ts";
 import { categoryLabel, GrantChips } from "./GrantChips.tsx";
-import { placeLabel } from "./grants.ts";
+import { coveringOf as coveringOfPlace, placeLabel } from "./grants.ts";
 import { EditTokenDialog } from "./TokenDialog.tsx";
 import { isLive, RevokeDialog, TokenState } from "./Tokens.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
@@ -184,7 +184,8 @@ function ExtensionCard({
   const me = useMe();
   const update = useUpdateToken();
   const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
-  const plan = planExtension(token.grants, extension.add, directory.levelsOfRole);
+  const coveringOf = (scope: string) => coveringOfPlace(directory.places, scope);
+  const plan = planExtension(token.grants, extension.add, directory.levelsOfRole, coveringOf);
   const asked = plan.changes.filter((change) => change.state !== "held");
   const gates = useCapabilities(
     asked.map(({ addition }) => ({
@@ -284,6 +285,7 @@ function ExtensionCard({
                           token.grants,
                           picked.map((change) => change.addition),
                           directory.levelsOfRole,
+                          coveringOf,
                         ).grants,
                       ],
                     },
@@ -350,7 +352,12 @@ function TokenCard({
         </dl>
         <div className="flex flex-col gap-2 border-t pt-4">
           <span className="text-xs text-muted-foreground">Permissions</span>
-          <GrantChips directory={directory} grants={token.grants} all />
+          <GrantChips
+            directory={directory}
+            grants={token.grants}
+            followsOwner={token.followsOwner}
+            all
+          />
         </div>
       </CardBody>
       {asking === "edit" ? <EditTokenDialog token={token} onClose={() => setAsking(null)} /> : null}
@@ -403,14 +410,22 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
               </Gone>
             );
           }
-          if (extension !== undefined) {
-            return isLive(found, now) ? (
-              <ExtensionCard token={found} extension={extension} directory={directory} />
-            ) : (
+          if (extension !== undefined && !isLive(found, now)) {
+            return (
               <Gone icon="key" title={`${found.name} is no longer active`}>
                 It was revoked or has expired, so nothing can be added.
               </Gone>
             );
+          }
+          if (extension !== undefined && found.followsOwner) {
+            return (
+              <Gone icon="key" title={`${found.name} already has your access`}>
+                It follows your account, so there is nothing to add.
+              </Gone>
+            );
+          }
+          if (extension !== undefined) {
+            return <ExtensionCard token={found} extension={extension} directory={directory} />;
           }
           return <TokenCard token={found} directory={directory} />;
         }}

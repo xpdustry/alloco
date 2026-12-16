@@ -111,7 +111,8 @@ export class Authenticator extends Context.Service<Authenticator, Shape>()(
 
 const IdRow = Schema.Struct({ id: Schema.String });
 
-const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+/** Lifetime of a person's session, counted from its sign-in. */
+export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Lifetime of a bootstrap token; a running node rotates it before expiry. */
 export const BOOTSTRAP_TTL_MS = 24 * 60 * 60 * 1000;
 

@@ -87,6 +87,9 @@ describe("Access changes", () => {
     expect(
       readVerb("access.token.created", { tokenId: "tok_123456789", expires: "never" }).before,
     ).toBe("Created API token …456789");
+    expect(
+      readVerb("access.token.created", { tokenId: "tok_123456789", grants: "owner" }).note,
+    ).toBe("Same as its owner’s account");
   });
 });
 

@@ -3,7 +3,7 @@ import { BuiltInRoles } from "@alloco/contract/pure";
 import type { Schemas } from "../api/client.ts";
 import { atLeast } from "../navigation/me.ts";
 import type { Category, Level } from "../org/grid.ts";
-import { isLevelGrant, NODE_SCOPE, type TokenGrant } from "./grants.ts";
+import { isLevelGrant, NODE_SCOPE, type Place, type TokenGrant } from "./grants.ts";
 
 type Levels = Schemas["Levels"];
 
@@ -135,13 +135,71 @@ export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray
   return [...drafts.values()];
 };
 
-/** A new token starts read-only: Viewer on `org`, else Node Viewer for who holds the Node category. */
-export const startDrafts = (org: string | null, onNode: boolean): ReadonlyArray<ScopeDraft> =>
-  org !== null
-    ? [filledWith(`org:${org}`, BuiltInRoles.VIEWER_ROLE_ID)]
-    : onNode
-      ? [filledWith(NODE_SCOPE, BuiltInRoles.NODE_VIEWER_ROLE_ID)]
-      : [];
+/** The read-only role on `place`: Node Viewer on the node, Viewer anywhere else. */
+export const viewerOn = (place: Pick<Place, "kind">) =>
+  place.kind === "node" ? BuiltInRoles.NODE_VIEWER_ROLE_ID : BuiltInRoles.VIEWER_ROLE_ID;
+
+/** Whether the owner may give a place's viewer role: `undefined` while the node has not said. */
+export type MayView = (scope: string) => boolean | undefined;
+
+/**
+ * The widest of `roots` and the places below them where the owner may give a viewer role: a place
+ * that answers no is looked into, once what it holds has loaded. `undefined` until all is known.
+ */
+const widest = (
+  places: ReadonlyArray<Place>,
+  roots: ReadonlyArray<Place>,
+  mayView: MayView,
+  settledUnder: (scope: string) => boolean,
+): ReadonlyArray<Place> | undefined => {
+  const found: Array<Place> = [];
+  for (const place of roots) {
+    const may = mayView(place.scope);
+    if (may === undefined) return undefined;
+    if (may) {
+      found.push(place);
+    } else if (place.kind !== "unit") {
+      if (!settledUnder(place.scope)) return undefined;
+      const below = places.filter((each) => each.within.at(-1) === place.scope);
+      const held = widest(places, below, mayView, settledUnder);
+      if (held === undefined) return undefined;
+      found.push(...held);
+    }
+  }
+  return found;
+};
+
+/**
+ * Where a new token starts read-only: a viewer role on the widest places its owner holds, in `org`
+ * first, else in any organisation, else on the node. Empty when they hold nothing it could read;
+ * `undefined` while the node is still being asked.
+ */
+export const startDrafts = (
+  places: ReadonlyArray<Place>,
+  org: string | null,
+  mayView: MayView,
+  settledUnder: (scope: string) => boolean,
+): ReadonlyArray<ScopeDraft> | undefined => {
+  const orgs = places.filter((place) => place.kind === "org");
+  const inOrg = orgs.filter((place) => place.org === org);
+  const here = inOrg.length === 0 ? [] : widest(places, inOrg, mayView, settledUnder);
+  if (here === undefined) return undefined;
+  const held =
+    here.length > 0
+      ? here
+      : widest(
+          places,
+          org === null ? orgs : orgs.filter((place) => place.org !== org),
+          mayView,
+          settledUnder,
+        );
+  if (held === undefined) return undefined;
+  const node = places.find((place) => place.kind === "node");
+  const onNode = held.length === 0 && node !== undefined ? mayView(node.scope) : false;
+  if (onNode === undefined) return undefined;
+  const start = onNode && node !== undefined ? [node] : held;
+  return start.map((place) => filledWith(place.scope, viewerOn(place)));
+};
 
 /** Built-in roles never change, so nothing later can stop reaching a scope that leaves one. */
 export const isBuiltInRole = (role: string) =>

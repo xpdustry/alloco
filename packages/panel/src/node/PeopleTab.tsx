@@ -1,3 +1,4 @@
+import { MissingRights } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 
@@ -389,8 +390,10 @@ interface Powers {
   readonly entrust: boolean;
 }
 
-const NEEDS_WRITE = "Requires Access write permission on the node.";
-const NEEDS_FULL = "Requires Access full permission on the node.";
+const needsAccess = (level: "write" | "full") =>
+  MissingRights.sentence([{ kind: "level", category: "access", level, scope: "node" }]);
+const NEEDS_WRITE = needsAccess("write");
+const NEEDS_FULL = needsAccess("full");
 
 const entriesOf = (
   person: Person,

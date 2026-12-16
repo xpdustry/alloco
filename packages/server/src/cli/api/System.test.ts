@@ -87,6 +87,7 @@ describe("cli/api people", () => {
           person: { id: ADA, username: "ada" },
           sessionId: null,
           tokenId: "tok_01m83gn9e8ef7bz15dxksj99sv",
+          followsOwner: false,
           node: { ...Access.BUILT_IN_ROLES[0]?.levels, node: "read", access: "none" },
         },
       }));
@@ -96,6 +97,29 @@ describe("cli/api people", () => {
         ran.out.join("\n"),
         "node:   console write, power write, data full, config full, network write, node read",
       );
+    }),
+  );
+
+  it.effect("whoami never offers to extend a token that already has its owner's account", () =>
+    Effect.gen(function* () {
+      const TOKEN = "tok_01m83gn9e8ef7bz15dxksj99sv";
+      const asking = (followsOwner: boolean) =>
+        node(() => ({
+          status: 200,
+          json: {
+            cursor: CURSOR,
+            person: { id: ADA, username: "ada" },
+            sessionId: null,
+            tokenId: TOKEN,
+            followsOwner,
+            node: { ...Access.BUILT_IN_ROLES[0]?.levels, node: "none" },
+          },
+        }));
+      const account = yield* alloco(["auth", "whoami"], asking(true));
+      assert.include(account.out.join("\n"), `via:    token ${TOKEN} (same as your account)`);
+      assert.notInclude(account.out.join("\n"), "extend-url");
+      const scoped = yield* alloco(["auth", "whoami"], asking(false));
+      assert.include(scoped.out.join("\n"), "extend-url");
     }),
   );
 });

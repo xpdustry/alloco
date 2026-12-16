@@ -23,6 +23,7 @@ const DEPLOY: Schemas["AgentToken"] = {
     { scope: `unit:${UNIT}`, category: "data", level: "read" },
     { scope: `unit:${UNIT}`, category: "config", level: "write" },
   ],
+  followsOwner: false,
   createdAt: "2026-12-01T00:00:00.000Z",
   lastUsedAt: null,
   expiresAt: null,
@@ -37,12 +38,16 @@ interface Check {
  * Opens `url` on a node holding the person's one token. The owner holds nothing of the Node
  * category, so a check that would hand one out is denied; the PATCH is answered with `patched`.
  */
-const open = async (url: string, patched: (body: unknown) => Response = () => json(DEPLOY)) => {
+const open = async (
+  url: string,
+  patched: (body: unknown) => Response = () => json(DEPLOY),
+  token: typeof DEPLOY = DEPLOY,
+) => {
   navigate(url, { replace: true });
   const sent: Array<unknown> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
-    if (path === "/v1/me/tokens") return json({ cursor: "c1", tokens: [DEPLOY] });
+    if (path === "/v1/me/tokens") return json({ cursor: "c1", tokens: [token] });
     if (path === `/v1/me/tokens/${TOKEN}` && request.method === "PATCH") {
       const body: unknown = await request.json();
       sent.push(body);
@@ -101,6 +106,25 @@ const link = (adds: ReadonlyArray<string>, reason?: string) =>
 describe("TokenPage", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("offers nothing to add to a token that follows its owner, and says what it holds", async () => {
+    const mine = { ...DEPLOY, grants: [], followsOwner: true };
+    const asked = await open(link([`data:write:${UNIT}`]), undefined, mine);
+    await until(() => expect(asked.host.textContent).toContain("already has your access"));
+    expect(asked.button(/^Add/u)).toBeUndefined();
+    await asked.unmount();
+    const card = await open(`/account/tokens/${TOKEN}`, undefined, mine);
+    await until(() => expect(card.host.textContent).toContain("Same as your account"));
+    expect(card.host.textContent).not.toContain("None");
+    expect(card.sent).toEqual([]);
+    await card.unmount();
+    // Revoked, it holds nothing at all: it no longer has the account's access either.
+    const revoked = { ...mine, revokedAt: "2026-01-01T00:00:00.000Z" };
+    const ended = await open(link([`data:write:${UNIT}`]), undefined, revoked);
+    await until(() => expect(ended.host.textContent).toContain("is no longer active"));
+    expect(ended.host.textContent).not.toContain("already has your access");
+    await ended.unmount();
   });
 
   it("sets the link's note apart as plain text and adds only the ticked permissions", async () => {
@@ -177,7 +201,9 @@ describe("TokenPage", () => {
     );
     await until(() => expect(page.button("Add 1 permission")).toBeDefined());
     await act(async () => page.button("Add 1 permission")?.click());
-    await until(() => expect(page.host.textContent).toContain("Requires Data write permission"));
+    await until(() =>
+      expect(page.host.textContent).toContain(`Missing Data write on server ${UNIT}.`),
+    );
     expect(globalThis.location.search).not.toBe("");
     await page.unmount();
   });
@@ -302,5 +328,58 @@ describe("TokenPage on a token that follows a role", () => {
     expect(page.change("None")?.getAttribute("aria-label")).toBe("None to Write");
     expect(page.change("Unknown")).toBeNull();
     await page.unmount();
+  });
+});
+
+describe("TokenPage over the places that hold the one asked", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  it("counts a level on the organisation as held on a server in it", async () => {
+    const org = "org_01kbx6z1yq8wqz3y3m2v9n4t5c";
+    const project = "prj_01kbx6z1yq8wqz3y3m2v9n4t5f";
+    const token = {
+      ...DEPLOY,
+      grants: [{ scope: `org:${org}`, category: "data", level: "write" }],
+    };
+    navigate(`/account/tokens/${TOKEN}?add=data:write:${UNIT}&add=power:write:${UNIT}`, {
+      replace: true,
+    });
+    vi.stubGlobal("fetch", async (request: Request) => {
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/me/tokens") return json({ cursor: "c1", tokens: [token] });
+      if (path === "/v1/orgs") {
+        return json({ cursor: "c1", organisations: [{ id: org, name: "xpdustry" }] });
+      }
+      if (path === `/v1/orgs/${org}/projects`) {
+        return json({
+          cursor: "c1",
+          projects: [{ id: project, organisationId: org, name: "games" }],
+        });
+      }
+      if (path === `/v1/projects/${project}/units`) {
+        return json({ cursor: "c1", units: [{ id: UNIT, projectId: project, name: "lobby" }] });
+      }
+      if (path === "/v1/checks") return answerChecks(request, () => true);
+      return json({}, 404);
+    });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
+          <MeContext value={ME}>
+            <TokenPage token={TOKEN} />
+          </MeContext>
+        </QueryClientProvider>,
+      ),
+    );
+    await until(() => expect(host.textContent).toContain("xpdustry › games › lobby"));
+    await until(() => expect(host.textContent).toContain("Already granted"));
+    expect(host.querySelectorAll('[aria-label^="None to "]')).toHaveLength(1);
+    expect(host.textContent).toContain("Add 1 permission");
+    await act(async () => root.unmount());
   });
 });

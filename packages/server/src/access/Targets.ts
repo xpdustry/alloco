@@ -118,4 +118,9 @@ export type ActionTargets = {
 };
 
 /** Internal system actions not assignable to callers. */
-export type SystemAction = "bootstrap.issue" | "bootstrap.complete" | "session.login";
+export type SystemAction =
+  | "bootstrap.issue"
+  | "bootstrap.complete"
+  | "session.login"
+  /** A token revoking itself: its only target is the token the request came with. */
+  | "token.revokeSelf";

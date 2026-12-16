@@ -646,21 +646,16 @@ describe("access/PermissionMatrix", () => {
       },
       "a place the person holds that the resetter cannot see is no missing target",
     );
+    // A new password is a way in as somebody who exists: no token gets one, whatever it holds,
+    // and no link is offered for it.
     assert.deepStrictEqual(
       resets(token(holding([NODE, only("node", "read")]), ADMIN), holding([onPaper, VIEWER])),
-      beyondToken([
-        { kind: "level", category: "access", level: "full", scope: "node" },
-        { kind: "level", category: "console", level: "read", scope: `unit:${paper}` },
-        { kind: "level", category: "data", level: "read", scope: `unit:${paper}` },
-        { kind: "level", category: "config", level: "read", scope: `unit:${paper}` },
-        { kind: "level", category: "access", level: "read", scope: `unit:${paper}` },
-      ]),
-      "within its owner's rights, a token is told everything to add, in one link",
+      PERSON_ONLY,
     );
+    assert.deepStrictEqual(resets(token(ADMIN, ADMIN), holding([onPaper, VIEWER])), PERSON_ONLY);
     assert.deepStrictEqual(
       resets(token(holding([NODE, NODE_ADMIN]), holding([inA, OWNER])), ADMIN),
-      beyondOwner([level("access", "full", NODE)]),
-      "beyond its owner, a token is told only the call's own right",
+      PERSON_ONLY,
     );
   });
 
@@ -917,9 +912,11 @@ describe("access/PermissionMatrix", () => {
       "session.revoke",
       "invite.accept",
     ] as const;
+    // And a way in as somebody who exists: refused to every token, allowed to whoever covers them.
+    const noToken = [...personOnly, "person.resetPassword"] as const;
     assert.deepStrictEqual(
-      Arr.map(personOnly, (action) => decide(agent, action, {})),
-      Arr.map(personOnly, () => PERSON_ONLY),
+      Arr.map(noToken, (action) => decide(agent, action, {})),
+      Arr.map(noToken, () => PERSON_ONLY),
     );
     assert.deepStrictEqual(
       Arr.map(personOnly, (action) => statusOf(person(holding()), action, {})),
@@ -932,7 +929,7 @@ describe("access/PermissionMatrix", () => {
           (need) => need.kind === "person",
         ),
       ),
-      Arr.filter(Access.Action.literals, (action) => Arr.contains(personOnly, action)),
+      Arr.filter(Access.Action.literals, (action) => Arr.contains(noToken, action)),
       "and nothing else",
     );
   });
@@ -1014,12 +1011,92 @@ describe("access/PermissionMatrix", () => {
       "deny",
       "no Access write where the member leaves",
     );
+    assert.deepStrictEqual(
+      decide(mover, "member.update", {
+        place: onPaper,
+        origin: onSite,
+        handed: [{ place: onPaper, levels: VIEWER }],
+      }),
+      PermissionMatrix.NO_TARGET,
+      "a membership on a server they do not see is not there for them",
+    );
 
     const inviter = person(holding([inGames, { ...OPERATOR, access: "write" }]));
     const granting = (levels: Access.Levels) =>
       decide(inviter, "member.grant", { place: onPaper, handed: [{ place: onPaper, levels }] });
     assert.strictEqual(granting(OPERATOR).status, "allow");
     assert.deepStrictEqual([granting(OWNER).status, granting(OWNER).cause], ["deny", "ceiling"]);
+  });
+
+  it("says another server uses a volume, never which one the caller cannot see", () => {
+    const volume = { place: inGames, mounters: [onPaper, onLobby] };
+    const lobbyAdmin = holding([onLobby, OWNER]);
+    assert.deepStrictEqual(decide(person(lobbyAdmin), "volume.restore", volume), {
+      status: "deny",
+      reason: "Missing rights. Another server uses this volume.",
+      missing: [level("data", "full", inGames)],
+      cause: "rights",
+    });
+    const agent = token(holding([inGames, VIEWER]), holding([inGames, OWNER]));
+    assert.deepStrictEqual(
+      decide(
+        token(holding([onLobby, VIEWER]), holding([inGames, OWNER])),
+        "volume.restore",
+        volume,
+      ),
+      {
+        status: "deny",
+        reason:
+          "The token lacks the rights for this. Its owner can add them. Another server uses this volume.",
+        missing: [level("data", "full", inGames), level("power", "write", onLobby)],
+        cause: "rights",
+        extend: undefined,
+      },
+      "nor offers to extend a token onto it",
+    );
+    assert.deepStrictEqual(
+      decide(agent, "volume.restore", volume).missing,
+      [
+        level("data", "full", inGames),
+        level("power", "write", onPaper),
+        level("power", "write", onLobby),
+      ],
+      "whoever sees the project is told every server",
+    );
+  });
+
+  it("names nothing the caller cannot see, whichever fact of any action holds it", () => {
+    const hidden = (scope: Access.Scope) => scope.includes(far) || scope.includes(orgB);
+    const subjects = [
+      person(holding([inA, OWNER])),
+      person(holding([onPaper, VIEWER])),
+      token(holding([onPaper, VIEWER]), holding([inA, OWNER])),
+      token(holding([inA, OWNER]), holding([inA, OWNER])),
+    ];
+    const facts: ReadonlyArray<PermissionMatrix.Facts> = [
+      { place: onPaper, origin: onFar },
+      { place: inGames, mounters: [onPaper, onFar] },
+      { place: onPaper, handed: [{ place: onFar, levels: OWNER }] },
+      { place: onPaper, letIn: [{ place: inB, levels: OWNER }] },
+      { place: onPaper, alsoPlaces: [onFar] },
+      { place: onPaper, altPlace: onFar },
+      { place: onFar, altPlace: onPaper },
+    ];
+    const named = Arr.flatMap(Access.Action.literals, (action) =>
+      Arr.flatMap(subjects, (subject) =>
+        facts.flatMap((fact, index) => {
+          const decision = decide(subject, action, fact);
+          const scopes = [
+            ...Arr.flatMap(decision.missing, (right) =>
+              right.kind === "person" ? [] : [right.scope],
+            ),
+            ...Arr.map(decision.extend ?? [], (grant) => grant.scope),
+          ];
+          return Arr.filter(scopes, hidden).length > 0 ? [`${action}, facts ${index}`] : [];
+        }),
+      ),
+    );
+    assert.deepStrictEqual(named, []);
   });
 
   it("keeps custom workloads to Configuration full, and recipe servers to write", () => {

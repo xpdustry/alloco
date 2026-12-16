@@ -157,7 +157,7 @@ const peopleResetPassword = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Reset a user's password and revoke all active sessions (Access full on the node)",
+    "Reset a user's password and revoke all active sessions (Access full on the node, signed in as a person: never with a token)",
   ),
 );
 

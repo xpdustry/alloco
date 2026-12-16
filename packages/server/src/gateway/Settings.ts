@@ -10,9 +10,14 @@ import { canonical } from "./Config.ts";
 
 const Cloudflare = Schema.Struct({ ranges: Schema.Array(Schema.String), fetchedAt: Schema.Int });
 
+/** An address the panel left, and until when a browser may still send it a session. */
+const FormerPanel = Schema.Struct({ hostname: Schema.String, until: Schema.Int });
+
 export interface Settings {
   /** Reserved panel hostname; tenants cannot claim it. */
   readonly panelHostname: string | null;
+  /** Reserved as well, until the sessions signed in there have expired. */
+  readonly formerPanels: ReadonlyArray<typeof FormerPanel.Type>;
   /** Cloudflare integration issuing the panel's certificate over DNS-01; `null` for HTTP-01. */
   readonly panelDnsIntegrationId: Ids.IntegrationId | null;
   /** Refuses panel requests from outside Cloudflare's edge. */
@@ -24,6 +29,7 @@ export interface Settings {
 /** Fields are optional on disk because other zones share `settings_json` and older rows predate some keys. */
 const Stored = Schema.Struct({
   panelHostname: Schema.String.pipe(Schema.NullOr, Schema.optionalKey),
+  formerPanels: Schema.Array(FormerPanel).pipe(Schema.optionalKey),
   panelDnsIntegrationId: Ids.IntegrationId.pipe(Schema.NullOr, Schema.optionalKey),
   panelOriginLock: Schema.Boolean.pipe(Schema.optionalKey),
   cloudflare: Cloudflare.pipe(Schema.NullOr, Schema.optionalKey),
@@ -31,6 +37,7 @@ const Stored = Schema.Struct({
 
 const EMPTY: Settings = {
   panelHostname: null,
+  formerPanels: [],
   panelDnsIntegrationId: null,
   panelOriginLock: false,
   cloudflare: null,

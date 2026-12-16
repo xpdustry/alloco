@@ -1,4 +1,4 @@
-import { Bytes } from "@alloco/contract/pure";
+import { Bytes, MissingRights } from "@alloco/contract/pure";
 
 import type { components, operations } from "./schema.d.ts";
 import { isObject, typeOf } from "./wire.ts";
@@ -22,7 +22,6 @@ interface BoundaryProblem {
   readonly detail?: string;
 }
 
-type MissingRight = Schemas["MissingRight"];
 type Capacity = Schemas["Capacity"];
 
 const textOf = (value: unknown): string | undefined =>
@@ -70,7 +69,7 @@ export class ProblemError extends Error {
   readonly title: string;
   readonly detail: string | null;
   readonly code: string | null;
-  readonly missing: ReadonlyArray<MissingRight>;
+  readonly missing: ReadonlyArray<Schemas["MissingRight"]>;
   readonly capacity: ReadonlyArray<Capacity>;
   readonly reference: string | null;
 
@@ -90,38 +89,6 @@ export class ProblemError extends Error {
     this.reference = reference;
   }
 }
-
-const CATEGORY: Readonly<Record<Schemas["Category"], string>> = {
-  console: "Console",
-  power: "Power",
-  data: "Data",
-  config: "Configuration",
-  network: "Network",
-  access: "Access",
-  node: "Node",
-};
-
-const PLACES = new Map([
-  ["org", "the organisation"],
-  ["project", "the project"],
-  ["unit", "the server"],
-]);
-
-const placeOf = (scope: string): string =>
-  scope === "node" ? "the node" : (PLACES.get(scope.slice(0, scope.indexOf(":"))) ?? scope);
-
-type RightOf = { readonly [R in MissingRight as R["kind"]]: R };
-
-const MISSING: { readonly [K in keyof RightOf]: (right: RightOf[K]) => string } = {
-  level: (right) =>
-    `Requires ${CATEGORY[right.category]} ${right.level} permission on ${placeOf(right.scope)}.`,
-  membership: (right) => `Requires membership in ${placeOf(right.scope)}.`,
-  person: () => "Only user accounts can do this, not agent tokens.",
-};
-
-const missingText = <K extends keyof RightOf>(kind: K, right: RightOf[K]) => MISSING[kind](right);
-
-export const describeMissing = (right: MissingRight): string => missingText(right.kind, right);
 
 const amountOf = (capacity: Capacity, value: number) =>
   capacity.resource === "cpu"
@@ -229,6 +196,7 @@ const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   invalid_limits: "Resource limits are out of range.",
   invalid_recipe: "This recipe is not valid.",
   invalid_share: "Invalid share target or receiving organisation.",
+  invalid_token_grants: "This token follows your account: it has no grants to change.",
   invalid_unit: "Invalid server settings.",
   invalid_variable_edit: "One or more variable changes are invalid.",
   invalid_volume: "This volume cannot be used here.",
@@ -286,12 +254,11 @@ const DESCRIBERS: { readonly [K in keyof ProblemOf]: (problem: ProblemOf[K]) => 
     plain("Another operation is in progress. Try again once it finishes."),
   // A refusal no right would lift (an organisation that only runs recipes) says why in `detail`.
   "https://alloco.dev/problems/forbidden": (problem) =>
-    problem.missing.length === 0 && problem.detail !== undefined
-      ? plain(problem.detail)
-      : plain(
-          "You don't have permission to perform this action.",
-          problem.missing.map(describeMissing),
-        ),
+    problem.missing.length === 0
+      ? plain(problem.detail ?? "You don't have permission to perform this action.")
+      : plain("You don't have permission to perform this action.", [
+          MissingRights.sentence(problem.missing),
+        ]),
   "https://alloco.dev/problems/not-found": () =>
     plain("This resource was not found, or you don't have access to it."),
   "https://alloco.dev/problems/unauthenticated": () =>

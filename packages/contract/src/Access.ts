@@ -479,6 +479,10 @@ export const AgentToken = Schema.Struct({
   name: Name,
   ownerId: Ids.PersonId,
   grants: Schema.Array(TokenGrant),
+  followsOwner: Schema.Boolean.annotate({
+    description:
+      "The token holds no grants of its own: it may do whatever its owner may do now, until it expires.",
+  }),
   createdAt: Schema.DateTimeUtcFromString,
   lastUsedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
   expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -598,6 +602,10 @@ export const Me = Schema.Struct({
   person: PersonSummary,
   sessionId: Schema.NullOr(Ids.SessionId),
   tokenId: Schema.NullOr(Ids.TokenId),
+  followsOwner: Schema.Boolean.annotate({
+    description:
+      "True for a token that does whatever its owner may: nothing to extend. False for a session or a token with grants of its own.",
+  }),
   node: Levels.annotate({
     description:
       "What the credential holds on the `node` scope, and so everywhere: a token's within its owner's.",
@@ -719,15 +727,28 @@ export const InviteSignUp = Schema.Struct({
 export const TokenMint = Schema.Struct({
   name: Name,
   grants: Schema.Array(TokenGrant),
-  expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
-    description: "When the token stops working, in the future; null for never. Always given.",
+  followsOwner: Schema.optionalKey(Schema.Boolean).annotate({
+    description:
+      "When true, the token may do whatever its owner may do at the time, read live, with `grants` empty. It needs an expiry date. Only set at mint.",
   }),
-}).annotate({ identifier: "TokenMint" });
+  expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
+    description:
+      "When the token stops working, in the future; null for never, except for a token that follows its owner. Always given.",
+  }),
+})
+  .check(
+    Schema.makeFilter((mint) =>
+      mint.followsOwner === true && mint.grants.length > 0
+        ? { path: ["grants"], issue: "a token that follows its owner holds no grants of its own" }
+        : undefined,
+    ),
+  )
+  .annotate({ identifier: "TokenMint" });
 export type TokenMint = typeof TokenMint.Type;
 
 export const TokenUpdate = Schema.Struct({
   name: Schema.optionalKey(Name),
-  grants: Schema.optionalKey(TokenMint.fields.grants),
+  grants: Schema.optionalKey(Schema.Array(TokenGrant)),
 })
   .check(
     Schema.makeFilter((update) =>
@@ -739,7 +760,7 @@ export const TokenUpdate = Schema.Struct({
   .annotate({
     identifier: "TokenUpdate",
     description:
-      "Renames a live token or replaces all its grants; new grants never exceed what its owner holds.",
+      "Renames a live token or replaces all its grants; new grants never exceed what its owner holds. A token that follows its owner can only be renamed.",
   });
 export type TokenUpdate = typeof TokenUpdate.Type;
 

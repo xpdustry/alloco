@@ -221,7 +221,7 @@ describe("cli/api payloads", () => {
       }));
       const ran = yield* alloco(["variable", "reveal", "--unit", UNIT, "RCON_PASSWORD"], fake);
       assert.strictEqual(ran.code, EXIT.denied);
-      assert.include(ran.err.join("\n"), "missing: a signed-in user (not an agent token)");
+      assert.include(ran.err.join("\n"), "missing: a person signed in, not a token");
       assert.deepStrictEqual(ran.out, []);
     }),
   );

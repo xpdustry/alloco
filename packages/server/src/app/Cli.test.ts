@@ -349,7 +349,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           assert.include(read.out, "name:     paper");
 
           const refused = yield* expect(3, ["unit", "restart", paper], asToken);
-          assert.include(refused.err, `  missing: power write on unit:${paper}`);
+          assert.include(refused.err, `  missing: Power write on server ${paper}`);
           assert.include(refused.err, "  the token's owner can add it at:");
           assert.deepStrictEqual(extensionOf(linkIn(refused.err), token.id), [
             `power:write:${paper}`,
@@ -405,7 +405,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             ],
             asToken,
           );
-          assert.include(mints.err, "missing: a signed-in user (not an agent token)");
+          assert.include(mints.err, "missing: a person signed in, not a token");
           yield* expect(0, ["token", "revoke", token.id], env);
           const revoked = yield* expect(3, ["unit", "get", paper], asToken);
           assert.match(revoked.err, /\(401\)/u);
@@ -421,7 +421,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             const tenant = yield* viewerToken(env, project);
             const asTenant = { ...env, ALLOCO_TOKEN: tenant.secret };
             const refused = yield* expect(3, ["health", "node"], asTenant);
-            assert.include(refused.err, "missing: node read on the node");
+            assert.include(refused.err, "missing: Node read on the node");
             assert.include(refused.err, "alloco health status");
             assert.deepStrictEqual(extensionOf(linkIn(refused.err), tenant.token.id), [
               "node:read",
@@ -455,7 +455,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
               ],
               asReader,
             );
-            assert.include(org.err, "missing: node write on the node");
+            assert.include(org.err, "missing: Node write on the node");
           }).pipe(Effect.scoped),
       );
 
@@ -562,7 +562,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* expect(3, ["auth", "whoami"], asBob);
           yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
           const notAdmin = yield* expect(3, ["people", "list"], asBob);
-          assert.include(notAdmin.err, "missing: access read on the node");
+          assert.include(notAdmin.err, "missing: Access read on the node");
         }).pipe(Effect.scoped),
       );
 

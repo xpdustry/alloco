@@ -296,7 +296,14 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "access.role.updated": (d) => access(`Changed role ${role(d)}`),
   "access.role.deleted": (d) => access(`Deleted role ${role(d)}`),
   "access.token.created": (d) =>
-    access(`Created ${token(d)}`, d["expires"] === "never" ? "Never expires" : null),
+    access(
+      `Created ${token(d)}`,
+      d["grants"] === "owner"
+        ? "Same as its owner’s account"
+        : d["expires"] === "never"
+          ? "Never expires"
+          : null,
+    ),
   "access.token.updated": (d) =>
     access(d["grantsChanged"] === true ? `Changed grants for ${token(d)}` : `Renamed ${token(d)}`),
   "access.token.revoked": (d) => access(`Revoked ${token(d)}`),

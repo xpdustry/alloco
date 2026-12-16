@@ -219,7 +219,8 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
       },
     }),
   },
-  "auth.logout": MINE,
+  // Ends the credential it comes with: a session, or a token revoking itself.
+  "auth.logout": OWN,
   "auth.me": OWN,
   "auth.listSessions": OWN,
   "auth.revokeSession": { refused: [PERSONAL.refused, HUMAN] },

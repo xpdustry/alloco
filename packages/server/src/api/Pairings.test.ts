@@ -37,6 +37,8 @@ const decide = (
   caller: { readonly cookie?: string; readonly bearer?: string },
 ) => send(`/v1/me/pairings/${how}`, { method: "POST", json, ...caller });
 
+const LATER = "2099-01-01T00:00:00.000Z";
+
 const viewer = (scope: Access.Scope) => ({
   expiresAt: null,
   name: "agent",
@@ -112,6 +114,12 @@ layer(TestStore.platform, { buildPerTest: true })("pairing routes", (it) => {
       yield* answersProblem(decide(send, "approve", { code, token: owner }, { cookie: bob }), 403);
       const hidden = viewer(Access.orgScope(other.org.id));
       yield* answersProblem(decide(send, "approve", { code, token: hidden }, { cookie: bob }), 404);
+      // A paired CLI never holds its owner's whole account, whoever approves it.
+      const account = { name: "account", grants: [], followsOwner: true, expiresAt: LATER };
+      yield* answersProblem(
+        decide(send, "approve", { code, token: account }, { cookie: admin }),
+        400,
+      );
       assert.deepStrictEqual((yield* claim(send, pollKey)).json, { status: "pending" });
       yield* answers(decide(send, "approve", { code, token: beyond }, { cookie: bob }), 201);
     }),

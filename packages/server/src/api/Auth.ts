@@ -32,6 +32,8 @@ import { Pairings } from "#system/Pairings.ts";
 import { call, snapshot } from "./Callers.ts";
 import { type Known, problems, problemsThrottled } from "./ProblemMap.ts";
 
+const MeRow = Schema.Struct({ ...Users.PersonRow.fields, follows_owner: Schema.Literals([0, 1]) });
+
 const isTooManyRequests = Schema.is(Errors.TooManyRequests);
 
 const LOOPBACK_PEERS = new Set(["127.0.0.1", "::1", "::ffff:127.0.0.1"]);
@@ -182,12 +184,8 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
         .handle("logout", () =>
           Effect.gen(function* () {
             const principal = yield* CurrentPrincipal;
-            if (principal.kind !== "session") {
-              return yield* Errors.Forbidden.make({
-                detail: "Tokens cannot sign out. Revoke the token instead.",
-                missing: [{ kind: "person" }],
-              });
-            }
+            // A token signs out by revoking itself, and nothing else of its owner's.
+            if (principal.kind === "token") return yield* problems(tokens.revokeSelf(principal.id));
             yield* problems(authenticator.logout(principal.id));
             const cookie = yield* cookieNow;
             yield* HttpEffect.appendPreResponseHandler((_request, response) =>
@@ -202,14 +200,20 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               authorizer.read(principal, (viewer) =>
                 SqlClient.SqlClient.use((sql) =>
                   sql`
-                  SELECT id AS person_id, username FROM person
-                  WHERE id = ${viewer.actor.personId}
+                  SELECT p.id AS person_id, p.username, coalesce(t.follows_owner, 0) AS follows_owner
+                  FROM person p
+                  LEFT JOIN token t ON t.id = ${principal.kind === "token" ? principal.id : null}
+                  WHERE p.id = ${viewer.actor.personId}
                 `.pipe(
-                    Rows.all(Users.PersonRow),
+                    Rows.all(MeRow),
                     Effect.flatMap(
                       Rows.firstOr(() => NotFound.make({ resource: viewer.actor.personId })),
                     ),
-                    Effect.map((row) => ({ person: Users.summaryOf(row), node: viewer.node })),
+                    Effect.map((row) => ({
+                      person: Users.summaryOf(row),
+                      node: viewer.node,
+                      followsOwner: row.follows_owner === 1,
+                    })),
                   ),
                 ),
               ),
@@ -219,6 +223,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               person: seen.value.person,
               sessionId: principal.kind === "session" ? principal.id : null,
               tokenId: principal.kind === "token" ? principal.id : null,
+              followsOwner: seen.value.followsOwner,
               node: seen.value.node,
             };
             return me;

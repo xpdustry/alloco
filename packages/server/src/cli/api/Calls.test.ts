@@ -63,10 +63,10 @@ describe("cli/api/Calls", () => {
       assert.deepStrictEqual(forbidden.out, []);
       assert.deepStrictEqual(forbidden.err, [
         "error: Permission denied (403)",
-        `  missing: power write on unit:${UNIT}`,
-        "  missing: node full on the node",
+        `  missing: Power write on server ${UNIT}`,
+        "  missing: Node full on the node",
         "  missing: membership in the node",
-        "  missing: a signed-in user (not an agent token)",
+        "  missing: a person signed in, not a token",
       ]);
       const busy = yield* refused(Errors.Busy.make({ locks: ["unit:unt_x", "vol:vol_y"] }));
       assert.strictEqual(busy.code, EXIT.conflict);
@@ -100,7 +100,7 @@ describe("cli/api/Calls", () => {
       assert.strictEqual(human.code, EXIT.denied);
       assert.deepStrictEqual(human.err, [
         "error: Permission denied (403)",
-        `  missing: power write on unit:${UNIT}`,
+        `  missing: Power write on server ${UNIT}`,
         "  the token's owner can add it at:",
         extendUrl,
       ]);

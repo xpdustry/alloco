@@ -98,7 +98,14 @@ const open = async ({
   orgs = [{ id: ORG, name: "xpdustry" }],
   orgsHeld,
   unitsHeld,
+  plain = false,
+  holds,
+  checksFail = false,
 }: {
+  /** The only places the person may give anything on; everywhere they see, when left out. */
+  readonly holds?: ReadonlyArray<string>;
+  /** The node fails to answer what the person may give. */
+  readonly checksFail?: boolean;
   readonly refuse?: boolean;
   readonly org?: string | null;
   /** The organisations the person is in. */
@@ -110,6 +117,8 @@ const open = async ({
   readonly node?: Schemas["Me"]["node"];
   readonly orgRoles?: ReadonlyArray<Schemas["Role"]>;
   readonly nodeRoles?: ReadonlyArray<Schemas["Role"]>;
+  /** Left as it opens, read-only, instead of choosing by hand. */
+  readonly plain?: boolean;
 } = {}) => {
   const minted: Array<Record<string, unknown>> = [];
   const onNode = node.node !== "none";
@@ -139,10 +148,14 @@ const open = async ({
       return json({ token: {}, secret: "alloco_secret" });
     }
     if (path === "/v1/checks") {
+      if (checksFail) return json({ title: "Internal error", status: 500 }, 500);
       const body: { readonly checks: ReadonlyArray<Check> } = await request.json();
       return json({
         cursor: "c1",
         decisions: body.checks.map((check) =>
+          check.targets.grants?.some(
+            (grant) => holds !== undefined && !holds.includes(grant.scope ?? ""),
+          ) === true ||
           check.targets.grants
             ?.flatMap((grant) => levelsIn(grant, [...orgRoles, ...nodeRoles]))
             .some(
@@ -169,10 +182,6 @@ const open = async ({
       </QueryClientProvider>,
     ),
   );
-  // The form opens once the organisations are in.
-  if (orgsHeld === undefined) {
-    await until(() => expect(document.body.querySelector("input")).not.toBeNull());
-  }
   const button = (name: string) =>
     [...document.body.querySelectorAll("button")].find((each) => each.textContent?.trim() === name);
   const pills = (group: string) => [
@@ -180,6 +189,11 @@ const open = async ({
   ];
   const pill = (group: string, name: string) =>
     pills(group).find((each) => each.textContent?.trim() === name);
+  // The form opens once the organisations are in, read-only; most tests choose by hand.
+  if (orgsHeld === undefined) {
+    await until(() => expect(document.body.querySelector("input")).not.toBeNull());
+    if (!plain) await act(async () => pill("Access", "Choose")?.click());
+  }
   const pressed = (group: string) =>
     pills(group)
       .filter((each) => each.getAttribute("aria-pressed") === "true")
@@ -373,6 +387,11 @@ describe("New token", () => {
         "Node Operator",
         "Node Viewer",
         "Watcher",
+        // The organisations' built-in roles, held on the node in every organisation.
+        "Owner",
+        "Host",
+        "Operator",
+        "Viewer",
       ]),
     );
     const nodeAdmin = nodeOptions.find((each) => each.textContent?.trim() === "Node Admin");
@@ -437,6 +456,90 @@ describe("New token", () => {
     await act(async () => dialog.root.unmount());
   });
 
+  it("starts read-only, and mints Viewer where it starts unless another choice is made", async () => {
+    const dialog = await open({ plain: true });
+    expect(dialog.pressed("Access")).toEqual(["Read-only, for agents"]);
+    expect(document.body.textContent).toContain(
+      "Viewer on xpdustry: it can look, and change nothing.",
+    );
+    expect(document.body.querySelector('[aria-label="Add scope"]')).toBeNull();
+    await dialog.named("agent");
+    const minted = await dialog.create();
+    expect(minted).toMatchObject({
+      name: "agent",
+      grants: [{ scope: `org:${ORG}`, roleId: BuiltInRoles.VIEWER_ROLE_ID }],
+    });
+    expect(Object.keys(minted ?? {})).not.toContain("followsOwner");
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("starts someone in one project on that project, and names it", async () => {
+    const dialog = await open({ plain: true, holds: [`project:${PROJECT}`] });
+    expect(document.body.textContent).toContain(
+      "Viewer on xpdustry › games: it can look, and change nothing.",
+    );
+    await dialog.named("agent");
+    const minted = await dialog.create();
+    expect(minted?.["grants"]).toEqual([
+      { scope: `project:${PROJECT}`, roleId: BuiltInRoles.VIEWER_ROLE_ID },
+    ]);
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("says when there is nothing to read, and leads on to choosing", async () => {
+    const dialog = await open({ plain: true, holds: [] });
+    expect(dialog.pressed("Access")).toEqual(["Read-only, for agents"]);
+    expect(document.body.textContent).toContain(
+      "Viewer needs more than you hold anywhere, so choose what it may read.",
+    );
+    await act(async () => dialog.button("Choose what it may do")?.click());
+    expect(dialog.pressed("Access")).toEqual(["Choose"]);
+    expect(document.body.querySelector('[aria-label="Add scope"]')).not.toBeNull();
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("says it could not check, not that too little is held, when the node fails to answer", async () => {
+    const dialog = await open({ plain: true, checksFail: true });
+    expect(document.body.textContent).toContain("alloco could not check what you may give.");
+    expect(document.body.textContent).not.toContain("Viewer needs more than you hold");
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("mints a token the same as the account, saying what it means, never without a date", async () => {
+    const dialog = await open({ plain: true });
+    await act(async () => dialog.pill("Expires", "Never")?.click());
+    expect(dialog.pressed("Expires")).toEqual(["Never"]);
+    await act(async () => dialog.pill("Access", "Same as my account")?.click());
+    // Never is off: the date it had becomes the default one.
+    expect(dialog.pressed("Expires")).toEqual(["30d"]);
+    expect(dialog.pill("Expires", "Never")?.disabled).toBe(true);
+    const notice = document.body.querySelector('[role="note"]');
+    const date = notice?.querySelector("time");
+    // A date, never "until in 30 days"; and what it leaves behind is said too.
+    expect(date?.textContent).toMatch(/^\d{1,2} \w+ \d{4}$/u);
+    expect(notice?.textContent).toBe(
+      `Whoever holds this token can do nearly everything you can until ${date?.textContent}. People it invites, and access it gives, stay after that.`,
+    );
+    expect(document.body.querySelector('[aria-label="Add scope"]')).toBeNull();
+    await dialog.named("laptop");
+    await until(() => expect(dialog.status()).toBe("Same as your account, until it expires."));
+    const minted = await dialog.create();
+    expect(minted).toMatchObject({ name: "laptop", grants: [], followsOwner: true });
+    expect(minted?.["expiresAt"]).toEqual(expect.any(String));
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("goes back to Viewer where it started when Read-only is picked again", async () => {
+    const dialog = await open();
+    await until(() => expect(dialog.cell("Data", "Write")?.disabled).toBe(false));
+    await act(async () => dialog.cell("Data", "Write")?.click());
+    expect(dialog.roleLabel()).toBe("Viewer + Data write");
+    await act(async () => dialog.pill("Access", "Read-only, for agents")?.click());
+    await act(async () => dialog.pill("Access", "Choose")?.click());
+    expect(dialog.roleLabel()).toBe("Viewer");
+    await act(async () => dialog.root.unmount());
+  });
+
   it("says why it cannot be created yet", async () => {
     const dialog = await open();
     expect(dialog.status()).toBe("Name the token.");
@@ -454,7 +557,9 @@ describe("New token", () => {
     const dialog = await open({ org, node: NODE_VIEWER, orgsHeld: orgs.promise });
     expect(document.body.textContent).toContain("Loading permissions…");
     await act(async () => orgs.resolve());
-    await until(() => expect(dialog.roleLabel()).toBe("Viewer"));
+    // It opens read-only, on Viewer of the organisation it starts in.
+    await until(() => expect(document.body.textContent).toContain("Viewer on xpdustry"));
+    expect(dialog.pressed("Access")).toEqual(["Read-only, for agents"]);
     await act(async () => dialog.root.unmount());
   });
 
@@ -645,6 +750,12 @@ describe("Edit token", () => {
       return patched[0];
     };
     const note = () => document.body.querySelector('[role="note"]')?.textContent ?? null;
+    /** No level of `category` is shown as held, and the row says why. */
+    const unknown = (category: string) => {
+      const row = document.body.querySelector(`[role=radiogroup][aria-label="${category}"]`);
+      const held = row?.querySelectorAll('[role=radio][aria-checked="true"]').length;
+      return held === 0 && row?.getAttribute("aria-description")?.startsWith("Unknown") === true;
+    };
     const dialog = {
       root,
       patched,
@@ -653,6 +764,7 @@ describe("Edit token", () => {
       roleLabel,
       pickRole,
       cell,
+      unknown,
       scope,
       set,
       save,
@@ -686,6 +798,7 @@ describe("Edit token", () => {
     name: "deploy-bot",
     ownerId: ME.person.id,
     grants,
+    followsOwner: false,
     createdAt: "2026-12-01T00:00:00.000Z",
     lastUsedAt: null,
     expiresAt: null,
@@ -830,6 +943,7 @@ describe("Edit token", () => {
       name: "deploy-bot",
       ownerId: ME.person.id,
       grants: [{ scope: `org:${ORG}`, roleId: CUSTOM_ROLE }],
+      followsOwner: false,
       createdAt: "2026-12-01T00:00:00.000Z",
       lastUsedAt: null,
       expiresAt: null,
@@ -857,6 +971,7 @@ describe("Edit token", () => {
       name: "opaque-bot",
       ownerId: ME.person.id,
       grants: [{ scope: `org:${ORG}`, roleId: CUSTOM_ROLE }],
+      followsOwner: false,
       createdAt: "2026-12-01T00:00:00.000Z",
       lastUsedAt: null,
       expiresAt: null,
@@ -878,6 +993,7 @@ describe("Edit token", () => {
       name: "old-name",
       ownerId: ME.person.id,
       grants: [OPERATOR, { scope: `org:${ORG}`, category: "config", level: "full" }],
+      followsOwner: false,
       createdAt: "2026-12-01T00:00:00.000Z",
       lastUsedAt: null,
       expiresAt: null,
@@ -915,7 +1031,8 @@ describe("Edit token", () => {
         "Custom role can no longer be read here. The token keeps it, and levels set here add to it.",
       ),
     );
-    expect(dialog.cell("Config", "None")?.getAttribute("aria-checked")).toBe("true");
+    // Not None: what the role gives is not known, so no level is shown as held.
+    expect(dialog.unknown("Config")).toBe(true);
     // A scope on a role it cannot read is not empty.
     const reach = document.body.querySelector(
       '[aria-label="Scopes on this token"] button span + span',
@@ -949,7 +1066,7 @@ describe("Edit token", () => {
         "Custom role can no longer be read here. The token keeps it, and levels set here add to it.",
       ),
     );
-    expect(dialog.cell("Power", "None")?.getAttribute("aria-checked")).toBe("true");
+    expect(dialog.unknown("Power")).toBe(true);
     await act(async () => dialog.root.unmount());
   });
 

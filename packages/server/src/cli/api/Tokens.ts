@@ -25,15 +25,22 @@ const grantText = (grant: Access.TokenGrant) =>
     ? `${grant.scope}=${Args.roleName(grant.roleId)}`
     : TokenExtension.formatAddition(grant);
 
-const grantsText = (grants: ReadonlyArray<Access.TokenGrant>) =>
-  Arr.join(Arr.map(grants, grantText), ", ");
+/** What a token may do, as lists say it: its grants, or everything its owner may do. */
+const grantsText = (token: Access.AgentToken) =>
+  token.followsOwner ? "same as your account" : Arr.join(Arr.map(token.grants, grantText), ", ");
 
 const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
-  `minted ${created.token.id} (${created.token.name}): ${grantsText(created.token.grants)}`,
+  `minted ${created.token.id} (${created.token.name}): ${grantsText(created.token)}`,
   created.token.expiresAt === null
     ? "Never expires. Revoke this token when you stop using it."
     : `expires ${Render.when(created.token.expiresAt)}`,
-  ...(created.token.grants.some(
+  ...(created.token.followsOwner
+    ? [
+        "Whoever holds it can do nearly everything you can until then. People it invites, and access it gives, stay after that.",
+      ]
+    : []),
+  ...(created.token.followsOwner ||
+  created.token.grants.some(
     (grant) =>
       grant.scope === Access.NODE_SCOPE &&
       ("roleId" in grant
@@ -48,7 +55,7 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
 ]);
 
 const showToken = Render.answer(Access.AgentToken, (token) => [
-  `${token.id} (${token.name}): ${grantsText(token.grants)}`,
+  `${token.id} (${token.name}): ${grantsText(token)}`,
 ]);
 
 const showTokens = Render.answer(Access.TokenList, (list) =>
@@ -57,7 +64,7 @@ const showTokens = Render.answer(Access.TokenList, (list) =>
     Arr.map(list.tokens, (token) => [
       token.id,
       token.name,
-      grantsText(token.grants),
+      grantsText(token),
       Render.when(token.lastUsedAt),
       Render.when(token.expiresAt),
       Render.when(token.revokedAt),
@@ -135,7 +142,13 @@ const tokensMint = Command.make(
   "mint",
   {
     name: Args.name("Token label"),
-    grants: grantsFlag(1, "What the token may do, within what you hold"),
+    grants: grantsFlag(0, "What the token may do, within what you hold (this or --as-me)"),
+    asMe: Flag.Boolean("as-me").pipe(
+      Flag.withDescription(
+        "Let the token do whatever you can, as your rights stand when it is used, until --expires-at",
+      ),
+      Flag.withDefault(false),
+    ),
     expiresAt: Flag.String("expires-at").pipe(
       Flag.withMetavar("WHEN"),
       Flag.withDescription(
@@ -153,8 +166,17 @@ const tokensMint = Command.make(
       Flag.withDefault(false),
     ),
   },
-  ({ name, grants, expiresAt, never, store }) =>
+  ({ name, grants, asMe, expiresAt, never, store }) =>
     Effect.gen(function* () {
+      if (asMe && grants.length > 0) return yield* usage("choose either --as-me or --grant");
+      if (asMe && Option.isNone(expiresAt)) {
+        return yield* usage(
+          "a token --as-me can do nearly everything you can, so it needs --expires-at (a date, or days such as 30d), never --never",
+        );
+      }
+      if (!asMe && grants.length === 0) {
+        return yield* usage("say what the token may do: --grant (repeatable), or --as-me");
+      }
       if (never && Option.isSome(expiresAt))
         return yield* usage("choose either --never or --expires-at");
       if (!never && Option.isNone(expiresAt)) {
@@ -166,7 +188,9 @@ const tokensMint = Command.make(
       const expiry = Option.isSome(expiresAt) ? expiresAt.value(now) : null;
       const connection = yield* Credentials.resolve;
       const created = yield* Calls.send((api) =>
-        api.access.mintToken({ payload: { name, grants, expiresAt: expiry } }),
+        api.access.mintToken({
+          payload: { name, grants, expiresAt: expiry, ...(asMe ? { followsOwner: true } : {}) },
+        }),
       );
       if (store) {
         yield* Credentials.write({

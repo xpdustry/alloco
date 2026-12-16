@@ -14,6 +14,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
+import { SESSION_TTL_MS } from "#access/Authenticator.ts";
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type * as Policy from "#access/Policy.ts";
@@ -610,10 +611,21 @@ const refuseReserved = Effect.fn("Domains.refuseReserved")(function* (
   const { settings } = yield* GatewaySettings.read;
   const reserved =
     settings.panelHostname === null ? configured : [settings.panelHostname, ...configured];
-  const covered = Arr.some(reserved, (panel) =>
-    wildcard ? coversOne(hostname, panel) : hostname === panel,
+  const covers = (panel: string) => (wildcard ? coversOne(hostname, panel) : hostname === panel);
+  if (Arr.some(reserved, covers)) {
+    return yield* invalid(hostname, "This hostname is reserved for the alloco panel.");
+  }
+  const now = yield* Clock.currentTimeMillis;
+  const left = settings.formerPanels.find(
+    (former) => former.until > now && covers(former.hostname),
   );
-  if (covered) return yield* invalid(hostname, "This hostname is reserved for the alloco panel.");
+  if (left !== undefined) {
+    const day = DateTime.formatIsoDateUtc(DateTime.makeUnsafe(left.until));
+    return yield* invalid(
+      hostname,
+      `The alloco panel was at ${left.hostname}, and browsers may still send their session there. It can be claimed after ${day}.`,
+    );
+  }
 });
 
 /** Validates a panel hostname, rejecting overlaps that hold their hostname and deleting the claims that only wait. */
@@ -643,6 +655,21 @@ const panelHostnameOf = Effect.fn("Domains.panelHostnameOf")(function* (input: s
   }
   return { hostname, dropped: claimed };
 });
+
+/**
+ * The addresses to keep from being claimed once the panel answers at `hostname`: whoever serves one
+ * receives the session cookie of each browser that signed in there and still opens it.
+ */
+const formerPanelsOf = (
+  { panelHostname, formerPanels }: GatewaySettings.Settings,
+  hostname: string | null,
+  now: number,
+) => [
+  ...formerPanels.filter((former) => former.until > now && former.hostname !== hostname),
+  ...(panelHostname === null || panelHostname === hostname
+    ? []
+    : [{ hostname: panelHostname, until: now + SESSION_TTL_MS }]),
+];
 
 /**
  * Finds other projects' claims colliding with `hostname` (same name or overlapping wildcard zone):
@@ -2064,6 +2091,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
           {
             ...settings,
             panelHostname: hostname,
+            formerPanels: formerPanelsOf(settings, hostname, now),
             panelDnsIntegrationId: integration,
             panelOriginLock: hostname !== null && (input.originLock ?? settings.panelOriginLock),
           },

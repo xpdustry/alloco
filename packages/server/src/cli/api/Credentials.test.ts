@@ -272,3 +272,79 @@ describe("cli/api/Credentials", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });
+
+describe("cli/api auth logout", () => {
+  const signedOut = Effect.fn("signedOut")(function* (
+    kind: "session" | "token",
+    answer: { readonly status: number; readonly json?: unknown },
+  ) {
+    const { fs, env } = yield* withStore();
+    const at = yield* Credentials.write({
+      server: STORED,
+      credential: { kind, secret: "stored-secret" },
+    }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+    const fake = node(({ method, path }) =>
+      method === "POST" && path === "/v1/auth/logout" ? answer : undefined,
+    );
+    const printed = capturing();
+    const exit = yield* run(Commands.root([]), ["auth", "logout"]).pipe(
+      Effect.provideService(Console.Console, printed.console),
+      // A token given for this run is not the stored login: logout leaves it alone.
+      Effect.provide([
+        ConfigProvider.layer(ConfigProvider.fromEnvRecord({ ...env, ALLOCO_TOKEN: "other" })),
+        fake.layer,
+      ]),
+      Effect.exit,
+    );
+    return {
+      code: exitCode(exit),
+      sent: fake.sent.map(({ method, path }) => `${method} ${path}`),
+      bearer: fake.headers.map((sent) => sent["authorization"] ?? sent["cookie"]),
+      out: printed.out.join("\n"),
+      err: printed.err.join("\n"),
+      kept: yield* fs.exists(at),
+    };
+  });
+
+  it.effect("ends the stored token on its node, as itself, and forgets it", () =>
+    Effect.gen(function* () {
+      const ended = yield* signedOut("token", { status: 204 });
+      assert.strictEqual(ended.code, EXIT.ok);
+      assert.deepStrictEqual(ended.sent, ["POST /v1/auth/logout"]);
+      assert.deepStrictEqual(ended.bearer, ["Bearer stored-secret"]);
+      assert.strictEqual(ended.err, "");
+      assert.include(ended.out, "revoked the token, so it stops working everywhere it is used");
+      assert.isFalse(ended.kept);
+      // One the node no longer takes was over already: nothing to warn about.
+      const gone = yield* signedOut("token", {
+        status: 401,
+        json: { title: "Sign in or use a valid token", status: 401 },
+      });
+      assert.strictEqual(gone.err, "");
+      assert.notInclude(gone.out, "revoked");
+      const session = yield* signedOut("session", { status: 204 });
+      assert.deepStrictEqual(session.sent, ["POST /v1/auth/logout"]);
+      assert.notInclude(session.out, "revoked");
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("says when the node could not be reached, and forgets the login anyway", () =>
+    Effect.gen(function* () {
+      const away = yield* signedOut("token", { status: 0 });
+      assert.strictEqual(away.code, EXIT.ok);
+      assert.isFalse(away.kept);
+      assert.strictEqual(
+        away.err,
+        `warning: could not reach ${STORED}: the stored token still works until it expires or is revoked in the panel`,
+      );
+      const refused = yield* signedOut("session", {
+        status: 500,
+        json: { title: "Internal error", status: 500 },
+      });
+      assert.strictEqual(
+        refused.err,
+        `warning: ${STORED} did not end it (HTTP 500): the stored session still works until it expires`,
+      );
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+});

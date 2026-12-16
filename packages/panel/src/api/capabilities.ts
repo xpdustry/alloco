@@ -2,11 +2,11 @@
  * Batches same-tick POST /v1/checks queries while caching each (action, targets) pair
  * independently. SSE capabilities.invalidated drops this cache (api/events.ts).
  */
+import { MissingRights } from "@alloco/contract/pure";
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { api, read, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
-import { describeMissing } from "./problem.ts";
 
 type Check = Schemas["Check"];
 type Decision = Schemas["CapabilityDecision"];
@@ -96,7 +96,7 @@ const failed = (error: unknown, retry: () => void): Capability => ({
 
 const denied = (decision: Decision): Capability =>
   deniedBecause(
-    decision.missing.map(describeMissing).join(" ") || decision.reason || "Permission denied.",
+    MissingRights.sentence(decision.missing) || decision.reason || "Permission denied.",
   );
 
 const DECISIONS: Readonly<Record<Decision["status"], (decision: Decision) => Capability>> = {
