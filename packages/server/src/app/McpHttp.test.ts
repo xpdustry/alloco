@@ -3,8 +3,6 @@
  * it: a bearer token on every request, sessions that belong to the token that opened them, a 2 MiB
  * body, and tools that call `/v1` with the request's own token.
  */
-import * as NodeNet from "node:net";
-
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as McpClient from "effect/ai/McpClient";
@@ -25,17 +23,9 @@ import * as Stream from "effect/Stream";
 import * as McpHttp from "#api/McpHttp.ts";
 import * as LogFile from "#host/LogFile.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as FakeNode from "./FakeNode.ts";
-
-const freePort = Effect.callback<number>((resume) => {
-  const probe = NodeNet.createServer();
-  probe.listen(0, "127.0.0.1", () => {
-    const address = probe.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    probe.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 const Origin = Context.Reference<string>("alloco/app/McpHttp.test/Origin", {
   defaultValue: () => "",

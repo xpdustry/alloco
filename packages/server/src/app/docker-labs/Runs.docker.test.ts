@@ -216,8 +216,13 @@ layer(TestStore.platform, { excludeTestServices: true })("Lab: run ownership", (
     Lab.live(() =>
       Effect.gen(function* () {
         const scene = yield* Lab.setUp("/etc/eula.txt");
-        const image = "busybox:1.37-musl";
-        yield* Lab.imageId(image);
+        // The lab removes the image by id. Give it its own config so the
+        // removal cannot evict images used by other labs on this engine.
+        const local = yield* Lab.build(
+          "alloco-lab/pinned",
+          "FROM alpine:3.21\nLABEL alloco.lab=pinned\n",
+        );
+        const image = yield* Lab.served(local, "alloco-lab/pinned");
         const unit = yield* TestNode.created(scene, {
           name: "pinned",
           kind: "app",

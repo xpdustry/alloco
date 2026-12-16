@@ -1,8 +1,8 @@
 import { Bytes } from "@alloco/contract/pure";
 import { act, useState } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { rooted, unmountRoots } from "../test/dom.ts";
 import type { ProjectPulse, SortKey } from "../units/telemetry.ts";
 import { PulseStrip } from "./ProjectPulse.tsx";
 
@@ -22,7 +22,7 @@ function Strip() {
 
 const mount = async () => {
   const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
+  const root = rooted(host);
   await act(async () => root.render(<Strip />));
   return host;
 };
@@ -31,7 +31,8 @@ const pressed = (host: HTMLElement) =>
   [...host.querySelectorAll('button[aria-pressed="true"]')].map((each) => each.textContent);
 
 describe("PulseStrip", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountRoots();
     document.body.innerHTML = "";
   });
 

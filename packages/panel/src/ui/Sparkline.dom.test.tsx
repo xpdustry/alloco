@@ -1,7 +1,7 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { rooted, unmountRoots } from "../test/dom.ts";
 import { Sparkline, type Point } from "./Sparkline.tsx";
 
 const END = 600_000;
@@ -23,7 +23,7 @@ const touch = (target: Element, type: string, clientX: number) =>
 const mount = async (points: ReadonlyArray<Point>, max = 10) => {
   const host = document.body.appendChild(document.createElement("div"));
   await act(async () =>
-    createRoot(host).render(
+    rooted(host).render(
       <Sparkline
         lines={[{ key: "cpu", label: "CPU", tone: 1, points, format: (value) => `${value}` }]}
         max={max}
@@ -56,7 +56,8 @@ const mount = async (points: ReadonlyArray<Point>, max = 10) => {
   return { chart, drawn, paths, hoverAt, tip, resize };
 };
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountRoots();
   document.body.innerHTML = "";
 });
 

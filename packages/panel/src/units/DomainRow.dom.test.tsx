@@ -82,10 +82,7 @@ describe("DomainRow", () => {
 
   it("toggles details when clicking the row body without interfering with copy or action buttons", async () => {
     const writeText = vi.fn(async () => {});
-    Object.defineProperty(navigator, "clipboard", {
-      value: { writeText },
-      configurable: true,
-    });
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
     vi.stubGlobal(
       "fetch",
       async () =>

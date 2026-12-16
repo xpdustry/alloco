@@ -3,7 +3,6 @@
  * real loopback HTTP, the way a person, a script or an agent drives it.
  */
 import * as NodeHttp from "node:http";
-import * as NodeNet from "node:net";
 
 import { Access, Catalog, System, VERSION } from "@alloco/contract";
 import { FileMode } from "@alloco/contract";
@@ -30,19 +29,10 @@ import * as Stream from "effect/Stream";
 import * as Render from "#cli/api/Render.ts";
 import { capturing, exitCode } from "#cli/api/TestOutput.ts";
 import * as TestStore from "#store/TestStore.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as Cli from "./Cli.ts";
 import * as FakeNode from "./FakeNode.ts";
-
-/** A loopback port free a moment ago: the API checks `Host` against the port it was given. */
-const freePort = Effect.callback<number>((resume) => {
-  const probe = NodeNet.createServer();
-  probe.listen(0, "127.0.0.1", () => {
-    const address = probe.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    probe.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 /** Where the file's fake node listens, once it booted. */
 const Origin = Context.Reference<string>("alloco/app/Cli.test/Origin", { defaultValue: () => "" });

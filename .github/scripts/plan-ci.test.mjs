@@ -4,8 +4,16 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTest from "node:test";
+import * as NodeURL from "node:url";
 
-import { changedFiles, plan } from "./plan-ci.mjs";
+import {
+  changedFiles,
+  incremental,
+  plan,
+  planPush,
+  pullRequest,
+  sincePrevious,
+} from "./plan-ci.mjs";
 
 await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected checks", () => {
   NodeAssert.equal(plan(["README.md"]).check_mode, "format");
@@ -13,9 +21,12 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   NodeAssert.equal(plan([panel]).cli, false);
   const mixed = plan([panel, "packages/server/src/cli/api/Access.ts"]);
   NodeAssert.equal(mixed.check_mode, "full");
-  NodeAssert.ok(mixed.panel_build && mixed.smoke && mixed.image_alloco && mixed.cli);
+  NodeAssert.ok(mixed.smoke && mixed.image_alloco && mixed.cli);
   NodeAssert.equal(mixed.root, false);
-  NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).docker, true);
+  const install = ["packages/server/src/app/docker-labs/InstallDrill.docker.test.ts"];
+  NodeAssert.deepEqual(mixed.labs, install);
+  NodeAssert.deepEqual(plan(["packages/server/src/cli/recipe/Offline.ts"]).labs, install);
+  NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).labs[0], "*");
 });
 
 await NodeTest.test("unknown, shared, empty and unreadable diffs run the full suite", () => {
@@ -24,10 +35,10 @@ await NodeTest.test("unknown, shared, empty and unreadable diffs run the full su
   NodeAssert.ok(
     full.deep &&
       full.root &&
-      full.docker &&
+      full.labs[0] === "*" &&
       full.smoke &&
       full.cli &&
-      full.panel_build &&
+      full.tests[0] === "*" &&
       full.image_alloco &&
       full.image_gateway,
   );
@@ -67,4 +78,227 @@ await NodeTest.test("a rename into the panel still tests the removed shared file
   git("mv", "shared.ts", "packages/panel/new.ts");
   git("commit", "-qm", "move");
   NodeAssert.deepEqual(plan(changedFiles("HEAD^", cwd)), plan([]));
+});
+
+await NodeTest.test("changed test files run directly, including deep and root rows", () => {
+  const ordinary = "packages/server/src/cli/api/Exit.test.ts";
+  const deep = "packages/server/src/store/IdCounter.crash.test.ts";
+  const panel = "packages/panel/src/auth/GrantChips.dom.test.tsx";
+  const selected = plan([ordinary, deep, panel]);
+  NodeAssert.deepEqual(selected.tests, [panel, ordinary, deep]);
+  NodeAssert.ok(selected.root && !selected.deep && !selected.cli && !selected.smoke);
+  NodeAssert.deepEqual(selected.labs, []);
+  NodeAssert.deepEqual(
+    plan([ordinary], () => false),
+    plan([]),
+  );
+  NodeAssert.deepEqual(plan(["packages/server/src/cli/system/main.ts"]), plan([]));
+  NodeAssert.deepEqual(plan(["install/install.sh"]), plan([]));
+  NodeAssert.deepEqual(plan(["packages/panel/e2e/smoke.spec.ts"]).tests, []);
+});
+
+await NodeTest.test(
+  "a shared lab helper runs all its consumers and unknown helpers run everything",
+  () => {
+    const dir = "packages/server/src/app/docker-labs/";
+    const snapshots = dir + "Snapshots.docker.test.ts";
+    NodeAssert.deepEqual(plan([snapshots]).labs, [snapshots]);
+    for (const helper of ["BuildGit.ts", "VolumeTrees.ts"]) {
+      const consumers = NodeFS.readdirSync(dir)
+        .filter(
+          (file) =>
+            file.endsWith(".docker.test.ts") &&
+            NodeFS.readFileSync(dir + file, "utf8").includes(helper),
+        )
+        .map((file) => dir + file)
+        .sort();
+      NodeAssert.deepEqual(plan([dir + helper]).labs, consumers);
+    }
+    for (const helper of ["Lab.ts", "Dind.ts", "CheckoutImages.ts", "New.ts"])
+      NodeAssert.deepEqual(plan([dir + helper]), plan([]));
+  },
+);
+
+await NodeTest.test("a partial failure only reuses complete passing suites", () => {
+  const all = plan([]);
+  const fix = plan(["packages/server/src/cli/api/Exit.test.ts"]);
+  const passed = new Set([
+    "Browser (1/2)",
+    "Browser (2/2)",
+    "Labs (1/2)",
+    "Labs (2/2)",
+    "Unit tests (1/3)",
+    "Unit tests (2/3)",
+    "Deep tests",
+  ]);
+  const retry = incremental(all, fix, passed);
+  NodeAssert.deepEqual(retry.tests, ["*"]);
+  NodeAssert.deepEqual(retry.labs, []);
+  NodeAssert.equal(retry.smoke, false);
+  passed.delete("Browser (2/2)");
+  NodeAssert.ok(incremental(all, fix, passed).smoke);
+  passed.add("Browser (2/2)");
+  passed.add("Unit tests (3/3)");
+  const next = incremental(all, fix, passed);
+  NodeAssert.deepEqual(next.tests, fix.tests);
+  NodeAssert.ok(next.root && next.cli && next.image_alloco && next.image_gateway);
+  NodeAssert.deepEqual(incremental(all, all, passed), all);
+  NodeAssert.deepEqual(incremental(all, fix, new Set()), all);
+  const labFix = plan(["packages/server/src/app/docker-labs/VolumeTrees.ts"]);
+  NodeAssert.deepEqual(incremental(all, labFix, passed).labs, labFix.labs);
+  passed.delete("Labs (1/2)");
+  NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
+});
+
+function testRepo(t) {
+  const dir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "plan-pr-"));
+  t.after(() => NodeFS.rmSync(dir, { recursive: true, force: true }));
+  const cwd = NodePath.join(dir, "checkout");
+  const git = (...args) =>
+    NodeChildProcess.execFileSync(
+      "git",
+      [
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.org",
+        "-c",
+        "commit.gpgsign=false",
+        ...args,
+      ],
+      { cwd: dir, encoding: "utf8" },
+    ).trim();
+  return { dir, cwd, git };
+}
+
+await NodeTest.test("a README follow-up reuses the tested CI tree even on a workflow PR", (t) => {
+  const { dir, cwd, git } = testRepo(t);
+  const ci = ".github/workflows/ci.yaml";
+  git("init", "-q");
+  NodeFS.mkdirSync(NodePath.join(dir, ".github/workflows"), { recursive: true });
+  const commit = (file, contents) => {
+    NodeFS.writeFileSync(NodePath.join(dir, file), contents);
+    git("add", file);
+    git("commit", "-qm", file);
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit("README.md", "old");
+  commit(ci, "name: CI");
+  const before = commit("README.md", "instructions");
+  commit("README.md", "old");
+  git("clone", "-q", "--depth=1", NodeURL.pathToFileURL(dir).href, cwd);
+  const files = changedFiles(base, dir);
+  NodeAssert.deepEqual(files, [ci]);
+  const passed = new Set([
+    "Unit tests (1/3)",
+    "Unit tests (2/3)",
+    "Unit tests (3/3)",
+    "Deep tests",
+    "Browser (1/2)",
+    "Browser (2/2)",
+    "Labs (1/2)",
+    "Labs (2/2)",
+  ]);
+  const previous = { before, passed, green: true };
+  const planned = (lookup) => planPush(files, lookup, cwd).selected;
+  NodeAssert.deepEqual(
+    planned(() => previous),
+    plan(["README.md"]),
+  );
+  NodeAssert.deepEqual(
+    planned(() => undefined),
+    plan([]),
+  );
+  NodeAssert.equal(planned(() => ({ ...previous, green: false })).check_mode, "full");
+
+  // A change to the workflow itself invalidates even a complete green run.
+  commit(ci, "name: Different");
+  git("-C", cwd, "fetch", "-q", "--depth=1", "origin", "HEAD");
+  git("-C", cwd, "checkout", "-q", "--detach", "FETCH_HEAD");
+  NodeAssert.deepEqual(
+    planned(() => previous),
+    plan([]),
+  );
+});
+
+await NodeTest.test(
+  "a depth-two stack uses the actual merge parent and verifies the previous tree",
+  (t) => {
+    const { dir, cwd, git } = testRepo(t);
+    git("init", "-q", "-b", "base");
+    git("commit", "-qm", "event base", "--allow-empty");
+    git("commit", "-qm", "stack parent", "--allow-empty");
+    const base = git("rev-parse", "HEAD");
+    git("switch", "-qc", "feature");
+    NodeFS.writeFileSync(NodePath.join(dir, "README.md"), "Hello");
+    git("add", "README.md");
+    git("commit", "-qm", "docs");
+    const head = git("rev-parse", "HEAD");
+    git("switch", "-q", "base");
+    git("merge", "--no-ff", "-qm", "PR", head);
+    git("clone", "-q", "--depth=2", NodeURL.pathToFileURL(dir).href, cwd);
+    NodeAssert.deepEqual(pullRequest(head, cwd), { base, checkpoint: head });
+    NodeAssert.deepEqual(pullRequest(base, cwd), {});
+    NodeAssert.deepEqual(changedFiles(base, cwd), ["README.md"]);
+    const passed = new Set(["Labs (1/2)", "Labs (2/2)"]);
+    NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd).labs, []);
+    NodeAssert.deepEqual(sincePrevious(plan([]), { before: "missing", passed }, cwd), plan([]));
+    git("switch", "-qc", "other", base);
+    NodeFS.writeFileSync(NodePath.join(dir, "shared.ts"), "export {}");
+    git("add", "shared.ts");
+    git("commit", "-qm", "new base");
+    git("merge", "--no-ff", "-qm", "PR", head);
+    NodeAssert.equal(pullRequest(head, dir).checkpoint, "");
+    git("-C", cwd, "fetch", "-q", "--depth=2", "origin", "other");
+    git("-C", cwd, "checkout", "-q", "--detach", "FETCH_HEAD");
+    NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd), plan([]));
+  },
+);
+
+await NodeTest.test(
+  "CLI and panel filters cover every test Vitest finds through imports",
+  async () => {
+    const { createVitest } = await import("vitest/node");
+    const ctx = await createVitest("test", { watch: false });
+    try {
+      const groups = [["packages/panel/src"]];
+      // Vitest only collects the server project on Linux.
+      if (NodeOS.platform() === "linux")
+        groups.push(["packages/server/src/cli/api", "packages/server/src/cli/recipe"]);
+      for (const dirs of groups) {
+        const files = NodeChildProcess.execFileSync("git", ["ls-files", "-z", ...dirs], {
+          encoding: "utf8",
+        })
+          .split("\0")
+          .filter((file) => file && !file.includes(".test."));
+        const filters = plan(files).tests;
+        NodeAssert.ok(!filters.includes("*"));
+        ctx.config.related = files.map((file) => NodePath.resolve(file));
+        const specs = await ctx.getRelevantTestSpecifications();
+        NodeAssert.ok(specs.length);
+        for (const spec of specs) {
+          const path = NodePath.relative(".", spec.moduleId);
+          NodeAssert.ok(
+            filters.some((filter) => path.includes(filter)),
+            "Missing from selection: " + path,
+          );
+        }
+      }
+    } finally {
+      await ctx.close();
+    }
+  },
+);
+
+await NodeTest.test("individually selected tests cannot double as imported helpers", () => {
+  const sources = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "packages", "oxlint"], {
+    encoding: "utf8",
+  });
+  for (const file of sources.split("\0").filter((file) => /\.tsx?$/u.test(file))) {
+    const imported =
+      /\b(?:from\s+|import\s*\(?\s*|require\s*\(\s*)["'][^"'\n]+\.test(?:\.tsx?)?["']/u.exec(
+        NodeFS.readFileSync(file, "utf8"),
+      );
+    NodeAssert.equal(imported, null, file + " imports a test. Move shared setup into a helper.");
+  }
 });

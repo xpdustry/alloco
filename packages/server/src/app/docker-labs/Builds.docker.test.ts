@@ -15,11 +15,44 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import { decodeAccepted } from "../TestNode.ts";
+import * as BuildGit from "./BuildGit.ts";
 import * as Lab from "./Lab.ts";
 
-const SOURCE = { repository: "https://github.com/traefik/whoami.git", ref: "v1.11.0" };
-const EARLIER = { ...SOURCE, ref: "v1.10.4" };
+const SOURCE = { repository: `https://${BuildGit.HOST}:${BuildGit.PORT}/app.git`, ref: "v1" };
 const LAB_SECRET = "lab-s3cret-value";
+
+const DOCKERFILE = `${BuildGit.BASE}
+ARG LAB_VERSION
+RUN --mount=type=secret,id=LAB_TOKEN,required=true --mount=type=secret,id=LAB_ONE,required=true test "$(cat /run/secrets/LAB_ONE)" = "$LAB_VERSION"
+COPY --chmod=755 reply /reply
+ENTRYPOINT ["/bin/busybox", "nc", "-lk", "-p"]
+`;
+
+/** Serve a tagged TCP app over real Git HTTPS, including a build we can cancel. */
+const withApp = Effect.fn("BuildsLab.withApp")(function* <A, E, R>(
+  test: () => Effect.Effect<A, E, R>,
+) {
+  const dir = yield* Lab.scratch("git-");
+  const app = `${dir}/app`;
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.makeDirectory(app);
+  yield* BuildGit.git(app, ["init", "--quiet", "--initial-branch", "main"]);
+  yield* BuildGit.runtime(app);
+  yield* BuildGit.commit(app, "server", {
+    Dockerfile: DOCKERFILE,
+    reply: "#!/bin/sh\necho alloco\n",
+  });
+  yield* BuildGit.git(app, ["tag", "v1"]);
+  yield* BuildGit.commit(app, "wait", { Dockerfile: `${BuildGit.BASE}RUN sleep 60\n` });
+  yield* Lab.host("git", ["clone", "--quiet", "--bare", app, `${dir}/${BuildGit.HOST}/app.git`]);
+  const ca = yield* BuildGit.certificates(dir);
+  const worker = yield* BuildGit.trustingWorker(ca);
+  return yield* Lab.live(
+    () => Effect.scoped(Effect.andThen(BuildGit.gitServer(dir, worker, ""), test)),
+    undefined,
+    { workerImage: worker },
+  );
+});
 
 const clean = Effect.gen(function* () {
   const engine = yield* Engine;
@@ -51,7 +84,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
     it.effect(
       "builds a real Git app, loads its image and deploys it as a server made from the build",
       () =>
-        Lab.live(() =>
+        withApp(() =>
           Effect.gen(function* () {
             const scene = yield* Lab.setUp("/etc/eula.txt");
             const buildKit = yield* BuildKit;
@@ -71,8 +104,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             const sent = yield* scene.send(`/v1/projects/${scene.project.id}/builds`, {
               method: "POST",
               cookie: scene.cookie,
-              // BuildKit only warns of arguments a Dockerfile leaves unread: these prove it takes both
-              // kinds. A secret "1" masks every 1 in the log, and the build still reports its image.
+              // A secret "1" masks every 1 in the log, and the build still reports its image.
               json: {
                 ...SOURCE,
                 args: {
@@ -85,7 +117,9 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.strictEqual(sent.status, 202, canonicalJson(sent.json));
             const { operationId } = yield* decodeAccepted(sent.json);
             const builds = yield* Builds;
-            const busy = yield* Effect.flip(builds.create(scene.admin, scene.project.id, EARLIER));
+            const busy = yield* Effect.flip(
+              builds.create(scene.admin, scene.project.id, { ...SOURCE, ref: "main" }),
+            );
             assert.deepInclude(busy, { _tag: "Conflict", code: "build_busy" });
             const finished = yield* (yield* OperationRunner).awaitOperation(operationId);
             assert.strictEqual(finished.state, "done", finished.error ?? "");
@@ -113,9 +147,13 @@ layer(TestStore.platform, { excludeTestServices: true })(
             yield* clean;
 
             const unit = yield* Lab.created(scene, {
-              name: "whoami",
+              name: "reply",
               kind: "app",
-              process: { buildId: build.id, user: { uid: 1000, gid: 1000 }, cmd: ["--port=8080"] },
+              process: {
+                buildId: build.id,
+                user: { uid: 1000, gid: 1000 },
+                cmd: ["8080", "-e", "/reply"],
+              },
               limits: { cpuMillis: 500, memoryMiB: 128, pidsLimit: 512 },
               start: true,
             });
@@ -129,8 +167,10 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.isDefined(container);
             if (container === undefined) return;
             assert.strictEqual((yield* engine.inspectContainer(container.id)).image, build.imageId);
-            const health = yield* Lab.docker(["exec", container.id, "/whoami", "--help"]);
-            assert.include(health, "port");
+            const reply = yield* Lab.eventually(
+              Lab.docker(["exec", container.id, "nc", "-w", "2", "127.0.0.1", "8080"]),
+            );
+            assert.strictEqual(reply, "alloco");
             yield* Lab.noLockOrderViolations;
             return build.id;
           }),
@@ -140,7 +180,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
     it.effect(
       "fails a missing Git ref and cancels a running BuildKit build, releasing all build resources",
       () =>
-        Lab.live(() =>
+        withApp(() =>
           Effect.gen(function* () {
             const scene = yield* Lab.setUp("/etc/eula.txt");
             const builds = yield* Builds;
@@ -152,6 +192,10 @@ layer(TestStore.platform, { excludeTestServices: true })(
             // The operation fails as its build did.
             const missed = yield* operationRunner.awaitOperation(absent);
             assert.strictEqual(missed.state, "failed");
+            assert.include(
+              missed.error ?? "",
+              "No branch or tag is named alloco-absent-ref-20261123",
+            );
             assert.strictEqual(
               (yield* builds.list(scene.admin, scene.project.id, { limit: 50 })).value.builds[0]
                 ?.state,
@@ -159,11 +203,10 @@ layer(TestStore.platform, { excludeTestServices: true })(
             );
             yield* clean;
 
-            const { operationId: active } = yield* builds.create(
-              scene.admin,
-              scene.project.id,
-              SOURCE,
-            );
+            const { operationId: active } = yield* builds.create(scene.admin, scene.project.id, {
+              ...SOURCE,
+              ref: "main",
+            });
             const engine = yield* Engine;
             yield* Lab.eventually(
               engine

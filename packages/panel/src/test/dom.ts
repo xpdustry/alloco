@@ -1,5 +1,6 @@
 import { notifyManager } from "@tanstack/react-query";
 import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
 import { vi } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
@@ -25,6 +26,22 @@ export const answerChecks = async (
 /** Lets React draw what the queries answered so far: TanStack hands answers over on this queue. */
 export const delivered = () =>
   act(async () => new Promise<void>((resolve) => notifyManager.schedule(resolve)));
+
+const roots = new Set<Root>();
+
+/** A React root on `host`, for `unmountRoots` to take down. */
+export const rooted = (host: Element) => {
+  const root = createRoot(host);
+  roots.add(root);
+  return root;
+};
+
+/** Takes down every root `rooted` made: in afterEach, before the page is emptied under them. */
+export const unmountRoots = () =>
+  act(async () => {
+    for (const root of roots) root.unmount();
+    roots.clear();
+  });
 
 export const until = (seen: () => void, timeout?: number) =>
   act(async () => {

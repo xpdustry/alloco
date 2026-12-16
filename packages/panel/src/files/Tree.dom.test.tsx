@@ -1,9 +1,9 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
+import { rooted, unmountRoots } from "../test/dom.ts";
 import type { Child } from "./tree.ts";
 import { Tree } from "./Tree.tsx";
 
@@ -50,7 +50,7 @@ const render = async (open: ReadonlyArray<string>) => {
   const onSelect = vi.fn();
   const host = document.body.appendChild(document.createElement("div"));
   await act(async () =>
-    createRoot(host).render(
+    rooted(host).render(
       <QueryClientProvider client={client}>
         <Tree
           unit="unt_1"
@@ -103,7 +103,8 @@ describe("Tree", () => {
     vi.useFakeTimers();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountRoots();
     vi.useRealTimers();
     vi.unstubAllGlobals();
     document.body.innerHTML = "";

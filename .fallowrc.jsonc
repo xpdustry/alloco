@@ -75,6 +75,7 @@
       "allowUnmatched": ["*.config.ts", "packages/*/*.config.ts"],
     },
     "zones": [
+      { "name": "test-support", "patterns": ["packages/server/src/test/**"] },
       { "name": "ci", "patterns": [".github/scripts/**"] },
       { "name": "observability", "patterns": ["packages/server/src/observability/**"] },
       { "name": "locks", "patterns": ["packages/server/src/locks/**"] },
@@ -110,6 +111,7 @@
       { "name": "marketing", "patterns": ["marketing/**"] },
     ],
     "rules": [
+      { "from": "test-support", "allow": [] },
       { "from": "observability", "allow": [] },
       { "from": "locks", "allow": [] },
       { "from": "crypto", "allow": [] },
@@ -297,6 +299,7 @@
       {
         "from": "api",
         "allow": [
+          "test-support",
           "contract",
           "contract-pure",
           "crypto",
@@ -316,7 +319,7 @@
           "system",
         ],
       },
-      { "from": "cli-api", "allow": ["contract", "contract-pure", "crypto"] },
+      { "from": "cli-api", "allow": ["test-support", "contract", "contract-pure", "crypto"] },
       // Offline `alloco recipe test`: the node's recipe path without SQLite.
       {
         "from": "cli-recipe",
@@ -349,6 +352,7 @@
       {
         "from": "app",
         "allow": [
+          "test-support",
           "contract",
           "contract-pure",
           "observability",

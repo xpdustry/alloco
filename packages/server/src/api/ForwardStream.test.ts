@@ -28,6 +28,7 @@ import { Logger } from "#observability/Logger.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as TestSystem from "#system/TestSystem.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as ForwardStream from "./ForwardStream.ts";
 import * as Router from "./Router.ts";
@@ -281,16 +282,6 @@ const SLOW_PING_MS = 500;
 const CHUNK = new Uint8Array(16 * 1024).fill(0x61);
 /** More than loopback's socket buffers hold, so backpressure reaches both ends. */
 const STALLED_BYTES = 32 * 1024 * 1024;
-
-/** A loopback port that was free a moment ago. */
-const freePort = Effect.callback<number>((resume) => {
-  const server = NodeNet.createServer();
-  server.listen(0, HOST, () => {
-    const address = server.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    server.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 /**
  * A real TCP service. `upload`: its first connection reads nothing until `release`, then counts
