@@ -93,7 +93,7 @@ const observed = (
         (unit) => NotYet.make({ detail: `${String(unit.observedState)}, not ${String(state)}` }),
       ),
     ),
-    { within: "2 minutes", every: "1 second" },
+    { within: "2 minutes", every: "500 millis" },
   );
 
 /** Verifies `lifecycle.save`'s command and `doneLine` precede the first stop command. */
@@ -217,9 +217,12 @@ const runRecipe = (spec: RecipeSpec) =>
     }),
   );
 
-layer(TestStore.platform, { excludeTestServices: true })("Shipped recipes", (it) => {
-  it.effect.each(RECIPES)(
-    "$slug installs, starts, answers, backs up, restores and stops",
-    runRecipe,
-  );
-});
+layer(TestStore.platform, { excludeTestServices: true, concurrent: true })(
+  "Shipped recipes",
+  (it) => {
+    it.effect.each(RECIPES)(
+      "$slug installs, starts, answers, backs up, restores and stops",
+      runRecipe,
+    );
+  },
+);

@@ -3,123 +3,22 @@
  * Each is made from the seeded built-in as a person would, then used for real through its own
  * protocol, stopped, started again with its data, and updated.
  */
-import { Catalog, type Ids } from "@alloco/contract";
+import { Catalog } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
-import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
-import { as, jsonText } from "#api/TestHttp.ts";
+import { as } from "#api/TestHttp.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import * as BuiltinRecipes from "../BuiltinRecipes.ts";
 import * as TestNode from "../TestNode.ts";
 import * as Lab from "./Lab.ts";
 import * as Shipped from "./Shipped.ts";
 
-const GiB = 1024 * 1024 * 1024;
-
-interface Made {
-  readonly unit: Catalog.Unit;
-  readonly scene: Effect.Success<ReturnType<typeof TestNode.signedIn>>;
-  readonly volumeId: Ids.VolumeId;
-}
-
-/**
- * A server made from the seeded `slug` as the panel makes one: the recipe's kind and volumes,
- * `values` for its form, `ports` when it publishes any. Logs its install time, memory and disk.
- */
-const madeFrom = Effect.fn("Catalogue.madeFrom")(function* (
-  slug: string,
-  options: {
-    readonly values?: Readonly<Record<string, string>>;
-    readonly ports?: ReadonlyArray<Catalog.PortCreate>;
-    readonly capGiB?: number;
-    readonly within?: "15 minutes";
-    /** Secrets the project sets before the server is made, which it then inherits. */
-    readonly projectSecrets?: Readonly<Record<string, string>>;
-  } = {},
-) {
-  const recipe = yield* Shipped.shipped(slug);
-  yield* BuiltinRecipes.seed(BuiltinRecipes.DEFAULT_DIR);
-  const scene = yield* TestNode.signedIn(`catalogue-${slug}`);
-  if (options.projectSecrets !== undefined) {
-    yield* secretsSet(scene, `/v1/projects/${scene.project.id}/variables`, options.projectSecrets);
-  }
-  const revision = yield* Shipped.seededRevision(scene, slug);
-  yield* Lab.imageId(recipe.runtime.image);
-  if (options.ports !== undefined) {
-    const sent = yield* scene.send(`/v1/orgs/${scene.org}/port-ranges`, {
-      method: "POST",
-      cookie: scene.cookie,
-      json: { fromPort: 31_000, toPort: 31_099 },
-    });
-    assert.strictEqual(sent.status, 201);
-  }
-  const startedAt = yield* Clock.currentTimeMillis;
-  const unit = yield* Shipped.created(scene, {
-    name: slug,
-    kind: recipe.kind,
-    recipeRevisionId: revision,
-    values: options.values ?? {},
-    ...(options.ports === undefined ? {} : { ports: options.ports }),
-    mounts: Arr.map(recipe.volumes, (volume) => ({
-      create: { name: `${slug}-${volume.name}`, capBytes: (options.capGiB ?? 4) * GiB },
-      target: volume.target,
-    })),
-    start: true,
-  });
-  yield* Shipped.ready(scene, unit.id, options.within);
-  yield* Shipped.measured(recipe, unit.id, (yield* Clock.currentTimeMillis) - startedAt);
-  const [mount] = unit.config?.mounts ?? [];
-  if (mount === undefined) return yield* Effect.die(`${slug} mounts no volume`);
-  const made: Made = { unit, scene, volumeId: mount.volumeId };
-  return made;
-});
-
-/** Sets each of `secrets` where none was set yet, at the project's or a server's `path`. */
-const secretsSet = Effect.fn("Catalogue.secretsSet")(function* (
-  scene: Made["scene"],
-  path: string,
-  secrets: Readonly<Record<string, string>>,
-) {
-  const sent = yield* scene.send(path, {
-    method: "POST",
-    cookie: scene.cookie,
-    json: {
-      edits: Arr.map(Object.entries(secrets), ([key, value]) => ({
-        op: "set",
-        kind: "secret",
-        key,
-        value,
-        revision: null,
-      })),
-    },
-  });
-  const body = yield* jsonText(sent.json);
-  assert.strictEqual(sent.status, 200, body);
-});
-
-/** Starts the server again, ready, and its new container. */
-const startedAgain = Effect.fn("Catalogue.startedAgain")(function* (made: Made) {
-  yield* TestNode.powered(made.scene, made.unit.id, "start");
-  yield* Shipped.ready(made.scene, made.unit.id);
-  return yield* Lab.serverOf(made.unit.id);
-});
-
-/** Runs the recipe's update, and the server is ready again: on a newer image digest or download. */
-const updated = Effect.fn("Catalogue.updated")(function* (made: Made) {
-  yield* Shipped.ranRecipe(made.scene, made.unit.id, "update");
-  yield* Shipped.ready(made.scene, made.unit.id);
-  return yield* Lab.serverOf(made.unit.id);
-});
-
-const exitedCleanly = (run: { readonly state: string }, code = "0") =>
-  assert.strictEqual(run.state, `${code} false`, "exited by itself, not killed for memory");
+const { exitedCleanly, madeFrom, secretsSet, startedAgain, updated } = Shipped;
 
 // PostgreSQL ---------------------------------------------------------------------------------
 
@@ -699,196 +598,14 @@ const terraria = () =>
     }),
   );
 
-// Satisfactory -------------------------------------------------------------------------------
-
-/** One call of Satisfactory's HTTPS API on 127.0.0.1:7777: `FUNCTION DATA [TOKEN]`. */
-const SATISFACTORY_API = String.raw`
-import json, ssl, sys, time, urllib.error, urllib.request
-function, data = sys.argv[1], json.loads(sys.argv[2])
-headers = {"Content-Type": "application/json"}
-if len(sys.argv) > 3:
-    headers["Authorization"] = "Bearer " + sys.argv[3]
-request = urllib.request.Request(
-    "https://127.0.0.1:7777/api/v1",
-    data=json.dumps({"function": function, "data": data}).encode(),
-    headers=headers,
-)
-# The server makes up its own certificate.
-context = ssl._create_unverified_context()
-# Loading a game, the server stops answering for a while: wait for it, never for a refusal.
-deadline = time.time() + 90
-while True:
-    try:
-        with urllib.request.urlopen(request, context=context, timeout=60) as response:
-            print(response.read().decode() or "{}")
-        break
-    except urllib.error.HTTPError as refused:
-        print(refused.read().decode() or "{}")
-        break
-    except OSError:
-        if time.time() > deadline:
-            raise
-        time.sleep(2)
-`;
-
-const decodeJson = Schema.decodeEffect(Schema.fromJsonString(Schema.Unknown));
-
-const Signed = Schema.Struct({ data: Schema.Struct({ authenticationToken: Schema.String }) });
-const signedOf = Schema.decodeUnknownOption(Signed);
-
-const State = Schema.Struct({
-  data: Schema.Struct({ serverGameState: Schema.Struct({ activeSessionName: Schema.String }) }),
-});
-const decodeState = Schema.decodeUnknownEffect(State);
-
-/** What Satisfactory's API answers `fn` with `data`, as `token` when given. */
-const api = Effect.fn("Catalogue.api")(function* (
-  container: string,
-  fn: string,
-  data: object = {},
-  token?: string,
-) {
-  const json = yield* Lab.encodeJson(data);
-  const said = yield* Lab.besideServer(container, SATISFACTORY_API, [
-    fn,
-    json,
-    ...(token === undefined ? [] : [token]),
-  ]);
-  return yield* decodeJson(said);
-});
-
-/** The token an answer gives, if it gives one. */
-const tokenOf = (answer: unknown) =>
-  Option.getOrUndefined(Option.map(signedOf(answer), (signed) => signed.data.authenticationToken));
-
-/** Players reach the game on 31007 over UDP and TCP alike, and its reliable port on 31008. */
-const SATISFACTORY_PORTS: ReadonlyArray<Catalog.PortCreate> = [
-  { containerPort: 7777, protocol: "udp", hostPort: 31_007 },
-  { containerPort: 7777, protocol: "tcp", hostPort: 31_007 },
-  { containerPort: 8888, protocol: "tcp", hostPort: 31_008 },
-];
-
-/**
- * Satisfactory's lightweight query on its UDP port, in hex: magic F6D5, "poll server state",
- * protocol 1, a cookie, and the terminator. The server answers with its state.
- */
-const SATISFACTORY_POLL = "d5f60001010203040506070801";
-
-const satisfactory = () =>
-  Shipped.live(() =>
-    Effect.gen(function* () {
-      const made = yield* madeFrom("satisfactory", {
-        ports: SATISFACTORY_PORTS,
-        capGiB: 12,
-        within: "15 minutes",
-      });
-      const { scene, unit } = made;
-      // A second one keeping its reliable port private is refused before it installs anything.
-      const revision = yield* Shipped.seededRevision(scene, "satisfactory");
-      const refused = yield* scene.send(`/v1/projects/${scene.project.id}/units`, {
-        method: "POST",
-        cookie: scene.cookie,
-        json: {
-          name: "private",
-          kind: "game",
-          recipeRevisionId: revision,
-          ports: [
-            { containerPort: 7777, protocol: "udp", hostPort: 31_017 },
-            { containerPort: 7777, protocol: "tcp", hostPort: 31_017 },
-            { containerPort: 8888, protocol: "tcp" },
-          ],
-          mounts: [{ create: { name: "private-data", capBytes: GiB }, target: "/data" }],
-          start: true,
-        },
-      });
-      const said = yield* jsonText(refused.json);
-      assert.strictEqual(refused.status, 422, said);
-      assert.include(said, "needs its reliable port (8888/tcp) published");
-      let container = yield* Lab.serverOf(unit.id);
-      const started = yield* Lab.docker(["logs", container]);
-      assert.include(
-        started,
-        "-ExternalReliablePort=31008",
-        "the published port reached its start",
-      );
-      const health = yield* api(container, "HealthCheck", { ClientCustomData: "" });
-      assert.deepInclude(health, { data: { health: "healthy", serverCustomData: "" } });
-
-      // Claim it and start a game, as the Server Manager does.
-      const password = "factory-Admin-4b2a";
-      const unclaimed = yield* api(container, "PasswordlessLogin", {
-        MinimumPrivilegeLevel: "InitialAdmin",
-      });
-      const initial = tokenOf(unclaimed);
-      assert.isDefined(initial, "an unclaimed server lets the first player in");
-      const claimed = yield* api(
-        container,
-        "ClaimServer",
-        { ServerName: "alloco", AdminPassword: password },
-        initial,
-      );
-      const admin = tokenOf(claimed);
-      assert.isDefined(admin, "claimed");
-      yield* api(container, "CreateNewGame", { NewGameData: { SessionName: "alloco" } }, admin);
-      yield* api(container, "SaveGame", { SaveName: "alloco" }, admin);
-      // The reliable port opens with a game, and says which port players are sent to.
-      yield* Lab.eventually(
-        Effect.filterOrFail(
-          Lab.docker(["logs", container]),
-          (logs) => /LogReliableMessaging:.*\b31008\b/u.test(logs),
-          (logs) =>
-            `not told its public port yet: ${Arr.join(
-              Arr.filter(Str.split(logs, "\n"), (line) => /Command Line|LogReliable/u.test(line)),
-              " | ",
-            )}`,
-        ),
-        { within: "2 minutes", every: "2 seconds" },
-      );
-      // With a game loaded every port listens: the reliable one only then. It closes a client that
-      // does not speak its protocol, beside the server too, so a cut would look the same there;
-      // 7777 over TCP and UDP, which hold and answer, prove the path IPv6 clients take.
-      yield* Shipped.reachedFromOutside(scene, unit.id, {
-        udp: { 7777: SATISFACTORY_POLL },
-        unproven: { 8888: "closes a client that does not speak its protocol, as beside it" },
-      });
-
-      const run = yield* Shipped.stoppedRun(scene, unit.id);
-      assert.include(run.logs, "RequestExit(bForce=false", "asked to exit, not killed");
-      exitedCleanly(run, "130");
-
-      const signedIn = Effect.fn("signedIn")(function* (at: string) {
-        const signed = yield* api(at, "PasswordLogin", {
-          MinimumPrivilegeLevel: "Administrator",
-          Password: password,
-        });
-        const token = tokenOf(signed);
-        assert.isDefined(token, "the claim outlived the stop");
-        const answer = yield* api(at, "QueryServerState", {}, token);
-        const state = yield* decodeState(answer);
-        assert.strictEqual(state.data.serverGameState.activeSessionName, "alloco", "the game too");
-      });
-      container = yield* startedAgain(made);
-      yield* signedIn(container);
-      const wrong = yield* api(container, "PasswordLogin", {
-        MinimumPrivilegeLevel: "Administrator",
-        Password: "wrong",
-      });
-      assert.isUndefined(tokenOf(wrong), "a wrong password is refused");
-      container = yield* updated(made);
-      yield* signedIn(container);
-      yield* Lab.noLockOrderViolations;
-    }),
-  );
-
-layer(TestStore.platform, { excludeTestServices: true })("Catalogue recipes", (it) => {
-  it.effect("PostgreSQL keeps its rows through a pause, a stop and an update on 18", postgresql);
-  it.effect("MariaDB keeps its rows through a stop and an update on 12.3", mariadb);
-  it.effect("Valkey keeps its keys through a stop and an update", valkey);
-  it.effect("Uptime Kuma keeps its admin through a stop and an update", uptimeKuma);
-  it.effect("Velocity forwards from the start and keeps the owner's velocity.toml", velocity);
-  it.effect("Terraria gives a player a slot and keeps its world", terraria);
-  it.effect(
-    "Satisfactory tells players its public port and keeps its claim and game",
-    satisfactory,
-  );
-});
+layer(TestStore.platform, { excludeTestServices: true, concurrent: true })(
+  "Catalogue recipes",
+  (it) => {
+    it.effect("PostgreSQL keeps its rows through a pause, a stop and an update on 18", postgresql);
+    it.effect("MariaDB keeps its rows through a stop and an update on 12.3", mariadb);
+    it.effect("Valkey keeps its keys through a stop and an update", valkey);
+    it.effect("Uptime Kuma keeps its admin through a stop and an update", uptimeKuma);
+    it.effect("Velocity forwards from the start and keeps the owner's velocity.toml", velocity);
+    it.effect("Terraria gives a player a slot and keeps its world", terraria);
+  },
+);

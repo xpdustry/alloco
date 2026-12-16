@@ -9,6 +9,7 @@ export default defineConfig({
     // What tests mint IDs with, as in vitest.config.ts.
     setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
     fileParallelism: false,
+    maxConcurrency: 4,
     testTimeout: 600_000,
     hookTimeout: 600_000,
   },

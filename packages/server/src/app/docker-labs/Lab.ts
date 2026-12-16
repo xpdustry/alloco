@@ -473,10 +473,26 @@ const withPublicIpv6 = <E, R>(host: Layer.Layer<Host.Host, E, R>) =>
     })),
   ).pipe(Layer.provide(host));
 
-/** Gives each Vitest worker a disjoint /16 subnet pool (10.42.0.0/16, 10.43.0.0/16, ...) so parallel labs sharing an engine never collide. */
-const workerPool = Effect.map(
-  Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)),
-  (id): AddressPool.Pool => ({ a: AddressPool.DEFAULT.a, b: AddressPool.DEFAULT.b + id - 1 }),
+const POOL_STRIDE = 8;
+const leasedPools = new Set<number>();
+
+/**
+ * Gives each Vitest worker and concurrent `Lab.live` run a disjoint /16 IPv4 pool (and companion
+ * ULA IPv6 /48) so parallel labs sharing an engine never collide. Released after teardown.
+ */
+const workerPool = Effect.acquireRelease(
+  Effect.map(Config.Int("VITEST_POOL_ID").pipe(Config.withDefault(1)), (id): AddressPool.Pool => {
+    const base = AddressPool.DEFAULT.b + (id - 1) * POOL_STRIDE;
+    let offset = 0;
+    while (leasedPools.has(base + offset)) offset += 1;
+    const b = base + offset;
+    leasedPools.add(b);
+    return { a: AddressPool.DEFAULT.a, b };
+  }),
+  (pool) =>
+    Effect.sync(() => {
+      leasedPools.delete(pool.b);
+    }),
 );
 
 /**
