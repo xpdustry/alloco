@@ -48,8 +48,10 @@ await NodeTest.test("triage only blocks merges included since the previous relea
   const { prepare } = workflow("release").jobs;
   const triage = prepare.steps.find((step) => step.id === "triage").run;
   // The target tag already exists. The branch has advanced since it was cut.
+  // Ignore the developer's git config, such as tag.gpgsign, which makes `git tag` sign.
   const result = NodeChildProcess.spawnSync("bash", ["-eo", "pipefail"], {
     encoding: "utf8",
+    env: { ...NodeProcess.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
     input: `
     repo=$(mktemp -d)
     trap 'cat "$repo/outputs"; rm -rf "$repo"' EXIT
@@ -57,7 +59,6 @@ await NodeTest.test("triage only blocks merges included since the previous relea
     git init -q
     git config user.name test
     git config user.email test@example.org
-    git config commit.gpgsign false
     for tag in v1 v2 v3; do
       git commit -qm "$tag" --allow-empty
       git tag "$tag"
