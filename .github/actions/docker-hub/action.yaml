@@ -1,0 +1,33 @@
+name: Docker Hub access
+description: Pull Docker Hub images through mirror.gcr.io, falling back to Docker Hub with an optional login
+inputs:
+  username:
+    description: Docker Hub user for misses. Forks without one fall back to the runner's default.
+    required: false
+    default: ""
+  password:
+    description: Docker Hub access token
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    # Hosted runners share Docker Hub's pull limit. Google's public cache serves most of our
+    # images anonymously; dockerd falls back to Docker Hub on a miss.
+    - name: Pull through mirror.gcr.io
+      shell: bash
+      run: |
+        config=/etc/docker/daemon.json
+        current=$(sudo cat "$config" 2>/dev/null || echo '{}')
+        jq '."registry-mirrors" = ["https://mirror.gcr.io"]' <<< "$current" | sudo tee "$config" > /dev/null
+        sudo systemctl restart docker
+        for _ in $(seq 30); do docker info > /dev/null 2>&1 && break; sleep 1; done
+        docker info --format '{{json .RegistryConfig.Mirrors}}' | grep -q mirror.gcr.io
+
+    # Hosted runners come signed in to Docker Hub as a shared account that can get locked out.
+    - name: Log in to Docker Hub
+      if: inputs.password != ''
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        username: ${{ inputs.username }}
+        password: ${{ inputs.password }}
