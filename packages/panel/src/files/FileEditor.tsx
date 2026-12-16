@@ -105,9 +105,17 @@ export const keptOf = (read: FileRead, draft: EditorDraft | null) => {
 const strandedOf = (draft: EditorDraft | null) =>
   draft === null ? null : { latest: draft.base, unshown: { version: "*" } };
 
-/** What the editor opens on: the file read as text, a draft over it, or nothing yet. */
-const shownOf = (editable: boolean, loaded: FileRead | undefined, draft: EditorDraft | null) => {
-  if (!editable) return strandedOf(draft);
+/**
+ * What the editor opens on: the file read as text, a draft over it, or nothing yet. A file the
+ * node refuses to read whole (it grew past the limit since it was listed) strands its draft too.
+ */
+const shownOf = (
+  editable: boolean,
+  loaded: FileRead | undefined,
+  draft: EditorDraft | null,
+  error: unknown,
+) => {
+  if (!editable || (loaded === undefined && unreadable(error))) return strandedOf(draft);
   return loaded === undefined ? null : keptOf(loaded, draft);
 };
 
@@ -809,7 +817,7 @@ export function FileEditor({
   const previewing = preview !== undefined;
   const content = useQuery({ ...fileContentQuery(unit, path), enabled: editable && !previewing });
   const loaded = content.data;
-  const kept = previewing ? null : shownOf(editable, loaded, draft);
+  const kept = previewing ? null : shownOf(editable, loaded, draft, content.error);
   const code = useCodeView();
   const [savingAs, setSavingAs] = useState(false);
   const canWrite = useCapability({ action: "files.write", targets: { unit } });

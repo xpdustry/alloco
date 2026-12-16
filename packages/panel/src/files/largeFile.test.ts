@@ -11,6 +11,7 @@ import {
   PAGE_BYTES,
   pageAround,
   tailCut,
+  tailCutAfter,
   wholeCharsEnd,
 } from "./largeFile.ts";
 
@@ -26,6 +27,24 @@ describe("largeFile", () => {
     const mid = bytes("ééé").subarray(1);
     expect(headCut(mid)).toBe(1);
     expect(decode(mid.subarray(headCut(mid)))).toBe("éé");
+    // Its only newline is its last byte: cutting there would leave nothing, and read no further.
+    expect(headCut(bytes("end of a long line\n"))).toBe(0);
+    expect(headCut(bytes("end of a long line\n"), 5)).toBe(0);
+    // Bytes that are not UTF-8 start nowhere: the page is kept, not skipped to its end.
+    expect(headCut(new Uint8Array(64).fill(0x80))).toBe(0);
+  });
+
+  it("ends a page read around a target after the target, even inside its last line", () => {
+    const page = bytes("one\ntwo\nthree and the target in a long last li");
+    expect(tailCutAfter(page, 2)).toBe(8);
+    expect(tailCutAfter(page, 20)).toBe(page.length);
+    // Never between a CR and the LF the next page starts with.
+    expect(tailCut(bytes("a long line\r"))).toBe(11);
+  });
+
+  it("measures text as the editor holds it, every line break a `\\n`", () => {
+    expect(decode(bytes("one\r\ntwo\rthree\n"))).toBe("one\ntwo\nthree\n");
+    expect(countLines(decode(bytes("a\r\nb\r\n")))).toBe(2);
   });
 
   it("ends a page after its last whole line, or on a character within one long line", () => {

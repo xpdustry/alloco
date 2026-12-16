@@ -15,11 +15,20 @@ const logOf = (count: number) =>
     ).join(""),
   );
 
+const encoder = new TextEncoder();
+
 /** Serves ranges of `file` as the node would; `file` may be swapped to play a rotation. */
 const nodeOf = (initial: Uint8Array) => {
-  const served: { file: Uint8Array; reads: Array<ByteSpan> } = { file: initial, reads: [] };
-  const read = async (span: ByteSpan): Promise<FileRange> => {
-    served.reads.push(span);
+  const served: {
+    file: Uint8Array;
+    reads: Array<ByteSpan>;
+    /** Set: reads wait for it to resolve. */
+    gate: Promise<void> | null;
+    /** Each read, settled once it answered. */
+    answered: Array<Promise<unknown>>;
+  } = { file: initial, reads: [], gate: null, answered: [] };
+  const answer = async (span: ByteSpan): Promise<FileRange> => {
+    await served.gate;
     const { file } = served;
     if ("last" in span) {
       const start = Math.max(0, file.length - span.last);
@@ -29,10 +38,19 @@ const nodeOf = (initial: Uint8Array) => {
       return { bytes: new Uint8Array(0), start: file.length, size: file.length };
     return { bytes: file.subarray(span.from, span.to), start: span.from, size: file.length };
   };
+  const read = (span: ByteSpan) => {
+    served.reads.push(span);
+    const answered = answer(span);
+    served.answered.push(answered);
+    return answered;
+  };
   return { served, read };
 };
 
-/** A window over a plain string, scrolled by hand: what the editor would show. */
+/**
+ * A window over a plain string, scrolled by hand: what the editor would show. Like CodeMirror, it
+ * holds line breaks as `\n`, and refuses a selection or a drop past its text.
+ */
 const windowOf = () => {
   const shown: {
     doc: string;
@@ -42,6 +60,7 @@ const windowOf = () => {
   } = { doc: "", firstLine: 1, selected: undefined, scrollTop: 0 };
   const scroller = document.createElement("div");
   const linesOf = (text: string) => text.split("\n").length - 1;
+  const normal = (text: string) => text.replaceAll(/\r\n?/gu, "\n");
   Object.defineProperties(scroller, {
     scrollTop: {
       get: () => shown.scrollTop,
@@ -53,13 +72,19 @@ const windowOf = () => {
     clientHeight: { get: () => 400 },
   });
   const window: CodeWindow = {
-    replace: (text, { firstLine, at, select }) => {
+    replace: (raw, { firstLine, at, select }) => {
+      const text = normal(raw);
+      if (at > text.length || (select !== undefined && select.to > text.length)) {
+        throw new RangeError("Selection points outside of document");
+      }
       shown.doc = text;
       shown.firstLine = firstLine;
       shown.selected = select;
       shown.scrollTop = linesOf(text.slice(0, at)) * LINE_HEIGHT;
     },
-    extend: (side, text, drop, firstLine) => {
+    extend: (side, raw, drop, firstLine) => {
+      const text = normal(raw);
+      if (drop > shown.doc.length) throw new RangeError("Dropped past the document");
       if (side === "start") {
         shown.doc = text + shown.doc.slice(0, shown.doc.length - drop);
         shown.scrollTop += linesOf(text) * LINE_HEIGHT;
@@ -100,6 +125,36 @@ const opened = async (file: Uint8Array, path: "start" | "end") => {
   await vi.waitFor(() => expect(large.getSnapshot().loading).toBe(false));
   return { large, view, node };
 };
+
+/** `count` numbered CRLF lines, 32 bytes each. */
+const crlfLogOf = (count: number) =>
+  encoder.encode(
+    Array.from(
+      { length: count },
+      (_, index) => `line ${String(index + 1).padStart(7, "0")} ${"é".repeat(8)}.\r\n`,
+    ).join(""),
+  );
+
+/** What the editor holds of `file`'s bytes `start` to `end`. */
+const textOf = (file: Uint8Array, start: number, end: number) =>
+  new TextDecoder().decode(file.subarray(start, end)).replaceAll("\r\n", "\n");
+
+const join = (...parts: ReadonlyArray<Uint8Array | string>) => {
+  const bytes = parts.map((part) => (typeof part === "string" ? encoder.encode(part) : part));
+  const joined = new Uint8Array(bytes.reduce((sum, part) => sum + part.length, 0));
+  let at = 0;
+  for (const part of bytes) {
+    joined.set(part, at);
+    at += part.length;
+  }
+  return joined;
+};
+
+/** Reads asked for twice in a row: a window that read without moving on. */
+const repeatedOf = (reads: ReadonlyArray<ByteSpan>) =>
+  reads.filter(
+    (span, index) => index > 0 && JSON.stringify(span) === JSON.stringify(reads[index - 1]),
+  );
 
 const firstShown = (doc: string) => doc.slice(0, doc.indexOf("\n"));
 const lastShown = (doc: string) => doc.trimEnd().slice(doc.trimEnd().lastIndexOf("\n") + 1);
@@ -193,5 +248,106 @@ describe("LargeFile", () => {
     large.attach(windowOf().window);
     expect(large.getSnapshot().phase).toBe("binary");
     expect(node.served.reads).toEqual([{ from: 0, to: 8192 }]);
+  });
+
+  it("measures a CRLF log as the editor holds it, opening, jumping and paging", async () => {
+    const file = crlfLogOf(200_000);
+    const end = await opened(file, "end");
+    expect(lastShown(end.view.shown.doc)).toBe(`line 0200000 ${"é".repeat(8)}.`);
+    expect(end.view.shown.doc).not.toContain("\r");
+
+    const line = 123_457;
+    await end.large.open((line - 1) * 32 + 5, { line, length: 7 });
+    const { doc, selected, firstLine } = end.view.shown;
+    expect(doc.slice(selected?.from, selected?.to)).toBe("0123457");
+    expect((firstLine ?? 0) + doc.slice(0, selected?.from).split("\n").length - 1).toBe(line);
+
+    // Paged on past the window's bound, it drops what the editor holds, not what the file does.
+    const { large, view } = end;
+    for (let page = 0; page < 24 && large.getSnapshot().start > 0; page += 1) {
+      const { start } = large.getSnapshot();
+      view.scrollTo(0);
+      await vi.waitFor(() => expect(large.getSnapshot().start).toBeLessThan(start));
+      await vi.waitFor(() => expect(large.getSnapshot().loading).toBe(false));
+    }
+    const { start, end: last } = large.getSnapshot();
+    expect(last).toBeLessThan(file.length);
+    expect(view.shown.doc).toBe(textOf(file, start, last));
+    expect(view.shown.firstLine).toBe(Number(firstShown(view.shown.doc).slice(5, 12)));
+  });
+
+  it("reads on before a long line whose only newline ends the page", async () => {
+    const tail = logOf(100);
+    const file = join("x".repeat(3 * PAGE_BYTES), "\n", tail);
+    const { large, view, node } = await opened(file, "end");
+    expect(large.getSnapshot().start).toBe(3 * PAGE_BYTES + 1);
+    const reads = node.served.reads.length;
+    view.scrollTo(0);
+    // Each page before goes on to the file's start, and none is read twice.
+    await vi.waitFor(() => expect(large.getSnapshot().start).toBe(0));
+    await vi.waitFor(() => expect(large.getSnapshot().loading).toBe(false));
+    expect(view.shown.doc).toBe(textOf(file, 0, file.length));
+    expect(repeatedOf(node.served.reads.slice(reads))).toEqual([]);
+    expect(view.shown.firstLine).toBe(1);
+  });
+
+  it("keeps a match past a page's last newline in the window it jumps to", async () => {
+    const head = logOf(20_000);
+    const file = join(head, "y".repeat(1000), "NEEDLE", "y".repeat(PAGE_BYTES), "\n", logOf(100));
+    const { large, view } = await opened(file, "start");
+    await large.open(head.length + 1000, { line: 20_001, length: 6 });
+    const { doc, selected, firstLine } = view.shown;
+    expect(doc.slice(selected?.from, selected?.to)).toBe("NEEDLE");
+    expect((firstLine ?? 0) + doc.slice(0, selected?.from).split("\n").length - 1).toBe(20_001);
+  });
+
+  it("shows its page again in an editor mounted anew, as StrictMode does", async () => {
+    const file = logOf(50_000);
+    const node = nodeOf(file);
+    const large = new LargeFile(node.read, file.length, "end");
+    await large.sniff();
+    // Mounted, unmounted before its first page landed, mounted again.
+    large.attach(windowOf().window);
+    large.attach(null);
+    const again = windowOf();
+    large.attach(again.window);
+    await vi.waitFor(() => expect(lastShown(again.shown.doc)).toMatch(/^line 0050000/u));
+    // Mounted anew once shown: the new editor shows it too.
+    const third = windowOf();
+    large.attach(third.window);
+    await vi.waitFor(() => expect(third.shown.doc).not.toBe(""));
+    expect(large.getSnapshot().loading).toBe(false);
+  });
+
+  it("goes to the edge asked for last, a jump under way or not", async () => {
+    const file = logOf(50_000);
+    const { large, view, node } = await opened(file, "start");
+    let release = () => {};
+    node.served.gate = new Promise((resolve) => {
+      release = resolve;
+    });
+    large.edge("end");
+    await vi.waitFor(() => expect(large.getSnapshot().loading).toBe(true));
+    large.edge("start");
+    expect(large.getSnapshot().loading).toBe(false);
+    node.served.gate = null;
+    release();
+    // The read for the end answers; what it would show is dropped in the turns after.
+    await Promise.all(node.served.answered);
+    for (let turn = 0; turn < 3; turn += 1) await Promise.resolve();
+    expect(firstShown(view.shown.doc)).toMatch(/^line 0000001/u);
+    expect(view.shown.scrollTop).toBe(0);
+    expect(large.getSnapshot()).toMatchObject({ start: 0, loading: false });
+  });
+
+  it("jumps to a match a growing log wrote past the size the window knew", async () => {
+    const before = logOf(50_000);
+    const { large, view, node } = await opened(before, "start");
+    node.served.file = logOf(80_000);
+    const line = 79_000;
+    await large.open((line - 1) * 32 + 5, { line, length: 7, size: node.served.file.length });
+    const { doc, selected } = view.shown;
+    expect(doc.slice(selected?.from, selected?.to)).toBe("0079000");
+    expect(large.getSnapshot().size).toBe(node.served.file.length);
   });
 });

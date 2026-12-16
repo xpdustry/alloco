@@ -18,7 +18,13 @@ import {
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { ANY_VERSION, fileSearchQuery, readFileRange, useUpload } from "../api/files.ts";
+import {
+  ANY_VERSION,
+  fileSearchQuery,
+  landingUnknown,
+  readFileRange,
+  useUpload,
+} from "../api/files.ts";
 import { problemText } from "../api/problem.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -154,7 +160,8 @@ function SearchBar({
 }: {
   readonly unit: string;
   readonly path: string;
-  readonly onJump: (match: Match) => void;
+  /** `size`: the file's size when the search found `match`. */
+  readonly onJump: (match: Match, size: number) => void;
   readonly onEdge: (side: "start" | "end") => void;
 }) {
   const [text, setText] = useState("");
@@ -188,11 +195,11 @@ function SearchBar({
   const mobile = useIsMobile();
   const jump = (index: number) => {
     const match = matches[index];
-    if (match === undefined) return;
+    if (match === undefined || search.data === undefined) return;
     setCurrent(index);
     // A phone has no room for the list and the line both: the arrows step on from here.
     if (mobile) setListed(false);
-    onJump(match);
+    onJump(match, search.data.size);
   };
   const step = (by: 1 | -1) => {
     if (matches.length === 0) return;
@@ -457,7 +464,8 @@ function ReplaceUpload({
   readonly size: number;
   readonly file: File;
   readonly onClose: () => void;
-  readonly onReplaced: (size: number) => void;
+  /** `size`: the upload's, or `null` when it is not known whether it landed. */
+  readonly onReplaced: (size: number | null) => void;
 }) {
   const upload = useUpload(unit);
   const [progress, setProgress] = useState<string | null>(null);
@@ -475,7 +483,17 @@ function ReplaceUpload({
         () => onReplaced(file.size),
         (error: unknown) => {
           setProgress(null);
-          toast("danger", `Could not replace ${nameOf(path)}`, problemText(error));
+          if (landingUnknown(error)) {
+            // It may have landed all the same: read the file as it is now.
+            toast(
+              "danger",
+              `Could not confirm ${nameOf(path)} was replaced`,
+              "The node accepted the upload, then its progress could not be read. The file is shown as it is now.",
+            );
+            onReplaced(null);
+          } else {
+            toast("danger", `Could not replace ${nameOf(path)}`, problemText(error));
+          }
         },
       );
   };
@@ -610,8 +628,12 @@ export function LargeFileViewer({
           <SearchBar
             unit={unit}
             path={path}
-            onJump={(match) =>
-              void file.open(match.offset, { line: match.line, length: match.to - match.from })
+            onJump={(match, found) =>
+              void file.open(match.offset, {
+                line: match.line,
+                length: match.to - match.from,
+                size: found,
+              })
             }
             onEdge={file.edge}
           />
@@ -661,8 +683,8 @@ export function LargeFileViewer({
           onClose={() => setReplacing(null)}
           onReplaced={(bytes) => {
             setReplacing(null);
-            onSize(bytes);
-            void file.open(openingOf(path));
+            // Text or binary is told anew: the upload may be either. Its size is reported once read.
+            void file.reload(bytes ?? state.size);
           }}
         />
       )}

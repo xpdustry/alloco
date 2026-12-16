@@ -3,7 +3,8 @@
  *
  * - Pages are byte ranges of the file, contiguous, each starting on a line (or, inside one long
  *   line, on a character), so the window's place in the file is known exactly whatever the text
- *   decodes to.
+ *   decodes to. Every read moves the window on by at least a character.
+ * - Text is measured as the editor holds it: line breaks as `\n`, so CRLF logs count alike.
  * - The window holds at most {@link MAX_WINDOW_CHARS}; reading on drops pages from the far side.
  * - New pages load once scrolling settles near an edge (`scrollend`, or the wheel pausing against
  *   a hard edge), never on every `scroll`: a fling's animation aims at a fixed offset, and would
@@ -27,13 +28,20 @@ const WHEEL_PAUSE_MS = 150;
 const SCROLL_PAUSE_MS = 150;
 
 const NEWLINE = 0x0a;
+const RETURN = 0x0d;
+/** Continuation bytes a UTF-8 character has at most: past them, bytes are not UTF-8. */
+const MAX_CONTINUATION = 3;
 // An SGR or other CSI escape: logs written by colouring loggers. Shown as plain text.
 // oxlint-disable-next-line no-control-regex -- matches terminal escapes on purpose.
 const ESCAPES = /\u001b\[[0-?]*[ -/]*[@-~]/gu;
 const decoder = new TextDecoder();
 
-/** Text as the window shows it: invalid UTF-8 as U+FFFD, terminal colours left out. */
-export const decode = (bytes: Uint8Array) => decoder.decode(bytes).replaceAll(ESCAPES, "");
+/**
+ * Text as the window shows it: invalid UTF-8 as U+FFFD, terminal colours left out, and each line
+ * break (`\r\n`, `\r`) as the `\n` the editor turns it into, so lengths here are the editor's.
+ */
+export const decode = (bytes: Uint8Array) =>
+  decoder.decode(bytes).replaceAll(ESCAPES, "").replaceAll(/\r\n?/gu, "\n");
 
 export const looksBinary = (bytes: Uint8Array) => bytes.subarray(0, SNIFF_BYTES).includes(0);
 
@@ -42,34 +50,59 @@ const isContinuation = (byte: number | undefined) => byte !== undefined && (byte
 /** The first index at or after `at` that starts a character. */
 export const charStart = (bytes: Uint8Array, at: number) => {
   let index = at;
-  while (index < bytes.length && isContinuation(bytes[index])) index += 1;
+  while (index < bytes.length && isContinuation(bytes[index])) {
+    if (index - at === MAX_CONTINUATION) return at;
+    index += 1;
+  }
   return index;
 };
 
 /** Where `bytes` end, less a character their last bytes only begin. */
 export const wholeCharsEnd = (bytes: Uint8Array) => {
   let start = bytes.length - 1;
-  while (start > 0 && isContinuation(bytes[start])) start -= 1;
+  while (start > 0 && isContinuation(bytes[start]) && bytes.length - start <= MAX_CONTINUATION) {
+    start -= 1;
+  }
   const lead = bytes[start] ?? 0;
   const length = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
   return start < 0 || bytes.length - start >= length ? bytes.length : start;
 };
 
 /**
+ * Where a page ends inside one long line: on a character, and never between a CR and the LF the
+ * next page may start with, which would show as two line breaks.
+ */
+const charsEnd = (bytes: Uint8Array) => {
+  const end = wholeCharsEnd(bytes);
+  const whole = end === 0 ? bytes.length : end;
+  return whole > 1 && bytes[whole - 1] === RETURN ? whole - 1 : whole;
+};
+
+/**
  * Where a page read from inside the file starts: after its first newline before `before`, so it
- * opens on a whole line, or on a character when the line goes on past `before`.
+ * opens on a whole line, or on a character when the line goes on past `before`, or when that
+ * newline is its last byte and would leave nothing of it.
  */
 export const headCut = (bytes: Uint8Array, before = bytes.length) => {
   const newline = bytes.indexOf(NEWLINE);
-  return newline !== -1 && newline < before ? newline + 1 : charStart(bytes, 0);
+  return newline !== -1 && newline < before && newline + 1 < bytes.length
+    ? newline + 1
+    : charStart(bytes, 0);
 };
 
 /** Where a page's whole lines end: after its last newline, or at a character in one long line. */
 export const tailCut = (bytes: Uint8Array) => {
   const newline = bytes.lastIndexOf(NEWLINE);
-  if (newline !== -1) return newline + 1;
-  const end = wholeCharsEnd(bytes);
-  return end === 0 ? bytes.length : end;
+  return newline === -1 ? charsEnd(bytes) : newline + 1;
+};
+
+/**
+ * Where a page read around byte `into` ends: after its last whole line, unless that would cut
+ * `into` away (a long last line), then on a character as late as can be.
+ */
+export const tailCutAfter = (bytes: Uint8Array, into: number) => {
+  const cut = tailCut(bytes);
+  return cut > into ? cut : Math.max(cut, charsEnd(bytes));
 };
 
 export const countLines = (text: string) => {
@@ -127,6 +160,8 @@ export interface WindowState {
 interface Hit {
   readonly line: number;
   readonly length: number;
+  /** The file's size when the match was found: newer than the window's, for a growing log. */
+  readonly size?: number;
 }
 
 export type Reader = (span: ByteSpan, signal: AbortSignal) => Promise<FileRange>;
@@ -146,11 +181,14 @@ export class LargeFile {
   #settling: ReturnType<typeof setTimeout> | undefined;
   #framed = 0;
   #detach: (() => void) | null = null;
-  #pending: "start" | "end" | null;
+  /** Where the file opens. */
+  readonly #opening: "start" | "end";
+  /** The editor a read last landed in: a new one (remounted, or the file reloaded) shows nothing. */
+  #shown: CodeWindow | null = null;
 
   constructor(read: Reader, size: number, opening: "start" | "end") {
     this.#read = read;
-    this.#pending = opening;
+    this.#opening = opening;
     this.#state = {
       phase: "sniffing",
       size,
@@ -199,7 +237,7 @@ export class LargeFile {
     this.#detach = null;
     this.#window = window;
     if (window === null) {
-      this.#reading?.abort();
+      this.#cancel();
       clearTimeout(this.#settling);
       cancelAnimationFrame(this.#framed);
       return;
@@ -208,12 +246,36 @@ export class LargeFile {
     if (this.#state.phase === "text") this.#start();
   };
 
+  /**
+   * Fills an editor that shows nothing yet: with the file's opening page, or, in one remounted (as
+   * React's StrictMode does), where the last one was.
+   */
   #start() {
-    const opening = this.#pending;
-    if (opening === null) return;
-    this.#pending = null;
-    void this.open(opening);
+    const window = this.#window;
+    if (window === null || window === this.#shown) return;
+    void this.open(this.#pages.length === 0 ? this.#opening : this.#state.top);
   }
+
+  /** Drops the read under way: what it would show is no longer wanted. */
+  #cancel() {
+    this.#generation += 1;
+    this.#reading?.abort();
+    this.#reading = null;
+    if (this.#state.loading && this.#state.phase !== "sniffing") this.#set({ loading: false });
+  }
+
+  /**
+   * Reads the file anew from its first bytes, as it is now: an upload replaced it, maybe with a
+   * binary file. The editor showing the old one is dropped, and a new one opens it.
+   */
+  readonly reload = (size: number) => {
+    this.#cancel();
+    this.#pages = [];
+    this.#firstLine = null;
+    this.#shown = null;
+    this.#set({ phase: "sniffing", size, start: 0, end: 0, top: 0, topLine: null, loading: true });
+    return this.sniff();
+  };
 
   #listen(scroller: HTMLElement) {
     const settled = () => this.#settle();
@@ -266,7 +328,7 @@ export class LargeFile {
   /** Loads the next page once scrolling has settled near an end of the window. */
   #settle() {
     const window = this.#window;
-    if (window === null || this.#state.loading) return;
+    if (window === null || window !== this.#shown || this.#state.loading) return;
     // Chrome's wheel animation keeps its own target while wheel events come: wait for a pause.
     const sinceWheel = performance.now() - this.#wheeled;
     if (sinceWheel < WHEEL_PAUSE_MS) {
@@ -284,18 +346,24 @@ export class LargeFile {
   /**
    * Runs one read at a time, dropping the one before. `readOn`: once it lands, look whether the
    * view is still near an edge. Never after a jump: its scroll lands a frame or two later, and a
-   * page put above the view meanwhile would pin it where it was.
+   * page put above the view meanwhile would pin it where it was. A task that moved the window on
+   * by nothing returns `false`, and is not read on from.
    */
-  async #load<A>(task: (signal: AbortSignal, generation: number) => Promise<A>, readOn: boolean) {
+  async #load(
+    task: (signal: AbortSignal, generation: number) => Promise<boolean | undefined>,
+    readOn: boolean,
+  ) {
     this.#reading?.abort();
     const reading = new AbortController();
     this.#reading = reading;
     this.#set({ loading: true });
     try {
-      await task(reading.signal, this.#generation);
+      const moved = await task(reading.signal, this.#generation);
+      // Dropped for a newer read, or the editor gone: that one says when it is done.
+      if (reading.signal.aborted) return;
       this.#set({ loading: false, error: null });
       // Still near an edge, with a short page or a tall screen: read on.
-      if (readOn) requestAnimationFrame(() => this.#settle());
+      if (readOn && moved !== false) requestAnimationFrame(() => this.#settle());
     } catch (error) {
       if (reading.signal.aborted) return;
       this.#set({ loading: false, error });
@@ -313,16 +381,16 @@ export class LargeFile {
     return this.#load(async (signal) => {
       const at = target === "start" ? 0 : target;
       const read = await this.#read(
-        at === "end" ? { last: PAGE_BYTES } : pageAround(at, this.#state.size),
+        at === "end" ? { last: PAGE_BYTES } : pageAround(at, hit?.size ?? this.#state.size),
         signal,
       );
       const window = this.#window;
-      if (window === null || signal.aborted) return;
+      if (window === null || signal.aborted) return false;
       const { bytes, start, size } = read;
       const into = at === "end" ? bytes.length : Math.max(0, Math.min(at - start, bytes.length));
       const head = start === 0 ? 0 : headCut(bytes, into);
       const atEof = start + bytes.length >= size;
-      const cut = atEof ? bytes.length : Math.max(head, tailCut(bytes));
+      const cut = atEof ? bytes.length : Math.max(head, tailCutAfter(bytes, into));
       const text = decode(bytes.subarray(head, cut));
       const caret =
         at === "end"
@@ -339,16 +407,26 @@ export class LargeFile {
         y: at === "end" ? "end" : at === 0 ? "start" : "center",
         select: hit === undefined ? undefined : { from: caret, to: caret + hit.length },
       });
+      this.#shown = window;
       this.#set({ size, start: start + head, end: start + cut });
       this.#track();
+      return true;
     }, false);
   };
 
-  /** Goes to the file's start or end: in the window when it holds it, else read anew. */
+  /**
+   * Goes to the file's start or end: in the window when it holds it, else read anew. A jump under
+   * way is dropped either way: the last one asked for wins.
+   */
   readonly edge = (side: "start" | "end") => {
     const holds = side === "start" ? this.#state.start === 0 : this.#state.end >= this.#state.size;
-    if (holds && this.#window !== null && this.#pages.length > 0) this.#window.reveal(side);
-    else void this.open(side);
+    const window = this.#window;
+    if (holds && window !== null && window === this.#shown) {
+      this.#cancel();
+      window.reveal(side);
+    } else {
+      void this.open(side);
+    }
   };
 
   #extend(side: "start" | "end") {
@@ -360,15 +438,16 @@ export class LargeFile {
           : { from: end, to: end + PAGE_BYTES };
       const read = await this.#read(span, signal);
       const window = this.#window;
-      if (window === null || signal.aborted || generation !== this.#generation) return;
+      if (window === null || signal.aborted || generation !== this.#generation) return false;
       const expected = Math.min(span.to, read.size) - span.from;
       if (read.start !== span.from || read.bytes.length !== expected) {
         // The file shrank or was replaced under the window: show it as it is now.
         this.#set({ size: read.size });
         void this.open(Math.min(this.#state.top, read.size));
-        return;
+        return false;
       }
       const { bytes } = read;
+      if (bytes.length === 0) return false;
       if (side === "start") {
         const head = span.from === 0 ? 0 : headCut(bytes);
         const text = decode(bytes.subarray(head));
@@ -397,6 +476,7 @@ export class LargeFile {
       const last = this.#pages.at(-1);
       this.#set({ size: read.size, start: first?.start ?? 0, end: last?.end ?? 0 });
       this.#track();
+      return true;
     }, true);
   }
 
