@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
 import { configDefaults, defineConfig } from "vitest/config";
@@ -23,6 +24,36 @@ const DEEP_PATTERNS = [
   "**/*.model.test.ts",
   "**/Fuzz.test.ts",
 ];
+
+/** Room a run's temp dirs may need in memory: `pnpm test` peaks under 10 MB. */
+const MEMORY_TMP_ROOM = 512 * 1024 * 1024;
+
+/**
+ * Where tests make their temp dirs. They sync what they keep as the node does, and a disk sync
+ * can cost milliseconds: in memory (`/dev/shm`) it costs nothing. Elsewhere, or short of room
+ * (Docker gives a container 64 MB), the system's. `ALLOCO_TEST_TMPDIR` picks another; empty keeps
+ * the system's.
+ */
+const testTmpdir = (): string | undefined => {
+  const chosen = process.env.ALLOCO_TEST_TMPDIR;
+  if (chosen !== undefined) return chosen === "" ? undefined : chosen;
+  if (!isLinux) return undefined;
+  try {
+    const shm = NodeFS.statfsSync("/dev/shm");
+    if (shm.bavail * shm.bsize < MEMORY_TMP_ROOM) return undefined;
+    const dir = NodeFS.mkdtempSync("/dev/shm/alloco-");
+    process.once("exit", () => {
+      try {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // A root row's immutable leftover: the next boot clears memory anyway.
+      }
+    });
+    return dir;
+  } catch {
+    return undefined;
+  }
+};
 
 const DEEP_INCLUDE = DEEP_PATTERNS.map((pattern) => `packages/*/src/${pattern}`);
 
@@ -94,6 +125,7 @@ export default defineConfig(({ mode }) => {
       "test:root --host requires root: run `pnpm test:root` (uses a root container) or run with sudo",
     );
   }
+  const tmpdir = testTmpdir();
   return {
     test: {
       // Files share workers: IDs keep monotonic state per Clock instance, and tests use their own
@@ -102,7 +134,10 @@ export default defineConfig(({ mode }) => {
       maxWorkers: Math.min(12, NodeOS.availableParallelism()),
       testTimeout: 30_000,
       reporters: ["default", privilegedRows(rootRun)],
-      env: mode === "fuzz" ? FUZZ_ENV : {},
+      env: {
+        ...(mode === "fuzz" ? FUZZ_ENV : {}),
+        ...(tmpdir === undefined ? {} : { TMPDIR: tmpdir }),
+      },
       // Tests mint short IDs from a counter in memory; `ALLOCO_TEST_IDS=long pnpm test` mints the long
       // IDs older rows carry.
       setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
