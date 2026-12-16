@@ -443,12 +443,12 @@ describe("ServerPage mobile Switchboard", () => {
       trigger?.click();
     });
 
-    const stopRow = [...document.querySelectorAll("button")].find((btn) =>
-      btn.textContent?.includes("Stop"),
-    );
-    expect(stopRow).not.toBeUndefined();
+    const stopRow = () =>
+      [...document.querySelectorAll("button")].find((btn) => btn.textContent?.includes("Stop"));
+    // The row is disabled until the check of the right to stop answers.
+    await act(() => vi.waitFor(() => expect(stopRow()?.disabled).toBe(false)));
     await act(async () => {
-      stopRow?.click();
+      stopRow()?.click();
     });
     expect(powerCalls).toEqual([]);
     expect(document.body.textContent).toContain("Stop survival?");

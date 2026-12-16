@@ -1,78 +1,227 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
-// Only narrow, well-understood changes can opt out. Unknown paths, CI changes,
-// and missing history all get the same coverage as a push to master.
+import { previousChecks } from "./previous-checks.mjs";
+
 const full = {
   check_mode: "full",
+  tests: ["*"],
   deep: true,
-  panel_build: true,
   root: true,
   smoke: true,
   image_alloco: true,
   image_gateway: true,
   cli: true,
-  docker: true,
+  labs: ["*"],
 };
-export function plan(files) {
-  if (!files.length) return full;
-  const jobs = {
-    check_mode: "format",
-    deep: false,
-    panel_build: false,
-    root: false,
-    smoke: false,
-    image_alloco: false,
-    image_gateway: false,
-    cli: false,
-    docker: false,
-  };
-  for (const file of files) {
-    if (file.endsWith(".md")) continue;
-    jobs.check_mode = "full";
-    if (file.startsWith("packages/panel/")) {
-      jobs.panel_build = jobs.smoke = jobs.image_alloco = true;
-    } else if (file.startsWith("packages/server/src/cli/")) {
-      jobs.cli = jobs.image_alloco = true;
-    } else if (file === "docker/gateway.Dockerfile") {
-      jobs.image_gateway = jobs.docker = true;
-    } else {
-      return full;
-    }
+
+const labDir = "packages/server/src/app/docker-labs/";
+const lab = (name) => labDir + name + ".docker.test.ts";
+const unique = (files) => [...new Set(files)].sort((a, b) => a.localeCompare(b));
+
+// The selectors are Vitest file filters. Only known test entrypoints qualify.
+// A missing test (including the old side of a rename) must not disappear into a filter.
+export function plan(files, exists = NodeFS.existsSync) {
+  return files.length ? affected(files, exists) : full;
+}
+
+function selection(file, exists) {
+  if (file.endsWith(".md")) return {};
+  if (/^packages\/server\/src\/app\/docker-labs\/[\w-]+\.docker\.test\.ts$/u.test(file)) {
+    return exists(file) ? { labs: [file] } : full;
   }
-  return jobs;
+  if (file === labDir + "BuildGit.ts") return { labs: ["BuildDisks", "Builds"].map(lab) };
+  if (file === labDir + "VolumeTrees.ts")
+    return { labs: ["RestoreTree", "Snapshots", "VolumeTransfer"].map(lab) };
+  if (/\.(docker|recipes)\.test\.ts$/u.test(file)) return full;
+  if (
+    /^(packages\/(contract|panel|server)\/src|oxlint)\/[\w./-]+\.test\.ts$/u.test(file) ||
+    /^packages\/panel\/src\/[\w./-]+\.dom\.test\.tsx$/u.test(file)
+  ) {
+    // Root rows are mixed into ordinary server tests. Keep the exact inventory check.
+    return exists(file) ? { tests: [file], root: file.startsWith("packages/server/") } : full;
+  }
+  if (file.startsWith("packages/panel/e2e/") || file === "packages/panel/playwright.config.ts")
+    return { smoke: true };
+  if (file.startsWith("packages/panel/src/") || file.startsWith("packages/panel/public/"))
+    return { tests: ["packages/panel/src/"], smoke: true, image_alloco: true };
+  // InstallDrill invokes the unified CLI in the checkout image, including
+  // command registration. Updater calls the system CLI directly.
+  if (/^packages\/server\/src\/cli\/(api|recipe)\//u.test(file))
+    return {
+      tests: [
+        "packages/server/src/cli/",
+        "Cli.test.ts",
+        "CliArgv.test.ts",
+        "packages/server/src/app/Parity.test.ts",
+      ],
+      cli: true,
+      labs: [lab("InstallDrill")],
+      image_alloco: true,
+    };
+  if (file === "docker/gateway.Dockerfile")
+    return {
+      tests: ["packages/server/src/system/Dockerfiles.test.ts"],
+      image_gateway: true,
+      labs: ["*"],
+    };
+  return full;
+}
+
+function affected(files, exists) {
+  const jobs = files.map((file) => selection(file, exists));
+  if (jobs.includes(full)) return full;
+  const labs = jobs.flatMap((job) => job.labs ?? []);
+  return {
+    check_mode: files.every((file) => file.endsWith(".md")) ? "format" : "full",
+    tests: unique(jobs.flatMap((job) => job.tests ?? [])),
+    deep: false,
+    root: jobs.some((job) => job.root),
+    smoke: jobs.some((job) => job.smoke),
+    image_alloco: jobs.some((job) => job.image_alloco),
+    image_gateway: jobs.some((job) => job.image_gateway),
+    cli: jobs.some((job) => job.cli),
+    labs: labs.includes("*") ? ["*"] : unique(labs),
+  };
+}
+
+function git(args, cwd = NodeProcess.cwd()) {
+  return NodeChildProcess.execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 15_000,
+  });
+}
+
+// Count both sides of renames, including moves out of shared code.
+function diff(base, cwd) {
+  return git(["diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"], cwd)
+    .split("\0")
+    .filter(Boolean);
 }
 
 export function changedFiles(base, cwd = NodeProcess.cwd()) {
   if (!base) return [];
   try {
-    // PR checkouts are merge commits. Count both sides of renames, including
-    // moves from shared code into a more narrowly tested directory.
-    const paths = NodeChildProcess.execFileSync(
-      "git",
-      ["diff", "--no-renames", "--name-only", "-z", base, "HEAD", "--"],
-      { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
-    );
-    return paths.split("\0").filter(Boolean);
+    return diff(base, cwd);
   } catch {
     return [];
   }
 }
 
-if (import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
-  const { PR_BASE_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = NodeProcess.env;
-  const files = changedFiles(PR_BASE_SHA);
-  const jobs = Object.entries(plan(files));
-  const result = jobs.map(([key, value]) => key + "=" + value).join("\n") + "\n";
-  if (GITHUB_OUTPUT) NodeFS.appendFileSync(GITHUB_OUTPUT, result);
-  if (GITHUB_STEP_SUMMARY)
-    NodeFS.appendFileSync(
-      GITHUB_STEP_SUMMARY,
-      "### Test plan\n\n" +
-        jobs.map(([key, value]) => "- " + key + " · " + value).join("\n") +
-        "\n",
+// A stacked PR may be merged into another synthetic merge. The event's base SHA
+// need not be present at depth two. Always compare the trees actually checked out.
+export function pullRequest(head, cwd) {
+  if (!head) return {};
+  try {
+    const [base, second, extra] = git(["show", "-s", "--format=%P", "HEAD"], cwd).trim().split(" ");
+    if (second !== head || extra) return {};
+    const tree = (ref) => git(["rev-parse", ref + "^{tree}"], cwd);
+    return { base, checkpoint: tree(head) === tree("HEAD") ? head : "" };
+  } catch {
+    return {};
+  }
+}
+
+// Keep matrix sizes and the set of successes needed for reuse together.
+const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
+const unitShards = shards(3);
+export const dockerShards = shards(2);
+const browserShards = shards(2);
+
+export function matrices(jobs) {
+  return {
+    unit_shards: jobs.tests[0] === "*" ? unitShards : ["selected"],
+    lab_shards: jobs.labs[0] === "*" ? dockerShards : ["selected"],
+    browser_shards: browserShards,
+  };
+}
+
+// A docs-only follow-up can use the normal docs plan after a green full run.
+// With partial results, reuse only complete suites. Keep root, static and builds.
+export function incremental(jobs, delta, passed, green = false) {
+  const complete = (name, shards) => shards.every((shard) => passed.has(name + " (" + shard + ")"));
+  const labs = complete("Labs", dockerShards);
+  const browser = complete("Browser", browserShards);
+  const units = complete("Unit tests", unitShards) && passed.has("Deep tests");
+  if (green && units && browser && labs && delta.check_mode === "format") return delta;
+
+  const next = { ...jobs };
+  if (labs && jobs.labs[0] === "*") next.labs = delta.labs;
+  if (browser && !delta.smoke) next.smoke = false;
+  if (units && jobs.tests[0] === "*") {
+    next.tests = delta.tests;
+    next.deep = delta.deep;
+  }
+  return next;
+}
+
+export function sincePrevious(jobs, previous, cwd = NodeProcess.cwd()) {
+  const { before, passed } = previous;
+  try {
+    git(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", before], cwd);
+    // Unlike the PR diff, identical trees are meaningful here. A failed
+    // comparison is never equivalent to zero changes.
+    const delta = diff(before, cwd);
+    // Compare CI inputs to the tested tree, including deletions and base changes.
+    if (delta.some((file) => file.startsWith(".github/"))) return jobs;
+    return incremental(
+      jobs,
+      affected(delta, (file) => NodeFS.existsSync(NodePath.join(cwd, file))),
+      passed,
+      previous.green && delta.length > 0,
     );
-  NodeProcess.stdout.write(result);
+  } catch {
+    console.log("Previous tree unavailable. Using the whole PR.");
+    return jobs;
+  }
+}
+
+export function planPush(files, lookup = previousChecks, cwd = NodeProcess.cwd()) {
+  const jobs = plan(files, (file) => NodeFS.existsSync(NodePath.join(cwd, file)));
+  const previous =
+    files.length && (jobs.smoke || jobs.tests[0] === "*" || jobs.labs[0] === "*")
+      ? lookup()
+      : undefined;
+  return { selected: previous ? sincePrevious(jobs, previous, cwd) : jobs, previous };
+}
+
+if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
+  const { PR_HEAD_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = NodeProcess.env;
+  const { base, checkpoint = "" } = pullRequest(PR_HEAD_SHA);
+  const files = changedFiles(base);
+  const { selected, previous } = planPush(files);
+  const outputs = {
+    ...selected,
+    ...matrices(selected),
+    checkpoint,
+    unit: selected.tests.length > 0,
+    docker: selected.labs.length > 0,
+  };
+  const lines = Object.entries(outputs).map(
+    ([key, value]) => key + "=" + (Array.isArray(value) ? JSON.stringify(value) : value),
+  );
+  const result = lines.join("\n") + "\n";
+  if (GITHUB_OUTPUT) NodeFS.appendFileSync(GITHUB_OUTPUT, result);
+  const summary =
+    [
+      "### Test plan",
+      "",
+      files.length
+        ? "Compared " + files.length + " paths against " + base
+        : "No usable PR diff. Running everything.",
+      base && !checkpoint
+        ? "The PR head and the tested merge have different trees. Subsequent pushes cannot reuse this run."
+        : "",
+      previous
+        ? "Full results available from " + previous.url + " for " + [...previous.passed].join(", ")
+        : "",
+      ...lines.map((line) => "- " + line),
+    ].join("\n") + "\n";
+  if (GITHUB_STEP_SUMMARY) NodeFS.appendFileSync(GITHUB_STEP_SUMMARY, summary);
+  NodeProcess.stdout.write(summary);
 }

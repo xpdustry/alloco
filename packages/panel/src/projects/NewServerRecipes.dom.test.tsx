@@ -1,11 +1,11 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
+import { rooted, unmountRoots } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { BasicsStep } from "./NewServerBasics.tsx";
 import { EMPTY, withRecipe } from "./newServerDraft.ts";
@@ -50,7 +50,7 @@ const recipe = (slug: string, name: string, yaml: string): Schemas["Recipe"] => 
 
 const rendered = async (node: ReactNode) => {
   const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
+  const root = rooted(host);
   await act(async () =>
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
@@ -96,7 +96,8 @@ describe("a new server from an app recipe", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", async () => new Response("{}", { status: 503 }));
   });
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountRoots();
     vi.unstubAllGlobals();
     document.body.innerHTML = "";
   });

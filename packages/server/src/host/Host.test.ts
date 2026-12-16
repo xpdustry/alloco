@@ -6,6 +6,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -1366,7 +1367,10 @@ layer(Layer.mergeAll(NodeFileSystem.layer, NodePath.layer), { buildPerTest: true
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const host = yield* liveHost();
-        const dir = yield* tempDir;
+        // Exercise the host filesystem. The RAM workspace used for other unit
+        // tests can reject project quota queries with EINVAL instead.
+        const directory = yield* Config.String("ALLOCO_TEST_HOST_TMPDIR");
+        const dir = yield* fs.makeTempDirectoryScoped({ directory, prefix: "alloco-quota-" });
         const probe = yield* host.probeNode({ volumesDir: dir });
         // FS_IOC_FSGETXATTR reads any inode the filesystem supports it on: an untagged one is 0.
         const before = yield* Effect.exit(host.getVolumeProject(dir));

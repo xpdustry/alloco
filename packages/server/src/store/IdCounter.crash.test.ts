@@ -9,6 +9,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Esbuild from "esbuild";
 
 import * as TestStore from "./TestStore.ts";
 
@@ -16,23 +17,29 @@ const CHILD = NodeURL.fileURLToPath(new URL("IdCounterChild.ts", import.meta.url
 const PACKAGE = NodeURL.fileURLToPath(new URL("../../", import.meta.url));
 
 const RUNS = 12;
-/** About 12 s alone; a loaded machine took over 30. */
+/** Contended disks can take over 30 s. */
 const TIMEOUT_MS = 90_000;
 
 /** Runs the child until it has handed out at least `atLeast` IDs, then SIGKILLs it. */
-const mintThenKill = Effect.fn("mintThenKill")(function* (directory: string, atLeast: number) {
+const mintThenKill = Effect.fn("mintThenKill")(function* (
+  script: string,
+  directory: string,
+  atLeast: number,
+) {
   const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
   return yield* Effect.callback<ReadonlyArray<string>>((resume) => {
-    const child = NodeChildProcess.spawn(process.execPath, [CHILD, directory], {
+    const child = NodeChildProcess.spawn(process.execPath, [script, directory], {
       cwd: PACKAGE,
       env: { PATH: path },
       stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "";
     let stderr = "";
+    let issued = 0;
     child.stdout.on("data", (chunk: Buffer) => {
       stdout += chunk.toString("utf8");
-      if (stdout.split("\n").length > atLeast) child.kill("SIGKILL");
+      for (const byte of chunk) if (byte === 10) issued++;
+      if (issued >= atLeast && !child.killed) child.kill("SIGKILL");
     });
     child.stderr.on("data", (chunk: Buffer) => {
       stderr += chunk.toString("utf8");
@@ -58,11 +65,24 @@ layer(TestStore.platform, { buildPerTest: true })("ID counter (SIGKILL)", (it) =
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const directory = yield* fs.makeTempDirectoryScoped({ prefix: "alloco-ids-crash-" });
+        // Each SIGKILL discards the child’s module cache. Bundle once, as in the
+        // image, so twelve fresh processes need not load the entire TS graph.
+        const script = yield* fs.makeTempFileScoped({ prefix: "alloco-mint-", suffix: ".mjs" });
+        yield* Effect.promise(() =>
+          Esbuild.build({
+            entryPoints: [CHILD],
+            outfile: script,
+            bundle: true,
+            platform: "node",
+            format: "esm",
+            target: "node26",
+          }),
+        );
         yield* TestStore.boot(TestStore.database(directory))(Effect.void);
         const handed: Array<string> = [];
         for (let run = 0; run < RUNS; run++) {
           // Kill points spread over several blocks: 1024 values each.
-          const ids = yield* mintThenKill(directory, 500 + ((run * 977) % 4000));
+          const ids = yield* mintThenKill(script, directory, 500 + ((run * 977) % 4000));
           handed.push(...ids);
         }
         assert.isAbove(handed.length, RUNS * 500);

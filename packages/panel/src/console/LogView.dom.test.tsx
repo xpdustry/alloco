@@ -1,7 +1,7 @@
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { rooted, unmountRoots } from "../test/dom.ts";
 import type { LogLook } from "./LogView.tsx";
 
 let look: LogLook | undefined;
@@ -13,7 +13,7 @@ const mount = async () => {
     look = useLogLook();
     return null;
   }
-  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  const root = rooted(document.body.appendChild(document.createElement("div")));
   await act(async () => root.render(<Probe />));
 };
 
@@ -22,7 +22,8 @@ beforeEach(() => {
   localStorage.clear();
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await unmountRoots();
   document.body.innerHTML = "";
 });
 

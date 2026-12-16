@@ -35,12 +35,21 @@ concurrency:
 jobs:
   plan:
     name: Plan
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       check_mode: ${{ steps.plan.outputs.check_mode }}
       deep: ${{ steps.plan.outputs.deep }}
-      panel_build: ${{ steps.plan.outputs.panel_build }}
+      unit: ${{ steps.plan.outputs.unit }}
+      unit_shards: ${{ steps.plan.outputs.unit_shards }}
+      lab_shards: ${{ steps.plan.outputs.lab_shards }}
+      browser_shards: ${{ steps.plan.outputs.browser_shards }}
+      tests: ${{ steps.plan.outputs.tests }}
+      labs: ${{ steps.plan.outputs.labs }}
+      checkpoint: ${{ steps.plan.outputs.checkpoint }}
       root: ${{ steps.plan.outputs.root }}
       smoke: ${{ steps.plan.outputs.smoke }}
       image_alloco: ${{ steps.plan.outputs.image_alloco }}
@@ -57,11 +66,14 @@ jobs:
       - name: Plan test execution
         id: plan
         env:
-          PR_BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BEFORE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.before || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/plan-ci.mjs
 
-  check:
-    name: Check
+  static:
+    name: Static checks
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -71,46 +83,65 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/install
 
       - name: CI helper and workflow tests
+        if: needs.plan.outputs.check_mode == 'full'
         run: node --test .github/scripts/*.test.mjs
 
       - name: Format check (docs-only PR)
         if: needs.plan.outputs.check_mode == 'format'
         run: pnpm format:check
 
-      - name: Check
+      - name: Check sources
         if: needs.plan.outputs.check_mode == 'full'
-        run: pnpm check
+        run: pnpm check:static
 
-      - name: Deep tests
-        if: needs.plan.outputs.deep == 'true'
+  unit:
+    name: Unit tests (${{ matrix.shard }})
+    needs: plan
+    if: needs.plan.outputs.unit == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.unit_shards) }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: ./.github/actions/install
+      - run: node packages/panel/genApi.ts
+
+      - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
+        if: matrix.shard != 'selected'
+        run: pnpm test --shard=${{ matrix.shard }}
+
+      - name: Selected tests
+        if: matrix.shard == 'selected'
+        env:
+          FILTERS: ${{ needs.plan.outputs.tests }}
+        run: node .github/scripts/run-selected.mjs unit
+
+  deep:
+    name: Deep tests
+    needs: plan
+    if: needs.plan.outputs.deep == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+
+      - uses: ./.github/actions/install
+      - run: node packages/panel/genApi.ts
+      - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
         run: pnpm test:deep
-
-      - name: Build panel
-        if: needs.plan.outputs.panel_build == 'true'
-        run: pnpm build:panel
 
   # The root-only unit tests: real loop-mounted XFS quotas, immutable files and other users' files.
   root:
@@ -125,27 +156,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/install
 
       - name: Install xfsprogs
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xfsprogs e2fsprogs acl
@@ -154,8 +165,12 @@ jobs:
       - name: Test as root
         run: sudo env "PATH=$PATH" pnpm test:root --host
 
-  smoke:
-    name: Smoke
+  browser:
+    name: Browser (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.browser_shards) }}
     needs: plan
     if: needs.plan.outputs.smoke == 'true'
     runs-on: ubuntu-latest
@@ -166,42 +181,33 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/install
 
       - name: Install Chromium
-        run: pnpm --filter @alloco/panel exec playwright install --with-deps chromium
+        run: pnpm --filter @alloco/panel exec playwright install --with-deps --only-shell chromium
 
       # The built panel against the node over fakes, at desktop and phone widths.
-      - name: Smoke
-        run: pnpm test:e2e
+      - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
+        run: pnpm test:e2e --shard=${{ matrix.shard }}
 
       - name: Upload traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: smoke-traces
+          name: smoke-traces-${{ strategy.job-index }}
           path: packages/panel/test-results/
           retention-days: 7
+
+  # Branch protection requires Smoke even when the browser matrix is skipped.
+  smoke:
+    name: Smoke
+    needs: [plan, browser]
+    if: always() && needs.plan.outputs.smoke == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require both browser shards
+        run: test "${{ needs.browser.result }}" = success
 
   image:
     name: Image (${{ matrix.image }})
@@ -259,10 +265,13 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.image }}
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
-  # Live Docker labs: every push, manual run and release, and every PR that changes more than the
-  # panel, the CLI or Markdown (`.github/scripts/plan-ci.mjs`).
-  docker:
-    name: Docker labs
+  # The full set or a list of lab files selected by plan-ci.mjs.
+  labs:
+    name: Labs (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.lab_shards) }}
     needs: plan
     if: needs.plan.outputs.docker == 'true'
     runs-on: ubuntu-latest
@@ -273,27 +282,13 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      # Start the slow apt and Docker installation while setting up the runner
+      # and building the checkout images. Dind still builds from the same input
+      # in the foreground, so a failed warmup cannot skip or stale the build.
+      - name: Warm the Docker-in-Docker build cache
+        run: docker build --quiet - < docker/test.Dockerfile > "$RUNNER_TEMP/dind-build.log" 2>&1 &
 
-      - name: Setup Node.js 26
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "26"
-
-      - name: Find pnpm store
-        id: pnpm-store
-        run: echo "path=$(pnpm store path)" >> "$GITHUB_OUTPUT"
-
-      - name: Restore pnpm store
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ steps.pnpm-store.outputs.path }}
-          key: pnpm-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
-          restore-keys: pnpm-store-${{ runner.os }}-${{ runner.arch }}-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
+      - uses: ./.github/actions/install
 
       - name: Setup Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -326,11 +321,30 @@ jobs:
           load: true
           cache-from: type=gha,scope=gateway
 
-      - name: Docker labs
+      - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
+        if: matrix.shard != 'selected'
         env:
           ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
           ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
-        run: pnpm test:docker --jobs 4
+        run: node .github/scripts/run-selected.mjs docker ${{ matrix.shard }}
+
+      - name: Selected Docker labs
+        if: matrix.shard == 'selected'
+        env:
+          ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
+          ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
+          FILTERS: ${{ needs.plan.outputs.labs }}
+        run: node .github/scripts/run-selected.mjs docker
+
+  docker:
+    name: Docker labs
+    needs: [plan, labs]
+    if: always() && needs.plan.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require each Docker shard
+        run: test "${{ needs.labs.result }}" = success
 
   # Standalone CLI smoke build on native Linux x64 and arm64 (releases invoke cli.yaml directly with upload=true).
   cli:
@@ -360,3 +374,25 @@ jobs:
             true:success|false:skipped) exit 0 ;;
             *) echo "CLI builds planned=$PLANNED, result=$RESULT"; exit 1 ;;
           esac
+
+  # Keep the existing required name stable across matrix changes. A skipped job
+  # alone reports success to branch protection, even if its prerequisite failed.
+  check:
+    name: Check
+    needs: [plan, static, unit, deep, root, browser, image, labs]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require each planned job
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -e '
+            (.plan.outputs | .browser = .smoke | .labs = .docker) as $plan |
+            (.plan.result == "success" and .static.result == "success" and .image.result == "success") and
+            ($plan.check_mode == "format" or $plan.check_mode == "full") and
+            ([$plan.image_alloco, $plan.image_gateway] | all(. == "true" or . == "false")) and
+            all(to_entries[] | select(.key != "plan" and .key != "static" and .key != "image");
+              ($plan[.key] == "true" and .value.result == "success") or
+              ($plan[.key] == "false" and .value.result == "skipped"))'

@@ -11,21 +11,13 @@ import * as Fiber from "effect/Fiber";
 import * as Predicate from "effect/Predicate";
 import * as Ws from "ws";
 
+import { freePort } from "#test/Ports.ts";
+
 import { Handshake, sendOn, Silence } from "./Forward.ts";
 import { type Answer, alloco, node, UNIT } from "./TestNode.ts";
 import { capturing } from "./TestOutput.ts";
 
 const HOST = "127.0.0.1";
-
-/** A port that was free a moment ago. */
-const freePort = Effect.callback<number>((resume) => {
-  const server = NodeNet.createServer();
-  server.listen(0, HOST, () => {
-    const address = server.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    server.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 /** Listens on a free loopback port until the scope closes. */
 const listening = (server: NodeNet.Server) =>

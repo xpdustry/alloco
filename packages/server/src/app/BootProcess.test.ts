@@ -5,7 +5,6 @@
  * the update record says so. The bundled CLI and contained worker run too.
  */
 import * as NodeChildProcess from "node:child_process";
-import * as NodeNet from "node:net";
 import * as NodeURL from "node:url";
 
 import { ReadinessCheck, VERSION } from "@alloco/contract";
@@ -24,6 +23,7 @@ import * as Schema from "effect/Schema";
 import { ContainerId } from "#engine/Objects.ts";
 import { ImageId } from "#engine/SelfContainers.ts";
 import * as UpdateRecord from "#system/UpdateRecord.ts";
+import { freePort } from "#test/Ports.ts";
 
 import * as Bundle from "./Bundle.ts";
 
@@ -47,15 +47,6 @@ const LISTENING = "Listening on http://127.0.0.1:";
  * rest reuse them. Entries are keyed by hash.
  */
 const COMPILE_CACHE = `${SERVER}node_modules/.cache/boot-compile`;
-
-const freePort = Effect.callback<number>((resume) => {
-  const probe = NodeNet.createServer();
-  probe.listen(0, "127.0.0.1", () => {
-    const address = probe.address();
-    const port = typeof address === "object" && address !== null ? address.port : 0;
-    probe.close(() => resume(Effect.succeed(port)));
-  });
-});
 
 /** The line a refused boot ends on. */
 const decodeRefusal = Schema.decodeEffect(

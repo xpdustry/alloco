@@ -50,10 +50,7 @@ const mount = async (content: ReactNode, options: MountOptions = {}) => {
   const client = options.client ?? createQueryClient({ retryDelay: 0 });
   const checkBatches: Array<ReadonlyArray<Schemas["Check"]>> = [];
   const writeText = vi.fn(async () => {});
-  Object.defineProperty(navigator, "clipboard", {
-    value: { writeText },
-    configurable: true,
-  });
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
 
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;

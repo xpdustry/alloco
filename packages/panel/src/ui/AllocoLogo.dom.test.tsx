@@ -1,17 +1,18 @@
 import { act, type ReactNode } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { rooted, unmountRoots } from "../test/dom.ts";
 import { AllocoLogo } from "./AllocoLogo.tsx";
 
 const mount = async (logos: ReactNode) => {
   const host = document.body.appendChild(document.createElement("div"));
-  await act(async () => createRoot(host).render(logos));
+  await act(async () => rooted(host).render(logos));
   return [...host.querySelectorAll('[data-slot="alloco-logo"]')];
 };
 
 describe("AllocoLogo", () => {
-  afterEach(() => {
+  afterEach(async () => {
+    await unmountRoots();
     document.body.innerHTML = "";
   });
 

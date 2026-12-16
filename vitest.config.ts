@@ -1,3 +1,4 @@
+import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 
 import { configDefaults, defineConfig } from "vitest/config";
@@ -23,6 +24,36 @@ const DEEP_PATTERNS = [
   "**/*.model.test.ts",
   "**/Fuzz.test.ts",
 ];
+
+/** Room a run's temp dirs may need in memory: `pnpm test` peaks under 10 MB. */
+const MEMORY_TMP_ROOM = 512 * 1024 * 1024;
+
+// Keep sync-heavy unit tests in memory when possible. Privileged and crash tests
+// need the host filesystem. An explicit TMPDIR always wins.
+const testTmpdir = (): string | undefined => {
+  if (!isLinux || asRoot || process.env.TMPDIR !== undefined) return undefined;
+  try {
+    const shm = NodeFS.statfsSync("/dev/shm");
+    if (shm.bavail * shm.bsize < MEMORY_TMP_ROOM) return undefined;
+    const dir = NodeFS.mkdtempSync("/dev/shm/alloco-");
+    process.once("exit", () => {
+      try {
+        NodeFS.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Best effort on process exit.
+      }
+    });
+    // Several tests execute stand-ins for host commands from TMPDIR. On a
+    // noexec mount the shell could silently fall through to the real command.
+    const probe = dir + "/probe";
+    NodeFS.writeFileSync(probe, "", { mode: 0o700 });
+    NodeFS.accessSync(probe, NodeFS.constants.X_OK);
+    NodeFS.unlinkSync(probe);
+    return dir;
+  } catch {
+    return undefined;
+  }
+};
 
 const DEEP_INCLUDE = DEEP_PATTERNS.map((pattern) => `packages/*/src/${pattern}`);
 
@@ -94,6 +125,7 @@ export default defineConfig(({ mode }) => {
       "test:root --host requires root: run `pnpm test:root` (uses a root container) or run with sudo",
     );
   }
+  const tmpdir = testTmpdir();
   return {
     test: {
       // Files share workers: IDs keep monotonic state per Clock instance, and tests use their own
@@ -128,6 +160,10 @@ export default defineConfig(({ mode }) => {
           extends: true,
           test: {
             name: "node",
+            env: {
+              ALLOCO_TEST_HOST_TMPDIR: NodeOS.tmpdir(),
+              ...(tmpdir === undefined ? {} : { TMPDIR: tmpdir }),
+            },
             include: [
               "oxlint/**/*.test.ts",
               "packages/contract/src/**/*.test.ts",
@@ -154,7 +190,9 @@ export default defineConfig(({ mode }) => {
             include: ["packages/panel/src/**/*.dom.test.{ts,tsx}"],
             setupFiles: ["packages/panel/src/domTestSetup.ts"],
             environment: "happy-dom",
-            isolate: true,
+            // Files share workers, as in `node`, and each worker's DOM: the setup file blanks the
+            // page and storage before each file. Isolating re-imported React and the panel for
+            // every file, two thirds of this project's CPU.
           },
         },
         {
