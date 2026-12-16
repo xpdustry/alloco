@@ -113,7 +113,8 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const passed = new Set([
     "Browser (1/2)",
     "Browser (2/2)",
-    "Docker labs",
+    "Labs (1)",
+    "Labs (2)",
     "Unit tests (1/3)",
     "Unit tests (2/3)",
     "Deep tests",
@@ -133,7 +134,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   NodeAssert.deepEqual(incremental(all, fix, new Set()), all);
   const labFix = plan(["packages/server/src/app/docker-labs/VolumeTrees.ts"]);
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, labFix.labs);
-  passed.delete("Docker labs");
+  passed.delete("Labs (1)");
   NodeAssert.deepEqual(incremental(all, labFix, passed).labs, ["*"]);
 });
 
@@ -172,7 +173,7 @@ await NodeTest.test(
     NodeAssert.deepEqual(pullRequest(head, cwd), { base, checkpoint: head });
     NodeAssert.deepEqual(pullRequest(base, cwd), {});
     NodeAssert.deepEqual(changedFiles(base, cwd), ["README.md"]);
-    const passed = new Set(["Docker labs"]);
+    const passed = new Set(["Labs (1)", "Labs (2)"]);
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd).labs, []);
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: "missing", passed }, cwd), plan([]));
     git("switch", "-qc", "other", base);

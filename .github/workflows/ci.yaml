@@ -262,8 +262,12 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}
 
   # The full set or a list of lab files selected by plan-ci.mjs.
-  docker:
-    name: Docker labs
+  labs:
+    name: Labs (${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.labs == '["*"]' && '[1,2]' || '["selected"]') }}
     needs: plan
     if: needs.plan.outputs.docker == 'true'
     runs-on: ubuntu-latest
@@ -318,7 +322,7 @@ jobs:
         env:
           ALLOCO_LAB_WORKER_IMAGE: alloco-lab/alloco:checkout
           ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
-        run: pnpm test:docker --jobs 4
+        run: node .github/scripts/run-selected.mjs docker ${{ matrix.shard }}
 
       - name: Selected Docker labs
         if: needs.plan.outputs.labs != '["*"]'
@@ -327,6 +331,16 @@ jobs:
           ALLOCO_LAB_GATEWAY_IMAGE: alloco-lab/alloco-gateway:checkout
           FILTERS: ${{ needs.plan.outputs.labs }}
         run: node .github/scripts/run-selected.mjs docker
+
+  docker:
+    name: Docker labs
+    needs: [plan, labs]
+    if: always() && needs.plan.outputs.docker == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require each Docker shard
+        run: test "${{ needs.labs.result }}" = success
 
   # Standalone CLI smoke build on native Linux x64 and arm64 (releases invoke cli.yaml directly with upload=true).
   cli:

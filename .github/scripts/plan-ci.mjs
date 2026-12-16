@@ -124,7 +124,8 @@ export function pullRequest(head, cwd) {
 // checks, root rows and versioned artifacts always follow the whole PR plan.
 export function incremental(jobs, delta, passed) {
   const next = { ...jobs };
-  if (passed.has("Docker labs") && jobs.labs[0] === "*") next.labs = delta.labs;
+  if (passed.has("Labs (1)") && passed.has("Labs (2)") && jobs.labs[0] === "*")
+    next.labs = delta.labs;
   if (passed.has("Browser (1/2)") && passed.has("Browser (2/2)") && !delta.smoke)
     next.smoke = false;
   if (

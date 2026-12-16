@@ -5,6 +5,8 @@ import * as NodeModule from "node:module";
 import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
+import { labShards } from "./run-selected.mjs";
+
 const { parse } = NodeModule.createRequire(
   new URL("../../packages/server/package.json", import.meta.url),
 )("yaml");
@@ -133,16 +135,24 @@ await NodeTest.test("Check blocks failures and unexpected skips including a fail
 
 await NodeTest.test("only complete suites report the merge-tree checkpoint", () => {
   const { jobs } = workflow("ci");
-  for (const key of ["unit", "deep", "docker", "browser"]) {
+  for (const key of ["unit", "deep", "labs", "browser"]) {
     const job = jobs[key];
     const marker = job.steps.find(
       (step) => step.name === "Full suite at ${{ needs.plan.outputs.checkpoint }}",
     );
-    NodeAssert.match(marker.run, /^pnpm test/u);
-    if (key === "unit" || key === "docker") NodeAssert.ok(marker.if);
-    NodeAssert.ok(jobs.check.needs.includes(key === "browser" ? "smoke" : key));
+    NodeAssert.match(marker.run, key === "labs" ? /run-selected.mjs docker/u : /^pnpm test/u);
+    if (key === "unit" || key === "labs") NodeAssert.ok(marker.if);
+    NodeAssert.ok(jobs.check.needs.includes({ browser: "smoke", labs: "docker" }[key] ?? key));
   }
+  NodeAssert.deepEqual(jobs.docker.needs, ["plan", "labs"]);
   NodeAssert.deepEqual(jobs.smoke.needs, ["plan", "browser"]);
   NodeAssert.deepEqual(jobs.browser.strategy.matrix.shard, [1, 2]);
   NodeAssert.equal(workflow("release").jobs.verify.permissions.actions, "read");
+});
+
+await NodeTest.test("the two lab shards cover every Docker test exactly once", () => {
+  const shards = labShards();
+  NodeAssert.equal(shards.length, 2);
+  const labs = Array.from(NodeFS.globSync("packages/server/src/**/*.docker.test.ts"));
+  NodeAssert.deepEqual(shards.flat().sort(), labs.sort());
 });
