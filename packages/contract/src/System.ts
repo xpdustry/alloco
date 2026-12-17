@@ -2,6 +2,7 @@
  * Wire schemas for the node's own routes: accounts, `alloco.db` backups, node and gateway status,
  * and server logs. Accounts take Access on the `node` scope, the rest the Node category there.
  */
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import { Password, PersonSummary, Username } from "./Access.ts";
@@ -306,7 +307,8 @@ export type SystemUpdateKind = typeof SystemUpdateKind.Type;
 
 export const SystemUpdateRecord = Schema.Struct({
   updateId: Schema.String,
-  kind: SystemUpdateKind,
+  // Nodes before restarts existed (2026.12.6 and earlier) record none: theirs are all updates.
+  kind: SystemUpdateKind.pipe(Schema.withDecodingDefaultKey(Effect.succeed("update" as const))),
   stage: SystemUpdateStage,
   targetVersion: Schema.String,
   failure: Schema.NullOr(Schema.String),

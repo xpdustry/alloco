@@ -26559,7 +26559,6 @@
         },
         "required": [
           "updateId",
-          "kind",
           "stage",
           "targetVersion",
           "failure",

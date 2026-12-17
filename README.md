@@ -41,7 +41,7 @@
 Requires Linux with cgroup v2, Docker 29+, curl and jq. Run as root to install the latest release.
 
 ```sh
-curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | sudo bash -s -- --server
+curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | sudo bash -s -- --server
 ```
 
 Forward the control plane over SSH and open the setup link printed by the installer:
@@ -57,7 +57,7 @@ On standard installations, Alloco uses `/run` for managed files that live outsid
 Run this on the machine you manage Alloco from. The CLI installs to `~/.local/bin/alloco` without sudo, Docker or Node.js.
 
 ```sh
-curl -fsSL https://github.com/xpdustry/alloco/releases/latest/download/install.sh | bash -s -- --cli
+curl -fsSL https://raw.githubusercontent.com/xpdustry/alloco/master/install/install.sh | bash -s -- --cli
 ```
 
 Requires Linux x64 or arm64 with glibc 2.28+, `libstdc++`, `libatomic`, curl and `sha256sum`. Make sure `~/.local/bin` is on your `PATH`.

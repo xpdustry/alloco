@@ -29,8 +29,6 @@ jobs:
       fail-fast: false
       matrix:
         shard: ["1/3", "2/3", "3/3"]
-    env:
-      DOCKERHUB_LOGIN: ${{ secrets.DOCKERHUB_TOKEN != '' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,10 +44,8 @@ jobs:
           running=$(docker ps -q)
           test -z "$running"
 
-      # Hosted runners come signed in to Docker Hub as a shared account that can get locked out.
-      - name: Log in to Docker Hub
-        if: env.DOCKERHUB_LOGIN == 'true'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      - name: Docker Hub access
+        uses: ./.github/actions/docker-hub
         with:
           username: ${{ vars.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
