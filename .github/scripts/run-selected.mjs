@@ -5,26 +5,26 @@ import {
   canShareEngine,
   LAB_SUFFIX,
   pack,
+  startsGateway,
 } from "../../packages/server/src/app/docker-labs/DindPlan.ts";
 import { dockerShards } from "./plan-ci.mjs";
 
 export const dindShard = dockerShards.at(-1);
 
 // Each hosted runner owns one engine. Split the serial labs separately so
-// restarts and fixed host ports never overlap with another file.
+// restarts never overlap with another file. Labs with a gateway share the last
+// shard, whose DinD harness gives them ports 80 and 443 of their own.
 export function labShards() {
   const files = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "packages/server/src"], {
     encoding: "utf8",
   })
     .split("\0")
     .filter((file) => file.endsWith(LAB_SUFFIX));
-  // Exercise the local DinD harness and unmodified Dockerfile with a real contained worker.
-  const nested = files.filter((file) => file.endsWith("/Hardening.docker.test.ts"));
-  const host = files.filter((file) => !nested.includes(file));
+  const nested = files.filter(startsGateway);
+  const host = files.filter((file) => !startsGateway(file));
   const shared = host.filter(canShareEngine);
   const serial = host.filter((file) => !canShareEngine(file));
-  const hosted = [...pack(shared, dockerShards.length - 3), ...pack(serial, 2)];
-  return [...hosted.map((bin) => bin.files), nested];
+  return [...pack(shared, dockerShards.length - 2).map((bin) => bin.files), serial, nested];
 }
 
 export function labArgs(files) {
@@ -51,34 +51,39 @@ if (import.meta.main) {
   const [suite, shard] = NodeProcess.argv.slice(2);
   if (suite !== "docker" && (suite !== "unit" || shard)) throw new Error("Invalid test suite");
   const filters = filtersFor(shard);
-  if (shard === dindShard) {
-    NodeChildProcess.execFileSync("pnpm", ["test:docker", "--jobs", "1", "--", ...filters], {
-      stdio: "inherit",
-      env: {
-        ...NodeProcess.env,
-        ALLOCO_LAB_WORKER_IMAGE: "alloco-lab/alloco:checkout",
-        ALLOCO_LAB_GATEWAY_IMAGE: "alloco-lab/alloco-gateway:checkout",
-      },
-    });
-  } else if (suite === "docker") {
+  if (suite === "docker") {
+    // A selection can mix both kinds.
+    const nested = filters.filter(startsGateway);
+    const host = filters.filter((file) => !startsGateway(file));
     // These tests restart Docker. Never run on a contributor's workstation or a persistent runner.
-    if (NodeProcess.env.RUNNER_ENVIRONMENT !== "github-hosted")
+    if (host.length && NodeProcess.env.RUNNER_ENVIRONMENT !== "github-hosted")
       throw new Error("Expected a hosted runner");
-    NodeChildProcess.execFileSync(
-      "sudo",
-      [
-        "env",
-        "PATH=" + NodeProcess.env.PATH,
-        "ALLOCO_LAB_WORKER_IMAGE=alloco-lab/alloco:checkout",
-        "ALLOCO_LAB_GATEWAY_IMAGE=alloco-lab/alloco-gateway:checkout",
-        "pnpm",
-        "test:docker",
-        "--host",
-        "--",
-        ...labArgs(filters),
-      ],
-      { stdio: "inherit" },
-    );
+    if (nested.length) {
+      NodeChildProcess.execFileSync("pnpm", ["test:docker", "--jobs", "1", "--", ...nested], {
+        stdio: "inherit",
+        env: {
+          ...NodeProcess.env,
+          ALLOCO_LAB_WORKER_IMAGE: "alloco-lab/alloco:checkout",
+          ALLOCO_LAB_GATEWAY_IMAGE: "alloco-lab/alloco-gateway:checkout",
+        },
+      });
+    }
+    if (host.length) {
+      NodeChildProcess.execFileSync(
+        "sudo",
+        [
+          "env",
+          "PATH=" + NodeProcess.env.PATH,
+          "ALLOCO_LAB_WORKER_IMAGE=alloco-lab/alloco:checkout",
+          "pnpm",
+          "test:docker",
+          "--host",
+          "--",
+          ...labArgs(host),
+        ],
+        { stdio: "inherit" },
+      );
+    }
   } else {
     // Include the deep project so a single crash/property/model test actually runs.
     NodeChildProcess.execFileSync("pnpm", ["exec", "vitest", "run", ...filters], {

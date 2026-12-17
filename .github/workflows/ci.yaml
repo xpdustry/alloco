@@ -293,7 +293,7 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
-      # Labs own this disposable VM's daemon. Wake and InstallDrill restart it.
+      # Labs own this disposable VM's daemon. Wake restarts it.
       - name: Check the Docker host
         run: |
           test "$RUNNER_ENVIRONMENT" = github-hosted

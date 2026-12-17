@@ -236,6 +236,15 @@ const SHARED = new Set([
 
 export const canShareEngine = (file: string) => SHARED.has(nameOf(file));
 
+/**
+ * Lab files that start a gateway, which binds 80 and 443 on its engine's host network. CI runs
+ * them in DinD: some hosted runners already listen on 127.0.0.2:443, which refuses Caddy's `:443`
+ * (https://github.com/actions/runner-images/issues/15496).
+ */
+const GATEWAYS = new Set(["Gateway", "GatewayFence", "Hardening", "InstallDrill"]);
+
+export const startsGateway = (file: string) => GATEWAYS.has(nameOf(file));
+
 const EXCLUSIVE_ENGINES = 2;
 
 export interface Job {

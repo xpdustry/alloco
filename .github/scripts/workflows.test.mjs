@@ -241,15 +241,17 @@ await NodeTest.test("invalid shard names and filters fail before starting a test
 await NodeTest.test("hosted shards cover every lab once and keep exclusive files serial", () => {
   const shards = labShards();
   NodeAssert.equal(shards.length, 5);
-  NodeAssert.deepEqual(shards.at(-1), [
-    "packages/server/src/app/docker-labs/Hardening.docker.test.ts",
-  ]);
+  // Hosted runners can hold 443 themselves, so every lab with a gateway runs in DinD.
+  NodeAssert.deepEqual(
+    shards.at(-1).map((file) => NodePath.basename(file, ".docker.test.ts")),
+    ["Gateway", "GatewayFence", "Hardening", "InstallDrill"],
+  );
   const labs = Array.from(NodeFS.globSync("packages/server/src/**/*.docker.test.ts"));
   NodeAssert.deepEqual(shards.flat().sort(), labs.sort());
-  for (const files of shards.slice(0, 2)) {
+  for (const files of shards.slice(0, 3)) {
     NodeAssert.deepEqual(labArgs(files), ["--fileParallelism", "--maxWorkers=4", ...files]);
   }
-  for (const files of shards.slice(2)) NodeAssert.deepEqual(labArgs(files), files);
+  for (const files of shards.slice(3)) NodeAssert.deepEqual(labArgs(files), files);
   for (const name of ["Wake", "InstallDrill", "Gateway", "New"]) {
     const pair = [name + ".docker.test.ts", "Runs.docker.test.ts"];
     NodeAssert.deepEqual(labArgs(pair), pair);
