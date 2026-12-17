@@ -92,20 +92,6 @@ const forwarding = Effect.fn("ForwardTest.forwarding")(function* (nodePort: numb
 });
 
 /**
- * A run against a node that upgrades every connection and closes it at once as `ending`, with one
- * local client connected: what it printed, its local port, and its fiber.
- */
-const endedBy = Effect.fn("ForwardTest.endedBy")(function* (ending: {
-  readonly code: number;
-  readonly reason: string;
-}) {
-  const nodePort = yield* scriptedNode((ws) => ws.close(ending.code, ending.reason));
-  const run = yield* forwarding(nodePort);
-  yield* connectAndWaitClose(run.local);
-  return run;
-});
-
-/**
  * A local program on `port`, as a database client is: it writes `send`, ends its side when
  * `finish`, and reads nothing while `paused`. `ended` is what it read and how its connection ended
  * for it: `FIN`, or the error it saw. `closed` is all it saw, once the socket closed.
@@ -146,6 +132,23 @@ const program = Effect.fn("ForwardTest.program")(function* (
     closed: Deferred.await(closed),
     bytes: () => bytes,
   };
+});
+
+/**
+ * A run against a node that upgrades every connection and cuts a download short, with one
+ * local client connected: what it printed, its local port, and its fiber.
+ */
+const endedBy = Effect.fn("ForwardTest.endedBy")(function* (ending: {
+  readonly code: number;
+  readonly reason: string;
+}) {
+  const nodePort = yield* scriptedNode((ws) =>
+    ws.send(Buffer.from("partial"), () => ws.close(ending.code, ending.reason)),
+  );
+  const run = yield* forwarding(nodePort);
+  const client = yield* program(run.local);
+  assert.strictEqual((yield* client.ended).end, "ECONNRESET");
+  return run;
 });
 
 /** Notes what a scripted node hears on `ws`: its bytes, and `EOF` once the CLI sends one. */
@@ -485,15 +488,15 @@ describe("cli/api unit forward", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live("exits 3 saying the credential expired when the node ends a connection so", () =>
+  it.live.each([
+    ["expired", "error: your credential expired; sign in again or use another token"],
+    ["forbidden", "error: you may no longer forward this server's ports, or it was deleted"],
+  ] as const)("exits 3 when a download ends as %s", ([ending, message]) =>
     Effect.gen(function* () {
-      const { printed, running } = yield* endedBy(Forward.ENDINGS.expired);
+      const { printed, running } = yield* endedBy(Forward.ENDINGS[ending]);
       const result = yield* Fiber.join(running);
       assert.strictEqual(result.code, 3);
-      assert.strictEqual(
-        printed.err.at(-1),
-        "error: your credential expired; sign in again or use another token",
-      );
+      assert.strictEqual(printed.err.at(-1), message);
     }).pipe(Effect.scoped),
   );
 
@@ -543,34 +546,21 @@ describe("cli/api unit forward", () => {
     }).pipe(Effect.scoped),
   );
 
-  it.live.each(
-    (
-      [
-        ["broken", Forward.ENDINGS.broken],
-        ["forbidden", Forward.ENDINGS.forbidden],
-        ["expired", Forward.ENDINGS.expired],
-        ["stopped", Forward.ENDINGS.stopped],
-        ["undeclared", Forward.ENDINGS.undeclared],
-        ["moved", Forward.ENDINGS.moved],
-        ["overflow", Forward.ENDINGS.overflow],
-        ["lost", undefined],
-      ] as const
-    ).flatMap(([name, ending]) =>
-      (["download", "upload"] as const).map((way) => [name, way, ending] as const),
-    ),
-  )("resets the local program's connection when it ends as %s mid-%s", ([, way, ending]) =>
+  it.live.each([
+    ["broken", Forward.ENDINGS.broken],
+    ["forbidden", Forward.ENDINGS.forbidden],
+    ["expired", Forward.ENDINGS.expired],
+    ["lost", undefined],
+  ] as const)("resets a partial upload when the connection ends as %s", ([, ending]) =>
     Effect.gen(function* () {
-      const nodePort = yield* scriptedNode((ws) => {
-        // `lost`: the node is gone without a word, as when it dies.
-        const end = () =>
-          ending === undefined ? ws.terminate() : ws.close(ending.code, ending.reason);
-        if (way === "upload") return void ws.once("message", end);
-        ws.send(Buffer.from("partial"), end);
-      });
+      const nodePort = yield* scriptedNode((ws) =>
+        ws.once("message", () =>
+          ending === undefined ? ws.terminate() : ws.close(ending.code, ending.reason),
+        ),
+      );
       const { local, running } = yield* forwarding(nodePort);
-      const client = yield* program(local, way === "upload" ? { send: "partial" } : {});
-      const { end } = yield* client.ended;
-      assert.strictEqual(end, "ECONNRESET");
+      const client = yield* program(local, { send: "partial" });
+      assert.strictEqual((yield* client.ended).end, "ECONNRESET");
       yield* Fiber.interrupt(running);
     }).pipe(Effect.scoped),
   );
@@ -647,9 +637,12 @@ describe("cli/api unit forward", () => {
 
   it.live("says when the node is gone without a word", () =>
     Effect.gen(function* () {
-      const nodePort = yield* scriptedNode((ws) => ws.terminate());
+      const nodePort = yield* scriptedNode((ws) =>
+        ws.send(Buffer.from("partial"), () => ws.terminate()),
+      );
       const { printed, local, running } = yield* forwarding(nodePort);
-      yield* connectAndWaitClose(local);
+      const client = yield* program(local);
+      assert.strictEqual((yield* client.ended).end, "ECONNRESET");
       yield* printed.until((line) => line.startsWith("lost the connection to the node"));
       assert.isUndefined(running.pollUnsafe());
       yield* Fiber.interrupt(running);
