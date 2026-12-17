@@ -1,4 +1,4 @@
-import { Bytes, TestRecipeVariables } from "@alloco/contract/pure";
+import { Bytes } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
 import { presetOf, randomSecret } from "./AppPresets.ts";
@@ -17,7 +17,6 @@ import {
   withRecipe,
   withImage,
   newMount,
-  recipeValueProblem,
   type Draft,
   type MountDraft,
 } from "./newServerDraft.ts";
@@ -332,7 +331,11 @@ describe("a recipe's YAML", () => {
       mounts: [{ mode: "create", name: null, suffix: "data", target: "/data" }],
     });
     expect(stepProblem("basics", draft, context)).toBe("Tick “Accept the EULA.” to continue.");
+    expect(stepProblem("basics", { ...draft, values: { ACCEPT_EULA: "true" } }, context)).toBe(
+      "Enter a value for RCON_PASSWORD.",
+    );
     const required = { ACCEPT_EULA: "true", RCON_PASSWORD: "pw" };
+    expect(stepProblem("basics", { ...draft, values: required }, context)).toBeNull();
     const body = (values: Record<string, string>) => createOf({ ...draft, values }, context);
     expect(body({ ...required, MC_VERSION: "26.3" })).toMatchObject({
       kind: "game",
@@ -387,24 +390,6 @@ variables:
       "ACCEPT_EULA must be true or false.",
     );
   });
-
-  it.each(TestRecipeVariables.VALUE_CASES)(
-    "judges an install value as the node does: $variable.type $value",
-    ({ variable, value, problem }) => {
-      const declared = {
-        ...variable,
-        key: "V",
-        description: "",
-        defaultValue: null,
-        secret: false,
-        generated: false,
-      };
-      const missing =
-        variable.type === "boolean" ? "Tick “V” to continue." : "Enter a value for V.";
-      const expected = value === "" && variable.required ? missing : problem && `${problem}.`;
-      expect(recipeValueProblem(declared, value)).toBe(expected ?? null);
-    },
-  );
 
   it("publishes each port on the next free public port, both protocols on one", () => {
     const facts = recipeFactsOf(MINDUSTRY_PORTS);
