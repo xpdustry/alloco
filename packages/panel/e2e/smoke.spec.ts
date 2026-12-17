@@ -1168,6 +1168,8 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     await page.getByRole("button", { name: "Copy file path" }).click();
     await expect(page.locator("body")).toHaveAttribute("data-copied", path);
   } finally {
+    // Leaves first: the page would read again what is removed under it.
+    await page.goto("about:blank");
     await node.remove(path);
   }
 });
@@ -1227,6 +1229,7 @@ test("keeps a batch upload in its original folder after navigation", async ({ pa
     expect(await node.read(`${path}/first.txt`)).toBe("first");
   } finally {
     release();
+    await page.goto("about:blank");
     await node.remove(path);
   }
 });
@@ -2699,20 +2702,8 @@ test("selects a range of files, downloads it and deletes it @mobile", async ({ p
     await pickOf("plugins").click();
     await expect(bar.getByRole("button", { name: "Download selected" })).toBeDisabled();
     await checkCompactControls(page);
-    await bar.getByRole("button", { name: "Delete selected" }).click();
-    const deleted: Array<string> = [];
-    page.on("request", (request) => {
-      if (request.url().endsWith("/files/delete")) deleted.push(request.postDataJSON().path);
-    });
-    const dialog = page.getByRole("alertdialog", { name: "Delete 13 items?" });
-    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-    await expect(page.getByText("Deleted 13 items")).toBeVisible({ timeout: 20_000 });
-    // The fake node answers a delete without doing it, so what was asked is what can be checked.
-    expect(deleted.toSorted()).toEqual([...names, "plugins"].map((name) => `${path}/${name}`));
-    // The files stay on the fake node, so the bar does too, under the notice.
-    await page.getByLabel("Dismiss", { exact: true }).click();
-    await expect(page.getByText("Deleted 13 items")).toBeHidden();
 
+    const size = page.viewportSize() ?? { width: 1440, height: 900 };
     await page.setViewportSize({ width: 320, height: 640 });
     const remove = await boxOf(bar.getByRole("button", { name: "Delete selected" }));
     expect(remove.x + remove.width).toBeLessThanOrEqual(320);
@@ -2720,12 +2711,25 @@ test("selects a range of files, downloads it and deletes it @mobile", async ({ p
     await bar.getByRole("button", { name: "Clear selection" }).click();
     await expect(bar).toBeHidden();
     await expect(page.locator("tbody [role=checkbox]:focus")).toBeInViewport();
+    await page.setViewportSize(size);
+
+    await pickOf("plugins").click();
+    await pickOf("log-21.txt").click({ modifiers: ["Shift"] });
+    await pickOf("keep.txt").setChecked(false);
+    await bar.getByRole("button", { name: "Delete selected" }).click();
+    const dialog = page.getByRole("alertdialog", { name: "Delete 13 items?" });
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText("Deleted 13 items")).toBeVisible({ timeout: 20_000 });
+    await expect(bar).toBeHidden();
+    await expect(page.locator("tbody").getByRole("checkbox")).toHaveCount(1);
+    await expect(pickOf("keep.txt")).toBeVisible();
   } finally {
+    await page.goto("about:blank");
     await node.remove(path);
   }
 });
 
-/** Answers with the moves the page asks for: the fake node accepts them without doing them. */
+/** Every move the page asks for, refused or not. */
 const movesOf = (page: Page) => {
   const moves: Array<{ readonly from: string; readonly to: string }> = [];
   page.on("request", (request) => {
@@ -2742,7 +2746,8 @@ test("drags a selection into a folder, the tree and the parent, and undoes it", 
   for (const folder of [path, `${path}/old`, `${path}/old/deep`]) {
     await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
   }
-  for (const name of ["a.txt", "b.txt", "c.txt"]) await node.write(`${path}/${name}`, name);
+  for (const name of ["a.txt", "b.txt", "c.txt", "d.txt"])
+    await node.write(`${path}/${name}`, name);
   const moves = movesOf(page);
   await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
   const row = (name: string) =>
@@ -2757,6 +2762,15 @@ test("drags a selection into a folder, the tree and the parent, and undoes it", 
   await page.getByRole("checkbox", { name: "Select b.txt" }).click();
   await row("c.txt").dragTo(row("old"));
   await expect(page.getByText(`Moved c.txt to ${path}/old`)).toBeVisible();
+  await expect(row("c.txt")).toHaveCount(0);
+  // The notice leaves the selection's controls alone.
+  for (const name of ["Move selected", "Delete selected", "Clear selection"]) {
+    await page.getByRole("button", { name }).click({ trial: true, timeout: 1_000 });
+  }
+  // What landed is out of sight, so its folder glows for it, for a few seconds.
+  await expect(row("old")).toHaveAttribute("data-landed", "true");
+  await expect(treeRow(`${path}/old`)).toHaveAttribute("data-landed", "true");
+  await expect(row("old")).not.toHaveAttribute("data-landed", "true");
   await row("a.txt").dragTo(treeRow(`${path}/old`));
   await expect(page.getByText(`Moved 2 items to ${path}/old`)).toBeVisible();
   expect(moves).toEqual(
@@ -2773,6 +2787,12 @@ test("drags a selection into a folder, the tree and the parent, and undoes it", 
     .getByText("Undo", { exact: true })
     .click();
   await expect(page.getByText("Moved 2 items back")).toBeVisible();
+  for (const name of ["a.txt", "b.txt"]) {
+    await expect(row(name)).toHaveAttribute("data-landed", "true");
+    await expect(treeRow(`${path}/${name}`)).toHaveAttribute("data-landed", "true");
+  }
+  await expect(row("d.txt")).not.toHaveAttribute("data-landed", "true");
+  await expect(row("old")).not.toHaveAttribute("data-landed", "true", { timeout: 500 });
   expect(moves).toEqual(
     ["a.txt", "b.txt"].map((name) => ({ from: `${path}/old/${name}`, to: `${path}/${name}` })),
   );
@@ -2780,7 +2800,7 @@ test("drags a selection into a folder, the tree and the parent, and undoes it", 
   // Held over a closed folder in the tree, it opens, and what is inside takes the drop.
   moves.length = 0;
   await expect(treeRow(`${path}/old/deep`)).toHaveCount(0);
-  await row("c.txt").hover();
+  await row("d.txt").hover();
   await page.mouse.down();
   // A first move only enters the row here; the second one is over it, as a held pointer always is.
   const hold = async (target: Locator) => {
@@ -2794,20 +2814,23 @@ test("drags a selection into a folder, the tree and the parent, and undoes it", 
   await hold(treeRow(`${path}/old/deep`));
   await page.mouse.up();
   // Nothing else moves until this one is done.
-  await expect(page.getByText(`Moved c.txt to ${path}/old/deep`)).toBeVisible();
-  expect(moves).toEqual([{ from: `${path}/c.txt`, to: `${path}/old/deep/c.txt` }]);
+  await expect(page.getByText(`Moved d.txt to ${path}/old/deep`)).toBeVisible();
+  expect(moves).toEqual([{ from: `${path}/d.txt`, to: `${path}/old/deep/d.txt` }]);
 
   // The folder that is open stays where it is, and onto itself nothing moves.
   moves.length = 0;
   await treeRow(path).dragTo(treeRow("/data/logs"));
   await expect(page.getByText(/^Close move-/u)).toBeVisible();
   await row("old").dragTo(treeRow(`${path}/old/deep`));
-  await page.getByRole("checkbox", { name: "Select b.txt" }).click();
   await row("a.txt").dragTo(
     page.getByRole("navigation", { name: "Folder path" }).getByRole("button", { name: "/data" }),
   );
   await expect(page.getByText("Moved a.txt to /data", { exact: true })).toBeVisible();
   expect(moves).toEqual([{ from: `${path}/a.txt`, to: "/data/a.txt" }]);
+  expect(await node.read("/data/a.txt")).toBe("a.txt");
+  await page.goto("about:blank");
+  await node.remove("/data/a.txt");
+  await node.remove(path);
 });
 
 test("moves from a row's menu through the folder picker @mobile", async ({ page, node }) => {
@@ -2832,6 +2855,9 @@ test("moves from a row's menu through the folder picker @mobile", async ({ page,
   await here.click();
   await expect(page.getByText(`Moved a.txt to ${path}/old`)).toBeVisible();
   expect(moves).toEqual([{ from: `${path}/a.txt`, to: `${path}/old/a.txt` }]);
+  expect(await node.read(`${path}/old/a.txt`)).toBe("a");
+  await page.goto("about:blank");
+  await node.remove(path);
 });
 
 test("uploads files dropped on a folder in the list or the tree", async ({
@@ -2862,6 +2888,7 @@ test("uploads files dropped on a folder in the list or the tree", async ({
   };
   await drop(plugins, "listed.jar");
   await expect(page.getByText("File uploaded")).toBeVisible();
+  await expect(plugins).toHaveAttribute("data-landed", "true");
   expect(await node.read(`${path}/plugins/listed.jar`)).toBe("listed.jar");
 
   // With a file open there is no listing, yet the tree still takes a drop.

@@ -131,6 +131,7 @@ export const useUploads = (unit: string, store: TransferStore) => {
       .then(
         () => {
           store.report(null);
+          store.land([joinPath(directory, file.name)]);
           run(directory, rest);
         },
         (error: unknown) => {

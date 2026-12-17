@@ -25,6 +25,7 @@ import { nameOf } from "./download.ts";
 import { itemsOf } from "./listing.ts";
 import { isWritable, movesInto, undoOf, within, type PathMove } from "./moves.ts";
 import { createTransferStore, type TransferState, type TransferStore } from "./transferStore.ts";
+import { isBelowRow } from "./tree.ts";
 import { useUploads } from "./uploads.tsx";
 import { parentOf } from "./workspace.ts";
 
@@ -129,6 +130,10 @@ const useMoves = (unit: string, store: TransferStore) => {
           const moved = moves.filter((move) => !left.has(move.from));
           if (failures.length > 0) reportFailures(failures);
           if (moved.length === 0) return;
+          store.land(
+            moved.map((move) => move.to),
+            moved.map((move) => move.from),
+          );
           const what = whatOf(moved.map((move) => move.from));
           if (undoing) toast("success", `Moved ${what} back`);
           else {
@@ -272,6 +277,16 @@ export const useDropZone = (directory: string | null) => {
     },
   };
 };
+
+/**
+ * True for a few seconds after `path` arrived. With `covers`, also after anything arrived below it:
+ * a folder stands for what it keeps out of sight.
+ */
+export const useLanded = (path: string, covers: boolean) =>
+  useTransferState(
+    ({ landed }) =>
+      landed.has(path) || (covers && [...landed.keys()].some((each) => isBelowRow(each, path))),
+  );
 
 /** The pointer carries a short label: the browser's own picture is the whole row. */
 const label = (event: DragEvent, text: string) => {

@@ -5,6 +5,9 @@
  */
 type Batch = "upload" | "move";
 
+/** As long as the `landed` animation runs. */
+const LANDED_MS = 4_000;
+
 export interface TransferState {
   /** Paths dragged from this page; empty for files from the computer. */
   readonly dragged: ReadonlyArray<string>;
@@ -13,10 +16,18 @@ export interface TransferState {
   /** One batch at a time: a move could otherwise bring a file under an upload replacing that path. */
   readonly running: Batch | null;
   readonly progress: string | null;
+  /** Paths that just arrived, each with the landing that brought it. */
+  readonly landed: ReadonlyMap<string, symbol>;
 }
 
 export const createTransferStore = (shown: string) => {
-  let state: TransferState = { dragged: [], over: null, running: null, progress: null };
+  let state: TransferState = {
+    dragged: [],
+    over: null,
+    running: null,
+    progress: null,
+    landed: new Map(),
+  };
   let open = shown;
   const listeners = new Set<() => void>();
   const set = (change: Partial<TransferState>) => {
@@ -25,7 +36,8 @@ export const createTransferStore = (shown: string) => {
       next.dragged === state.dragged &&
       next.over === state.over &&
       next.running === state.running &&
-      next.progress === state.progress
+      next.progress === state.progress &&
+      next.landed === state.landed
     ) {
       return;
     }
@@ -53,6 +65,19 @@ export const createTransferStore = (shown: string) => {
     },
     report: (progress: string | null) => set({ progress }),
     finish: () => set({ running: null, progress: null }),
+    /**
+     * Marks what arrived for a few seconds; a path landing again meanwhile starts over. What
+     * `left` another place, as an Undo does, is no longer marked there.
+     */
+    land: (paths: ReadonlyArray<string>, left: ReadonlyArray<string> = []) => {
+      const landing = Symbol("landing");
+      const kept = [...state.landed].filter(([path]) => !left.includes(path));
+      set({ landed: new Map([...kept, ...paths.map((path) => [path, landing] as const)]) });
+      setTimeout(
+        () => set({ landed: new Map([...state.landed].filter(([, each]) => each !== landing)) }),
+        LANDED_MS,
+      );
+    },
     /** The file or folder open now. */
     shown: () => open,
     show: (path: string) => {

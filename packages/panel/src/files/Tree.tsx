@@ -31,7 +31,7 @@ import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import type { Notable } from "./notable.ts";
-import { useDragSource, useDropZone } from "./Transfers.tsx";
+import { useDragSource, useDropZone, useLanded } from "./Transfers.tsx";
 import {
   foldersIn,
   isBelowRow,
@@ -264,12 +264,14 @@ const useRowTransfer = (row: Row, open: boolean, onToggle: () => void) => {
   const zone = useDropZone(row.folder ? row.path : row.parent);
   const over = zone.over && row.folder;
   const drag = useDragSource(row.parent === null ? null : row.path, () => [row.path]);
+  const landed = useLanded(row.path, row.folder && !open);
   useUnfoldUnder(over && !open, onToggle);
   return {
     ...zone.target,
     ...drag.source,
     "data-over": over || undefined,
     "data-dragged": drag.dragged || undefined,
+    "data-landed": landed || undefined,
   };
 };
 
@@ -322,7 +324,7 @@ function TreeRow({
       onBlur={intent.cancel}
       style={{ paddingLeft: indentOf(row.level) }}
       className={cn(
-        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 data-dragged:opacity-50 data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary max-md:h-11",
+        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary max-md:h-11",
         selected &&
           "bg-muted font-medium before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-brand hover:bg-muted",
       )}

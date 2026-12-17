@@ -107,6 +107,15 @@
   --animate-grace-in: grace-in 0s 120ms forwards;
   --animate-grace-spin: grace-in 0s 120ms forwards, spin 1s linear infinite;
 
+  /* What just arrived glows, then fades. Without motion it only glows, until the mark goes. */
+  --animate-landed: landed 4s ease-in;
+
+  @keyframes landed {
+    from,
+    40% {
+      background-color: color-mix(in oklab, var(--brand) 28%, transparent);
+    }
+  }
   @keyframes grace-out {
     to {
       opacity: 0;
