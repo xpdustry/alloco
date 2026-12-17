@@ -28,12 +28,12 @@ type Event = Schemas["Event"];
 type Sample = Schemas["MetricSample"];
 
 const RESOURCE_ROOTS: Readonly<Record<Schemas["ResourceKind"], ReadonlyArray<QueryKey>>> = {
-  organisation: [roots.orgs, roots.orgUsage],
-  project: [roots.projects],
+  organisation: [roots.orgs, roots.orgUsage, roots.units],
+  project: [roots.projects, roots.units],
   // Managed files, key patches, and mounts are unit configuration, so changes emit a unit event.
   unit: [roots.units, roots.managedFiles, roots.keyPatches, roots.volumes],
   // A port's direct domains follow it when it moves, and go when it is unpublished.
-  port: [roots.ports, roots.domains],
+  port: [roots.ports, roots.domains, roots.units],
   variables: [roots.units],
   recipe: [roots.recipes],
   node_health: [keys.nodeHealth],
@@ -41,7 +41,7 @@ const RESOURCE_ROOTS: Readonly<Record<Schemas["ResourceKind"], ReadonlyArray<Que
   integration: [roots.integrations],
   backup_policy: [roots.policies, roots.volumes],
   build: [roots.builds],
-  domain: [roots.domains],
+  domain: [roots.domains, roots.units],
   pins: [roots.pins],
 };
 
@@ -202,7 +202,8 @@ const forget = (client: QueryClient, id: string | null) => {
     predicate: (query) => mentions(id)(query) && query.getObserversCount() === 0,
   });
   const root = DELETED_ROOTS.get(id.slice(0, id.indexOf("_")));
-  if (root !== undefined) invalidate(client, [root]);
+  if (root === roots.domains || root === roots.ports) invalidate(client, [root, roots.units]);
+  else if (root !== undefined) invalidate(client, [root]);
   else refetchAll(client);
 };
 
@@ -332,7 +333,7 @@ const HANDLERS: {
   "history.appended": invalidating((event) =>
     event.scope === "node" ? [roots.history, roots.people, roots.system] : [roots.history],
   ),
-  "domain.changed": invalidating(() => [roots.domains]),
+  "domain.changed": invalidating(() => [roots.domains, roots.units]),
   "backup.changed": invalidating(() => [roots.backups]),
   "alert.changed": invalidating(() => [roots.alerts]),
   "resource.changed": (client, event) => invalidate(client, RESOURCE_ROOTS[event.data.kind]),

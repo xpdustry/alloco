@@ -46,6 +46,7 @@ import { echoed, emit } from "./echoes.ts";
 export interface CodeHandle {
   readonly find: () => void;
   readonly focus: () => void;
+  readonly insert: (text: string) => void;
 }
 
 interface Props {
@@ -317,6 +318,15 @@ export function CodeMirrorEditor(props: Props) {
   useImperativeHandle(props.ref, () => ({
     find: () => openFind(false),
     focus: () => view.current?.focus(),
+    insert: (text) => {
+      const editor = view.current;
+      if (editor === null || editor.state.readOnly) return;
+      editor.dispatch({
+        ...editor.state.replaceSelection(text),
+        scrollIntoView: true,
+        userEvent: "input.insert",
+      });
+    },
   }));
 
   const closeFind = () => {

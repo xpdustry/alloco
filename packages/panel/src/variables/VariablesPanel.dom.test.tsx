@@ -21,7 +21,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const mount = async (recipe?: string) => {
+const mount = async (recipe?: string, builtins?: unknown) => {
   const value = "https://example.test/" + "a".repeat(300);
   const sample = "sample value " + "x".repeat(240) + "\nend";
   const reveal = vi.fn(() => Response.json({ value: sample }));
@@ -39,6 +39,7 @@ const mount = async (recipe?: string) => {
     }
     if (path === "/v1/units/hub/variables") {
       return Response.json({
+        builtins,
         variables: [
           variable("WEB_URL", value),
           variable("REGION", "west"),
@@ -217,6 +218,37 @@ it("unfolds a clipped value on press and copies independently in either state", 
     expect(writeText).toHaveBeenCalledTimes(2);
   } finally {
     width.mockRestore();
+    await act(async () => root.unmount());
+  }
+});
+
+it("copies built-in names and values without revealing overrides or offering missing values", async () => {
+  const { host, root, writeText, reveal } = await mount(undefined, [
+    { key: "ALLOCO_ORG", value: "Games", overridden: false, fixed: false },
+    { key: "ALLOCO_PROJECT", value: "original-project", overridden: true, fixed: false },
+    {
+      key: "ALLOCO_DOMAIN",
+      value: null,
+      unavailable: "No domain yet.",
+      overridden: false,
+      fixed: false,
+    },
+    { key: "ALLOCO_SERVER", value: "server", overridden: false, fixed: true },
+  ]);
+  const button = (what: string) =>
+    host.querySelector<HTMLButtonElement>(`button[aria-label="Copy ${what}"]`);
+  try {
+    expect(host.textContent).toContain("No domain yet.");
+    expect(host.textContent).toContain("Overridden by a variable");
+    expect(host.textContent).toContain("Recipe sets the environment value");
+    expect(host.textContent).not.toContain("original-project");
+    expect(button("ALLOCO_DOMAIN value")).toBeNull();
+    await act(async () => button("ALLOCO_ORG name")?.click());
+    expect(writeText).toHaveBeenLastCalledWith("ALLOCO_ORG");
+    await act(async () => button("ALLOCO_ORG value")?.click());
+    expect(writeText).toHaveBeenLastCalledWith("Games");
+    expect(reveal).not.toHaveBeenCalled();
+  } finally {
     await act(async () => root.unmount());
   }
 });

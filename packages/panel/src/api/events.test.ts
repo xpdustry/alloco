@@ -17,6 +17,7 @@ import {
 } from "./events.ts";
 import { keys } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
+import { variablesQuery } from "./variables.ts";
 
 type Me = Schemas["Me"];
 
@@ -29,6 +30,30 @@ const deferred = <T>() => {
 };
 
 describe("panel SSE cache refresh", () => {
+  it.each(["organisation", "project", "domain", "port"] as const)(
+    "refreshes built-in variables on %s changes",
+    (kind) => {
+      const client = new QueryClient();
+      const key = variablesQuery({ kind: "unit", id: "unt_01" }).queryKey;
+      client.setQueryData(key, { cursor: "1:1", variables: [] });
+      client.setQueryData(keys.unit("unt_01"), { cursor: "1:1" });
+      client.setQueryData(keys.units("prj_01"), { cursor: "1:1" });
+      applyEvent(client, "resource.changed", {
+        id: "1:2",
+        type: "resource.changed",
+        resourceId: "unt_01",
+        scope: "unit:unt_01",
+        at: "2026-11-23T00:00:00.000Z",
+        revision: null,
+        data: { kind },
+      });
+      expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(keys.unit("unt_01"))?.isInvalidated).toBe(true);
+      expect(client.getQueryState(keys.units("prj_01"))?.isInvalidated).toBe(true);
+      client.clear();
+    },
+  );
+
   it("refreshes a server's configuration, managed keys and mounts when its unit changes", () => {
     const client = new QueryClient();
     const unit = "unt_01";

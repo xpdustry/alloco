@@ -874,6 +874,46 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   ]);
 });
 
+test("inserts built-in and custom variables at the managed file selection @mobile", async ({
+  page,
+  node,
+}) => {
+  await page.goto(node.paperPath + "/variables");
+  await expect(page.getByRole("heading", { name: /Built-in variables/u })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy ALLOCO_ORG value" })).toHaveText(
+    node.orgName,
+  );
+  await page.goto(node.paperPath + "/files");
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: /New managed file/u }).click();
+  const dialog = page.getByRole("dialog", { name: /managed file/u });
+  await dialog.getByLabel("File path").fill("/data/banner.txt");
+  const editor = dialog.getByRole("textbox", { name: "Contents" });
+  await editor.focus();
+  await page.keyboard.insertText("Welcome to ORG!");
+  await editor.press("ArrowLeft");
+  for (let i = 0; i < 3; i++) await editor.press("Shift+ArrowLeft");
+  await dialog.getByRole("button", { name: "Variables", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Insert variable" });
+  await expect(picker.getByRole("option", { name: /ALLOCO_ORG/u })).toBeVisible();
+  await expect(picker.getByRole("option", { name: /ALLOCO_DOMAIN/u })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await picker.getByPlaceholder("Search variables…").fill("org");
+  await picker.getByRole("option", { name: /ALLOCO_ORG/u }).click();
+  await expect(editor).toHaveText("Welcome to {{ALLOCO_ORG}}!");
+  await expect(editor).toBeFocused();
+  await editor.press("ControlOrMeta+z");
+  await expect(editor).toHaveText("Welcome to ORG!");
+  await editor.press("ControlOrMeta+End");
+  await dialog.getByRole("button", { name: "Variables", exact: true }).click();
+  await picker.getByPlaceholder("Search variables…").fill("MOTD");
+  await expect(picker.getByRole("option", { name: /MOTD/u })).toBeVisible();
+  await picker.getByPlaceholder("Search variables…").press("Enter");
+  await expect(editor).toHaveText("Welcome to ORG!{{MOTD}}");
+});
+
 test("shows shell variable hints for an extensionless startup script @mobile", async ({
   page,
   node,

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useRef, useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { same, useEdit, usePinned } from "../api/seen.ts";
@@ -10,12 +10,14 @@ import {
 import { Button } from "../ui/Button.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
+import type { CodeHandle } from "../ui/CodeMirrorEditor.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Checkbox, Field, Input } from "../ui/Field.tsx";
+import { Checkbox, Field, FormLabel, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { isShellScript } from "../ui/shellScript.ts";
+import { VariablePicker } from "../variables/VariablePicker.tsx";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 
 type ManagedFile = Schemas["ManagedFile"];
@@ -33,6 +35,7 @@ const draftOf = ({ target, content, executable }: ManagedFile): Draft => ({
 });
 
 function FileDialog({
+  unit,
   title,
   draft,
   original,
@@ -44,6 +47,7 @@ function FileDialog({
   onSave,
   onClose,
 }: {
+  readonly unit: string;
   readonly title: string;
   readonly draft: Draft;
   readonly original: Draft;
@@ -55,6 +59,9 @@ function FileDialog({
   readonly onSave: (draft: Draft) => void;
   readonly onClose: () => void;
 }) {
+  const editor = useRef<CodeHandle>(null);
+  const contents = useId();
+  const [ready, setReady] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const close = () => {
     if (pending) return;
@@ -101,28 +108,31 @@ function FileDialog({
             />
           )}
         </Field>
-        <Field
-          label="Contents"
-          hint={
-            isShellScript(draft.target, draft.content)
-              ? TEMPLATE_HINT + " Shell scripts can also use $NAME without file management."
-              : TEMPLATE_HINT
-          }
-        >
-          {(id, hint) => (
-            <CodeArea
-              id={id}
-              describedBy={hint}
-              label="Contents"
-              filename={draft.target}
-              templated
-              className="h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!"
-              text={draft.content}
-              readOnly={false}
-              onChange={(content) => setDraft({ ...draft, content })}
-            />
-          )}
-        </Field>
+        <div className="grid min-w-0 gap-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <FormLabel htmlFor={contents}>Contents</FormLabel>
+            <VariablePicker ready={ready} unit={unit} editor={editor} contents={contents} />
+          </div>
+          <CodeArea
+            ref={editor}
+            onWindow={(window) => setReady(window !== null)}
+            id={contents}
+            describedBy={`${contents}-hint`}
+            label="Contents"
+            filename={draft.target}
+            templated
+            className="h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!"
+            text={draft.content}
+            readOnly={false}
+            onChange={(content) => setDraft({ ...draft, content })}
+          />
+          <p id={`${contents}-hint`} className="text-xs text-muted-foreground">
+            {TEMPLATE_HINT}
+            {isShellScript(draft.target, draft.content)
+              ? " Shell scripts can also use $NAME without file management."
+              : null}
+          </p>
+        </div>
         <Checkbox
           label="Executable"
           checked={draft.executable}
@@ -159,6 +169,7 @@ export function AddFile({
   const [draft, setDraft] = useState(original);
   return (
     <FileDialog
+      unit={unit}
       original={original}
       title="New managed file"
       draft={draft}
@@ -186,6 +197,7 @@ export function EditFile({
   const edit = useEdit(file, draftOf);
   return (
     <FileDialog
+      unit={unit}
       original={draftOf(edit.base)}
       title="Edit managed file"
       draft={edit.value}
