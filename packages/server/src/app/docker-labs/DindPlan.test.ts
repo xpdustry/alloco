@@ -42,7 +42,10 @@ describe("app/DindPlan", () => {
     }
     assert.isUndefined(parsed(["docker"]).jobs);
     assert.strictEqual(parsed(["root", "--host"]).host, true);
-    assert.deepStrictEqual(parsed(["recipes", "--no-cache", "paper"]).filters, ["paper"]);
+    assert.deepInclude(parsed(["recipes", "--no-cache", "paper"]), {
+      filters: ["paper"],
+      throwaway: true,
+    });
   });
 
   it("refuses invalid suites, bad --jobs, filters on root, and container flags with --host", () => {
@@ -130,54 +133,20 @@ describe("app/DindPlan", () => {
     assert.deepStrictEqual(Arr.map([1, 2, 3, 8, 64], DindPlan.defaultJobs), [1, 2, 3, 6, 6]);
     assert.strictEqual(DindPlan.plan(parsed(["docker"]), LABS, 1).length, 1);
     assert.include(DindPlan.plan(parsed(["docker"]), LABS, 3)[0]?.filters ?? [], "--maxWorkers=3");
-    const options = DindPlan.plan(
-      parsed(["docker", "-j", "4", "--", "Runs", "-t", "stops"]),
-      LABS,
-      8,
-    );
-    assert.deepStrictEqual(
-      Arr.map(options, (job) => job.filters),
-      [["Runs", "-t", "stops"]],
-    );
-    const insensitive = DindPlan.plan(
-      parsed(["docker", "-j", "4", "Builds", "Updater", "quota"]),
-      LABS,
-      8,
-    );
-    assert.deepStrictEqual(
-      Arr.map(insensitive, (job) => job.filters),
-      [["--fileParallelism", "--maxWorkers=3", lab("Builds"), lab("Quota"), lab("Updater")]],
-    );
-    const byLine = DindPlan.plan(
-      parsed(["docker", "-j", "4", `${lab("BuildDisks")}:468`]),
-      LABS,
-      8,
-    );
-    assert.deepStrictEqual(
-      Arr.map(byLine, (job) => job.filters),
-      [[`${lab("BuildDisks")}:468`]],
-    );
-    const dotSlash = DindPlan.plan(
-      parsed(["docker", "-j", "4", "Build", `./${lab("Wake")}`]),
-      LABS,
-      8,
-    );
-    assert.deepStrictEqual(
-      Arr.map(dotSlash, (job) => [job.id, job.filters]),
-      [
-        ["pool", ["--fileParallelism", "--maxWorkers=2", lab("BuildDisks"), lab("Builds")]],
-        ["x1", [lab("Wake")]],
-      ],
-    );
-    const unmatchedMix = DindPlan.plan(
-      parsed(["docker", "-j", "4", "Build", "/abs/path/Wake.docker.test.ts"]),
-      LABS,
-      8,
-    );
-    assert.deepStrictEqual(
-      Arr.map(unmatchedMix, (job) => job.filters),
-      [["Build", "/abs/path/Wake.docker.test.ts"]],
-    );
+    const filters = (...args: ReadonlyArray<string>) =>
+      Arr.map(DindPlan.plan(parsed(["docker", "-j", "4", ...args]), LABS, 8), (job) => job.filters);
+    const line = `${lab("BuildDisks")}:468`;
+    assert.deepStrictEqual(filters("--", "Runs", "-t", "stops"), [["Runs", "-t", "stops"]]);
+    assert.deepStrictEqual(filters(line), [[line]]);
+    const unmatched = ["Build", "/abs/path/Wake.docker.test.ts"];
+    assert.deepStrictEqual(filters(...unmatched), [unmatched]);
+    assert.deepStrictEqual(filters("Builds", "Updater", "quota"), [
+      ["--fileParallelism", "--maxWorkers=3", lab("Builds"), lab("Quota"), lab("Updater")],
+    ]);
+    assert.deepStrictEqual(filters("Build", `./${lab("Wake")}`), [
+      ["--fileParallelism", "--maxWorkers=2", lab("BuildDisks"), lab("Builds")],
+      [lab("Wake")],
+    ]);
   });
 
   it("reads tests, root rows and telemetry from a container's output, colours and all", () => {
