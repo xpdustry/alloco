@@ -180,7 +180,13 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
 
             // Render the managed file into the volume, as a start would.
             yield* (yield* ManagedFiles).writeIntoVolumes(unitId, {
-              builtins: { server: "first", project: "main", domain: null, url: null, ports: {} },
+              builtins: {
+                organisation: "acme",
+                project: "main",
+                server: "first",
+                domain: null,
+                ports: [],
+              },
             });
 
             // Operator (config:read) can read the unrendered template via MCP managed file tools

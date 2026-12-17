@@ -16,11 +16,11 @@ const context: Templates.TemplateContext = {
     ["ALLOCO_SERVER", { kind: "value", value: "overridden" }],
   ]),
   builtins: {
-    server: "lobby",
+    organisation: "acme",
     project: "games",
+    server: "lobby",
     domain: null,
-    url: null,
-    ports: { GAME: 25_565 },
+    ports: [{ name: "game", containerPort: 25_565, protocol: "tcp", hostPort: 25_565 }],
   },
 };
 
@@ -42,16 +42,27 @@ const failure = <A>(
 describe("storage/Templates", () => {
   it("fills names by precedence: server, project, then built-ins", () => {
     const rendered = Templates.renderForHost(
-      "motd={{MOTD}} region={{ REGION }} name={{ALLOCO_SERVER}} in={{ALLOCO_PROJECT}} port={{ALLOCO_PORT_GAME}}",
+      "motd={{MOTD}} region={{ REGION }} name={{ALLOCO_SERVER}} in={{ALLOCO_PROJECT}} org={{ALLOCO_ORG}} port={{ALLOCO_PORT_GAME}}",
       context,
     );
     assert.isTrue(Result.isSuccess(rendered));
     if (Result.isFailure(rendered)) return;
     assert.strictEqual(
       Redacted.value(rendered.success.content),
-      "motd=server wins region=eu-west name=overridden in=games port=25565",
+      "motd=server wins region=eu-west name=overridden in=games org=acme port=25565",
     );
     assert.isFalse(rendered.success.containsSecret);
+  });
+
+  it("has no single URL under a wildcard primary domain, and says so", () => {
+    const wildcard = { ...context, builtins: { ...context.builtins, domain: "*.example.com" } };
+    const domain = Result.getOrThrow(Templates.renderForHost("{{ALLOCO_DOMAIN}}", wildcard));
+    assert.strictEqual(Redacted.value(domain.content), "*.example.com");
+    const url = Result.flip(Templates.renderForHost("{{ALLOCO_URL}}", wildcard));
+    assert.strictEqual(
+      Result.getOrThrow(url).message,
+      "ALLOCO_URL has no value. The primary domain *.example.com is a wildcard, so it has no single URL.",
+    );
   });
 
   it("writes \\{{ as a literal {{ and leaves lone braces alone", () => {

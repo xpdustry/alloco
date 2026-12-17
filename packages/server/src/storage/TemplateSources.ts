@@ -3,11 +3,12 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
+import type { Builtins } from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 
-import type { Builtins, TemplateContext, TemplateValue } from "./Templates.ts";
+import type { TemplateContext, TemplateValue } from "./Templates.ts";
 
 export interface TemplateInputs {
   readonly builtins: Builtins;

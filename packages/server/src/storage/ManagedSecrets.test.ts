@@ -26,7 +26,13 @@ import { ManagedFiles, managedPathsIn } from "./ManagedFiles.ts";
 import * as TestFiles from "./TestFiles.ts";
 import * as VolumeMounts from "./VolumeMounts.ts";
 
-const BUILTINS = { server: "paper", project: "games", domain: null, url: null, ports: {} };
+const BUILTINS = {
+  organisation: "acme",
+  project: "games",
+  server: "paper",
+  domain: null,
+  ports: [],
+};
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 

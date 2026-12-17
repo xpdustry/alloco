@@ -6,11 +6,18 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
-import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
+import {
+  Authorizer,
+  type ReadFailure,
+  type RunFailure,
+  type Seen,
+  type Viewer,
+} from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -25,6 +32,9 @@ import {
 } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
+
+import * as Builtins from "./Builtins.ts";
+import * as Environment from "./Environment.ts";
 
 export type Owner =
   | { readonly kind: "project"; readonly id: Ids.ProjectId }
@@ -50,6 +60,17 @@ interface Shape {
     principal: Principal,
     owner: Owner,
   ) => Effect.Effect<Seen<ReadonlyArray<Catalog.Variable>>, ReadFailure<Forbidden | NotFound>>;
+  /** Lists a unit's own variables and the built-ins its next start supplies, from one snapshot. */
+  readonly listUnit: (
+    principal: Principal,
+    unit: Ids.UnitId,
+  ) => Effect.Effect<
+    Seen<{
+      readonly variables: ReadonlyArray<Catalog.Variable>;
+      readonly builtins: ReadonlyArray<Catalog.BuiltinVariable>;
+    }>,
+    ReadFailure<Forbidden | NotFound>
+  >;
   /** Atomically applies all variable edits (sealing secrets into new `scv_` versions) after running `guard`. */
   readonly edit: <E extends Edit>(
     principal: Principal,
@@ -110,6 +131,40 @@ const selectVariables = (owner: Owner) =>
       ),
     ),
   );
+
+const FixedRow = Schema.Struct({
+  spec_json: Schema.fromJsonString(
+    Schema.Struct({ env: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)) }),
+  ),
+});
+
+/** The keys the unit's next start fixes over any variable. */
+const fixedKeys = (unit: Ids.UnitId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`
+      SELECT s.spec_json FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
+      WHERE u.id = ${unit}
+    `.pipe(
+      Rows.oneOption(FixedRow),
+      Effect.map(
+        (row) => new Set(Option.isNone(row) ? [] : Object.keys(row.value.spec_json.env ?? {})),
+      ),
+    ),
+  );
+
+/** Says which built-ins are overridden, never by what: a project's variables may not be the caller's to read. */
+const selectBuiltins = Effect.fn("Variables.selectBuiltins")(function* (unit: Ids.UnitId) {
+  const builtins = yield* Builtins.read(unit, "all");
+  if (Option.isNone(builtins)) return [];
+  const environment = yield* Environment.read(unit);
+  const set = new Set(Arr.map(Environment.effective(environment), (entry) => entry.key));
+  const fixed = yield* fixedKeys(unit);
+  return Arr.map(Builtins.entriesOf(builtins.value), (builtin): Catalog.BuiltinVariable => ({
+    ...builtin,
+    overridden: set.has(builtin.key),
+    fixed: fixed.has(builtin.key),
+  }));
+});
 
 const organisationOf = (owner: Owner) =>
   SqlClient.SqlClient.use((sql) =>
@@ -273,12 +328,20 @@ const make = Effect.gen(function* () {
     }
   });
 
+  const readable = Effect.fn("Variables.readable")(function* (viewer: Viewer, owner: Owner) {
+    yield* viewer.require("config.read", { scope: scopeOf(owner) });
+    yield* organisationOf(owner);
+    return yield* selectVariables(owner);
+  });
+
   const list: Shape["list"] = (principal, owner) =>
+    authorizer.read(principal, (viewer) => readable(viewer, owner));
+
+  const listUnit: Shape["listUnit"] = (principal, unit) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
-        yield* viewer.require("config.read", { scope: scopeOf(owner) });
-        yield* organisationOf(owner);
-        return yield* selectVariables(owner);
+        const variables = yield* readable(viewer, { kind: "unit", id: unit });
+        return { variables, builtins: yield* selectBuiltins(unit) };
       }),
     );
 
@@ -296,6 +359,11 @@ const make = Effect.gen(function* () {
           if (guard !== undefined) yield* guard(target, edits);
           yield* applyEdits(target, edits);
           const now = yield* Clock.currentTimeMillis;
+          const changes =
+            target.kind === "project" &&
+            Arr.some(edits, (edit) => edit.op !== "keep" && edit.key.startsWith("ALLOCO_"))
+              ? yield* Environment.projectChanges(target.id, now)
+              : [];
           return {
             result: yield* selectVariables(target),
             events: [
@@ -306,6 +374,7 @@ const make = Effect.gen(function* () {
                 kind: "variables",
                 now,
               }),
+              ...changes,
             ],
           };
         }),
@@ -335,7 +404,7 @@ const make = Effect.gen(function* () {
     return revealed;
   });
 
-  return Variables.of({ list, edit, reveal });
+  return Variables.of({ list, listUnit, edit, reveal });
 });
 
 export const layer = Layer.effect(Variables, make);

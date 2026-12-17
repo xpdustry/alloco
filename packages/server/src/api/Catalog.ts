@@ -54,7 +54,6 @@ export const layer = HttpApiBuilder.group(
     const changes = yield* UnitChanges;
     const engine = yield* EngineGate.make;
 
-    const listVariables = (owner: Owner) => snapshot("variables", variables.list, owner);
     const editVariables = (owner: Owner, edits: ReadonlyArray<Catalog.VariableEdit>) =>
       call(variables.edit<Catalog.VariableEdit>, owner, edits, (target, sent) =>
         target.kind === "unit"
@@ -131,14 +130,21 @@ export const layer = HttpApiBuilder.group(
         call(units.updatePort, params.unitId, params.portId, payload),
       )
       .handle("removePort", ({ params }) => call(units.removePort, params.unitId, params.portId))
-      .handle("listProjectVariables", ({ params }) => listVariables(projectOwner(params.projectId)))
+      .handle("listProjectVariables", ({ params }) =>
+        snapshot("variables", variables.list, projectOwner(params.projectId)),
+      )
       .handle("editProjectVariables", ({ params, payload }) =>
         editVariables(projectOwner(params.projectId), payload.edits),
       )
       .handle("revealProjectSecret", ({ params }) =>
         revealSecret(projectOwner(params.projectId), params.key),
       )
-      .handle("listUnitVariables", ({ params }) => listVariables(unitOwner(params.unitId)))
+      .handle("listUnitVariables", ({ params }) =>
+        Effect.map(call(variables.listUnit, params.unitId), ({ cursor, value }) => ({
+          cursor,
+          ...value,
+        })),
+      )
       .handle("editUnitVariables", ({ params, payload }) =>
         editVariables(unitOwner(params.unitId), payload.edits),
       )

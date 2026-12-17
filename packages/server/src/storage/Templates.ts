@@ -3,10 +3,12 @@
  * Secret values are only ever rendered via `renderForHost`.
  */
 import { TemplateSyntax } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
+import * as Builtins from "#catalog/Builtins.ts";
 import { Invalid } from "#store/Errors.ts";
 
 const { TemplateError } = TemplateSyntax;
@@ -19,24 +21,11 @@ export type TemplateValue =
   | { readonly kind: "value"; readonly value: string }
   | { readonly kind: "secret"; readonly value: Redacted.Redacted<string> };
 
-export interface Builtins {
-  readonly server: string;
-  readonly project: string;
-  /** Primary domain, or `null` if unclaimed (causes `ALLOCO_DOMAIN` to fail). */
-  readonly domain: string | null;
-  /** `https://<domain>`, or `null` when unclaimed or wildcard. */
-  readonly url: string | null;
-  /** Published ports keyed by recipe name (upper-cased with `-` as `_`) for `ALLOCO_PORT_<NAME>`. */
-  readonly ports: Readonly<Record<string, number>>;
-  /** Declared ports the server keeps private, keyed as `ports`, each as `name (8888/tcp)`. */
-  readonly unpublished?: Readonly<Record<string, string>>;
-}
-
 /** Variable lookup layers in precedence order: unit, project, built-ins, then optional names. */
 export interface TemplateContext {
   readonly server: ReadonlyMap<string, TemplateValue>;
   readonly project: ReadonlyMap<string, TemplateValue>;
-  readonly builtins: Builtins;
+  readonly builtins: Builtins.Builtins;
   /**
    * Variables the server's recipe declares without requiring them or giving them a value. One left
    * unset fills in empty; any other name without a value is still refused, so a typo stays an error.
@@ -51,61 +40,37 @@ interface Resolved {
   readonly value: TemplateValue;
 }
 
-const { PORT_PREFIX, parse } = TemplateSyntax;
-export const { portKey, portBuiltin, namesOf, fillsValues } = TemplateSyntax;
+const { parse } = TemplateSyntax;
+export const { portBuiltin, namesOf, fillsValues } = TemplateSyntax;
 export { parse };
 
 const value = (text: string): TemplateValue => ({ kind: "value", value: text });
 
-const builtin = (
-  builtins: Builtins,
-  name: string,
-): Result.Result<TemplateValue, TemplateError> | undefined => {
-  const missing = (what: string) =>
-    Result.fail(
-      TemplateError.make({
-        reason: "missing_builtin",
-        variable: name,
-        detail: `${name} has no value. The server has no ${what} yet.`,
-      }),
-    );
-  if (name === "ALLOCO_SERVER") return Result.succeed(value(builtins.server));
-  if (name === "ALLOCO_PROJECT") return Result.succeed(value(builtins.project));
-  if (name === "ALLOCO_DOMAIN") {
-    return builtins.domain === null ? missing("domain") : Result.succeed(value(builtins.domain));
-  }
-  if (name === "ALLOCO_URL") {
-    return builtins.url === null
-      ? missing("exact primary hostname")
-      : Result.succeed(value(builtins.url));
-  }
-  if (!Str.startsWith(PORT_PREFIX)(name)) return undefined;
-  const key = Str.slice(PORT_PREFIX.length)(name);
-  const port = builtins.ports[key];
-  if (port !== undefined) return Result.succeed(value(String(port)));
-  const unpublished = builtins.unpublished?.[key];
-  return unpublished === undefined
-    ? undefined
-    : Result.fail(
+const supplied = (builtin: Builtins.Builtin): Result.Result<TemplateValue, TemplateError> =>
+  builtin.value === null
+    ? Result.fail(
         TemplateError.make({
           reason: "missing_builtin",
-          variable: name,
-          detail: `${name} has no value: the server's port ${unpublished} is not published. Publish it.`,
+          variable: builtin.key,
+          detail: `${builtin.key} has no value. ${builtin.unavailable ?? ""}`.trimEnd(),
         }),
-      );
-};
+      )
+    : Result.succeed(value(builtin.value));
+
+type BuiltinsByKey = ReadonlyMap<string, Builtins.Builtin>;
 
 const resolve = (
   context: TemplateContext,
+  builtins: BuiltinsByKey,
   name: string,
 ): Result.Result<Resolved, TemplateError> => {
   const server = context.server.get(name);
   if (server !== undefined) return Result.succeed({ source: "server", value: server });
   const project = context.project.get(name);
   if (project !== undefined) return Result.succeed({ source: "project", value: project });
-  const found = builtin(context.builtins, name);
-  if (found !== undefined)
-    return Result.map(found, (resolved) => ({ source: "builtin", value: resolved }));
+  const builtin = builtins.get(name);
+  if (builtin !== undefined)
+    return Result.map(supplied(builtin), (resolved) => ({ source: "builtin", value: resolved }));
   if (context.optional?.has(name) === true) {
     return Result.succeed({ source: "optional", value: value("") });
   }
@@ -155,12 +120,15 @@ const render = (text: string, context: TemplateContext, maxBytes: number) =>
       let out = "";
       let bytes = 0;
       let containsSecret = false;
+      const builtins: BuiltinsByKey = new Map(
+        Arr.map(Builtins.entriesOf(context.builtins), (builtin) => [builtin.key, builtin] as const),
+      );
       for (const [index, token] of tokens.entries()) {
         let piece: string;
         if (token._tag === "text") {
           piece = token.text;
         } else {
-          const resolved = resolve(context, token.name);
+          const resolved = resolve(context, builtins, token.name);
           if (Result.isFailure(resolved)) return Result.fail(resolved.failure);
           const filled = resolved.success.value;
           const refused = unsafe(token.name, filled, ownLine(tokens, index));

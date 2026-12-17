@@ -233,7 +233,13 @@ describe("shipped install steps", () => {
           ]),
         ),
         project: new Map(),
-        builtins: { server: "world", project: "games", domain: null, url: null, ports: {} },
+        builtins: {
+          organisation: "acme",
+          project: "games",
+          server: "world",
+          domain: null,
+          ports: [],
+        },
         optional,
       });
     const defaults = { WORLD_SIZE: "2", DIFFICULTY: "0", MAX_PLAYERS: "8" };

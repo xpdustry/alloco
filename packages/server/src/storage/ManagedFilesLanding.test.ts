@@ -28,7 +28,7 @@ import { onNode, type Scene } from "./TestFiles.ts";
  */
 
 const INPUTS = {
-  builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
+  builtins: { organisation: "acme", project: "games", server: "paper", domain: null, ports: [] },
 };
 const SECRET = "hunter2";
 const encoder = new TextEncoder();

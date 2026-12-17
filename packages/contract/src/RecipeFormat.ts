@@ -141,7 +141,7 @@ const RuntimeSpec = Schema.Struct({
     ).annotate({
       title: "Environment",
       description:
-        "At startup, the container receives ALLOCO_SERVER, ALLOCO_PROJECT, ALLOCO_DOMAIN and ALLOCO_URL when available, and ALLOCO_PORT_<NAME> for each published recipe port. Variables override these defaults. Fixed environment values such as HOME override both. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it.",
+        "At startup, the container receives ALLOCO_ORG, ALLOCO_PROJECT, ALLOCO_SERVER, ALLOCO_DOMAIN and ALLOCO_URL when available, and ALLOCO_PORT_<NAME> for each published recipe port. Variables override these defaults. Fixed environment values such as HOME override both. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it.",
     }),
   ),
 });

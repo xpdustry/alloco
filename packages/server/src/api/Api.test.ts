@@ -445,6 +445,15 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             ["RCON", null],
           ],
         );
+        assert.notProperty(listed, "builtins");
+        const onUnit = yield* send
+          .get(`/v1/units/${first.id}/variables`, cookie)
+          .pipe(bodyAs(Catalog.VariableList));
+        assert.deepStrictEqual(onUnit.variables, []);
+        assert.includeMembers(
+          Arr.map(onUnit.builtins ?? [], (builtin) => builtin.key),
+          ["ALLOCO_ORG", "ALLOCO_PROJECT", "ALLOCO_SERVER", "ALLOCO_DOMAIN", "ALLOCO_URL"],
+        );
         const revealed = yield* send.post(
           `/v1/projects/${project.id}/variables/RCON/reveal`,
           cookie,

@@ -834,9 +834,38 @@ export const PortList = Schema.Struct({ cursor: Cursor, ports: Schema.Array(Unit
   identifier: "PortList",
 });
 
+export const BuiltinVariable = Schema.Struct({
+  key: Schema.String,
+  value: Schema.NullOr(Schema.String).annotate({
+    description:
+      "What alloco supplies on the next start, or `null` when it has nothing to supply. A variable or fixed value with the same key does not change it.",
+  }),
+  unavailable: Schema.optionalKey(
+    Schema.String.annotate({ description: "Why `value` is `null`. Present only then." }),
+  ),
+  overridden: Schema.Boolean.annotate({
+    description:
+      "Whether a project or server variable with the same key replaces it in the environment and file templates.",
+  }),
+  fixed: Schema.Boolean.annotate({
+    description:
+      "Whether the recipe's `runtime.env` sets the same key. The fixed value wins in the environment, even over variables. File templates ignore it.",
+  }),
+}).annotate({
+  identifier: "BuiltinVariable",
+  description:
+    "An `ALLOCO_*` value alloco supplies to a server's environment and `{{NAME}}` file templates. An `ALLOCO_PORT_<NAME>` is listed for every port the recipe declares, private ones included.",
+});
+export type BuiltinVariable = typeof BuiltinVariable.Type;
+
 export const VariableList = Schema.Struct({
   cursor: Cursor,
   variables: Schema.Array(Variable),
+  builtins: Schema.optionalKey(
+    Schema.Array(BuiltinVariable).annotate({
+      description: "Built-in variables. Present for a server's variables, not for a project's.",
+    }),
+  ),
 }).annotate({ identifier: "VariableList" });
 
 export const RecipeList = Schema.Struct({

@@ -18,7 +18,7 @@ import { mountReadOnly, onNode } from "./TestFiles.ts";
 
 const MANAGED = "/run/alloco-managed";
 const INPUTS = {
-  builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
+  builtins: { organisation: "acme", project: "games", server: "paper", domain: null, ports: [] },
 };
 
 layer(TestStore.platform, { buildPerTest: true })("Managed files rules", (it) => {

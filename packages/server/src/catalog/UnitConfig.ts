@@ -13,7 +13,7 @@ import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
+import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
@@ -21,8 +21,8 @@ import * as Str from "effect/String";
 import * as Crypto from "#crypto/Crypto.ts";
 import * as Rows from "#store/Rows.ts";
 
+import * as Builtins from "./Builtins.ts";
 import * as Environment from "./Environment.ts";
-import { recipeAt } from "./RecipeRevisions.ts";
 
 /** The operation step that applies saved limits to a running container. */
 const LIMITS_STEP = OperationSteps.UNIT.limits;
@@ -132,46 +132,7 @@ const splitSpec = (spec: Readonly<Record<string, unknown>>) => {
 
 const LimitsRow = Schema.Struct({ limits_json: Schema.fromJsonString(Catalog.UnitLimits) });
 
-/** Reads template built-ins not already hashed (project name and primary domain, matching `Domains.primaryDomain`). */
-const builtinsOf = Effect.fn("UnitConfig.builtinsOf")(function* (unitId: Ids.UnitId) {
-  const sql = yield* SqlClient.SqlClient;
-  const project = yield* sql`
-    SELECT p.name FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${unitId}
-  `.values;
-  const domain = yield* sql`
-    SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-    WHERE p.unit_id = ${unitId} AND d.kind = 'http'
-    ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
-  `.values;
-  return [project, domain];
-});
-
-const Revision = Schema.Struct({ recipe_revision_id: Ids.RecipeRevisionId });
-
-/** Published names can change even when a recipe update keeps every numeric binding. */
-const publishedNames = Effect.fn("UnitConfig.publishedNames")(function* (
-  unit: Ids.UnitId,
-  ports: ReadonlyArray<ReadonlyArray<unknown>>,
-) {
-  if (ports.length === 0) return [];
-  const sql = yield* SqlClient.SqlClient;
-  const revision = yield* sql`
-    SELECT s.recipe_revision_id FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
-    WHERE u.id = ${unit} AND s.recipe_revision_id IS NOT NULL
-  `.pipe(Rows.oneOption(Revision));
-  if (Option.isNone(revision)) return [];
-  const declared = yield* recipeAt(revision.value.recipe_revision_id).pipe(
-    Effect.map((recipe) => recipe.ports),
-    Effect.catchTags({ RecipeInvalid: () => Effect.succeed([]) }),
-  );
-  return Arr.flatMap(ports, ([number, protocol, host]) =>
-    Arr.filterMap(declared, (port) =>
-      port.containerPort === number && port.protocol === protocol
-        ? Result.succeed([TemplateSyntax.portBuiltin(port.name), String(host)] as const)
-        : Result.failVoid,
-    ),
-  );
-});
+const byName = Order.mapInput(Order.String, ([key]: readonly [string, string]) => key);
 
 /** Everything the saved configuration puts into a container, in the caller's SQLite snapshot. */
 const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
@@ -209,18 +170,21 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
     SELECT target, format, entries_json FROM key_patch WHERE unit_id = ${unitId}
     ORDER BY target
   `.values;
-  const legacyBuiltins = yield* builtinsOf(unitId);
-  const project = legacyBuiltins[0]?.[0]?.[0];
-  const domain = legacyBuiltins[1]?.[0]?.[0];
-  const namedPorts = yield* publishedNames(unitId, ports);
-  const defaults: ReadonlyArray<readonly [string, unknown]> = [
-    ["ALLOCO_PROJECT", project],
-    ...(typeof domain === "string" ? [["ALLOCO_DOMAIN", domain] as const] : []),
-    ...(typeof domain === "string" && !domain.startsWith("*.")
-      ? [["ALLOCO_URL", `https://${domain}`] as const]
-      : []),
-    ...namedPorts,
-  ];
+  const given = yield* Builtins.read(unitId, "published");
+  // Rows as an earlier alloco hashed them: its project's name, then its primary domain.
+  const legacyBuiltins = Option.match(given, {
+    onNone: () => [[], []],
+    onSome: ({ project, domain }) => [[[project]], domain === null ? [] : [[domain]]],
+  });
+  // Sorted, as a recipe may list the same ports in another order. The server's name is hashed with
+  // its process.
+  const defaults = Arr.sort(
+    Arr.filter(
+      Object.entries(Option.match(given, { onNone: () => ({}), onSome: Builtins.valuesOf })),
+      ([key]) => key !== Builtins.SERVER,
+    ),
+    byName,
+  );
   const supplied = new Set(Arr.map(variables, (entry) => entry.key));
   const fixed = specOf(unit[0]?.[3])["env"];
   const fallback = Arr.filter(defaults, ([key]) => !supplied.has(key));

@@ -33042,6 +33042,13 @@
             "items": {
               "$ref": "#/components/schemas/Variable"
             }
+          },
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinVariable"
+            },
+            "description": "Built-in variables. Present for a server's variables, not for a project's."
           }
         },
         "required": [
@@ -33049,6 +33056,45 @@
           "variables"
         ],
         "additionalProperties": false
+      },
+      "BuiltinVariable": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What alloco supplies on the next start, or `null` when it has nothing to supply. A variable or fixed value with the same key does not change it."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Why `value` is `null`. Present only then."
+          },
+          "overridden": {
+            "type": "boolean",
+            "description": "Whether a project or server variable with the same key replaces it in the environment and file templates."
+          },
+          "fixed": {
+            "type": "boolean",
+            "description": "Whether the recipe's `runtime.env` sets the same key. The fixed value wins in the environment, even over variables. File templates ignore it."
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "overridden",
+          "fixed"
+        ],
+        "additionalProperties": false,
+        "description": "An `ALLOCO_*` value alloco supplies to a server's environment and `{{NAME}}` file templates. An `ALLOCO_PORT_<NAME>` is listed for every port the recipe declares, private ones included."
       },
       "UnitPort": {
         "type": "object",

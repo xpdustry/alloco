@@ -32,6 +32,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
+import { primaryDomain } from "./Builtins.ts";
 import { type AddressAnswer, DnsCheck, type Session, type TxtAnswer } from "./DnsCheck.ts";
 import { DnsRecords, verificationOf } from "./DnsRecords.ts";
 import * as Diagnostics from "./DomainDiagnostics.ts";
@@ -424,22 +425,6 @@ const selectRows = (where: Where) => rowsWhere(where).pipe(Rows.all(DomainRow));
 
 const selectHttpRows = (where: Where) =>
   rowsWhere({ ...where, kind: "http" }).pipe(Rows.all(HttpRow));
-
-/**
- * Returns the unit's primary hostname (`ALLOCO_DOMAIN`): the `http` domain made primary last, else
- * its earliest, or `null` if it has none. `UnitConfig` and the domain rows order them alike.
- */
-export const primaryDomain = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql`
-      SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-      WHERE p.unit_id = ${unit} AND d.kind = 'http'
-      ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
-    `.pipe(
-      Rows.oneOption(HostnameRow),
-      Effect.map(Option.match({ onNone: () => null, onSome: (row) => row.hostname })),
-    ),
-  );
 
 const primaryChange = (before: string | null, after: string | null): PrimaryChange => ({
   before,

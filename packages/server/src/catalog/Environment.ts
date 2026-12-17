@@ -1,11 +1,12 @@
 /** Unit environment reader shared by container starts, recipe workers, and managed-file templates. */
-import { Catalog, Ids } from "@alloco/contract";
+import { Access, Catalog, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import { resourceChanged } from "#events/Drafts.ts";
 import * as Rows from "#store/Rows.ts";
 
 export type Value =
@@ -83,3 +84,26 @@ export const secretsOf = (entries: ReadonlyArray<Entry>) =>
   Arr.flatMap(entries, ({ key, value }) =>
     value.kind === "secret" ? [{ key, version: value.version }] : [],
   );
+
+const UnitIdRow = Schema.Struct({ id: Ids.UnitId });
+
+/** A server-only reader cannot see project events. Tell them to refresh without sending any project data. */
+export const projectChanges = Effect.fn("Environment.projectChanges")(function* (
+  project: Ids.ProjectId,
+  now: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const units =
+    yield* sql`SELECT id FROM unit WHERE project_id = ${project} AND deleted_at IS NULL`.pipe(
+      Rows.all(UnitIdRow),
+    );
+  return Arr.map(units, ({ id }) =>
+    resourceChanged({
+      scope: Access.unitScope(id),
+      resourceId: id,
+      revision: null,
+      kind: "variables",
+      now,
+    }),
+  );
+});

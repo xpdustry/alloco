@@ -204,7 +204,13 @@ const workerCommands = Effect.flatMap(FakeEngineControl, (control) =>
 const encoder = new TextEncoder();
 const text = (content: Uint8Array | undefined) => new TextDecoder().decode(content);
 
-const BUILTINS = { server: "paper", project: "games", domain: null, url: null, ports: {} };
+const BUILTINS = {
+  organisation: "acme",
+  project: "games",
+  server: "paper",
+  domain: null,
+  ports: [],
+};
 
 layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
   it.effect("gives a deleted volume's disk budget back", () =>
@@ -859,11 +865,13 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
 
           const inputs = {
             builtins: {
-              server: "paper",
+              organisation: "acme",
               project: "games",
+              server: "paper",
               domain: null,
-              url: null,
-              ports: { GAME: 25_565 },
+              ports: [
+                { name: "game", containerPort: 25_565, protocol: "tcp" as const, hostPort: 25_565 },
+              ],
             },
           };
           const verify = yield* TestAccess.refusal(files.verifySources(paper));
@@ -1196,7 +1204,13 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
 
           const inputs = {
             optional: new Set(["OPTIONAL_SUFFIX"]),
-            builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
+            builtins: {
+              organisation: "acme",
+              project: "games",
+              server: "paper",
+              domain: null,
+              ports: [],
+            },
           };
           const report = yield* patches.apply(paper, inputs);
           assert.deepStrictEqual(report.files, [
@@ -1508,7 +1522,13 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             gid: hostGid(user.gid),
           });
           const inputs = {
-            builtins: { server: "lobby", project: "games", domain: null, url: null, ports: {} },
+            builtins: {
+              organisation: "acme",
+              project: "games",
+              server: "lobby",
+              domain: null,
+              ports: [],
+            },
           };
 
           yield* patches.set(admin, lobby, {
@@ -1581,7 +1601,13 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
             entries: [{ key: "motd", value: "remapped" }],
           });
           const applied = yield* patches.apply(paper, {
-            builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
+            builtins: {
+              organisation: "acme",
+              project: "games",
+              server: "paper",
+              domain: null,
+              ports: [],
+            },
           });
           assert.deepStrictEqual(applied.warnings, []);
           const createdPatch = yield* host.entry(`${dir}/new.properties`);

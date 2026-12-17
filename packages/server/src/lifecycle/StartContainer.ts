@@ -8,13 +8,11 @@ import { variableOf, type Recipe } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Record from "effect/Record";
 import * as Result from "effect/Result";
 import { SqlClient } from "effect/sql";
-import * as Str from "effect/String";
 
 import { ipv6NetworkOf } from "#catalog/AddressPool.ts";
-import { primaryDomain } from "#catalog/Domains.ts";
+import * as Builtins from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { networkOf } from "#catalog/Projects.ts";
 import { Registries } from "#catalog/Registries.ts";
@@ -30,7 +28,6 @@ import { isPresent, VolumeLost } from "#engine/VolumePresence.ts";
 import { Host } from "#host/Host.ts";
 import { hasPublicIpv6 } from "#host/Results.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import * as Templates from "#storage/Templates.ts";
 import type { TemplateInputs } from "#storage/TemplateSources.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Conflict } from "#store/Errors.ts";
@@ -59,7 +56,6 @@ export const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySe
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
   inputs: ContainerSpec.SpecInputs,
 ) {
-  const domain = yield* primaryDomain(inputs.unit.facts.unitId);
   const recipe = yield* recipeOfSpec(inputs.specId);
   // Older units could inherit a plain project value for a recipe secret.
   if (Option.isSome(recipe)) {
@@ -72,41 +68,17 @@ export const templateInputs = Effect.fn("StartContainer.templateInputs")(functio
       }
     }
   }
-  const declared = Option.match(recipe, { onNone: () => [], onSome: (found) => found.ports });
-  const published = (port: (typeof declared)[number]) =>
-    Arr.findFirst(
-      inputs.ports,
-      (row) =>
-        row.container_port === port.containerPort &&
-        row.protocol === port.protocol &&
-        row.host_port !== null,
-    ).pipe(Option.flatMap((row) => Option.fromNullishOr(row.host_port)));
-  const ports = Record.fromEntries(
-    Arr.filterMap(declared, (port) =>
-      published(port).pipe(
-        Option.map((hostPort) => [Templates.portKey(port.name), hostPort] as const),
-        Result.fromOption(() => undefined),
-      ),
-    ),
-  );
-  const unpublished = Record.fromEntries(
-    Arr.filterMap(declared, (port) =>
-      Option.isSome(published(port))
-        ? Result.failVoid
-        : Result.succeed([
-            Templates.portKey(port.name),
-            `${port.name} (${port.containerPort}/${port.protocol})`,
-          ] as const),
-    ),
-  );
+  const { unit } = inputs;
   const templates: TemplateInputs = {
     builtins: {
-      server: inputs.unit.name,
-      project: inputs.unit.projectName,
-      domain,
-      url: domain === null || Str.startsWith("*.")(domain) ? null : `https://${domain}`,
-      ports,
-      unpublished,
+      organisation: unit.organisationName,
+      project: unit.projectName,
+      server: unit.name,
+      domain: yield* Builtins.primaryDomain(unit.facts.unitId),
+      ports: Option.match(recipe, {
+        onNone: () => [],
+        onSome: (found) => Builtins.namedPorts(found.ports, inputs.ports),
+      }),
     },
     environment: inputs.environment,
     optional: Option.match(recipe, {
@@ -244,24 +216,11 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
   ) {
     const opened = yield* decryptAll(inputs);
     const templates = yield* readDb.read(templateInputs(inputs));
-    const { server, project, domain, url, ports } = templates.builtins;
-    const defaults = {
-      ALLOCO_SERVER: server,
-      ALLOCO_PROJECT: project,
-      ...(domain === null ? {} : { ALLOCO_DOMAIN: domain }),
-      ...(url === null ? {} : { ALLOCO_URL: url }),
-      ...Record.fromEntries(
-        Arr.map(
-          Record.toEntries(ports),
-          ([key, port]) => [Templates.portBuiltin(key), String(port)] as const,
-        ),
-      ),
-    };
     const env = yield* ContainerSpec.requireEnv(
       inputs.variables,
       opened,
       inputs.spec.env,
-      defaults,
+      Builtins.valuesOf(templates.builtins),
     );
     const materialized = yield* managed.materialize(unitId, templates, {
       uid: inputs.spec.user.uid,

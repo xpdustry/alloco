@@ -1,11 +1,14 @@
+import { Access, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as TestClock from "effect/testing/TestClock";
 
 import { Organisations } from "#access/Organisations.ts";
+import * as TestAccess from "#access/TestAccess.ts";
 import { Domains } from "#catalog/Domains.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Units } from "#catalog/Units.ts";
+import { Variables } from "#catalog/Variables.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as TestStore from "#store/TestStore.ts";
@@ -33,7 +36,7 @@ install:
 `;
 
 const TEMPLATE =
-  "port={{ALLOCO_PORT_GAME_WEB}}\ndomain={{ALLOCO_DOMAIN}}\nurl={{ALLOCO_URL}}\nname={{ALLOCO_SERVER}}\n";
+  "port={{ALLOCO_PORT_GAME_WEB}}\ndomain={{ALLOCO_DOMAIN}}\nurl={{ALLOCO_URL}}\nname={{ALLOCO_SERVER}}\norg={{ALLOCO_ORG}}\n";
 
 layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", (it) => {
   it.effect("fills a published port by its recipe name and the primary domain on start", () =>
@@ -84,6 +87,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           [...env],
           [
             "ALLOCO_PORT_GAME_WEB=30080",
+            "ALLOCO_ORG=xpdustry",
             "ALLOCO_SERVER=arena",
             "ALLOCO_PROJECT=games",
             "ALLOCO_DOMAIN=play.example.com",
@@ -96,7 +100,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         );
         assert.strictEqual(
           rendered,
-          "port=30080\ndomain=play.example.com\nurl=https://play.example.com\nname=arena\n",
+          "port=30080\ndomain=play.example.com\nurl=https://play.example.com\nname=arena\norg=xpdustry\n",
         );
         const pending = Effect.map(
           units.get(world.admin, unit.id),
@@ -133,6 +137,148 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
     ),
   );
 
+  it.effect(
+    "asks a restart after the organisation is renamed, unless a variable hides its name",
+    () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const project = yield* (yield* Projects).create(world.admin, world.org, {
+            name: "games",
+          });
+          const units = yield* Units;
+          const reconciler = yield* UnitReconciler;
+          const revision = yield* TestLifecycle.recipeRevision(RECIPE);
+          const start = Effect.fn("start")(function* (name: string, own?: string) {
+            const unit = yield* units.create(world.admin, project.id, {
+              name,
+              kind: "game",
+              limits: { cpuMillis: 1000, memoryMiB: 1024, pidsLimit: 256 },
+            });
+            yield* TestLifecycle.desire(unit.id, revision);
+            if (own !== undefined) {
+              yield* (yield* Variables).edit(world.admin, { kind: "unit", id: unit.id }, [
+                { op: "set", key: "ALLOCO_ORG", kind: "value", value: own },
+              ]);
+            }
+            yield* reconciler.start(world.admin, unit.id);
+            yield* TestLifecycle.started(unit.id);
+            return unit.id;
+          });
+          const reasons = (id: Ids.UnitId) =>
+            Effect.map(
+              units.get(world.admin, id),
+              (row) => row.value.config?.pendingRestartReasons,
+            );
+          const plain = yield* start("plain");
+          const hidden = yield* start("hidden", "Own name");
+
+          const organisations = yield* Organisations;
+          const org = yield* organisations.get(world.admin, world.org);
+          yield* organisations.update(world.admin, world.org, {
+            name: "Renamed",
+            revision: org.value.revision,
+          });
+          const waiting = yield* reasons(plain);
+          assert.deepStrictEqual(waiting, ["variables"]);
+          const untouched = yield* reasons(hidden);
+          assert.deepStrictEqual(untouched, []);
+
+          yield* reconciler.restart(world.admin, plain);
+          yield* TestLifecycle.started(plain);
+          const latest = (yield* (yield* FakeEngineControl).created).at(-1);
+          assert.include(latest?.body.Env ?? [], "ALLOCO_ORG=Renamed");
+          const settled = yield* reasons(plain);
+          assert.deepStrictEqual(settled, []);
+        }),
+      ),
+  );
+
+  it.effect("lists every built-in as the next start supplies it, never an override's value", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
+        yield* (yield* Organisations).addPortRange(world.admin, world.org, {
+          fromPort: 30_000,
+          toPort: 30_100,
+        });
+        const units = yield* Units;
+        const variables = yield* Variables;
+        const unit = yield* units.create(world.admin, project.id, { name: "arena", kind: "game" });
+        const listed = (principal = world.admin) =>
+          Effect.map(variables.listUnit(principal, unit.id), (seen) => seen.value.builtins);
+        const plain = { overridden: false, fixed: false };
+        const noDomain = {
+          value: null,
+          unavailable: "The server has no HTTP domain yet.",
+          ...plain,
+        };
+        const names = [
+          { key: "ALLOCO_ORG", value: "xpdustry", ...plain },
+          { key: "ALLOCO_PROJECT", value: "games", ...plain },
+          { key: "ALLOCO_SERVER", value: "arena", ...plain },
+        ];
+        const unset = yield* listed();
+        assert.deepStrictEqual(unset, [
+          ...names,
+          { key: "ALLOCO_DOMAIN", ...noDomain },
+          { key: "ALLOCO_URL", ...noDomain },
+        ]);
+
+        const revision = yield* TestLifecycle.recipeRevision(RECIPE);
+        const specId = yield* TestLifecycle.desireSpec(
+          unit.id,
+          { ...TestLifecycle.SPEC, env: { ALLOCO_PROJECT: "fixed-value" } },
+          revision,
+        );
+        assert.isDefined(specId);
+        const web = yield* units.addPort(world.admin, unit.id, {
+          containerPort: 8080,
+          protocol: "tcp",
+          http: true,
+          hostPort: 30_080,
+        });
+        yield* (yield* Domains).claim(world.admin, unit.id, {
+          portId: web.id,
+          hostname: "play.example.com",
+        });
+        yield* variables.edit(world.admin, { kind: "project", id: project.id }, [
+          { op: "set", key: "ALLOCO_ORG", kind: "secret", value: "project-secret" },
+        ]);
+        yield* variables.edit(world.admin, { kind: "unit", id: unit.id }, [
+          { op: "set", key: "ALLOCO_SERVER", kind: "value", value: "own-name" },
+        ]);
+        const viewer = yield* TestAccess.join(
+          world.admin,
+          "viewer",
+          Access.unitScope(unit.id),
+          Access.VIEWER_ROLE_ID,
+        );
+        const full = yield* listed(viewer.principal);
+        assert.deepStrictEqual(full, [
+          { key: "ALLOCO_ORG", value: "xpdustry", overridden: true, fixed: false },
+          { key: "ALLOCO_PROJECT", value: "games", overridden: false, fixed: true },
+          { key: "ALLOCO_SERVER", value: "arena", overridden: true, fixed: false },
+          { key: "ALLOCO_DOMAIN", value: "play.example.com", ...plain },
+          { key: "ALLOCO_URL", value: "https://play.example.com", ...plain },
+          { key: "ALLOCO_PORT_GAME_WEB", value: "30080", ...plain },
+          {
+            key: "ALLOCO_PORT_QUERY",
+            value: null,
+            unavailable: "The server's port query (25565/udp) is not published. Publish it.",
+            ...plain,
+          },
+        ]);
+
+        // Console and network reads alone do not open the list.
+        const blind = yield* TestAccess.agent(world.admin, [
+          { scope: Access.unitScope(unit.id), category: "console", level: "read" },
+        ]);
+        const refused = yield* TestAccess.refusal(listed(blind));
+        assert.strictEqual(refused, "Forbidden");
+      }),
+    ),
+  );
+
   it.effect("says a declared port it cannot fill is not published, naming it", () =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
@@ -154,7 +300,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         const refused = yield* TestLifecycle.unitIs(unit.id, (view) => view.cause !== null);
         assert.include(
           refused.cause,
-          "ALLOCO_PORT_QUERY has no value: the server's port query (25565/udp) is not published. Publish it.",
+          "ALLOCO_PORT_QUERY has no value. The server's port query (25565/udp) is not published. Publish it.",
         );
       }),
     ),
