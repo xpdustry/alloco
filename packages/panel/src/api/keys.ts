@@ -1,6 +1,7 @@
 /** Hierarchical TanStack Query keys grouped under roots so SSE events and mutations invalidate whole families. */
 export const roots = {
   me: ["me"],
+  pins: ["pins"],
   orgs: ["orgs"],
   orgUsage: ["org-usage"],
   roles: ["roles"],
@@ -40,6 +41,7 @@ export const roots = {
 
 export const keys = {
   me: roots.me,
+  pins: roots.pins,
   sessions: [...roots.me, "sessions"],
   tokens: [...roots.me, "tokens"],
   link: (kind: string, code: string) => ["link", kind, code],

@@ -1,64 +1,71 @@
-import { useSyncExternalStore } from "react";
+/** What the person pinned, kept on the node so it follows them to every browser. */
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
-const PREFIX = "alloco_pins_";
-const keyOf = (list: string) => PREFIX + list;
-const listeners = new Set<() => void>();
-const cache = new Map<string, ReadonlyArray<string>>();
+import { api, readQuery, send, type Schemas } from "../api/client.ts";
+import { keys } from "../api/keys.ts";
 
-const parse = (raw: string | null): ReadonlyArray<string> => {
-  try {
-    const value: unknown = JSON.parse(raw ?? "[]");
-    return Array.isArray(value) ? value.filter((each) => typeof each === "string") : [];
-  } catch {
-    return [];
+type PinList = Schemas["PinList"];
+type Pin = Schemas["PinUpdate"]["pin"];
+
+const NONE: ReadonlyArray<string> = [];
+
+const pinsQuery = readQuery(keys.pins, (signal) => api.GET("/v1/me/pins", { signal }));
+
+export const useProjectPins = (): ReadonlyArray<string> =>
+  useQuery(pinsQuery).data?.projects ?? NONE;
+
+/** The paths pinned in one server's files. */
+export const useFilePins = (unit: string): ReadonlyArray<string> =>
+  useQuery(pinsQuery).data?.files.flatMap((file) => (file.unitId === unit ? [file.path] : [])) ??
+  NONE;
+
+const sameAs = (pin: Pin) => (other: Pin) =>
+  "projectId" in pin
+    ? "projectId" in other && other.projectId === pin.projectId
+    : "unitId" in other && other.unitId === pin.unitId && other.path === pin.path;
+
+const isPinned = (list: PinList, pin: Pin) =>
+  "projectId" in pin ? list.projects.includes(pin.projectId) : list.files.some(sameAs(pin));
+
+const withPin = (list: PinList, pin: Pin, pinned: boolean): PinList => {
+  if (isPinned(list, pin) === pinned) return list;
+  if ("projectId" in pin) {
+    const others = list.projects.filter((project) => project !== pin.projectId);
+    return { ...list, projects: pinned ? [...others, pin.projectId] : others };
   }
+  const others = list.files.filter((file) => !sameAs(pin)(file));
+  return { ...list, files: pinned ? [...others, pin] : others };
 };
 
-const stored = (list: string) => {
-  try {
-    return globalThis.localStorage.getItem(keyOf(list));
-  } catch {
-    return null;
-  }
-};
-
-const store = (list: string, pins: ReadonlyArray<string>) => {
-  try {
-    globalThis.localStorage.setItem(keyOf(list), JSON.stringify(pins));
-  } catch {}
-};
-
-const read = (list: string) => {
-  const known = cache.get(list);
-  if (known !== undefined) return known;
-  const pins = parse(stored(list));
-  cache.set(list, pins);
-  return pins;
-};
-
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  const onStorage = (event: StorageEvent) => {
-    // storage event sets key to null when another tab calls localStorage.clear().
-    if (event.key !== null && !event.key.startsWith(PREFIX)) return;
-    cache.clear();
-    listener();
+/** Pins what is not pinned and unpins what is, shown at once and taken back if the node refuses. */
+export const useTogglePin = () => {
+  const client = useQueryClient();
+  const show = ({ pin, pinned }: Schemas["PinUpdate"]) =>
+    client.setQueryData(pinsQuery.queryKey, (list) => list && withPin(list, pin, pinned));
+  const { mutate } = useMutation({
+    mutationKey: keys.pins,
+    // One after another, so quick clicks reach the node in the order they were made.
+    scope: { id: "pins" },
+    mutationFn: (body: Schemas["PinUpdate"]) => send(api.PUT("/v1/me/pins", { body })),
+    onMutate: async (change) => {
+      // A read already under way would land without this change.
+      await client.cancelQueries({ queryKey: keys.pins });
+      show(change);
+    },
+    onError: (_error, { pin, pinned }) => {
+      show({ pin, pinned: !pinned });
+    },
+    onSettled: () =>
+      // Only the last of several is followed by a read that knows them all.
+      client.isMutating({ mutationKey: keys.pins }) === 1
+        ? client.invalidateQueries({ queryKey: keys.pins })
+        : undefined,
+  });
+  return (pin: Pin) => {
+    const list = client.getQueryData(pinsQuery.queryKey);
+    // Until the pins are read, nobody knows which way to turn this one.
+    if (list !== undefined) mutate({ pin, pinned: !isPinned(list, pin) });
   };
-  globalThis.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(listener);
-    globalThis.removeEventListener("storage", onStorage);
-  };
-};
-
-export const usePins = (list: string) => useSyncExternalStore(subscribe, () => read(list));
-
-export const togglePin = (list: string, item: string) => {
-  const pins = read(list);
-  const next = pins.includes(item) ? pins.filter((each) => each !== item) : [...pins, item];
-  cache.set(list, next);
-  store(list, next);
-  for (const notify of listeners) notify();
 };
 
 /** Pinned items first, in the order they were pinned, then the rest as listed. */

@@ -223,6 +223,13 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "auth.logout": OWN,
   "auth.me": OWN,
   "auth.stopViewing": OWN,
+  "auth.listPins": MINE,
+  "auth.updatePin": {
+    request: (ids) => ({
+      json: { pin: { unitId: ids.unitId, path: "/data/motd.txt" }, pinned: true },
+    }),
+    refused: HUMAN,
+  },
   "auth.listSessions": OWN,
   "auth.revokeSession": { refused: [PERSONAL.refused, HUMAN] },
   "auth.acceptInvite": {

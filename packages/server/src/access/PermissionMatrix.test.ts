@@ -912,6 +912,7 @@ describe("access/PermissionMatrix", () => {
       "token.revoke",
       "session.revoke",
       "invite.accept",
+      "pin.update",
     ] as const;
     // And a way in as somebody who exists: refused to every token, allowed to whoever covers them.
     const noToken = [...personOnly, "person.resetPassword", "person.view"] as const;

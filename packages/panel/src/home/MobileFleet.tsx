@@ -17,7 +17,6 @@ import { useSampleHistories } from "../api/events.ts";
 import { answered, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
-import { togglePin } from "../pins/pins.ts";
 import { lookOf, type Look } from "../projects/look.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
@@ -526,7 +525,7 @@ function FleetProjects({
   needle,
   filter,
   pins,
-  person,
+  onTogglePin,
 }: {
   readonly org: string;
   readonly shown: ReadonlyArray<ShownProject>;
@@ -534,7 +533,7 @@ function FleetProjects({
   /** Identifies the search and state in force. */
   readonly filter: string;
   readonly pins: ReadonlyArray<string>;
-  readonly person: string;
+  readonly onTogglePin: (project: string) => void;
 }) {
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => {
     const urgent = shown.find(({ summary }) => summary.units.some(needsAttention));
@@ -558,7 +557,7 @@ function FleetProjects({
           needle,
           look: lookOf(summary.project),
           pinned: pins.includes(id),
-          onTogglePin: () => togglePin(person, id),
+          onTogglePin: () => onTogglePin(id),
         };
         const matched = only !== undefined;
         return (
@@ -675,7 +674,7 @@ interface MobileFleetProps {
   readonly onQueryChange: (value: string) => void;
   readonly onOpenFirst: () => void;
   readonly pins: ReadonlyArray<string>;
-  readonly person: string;
+  readonly onTogglePin: (project: string) => void;
   readonly canCreateProject: boolean;
   readonly onCreateProject: () => void;
   readonly newServer: ReactNode;
@@ -694,7 +693,7 @@ function ProjectsSection({
   onQueryChange,
   onOpenFirst,
   pins,
-  person,
+  onTogglePin,
   canCreateProject,
   onCreateProject,
   newServer,
@@ -749,7 +748,7 @@ function ProjectsSection({
               needle={needle}
               filter={`${state?.label ?? ""}/${needle}`}
               pins={pins}
-              person={person}
+              onTogglePin={onTogglePin}
             />
             {visible.length > 0 ? null : summaries.length > 0 ? (
               <NoMatches

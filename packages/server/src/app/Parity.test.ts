@@ -22,6 +22,7 @@ const not = (excluded: string) => ({ excluded });
 const ACCOUNT = not("A person's own sign-in; an agent acts on its token.");
 const ACCOUNTS = not("Account changes stay in the CLI and panel.");
 const VIEWING = not("The panel shows the node as someone else sees it; a token views as nobody.");
+const PINS = not("Pins arrange the panel for one person.");
 const TOKENS = not(
   "Only a signed-in person lists, mints or changes tokens: an agent asks for more with alloco_token_extend_url.",
 );
@@ -47,6 +48,8 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "auth.logout": { cli: "auth logout", mcp: ACCOUNT },
   "auth.me": { cli: "auth whoami", mcp: ACCOUNT },
   "auth.stopViewing": { cli: VIEWING, mcp: VIEWING },
+  "auth.listPins": { cli: PINS, mcp: PINS },
+  "auth.updatePin": { cli: PINS, mcp: PINS },
   "auth.listSessions": { cli: "auth sessions list", mcp: ACCOUNT },
   "auth.revokeSession": { cli: "auth sessions revoke", mcp: ACCOUNT },
   "auth.acceptInvite": { cli: "invite accept", mcp: ACCOUNT },

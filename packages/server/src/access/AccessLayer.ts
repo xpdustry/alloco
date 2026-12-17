@@ -5,6 +5,7 @@ import * as Authorizer from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
 import * as Memberships from "./Memberships.ts";
 import * as Organisations from "./Organisations.ts";
+import * as Pins from "./Pins.ts";
 import * as Roles from "./Roles.ts";
 import * as Shares from "./Shares.ts";
 import * as Tokens from "./Tokens.ts";
@@ -19,4 +20,5 @@ export const layer = (options: Credentials.Options & Organisations.Options = {})
     Tokens.layer,
     Shares.layer,
     Users.layer,
+    Pins.layer,
   ).pipe(Layer.provideMerge(Authorizer.layer), Layer.provideMerge(Credentials.layer(options)));

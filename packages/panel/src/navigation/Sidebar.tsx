@@ -35,7 +35,7 @@ import { orgSharesQuery } from "../api/shares.ts";
 import { offeredRelease, systemUpdateQuery } from "../api/system.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
-import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
+import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { type Look, lookOf } from "../projects/look.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
@@ -230,17 +230,10 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
   );
 }
 
-function OrganisationNav({
-  org,
-  person,
-  route,
-}: {
-  readonly org: string;
-  readonly person: string;
-  readonly route: Route;
-}) {
+function OrganisationNav({ org, route }: { readonly org: string; readonly route: Route }) {
   const read = remoteOf(useQuery(projectsQuery(org)), (data) => data.projects);
-  const pins = usePins(person);
+  const pins = useProjectPins();
+  const togglePin = useTogglePin();
   const projects = pinnedFirst(answered(read) ? read.data : [], pins, (project) => project.id);
   const counts = useQueries({
     queries: projects.map((project) => unitsQuery(project.id)),
@@ -278,7 +271,7 @@ function OrganisationNav({
                 active={current === project.id}
                 look={lookOf(project)}
                 pinned={pins.includes(project.id)}
-                onTogglePin={() => togglePin(person, project.id)}
+                onTogglePin={() => togglePin({ projectId: project.id })}
               />
             ))}
             {read.state === "empty" ? (
@@ -669,7 +662,7 @@ export function Sidebar({
             </SidebarMenu>
           </SidebarGroupContent>
         </SidebarGroup>
-        {org === null ? null : <OrganisationNav org={org} person={me.person.id} route={route} />}
+        {org === null ? null : <OrganisationNav org={org} route={route} />}
       </NavScroll>
       <SidebarFooter>
         {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}

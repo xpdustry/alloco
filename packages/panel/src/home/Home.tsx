@@ -6,9 +6,8 @@ import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import { useSampleHistories } from "../api/events.ts";
 import { answered } from "../api/remote.ts";
-import { useMe } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
-import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
+import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
@@ -200,7 +199,7 @@ function Tiles({
   layout,
   total,
   pins,
-  person,
+  onTogglePin,
   canCreateProject,
   onCreateProject,
   onClearFilters,
@@ -213,7 +212,7 @@ function Tiles({
   readonly layout: Layout;
   readonly total: number;
   readonly pins: ReadonlyArray<string>;
-  readonly person: string;
+  readonly onTogglePin: (project: string) => void;
   readonly canCreateProject: boolean;
   readonly onCreateProject: () => void;
   readonly onClearFilters: () => void;
@@ -229,7 +228,7 @@ function Tiles({
         only={only}
         look={lookOf(summary.project)}
         pinned={pins.includes(summary.project.id)}
-        onTogglePin={() => togglePin(person, summary.project.id)}
+        onTogglePin={() => onTogglePin(summary.project.id)}
       />
     ));
     return layout === "list" ? (
@@ -421,8 +420,9 @@ function ProjectCount({
 export function Home({ org }: { readonly org: string }) {
   const mobile = useIsMobile();
   const orgName = useOrgName(org);
-  const person = useMe().person.id;
-  const pins = usePins(person);
+  const pins = useProjectPins();
+  const togglePin = useTogglePin();
+  const toggleProject = (project: string) => togglePin({ projectId: project });
   const { projects, projectsRead, rows, createProject, allowed, revealed } = useFleet(org);
   const [addingProject, setAddingProject] = useState(false);
   const samples = useSampleHistories();
@@ -472,7 +472,7 @@ export function Home({ org }: { readonly org: string }) {
       onQueryChange={setQuery}
       onOpenFirst={openMatch}
       pins={pins}
-      person={person}
+      onTogglePin={toggleProject}
       canCreateProject={createProject.allowed}
       onCreateProject={() => setAddingProject(true)}
       newServer={<NewServer org={org} allowed={allowed} first={first} compact />}
@@ -527,7 +527,7 @@ export function Home({ org }: { readonly org: string }) {
               layout={layout}
               total={summaries.length}
               pins={pins}
-              person={person}
+              onTogglePin={toggleProject}
               canCreateProject={createProject.allowed}
               onCreateProject={() => setAddingProject(true)}
               onClearFilters={clearFilters}
