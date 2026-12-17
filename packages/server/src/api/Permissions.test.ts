@@ -222,6 +222,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   // Ends the credential it comes with: a session, or a token revoking itself.
   "auth.logout": OWN,
   "auth.me": OWN,
+  "auth.stopViewing": OWN,
   "auth.listSessions": OWN,
   "auth.revokeSession": { refused: [PERSONAL.refused, HUMAN] },
   "auth.acceptInvite": {
@@ -541,6 +542,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   },
   "system.updatePerson": { ...NODE_ADMIN, request: body({ disabled: false }) },
   "system.resetPassword": { ...NODE_ADMIN, request: body({ password: PASSWORD }) },
+  "system.viewAsPerson": NODE_ADMIN,
   "system.revokePersonSessions": NODE_ADMIN,
   "system.getSystem": NODE,
   "system.readSystemLogs": NODE,
@@ -578,6 +580,32 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     params: (ids) => ({ backupId: ids.systemBackupId }),
   },
 };
+
+/** POSTs that read: what they take does not fit a query. */
+const READ_BY_POST = [
+  "access.check",
+  "catalog.checkRecipe",
+  "auth.previewPairing",
+  "system.checkSystemUpdate",
+];
+
+/**
+ * What answers a view for itself: whose it is, its way out, and what is the person's alone (all in
+ * ViewAs.test.ts); and what asks for no credential.
+ */
+const NOT_VIEWED = [
+  "auth.me",
+  "auth.stopViewing",
+  "auth.logout",
+  "auth.listSessions",
+  "access.listTokens",
+  ...Arr.flatMap(Rec.toEntries(CASES), ([key, entry]) =>
+    "untenanted" in entry && entry.untenanted === PUBLIC.untenanted ? [key] : [],
+  ),
+];
+
+/** Org A's token is its Owner's: nobody else finds it, so there is no change to refuse. */
+const NOT_NORAS = ["access.updateToken", "access.revokeToken"];
 
 const METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] as const;
 
@@ -1143,6 +1171,64 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
             "a refused caller learns nothing of the engine",
           );
           assert.deepStrictEqual(after, before, "no refused call changed anything of Org A");
+        }),
+      ),
+  );
+
+  it.effect(
+    "lets nobody viewing as someone else change anything that person could, and shows what they see",
+    () =>
+      TestLifecycle.world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const { send, cookie } = yield* asAdmin;
+          const real = yield* orgA(send, cookie, admin, org);
+          // Nora holds everything there is, so nothing is refused for want of a grant.
+          const nora = yield* holding(send, cookie, "nora", org, Access.OWNER_ROLE_ID);
+          const { person } = yield* send.get("/v1/me", nora).pipe(bodyAs(Access.Me));
+          yield* answers(
+            send.post("/v1/memberships", cookie, {
+              personId: person.id,
+              scope: Access.NODE_SCOPE,
+              roleId: Access.NODE_ADMIN_ROLE_ID,
+            }),
+            201,
+          );
+          const viewing = yield* signIn(send);
+          // Checked once already, so each walk finds the same release waiting.
+          yield* answers(send.post("/v1/system/update/check", cookie), 200);
+          yield* answers(send.post(`/v1/people/${person.id}/view`, viewing), 204);
+
+          const calls = Arr.flatMap(endpointsOf(), (endpoint) => {
+            const entry = CASES[endpoint.key];
+            return entry === undefined || Arr.contains(NOT_VIEWED, endpoint.key)
+              ? []
+              : [[endpoint, entry] as const];
+          });
+          const isRead = ([endpoint]: (typeof calls)[number]) =>
+            endpoint.method === "GET" || Arr.contains(READ_BY_POST, endpoint.key);
+          const changes = Arr.filter(calls, (call) => !isRead(call));
+          const reads = Arr.filter(calls, isRead);
+
+          const before = yield* snapshot(send, cookie, real);
+          const refused = yield* oracle(send, () => ({ cookie: viewing }), changes, real);
+          const seen = yield* oracle(send, () => ({ cookie: viewing }), reads, real);
+          const own = yield* oracle(send, () => ({ cookie: nora }), reads, real);
+          const after = yield* snapshot(send, cookie, real);
+
+          assert.deepStrictEqual(
+            Arr.flatMap(refused, ({ answer, asked, key }) =>
+              (answer.startsWith("403 ") && answer.includes("read-only")) ||
+              (Arr.contains(NOT_NORAS, key) && answer.startsWith("404 "))
+                ? []
+                : [`${key}: ${asked} → ${answer}`],
+            ),
+            [],
+            "every change is refused as read-only",
+          );
+          const told = (answers: typeof seen) =>
+            Arr.map(answers, ({ answer, key }) => `${key}: ${Str.replace(CURSOR, "")(answer)}`);
+          assert.deepStrictEqual(told(seen), told(own), "a view reads what its person reads");
+          assert.deepStrictEqual(after, before, "no refused call changed anything");
         }),
       ),
   );

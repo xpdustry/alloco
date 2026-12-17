@@ -100,6 +100,8 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "person.updated": "updated an account",
   "person.passwordReset": "reset an account password",
   "person.signedOut": "signed an account out of all sessions",
+  "person.view.started": "started viewing as",
+  "person.view.ended": "stopped viewing as",
   "domain.verified.approved": "verified approved by node policy",
   "domain.verified.manually": "verified without proof",
   "domain.routing.changed": "changed where requests go",
@@ -149,7 +151,7 @@ const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) =>
       WHERE o.deactivated_at IS NULL AND
         (instr(lower(t.name), ${term}) > 0 OR instr(lower(o.username), ${term}) > 0)
     )
-    OR (i.verb GLOB 'access.member.*' AND json_extract(i.detail_json, '$.personId') IN (
+    OR ((i.verb GLOB 'access.member.*' OR i.verb GLOB 'person.view.*') AND json_extract(i.detail_json, '$.personId') IN (
       SELECT id FROM person WHERE deactivated_at IS NULL AND instr(lower(username), ${term}) > 0
     ))
     OR i.unit_id IN (
@@ -208,7 +210,7 @@ const make = Effect.gen(function* () {
             AND p.deactivated_at IS NULL
           LEFT JOIN token t ON h.actor GLOB 'token:*' AND t.id = substr(h.actor, 7)
           LEFT JOIN person o ON o.id = t.person_id AND o.deactivated_at IS NULL
-          LEFT JOIN person m ON h.verb GLOB 'access.member.*'
+          LEFT JOIN person m ON (h.verb GLOB 'access.member.*' OR h.verb GLOB 'person.view.*')
             AND m.id = json_extract(h.detail_json, '$.personId') AND m.deactivated_at IS NULL
           ORDER BY h.at DESC, h.seq DESC LIMIT ${limit}
         `.pipe(Rows.all(EntryRow));

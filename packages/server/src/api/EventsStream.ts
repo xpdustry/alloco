@@ -202,7 +202,7 @@ const holdsIn = (organisations: Standing["organisations"], org: Ids.OrgId | null
   org !== null && (organisations === "all" || organisations.has(org));
 
 /**
- * Returns true when a rights change could affect this caller (their own person, an organisation
+ * Returns true when a rights change could affect this caller (who they see the node as, their own person, an organisation
  * they held or hold access in, or the stream's organisation), preventing cross-tenant leakage.
  * A node change concerns whoever holds every organisation: a token of theirs may follow a node
  * role without them holding it. Who stops holding every organisation lost a node membership, and
@@ -214,6 +214,7 @@ const concerns = (
   eventScope: string,
   eventOrg: Ids.OrgId | null,
 ) =>
+  before.personId !== after.personId ||
   eventScope === `person:${after.personId}` ||
   (eventScope === "node" && (after.target.scope === "node" || after.organisations === "all")) ||
   holdsIn(before.organisations, eventOrg) ||

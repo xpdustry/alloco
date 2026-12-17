@@ -29,6 +29,8 @@ export const recorded = Brand.nominal<RecordedCheck>();
 /** Caller view bound to a single read snapshot's `SqlClient` connection. */
 export interface Viewer {
   readonly actor: PrincipalLoader.Caller;
+  /** Set while the caller sees the node as `actor` without being them. */
+  readonly viewing: PrincipalLoader.Viewing | null;
   /** `"all"` for a caller holding something on the node, or the organisations affecting its rights. */
   readonly organisations: "all" | ReadonlySet<Ids.OrgId>;
   /** `"all"` for a caller holding something on the node, or the organisations it sees: a token's within its owner's. */
@@ -178,6 +180,16 @@ export const refuse = Effect.fn("Policy.refuse")(function* (
   });
 });
 
+/**
+ * Refuses what a caller viewing as someone else may not have, though that person would: any
+ * change, what is theirs alone, and a way into a server.
+ */
+export const asThemselves = (
+  { viewing }: Pick<PrincipalLoader.Loaded, "viewing">,
+  action: string,
+  reason: string,
+) => (viewing === null ? Effect.void : Forbidden.make({ action, reason, missing: [] }));
+
 /** The caller's view of one snapshot. */
 export const viewerOf = (loaded: PrincipalLoader.Loaded, now: number) =>
   SqlClient.SqlClient.useSync((sql) => viewerOn(sql, loaded, now));
@@ -211,6 +223,7 @@ const viewerOn = (
     });
   return {
     actor: loaded.actor,
+    viewing: loaded.viewing,
     organisations: PermissionMatrix.organisationsAffecting(loaded.subject),
     organisationsSeen: PermissionMatrix.organisationsSeen(loaded.subject),
     node: nodeLevels(loaded.subject),

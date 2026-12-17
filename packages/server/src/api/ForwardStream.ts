@@ -29,6 +29,7 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import * as Authorizer from "#access/Authorizer.ts";
+import * as Policy from "#access/Policy.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { EventBus, type Signal } from "#events/EventBus.ts";
@@ -246,6 +247,9 @@ const drainOf = (socket: NodeNet.Socket | undefined): Effect.Effect<void> => {
   });
 };
 
+const VIEWING =
+  "You are viewing as someone else, which is read-only. Exit the view to forward a port.";
+
 const targetOf = Effect.fn("ForwardStream.targetOf")(function* (unit: Ids.UnitId) {
   const sql = yield* SqlClient.SqlClient;
   return yield* sql`
@@ -367,7 +371,11 @@ export const layer = HttpRouter.use(
       Effect.map(
         authorizer.watch(principal, (viewer) =>
           Effect.andThen(
-            viewer.require("unit.forward", { unit }),
+            Effect.andThen(
+              viewer.require("unit.forward", { unit }),
+              // Its bytes may change anything behind the port.
+              Policy.asThemselves(viewer, "unit.forward", VIEWING),
+            ),
             Effect.map(targetOf(unit), (row) => ({
               row,
               actor: PrincipalLoader.actorKey(viewer.actor),

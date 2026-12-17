@@ -18,6 +18,7 @@ export class AuthGroup extends HttpApiGroup.make("auth")
       error: Refusals,
     }),
     HttpApiEndpoint.get("me", "/me", { success: Access.Me, error: Refusals }),
+    HttpApiEndpoint.delete("stopViewing", "/me/view", { success: removed, error: Refusals }),
     HttpApiEndpoint.get("listSessions", "/me/sessions", {
       success: Access.SessionList,
       error: Refusals,

@@ -107,8 +107,8 @@ interface Shape {
     checks: ReadonlyArray<Access.Check>,
   ) => Effect.Effect<Access.CheckResult, Unauthenticated | StoreFailure>;
   /**
-   * Verifies checks and referenced IDs in a read snapshot without mutating state, and rejects
-   * unseen referenced IDs as nonexistent.
+   * Verifies a change's checks and referenced IDs in a read snapshot before the change is run,
+   * without mutating state, and rejects unseen referenced IDs as nonexistent.
    */
   readonly admits: (
     principal: PrincipalLoader.Principal,
@@ -161,6 +161,10 @@ export const rightsChanged = (change: RightsChange): Effect.Effect<Events.EventD
     data: {},
   }));
 
+/**
+ * Every change passes here, and nobody makes one while viewing as someone else. Their own refusal
+ * comes first, so the viewer is told what they would be.
+ */
 const decided = Effect.fn("Authorizer.decided")(function* (
   loaded: PrincipalLoader.Loaded,
   now: number,
@@ -168,6 +172,11 @@ const decided = Effect.fn("Authorizer.decided")(function* (
 ) {
   const { check, decision } = yield* Policy.decideAll(loaded, now, checks);
   if (decision.status === "deny") return yield* Policy.refuse(loaded.actor, check, decision);
+  yield* Policy.asThemselves(
+    loaded,
+    check.action,
+    "You are viewing as someone else, which is read-only. Exit the view to make changes.",
+  );
 });
 
 const make = Effect.gen(function* () {

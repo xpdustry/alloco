@@ -9,6 +9,7 @@ import type * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import type { CommitFailure } from "#store/Commit.ts";
 import { NotFound, Conflict, type Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -21,7 +22,7 @@ import {
   type Seen,
 } from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
-import type { Forbidden } from "./Errors.ts";
+import { Forbidden } from "./Errors.ts";
 import * as NodeAdmins from "./NodeAdmins.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 
@@ -90,6 +91,16 @@ interface Shape {
     person: Ids.PersonId,
     password: Redacted.Redacted<string>,
   ) => Effect.Effect<void, RunFailure<NotFound | Invalid>>;
+  /**
+   * Lets the caller's session see the node as `person`, read-only, for `VIEW_TTL_MS`. The caller
+   * must cover everything they hold, then and on every request of the view.
+   */
+  readonly view: (
+    principal: PrincipalLoader.Principal,
+    person: Ids.PersonId,
+  ) => Effect.Effect<void, RunFailure<NotFound | Forbidden>>;
+  /** Makes a session its own person's again; does nothing if it already is. */
+  readonly stopViewing: (session: Ids.SessionId) => Effect.Effect<void, CommitFailure>;
   /** Revokes all active sessions for `person`; their agent tokens remain active. */
   readonly revokeSessions: (
     principal: PrincipalLoader.Principal,
@@ -98,6 +109,9 @@ interface Shape {
 }
 
 export class Users extends Context.Service<Users, Shape>()("alloco/access/Users") {}
+
+/** How long a view lasts unless ended: long enough to look into something, too short to forget. */
+const VIEW_TTL_MS = 60 * 60 * 1000;
 
 const PersonListRow = Schema.Struct({
   ...PersonRow.fields,
@@ -118,6 +132,8 @@ const personOf = (row: typeof PersonListRow.Type): System.Person => ({
   createdAt: DateTime.makeUnsafe(row.created_at),
   activeSessionCount: row.sessions,
 });
+
+const OpenViewRow = Schema.Struct({ person_id: Ids.PersonId, viewing_person_id: Ids.PersonId });
 
 const peopleWhere = (now: number, person?: Ids.PersonId) =>
   SqlClient.SqlClient.use(
@@ -165,6 +181,30 @@ const appendHistory = (entry: {
 
 const rightsOf = (person: Ids.PersonId) =>
   rightsChanged({ scope: `person:${person}`, resourceId: person });
+
+/** Files that `session` stopped viewing as someone, if it still was; its person is told by the caller. */
+export const endView = Effect.fn("Users.endView")(function* (session: Ids.SessionId, now: number) {
+  const sql = yield* SqlClient.SqlClient;
+  const open = yield* sql`
+    SELECT person_id, viewing_person_id FROM session
+    WHERE id = ${session} AND viewing_until > ${now} AND revoked_at IS NULL
+  `.pipe(Rows.all(OpenViewRow));
+  yield* sql`
+    UPDATE session SET viewing_person_id = NULL, viewing_until = NULL WHERE id = ${session}
+  `;
+  return yield* Effect.forEach(
+    open,
+    (view) =>
+      appendHistory({
+        actor: { kind: "person", personId: view.person_id, sessionId: session },
+        verb: "person.view.ended",
+        person: view.viewing_person_id,
+        detail: {},
+        at: now,
+      }),
+    { concurrency: 1 },
+  );
+});
 
 const signOut = Effect.fn("Users.signOut")(function* (person: Ids.PersonId, now: number) {
   const sql = yield* SqlClient.SqlClient;
@@ -331,7 +371,66 @@ const make = Effect.gen(function* () {
       }),
     );
 
-  return Users.of({ list, get, create, update, resetPassword, revokeSessions });
+  const view: Shape["view"] = (principal, person) =>
+    authorizer.run(
+      principal,
+      "person.view",
+      { resource: person },
+      Effect.fn("Users.openView")(function* ({ action, actor, targets }) {
+        const refuse = (reason: string) => Forbidden.make({ action, reason, missing: [] });
+        if (actor.kind !== "person")
+          return yield* refuse("Only a signed-in person views as another.");
+        const target = targets.resource;
+        if (target === actor.personId) return yield* refuse("This is your own account.");
+        const sql = yield* SqlClient.SqlClient;
+        const now = yield* Clock.currentTimeMillis;
+        const { disabled } = yield* onePerson(now, target);
+        if (disabled) return yield* refuse("This account is disabled: it sees nothing.");
+        yield* sql`
+          UPDATE session
+          SET viewing_person_id = ${target}, viewing_until = ${now + VIEW_TTL_MS}
+          WHERE id = ${actor.sessionId}
+        `;
+        const rights = yield* rightsOf(actor.personId);
+        const appended = yield* appendHistory({
+          actor,
+          verb: "person.view.started",
+          person: target,
+          detail: {},
+          at: now,
+        });
+        return { result: undefined, events: [rights, appended] };
+      }),
+    );
+
+  // As the system: the session acts as whoever it views as, who may do nothing with it.
+  const stopViewing: Shape["stopViewing"] = (session) =>
+    authorizer.runSystem(
+      "stop viewing",
+      "person.view",
+      { resource: session },
+      Effect.fn("Users.stopViewing")(function* (proof) {
+        const now = yield* Clock.currentTimeMillis;
+        const sql = yield* SqlClient.SqlClient;
+        const owner = yield* sql`
+          SELECT person_id AS id FROM session WHERE id = ${proof.targets.resource}
+        `.pipe(Rows.all(Schema.Struct({ id: Ids.PersonId })));
+        const ended = yield* endView(session, now);
+        const rights = yield* Effect.forEach(owner, ({ id }) => rightsOf(id), { concurrency: 1 });
+        return { result: undefined, events: [...rights, ...ended] };
+      }),
+    );
+
+  return Users.of({
+    list,
+    get,
+    create,
+    update,
+    resetPassword,
+    view,
+    stopViewing,
+    revokeSessions,
+  });
 });
 
 export const layer = Layer.effect(Users, make);

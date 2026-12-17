@@ -48,6 +48,8 @@ export type Verb =
   | "person.updated"
   | "person.passwordReset"
   | "person.signedOut"
+  | "person.view.started"
+  | "person.view.ended"
   | "system.backup.created"
   | "system.backup.deleted"
   | "system.update.started"
@@ -128,6 +130,8 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "person.updated",
     "person.passwordReset",
     "person.signedOut",
+    "person.view.started",
+    "person.view.ended",
     "secret.revealed",
   ],
   commands: ["unit.exec", "unit.forward"],

@@ -159,8 +159,7 @@ export const inPlace =
     });
 
 /** Refuses a caller who cannot write `unit`: strangers learn nothing. */
-export const mayWrite = (viewer: Viewer, unit: Ids.UnitId) =>
-  viewer.require("files.write", { unit });
+const mayWrite = (viewer: Viewer, unit: Ids.UnitId) => viewer.require("files.write", { unit });
 
 interface ReplacedFile {
   readonly bytes: number;

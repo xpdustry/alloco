@@ -247,6 +247,29 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
 
     it.effect(
+      "takes no command from a session once it views as someone else, though they may send",
+      withConsole(function* (scene, world) {
+        const { person } = yield* inviteBob(
+          scene.send,
+          scene.cookie,
+          Access.orgScope(world.org),
+          Access.OPERATOR_ROLE_ID,
+        );
+        const path = `/v1/units/${scene.unit.id}/console`;
+        const before = yield* open(scene, path, { cookie: scene.cookie });
+        yield* expectNext(before, { type: "ready", latestSeq: 0 });
+        yield* answers(scene.send.post(`/v1/people/${person.id}/view`, scene.cookie), 204);
+        const during = yield* open(scene, path, { cookie: scene.cookie });
+        yield* expectNext(during, { type: "ready", latestSeq: 0 });
+        for (const client of [before, during]) {
+          yield* client.say({ type: "command", line: "stop" });
+          yield* expectNext(client, { type: "error", code: "forbidden" });
+        }
+        yield* expectStdin(scene, "");
+      }),
+    );
+
+    it.effect(
       "refuses a token beyond its grants, and ends a token's console at its expiry",
       withConsole(function* (scene, world) {
         const base = `/v1/units/${scene.unit.id}/console`;

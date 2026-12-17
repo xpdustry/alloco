@@ -1363,7 +1363,9 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
 
   const start: Shape["start"] = Effect.fn("UnitReconciler.start")(function* (principal, unitId) {
     // Check access first, so a refused caller learns nothing about the unit's volumes.
-    yield* authorizer.read(principal, (viewer) => viewer.require("power.start", { unit: unitId }));
+    yield* authorizer
+      .admits(principal, [{ action: "power.start", targets: { unit: unitId } }])
+      .pipe(Effect.catchTags({ Invalid: Effect.die }));
     // Interrupt any pass in progress (e.g. a crash restart stuck in `docker start`) for the
     // person's start.
     return yield* quiesced(
@@ -1412,11 +1414,17 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     };
   });
 
+  // Admitted first: a refused caller must not interrupt the unit's pass.
   const cancelWait: Shape["cancelWait"] = (principal, unitId) =>
-    quiesced(
-      unitId,
-      authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
-        startAnyway(proof.targets.unit, actorOf(proof)),
+    Effect.andThen(
+      authorizer
+        .admits(principal, [{ action: "power.start", targets: { unit: unitId } }])
+        .pipe(Effect.catchTags({ Invalid: Effect.die })),
+      quiesced(
+        unitId,
+        authorizer.run(principal, "power.start", { unit: unitId }, (proof) =>
+          startAnyway(proof.targets.unit, actorOf(proof)),
+        ),
       ),
     );
 

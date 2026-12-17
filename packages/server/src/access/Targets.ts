@@ -108,6 +108,7 @@ export type ActionTargets = {
   readonly "person.create": None;
   readonly "person.update": Row<Ids.PersonId>;
   readonly "person.resetPassword": Row<Ids.PersonId>;
+  readonly "person.view": Row<Ids.PersonId>;
   readonly "person.revokeSessions": Row<Ids.PersonId>;
   readonly "system.read": None;
   readonly "system.update": None;

@@ -50,11 +50,14 @@ export const layer = HttpRouter.use(
         authorizer.watch(principal, (viewer) =>
           Effect.andThen(
             viewer.require("console.read", { unit }),
-            viewer.decide({ action: "console.write", targets: { unit } }),
+            Effect.map(
+              viewer.decide({ action: "console.write", targets: { unit } }),
+              ({ status }) => status === "allow" && viewer.viewing === null,
+            ),
           ),
         ),
         ({ expiresAt, value }): ConsoleSession.Sending => ({
-          write: value.status === "allow",
+          write: value,
           expiresAt,
         }),
       );

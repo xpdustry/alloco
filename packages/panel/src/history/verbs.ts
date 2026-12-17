@@ -346,6 +346,8 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "person.updated": () => said("Updated an account", "", "person", "plain"),
   "person.passwordReset": () => said("Reset an account password", "", "person", "plain"),
   "person.signedOut": () => said("Signed an account out of all sessions", "", "person", "plain"),
+  "person.view.started": (d) => access(`Started viewing as ${member(d)}`),
+  "person.view.ended": (d) => access(`Stopped viewing as ${member(d)}`),
   "system.backup.created": () => said("Backed up the alloco database", "", "backup", "plain"),
   "system.backup.deleted": () => said("Deleted an alloco database backup", "", "delete", "plain"),
   "system.update.started": (detail) =>
@@ -482,6 +484,8 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "person.updated": null,
   "person.passwordReset": null,
   "person.signedOut": null,
+  "person.view.started": null,
+  "person.view.ended": null,
   "system.backup.created": null,
   "system.backup.deleted": null,
   "system.update.started": null,

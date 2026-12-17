@@ -32,11 +32,20 @@ export const actorKey = (actor: Actor): Access.Actor => {
   return actor.kind === "person" ? `person:${actor.personId}` : `token:${actor.tokenId}`;
 };
 
+/** Seeing the node as someone else, read-only: `Loaded.actor` and its rights are theirs. */
+export interface Viewing {
+  /** Whose session it is. */
+  readonly by: Ids.PersonId;
+  readonly until: number;
+}
+
 export interface Loaded {
   readonly actor: Caller;
   readonly subject: PermissionMatrix.Subject;
-  /** When the credential ends by the clock alone; `null` for never. */
+  /** When the credential, or the view it has open, ends by the clock alone; `null` for never. */
   readonly expiresAt: number | null;
+  /** `null` for a caller who is themselves. A viewing caller changes nothing: the authorizer refuses it. */
+  readonly viewing: Viewing | null;
 }
 
 export const LEVEL_COLUMNS = {
@@ -77,6 +86,9 @@ const HolderRow = Schema.Struct({
   expires_at: Schema.NullOr(Schema.Int),
   /** A token that holds what its owner holds, read with them; always `0` for a session. */
   follows_owner: SqliteBoolean,
+  /** The person a session sees the node as; always `null` for a token. */
+  viewing_person_id: Schema.NullOr(Ids.PersonId),
+  viewing_until: Schema.NullOr(Schema.Int),
 });
 const GrantRow = Schema.Struct({ scope: Access.Scope, ...LEVEL_COLUMNS });
 const PlaceRow = Schema.Struct({
@@ -184,13 +196,17 @@ const MEMBERSHIPS = { table: "membership", column: "person_id" } as const;
 const TOKEN_GRANTS = { table: "token_grant", column: "token_id" } as const;
 
 const sessionHolder = (sql: SqlClient.SqlClient, id: Ids.SessionId, now: number) => sql`
-  SELECT s.person_id, s.secret_hash, s.expires_at, 0 AS follows_owner FROM session s
+  SELECT s.person_id, s.secret_hash, s.expires_at, 0 AS follows_owner, s.viewing_person_id,
+    s.viewing_until
+  FROM session s
   JOIN person p ON p.id = s.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE s.id = ${id} AND s.revoked_at IS NULL AND s.expires_at > ${now}
 `;
 
 const tokenHolder = (sql: SqlClient.SqlClient, id: Ids.TokenId, now: number) => sql`
-  SELECT t.person_id, t.secret_hash, t.expires_at, t.follows_owner FROM token t
+  SELECT t.person_id, t.secret_hash, t.expires_at, t.follows_owner, NULL AS viewing_person_id,
+    NULL AS viewing_until
+  FROM token t
   JOIN person p ON p.id = t.person_id AND p.deactivated_at IS NULL AND p.disabled_at IS NULL
   WHERE t.id = ${id} AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at > ${now})
 `;
@@ -202,34 +218,6 @@ export const standing = (principal: Principal, now: number) =>
       ? sessionHolder(sql, principal.id, now)
       : tokenHolder(sql, principal.id, now),
   ).pipe(Rows.oneOption(HolderRow), Effect.map(Option.getOrUndefined));
-
-export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
-  principal: Principal,
-  now: number,
-) {
-  const row = yield* standing(principal, now);
-  if (row === undefined) {
-    return yield* Unauthenticated.make({});
-  }
-  const person: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, row.person_id) };
-  if (principal.kind === "session") {
-    const loaded: Loaded = {
-      actor: { kind: "person", personId: row.person_id, sessionId: principal.id },
-      subject: { kind: "person", holder: person },
-      expiresAt: row.expires_at,
-    };
-    return loaded;
-  }
-  // A token that follows its owner holds what they hold as of this request, and nothing more.
-  const own: PermissionMatrix.Holder =
-    row.follows_owner === 1 ? person : { grants: yield* grantsOf(TOKEN_GRANTS, principal.id) };
-  const loaded: Loaded = {
-    actor: { kind: "token", tokenId: principal.id, personId: row.person_id },
-    subject: { kind: "token", own, owner: person },
-    expiresAt: row.expires_at,
-  };
-  return loaded;
-});
 
 /** What an active person holds; `undefined` for one who is gone or disabled. */
 export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
@@ -243,6 +231,64 @@ export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
   if (active === 0) return undefined;
   const holder: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, personId) };
   return holder;
+});
+
+/**
+ * The view a session has open, while it may: before its hour is up, of a person still active,
+ * whom its own person still covers whole. Past any of these the session is its own again.
+ */
+const openView = Effect.fn("PrincipalLoader.openView")(function* (
+  row: typeof HolderRow.Type,
+  own: PermissionMatrix.Holder,
+  now: number,
+) {
+  if (row.viewing_person_id === null || row.viewing_until === null || row.viewing_until <= now) {
+    return undefined;
+  }
+  const holder = yield* loadPerson(row.viewing_person_id);
+  if (holder === undefined) return undefined;
+  const { status } = PermissionMatrix.decide({ kind: "person", holder: own }, "person.view", {
+    letIn: holder.grants,
+  });
+  return status === "allow"
+    ? { personId: row.viewing_person_id, until: row.viewing_until, holder }
+    : undefined;
+});
+
+export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
+  principal: Principal,
+  now: number,
+) {
+  const row = yield* standing(principal, now);
+  if (row === undefined) {
+    return yield* Unauthenticated.make({});
+  }
+  const person: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, row.person_id) };
+  if (principal.kind === "session") {
+    const view = yield* openView(row, person, now);
+    const loaded: Loaded = {
+      actor: {
+        kind: "person",
+        personId: view?.personId ?? row.person_id,
+        sessionId: principal.id,
+      },
+      subject: { kind: "person", holder: view?.holder ?? person },
+      expiresAt:
+        view === undefined ? row.expires_at : Math.min(view.until, row.expires_at ?? view.until),
+      viewing: view === undefined ? null : { by: row.person_id, until: view.until },
+    };
+    return loaded;
+  }
+  // A token that follows its owner holds what they hold as of this request, and nothing more.
+  const own: PermissionMatrix.Holder =
+    row.follows_owner === 1 ? person : { grants: yield* grantsOf(TOKEN_GRANTS, principal.id) };
+  const loaded: Loaded = {
+    actor: { kind: "token", tokenId: principal.id, personId: row.person_id },
+    subject: { kind: "token", own, owner: person },
+    expiresAt: row.expires_at,
+    viewing: null,
+  };
+  return loaded;
 });
 
 interface StoredRole {
@@ -560,7 +606,10 @@ export const ownsTarget = (
 
 const isPersonId = Schema.is(Ids.PersonId);
 
-/** Everything the person a password reset lets in as holds. */
+/** The actions that let the caller in as the person they target, whole or to look. */
+const LETS_IN: ReadonlySet<Access.Action> = new Set(["person.resetPassword", "person.view"]);
+
+/** Everything the person an action lets in as holds. */
 const heldBy = (person: string | undefined) =>
   person !== undefined && isPersonId(person) ? grantsOf(MEMBERSHIPS, person) : Effect.succeed([]);
 
@@ -596,7 +645,7 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   const wanted = yield* wantedOf(action, targets, scope, roleId, role, now);
   if (wanted === undefined) return undefined;
   const mounters = yield* mountersOf(targets.volume);
-  const letIn = action === "person.resetPassword" ? yield* heldBy(targets.resource) : [];
+  const letIn = LETS_IN.has(action) ? yield* heldBy(targets.resource) : [];
   const named = Arr.filter([scope, origin, ...alsoScopes], (held) => held !== undefined);
   const places = yield* resolvePlaces([
     ...named,

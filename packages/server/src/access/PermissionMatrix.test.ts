@@ -213,6 +213,7 @@ describe("access/PermissionMatrix", () => {
     );
     assert.deepStrictEqual(byString(fullNeeds), [
       "access:person.resetPassword",
+      "access:person.view",
       "config:backupPolicy.delete",
       "config:backupPolicy.update",
       "config:build.cancel",
@@ -543,7 +544,7 @@ describe("access/PermissionMatrix", () => {
       ]),
       "access:read": ["person.list"],
       "access:write": byString(["person.create", "person.update", "person.revokeSessions"]),
-      "access:full": ["person.resetPassword"],
+      "access:full": ["person.resetPassword", "person.view"],
     });
   });
 
@@ -913,7 +914,7 @@ describe("access/PermissionMatrix", () => {
       "invite.accept",
     ] as const;
     // And a way in as somebody who exists: refused to every token, allowed to whoever covers them.
-    const noToken = [...personOnly, "person.resetPassword"] as const;
+    const noToken = [...personOnly, "person.resetPassword", "person.view"] as const;
     assert.deepStrictEqual(
       Arr.map(noToken, (action) => decide(agent, action, {})),
       Arr.map(noToken, () => PERSON_ONLY),
