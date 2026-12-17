@@ -6,6 +6,7 @@ import { Organisations } from "#access/Organisations.ts";
 import { Domains } from "#catalog/Domains.ts";
 import { Projects } from "#catalog/Projects.ts";
 import { Units } from "#catalog/Units.ts";
+import { FakeEngineControl } from "#engine/FakeEngine.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -73,11 +74,23 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
           target: "/srv/motd.txt",
           content: TEMPLATE,
-          templated: true,
         });
 
         yield* (yield* UnitReconciler).start(world.admin, unit.id);
         yield* TestLifecycle.started(unit.id);
+        const [created] = yield* (yield* FakeEngineControl).created;
+        const env = created?.body.Env ?? [];
+        assert.includeMembers(
+          [...env],
+          [
+            "ALLOCO_PORT_GAME_WEB=30080",
+            "ALLOCO_SERVER=arena",
+            "ALLOCO_PROJECT=games",
+            "ALLOCO_DOMAIN=play.example.com",
+            "ALLOCO_URL=https://play.example.com",
+          ],
+        );
+        assert.isFalse(env.some((line) => line.startsWith("ALLOCO_PORT_QUERY=")));
         const rendered = yield* TestLifecycle.onHost(
           `${TestLifecycle.MANAGED}/${unit.id}/${file.id}`,
         );
@@ -102,6 +115,20 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           `${TestLifecycle.MANAGED}/${unit.id}/${file.id}`,
         );
         assert.include(updated, "domain=www.example.com\nurl=https://www.example.com");
+
+        // The script can use the same published port even after the last template is gone.
+        yield* (yield* ManagedFiles).delete(world.admin, unit.id, file.id, file.revision);
+        yield* (yield* UnitReconciler).restart(world.admin, unit.id);
+        yield* TestLifecycle.started(unit.id);
+        const latest = (yield* (yield* FakeEngineControl).created).at(-1);
+        assert.includeMembers(
+          [...(latest?.body.Env ?? [])],
+          ["ALLOCO_PORT_GAME_WEB=30080", "ALLOCO_DOMAIN=www.example.com"],
+        );
+        const moved = yield* TestLifecycle.recipeRevision(RECIPE.replace("game-web", "public"));
+        yield* TestLifecycle.desire(unit.id, moved);
+        const renamed = yield* pending;
+        assert.isTrue(renamed, "a renamed port changes the shell environment");
       }),
     ),
   );
@@ -122,7 +149,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         yield* (yield* ManagedFiles).create(world.admin, unit.id, {
           target: "/srv/query.txt",
           content: "query={{ALLOCO_PORT_QUERY}}\n",
-          templated: true,
         });
         yield* (yield* UnitReconciler).start(world.admin, unit.id);
         const refused = yield* TestLifecycle.unitIs(unit.id, (view) => view.cause !== null);
@@ -153,7 +179,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
             target: "/srv/config.txt",
             content: `password={{${name}}}\n`,
-            templated: true,
           });
           yield* (yield* UnitReconciler).start(world.admin, unit.id);
           return { unit: unit.id, source: `${TestLifecycle.MANAGED}/${unit.id}/${file.id}` };

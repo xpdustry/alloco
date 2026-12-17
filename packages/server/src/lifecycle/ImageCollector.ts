@@ -116,12 +116,14 @@ const liveSpecNames = SqlClient.SqlClient.use((sql) =>
 );
 
 const allRevisions = SqlClient.SqlClient.use((sql) =>
-  sql`SELECT id, yaml FROM recipe_revision`.pipe(Rows.all(RevisionRow)),
+  sql`SELECT r.id, coalesce(w.yaml, r.yaml) AS yaml FROM recipe_revision r
+      LEFT JOIN recipe_revision_rewrite w ON w.revision_id = r.id`.pipe(Rows.all(RevisionRow)),
 );
 
 const revisionsInUse = SqlClient.SqlClient.use((sql) =>
   sql`
-    SELECT r.id, r.yaml FROM recipe_revision r
+    SELECT r.id, coalesce(w.yaml, r.yaml) AS yaml FROM recipe_revision r
+    LEFT JOIN recipe_revision_rewrite w ON w.revision_id = r.id
     WHERE r.id IN (
       SELECT s.recipe_revision_id FROM effective_spec s
       JOIN unit u ON u.deleted_at IS NULL AND s.id IN (u.desired_spec_id, u.applied_spec_id)

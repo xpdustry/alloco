@@ -69,12 +69,12 @@ export const writeFiles = Effect.fn("UnitWrites.writeFiles")(function* (
     const id = yield* Ids.make("mfl");
     yield* sql`
       INSERT INTO managed_file
-        (id, unit_id, target, kind, executable, templated, content, created_at, updated_at)
+        (id, unit_id, target, kind, executable, content, created_at, updated_at)
       VALUES (${id}, ${unit}, ${file.target}, 'text', ${file.executable ? 1 : 0},
-        ${file.templated ? 1 : 0}, ${file.content}, ${now}, ${now})
+        ${file.content}, ${now}, ${now})
       ON CONFLICT (unit_id, target) DO UPDATE SET
         kind = 'text', blob_ref = NULL, content = excluded.content,
-        executable = excluded.executable, templated = excluded.templated,
+        executable = excluded.executable,
         revision = revision + 1, updated_at = excluded.updated_at
     `;
   }

@@ -76,6 +76,11 @@ layer(TestStore.platform, { buildPerTest: true })("ID counter (SIGKILL)", (it) =
             platform: "node",
             format: "esm",
             target: "node26",
+            // As `Bundle.ts` has it: the migrations' `yaml` is CommonJS and requires Node builtins.
+            mainFields: ["module", "main"],
+            banner: {
+              js: 'import { createRequire as __allocoRequire } from "node:module"; const require = __allocoRequire(import.meta.url);',
+            },
           }),
         );
         yield* TestStore.boot(TestStore.database(directory))(Effect.void);

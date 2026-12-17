@@ -243,8 +243,26 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
     ipv6: boolean,
   ) {
     const opened = yield* decryptAll(inputs);
-    const env = yield* ContainerSpec.requireEnv(inputs.variables, opened, inputs.spec.env);
     const templates = yield* readDb.read(templateInputs(inputs));
+    const { server, project, domain, url, ports } = templates.builtins;
+    const defaults = {
+      ALLOCO_SERVER: server,
+      ALLOCO_PROJECT: project,
+      ...(domain === null ? {} : { ALLOCO_DOMAIN: domain }),
+      ...(url === null ? {} : { ALLOCO_URL: url }),
+      ...Record.fromEntries(
+        Arr.map(
+          Record.toEntries(ports),
+          ([key, port]) => [Templates.portBuiltin(key), String(port)] as const,
+        ),
+      ),
+    };
+    const env = yield* ContainerSpec.requireEnv(
+      inputs.variables,
+      opened,
+      inputs.spec.env,
+      defaults,
+    );
     const materialized = yield* managed.materialize(unitId, templates, {
       uid: inputs.spec.user.uid,
       gid: inputs.spec.user.gid,

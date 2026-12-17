@@ -1503,7 +1503,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           const secret = yield* files.create(scene.admin, paper.id, {
             target: "/data/rcon.properties",
             content: "rcon.password={{RCON_PASSWORD}}\n",
-            templated: true,
           });
           const script = yield* files.create(scene.admin, paper.id, {
             target: "/data/start.sh",
@@ -1513,7 +1512,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           const secretScript = yield* files.create(scene.admin, paper.id, {
             target: "/data/rcon.sh",
             content: "#!/bin/sh\nrcon -p {{RCON_PASSWORD}} save-all\n",
-            templated: true,
             executable: true,
           });
           yield* startNow(paper.id);

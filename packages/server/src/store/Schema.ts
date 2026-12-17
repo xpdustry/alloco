@@ -32,6 +32,7 @@ import * as Migration0021 from "./migrations/0021_tokens_follow_owner_never.ts";
 import * as Migration0022 from "./migrations/0022_project_looks.ts";
 import * as Migration0023 from "./migrations/0023_session_views.ts";
 import * as Migration0024 from "./migrations/0024_pins.ts";
+import * as Migration0025 from "./migrations/0025_managed_file_templates.ts";
 
 /** Target WAL size cap after checkpoints (`PRAGMA journal_size_limit`). */
 export const WAL_SIZE_LIMIT_BYTES = 32 * 1024 * 1024;
@@ -68,6 +69,7 @@ const MIGRATIONS = {
   "0022_project_looks": Migration0022.migration,
   "0023_session_views": Migration0023.migration,
   "0024_pins": Migration0024.migration,
+  "0025_managed_file_templates": Migration0025.migration,
 };
 
 export const migrations = SqliteMigrator.fromRecord(MIGRATIONS);

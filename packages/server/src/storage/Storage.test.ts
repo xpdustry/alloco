@@ -834,7 +834,6 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           const secret = yield* files.create(admin, paper, {
             target: "/etc/paper/rcon.properties",
             content: "rcon.password={{RCON_PASSWORD}}\nmotd={{ MOTD }} on {{ALLOCO_PORT_GAME}}\n",
-            templated: true,
           });
           assert.isFalse(secret.large);
           const tooLarge = yield* TestAccess.refusal(
@@ -845,7 +844,7 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           );
           assert.strictEqual(tooLarge, "Invalid");
           const syntax = yield* TestAccess.refusal(
-            files.create(admin, paper, { target: "/data/t", content: "{{a.b}}", templated: true }),
+            files.create(admin, paper, { target: "/data/t", content: "{{a.b}}" }),
           );
           assert.strictEqual(syntax, "TemplateError");
           yield* patches.set(admin, paper, {
@@ -979,7 +978,6 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
           yield* files.create(admin, paper, {
             target: "/data/config/rcon.properties",
             content: "rcon.password={{RCON_PASSWORD}}\n",
-            templated: true,
           });
           const inputs = { builtins: BUILTINS };
           // None is bind-mounted: the container is made without them.
@@ -1465,7 +1463,6 @@ layer(TestStore.platform, { buildPerTest: true })("storage", (it) => {
         yield* files.create(admin, paper, {
           target: "/data/.alloco/token",
           content: "{{TOKEN}}",
-          templated: true,
         });
         yield* files.writeIntoVolumes(paper, { builtins: BUILTINS });
         const folder = yield* host.entry(`${dir}/.alloco`);

@@ -244,6 +244,23 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
     ),
   );
 
+  it.effect("requires publication when the recipe explicitly requests a host port", () =>
+    booted(
+      Effect.gen(function* () {
+        const node = yield* setUp();
+        const yaml = DATABASE.replace(
+          "containerPort: 5432",
+          "containerPort: 5432, requirePublished: true",
+        );
+        const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });
+        const sent = yield* create(node, database(node, revision));
+        assert.strictEqual(sent.status, 422);
+        const detail = yield* jsonText(sent.json);
+        assert.include(detail, "its recipe requires a host port");
+      }),
+    ),
+  );
+
   it.effect(
     "refuses a server that keeps private a port its recipe writes, before it installs",
     () =>
@@ -252,7 +269,6 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
           const node = yield* setUp();
           const yaml = `${DATABASE}managedFiles:
   - target: /var/lib/postgresql/port.conf
-    templated: true
     content: "port={{ALLOCO_PORT_SQL}}"
 `;
           const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });

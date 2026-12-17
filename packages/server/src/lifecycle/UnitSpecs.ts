@@ -51,12 +51,10 @@ export const refuseRecipeMisfit = Effect.fn("UnitSpecs.refuseRecipeMisfit")(func
   if (problem !== undefined) return yield* invalid(problem);
 });
 
-/** Every `{{NAME}}` the recipe's templated files and key patches name. */
+/** Every `{{NAME}}` the recipe's managed files and key patches name. */
 const templateNames = (recipe: Recipe): ReadonlySet<string> => {
   const texts: ReadonlyArray<string> = [
-    ...Arr.filterMap(recipe.managedFiles, (file) =>
-      file.templated === true ? Result.succeed(file.content) : Result.failVoid,
-    ),
+    ...Arr.map(recipe.managedFiles, (file) => file.content),
     ...Arr.flatMap(recipe.keyPatches, (patch) =>
       Arr.filterMap(patch.entries, (entry) =>
         typeof entry.value === "string" ? Result.succeed(entry.value) : Result.failVoid,
@@ -81,14 +79,14 @@ export const refuseUnpublishedPorts = Effect.fn("UnitSpecs.refuseUnpublishedPort
   const named = templateNames(recipe);
   for (const port of recipe.ports) {
     const builtin = Templates.portBuiltin(port.name);
-    if (!named.has(builtin)) continue;
+    if (!named.has(builtin) && port.requirePublished !== true) continue;
     const asked = Arr.findFirst(
       ports,
       (each) => each.containerPort === port.containerPort && each.protocol === port.protocol,
     );
     if (Option.isSome(asked) && (asked.value.hostPort ?? null) !== null) continue;
     return yield* invalid(
-      `${recipe.name} needs its ${port.name} port (${port.containerPort}/${port.protocol}) published: it writes {{${builtin}}} into its files. Publish that port.`,
+      `${recipe.name} needs its ${port.name} port (${port.containerPort}/${port.protocol}) published: ${port.requirePublished === true ? "its recipe requires a host port" : `it writes {{${builtin}}} into its files`}. Publish that port.`,
     );
   }
 });
@@ -113,7 +111,6 @@ const RecipeFiles = Schema.Struct({
       target: Schema.String,
       content: Schema.String,
       executable: Schema.Boolean,
-      templated: Schema.Boolean,
     }),
   ),
   keyPatches: Schema.Array(
@@ -310,7 +307,6 @@ export const declaredFiles = (recipe: Recipe): RecipeFiles => ({
     target: file.target,
     content: file.content,
     executable: file.executable === true,
-    templated: file.templated === true,
   })),
   keyPatches: Arr.map(recipe.keyPatches, (patch) => ({
     target: patch.target,

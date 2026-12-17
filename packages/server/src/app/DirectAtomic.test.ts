@@ -65,7 +65,6 @@ variables:
 managedFiles:
   - target: /data/eula.txt
     content: "eula={{EULA}}"
-    templated: true
 install:
   - name: Download
     shell: { script: "echo installing" }
@@ -75,7 +74,7 @@ const EULA = [{ key: "EULA", kind: "secret", value: "true" }];
 const REDACTED_EULA = "eula=<REDACTED_BY_ALLOCO>";
 /** The next revision stops managing the file. */
 const DROPPED = KEPT.replace(
-  'managedFiles:\n  - target: /data/eula.txt\n    content: "eula={{EULA}}"\n    templated: true\n',
+  'managedFiles:\n  - target: /data/eula.txt\n    content: "eula={{EULA}}"\n',
   "",
 );
 /** The next revision still manages it, and installs something else. */
@@ -138,7 +137,6 @@ const secretFile = Effect.fn("secretFile")(function* (
   const added = yield* post(node, `/v1/units/${unit}/managed-files`, {
     target,
     content: `${line}={{DB_PASS}}`,
-    templated: true,
   });
   yield* status(added, 201);
   return yield* as(Runtime.ManagedFile)(added.json);
@@ -335,15 +333,15 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         const mounted = { mounts: [{ volumeId: shared.id, target: "/data" }] };
         const first = yield* created(node, app("first", mounted));
         const second = yield* created(node, app("second", mounted));
-        const file = (unit: Ids.UnitId, target: string, content: string, templated = false) =>
-          post(node, `/v1/units/${unit}/managed-files`, { target, content, templated });
+        const file = (unit: Ids.UnitId, target: string, content: string) =>
+          post(node, `/v1/units/${unit}/managed-files`, { target, content });
         const secret = yield* post(node, `/v1/units/${first.id}/variables`, {
           edits: [
             { op: "set", key: "DB_PASS", kind: "secret", value: "top-secret", revision: null },
           ],
         });
         yield* status(secret, 200);
-        const rendered = yield* file(first.id, "/data/secret.env", "DB_PASS={{DB_PASS}}", true);
+        const rendered = yield* file(first.id, "/data/secret.env", "DB_PASS={{DB_PASS}}");
         yield* status(rendered, 201);
         const theirs = yield* file(second.id, "/data/other.conf", "theirs");
         yield* status(theirs, 201);
@@ -519,7 +517,6 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         const saveInVolume = post(node, `/v1/units/${unit.id}/managed-files`, {
           target: "/data/game.conf",
           content: "password={{GAME_PASSWORD}}",
-          templated: true,
         }).pipe(
           Effect.tap((sent) => status(sent, 201)),
           Effect.flatMap((sent) => as(Runtime.ManagedFile)(sent.json)),
@@ -549,11 +546,6 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
             }).pipe(Effect.flatMap((sent) => status(sent, 201))),
           },
           {
-            label: "its project renamed, with no template to fill it in",
-            id: unit.id,
-            change: renamed(node, "renamed-project"),
-          },
-          {
             label: "a project variable it overrides",
             id: unit.id,
             change: variables(`projects/${node.project.id}`, "MODE", "project"),
@@ -572,6 +564,11 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
         // Changes it is made of need a restart that names them, except limits Docker took live.
         const named = (...reasons: ReadonlyArray<Catalog.PendingRestartReason>) => reasons;
         const rows = [
+          {
+            label: "a renamed project reaches the shell even without templates",
+            change: renamed(node, "renamed-project"),
+            reasons: named("variables"),
+          },
           { label: "memory Docker took", change: editing(limits(1000)), reasons: [] },
           { label: "limits Docker took", change: editing(limits(800)), reasons: [] },
           {
@@ -588,14 +585,13 @@ layer(TestStore.platform, { buildPerTest: true })("direct changes are atomic", (
             change: post(node, `/v1/units/${unit.id}/managed-files`, {
               target: "/etc/project.conf",
               content: "project={{ALLOCO_PROJECT}}",
-              templated: true,
             }).pipe(Effect.flatMap((sent) => status(sent, 201))),
             reasons: named("files"),
           },
           {
             label: "its project renamed, which that template fills in",
             change: renamed(node, "renamed-again"),
-            reasons: named("files"),
+            reasons: named("variables", "files"),
           },
           {
             label: "a secret-holding file a start writes into its volume",

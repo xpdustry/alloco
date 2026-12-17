@@ -54,13 +54,26 @@ describe("storage/Templates", () => {
     assert.isFalse(rendered.success.containsSecret);
   });
 
-  it("writes {{{{ as a literal {{ and leaves lone braces alone", () => {
-    const rendered = Templates.renderForHost("{{{{MOTD}} and }} and {", context);
+  it("writes \\{{ as a literal {{ and leaves lone braces alone", () => {
+    const rendered = Templates.renderForHost("\\{{MOTD}} and }} and {", context);
     assert.strictEqual(
       Redacted.value(Result.getOrThrow(rendered).content),
       "{{MOTD}} and }} and {",
     );
     assert.isFalse(Result.getOrThrow(rendered).containsSecret);
+  });
+
+  it("only consumes backslashes immediately before an opener", () => {
+    const rendered = Templates.renderForHost(
+      String.raw`C:\games\server \\{{MOTD}} \\\{{RCON_PASSWORD}} \{{`,
+      context,
+    );
+    const result = Result.getOrThrow(rendered);
+    assert.strictEqual(
+      Redacted.value(result.content),
+      String.raw`C:\games\server \server wins \{{RCON_PASSWORD}} {{`,
+    );
+    assert.isFalse(result.containsSecret);
   });
 
   it("marks host renders holding a secret as secret-bearing", () => {
@@ -146,7 +159,7 @@ describe("storage/Templates", () => {
   });
 
   it("lists the names a template fills, once each", () => {
-    assert.deepStrictEqual(Result.getOrUndefined(Templates.namesOf("{{A}}{{B}}{{ A }}{{{{C}}")), [
+    assert.deepStrictEqual(Result.getOrUndefined(Templates.namesOf("{{A}}{{B}}{{ A }}\\{{C}}")), [
       "A",
       "B",
     ]);

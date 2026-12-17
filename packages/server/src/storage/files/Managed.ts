@@ -2,8 +2,9 @@
  * Access policy for managed paths inside Files.
  *
  * A managed path belongs to unit configuration, not volume data:
- * - Reading a templated file requires secret-reveal access on its unit (Files does not know which
- *   variables were secrets at last start). Reading a literal file requires unit config read access.
+ * - Reading a file that fills names in requires secret-reveal access on its unit (Files does not
+ *   know which variables were secrets at last start). Reading one that fills none requires unit
+ *   config read access.
  * - Modifying a managed path (or an ancestor directory) requires unit config edit access; moving it
  *   requires both read and edit access so rendered secrets cannot be renamed to a readable path.
  * - Archives exclude managed paths and extractions leave them untouched, matching backups/restores.
@@ -21,12 +22,14 @@ import * as Rows from "#store/Rows.ts";
 
 import { managedPathsIn } from "../ManagedFiles.ts";
 import { isBelow, longestPrefix, relativeTo } from "../Paths.ts";
+import { fillsValues } from "../Templates.ts";
 import type { Located, Use } from "./PathAccess.ts";
 
 interface Owner {
   readonly unit: Ids.UnitId;
   readonly name: string;
-  readonly templated: boolean;
+  /** Whether its template fills any name in. */
+  readonly fills: boolean;
   /** Whether what alloco last wrote for it holds a secret (`rendered_secret`). */
   readonly secret: boolean;
 }
@@ -53,8 +56,8 @@ const PendingRow = Schema.Struct({ rel_path: Schema.String });
 const FileRow = Schema.Struct({
   unit_id: Ids.UnitId,
   target: Schema.String,
-  templated: Schema.Literals([0, 1]),
   rendered_secret: Schema.Literals([0, 1]),
+  content: Schema.String,
 });
 
 /** Lists every managed path in `volume` within the caller's snapshot, with its owning units. */
@@ -69,7 +72,7 @@ export const managedIn = Effect.fn("Files.managedIn")(function* (volume: Ids.Vol
     WHERE m.unit_id IN (SELECT unit_id FROM mount WHERE volume_id = ${volume})
   `.pipe(Rows.all(PlaceRow));
   const files = yield* sql`
-    SELECT f.unit_id, f.target, f.templated, f.rendered_secret FROM managed_file f
+    SELECT f.unit_id, f.target, f.rendered_secret, f.content FROM managed_file f
     WHERE f.kind = 'text' AND f.unit_id IN (SELECT unit_id FROM mount WHERE volume_id = ${volume})
   `.pipe(Rows.all(FileRow));
   const pending = yield* sql`
@@ -86,7 +89,7 @@ export const managedIn = Effect.fn("Files.managedIn")(function* (volume: Ids.Vol
     found.push({
       unit: file.unit_id,
       name: mount.unit_name,
-      templated: file.templated === 1,
+      fills: fillsValues(file.content),
       secret: file.rendered_secret === 1,
     });
     owners.set(relPath, found);
@@ -108,10 +111,10 @@ export const holdsSecret = (paths: ReadonlyArray<ManagedPath>, located: Located)
   );
 
 /**
- * What alloco last wrote there may hold a secret: a template's rendering, or one switched to
- * literal text that no start has written over yet.
+ * What alloco last wrote there may hold a secret: a template's rendering, or one whose
+ * template stopped filling names in and that no start has written over yet.
  */
-const revealsSecret = (owner: Owner) => owner.templated || owner.secret;
+const revealsSecret = (owner: Owner) => owner.fills || owner.secret;
 
 const atOrBelow = (paths: ReadonlyArray<ManagedPath>, relPath: string) =>
   Arr.filter(

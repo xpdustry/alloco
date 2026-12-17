@@ -1,5 +1,5 @@
 /**
- * `UnitConfig.fingerprint` as alloco stored it before per-section fingerprints, copied verbatim,
+ * `UnitConfig.fingerprint` as alloco stored it before per-section fingerprints, with the former template flag set to 1,
  * so tests can put an upgraded node's rows back in that form.
  */
 import { Catalog, type Ids } from "@alloco/contract";
@@ -60,14 +60,17 @@ export const of = Effect.fn("TestLegacyFingerprint.of")(function* (unitId: Ids.U
   const environment = yield* Environment.read(unitId);
   const variables = Environment.effective(environment);
   const files = yield* sql`
-    SELECT target, kind, executable, templated, content, blob_ref FROM managed_file
+    SELECT target, kind, executable, 1, content, blob_ref FROM managed_file
     WHERE unit_id = ${unitId} ORDER BY target
   `.values;
   const patches = yield* sql`
     SELECT target, format, entries_json FROM key_patch WHERE unit_id = ${unitId}
     ORDER BY target
   `.values;
-  const builtins = (yield* templated(unitId)) ? yield* builtinsOf(unitId) : null;
+  const builtins =
+    Arr.some(files, (row) => String(row[4]).includes("{{")) || patches.length > 0
+      ? yield* builtinsOf(unitId)
+      : null;
   // Volume-backed managed files are matched against the deepest mount (last in sorted order).
   const placeOf = (row: ReadonlyArray<unknown>) => {
     const target = String(row[0]);
@@ -102,17 +105,6 @@ export const of = Effect.fn("TestLegacyFingerprint.of")(function* (unitId: Ids.U
     written: Arr.sort(written, Str.Order),
   });
 });
-
-const templated = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql`
-      SELECT (SELECT count(*) FROM managed_file WHERE unit_id = ${unitId} AND templated = 1)
-        + (SELECT count(*) FROM key_patch WHERE unit_id = ${unitId}) AS count
-    `.pipe(
-      Rows.count,
-      Effect.map((count) => count > 0),
-    ),
-  );
 
 /** Reads template built-ins not already hashed (project name and primary domain, matching `Domains.primaryDomain`). */
 const builtinsOf = Effect.fn("TestLegacyFingerprint.builtinsOf")(function* (unitId: Ids.UnitId) {

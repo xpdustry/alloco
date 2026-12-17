@@ -239,7 +239,6 @@ describe("cli/api files", () => {
               unitId: UNIT,
               target: "/etc/caddy/Caddyfile",
               executable: false,
-              templated: false,
               content: CONTENT,
               bytes: CONTENT.length,
               large: false,

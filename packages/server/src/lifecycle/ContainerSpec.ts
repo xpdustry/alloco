@@ -194,6 +194,7 @@ export const openEnv = (
   variables: ReadonlyArray<Environment.Entry>,
   secrets: ReadonlyMap<Ids.SecretVersionId, Redacted.Redacted<string>>,
   fixed: Readonly<Record<string, string>> = {},
+  defaults: Readonly<Record<string, string>> = {},
 ): Result.Result<Record<string, EnvValue>, string> => {
   const env: Record<string, EnvValue> = {};
   let total = 0;
@@ -208,6 +209,11 @@ export const openEnv = (
     total += value.length;
     env[key] = value;
   }
+  for (const [key, value] of Object.entries(defaults)) {
+    if (Object.hasOwn(env, key)) continue;
+    total += value.length;
+    env[key] = value;
+  }
   return total > Environment.MAX_SERVER_ENV_CHARS
     ? Result.fail(
         `The variables and fixed values are more than ${Environment.MAX_SERVER_ENV_CHARS} characters together once their secrets are opened.`,
@@ -219,8 +225,9 @@ export const requireEnv = (
   variables: ReadonlyArray<Environment.Entry>,
   secrets: ReadonlyMap<Ids.SecretVersionId, Redacted.Redacted<string>>,
   fixed: Readonly<Record<string, string>> = {},
+  defaults: Readonly<Record<string, string>> = {},
 ) =>
-  Effect.mapError(Effect.fromResult(openEnv(variables, secrets, fixed)), (reason) =>
+  Effect.mapError(Effect.fromResult(openEnv(variables, secrets, fixed, defaults)), (reason) =>
     notStartable(`The variables do not fit: ${reason}`),
   );
 

@@ -55,7 +55,6 @@ variables:
     secret: true
 managedFiles:
   - target: /config/serverconfig.txt
-    templated: true
     content: |
       world=/data/worlds/world.wld
       worldpath=/data/worlds

@@ -1924,7 +1924,6 @@ describe("mcp/Handlers", () => {
     const create = {
       target: "/data/server.properties",
       content: "rcon.password={{RCON_PASSWORD}}\n",
-      templated: true,
     };
     const small = {
       id: MANAGED_FILE,
@@ -1940,7 +1939,6 @@ describe("mcp/Handlers", () => {
       ...small,
       id: OTHER_MANAGED_FILE,
       target: "/data/huge.conf",
-      templated: false,
       content: "x".repeat(MAX_TEXT_CHARS + 1),
       bytes: MAX_TEXT_CHARS + 1,
     };
@@ -2078,7 +2076,7 @@ describe("mcp/Handlers", () => {
                 title: "Invalid request values",
                 status: 422,
                 code: "template_error",
-                detail: "A {{ is never closed; write {{{{ for a literal {{.",
+                detail: "A {{ is never closed; write \\{{ for a literal {{.",
               },
             ],
           }).refused(managed, { unitId: UNIT, edit: { ...adding.edit, content: "a={{UNCLOSED" } });

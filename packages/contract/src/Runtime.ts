@@ -156,7 +156,6 @@ export const ManagedFile = Schema.Struct({
   unitId: Ids.UnitId,
   target: Schema.String,
   executable: Schema.Boolean,
-  templated: Schema.Boolean,
   content: Schema.String,
   bytes: Count,
   large: Schema.Boolean,
@@ -165,7 +164,7 @@ export const ManagedFile = Schema.Struct({
 }).annotate({
   identifier: "ManagedFile",
   description:
-    "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+    "Alloco rewrites the entire file before each start, replacing {{NAME}} with variables and built-ins. Write \\{{ for literal {{. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
 });
 export type ManagedFile = typeof ManagedFile.Type;
 
@@ -178,14 +177,12 @@ export const ManagedFileCreate = Schema.Struct({
   target: Target,
   content: Schema.String,
   executable: Schema.optionalKey(Schema.Boolean),
-  templated: Schema.optionalKey(Schema.Boolean),
 }).annotate({ identifier: "ManagedFileCreate", description: "Not executable by default." });
 export type ManagedFileCreate = typeof ManagedFileCreate.Type;
 
 export const ManagedFileUpdate = Schema.Struct({
   content: Schema.optionalKey(Schema.String),
   executable: Schema.optionalKey(Schema.Boolean),
-  templated: Schema.optionalKey(Schema.Boolean),
   revision: Revision,
 }).annotate({
   identifier: "ManagedFileUpdate",

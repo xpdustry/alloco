@@ -54,7 +54,6 @@ const onNode = <A, E, R>(
       yield* managed.create(admin, unit, {
         target: SECRET_FILE,
         content: "rcon.password={{RCON_PASSWORD}}\n",
-        templated: true,
       });
       yield* managed.create(admin, unit, { target: "/data/motd.txt", content: "hello\n" });
       yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
@@ -289,8 +288,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           // 1. A template that names no secret: its rendering still takes the right that reveals one.
           yield* managed.create(owner, unit, {
             target: "/data/plain.tpl",
-            content: "no variable at all\n",
-            templated: true,
+            content: "on {{ALLOCO_SERVER}}\n",
           });
           yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
           table["read a template without a secret"] = yield* outcomes((caller) =>
@@ -475,12 +473,10 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           yield* managed.create(admin, unit, {
             target: "/data/cfg/db.env",
             content: "level={{LEVEL}}\npass={{RCON_PASSWORD}}\nhost={{ALLOCO_SERVER}}\n",
-            templated: true,
           });
           yield* managed.create(admin, unit, {
             target: "/data/cfg/link.env",
             content: "pass={{RCON_PASSWORD}}\n",
-            templated: true,
           });
           yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
           // The server rewrote one with the secret still in it, and swapped another for a symlink.
@@ -530,7 +526,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
         const fresh = yield* managed.create(admin, unit, {
           target: "/data/cfg/fresh.env",
           content: "pass={{RCON_PASSWORD}}\n",
-          templated: true,
         });
         // The write lands, and the node stops before anything after it.
         yield* host.interceptOnce(
@@ -595,9 +590,9 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
         const listed = yield* managed.list(admin, unit);
         const secret = listed.value.find((file) => file.target === SECRET_FILE);
         if (secret === undefined) return assert.fail("the secret file is managed");
-        // Switched to literal while the server runs: the rendered password is still on disk.
+        // It names no secret any more while the server runs: the rendered password is still on disk.
         yield* managed.update(admin, unit, secret.id, {
-          templated: false,
+          content: "rcon.password=\\{{RCON_PASSWORD}}\n",
           revision: secret.revision,
         });
         const before = yield* seenBy(callers, unit);
@@ -708,7 +703,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
         const late = yield* managed.create(admin, unit, {
           target: "/data/zz.conf",
           content: "pass={{RCON_PASSWORD}}\n",
-          templated: true,
         });
         // While the start writes `motd.txt`, `zz.conf`, rendered already, is deleted.
         yield* host.interceptOnce(
@@ -734,7 +728,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
         const second = yield* managed.create(admin, unit, {
           target: "/data/zz.conf",
           content: "pass={{RCON_PASSWORD}}\n",
-          templated: true,
         });
         yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
         const listed = yield* managed.list(admin, unit);
@@ -852,7 +845,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           const unstarted = yield* managed.create(admin, unit, {
             target: "/data/cfg/existing.conf",
             content: "secret={{RCON_PASSWORD}}\n",
-            templated: true,
           });
           yield* managed.delete(admin, unit, unstarted.id);
           const existing = yield* content("cfg/existing.conf");
@@ -865,7 +857,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
           const rendered = yield* managed.create(admin, unit, {
             target: "/data/cfg/orphan-secret.conf",
             content: "pass={{TEMP_SECRET}}\n",
-            templated: true,
           });
           yield* managed.writeIntoVolumes(unit, { builtins: BUILTINS });
           const landed = yield* content("cfg/orphan-secret.conf");

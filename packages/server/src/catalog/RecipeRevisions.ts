@@ -14,7 +14,8 @@ export const recipeAt = Effect.fn("RecipeRevisions.recipeAt")(function* (
   revision: Ids.RecipeRevisionId,
 ) {
   const sql = yield* SqlClient.SqlClient;
-  const row = yield* sql`SELECT yaml FROM recipe_revision WHERE id = ${revision}`.pipe(
+  const row = yield* sql`SELECT coalesce(w.yaml, v.yaml) AS yaml FROM recipe_revision v
+    LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id WHERE v.id = ${revision}`.pipe(
     Rows.oneOr(YamlRow, () =>
       RecipeInvalid.make({ issues: [`recipe revision ${revision} does not exist`] }),
     ),

@@ -263,6 +263,16 @@ install:
     );
   });
 
+  it("checks managed file placeholders when saving a recipe", () => {
+    const file = (text: string) => `${MINDUSTRY}
+managedFiles:
+  - target: /srv/config
+    content: '${text}'
+`;
+    assert.include(issuesOf(file("{{not valid}}"))[0] ?? "", "only {{NAME}}");
+    assert.deepStrictEqual(issuesOf(file("\\{{not valid}}")), []);
+  });
+
   it("refuses YAML that does not parse, repeats keys or is too large", () => {
     assert.match(issuesOf("slug: [\n")[0] ?? "", /^yaml: /u);
     assert.match(issuesOf("slug: a\nslug: b\n")[0] ?? "", /Map keys must be unique/u);

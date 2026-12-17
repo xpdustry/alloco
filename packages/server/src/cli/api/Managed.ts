@@ -21,13 +21,12 @@ const yesOrDash = (value: boolean) => (value ? "yes" : "-");
 
 const showFiles = Render.answer(Runtime.ManagedFileList, (list) =>
   Render.table(
-    ["FILE", "TARGET", "SIZE", "EXECUTABLE", "TEMPLATE", "REVISION"],
+    ["FILE", "TARGET", "SIZE", "EXECUTABLE", "REVISION"],
     Arr.map(list.files, (file) => [
       file.id,
       file.target,
       Bytes.format(file.bytes),
       yesOrDash(file.executable),
-      yesOrDash(file.templated),
       String(file.revision),
     ]),
   ),
@@ -79,7 +78,6 @@ const toggle = (name: string, on: string) =>
 
 const flags = {
   executable: toggle("executable", "Mode 0755 rather than 0644"),
-  templated: toggle("templated", "Render it as a template before each start"),
 };
 
 const fileList = Command.make("list", { unit: Args.unitFlag }, ({ unit }) =>
@@ -93,7 +91,7 @@ const fileShow = Command.make("show", { file: fileId }, ({ file }) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Print a managed file's content: its template or text, never a rendering",
+    "Print a managed file's content: its saved template before variable replacement",
   ),
 );
 
@@ -106,10 +104,13 @@ const fileCreate = Command.make(
       Runtime.ManagedFileCreate.fields.target,
       "Absolute path inside the container",
     ),
-    content: Input.fileArgument("content", "Local file holding the content"),
+    content: Input.fileArgument(
+      "content",
+      "Local template. Write {{NAME}} for a variable or \\{{ for literal {{",
+    ),
     ...flags,
   },
-  ({ unit, target, content, executable, templated }) =>
+  ({ unit, target, content, executable }) =>
     Effect.flatMap(Input.text(content), (text) =>
       Calls.send((api) =>
         api.storage.createManagedFile({
@@ -118,7 +119,6 @@ const fileCreate = Command.make(
             target,
             content: text,
             ...Args.some("executable", executable),
-            ...Args.some("templated", templated),
           },
         }),
       ),
@@ -138,10 +138,10 @@ const fileEdit = Command.make(
     ...flags,
     revision: Args.revision,
   },
-  ({ file, content, executable, templated, revision }) =>
+  ({ file, content, executable, revision }) =>
     Effect.gen(function* () {
-      if (Option.isNone(content) && Option.isNone(executable) && Option.isNone(templated)) {
-        return yield* usage("pass new content, --executable, or --templated");
+      if (Option.isNone(content) && Option.isNone(executable)) {
+        return yield* usage("pass new content or --executable");
       }
       const text = yield* Effect.transposeOption(Option.map(content, Input.text));
       const edited = yield* Calls.send((api) =>
@@ -151,7 +151,6 @@ const fileEdit = Command.make(
             payload: {
               ...Args.some("content", text),
               ...Args.some("executable", executable),
-              ...Args.some("templated", templated),
               revision: based,
             },
           }),

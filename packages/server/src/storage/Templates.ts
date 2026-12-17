@@ -2,22 +2,18 @@
  * Pure `{{NAME}}` template parser and renderer for managed files.
  * Secret values are only ever rendered via `renderForHost`.
  */
-import * as Arr from "effect/Array";
-import * as Option from "effect/Option";
+import { TemplateSyntax } from "@alloco/contract";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
 import { Invalid } from "#store/Errors.ts";
 
-import { TemplateError } from "./Errors.ts";
+const { TemplateError } = TemplateSyntax;
+type TemplateError = TemplateSyntax.TemplateError;
 
 /** Maximum UTF-8 byte size for both stored templates and rendered outputs. */
 export const MAX_MANAGED_FILE_BYTES = 4 * 1024 * 1024;
-
-export type Token =
-  | { readonly _tag: "text"; readonly text: string }
-  | { readonly _tag: "name"; readonly name: string };
 
 export type TemplateValue =
   | { readonly kind: "value"; readonly value: string }
@@ -55,61 +51,9 @@ interface Resolved {
   readonly value: TemplateValue;
 }
 
-const OPEN = "{{";
-const CLOSE = "}}";
-const NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u;
-const PORT_PREFIX = "ALLOCO_PORT_";
-
-/** How `Builtins.ports` keys the recipe port `name`: upper-cased, with `-` as `_`. */
-export const portKey = (name: string) => Str.replaceAll("-", "_")(Str.toUpperCase(name));
-
-/** The built-in holding the host port of the recipe port `name`. */
-export const portBuiltin = (name: string) => `${PORT_PREFIX}${portKey(name)}`;
-
-const syntax = (variable: string, detail: string) =>
-  TemplateError.make({ reason: "syntax", variable, detail });
-
-/** Parses `{{NAME}}` placeholders and `{{{{` literal escapes; rejects any other brace syntax. */
-export const parse = (text: string): Result.Result<ReadonlyArray<Token>, TemplateError> => {
-  const tokens: Array<Token> = [];
-  let literal = "";
-  let offset = 0;
-  while (offset < text.length) {
-    const open = Option.getOrUndefined(Str.indexOf(OPEN)(Str.slice(offset)(text)));
-    if (open === undefined) {
-      literal += Str.slice(offset)(text);
-      break;
-    }
-    const at = offset + open;
-    literal += Str.slice(offset, at)(text);
-    if (Str.startsWith(`${OPEN}${OPEN}`)(Str.slice(at)(text))) {
-      literal += OPEN;
-      offset = at + OPEN.length * 2;
-      continue;
-    }
-    const close = Option.getOrUndefined(Str.indexOf(CLOSE)(Str.slice(at + OPEN.length)(text)));
-    if (close === undefined)
-      return Result.fail(syntax("", "A {{ is never closed; write {{{{ for a literal {{."));
-    const inner = Str.slice(at + OPEN.length, at + OPEN.length + close)(text);
-    const name = Str.trim(inner);
-    if (!NAME.test(name)) {
-      return Result.fail(
-        syntax(name, `{{${inner}}} is not supported: only {{NAME}} is filled in.`),
-      );
-    }
-    if (literal !== "") tokens.push({ _tag: "text", text: literal });
-    literal = "";
-    tokens.push({ _tag: "name", name });
-    offset = at + OPEN.length + close + CLOSE.length;
-  }
-  if (literal !== "") tokens.push({ _tag: "text", text: literal });
-  return Result.succeed(tokens);
-};
-
-export const namesOf = (text: string): Result.Result<ReadonlyArray<string>, TemplateError> =>
-  Result.map(parse(text), (tokens) =>
-    Arr.dedupe(Arr.flatMap(tokens, (token) => (token._tag === "name" ? [token.name] : []))),
-  );
+const { PORT_PREFIX, parse } = TemplateSyntax;
+export const { portKey, portBuiltin, namesOf, fillsValues } = TemplateSyntax;
+export { parse };
 
 const value = (text: string): TemplateValue => ({ kind: "value", value: text });
 
@@ -176,7 +120,7 @@ const resolve = (
 
 const LINE_BREAK = /[\r\n]/u;
 
-const ownLine = (tokens: ReadonlyArray<Token>, index: number) => {
+const ownLine = (tokens: ReadonlyArray<TemplateSyntax.Token>, index: number) => {
   const before = tokens[index - 1];
   const after = tokens[index + 1];
   const opens = before === undefined || (before._tag === "text" && before.text.endsWith("\n"));
@@ -277,7 +221,7 @@ export const redact = (
         } else {
           const filled = plain.get(token.name);
           if (filled === undefined) {
-            piece = `${OPEN}${token.name}${CLOSE}`;
+            piece = `{{${token.name}}}`;
           } else {
             if (unsafe(token.name, value(filled), ownLine(tokens, index)) !== undefined) {
               return REDACTED_FALLBACK;

@@ -8,11 +8,12 @@
  * the current form once the hash is reproduced from the saved configuration and a memory limit the
  * container could have started with.
  */
-import { Catalog, Ids } from "@alloco/contract";
+import { Catalog, Ids, TemplateSyntax } from "@alloco/contract";
 import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
@@ -21,6 +22,7 @@ import * as Crypto from "#crypto/Crypto.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as Environment from "./Environment.ts";
+import { recipeAt } from "./RecipeRevisions.ts";
 
 /** The operation step that applies saved limits to a running container. */
 const LIMITS_STEP = OperationSteps.UNIT.limits;
@@ -130,17 +132,6 @@ const splitSpec = (spec: Readonly<Record<string, unknown>>) => {
 
 const LimitsRow = Schema.Struct({ limits_json: Schema.fromJsonString(Catalog.UnitLimits) });
 
-const templated = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql`
-      SELECT (SELECT count(*) FROM managed_file WHERE unit_id = ${unitId} AND templated = 1)
-        + (SELECT count(*) FROM key_patch WHERE unit_id = ${unitId}) AS count
-    `.pipe(
-      Rows.count,
-      Effect.map((count) => count > 0),
-    ),
-  );
-
 /** Reads template built-ins not already hashed (project name and primary domain, matching `Domains.primaryDomain`). */
 const builtinsOf = Effect.fn("UnitConfig.builtinsOf")(function* (unitId: Ids.UnitId) {
   const sql = yield* SqlClient.SqlClient;
@@ -153,6 +144,33 @@ const builtinsOf = Effect.fn("UnitConfig.builtinsOf")(function* (unitId: Ids.Uni
     ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
   `.values;
   return [project, domain];
+});
+
+const Revision = Schema.Struct({ recipe_revision_id: Ids.RecipeRevisionId });
+
+/** Published names can change even when a recipe update keeps every numeric binding. */
+const publishedNames = Effect.fn("UnitConfig.publishedNames")(function* (
+  unit: Ids.UnitId,
+  ports: ReadonlyArray<ReadonlyArray<unknown>>,
+) {
+  if (ports.length === 0) return [];
+  const sql = yield* SqlClient.SqlClient;
+  const revision = yield* sql`
+    SELECT s.recipe_revision_id FROM unit u JOIN effective_spec s ON s.id = u.desired_spec_id
+    WHERE u.id = ${unit} AND s.recipe_revision_id IS NOT NULL
+  `.pipe(Rows.oneOption(Revision));
+  if (Option.isNone(revision)) return [];
+  const declared = yield* recipeAt(revision.value.recipe_revision_id).pipe(
+    Effect.map((recipe) => recipe.ports),
+    Effect.catchTags({ RecipeInvalid: () => Effect.succeed([]) }),
+  );
+  return Arr.flatMap(ports, ([number, protocol, host]) =>
+    Arr.filterMap(declared, (port) =>
+      port.containerPort === number && port.protocol === protocol
+        ? Result.succeed([TemplateSyntax.portBuiltin(port.name), String(host)] as const)
+        : Result.failVoid,
+    ),
+  );
 });
 
 /** Everything the saved configuration puts into a container, in the caller's SQLite snapshot. */
@@ -184,14 +202,36 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
   const environment = yield* Environment.read(unitId);
   const variables = Environment.effective(environment);
   const files = yield* sql`
-    SELECT target, kind, executable, templated, content, blob_ref FROM managed_file
+    SELECT target, kind, executable, content, blob_ref FROM managed_file
     WHERE unit_id = ${unitId} ORDER BY target
   `.values;
   const patches = yield* sql`
     SELECT target, format, entries_json FROM key_patch WHERE unit_id = ${unitId}
     ORDER BY target
   `.values;
-  const builtins = (yield* templated(unitId)) ? yield* builtinsOf(unitId) : null;
+  const legacyBuiltins = yield* builtinsOf(unitId);
+  const project = legacyBuiltins[0]?.[0]?.[0];
+  const domain = legacyBuiltins[1]?.[0]?.[0];
+  const namedPorts = yield* publishedNames(unitId, ports);
+  const defaults: ReadonlyArray<readonly [string, unknown]> = [
+    ["ALLOCO_PROJECT", project],
+    ...(typeof domain === "string" ? [["ALLOCO_DOMAIN", domain] as const] : []),
+    ...(typeof domain === "string" && !domain.startsWith("*.")
+      ? [["ALLOCO_URL", `https://${domain}`] as const]
+      : []),
+    ...namedPorts,
+  ];
+  const supplied = new Set(Arr.map(variables, (entry) => entry.key));
+  const fixed = specOf(unit[0]?.[3])["env"];
+  const fallback = Arr.filter(defaults, ([key]) => !supplied.has(key));
+  const environmentBuiltins = Arr.filter(
+    fallback,
+    ([key]) => fixed == null || !Object.hasOwn(fixed, key),
+  );
+  const builtins =
+    patches.length > 0 || Arr.some(files, (row) => TemplateSyntax.fillsValues(String(row[3])))
+      ? fallback
+      : null;
   // Volume-backed managed files are matched against the deepest mount (last in sorted order).
   const placeOf = (row: ReadonlyArray<unknown>) => {
     const target = String(row[0]);
@@ -216,6 +256,8 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
     ports,
     variables,
     bound,
+    legacyBuiltins,
+    environmentBuiltins,
     patches,
     builtins,
     written: Arr.sort(written, Str.Order),
@@ -230,7 +272,7 @@ const sectionsOf = Effect.fnUntraced(function* (saved: Saved) {
   const sections: Fingerprint["sections"] = {
     image: yield* hashOf([digest, image]),
     process: yield* hashOf([name, bridgeIp, process]),
-    variables: yield* hashOf(saved.variables),
+    variables: yield* hashOf([saved.variables, saved.environmentBuiltins]),
     mounts: yield* hashOf(saved.mounts),
     ports: yield* hashOf(saved.ports),
     files: yield* hashOf([saved.bound, saved.patches, saved.builtins]),
@@ -288,9 +330,16 @@ const converted = Effect.fnUntraced(function* (
       saved.mounts,
       saved.ports,
       saved.variables,
-      saved.bound,
+      Arr.map(saved.bound, ([target, kind, executable, content, blob]) => [
+        target,
+        kind,
+        executable,
+        1,
+        content,
+        blob,
+      ]),
       saved.patches,
-      saved.builtins,
+      saved.builtins === null ? null : saved.legacyBuiltins,
     ]);
     if (hash !== legacy.hash) continue;
     const current: Fingerprint = {

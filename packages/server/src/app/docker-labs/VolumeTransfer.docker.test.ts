@@ -162,7 +162,6 @@ layer(TestStore.platform, { excludeTestServices: true })(
                 yield* managed.create(signed.admin, owner, {
                   target: `/data/${MANAGED}`,
                   content: "rcon.password={{RCON_PASSWORD}}\n",
-                  templated: true,
                 });
                 for (const unit of [owner, other]) {
                   const started = yield* TestLifecycle.startNow(unit);

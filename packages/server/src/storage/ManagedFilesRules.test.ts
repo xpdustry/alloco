@@ -55,7 +55,6 @@ layer(TestStore.platform, { buildPerTest: true })("Managed files rules", (it) =>
           const made = yield* files.create(admin, unit, {
             target: "/data/mine.conf",
             content: "pass={{PASS}}\n",
-            templated: true,
           });
           // The volume is full: the first render is refused before it touches the file.
           yield* usage(volume.capBytes);

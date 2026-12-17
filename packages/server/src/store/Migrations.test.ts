@@ -2,6 +2,7 @@
  * The schema's way forward (see `Schema.ts`): a database any older migration set built, with data
  * in it, migrates to the current schema through the real boot path.
  */
+import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 
 import { assert, layer } from "@effect/vitest";
@@ -904,6 +905,259 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           { name: "t1", expires_at: 9, follows_owner: 1 },
           { name: "t2", expires_at: null, follows_owner: 0 },
           { name: "t3", expires_at: null, follows_owner: 1 },
+        ],
+      );
+    }),
+  );
+
+  it.effect("makes every managed file and key a template that still writes what it did", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 24);
+      /** What was saved, whether it was a template, and what is saved now. */
+      const contents: ReadonlyArray<readonly [string, 0 | 1, string]> = [
+        ["plain \\ text }}", 0, "plain \\ text }}"],
+        ["{{NAME}} and {{{{", 0, "\\{{NAME}} and \\{{\\{{"],
+        ["{{{", 0, "\\{{{"],
+        ["C:\\{{NAME}} \\\\{{", 0, "C:\\\\\\{{NAME}} \\\\\\\\\\{{"],
+        ["motd={{ MOTD }} \\n", 1, "motd={{ MOTD }} \\n"],
+        ["{{{{MOTD}} {{{{{{MOTD}}", 1, "\\{{MOTD}} \\{{{{MOTD}}"],
+        ["C:\\{{MOTD}}\\{{{{x", 1, "C:\\\\{{MOTD}}\\\\\\{{x"],
+        // Refused before, and still: what precedes it is rewritten, the rest is left alone.
+        ["{{{{ {{a.b}} {{{{", 1, "\\{{ {{a.b}} {{{{"],
+        ["\\{{open", 1, "\\\\{{open"],
+      ];
+      const id = (index: number) => `mfl_${String(index + 1).padStart(26, "0")}`;
+      withFile(file, (db) => {
+        for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+        const insert = db.prepare(
+          `INSERT INTO managed_file (id, unit_id, target, kind, templated, content, created_at,
+             updated_at)
+           VALUES (?, 'unt_00000000000000000000000001', ?, 'text', ?, ?, 1, 1)`,
+        );
+        for (const [index, [content, templated]] of contents.entries()) {
+          insert.run(id(index), `/srv/${index}`, templated, content);
+        }
+        db.prepare(
+          `INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
+           VALUES ('unt_00000000000000000000000001', ?, 'yaml', ?, 1, 1)`,
+        ).run(
+          "/data/a.yml",
+          String.raw`[{"key":"a","value":"{{{{X}} \\{{MOTD}}"},{"key":"b","value":7},{"key":"c","value":"\\d"}]`,
+        );
+        db.prepare(
+          `INSERT INTO key_patch (unit_id, target, format, entries_json, created_at, updated_at)
+           VALUES ('unt_00000000000000000000000001', ?, 'yaml', ?, 1, 1)`,
+        ).run("/data/b.yml", '[{"key":"a","value":"{{MOTD}}"}]');
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      assert.deepStrictEqual(
+        rowsOf(file, "SELECT content, revision FROM managed_file ORDER BY id"),
+        contents.map(([before, , content]) => ({ content, revision: before === content ? 1 : 2 })),
+        "a file whose text changed moves its revision on",
+      );
+      assert.deepStrictEqual(
+        rowsOf(file, "SELECT entries_json, revision FROM key_patch ORDER BY target"),
+        [
+          {
+            entries_json: String.raw`[{"key":"a","value":"\\{{X}} \\\\{{MOTD}}"},{"key":"b","value":7},{"key":"c","value":"\\d"}]`,
+            revision: 2,
+          },
+          { entries_json: '[{"key":"a","value":"{{MOTD}}"}]', revision: 1 },
+        ],
+      );
+      assert.notInclude(ddlOf(file), "templated");
+    }),
+  );
+
+  it.effect(
+    "appends saved recipes rewritten for it, keeping every revision as it was written",
+    () =>
+      Effect.gen(function* () {
+        const directory = yield* TestStore.dataDir;
+        const file = TestStore.databaseFile(directory);
+        yield* builtThrough(directory, 24);
+        const recipes: ReadonlyArray<readonly [string, string]> = [
+          [
+            `# Kept
+managedFiles:
+  - target: /a # kept
+    content: |
+      {{NAME}} \\{{NAME}} {{{{
+    templated: true
+    executable: true
+  - templated: true
+    target: /b
+    content: "{{NAME}}"
+  - { target: /c, content: '{{{{', templated: true }
+  - { target: /d, templated: false, content: "\\\\{{NAME}}\\t" }
+  - target: /e
+    content: >-
+      {{NAME}}
+keyPatches:
+  - target: /f
+    format: yaml
+    entries:
+      - { key: a, value: "{{{{x" }
+      - { key: b, value: 1 }
+`,
+            `# Kept
+managedFiles:
+  - target: /a # kept
+    content: |
+      {{NAME}} \\\\{{NAME}} \\{{
+    executable: true
+  - target: /b
+    content: "{{NAME}}"
+  - { target: /c, content: '\\{{' }
+  - { target: /d, content: "\\\\\\\\\\\\{{NAME}}\\t" }
+  - target: /e
+    content: >-
+      \\{{NAME}}
+keyPatches:
+  - target: /f
+    format: yaml
+    entries:
+      - { key: a, value: "\\\\{{x" }
+      - { key: b, value: 1 }
+`,
+          ],
+          // One text, a template in one file and literal in the other: no splice can say both.
+          [
+            `managedFiles:
+  - target: /a
+    content: &text "{{NAME}}"
+    templated: true
+  - target: /b
+    content: *text
+`,
+            `managedFiles:
+  - target: /a
+    content: "{{NAME}}"
+  - target: /b
+    content: \\{{NAME}}
+`,
+          ],
+          ["# Nothing to change\nslug: x\n", "# Nothing to change\nslug: x\n"],
+          ["managedFiles: [\n", "managedFiles: [\n"],
+        ];
+        const hashOf = (yaml: string) =>
+          `sha256:${NodeCrypto.createHash("sha256").update(yaml).digest("hex")}`;
+        const number = (index: number) => String(index + 1).padStart(26, "0");
+        const before = "SELECT id, yaml, hash FROM recipe_revision WHERE number = 1 ORDER BY id";
+        withFile(file, (db) => {
+          for (const [index, [yaml]] of recipes.entries()) {
+            db.prepare(
+              `INSERT INTO recipe (id, slug, name, builtin_hash, revision, created_at, updated_at)
+             VALUES (?, ?, 'r', ?, 5, 1, 1)`,
+            ).run(`rcp_${number(index)}`, `r${index}`, hashOf(yaml));
+            db.prepare(
+              `INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
+             VALUES (?, ?, 1, ?, ?, 1)`,
+            ).run(`rcv_${number(index)}`, `rcp_${number(index)}`, yaml, hashOf(yaml));
+          }
+        });
+        const written = rowsOf(file, before);
+
+        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+        assert.deepStrictEqual(rowsOf(file, before), written);
+        assert.deepStrictEqual(
+          rowsOf(
+            file,
+            `SELECT r.revision, r.builtin_hash, v.number, v.yaml, v.hash, w.yaml AS rewrite,
+             w.hash AS rewrite_hash
+           FROM recipe r
+           JOIN recipe_revision v ON v.recipe_id = r.id
+             AND v.number = (SELECT max(number) FROM recipe_revision WHERE recipe_id = r.id)
+           LEFT JOIN recipe_revision f ON f.recipe_id = r.id AND f.number = 1
+           LEFT JOIN recipe_revision_rewrite w ON w.revision_id = f.id
+           ORDER BY r.id`,
+          ),
+          recipes.map(([old, yaml]) => {
+            const changed = old !== yaml;
+            const hash = hashOf(yaml);
+            return {
+              revision: changed ? 6 : 5,
+              builtin_hash: hash,
+              number: changed ? 2 : 1,
+              yaml,
+              hash,
+              rewrite: changed ? yaml : null,
+              rewrite_hash: changed ? hash : null,
+            };
+          }),
+        );
+        withFile(file, (db) => {
+          assert.throws(() => db.exec("UPDATE recipe_revision SET yaml = ''"), /immutable/u);
+        });
+      }),
+  );
+
+  it.effect("never makes an edited built-in recipe one alloco updates", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 24);
+      const hashOf = (yaml: string) =>
+        `sha256:${NodeCrypto.createHash("sha256").update(yaml).digest("hex")}`;
+      const now = "managedFiles:\n  - target: /a\n    content: x\n";
+      const flagged = `${now}    templated: true\n`;
+      const commented = `${now}    templated: true # mine\n`;
+      /** Each recipe's shipped YAML, then every revision it has, and when it was deleted. */
+      const recipes: ReadonlyArray<readonly [string, ReadonlyArray<string>, number | null]> = [
+        // The rewrite takes the comment out, and leaves what the shipped one is rewritten to.
+        [flagged, [flagged, commented], null],
+        // The rewrite leaves the shipped YAML itself.
+        [now, [now, flagged], null],
+        [flagged, [flagged], 2],
+      ];
+      withFile(file, (db) => {
+        let revisions = 0;
+        for (const [index, [shipped, saved, deleted]] of recipes.entries()) {
+          const recipe = `rcp_0000000000000000000000000${index}`;
+          db.prepare(
+            `INSERT INTO recipe (id, slug, name, builtin_hash, created_at, updated_at, deleted_at)
+             VALUES (?, ?, 'r', ?, 1, 1, ?)`,
+          ).run(recipe, `r${index}`, hashOf(shipped), deleted);
+          for (const [at, yaml] of saved.entries()) {
+            db.prepare(
+              `INSERT INTO recipe_revision (id, recipe_id, number, yaml, hash, created_at)
+               VALUES (?, ?, ?, ?, ?, 1)`,
+            ).run(
+              `rcv_0000000000000000000000000${revisions++}`,
+              recipe,
+              at + 1,
+              yaml,
+              hashOf(yaml),
+            );
+          }
+        }
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      const edited = `${now}# Edited on this node: alloco leaves this recipe as it is.\n`;
+      assert.deepStrictEqual(
+        rowsOf(
+          file,
+          `SELECT r.slug, v.number, coalesce(w.yaml, v.yaml) AS yaml, r.builtin_hash FROM recipe r
+           JOIN recipe_revision v ON v.recipe_id = r.id
+           LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
+           ORDER BY r.slug, v.number`,
+        ),
+        [
+          { slug: "r0", number: 1, yaml: now, builtin_hash: hashOf(flagged) },
+          { slug: "r0", number: 2, yaml: now, builtin_hash: hashOf(flagged) },
+          { slug: "r0", number: 3, yaml: now, builtin_hash: hashOf(flagged) },
+          { slug: "r1", number: 1, yaml: now, builtin_hash: hashOf(now) },
+          { slug: "r1", number: 2, yaml: edited, builtin_hash: hashOf(now) },
+          { slug: "r1", number: 3, yaml: edited, builtin_hash: hashOf(now) },
+          // A deleted recipe's servers still read their revision; it gets no new one.
+          { slug: "r2", number: 1, yaml: now, builtin_hash: hashOf(flagged) },
         ],
       );
     }),

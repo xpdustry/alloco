@@ -378,7 +378,6 @@ layer(TestStore.platform, { buildPerTest: true })("a direct change that fails", 
               const sent = yield* post(node, `/v1/units/${unit.id}/managed-files`, {
                 target: `/data/${name}`,
                 content,
-                templated: true,
               });
               yield* status(sent, 201);
               const file = yield* as(Runtime.ManagedFile)(sent.json);

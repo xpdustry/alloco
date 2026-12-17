@@ -1,4 +1,4 @@
-import { RecipeFormat } from "@alloco/contract";
+import { RecipeFormat, TemplateSyntax } from "@alloco/contract";
 import { RecipeLimits } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
@@ -114,8 +114,10 @@ const tooLong = (text: string) => {
 };
 
 const yamlOf = (text: string, aliases: number): Result.Result<unknown, RecipeInvalid> => {
-  if (new TextEncoder().encode(text).length > MAX_RECIPE_BYTES) {
-    return Result.fail(invalid([whole(`larger than ${MAX_RECIPE_BYTES} bytes`)]));
+  // Escaping literal braces during migration can expand a previously valid saved revision.
+  const limit = aliases === 0 ? MAX_RECIPE_BYTES : MAX_RECIPE_BYTES * 2;
+  if (new TextEncoder().encode(text).length > limit) {
+    return Result.fail(invalid([whole(`larger than ${limit} bytes`)]));
   }
   const lines = new Yaml.LineCounter();
   const document = Yaml.parseDocument(text, {
@@ -164,7 +166,19 @@ export const parseNew = (text: string): Result.Result<ParsedRecipe, RecipeInvali
     ? Result.fail(
         invalid([whole(`more than ${MAX_TOKENS} YAML tokens: shorten its lists or maps`)]),
       )
-    : Result.flatMap(yamlOf(text, 0), decoded);
+    : Result.flatMap(Result.flatMap(yamlOf(text, 0), decoded), (parsed) => {
+        const issues: Array<RecipeFormat.Issue> = [];
+        for (const [index, file] of parsed.recipe.managedFiles.entries()) {
+          const checked = TemplateSyntax.parse(file.content);
+          if (Result.isFailure(checked)) {
+            issues.push({
+              path: ["managedFiles", index, "content"],
+              message: checked.failure.detail,
+            });
+          }
+        }
+        return issues.length > 0 ? Result.fail(invalid(issues)) : Result.succeed(parsed);
+      });
 
 /** What saving `text` as a recipe would be refused for, each problem at its path. */
 export const problemsOf = (text: string): ReadonlyArray<RecipeFormat.Issue> => {
