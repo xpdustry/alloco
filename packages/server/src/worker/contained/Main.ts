@@ -1,12 +1,18 @@
-import * as NodeProcess from "node:process";
-
+import { StoppedOnRequest } from "./Refusals.ts";
 import { run } from "./Run.ts";
 
+const args = process.argv.slice(2);
+const stopping = new AbortController();
+// Asks a compress to stop, and may come more than once. Every other job ignores it, as a container's
+// first process does a signal it has no handler for.
+if (args[0] === "compress") process.on("SIGTERM", () => stopping.abort(new StoppedOnRequest()));
+
 process.exitCode = await run(
-  NodeProcess.argv.slice(2),
+  args,
   {
-    stdout: (text) => NodeProcess.stdout.write(text),
-    stderr: (text) => NodeProcess.stderr.write(text),
+    stdout: (text) => process.stdout.write(text),
+    stderr: (text) => process.stderr.write(text),
   },
-  NodeProcess.env,
+  process.env,
+  stopping.signal,
 );

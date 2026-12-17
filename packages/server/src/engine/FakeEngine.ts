@@ -78,6 +78,8 @@ interface FakeContainer {
   stats: ContainerStats;
   readonly detachedFrom: Set<string>;
   ignoresStop: boolean;
+  /** Done once a signal it ignores came. */
+  readonly signalled: Deferred.Deferred<void>;
   health: string | null;
   /** Reported as Docker's `restarting`, between a restart policy's stop and start. */
   restarting: boolean;
@@ -177,6 +179,8 @@ interface Shape {
   readonly detachNetwork: (id: ContainerId, network: string) => Effect.Effect<void>;
   /** Makes `id` ignore SIGTERM so `stopContainer` waits out its timeout before sending SIGKILL. */
   readonly ignoreStopSignal: (id: ContainerId) => Effect.Effect<void>;
+  /** Waits until `id`, made to ignore SIGTERM, is sent one by `killContainer`. */
+  readonly signalled: (id: ContainerId) => Effect.Effect<void>;
   /** `docker restart` by hand: a stop as `stopContainer` makes it, a start, then `restart`. */
   readonly restart: (id: ContainerId) => Effect.Effect<void>;
   /** Reports `id` as Docker's `restarting`, as a restart policy leaves it between runs, until unset. */
@@ -558,6 +562,7 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       stats: emptyStats,
       detachedFrom: new Set(),
       ignoresStop: false,
+      signalled: yield* Deferred.make<void>(),
       health: null,
       restarting: false,
     };
@@ -980,6 +985,10 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       const container = yield* owned("kill container", id);
       yield* requireState("kill container", container, ["running", "paused"]);
       yield* containerEvent(container, "kill", { signal: signalNumber(signal) });
+      if (container.ignoresStop && signal !== "SIGKILL") {
+        yield* Deferred.succeed(container.signalled, undefined);
+        return;
+      }
       yield* endRun(container, KILL_EXIT_CODE, false);
     }),
     pauseContainer: Effect.fn("FakeEngine.pauseContainer")(function* (id) {
@@ -1256,6 +1265,8 @@ const make = Effect.fn("FakeEngine.make")(function* (options: FakeEngineOptions)
       const container = yield* existing(id);
       yield* containerEvent(container, "restart");
     }),
+    signalled: (id) =>
+      Effect.flatMap(existing(id), (container) => Deferred.await(container.signalled)),
     ignoreStopSignal: (id) =>
       Effect.map(existing(id), (container) => {
         container.ignoresStop = true;

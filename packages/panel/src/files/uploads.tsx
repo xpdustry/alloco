@@ -17,7 +17,7 @@ import { isStale, ProblemError, problemText } from "../api/problem.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Time } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import { progressOf, sameEntry } from "./listing.ts";
+import { sameEntry } from "./listing.ts";
 import type { TransferStore } from "./transferStore.ts";
 import { joinPath } from "./tree.ts";
 
@@ -117,16 +117,15 @@ export const useUploads = (unit: string, store: TransferStore) => {
     setAsking((last) => ({ directory, file, over, rest, round: (last?.round ?? 0) + 1 }));
   const start = (directory: string, file: File, base: SaveBase, rest: ReadonlyArray<File>) => {
     const more = rest.length === 0 ? "" : ` (${rest.length} more)`;
-    const say = (how: string) =>
-      store.report(`Uploading ${file.name} to ${directory}: ${how}${more}`);
-    say(progressOf(0, file.size));
+    const doing = `Uploading ${file.name} to ${directory}${more}`;
+    store.report(doing, 0);
     void upload
       .mutateAsync({
         path: joinPath(directory, file.name),
         file,
         base,
-        onProgress: (sent) => say(progressOf(sent, file.size)),
-        onLanding: () => say("finishing"),
+        onProgress: (sent) => store.report(doing, sent / Math.max(file.size, 1)),
+        onLanding: () => store.report(`${doing}: finishing`, 1),
       })
       .then(
         () => {

@@ -26,8 +26,10 @@ import {
   useMoveFiles,
   type PathFailure,
 } from "../api/files.ts";
+import { cancelOperation } from "../api/operations.ts";
 import { describeProblem, ProblemError, problemText } from "../api/problem.ts";
 import { useMe } from "../navigation/me.ts";
+import { Button } from "../ui/Button.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { nameOf } from "./download.ts";
@@ -137,7 +139,11 @@ const useMoves = (unit: string, store: TransferStore) => {
       .mutateAsync({
         moves,
         isOpen: (path) => within([path], store.shown()),
-        onProgress: (done) => store.report(`Moving ${done + 1} of ${moves.length} to ${directory}`),
+        onProgress: (done) =>
+          store.report(
+            `Moving ${done + 1} of ${moves.length} to ${directory}`,
+            done / moves.length,
+          ),
       })
       .finally(store.finish)
       .then(
@@ -165,11 +171,18 @@ const useMoves = (unit: string, store: TransferStore) => {
   return run;
 };
 
-/** Compresses beside the running server: nothing is paused. */
+/** Servers compressing now: leaving the Files tab and coming back must still find the way to cancel. */
+const left = new Map<string, TransferStore>();
+
+/** One person's work on one server: who signs in next must not find it. */
+const placeOf = (me: Schemas["Me"], unit: string) => `${eyesOf(me)} ${unit}`;
+
+/** Compresses beside the running server: nothing is paused, and a cancel leaves nothing behind. */
 const useCompressions = (unit: string, store: TransferStore) => {
   const action = useCompressArchive(unit);
   const me = useMe();
   const client = useQueryClient();
+  const place = placeOf(me, unit);
   /** Says how it ended, unless someone else signed in meanwhile. */
   const say = (...notice: Parameters<typeof toast>) => {
     const now = client.getQueryData(meQuery.queryKey);
@@ -180,13 +193,42 @@ const useCompressions = (unit: string, store: TransferStore) => {
       toast("info", waitFor(store.get().running));
       return;
     }
+    left.set(place, store);
     const name = nameOf(archive.archive);
-    store.report(`Compressing ${whatOf(archive.sources)} into ${name}`);
+    const doing = `Compressing ${whatOf(archive.sources)} into ${name}`;
+    store.report(doing, 0);
+    let ended = false;
+    const stoppable = (operationId: string) =>
+      store.allowStop(() => {
+        store.allowStop(null);
+        store.report(`Cancelling ${name}`, store.get().fraction);
+        // Accepted, it is still followed to its end, which alone says whether it stopped.
+        cancelOperation(operationId, () => !ended).catch((error: unknown) => {
+          // It ended meanwhile, and the strip may already be about the next one.
+          if (ended) return;
+          say("danger", `Could not cancel ${name}`, reasonOf(error));
+          store.report(doing, store.get().fraction);
+          stoppable(operationId);
+        });
+      });
     void action
-      .mutateAsync(archive)
-      .finally(store.finish)
+      .mutateAsync({
+        ...archive,
+        onAccepted: stoppable,
+        onProgress: ({ done, total }) =>
+          store.report(store.get().progress, total === 0 ? 1 : done / total),
+      })
+      .finally(() => {
+        ended = true;
+        left.delete(place);
+        store.finish();
+      })
       .then(
         (ended) => {
+          if (ended === "stopped") {
+            say("info", `Cancelled ${name}`, "Nothing was created.");
+            return;
+          }
           if (ended === "needs_attention") {
             say("danger", `${name} needs attention`, "Find its operation under Activity.");
             return;
@@ -235,7 +277,8 @@ export function Transfers({
   readonly shown: string;
   readonly children: ReactNode;
 }) {
-  const [store] = useState(() => createTransferStore(shown));
+  const me = useMe();
+  const [store] = useState(() => left.get(placeOf(me, unit)) ?? createTransferStore(shown));
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells a batch under way, and an Undo pressed later, what is open now.
   useLayoutEffect(() => store.show(shown), [store, shown]);
   const uploads = useUploads(unit, store);
@@ -280,10 +323,42 @@ export function Transfers({
 
 export function TransferStatus() {
   const progress = useTransferState((state) => state.progress);
+  const fraction = useTransferState((state) => state.fraction);
+  const stop = useTransferState((state) => state.stop);
+  const percent = fraction === null ? null : Math.round(fraction * 100);
   return progress === null ? null : (
-    <p role="status" className="shrink-0 truncate border-t px-3 py-1.5 text-xs tabular-nums">
-      {progress}
-    </p>
+    <div className="col-span-full flex min-h-11 min-w-0 items-center gap-2 border-t px-3 text-xs">
+      <div className="flex min-w-0 flex-1 flex-col gap-1.5 py-2">
+        <div className="flex gap-2 tabular-nums">
+          <p role="status" className="min-w-0 flex-1 truncate">
+            {progress}
+          </p>
+          {percent === null ? null : (
+            <span aria-hidden className="text-muted-foreground">
+              {percent}%
+            </span>
+          )}
+        </div>
+        {percent === null ? null : (
+          <div
+            role="progressbar"
+            aria-label={progress}
+            aria-valuenow={percent}
+            className="h-1 overflow-hidden rounded-full bg-muted"
+          >
+            <div
+              className="h-full rounded-full bg-primary motion-safe:transition-all"
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+        )}
+      </div>
+      {stop === null ? null : (
+        <Button size="toolbar" variant="ghost" onClick={stop}>
+          Cancel
+        </Button>
+      )}
+    </div>
   );
 }
 

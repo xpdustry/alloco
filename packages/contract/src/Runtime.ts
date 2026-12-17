@@ -341,6 +341,11 @@ export const OperationProblem = Schema.Union([Conflict, ValidationProblem, NotFo
 });
 export type OperationProblem = typeof OperationProblem.Type;
 
+export const OperationProgress = Schema.Struct({ done: Count, total: Count }).annotate({
+  identifier: "OperationProgress",
+  description: "Bytes read so far, of those there are to read.",
+});
+
 export const Operation = Schema.Struct({
   id: Ids.OperationId,
   kind: Schema.String,
@@ -351,12 +356,13 @@ export const Operation = Schema.Struct({
   problem: Schema.NullOr(OperationProblem),
   steps: Schema.Array(OperationStep),
   outputCursor: Schema.NullOr(OperationOutputCursor),
+  progress: Schema.optional(OperationProgress),
   createdAt: Schema.DateTimeUtcFromString,
   finishedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
 }).annotate({
   identifier: "Operation",
   description:
-    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
+    "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression.",
 });
 export type Operation = typeof Operation.Type;
 

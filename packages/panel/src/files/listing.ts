@@ -57,9 +57,6 @@ export const newNameProblem = (
   return null;
 };
 
-export const progressOf = (sent: number, size: number) =>
-  `${Math.round((sent / Math.max(size, 1)) * 100)}%`;
-
 interface EntryHandlers {
   readonly copyPath: () => void;
   readonly download: () => void;

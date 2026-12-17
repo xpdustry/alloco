@@ -136,6 +136,15 @@ const COMMANDS: Readonly<Record<string, ReadonlyArray<Run>>> = {
   "runtime.runInstall": [{ argv: ["unit", "install", UNIT], answer: always(ACCEPTED) }],
   "runtime.runUpdate": [{ argv: ["unit", "update", UNIT], answer: always(ACCEPTED) }],
   "runtime.runReinstall": [{ argv: ["unit", "reinstall", UNIT], answer: always(ACCEPTED) }],
+  "operations.cancelOperation": [
+    {
+      argv: ["operation", "cancel", OPERATION],
+      answer: always({
+        status: 200,
+        json: Predicate.hasProperty(RUNNING.json, "operation") ? RUNNING.json.operation : null,
+      }),
+    },
+  ],
   "operations.recoverOperation": [
     {
       argv: ["operation", "recover", OPERATION, "retry"],

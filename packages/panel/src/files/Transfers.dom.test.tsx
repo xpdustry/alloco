@@ -19,6 +19,8 @@ const UNIT = "unt_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const WRITE: Capability = { state: "allowed", allowed: true, reason: null };
 const DONE = { operation: { state: "done", finishedAt: "2026-12-15T10:00:00.000Z" } };
 
+const CONFLICT = "https://alloco.dev/problems/conflict";
+
 type Move = { readonly from: string; readonly to: string };
 
 /** Every folder holds `old/`, `a` and `b`. Moves are answered at once, or by `release` once held. */
@@ -26,6 +28,7 @@ const node = () => {
   const state = {
     moves: new Array<Move>(),
     uploads: new Array<string>(),
+    cancels: 0,
     held: false,
     release: () => {},
     ends: (_answer: Response) => {},
@@ -64,6 +67,12 @@ const node = () => {
       return new Promise<Response>(() => {});
     }
     if (pathname === `/v1/units/${UNIT}/files/compress`) return state.accepts();
+    if (pathname === "/v1/operations/zip/cancel") {
+      state.cancels += 1;
+      return state.cancels < 3
+        ? json({ type: CONFLICT, title: "No", status: 409, code: "operation_not_stoppable" }, 409)
+        : json(DONE.operation);
+    }
     if (pathname === "/v1/operations/zip") {
       return new Promise<Response>((resolve) => {
         state.ends = (answer) => resolve(answer);
@@ -273,11 +282,27 @@ describe("moving", () => {
     for (const row of ["a", "b"]) await press(named(`Select ${row}`));
     await press(named("Compress selected"));
     await act(async () => document.body.querySelector("form")?.requestSubmit());
-    await until(() => expect(text()).toContain("Compressing"));
+    await until(() => expect(document.body.querySelector("[role=progressbar]")).not.toBeNull());
   };
   const text = () => document.body.textContent;
-  const ended = (state: string, finishedAt: string | null = "2026-12-15T10:00:00.000Z") =>
-    json({ operation: { id: "zip", state, finishedAt, error: "why", problem: null, steps: [] } });
+  const ended = (
+    state: string,
+    finishedAt: string | null = "2026-12-15T10:00:00.000Z",
+    code: string | null = null,
+  ) =>
+    json({
+      operation: {
+        id: "zip",
+        state,
+        finishedAt,
+        error: "why",
+        problem:
+          code === null
+            ? null
+            : { type: CONFLICT, title: "Ended", status: 409, code, detail: "why" },
+        steps: [],
+      },
+    });
 
   it("says nothing of a compression to who signs in next", async () => {
     const state = node();
@@ -288,7 +313,7 @@ describe("moving", () => {
     client.setQueryData(meQuery.queryKey, next);
     await show("/data", "/data", null, next);
     await act(async () => state.ends(ended("done")));
-    await until(() => expect(text()).not.toContain("Compressing"));
+    await until(() => expect(document.body.querySelector("[role=progressbar]")).toBeNull());
     expect(text()).not.toContain("Created");
   });
 
@@ -322,5 +347,26 @@ describe("moving", () => {
     state.accepts = () => json({ type, title: "Unavailable", status: 503, service: "engine" }, 503);
     await start();
     await until(() => expect(text()).toContain("Could not create data.zip"));
+  });
+
+  it("keeps asking to cancel a compression that is about to start, and says how it ended", async () => {
+    const state = node();
+    await mount();
+    await compress();
+    await press(button("Cancel"));
+    await until(() => expect(state.cancels).toBe(3));
+    expect(text()).toContain("Cancelling data.zip");
+    expect(text()).not.toContain("Could not cancel");
+    await act(async () => state.ends(ended("failed", undefined, "compression_stopped")));
+    await until(() => expect(text()).toContain("Cancelled data.zip"));
+  });
+
+  it("does not say a compression failed when its worker could not tell", async () => {
+    const state = node();
+    await mount();
+    await compress();
+    await act(async () => state.ends(ended("failed", undefined, "compression_unconfirmed")));
+    await until(() => expect(text()).toContain("Could not confirm data.zip was created"));
+    expect(text()).not.toContain("Could not create");
   });
 });

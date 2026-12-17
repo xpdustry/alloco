@@ -14061,7 +14061,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any.",
+            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression.",
             "content": {
               "application/json": {
                 "schema": {
@@ -14157,6 +14157,121 @@
             }
           },
           "required": true
+        }
+      }
+    },
+    "/v1/operations/{operationId}/cancel": {
+      "post": {
+        "tags": [
+          "operations"
+        ],
+        "operationId": "operations.cancelOperation",
+        "parameters": [
+          {
+            "name": "operationId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/OperationId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Operation"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -26077,6 +26192,8 @@
           "builds_disabled",
           "built_in_role",
           "cap_below_usage",
+          "compression_stopped",
+          "compression_unconfirmed",
           "console_not_attached",
           "console_write_failed",
           "disk_limit_exceeded",
@@ -26091,6 +26208,7 @@
           "name_taken",
           "node_disk_full",
           "operation_not_recoverable",
+          "operation_not_stoppable",
           "organisation_not_empty",
           "port_exists",
           "port_live",
@@ -28628,7 +28746,7 @@
           "replace"
         ],
         "additionalProperties": false,
-        "description": "Compresses files and folders into one archive while the server keeps running. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true."
+        "description": "Compresses files and folders into one archive while the server keeps running. Cancel the operation to stop early: nothing is left behind. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true."
       },
       "ArchiveExtract": {
         "type": "object",
@@ -30916,6 +31034,16 @@
               }
             ]
           },
+          "progress": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OperationProgress"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "type": "string"
           },
@@ -30944,7 +31072,28 @@
           "finishedAt"
         ],
         "additionalProperties": false,
-        "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any."
+        "description": "Durable multi-step work; `needs_attention` waits for a person to recover it. A `failed` one that was refused may carry the `problem` saying why. `outputCursor` is the last `<step>:<attempt>` with output to read from `/log`, `null` while none has any. `progress` is only on a single operation read while it runs, and only for a compression."
+      },
+      "OperationProgress": {
+        "type": "object",
+        "properties": {
+          "done": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "done",
+          "total"
+        ],
+        "additionalProperties": false,
+        "description": "Bytes read so far, of those there are to read."
       },
       "OperationOutputCursor": {
         "type": "string",

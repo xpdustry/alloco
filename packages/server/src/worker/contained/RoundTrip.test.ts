@@ -5,14 +5,17 @@
 import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
+import * as NodeTimersPromises from "node:timers/promises";
 
 import { assert, describe, it } from "@effect/vitest";
 
 import { compress } from "./Compress.ts";
 import { extract } from "./Extract.ts";
 import { COMPRESS_FORMATS } from "./Jobs.ts";
-import { JOURNAL_KEY_ENV, RESULT_PREFIX } from "./Protocol.ts";
+import { EXIT_FAILED, JOURNAL_KEY_ENV, RESULT_PREFIX } from "./Protocol.ts";
 import { put, scratch, TEST_KEY } from "./TestTrees.ts";
+
+const STOPPED = `${RESULT_PREFIX}{"status":"stopped"}`;
 
 /** Whole even seconds: a zip keeps times as MS-DOS does, to two seconds. */
 const STAMP = new Date(Date.UTC(2021, 5, 6, 7, 8, 10));
@@ -289,6 +292,42 @@ describe("Compress then Extract", () => {
   });
 
   it.each(COMPRESS_FORMATS)(
+    "leaves nothing of a %s it is stopped while writing, and keeps the one there",
+    async (format) => {
+      const root = NodePath.join(scratch(), "v");
+      const archive = `a.${format}`;
+      put(root, "a", "data");
+      put(root, archive, "theirs");
+      // Sparse, and long enough to pack that the signal always finds the worker at it.
+      NodeFS.truncateSync(NodePath.join(root, "a"), 64 * 1024 ** 3);
+      const started = new Promise<"started">((resolve) => {
+        const watcher = NodeFS.watch(root, (_event, name) => {
+          if (name?.startsWith(".alloco-pack-") !== true) return;
+          watcher.close();
+          resolve("started");
+        });
+      });
+      const { worker, ended } = spawned({
+        exclude: [],
+        replace: true,
+        volume: root,
+        sources: ["a"],
+        archive,
+        format,
+        // The plain tar would otherwise fill the disk if the signal were lost.
+        maxBytes: 8 * 1024 ** 3,
+      });
+      assert.strictEqual(await Promise.race([started, ended]), "started");
+      worker.kill("SIGTERM");
+      const { code, said } = await ended;
+      assert.strictEqual(code, EXIT_FAILED, said);
+      assert.include(said, STOPPED);
+      assert.deepStrictEqual(NodeFS.readdirSync(root).toSorted(), ["a", archive]);
+      assert.strictEqual(NodeFS.readFileSync(NodePath.join(root, archive), "utf8"), "theirs");
+    },
+  );
+
+  it.each(COMPRESS_FORMATS)(
     "keeps a file linked from two sources whole in a %s",
     async (format) => {
       const root = NodePath.join(scratch(), "v");
@@ -317,4 +356,155 @@ describe("Compress then Extract", () => {
       assert.strictEqual(stats[0]?.ino === stats[1]?.ino, format !== "zip");
     },
   );
+
+  it.each(COMPRESS_FORMATS)(
+    "tells how much of a %s it has read, up to all of it",
+    async (format) => {
+      const root = NodePath.join(scratch(), "v");
+      put(root, "srv/a", "x".repeat(3 * 1024 * 1024));
+      put(root, "srv/dir/b", "y".repeat(1024 * 1024));
+      NodeFS.linkSync(NodePath.join(root, "srv/dir/b"), NodePath.join(root, "srv/linked"));
+      const told: Array<{ readonly done: number; readonly total: number }> = [];
+      await compress(
+        {
+          exclude: [],
+          replace: false,
+          volume: root,
+          sources: ["srv/a", "srv/dir", "srv/linked"],
+          archive: `srv/x.${format}`,
+          format,
+          maxBytes: null,
+        },
+        TEST_KEY,
+        undefined,
+        (progress) => told.push(progress),
+      );
+      // A zip has no hard links, so it reads the linked file once for each name.
+      const total = (format === "zip" ? 5 : 4) * 1024 * 1024;
+      assert.deepStrictEqual(told[0], { done: 0, total });
+      assert.deepStrictEqual(told.at(-1), { done: total, total });
+      const done = told.map((each) => each.done);
+      assert.deepStrictEqual(
+        done,
+        [...new Set(done)].toSorted((a, b) => a - b),
+      );
+      assert.isAbove(done.length, 2);
+    },
+  );
+
+  it.each(COMPRESS_FORMATS)(
+    "packs what a linked name holds into a %s, whatever became of the other",
+    async (format) => {
+      const root = NodePath.join(scratch(), "v");
+      put(root, "srv/a", "shared".repeat(1024));
+      put(root, "srv/b", "between");
+      NodeFS.linkSync(NodePath.join(root, "srv/a"), NodePath.join(root, "srv/c"));
+      let swapped = false;
+      await compress(
+        {
+          exclude: [],
+          replace: false,
+          volume: root,
+          sources: ["srv/a", "srv/b", "srv/c"],
+          archive: `srv/x.${format}`,
+          format,
+          maxBytes: null,
+        },
+        TEST_KEY,
+        undefined,
+        ({ done }) => {
+          if (done === 0 || swapped) return;
+          swapped = true;
+          put(root, "srv/new", "replaced");
+          NodeFS.renameSync(NodePath.join(root, "srv/new"), NodePath.join(root, "srv/a"));
+        },
+      );
+      assert.isTrue(swapped);
+      NodeFS.mkdirSync(NodePath.join(root, "out"));
+      await extractInto(root, `srv/x.${format}`, "out");
+      assert.strictEqual(
+        NodeFS.readFileSync(NodePath.join(root, "out/c"), "utf8"),
+        "shared".repeat(1024),
+      );
+    },
+  );
+
+  it.each(["zip", "tar.gz"] as const)(
+    "hears the signal among thousands of empty folders, packing a %s",
+    async (format) => {
+      const root = NodePath.join(scratch(), "v");
+      for (let index = 0; index < 20_000; index += 1) {
+        NodeFS.mkdirSync(NodePath.join(root, "a", String(index)), { recursive: true });
+      }
+      const { worker, ended } = spawned({
+        exclude: [],
+        replace: false,
+        volume: root,
+        sources: ["a"],
+        archive: `a.${format}`,
+        format,
+        maxBytes: null,
+      });
+      worker.stderr.once("data", () => worker.kill("SIGTERM"));
+      const { code, said } = await ended;
+      assert.strictEqual(code, EXIT_FAILED, said);
+      assert.include(said, STOPPED);
+      assert.deepStrictEqual(NodeFS.readdirSync(root), ["a"]);
+    },
+  );
+
+  const packing = () => {
+    const root = NodePath.join(scratch(), "v");
+    for (let file = 0; file < 300; file += 1) put(root, `a/${file}`, "x".repeat(2000));
+    return {
+      root,
+      ...spawned({
+        exclude: [],
+        replace: false,
+        volume: root,
+        sources: ["a"],
+        archive: "a.zip",
+        format: "zip",
+        maxBytes: null,
+      }),
+    };
+  };
+
+  // Half the runs are asked while they pack, half up to 55 ms after their last byte read: the
+  // rename comes some 20 to 70 ms after it, so these go either way.
+  it.each(Array.from({ length: 24 }, (_, index) => index))(
+    "says it stopped only with nothing made, and that it is done only with its archive (%i)",
+    async (index) => {
+      const { root, worker, ended } = packing();
+      const percent = Math.min(index * 8.3, 100);
+      let heard = "";
+      let asked = false;
+      // It listens by the time it first speaks.
+      worker.stderr.on("data", (chunk: Buffer) => {
+        heard += chunk.toString();
+        const read = Number(/.*"done":(\d+),"total":600000\}\n/su.exec(heard)?.[1] ?? -1);
+        if (asked || read < percent * 6000) return;
+        asked = true;
+        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- a signal at any moment is what this tests; nothing waits for it.
+        void NodeTimersPromises.setTimeout(Math.max(index - 12, 0) * 5).then(() =>
+          worker.kill("SIGTERM"),
+        );
+      });
+      const { said } = await ended;
+      const stopped = said.includes(STOPPED);
+      assert.strictEqual(stopped, !said.includes('"status":"ok"'), said);
+      assert.deepStrictEqual(NodeFS.readdirSync(root).toSorted(), stopped ? ["a"] : ["a", "a.zip"]);
+    },
+  );
+
+  it("is done once its archive is there, though asked to stop right then", async () => {
+    const { root, worker, ended } = packing();
+    const watcher = NodeFS.watch(root, (_event, name) => {
+      if (name === "a.zip") worker.kill("SIGTERM");
+    });
+    const { said } = await ended;
+    watcher.close();
+    assert.include(said, '"status":"ok"');
+    assert.deepStrictEqual(NodeFS.readdirSync(root).toSorted(), ["a", "a.zip"]);
+  });
 });

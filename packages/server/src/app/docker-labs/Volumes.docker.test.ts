@@ -5,13 +5,18 @@
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
 
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
 import { Host } from "#host/Host.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
+import * as Files from "#storage/Files.ts";
+import { Compressions } from "#storage/files/Compressions.ts";
 import { UPLOAD_CHUNK_BYTES } from "#storage/files/UploadChunks.ts";
 import * as TestFiles from "#storage/TestFiles.ts";
 import { Volumes } from "#storage/Volumes.ts";
@@ -166,6 +171,64 @@ layer(TestStore.platform, { excludeTestServices: true })(
             yield* files.extractArchive(admin, unit.id, "/data/both.zip", "/data/both", false);
             const both = yield* files.readFile(admin, unit.id, "/data/both/unpacked/other.txt");
             assert.strictEqual(decode(both.content), "other");
+
+            // Sparse, and long enough to pack that the stop always finds the worker at it.
+            yield* fs.truncate(`${directory}/renamed.txt`, 64 * 1024 ** 3);
+            const packing = yield* fs.watch(directory).pipe(
+              Stream.filter((event) => event.path.includes(".alloco-pack-")),
+              Stream.runHead,
+              Effect.forkChild({ startImmediately: true }),
+            );
+            const { compressArchive } = yield* Files.Files;
+            const slow = yield* compressArchive(
+              admin,
+              unit.id,
+              ["/data/renamed.txt"],
+              "/data/packed.tar.gz",
+              true,
+            );
+            yield* Fiber.join(packing);
+            const compressions = yield* Compressions;
+            const operationRunner = yield* OperationRunner;
+            const told = yield* Lab.eventually(
+              compressions
+                .progressOf(slow)
+                .pipe(
+                  Effect.map(Option.filter((progress) => progress.done > 0)),
+                  Effect.flatMap(Effect.fromOption),
+                ),
+            );
+            assert.strictEqual(told.total, 64 * 1024 ** 3);
+            yield* compressions.stop(admin, {
+              id: slow,
+              state: "running",
+              scope: `unit:${unit.id}`,
+            });
+            const stopped = yield* operationRunner.awaitOperation(slow);
+            assert.strictEqual(stopped.state, "failed");
+            assert.deepInclude(stopped.steps[0]?.checkpoint.problem, {
+              code: "compression_stopped",
+            });
+            const names = yield* fs.readDirectory(directory);
+            assert.deepStrictEqual(
+              Arr.filter(names, (name) => name.startsWith(".alloco-pack-")),
+              [],
+            );
+            // The archive it would have replaced still holds what was packed first.
+            yield* files.extractArchive(
+              admin,
+              unit.id,
+              "/data/packed.tar.gz",
+              "/data/unpacked",
+              true,
+            );
+            const first = yield* files.readFile(admin, unit.id, "/data/unpacked/renamed.txt");
+            assert.strictEqual(decode(first.content), "first real write");
+            const [live] = yield* engine.listContainers({
+              [Label.unit]: unit.id,
+              [Label.kind]: "server",
+            });
+            assert.strictEqual(live?.id, server.id);
 
             const usage = yield* Effect.flatMap(Volumes, (volumes) =>
               volumes.measureUsage(scene.volume.id),

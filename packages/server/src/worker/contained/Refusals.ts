@@ -69,6 +69,13 @@ export class Stopped extends Error {
   }
 }
 
+/** A person asked the job to stop, and it did: whoever throws this left nothing behind. */
+export class StoppedOnRequest extends Error {
+  constructor() {
+    super("stopped on request");
+  }
+}
+
 export const errnoCode = (error: unknown): string | undefined =>
   error instanceof Error && "code" in error && typeof error.code === "string"
     ? error.code

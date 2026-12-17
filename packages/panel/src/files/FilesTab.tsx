@@ -386,8 +386,8 @@ function Workspace({
           <FolderViews>
             <VolumePane {...pane} />
           </FolderViews>
-          <TransferStatus />
         </div>
+        <TransferStatus />
       </Card>
     </Transfers>
   );

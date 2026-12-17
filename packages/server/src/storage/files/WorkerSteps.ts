@@ -29,6 +29,7 @@ import * as QuietVolume from "../QuietVolume.ts";
 import { DEFAULT_BLOCK_BYTES, writersOf } from "../VolumeRows.ts";
 import { Volumes } from "../Volumes.ts";
 import { VolumeWrites } from "../VolumeWrites.ts";
+import { Compressions } from "./Compressions.ts";
 import * as Managed from "./Managed.ts";
 import { replacedFileAt } from "./PathAccess.ts";
 import { type FilesRefusal, problemOf } from "./Problems.ts";
@@ -112,7 +113,7 @@ const hasFootprint = (
 
 const sanitizeWorkerOutput = (output: string): string => {
   const lines = Arr.filter(
-    Str.split(output, "\n"),
+    Str.split(AllocoWorker.withoutProgress(output), "\n"),
     (line) => !Str.startsWith(AllocoWorker.RESULT_PREFIX)(Str.trim(line)),
   );
   const cleaned = Str.trim(Arr.join(lines, "\n"));
@@ -179,19 +180,46 @@ export const archiveOutcomeOf = (
       };
 };
 
+/** Standard `timeout(1)` exit status when a worker exceeds its deadline. */
+const TIMED_OUT_EXIT = 124;
+
+/**
+ * What became of a compression, by its worker's own word: an `ok` or `stopped` it said stands
+ * however its container ended, as it says either only once that is so. Without a word the archive
+ * may be there or not.
+ */
+export const compressionOutcomeOf = (
+  exited: HelperResult,
+  usage: Usage,
+  room: Room,
+): ArchiveOutcome => {
+  const { exitCode, output } = exited;
+  const said = Option.getOrUndefined(AllocoWorker.resultOf(output));
+  if (said === undefined) return { outcome: "unconfirmed", output: sanitizeWorkerOutput(output) };
+  if (said.status === "ok") return { outcome: "ok" };
+  if (said.status !== "stopped") return archiveOutcomeOf(exited, usage, room);
+  // Its deadline stops a worker with the same signal a person does.
+  return exitCode === TIMED_OUT_EXIT
+    ? {
+        outcome: "failed",
+        exitCode,
+        output: `${sanitizeWorkerOutput(output)}. Nothing was created.`,
+      }
+    : { outcome: "stopped" };
+};
+
 type Contained = Omit<HelperInput, "helper" | "shown"> & {
   readonly command: ReadonlyArray<string>;
   /** Hex-encoded HMAC key for merge journals; see `AllocoWorker.JOURNAL_KEY_ENV`. */
   readonly key: string;
   readonly limits?: typeof AllocoWorker.ARCHIVE_LIMITS;
   readonly deadlineMs?: number;
+  /** Whether what the worker said while its deadline stopped it still counts. */
+  readonly heardLate?: boolean;
 };
 
 /** The longest argument the kernel hands a process: 128 KiB, its closing NUL among them. */
 const MAX_ARGUMENT_BYTES = 128 * 1024 - 1;
-
-/** Standard `timeout(1)` exit status when a worker exceeds its deadline. */
-const TIMED_OUT_EXIT = 124;
 
 const runContained = (context: Steps.StepContext, spec: Contained) =>
   context
@@ -221,7 +249,7 @@ const runContained = (context: Steps.StepContext, spec: Contained) =>
         WorkerTimedOut: (late) =>
           Effect.succeed({
             exitCode: TIMED_OUT_EXIT,
-            output: `the job did not finish within its ${Math.round(late.durationMs / 1000)} s deadline`,
+            output: `the job did not finish within its ${Math.round(late.durationMs / 1000)} s deadline${spec.heardLate === true ? `\n${late.logs}` : ""}`,
           }),
       }),
     );
@@ -280,6 +308,7 @@ const targetOf = (input: HelperInput | ArchiveInput) => ({
 export const steps = Effect.gen(function* () {
   const writes = yield* VolumeWrites;
   const volumes = yield* Volumes;
+  const compressions = yield* Compressions;
   const host = yield* Host;
   const readDb = yield* ReadDb;
   const keyRing = yield* KeyRing;
@@ -393,18 +422,17 @@ export const steps = Effect.gen(function* () {
           command,
           limits: AllocoWorker.ARCHIVE_LIMITS,
           deadlineMs: archiveDeadlineMs(handles),
+          heardLate: input.archive.job === "compress",
         });
+        const outcomeOf =
+          input.archive.job === "compress" ? compressionOutcomeOf : archiveOutcomeOf;
         const said = Option.getOrUndefined(AllocoWorker.resultOf(exited.output));
         if (said?.status === "disk_full" && !hasFootprint(said.footprint)) {
           yield* host.invalidateDiskUsageCache(input.directory);
           const current = yield* volumes.measureUsage(input.volumeId);
-          return archiveOutcomeOf(
-            exited,
-            current,
-            roomOf(current, replaced.value.bytes, blockBytes),
-          );
+          return outcomeOf(exited, current, roomOf(current, replaced.value.bytes, blockBytes));
         }
-        return archiveOutcomeOf(exited, usage, room);
+        return outcomeOf(exited, usage, room);
       }),
     );
   });
@@ -441,9 +469,11 @@ export const steps = Effect.gen(function* () {
       state: ArchiveOutcome,
       run: Effect.fn("Files.archiveStep")(function* (context, input, checkpoint) {
         const done = yield* checkpoint.read;
+        const work = writes.exclusive(input.volumeId, archive(context, input));
         const outcome = Option.isSome(done)
           ? done.value
-          : yield* writes.exclusive(input.volumeId, archive(context, input));
+          : // An extraction stopped halfway would leave its folder half merged.
+            yield* input.archive.job === "compress" ? compressions.during(context, work) : work;
         if (Option.isNone(done)) yield* checkpoint.write(outcome);
         yield* host.invalidateDiskUsageCache(input.directory);
         yield* refuse(archiveRefusal(input.volumeId, outcome, input.shown));

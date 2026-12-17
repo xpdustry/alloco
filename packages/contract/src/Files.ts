@@ -206,7 +206,7 @@ export const ArchiveCompress = Schema.Struct({
 }).annotate({
   identifier: "ArchiveCompress",
   description:
-    "Compresses files and folders into one archive while the server keeps running. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true.",
+    "Compresses files and folders into one archive while the server keeps running. Cancel the operation to stop early: nothing is left behind. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true.",
 });
 export type ArchiveCompress = typeof ArchiveCompress.Type;
 

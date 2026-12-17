@@ -12,6 +12,8 @@ import { Conflict } from "#store/Errors.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 
 import {
+  CompressionStopped,
+  CompressionUnconfirmed,
   FilesExist,
   FilesHelperFailed,
   FilesNotFound,
@@ -30,6 +32,8 @@ export const ArchiveOutcome = Schema.Union([
   Schema.Struct({ outcome: Schema.Literal("refused"), detail: Schema.String }),
   Schema.Struct({ outcome: Schema.Literal("exists"), entries: Schema.Int }),
   Schema.Struct({ outcome: Schema.Literal("symlinked") }),
+  Schema.Struct({ outcome: Schema.Literal("stopped") }),
+  Schema.Struct({ outcome: Schema.Literal("unconfirmed"), output: Schema.String }),
   Schema.Struct({ outcome: Schema.Literal("failed"), exitCode: Schema.Int, output: Schema.String }),
 ]);
 export type ArchiveOutcome = typeof ArchiveOutcome.Type;
@@ -110,6 +114,10 @@ export const archiveRefusal = (
         path: paths.archivePath,
         reason: "it passes through a symbolic link",
       });
+    case "stopped":
+      return CompressionStopped.make({});
+    case "unconfirmed":
+      return CompressionUnconfirmed.make({ archive: paths.archivePath, output: outcome.output });
     case "failed":
       return FilesHelperFailed.make({
         exitCode: outcome.exitCode,

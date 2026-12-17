@@ -1,6 +1,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeFS from "node:fs";
 import * as NodeStream from "node:stream";
+import * as NodeTimersPromises from "node:timers/promises";
 
 import * as TarStream from "tar-stream";
 
@@ -165,9 +166,15 @@ const checkPlaces = (root: Root, sources: ReadonlyArray<string>, archive: string
 
 /**
  * Packs `sources` into a root-level temp file and renames it to `archive` (`RENAME_NOREPLACE` unless
- * `job.replace` is true).
+ * `job.replace` is true). Aborting `stop` removes the temp file and fails the job. `report` hears
+ * how much was read, at most once for each percent.
  */
-export const compress = async (job: CompressJob, key: Buffer) => {
+export const compress = async (
+  job: CompressJob,
+  key: Buffer,
+  stop?: AbortSignal,
+  report?: (progress: Progress) => void,
+) => {
   if (!isFormat(job.format))
     throw new Refused(`${JSON.stringify(job.format)} archives are not written`);
   const { sources, archive } = pathsOf(job);
@@ -187,7 +194,9 @@ export const compress = async (job: CompressJob, key: Buffer) => {
       throw diskFullOf(archive, error);
     }
     try {
-      const bytes = await pack(root, out, job.format, packed, job.maxBytes);
+      const bytes = await pack(root, out, job.format, packed, job.maxBytes, stop, report);
+      // The last chance to stop. Nothing waits from here to the rename, so a stop never finds it done.
+      stop?.throwIfAborted();
       NodeFS.closeSync(out);
       root.rename(temporary, archive, job.replace ? 0 : RENAME_NOREPLACE);
       return { bytes };
@@ -214,9 +223,15 @@ const writeBounded = async (
   fd: number,
   output: AsyncIterable<Uint8Array>,
   maxBytes: number | null,
+  stop: AbortSignal | undefined,
 ) => {
   let written = 0;
   for await (const chunk of output) {
+    if (stop !== undefined) {
+      // Packing can run on microtasks alone: signals are only heard once the event loop turns.
+      await NodeTimersPromises.setImmediate();
+      stop.throwIfAborted();
+    }
     if (maxBytes !== null && written + chunk.byteLength > maxBytes) {
       throw new DiskFull(`the archive grows past the ${maxBytes} bytes there is room for`, {
         entries: 0,
@@ -255,10 +270,67 @@ interface Source {
   readonly exclude: ReadonlySet<string>;
 }
 
+interface Progress {
+  readonly done: number;
+  readonly total: number;
+}
+
+const ENTRIES_A_TURN = 256;
+
 /** A tar stores a file linked from several names once. A zip has no links: each name is a file. */
 const linksOf = (format: Format) => {
   const names = new Map<string, string>();
   return (as: string) => (format === "zip" ? ("apart" as const) : { names, as });
+};
+
+/** Lets a signal in between entries: a walk and small entries can run on microtasks alone. */
+const turns = (stop: AbortSignal | undefined) => {
+  let entries = 0;
+  return async () => {
+    entries += 1;
+    if (entries % ENTRIES_A_TURN !== 0) return;
+    await NodeTimersPromises.setImmediate();
+    stop?.throwIfAborted();
+  };
+};
+
+/** The bytes there are to read from `sources`, to tell progress by. */
+const sizeOf = async (
+  root: Root,
+  format: Format,
+  sources: ReadonlyArray<Source>,
+  stop: AbortSignal | undefined,
+) => {
+  const links = linksOf(format);
+  const turn = turns(stop);
+  let bytes = 0;
+  for (const { dir, exclude } of sources) {
+    await walk(root, { dir, exclude, links: links(dir) }, ({ entry }) => {
+      bytes += entry.size;
+      return turn();
+    });
+  }
+  return bytes;
+};
+
+const meterOf = (total: number, report: (progress: Progress) => void) => {
+  let done = 0;
+  let told = -1;
+  return (bytes: number) => {
+    // A file that grew since it was counted would otherwise pass the end.
+    done = Math.min(done + bytes, total);
+    const percent = total === 0 ? 100 : Math.floor((done / total) * 100);
+    if (percent === told) return;
+    told = percent;
+    report({ done, total });
+  };
+};
+
+const metered = function* (contents: Iterable<Buffer>, read: (bytes: number) => void) {
+  for (const chunk of contents) {
+    yield chunk;
+    read(chunk.byteLength);
+  }
 };
 
 const pack = async (
@@ -267,7 +339,12 @@ const pack = async (
   format: Format,
   sources: ReadonlyArray<Source>,
   maxBytes: number | null,
+  stop: AbortSignal | undefined,
+  report: ((progress: Progress) => void) | undefined,
 ) => {
+  const read =
+    report === undefined ? undefined : meterOf(await sizeOf(root, format, sources, stop), report);
+  read?.(0);
   const self = NodeFS.fstatSync(out, { bigint: true });
   const links = linksOf(format);
   const packer = packerOf(format);
@@ -277,14 +354,23 @@ const pack = async (
     packer.abort();
     throw error;
   };
-  const add = (base: string, item: Item) => {
+  const turn = turns(stop);
+  const add = async (base: string, item: Item) => {
+    await turn();
     const name = item.entry.name === "" ? base : `${base}/${item.entry.name}`;
     const tooDeep = depthProblem(name);
     if (tooDeep !== undefined) throw refused(item.entry.name, tooDeep);
     const unnamed = format === "zip" ? zipNameProblem(name) : undefined;
     if (unnamed !== undefined)
       throw refused(item.entry.name === "" ? base : item.entry.name, unnamed);
-    return packer.add(item, name, item.entry.link);
+    const { contents } = item;
+    await packer.add(
+      read === undefined || contents === undefined
+        ? item
+        : { ...item, contents: () => metered(contents(), read) },
+      name,
+      item.entry.link,
+    );
   };
   const walkAll = async () => {
     for (const { dir, exclude } of sources) {
@@ -293,9 +379,15 @@ const pack = async (
     }
     await packer.finish();
   };
+  const onStop = () => {
+    if (firstError === undefined) firstError = stop?.reason;
+    packer.abort();
+  };
+  stop?.addEventListener("abort", onStop, { once: true });
   const walking = walkAll().catch(fail);
-  const writing = writeBounded(out, packer.output, maxBytes).catch(fail);
+  const writing = writeBounded(out, packer.output, maxBytes, stop).catch(fail);
   const [written, done] = await Promise.allSettled([writing, walking]);
+  stop?.removeEventListener("abort", onStop);
   if (firstError !== undefined) throw firstError;
   if (written.status === "rejected") throw written.reason;
   if (done.status === "rejected") throw done.reason;

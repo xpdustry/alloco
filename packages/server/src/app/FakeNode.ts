@@ -193,8 +193,21 @@ const packed = Effect.fn("FakeNode.packed")(function* (body: CreateBody) {
   yield* host.addFile(`${mountpoint}/${compress.value.archive}`, WORLD_ARCHIVE);
 });
 
-const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
-  Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
+const SLOW_STEPS = 100;
+
+/** Takes `slow`, telling its progress as a compress worker does. */
+const workingFor = (slow: Duration.Duration) => (say: TestWorker.Running["say"]) =>
+  Effect.forEach(
+    Arr.range(0, SLOW_STEPS - 1),
+    (done) =>
+      say(`${AllocoWorker.PROGRESS_PREFIX}{"done":${done},"total":${SLOW_STEPS}}\n`).pipe(
+        Effect.andThen(Effect.sleep(Duration.times(slow, 1 / SLOW_STEPS))),
+      ),
+    { concurrency: 1, discard: true },
+  );
+
+const helpersOf = (slowly: ReturnType<typeof workingFor>, showcase: boolean) =>
+  Effect.fn("FakeNode.helpers")(function* (body: CreateBody, running: TestWorker.Running) {
     const command = Arr.join(body.Cmd ?? [], " ");
     const changed = AllocoWorker.isWorker(body.Entrypoint)
       ? yield* changedFiles(body)
@@ -208,7 +221,15 @@ const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
       exitCode: 0,
       logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
     };
-    if (job.includes(".slow.")) yield* archives;
+    if (job.includes(".slow.")) {
+      const stopped = yield* Effect.raceFirst(
+        Effect.as(slowly(running.say), false),
+        Effect.as(body.Cmd?.[0] === "compress" ? running.stopAsked : Effect.never, true),
+      );
+      if (stopped) {
+        return { exitCode: 1, logs: yield* TestWorker.resultLine({ status: "stopped" }) };
+      }
+    }
     if (job.includes(".broken.")) {
       return {
         exitCode: 2,
@@ -259,6 +280,10 @@ const slowOf = (options: Options) => options.slow ?? Duration.seconds(4);
 
 const logDirOf = (options: Options) => `${options.dataDir}/${LogFile.DIRECTORY}`;
 
+/** What a `*.slow.*` archive job does: waits for what the options hold it with, or takes its time. */
+const slowlyOf = ({ archives, ...options }: Options): ReturnType<typeof workingFor> =>
+  archives === undefined ? workingFor(slowOf(options)) : () => archives;
+
 const domainOf = (options: Options) =>
   Assembly.buildDomain(
     {
@@ -275,9 +300,9 @@ const domainOf = (options: Options) =>
     },
     {
       // The same host layer as below, so both see one set of files.
-      engine: TestWorker.scripted(
-        helpersOf(options.archives ?? Effect.sleep(slowOf(options)), options.seed === "showcase"),
-      ).pipe(Layer.provide(FakeHost.layer)),
+      engine: TestWorker.scripted(helpersOf(slowlyOf(options), options.seed === "showcase")).pipe(
+        Layer.provide(FakeHost.layer),
+      ),
       host: FakeHost.layer,
       gateway: GatewayLayer.layer({
         adminSocket: `${options.dataDir}/gateway.sock`,

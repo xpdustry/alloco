@@ -1,4 +1,4 @@
-/** Endpoint group for durable operations, step logs, and recovery. */
+/** Endpoint group for durable operations, step logs, recovery and stopping. */
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 import * as Schema from "effect/Schema";
 
@@ -34,6 +34,12 @@ export class OperationsGroup extends HttpApiGroup.make("operations")
     HttpApiEndpoint.post("recoverOperation", "/operations/:operationId/recover", {
       params: OperationParams,
       payload: Runtime.OperationRecover,
+      success: Runtime.Operation,
+      error: Refusals,
+    }),
+    /** Answers before the operation has stopped: follow it to learn whether it did. */
+    HttpApiEndpoint.post("cancelOperation", "/operations/:operationId/cancel", {
+      params: OperationParams,
       success: Runtime.Operation,
       error: Refusals,
     }),
