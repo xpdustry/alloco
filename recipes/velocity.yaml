@@ -24,9 +24,7 @@ variables:
     secret: true
     generate: { length: 48 }
 managedFiles:
-  - target: /server/forwarding.secret
-    content: "{{FORWARDING_SECRET}}"
-    templated: true
+  - { target: /server/forwarding.secret, content: "{{FORWARDING_SECRET}}" }
 readiness: { type: console, doneLine: Done (, timeoutSeconds: 300 }
 lifecycle:
   stop: [ end ]

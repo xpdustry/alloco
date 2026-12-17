@@ -156,7 +156,6 @@ export const ManagedFile = Schema.Struct({
   unitId: Ids.UnitId,
   target: Schema.String,
   executable: Schema.Boolean,
-  templated: Schema.Boolean,
   content: Schema.String,
   bytes: Count,
   large: Schema.Boolean,
@@ -165,7 +164,7 @@ export const ManagedFile = Schema.Struct({
 }).annotate({
   identifier: "ManagedFile",
   description:
-    "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+    "Alloco rewrites the entire file before each start, replacing {{NAME}} with variables and built-ins. Write \\{{ for literal {{. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
 });
 export type ManagedFile = typeof ManagedFile.Type;
 
@@ -178,14 +177,12 @@ export const ManagedFileCreate = Schema.Struct({
   target: Target,
   content: Schema.String,
   executable: Schema.optionalKey(Schema.Boolean),
-  templated: Schema.optionalKey(Schema.Boolean),
 }).annotate({ identifier: "ManagedFileCreate", description: "Not executable by default." });
 export type ManagedFileCreate = typeof ManagedFileCreate.Type;
 
 export const ManagedFileUpdate = Schema.Struct({
   content: Schema.optionalKey(Schema.String),
   executable: Schema.optionalKey(Schema.Boolean),
-  templated: Schema.optionalKey(Schema.Boolean),
   revision: Revision,
 }).annotate({
   identifier: "ManagedFileUpdate",
@@ -193,6 +190,26 @@ export const ManagedFileUpdate = Schema.Struct({
     "`revision` is the one the change was based on: refused (`managed_file_conflict`) once the file is at another.",
 });
 export type ManagedFileUpdate = typeof ManagedFileUpdate.Type;
+
+export const ManagedFilePreviewRequest = Schema.Struct({
+  content: Schema.String,
+}).annotate({
+  identifier: "ManagedFilePreviewRequest",
+  description: "A draft template, saved or not.",
+});
+export type ManagedFilePreviewRequest = typeof ManagedFilePreviewRequest.Type;
+
+export const ManagedFilePreview = Schema.Struct({
+  content: Schema.String,
+  containsSecret: Schema.Boolean.annotate({
+    description: "Whether the draft uses a secret variable, whose value is masked in `content`.",
+  }),
+}).annotate({
+  identifier: "ManagedFilePreview",
+  description:
+    "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
+});
+export type ManagedFilePreview = typeof ManagedFilePreview.Type;
 
 export const PatchFormat = Schema.Literals(["properties", "ini", "yaml", "json"])
   .annotate({

@@ -13,6 +13,7 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
+import * as Builtins from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { Label, objectName } from "#engine/Labels.ts";
 import {
@@ -88,12 +89,6 @@ const MountRow = Schema.Struct({
   preparation_json: Preparation,
 });
 
-const PortRow = Schema.Struct({
-  container_port: Schema.Int,
-  protocol: Catalog.Protocol,
-  host_port: Schema.NullOr(Schema.Int),
-});
-
 export interface UnitMount {
   readonly volumeId: Ids.VolumeId;
   readonly target: string;
@@ -110,7 +105,7 @@ export interface SpecInputs {
   readonly imageDigest: string;
   readonly spec: UnitSpec;
   readonly mounts: ReadonlyArray<UnitMount>;
-  readonly ports: ReadonlyArray<typeof PortRow.Type>;
+  readonly ports: ReadonlyArray<Builtins.PortRow>;
   /** Effective unit variables (unit overrides project). */
   readonly variables: ReadonlyArray<Environment.Entry>;
   /** Same snapshot split by scope for template rendering. */
@@ -148,11 +143,7 @@ export const readInputs = Effect.fn("ContainerSpec.readInputs")(function* (
     JOIN volume_allocation a ON a.volume_id = v.id AND a.released_at IS NULL
     WHERE m.unit_id = ${unitId} ORDER BY m.target
   `.pipe(Rows.all(MountRow));
-  const ports = yield* sql`
-    SELECT p.container_port, p.protocol, c.host_port
-    FROM unit_port p LEFT JOIN port_claim c ON c.port_id = p.id
-    WHERE p.unit_id = ${unitId} ORDER BY p.container_port, p.protocol
-  `.pipe(Rows.all(PortRow));
+  const ports = yield* Builtins.unitPorts(unitId);
   const environment = yield* Environment.read(unitId);
   const inputs: SpecInputs = {
     unit: unit.value,
@@ -194,6 +185,7 @@ export const openEnv = (
   variables: ReadonlyArray<Environment.Entry>,
   secrets: ReadonlyMap<Ids.SecretVersionId, Redacted.Redacted<string>>,
   fixed: Readonly<Record<string, string>> = {},
+  defaults: Readonly<Record<string, string>> = {},
 ): Result.Result<Record<string, EnvValue>, string> => {
   const env: Record<string, EnvValue> = {};
   let total = 0;
@@ -208,6 +200,11 @@ export const openEnv = (
     total += value.length;
     env[key] = value;
   }
+  for (const [key, value] of Object.entries(defaults)) {
+    if (Object.hasOwn(env, key)) continue;
+    total += value.length;
+    env[key] = value;
+  }
   return total > Environment.MAX_SERVER_ENV_CHARS
     ? Result.fail(
         `The variables and fixed values are more than ${Environment.MAX_SERVER_ENV_CHARS} characters together once their secrets are opened.`,
@@ -219,8 +216,9 @@ export const requireEnv = (
   variables: ReadonlyArray<Environment.Entry>,
   secrets: ReadonlyMap<Ids.SecretVersionId, Redacted.Redacted<string>>,
   fixed: Readonly<Record<string, string>> = {},
+  defaults: Readonly<Record<string, string>> = {},
 ) =>
-  Effect.mapError(Effect.fromResult(openEnv(variables, secrets, fixed)), (reason) =>
+  Effect.mapError(Effect.fromResult(openEnv(variables, secrets, fixed, defaults)), (reason) =>
     notStartable(`The variables do not fit: ${reason}`),
   );
 

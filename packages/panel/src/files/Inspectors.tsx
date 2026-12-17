@@ -3,8 +3,9 @@ import { useRef, useState, type ReactNode } from "react";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { usePinned } from "../api/seen.ts";
-import { useDeleteKeyPatch } from "../api/storage.ts";
+import { useDeleteKeyPatch, usePreviewManagedFile } from "../api/storage.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { Button } from "../ui/Button.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -12,6 +13,7 @@ import { DataSize } from "../ui/DataSize.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
@@ -24,9 +26,11 @@ import { EditFile, RemoveFile } from "./ManagedFiles.tsx";
 type Inspecting = "edit" | "remove" | null;
 
 function ManagedFacts({
+  children,
   file,
   volume,
 }: {
+  readonly children: ReactNode;
   readonly file: Schemas["ManagedFile"];
   readonly volume: Schemas["Volume"] | null | undefined;
 }) {
@@ -51,10 +55,11 @@ function ManagedFacts({
             className="w-64 px-3 py-2 text-xs"
           >
             {volume === null ? (
-              "Alloco mounts this file read-only each time the server starts."
+              "Alloco fills in this file's variables and mounts it read-only before each start. Volume backups never include it."
             ) : (
               <>
-                Alloco writes this file before each start.{" "}
+                Alloco fills in this file's variables and overwrites the whole file before each
+                start. Changes made on disk are lost.{" "}
                 {volume === undefined
                   ? null
                   : volume.includeManagedFiles
@@ -64,11 +69,7 @@ function ManagedFacts({
             )}
           </PopoverContent>
         </Popover>
-        {file.templated ? (
-          <Badge tone="info" className="@max-xs:text-2xs">
-            Templated
-          </Badge>
-        ) : null}
+        {children}
         {file.executable ? (
           <Badge tone="outline" className="@max-xs:text-2xs">
             Executable
@@ -88,31 +89,68 @@ function ManagedFacts({
 }
 
 function ManagedContent({
+  unit,
+  volume,
   file,
   view,
 }: {
   readonly file: Schemas["ManagedFile"];
   readonly view: CodeView;
+  readonly unit: string;
+  readonly volume: Schemas["Volume"] | null | undefined;
 }) {
-  if (file.large) {
-    return (
-      <p className="px-4 py-6 text-sm text-muted-foreground">
-        This file is too large to preview. Use Edit to replace its contents.
-      </p>
-    );
-  }
-  return <FileCode path={file.target} text={file.content} templated={file.templated} view={view} />;
+  const preview = usePreviewManagedFile(unit);
+  const output = preview.data;
+  return (
+    <>
+      <ManagedFacts file={file} volume={volume}>
+        {file.large ? null : (
+          <Button
+            size="toolbar"
+            variant="ghost"
+            className="text-xs"
+            loading={preview.isPending}
+            onClick={() => (output ? preview.reset() : preview.mutate(file.content))}
+          >
+            <Icon name={output ? "code" : "eye"} />
+            {output ? "Template" : "Preview"}
+          </Button>
+        )}
+      </ManagedFacts>
+      {output ? (
+        <p role="status" className="border-b px-3 py-2 text-xs text-muted-foreground">
+          Preview uses values from when you opened it.
+          {output.containsSecret ? " Secrets are hidden." : null}
+        </p>
+      ) : null}
+      <ProblemBanner error={preview.error} />
+      {file.large ? (
+        <p className="px-4 py-6 text-sm text-muted-foreground">
+          This file is too large to preview. Use Edit to replace its contents.
+        </p>
+      ) : (
+        <FileCode
+          path={file.target}
+          text={output?.content ?? file.content}
+          templated={!output}
+          view={view}
+        />
+      )}
+    </>
+  );
 }
 
 function InspectorDialog({
   unit,
   file,
+  volume,
   asking,
   onDeleted,
   onClose,
 }: {
   readonly unit: string;
   readonly file: Schemas["ManagedFile"];
+  readonly volume: Schemas["Volume"] | null | undefined;
   readonly asking: Inspecting;
   readonly onDeleted: () => void;
   readonly onClose: () => void;
@@ -121,7 +159,15 @@ function InspectorDialog({
     case "edit":
       return <EditFile unit={unit} file={file} onClose={onClose} />;
     case "remove":
-      return <RemoveFile unit={unit} file={file} onClose={onClose} onDeleted={onDeleted} />;
+      return (
+        <RemoveFile
+          unit={unit}
+          file={file}
+          volume={volume}
+          onClose={onClose}
+          onDeleted={onDeleted}
+        />
+      );
     case null:
       return null;
   }
@@ -153,7 +199,7 @@ export function ManagedInspector({
     ? [
         {
           key: "remove",
-          label: "Delete managed file…",
+          label: "Stop managing this file…",
           icon: "trash",
           group: "managed",
           danger: true,
@@ -191,18 +237,18 @@ export function ManagedInspector({
             gate={write}
             size="toolbar-icon"
             variant="ghost"
-            aria-label="Delete managed file"
+            aria-label="Stop managing this file"
             onClick={() => setAsking("remove")}
           >
             <Icon name="trash" />
           </GatedButton>
         )}
       </FileHeader>
-      <ManagedFacts file={file} volume={volume} />
-      <ManagedContent file={file} view={view} />
+      <ManagedContent key={file.revision} unit={unit} file={file} volume={volume} view={view} />
       <InspectorDialog
         unit={unit}
         file={file}
+        volume={volume}
         asking={asking}
         onClose={() => setAsking(null)}
         onDeleted={() => {

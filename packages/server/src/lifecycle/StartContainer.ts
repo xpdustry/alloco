@@ -4,19 +4,16 @@
  * container whenever it no longer matches the desired spec.
  */
 import type { Ids } from "@alloco/contract";
-import { variableOf, type Recipe } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Record from "effect/Record";
-import * as Result from "effect/Result";
 import { SqlClient } from "effect/sql";
-import * as Str from "effect/String";
 
 import { ipv6NetworkOf } from "#catalog/AddressPool.ts";
-import { primaryDomain } from "#catalog/Domains.ts";
+import * as Builtins from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { networkOf } from "#catalog/Projects.ts";
+import { optionalVariables, unsealedSecret } from "#catalog/RecipeRevisions.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
@@ -30,7 +27,6 @@ import { isPresent, VolumeLost } from "#engine/VolumePresence.ts";
 import { Host } from "#host/Host.ts";
 import { hasPublicIpv6 } from "#host/Results.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
-import * as Templates from "#storage/Templates.ts";
 import type { TemplateInputs } from "#storage/TemplateSources.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { Conflict } from "#store/Errors.ts";
@@ -42,71 +38,28 @@ import { NodeProbe } from "./NodeProbe.ts";
 import { recipeOfSpec } from "./RecipeRevisions.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
-/**
- * The variables `recipe` means to be left unset: neither required nor given a default or a
- * generated value. One that has a value by design stops the start when unset, as an undeclared
- * name does.
- */
-export const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySet<string> =>
-  new Set(
-    Arr.filterMap(Object.entries(recipe.variables), ([name, variable]) =>
-      !variable.required && variable.default === undefined && variable.generate === undefined
-        ? Result.succeed(name)
-        : Result.failVoid,
-    ),
-  );
-
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
   inputs: ContainerSpec.SpecInputs,
 ) {
-  const domain = yield* primaryDomain(inputs.unit.facts.unitId);
   const recipe = yield* recipeOfSpec(inputs.specId);
-  // Older units could inherit a plain project value for a recipe secret.
-  if (Option.isSome(recipe)) {
-    for (const { key, value } of inputs.variables) {
-      if (value.kind === "value" && variableOf(recipe.value, key)?.secret === true) {
-        return yield* Conflict.make({
-          code: "unit_not_startable",
-          detail: `Set ${key} as a secret before starting this server.`,
-        });
-      }
-    }
+  const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, inputs.variables));
+  if (Option.isSome(unsealed)) {
+    return yield* Conflict.make({
+      code: "unit_not_startable",
+      detail: `Set ${unsealed.value.key} as a secret before starting this server.`,
+    });
   }
-  const declared = Option.match(recipe, { onNone: () => [], onSome: (found) => found.ports });
-  const published = (port: (typeof declared)[number]) =>
-    Arr.findFirst(
-      inputs.ports,
-      (row) =>
-        row.container_port === port.containerPort &&
-        row.protocol === port.protocol &&
-        row.host_port !== null,
-    ).pipe(Option.flatMap((row) => Option.fromNullishOr(row.host_port)));
-  const ports = Record.fromEntries(
-    Arr.filterMap(declared, (port) =>
-      published(port).pipe(
-        Option.map((hostPort) => [Templates.portKey(port.name), hostPort] as const),
-        Result.fromOption(() => undefined),
-      ),
-    ),
-  );
-  const unpublished = Record.fromEntries(
-    Arr.filterMap(declared, (port) =>
-      Option.isSome(published(port))
-        ? Result.failVoid
-        : Result.succeed([
-            Templates.portKey(port.name),
-            `${port.name} (${port.containerPort}/${port.protocol})`,
-          ] as const),
-    ),
-  );
+  const { unit } = inputs;
   const templates: TemplateInputs = {
     builtins: {
-      server: inputs.unit.name,
-      project: inputs.unit.projectName,
-      domain,
-      url: domain === null || Str.startsWith("*.")(domain) ? null : `https://${domain}`,
-      ports,
-      unpublished,
+      organisation: unit.organisationName,
+      project: unit.projectName,
+      server: unit.name,
+      domain: yield* Builtins.primaryClaim(unit.facts.unitId),
+      ports: Option.match(recipe, {
+        onNone: () => [],
+        onSome: (found) => Builtins.namedPorts(found.ports, inputs.ports),
+      }),
     },
     environment: inputs.environment,
     optional: Option.match(recipe, {
@@ -243,8 +196,13 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
     ipv6: boolean,
   ) {
     const opened = yield* decryptAll(inputs);
-    const env = yield* ContainerSpec.requireEnv(inputs.variables, opened, inputs.spec.env);
     const templates = yield* readDb.read(templateInputs(inputs));
+    const env = yield* ContainerSpec.requireEnv(
+      inputs.variables,
+      opened,
+      inputs.spec.env,
+      Builtins.valuesOf(templates.builtins),
+    );
     const materialized = yield* managed.materialize(unitId, templates, {
       uid: inputs.spec.user.uid,
       gid: inputs.spec.user.gid,

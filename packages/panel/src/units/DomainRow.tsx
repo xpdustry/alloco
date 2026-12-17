@@ -35,14 +35,15 @@ interface RowProps {
   readonly ports: ReadonlyArray<Port> | undefined;
   readonly write: Capability;
   readonly editable: boolean;
-  /** Whether the server has a choice of primary domain: more than one HTTP domain. */
+  /** Whether the server has a choice of primary domain: more than one domain. */
   readonly choosable: boolean;
+  readonly losesUrl?: boolean;
   readonly onEdit: () => void;
   readonly onReleased: () => void;
 }
 
 const PRIMARY_HINT =
-  "Templates use this hostname for ALLOCO_DOMAIN on the next start. Only an exact hostname provides ALLOCO_URL.";
+  "On the next start, ALLOCO_DOMAIN uses this hostname. Only an exact HTTP domain provides ALLOCO_URL.";
 
 /** The primary domain's mark, said only where there is a choice. */
 function PrimaryBadge() {
@@ -60,16 +61,35 @@ function PrimaryBadge() {
   );
 }
 
-function DomainActions({ unit, domain, write, editable, choosable, onEdit, onReleased }: RowProps) {
+function DomainActions({
+  unit,
+  domain,
+  write,
+  editable,
+  choosable,
+  losesUrl,
+  onEdit,
+  onReleased,
+}: RowProps) {
   const [confirm, setConfirm] = useState(false);
   const release = useReleaseDomain(unit.id);
   const update = useUpdateDomain(unit.id, "primary");
   const gate = { disabled: !write.allowed || update.isPending, reason: write.reason };
   const entries: Array<MenuEntry> = [];
-  if (choosable && domain.kind === "http" && !domain.primary && !domain.hostname.startsWith("*."))
+  if (choosable && !domain.primary && !domain.hostname.startsWith("*."))
     entries.push({
       key: "primary",
-      label: "Make primary",
+      label: losesUrl ? (
+        <>
+          Make primary
+          <span className="block max-w-56 text-xs font-normal whitespace-normal text-muted-foreground">
+            This removes the built-in ALLOCO_URL. Managed files that need it can block the next
+            start.
+          </span>
+        </>
+      ) : (
+        "Make primary"
+      ),
       icon: "star",
       onSelect: () => update.mutate({ domainId: domain.id, update: { primary: true } }),
       ...gate,
@@ -245,7 +265,7 @@ export function DomainRow(props: RowProps) {
               }
               className="min-w-0"
             />
-            {choosable && domain.kind === "http" && domain.primary ? <PrimaryBadge /> : null}
+            {choosable && domain.primary ? <PrimaryBadge /> : null}
           </div>
         </Td>
         <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:flex-1">

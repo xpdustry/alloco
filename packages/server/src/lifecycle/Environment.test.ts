@@ -174,7 +174,6 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/Environment", (it) 
             Arr.map(KEYS, (key) => `${key}={{${key}}}\n`),
             "",
           ),
-          templated: true,
         });
 
         assert.strictEqual((yield* start(unit))._tag, "started");

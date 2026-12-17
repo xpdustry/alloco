@@ -361,7 +361,7 @@
               },
               "additionalProperties": false,
               "title": "Environment",
-              "description": "Fixed environment values, such as HOME, override variables of the same name. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it."
+              "description": "At startup, the container receives ALLOCO_ORG, ALLOCO_PROJECT, ALLOCO_SERVER, ALLOCO_DOMAIN and ALLOCO_URL when available, and ALLOCO_PORT_<NAME> for each published recipe port. Variables override these defaults. Fixed environment values such as HOME override both. Use variables for settings people can change. Keep secrets out of the YAML because anyone allowed to use the recipe can read it."
             }
           },
           "required": [
@@ -424,10 +424,20 @@
                 "title": "Protocol",
                 "default": "tcp"
               },
+              "exposure": {
+                "type": "string",
+                "enum": [
+                  "private",
+                  "http",
+                  "public"
+                ],
+                "title": "Default exposure",
+                "description": "New Server suggests a public port for games and keeps apps private unless set here. HTTP requires TCP. Pick the host port when creating the server."
+              },
               "http": {
                 "type": "boolean",
                 "title": "HTTP",
-                "description": "The port speaks HTTP, so a domain can route to it.",
+                "description": "Legacy HTTP routing flag. Use exposure: http for new recipes.",
                 "default": false
               }
             },
@@ -610,11 +620,6 @@
               "executable": {
                 "type": "boolean",
                 "title": "Executable"
-              },
-              "templated": {
-                "type": "boolean",
-                "title": "Templated",
-                "description": "Replace {{NAME}} with the server's variable NAME when the file is written. Unset optional variables render as empty strings if the recipe supplies no default or generator. Other missing values prevent the server from starting."
               }
             },
             "required": [
@@ -623,7 +628,7 @@
             ],
             "additionalProperties": false,
             "title": "Managed file",
-            "description": "Alloco replaces this file before each start. Outside a volume, Alloco mounts it read-only and requires memory-backed storage if the file contains a secret."
+            "description": "Alloco replaces this file before each start, filling {{NAME}} from variables and built-ins. Write \\{{ for literal {{. Unset optional variables without a default or generator render empty. Other missing values prevent startup. Outside a volume, Alloco mounts it read-only and requires memory-backed storage if the file contains a secret."
           },
           "title": "Managed files"
         },

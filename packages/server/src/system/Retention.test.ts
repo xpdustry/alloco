@@ -620,6 +620,8 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "project",
             "recipe",
             "recipe_revision",
+            // At most one per revision, written only by the migration that rewrote it.
+            "recipe_revision_rewrite",
             "unit",
             "unit_dependency",
             "unit_port",

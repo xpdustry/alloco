@@ -874,6 +874,155 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   ]);
 });
 
+test("previews an unsaved managed file and saves only its template @mobile", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const files = `/v1/units/${node.paper}/managed-files`;
+  const target = "/data/welcome.properties";
+  const read = async () =>
+    (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
+      (file) => file.target === target,
+    );
+  await node.write(target, "previous");
+  try {
+    await page.goto(node.paperPath + "/files");
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByRole("menuitem", { name: /New managed file/u }).click();
+    const dialog = page.getByRole("dialog", { name: /managed file/u });
+    await dialog.getByLabel("File path").fill(target);
+    const editor = dialog.getByRole("textbox", { name: "Contents" });
+    const preview = dialog.getByRole("button", { name: "Preview", exact: true });
+    const rendered = dialog.getByRole("textbox", { name: "Preview" });
+    const draft = String.raw`server={{ALLOCO_SERVER}}
+org={{ALLOCO_ORG}}
+motd={{MOTD}}
+literal=\{{NAME}}`;
+    await editor.focus();
+    await page.keyboard.insertText(draft);
+    await preview.click();
+    await expect(rendered).toHaveAttribute("aria-readonly", "true");
+    await expect(rendered.locator(".cm-line")).toHaveText([
+      "server=paper",
+      `org=${node.orgName}`,
+      "motd=Welcome to the fake node",
+      "literal={{NAME}}",
+    ]);
+    expect(await read()).toBeUndefined();
+    await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+    await editor.press("ControlOrMeta+z");
+    await expect(editor).toHaveText("");
+    await page.keyboard.insertText(draft);
+    await preview.click();
+    await expect(rendered).toBeVisible();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(await read()).toMatchObject({ content: draft });
+    await page.getByRole("button", { name: "welcome.properties", exact: true }).click();
+    const inspector = page.getByRole("region", { name: target });
+    await inspector.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(inspector.getByRole("textbox")).toContainText("server=paper");
+    await inspector.getByRole("button", { name: "Template", exact: true }).click();
+    await expect(inspector.getByRole("textbox")).toContainText("{{ALLOCO_SERVER}}");
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("\nextra={{UNKNOWN}}");
+    refusals.push({ method: "POST", path: files + "/preview", status: 422 });
+    await preview.click();
+    await expect(dialog.getByRole("alert")).toContainText("UNKNOWN");
+    await expect(editor).toBeVisible();
+    await editor.press("ControlOrMeta+z");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await preview.click();
+    await expect(rendered).toContainText("server=paper");
+  } finally {
+    await page.goto("about:blank");
+    const file = await read();
+    if (file) await node.call("DELETE", `${files}/${file.id}?revision=${file.revision}`);
+    await node.remove(target);
+  }
+});
+
+test("inserts built-in and custom variables at the managed file selection @mobile", async ({
+  page,
+  node,
+}) => {
+  await page.goto(node.paperPath + "/variables");
+  await expect(page.getByRole("heading", { name: /Built-in variables/u })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Copy ALLOCO_ORG value" })).toHaveText(
+    node.orgName,
+  );
+  await page.goto(node.paperPath + "/files");
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: /New managed file/u }).click();
+  const dialog = page.getByRole("dialog", { name: /managed file/u });
+  await dialog.getByLabel("File path").fill("/data/banner.txt");
+  const editor = dialog.getByRole("textbox", { name: "Contents" });
+  await editor.focus();
+  await page.keyboard.insertText("Welcome to ORG!");
+  await editor.press("ArrowLeft");
+  for (let i = 0; i < 3; i++) await editor.press("Shift+ArrowLeft");
+  await dialog.getByRole("button", { name: "Variables", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Insert variable" });
+  await expect(picker.getByRole("option", { name: /ALLOCO_ORG/u })).toBeVisible();
+  await expect(picker.getByRole("option", { name: /ALLOCO_DOMAIN/u })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await picker.getByPlaceholder("Search variables…").fill("org");
+  await picker.getByRole("option", { name: /ALLOCO_ORG/u }).click();
+  await expect(editor).toHaveText("Welcome to {{ALLOCO_ORG}}!");
+  await expect(editor).toBeFocused();
+  await editor.press("ControlOrMeta+z");
+  await expect(editor).toHaveText("Welcome to ORG!");
+  await editor.press("ControlOrMeta+End");
+  await dialog.getByRole("button", { name: "Variables", exact: true }).click();
+  await picker.getByPlaceholder("Search variables…").fill("MOTD");
+  await expect(picker.getByRole("option", { name: /MOTD/u })).toBeVisible();
+  await picker.getByPlaceholder("Search variables…").press("Enter");
+  await expect(editor).toHaveText("Welcome to ORG!{{MOTD}}");
+});
+
+test("shows shell variable hints for an extensionless startup script @mobile", async ({
+  page,
+  node,
+}) => {
+  const target = "/data/run-server";
+  const files = `/v1/units/${node.paper}/managed-files`;
+  await node.write(target, "#!/bin/sh");
+  try {
+    await page.goto(`${node.paperPath}/files`);
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByRole("menuitem", { name: /New managed file/u }).click();
+    const dialog = page.getByRole("dialog", { name: /managed file/u });
+    await dialog.getByLabel("File path").fill(target);
+    const hint = dialog.getByText(/Shell scripts can also use/u);
+    await expect(hint).toHaveCount(0);
+    await dialog.getByRole("textbox", { name: "Contents" }).focus();
+    await page.keyboard.insertText(
+      "#!/usr/bin/env bash\nexec ./server --port={{ALLOCO_PORT_RELIABLE}}",
+    );
+    await expect(hint).toBeVisible();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByRole("button", { name: "run-server", exact: true }).click();
+    if (isCompactViewport(page)) {
+      await page.getByRole("button", { name: "More file actions" }).click();
+      await page.getByRole("menuitem", { name: /Stop managing this file/u }).click();
+    } else {
+      await page.getByRole("button", { name: "Stop managing this file" }).click();
+    }
+    const confirmation = page.getByRole("alertdialog", { name: "Stop managing this file?" });
+    await expect(confirmation).toContainText("use $NAME instead of {{NAME}}");
+  } finally {
+    const file = (
+      await node.call<components["schemas"]["ManagedFileList"]>("GET", files)
+    ).files.find((item) => item.target === target);
+    if (file) await node.call("DELETE", `${files}/${file.id}?revision=${file.revision}`);
+    await node.remove(target);
+  }
+});
+
 test("highlights managed YAML in the read-only preview and the editor", async ({ page, node }) => {
   const files = `/v1/units/${node.paper}/managed-files`;
   const target = "/data/application.yaml";
@@ -881,10 +1030,11 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     "server:",
     '  name: "{{SERVER_NAME}}"',
     '  url: "https://{{ HOST }}{{PATH}}"',
-    '  literal: "{{{{LITERAL}}"',
+    String.raw`  literal: '\{{LITERAL}}'`,
+    String.raw`  path: 'C:\\{{FOLDER}}'`,
     "  port: 8080 # HTTP",
   ].join("\n");
-  const variables = ["{{SERVER_NAME}}", "{{ HOST }}", "{{PATH}}"];
+  const variables = ["{{SERVER_NAME}}", "{{ HOST }}", "{{PATH}}", "{{FOLDER}}"];
   const read = async () =>
     (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
       (file) => file.target === target,
@@ -914,10 +1064,7 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     await discard.getByRole("button", { name: "Keep editing" }).click();
     await expect(discard).toBeHidden();
     await expect(editor).toContainText("SERVER_NAME");
-    const templated = dialog.getByRole("checkbox", { name: "Templated" });
     const highlights = editor.locator(".cm-templateVariable");
-    await expect(highlights).toHaveCount(0);
-    await templated.check();
     await expect(highlights).toHaveText(variables);
     const save = dialog.getByRole("button", { name: "Save", exact: true });
     await save.click();
@@ -941,25 +1088,22 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await expect(editor.getByText("server", { exact: true })).toBeVisible();
     await expect(highlights).toHaveText(variables);
-    await templated.uncheck();
-    await expect(highlights).toHaveCount(0);
-    await templated.check();
     await editor.press("ControlOrMeta+End");
     await page.keyboard.type(" port");
     await save.click();
     await expect(dialog).toBeHidden();
-    expect(await read()).toMatchObject({ content: `${content} port`, templated: true });
+    expect(await read()).toMatchObject({ content: `${content} port` });
     const reads: string[] = [];
     page.on("request", (req) => {
       if (pathOf(req.url()) === `/v1/units/${node.paper}/files/content`) reads.push(req.url());
     });
-    const remove = page.getByRole("button", { name: "Delete managed file" });
+    const remove = page.getByRole("button", { name: "Stop managing this file" });
     await remove.click();
-    const confirmation = page.getByRole("alertdialog", { name: "Delete managed file?" });
+    const confirmation = page.getByRole("alertdialog", { name: "Stop managing this file?" });
     await confirmation.getByRole("button", { name: "Cancel" }).click();
     await expect(preview).toBeVisible();
     await remove.click();
-    await confirmation.getByRole("button", { name: "Delete file" }).click();
+    await confirmation.getByRole("button", { name: "Stop managing" }).click();
     await expect(page.getByRole("button", { name: "Close file" })).toBeHidden();
     await expect(page).not.toHaveURL(/[?&]file=/u);
     expect(await read()).toBeUndefined();
@@ -1448,6 +1592,31 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
   }
 });
 
+test("keeps recipe port exposure when reopening and disables HTTP for UDP @mobile", async ({
+  page,
+}) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.goto("/recipes");
+  await button("New recipe").click();
+  await button("Add port").click();
+  await page.getByRole("textbox", { name: "Number" }).fill("7777");
+  const dialog = page.getByRole("dialog");
+  const choice = (name: string) => dialog.getByText(name, { exact: true });
+  await expect(choice("Public port")).toHaveAttribute("aria-pressed", "true");
+  await choice("Private").click();
+  await expect(choice("Private")).toHaveAttribute("aria-pressed", "true");
+  await choice("Domain (HTTP)").click();
+  await expect(choice("Domain (HTTP)")).toHaveAttribute("aria-pressed", "true");
+  await dialog.locator('[data-slot="select-trigger"]').click();
+  await page.getByRole("option", { name: "UDP" }).click();
+  await expect(choice("Private")).toHaveAttribute("aria-pressed", "true");
+  await expect(choice("Domain (HTTP)")).toBeDisabled();
+  await choice("Public port").click();
+  await button("Done").click();
+  await page.getByRole("button", { name: /^Port game/u }).click();
+  await expect(choice("Public port")).toHaveAttribute("aria-pressed", "true");
+});
+
 test("imports a recipe, inspects its defaults, and deploys a saved revision", async ({
   page,
   node,
@@ -1921,6 +2090,64 @@ test("claims a domain whose DNS records alloco keeps at Cloudflare @phone", asyn
     for (const domain of claimed.domains.filter((each) => each.hostname === hostname)) {
       await node.call("DELETE", `/v1/units/${node.map}/domains/${domain.id}`);
     }
+    await dropIntegration(node, integration.id);
+  }
+});
+
+test("makes a direct game domain primary alongside an HTTP domain @mobile", async ({
+  page,
+  node,
+}) => {
+  const { units } = await node.call<components["schemas"]["UnitList"]>(
+    "GET",
+    `/v1/projects/${node.project}/units`,
+  );
+  const game = units.find((unit) => unit.name === "lobby");
+  if (!game) throw new Error("Missing lobby");
+  const unit = `/v1/units/${game.id}`;
+  const base = `${node.orgPath}/servers/${game.id}`;
+  const { ports } = await node.call<components["schemas"]["PortList"]>("GET", `${unit}/ports`);
+  const udp = ports.find((port) => port.protocol === "udp");
+  if (!udp) throw new Error("Missing UDP port");
+  const zone = "game.example.org";
+  const integration = await cloudflareFor(node, zone);
+  const hostname = `play.${zone}`;
+  try {
+    const web = await node.call<{ id: string }>("POST", `${unit}/ports`, {
+      containerPort: 8182,
+      protocol: "tcp",
+      http: true,
+    });
+    try {
+      await node.call("POST", `${unit}/domains`, { portId: web.id, hostname: "map.example.org" });
+      await node.call("POST", `${unit}/domains`, {
+        portId: udp.id,
+        hostname,
+        dnsIntegrationId: integration.id,
+      });
+      await page.goto(`${base}/network`);
+      await page.getByRole("button", { name: `Actions for ${hostname}` }).click();
+      await expect(page.getByText(/Managed files that need it/u)).toBeVisible();
+      await page.getByRole("menuitem", { name: "Make primary" }).click();
+      await expect(
+        page.getByRole("row").filter({ hasText: hostname }).getByText("Primary", { exact: true }),
+      ).toBeVisible();
+      await page.goto(`${base}/variables`);
+      await expect(page.getByRole("button", { name: "Copy ALLOCO_DOMAIN value" })).toHaveText(
+        hostname,
+      );
+      await expect(page.getByText(/The primary domain connects directly/u)).toBeVisible();
+    } finally {
+      await page.goto("about:blank");
+      const { domains } = await node.call<components["schemas"]["DomainList"]>(
+        "GET",
+        `${unit}/domains`,
+      );
+      for (const domain of domains.filter((each) => each.hostname === hostname))
+        await node.call("DELETE", `${unit}/domains/${domain.id}`);
+      await node.call("DELETE", `${unit}/ports/${web.id}`);
+    }
+  } finally {
     await dropIntegration(node, integration.id);
   }
 });

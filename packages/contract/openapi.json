@@ -11202,7 +11202,7 @@
         ],
         "responses": {
           "201": {
-            "description": "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+            "description": "Alloco rewrites the entire file before each start, replacing {{NAME}} with variables and built-ins. Write \\{{ for literal {{. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
             "content": {
               "application/json": {
                 "schema": {
@@ -11301,6 +11301,131 @@
         }
       }
     },
+    "/v1/units/{unitId}/managed-files/preview": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "storage.previewManagedFile",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedFilePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedFilePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/units/{unitId}/managed-files/{fileId}": {
       "patch": {
         "tags": [
@@ -11335,7 +11460,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
+            "description": "Alloco rewrites the entire file before each start, replacing {{NAME}} with variables and built-ins. Write \\{{ for literal {{. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret.",
             "content": {
               "application/json": {
                 "schema": {
@@ -29011,6 +29136,10 @@
           "dns": {
             "$ref": "#/components/schemas/DnsProvisioning"
           },
+          "primary": {
+            "type": "boolean",
+            "description": "Whether this is the unit's primary domain, its `ALLOCO_DOMAIN`: the one selected, else the earliest `http` domain, else the earliest `direct` one. Only an exact `http` hostname supplies `ALLOCO_URL`."
+          },
           "createdAt": {
             "type": "string"
           },
@@ -29026,6 +29155,7 @@
           "kind",
           "dnsIntegrationId",
           "dns",
+          "primary",
           "createdAt",
           "updatedAt"
         ],
@@ -29134,7 +29264,7 @@
           },
           "primary": {
             "type": "boolean",
-            "description": "The selected HTTP domain, or the earliest one if none is selected. Templates use it for `ALLOCO_DOMAIN`. Only an exact hostname supplies `ALLOCO_URL`."
+            "description": "Whether this is the unit's primary domain, its `ALLOCO_DOMAIN`: the one selected, else the earliest `http` domain, else the earliest `direct` one. Only an exact `http` hostname supplies `ALLOCO_URL`."
           },
           "redirect": {
             "anyOf": [
@@ -29212,7 +29342,7 @@
           "updatedAt"
         ],
         "additionalProperties": false,
-        "description": "An HTTPS hostname routed by the gateway to one of a unit's HTTP ports. Exactly one of a unit's `http` domains is `primary`. `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages the `A`/`AAAA` records (optionally `proxied` through Cloudflare's edge) and verification `TXT` record at Cloudflare; `dns` reports their status (`null` when disabled)."
+        "description": "An HTTPS hostname routed by the gateway to one of a unit's HTTP ports. One of a unit's domains, of either kind, is `primary`. `routeRevision` increments when gateway routing changes. When `provisionDns` is enabled, alloco manages the `A`/`AAAA` records (optionally `proxied` through Cloudflare's edge) and verification `TXT` record at Cloudflare; `dns` reports their status (`null` when disabled)."
       },
       "DomainLastCheck": {
         "type": "object",
@@ -29740,11 +29870,11 @@
             "enum": [
               true
             ],
-            "description": "Makes this non-wildcard `http` domain the unit's primary domain, its `ALLOCO_DOMAIN` and `ALLOCO_URL`, which the unit reads on its next start. To change it, make another domain primary."
+            "description": "Makes this non-wildcard domain the unit's primary domain, its `ALLOCO_DOMAIN` and, on an `http` domain, `ALLOCO_URL`, which the unit reads on its next start. Routing and DNS records stay as they are. To change it, make another domain primary."
           }
         },
         "additionalProperties": false,
-        "description": "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, `routes` replaces every path route, and `primary: true` makes it the unit's primary domain. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname is allowed (`null`, `originLock`, `proxied`, `redirect`, `routes`, `primary`, and `provisionDns: false` are rejected)."
+        "description": "Updates domain settings; what is left out stays. On an `http` domain, disabling `provisionDns` deletes only the DNS records alloco created, `redirect: null` turns a redirect back into proxying, `routes` replaces every path route. A redirect and path routes exclude each other: set one while clearing the other. On a `direct` domain, only switching to another Cloudflare `dnsIntegrationId` whose zone contains the hostname and `primary` are allowed (`dnsIntegrationId: null`, `originLock`, `proxied`, `redirect`, `routes`, and `provisionDns: false` are rejected). `primary: true` makes a domain of either kind the unit's primary domain."
       },
       "DomainPathRoute": {
         "type": "object",
@@ -31914,9 +32044,6 @@
           "executable": {
             "type": "boolean"
           },
-          "templated": {
-            "type": "boolean"
-          },
           "content": {
             "type": "string"
           },
@@ -31940,7 +32067,6 @@
           "unitId",
           "target",
           "executable",
-          "templated",
           "content",
           "bytes",
           "large",
@@ -31948,7 +32074,7 @@
           "createdAt"
         ],
         "additionalProperties": false,
-        "description": "Alloco writes this file before each start. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template or literal text, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret."
+        "description": "Alloco rewrites the entire file before each start, replacing {{NAME}} with variables and built-ins. Write \\{{ for literal {{. Targets inside a volume persist there. Other targets are mounted read-only and require memory-backed storage when they contain secrets. `content` is the template, never a rendering: secrets stay out of it. An executable file is `0755`, `0500` when it renders a secret; any other is `0644`, `0400` with a secret."
       },
       "ManagedFileUpdate": {
         "type": "object",
@@ -31957,9 +32083,6 @@
             "type": "string"
           },
           "executable": {
-            "type": "boolean"
-          },
-          "templated": {
             "type": "boolean"
           },
           "revision": {
@@ -31971,6 +32094,37 @@
         ],
         "additionalProperties": false,
         "description": "`revision` is the one the change was based on: refused (`managed_file_conflict`) once the file is at another."
+      },
+      "ManagedFilePreview": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "containsSecret": {
+            "type": "boolean",
+            "description": "Whether the draft uses a secret variable, whose value is masked in `content`."
+          }
+        },
+        "required": [
+          "content",
+          "containsSecret"
+        ],
+        "additionalProperties": false,
+        "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines."
+      },
+      "ManagedFilePreviewRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false,
+        "description": "A draft template, saved or not."
       },
       "ManagedFileCreate": {
         "type": "object",
@@ -31985,9 +32139,6 @@
             "type": "string"
           },
           "executable": {
-            "type": "boolean"
-          },
-          "templated": {
             "type": "boolean"
           }
         },
@@ -33052,6 +33203,13 @@
             "items": {
               "$ref": "#/components/schemas/Variable"
             }
+          },
+          "builtins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BuiltinVariable"
+            },
+            "description": "Built-in variables. Present for a server's variables, not for a project's."
           }
         },
         "required": [
@@ -33059,6 +33217,45 @@
           "variables"
         ],
         "additionalProperties": false
+      },
+      "BuiltinVariable": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What alloco supplies on the next start, or `null` when it has nothing to supply. A variable or fixed value with the same key does not change it."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Why `value` is `null`. Present only then."
+          },
+          "overridden": {
+            "type": "boolean",
+            "description": "Whether a project or server variable with the same key replaces it in the environment and file templates."
+          },
+          "fixed": {
+            "type": "boolean",
+            "description": "Whether the recipe's `runtime.env` sets the same key. The fixed value wins in the environment, even over variables. File templates ignore it."
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "overridden",
+          "fixed"
+        ],
+        "additionalProperties": false,
+        "description": "An `ALLOCO_*` value alloco supplies to a server's environment and `{{NAME}}` file templates. An `ALLOCO_PORT_<NAME>` is listed for every port the recipe declares, private ones included."
       },
       "UnitPort": {
         "type": "object",

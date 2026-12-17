@@ -347,6 +347,36 @@ describe("cli/api domain diagnostics", () => {
     }),
   );
 
+  it.effect("makes a direct domain primary, and marks it in a list", () =>
+    Effect.gen(function* () {
+      const direct = {
+        id: DOMAIN,
+        unitId: UNIT,
+        portId: PORT,
+        hostname: "mc.example.com",
+        kind: "direct",
+        dnsIntegrationId: "int_01m83gn9e8ef7bz15dxksj99sw",
+        dns: { state: "synced", detail: null },
+        primary: true,
+        createdAt: AT,
+        updatedAt: AT,
+      };
+      const fake = node(({ path }) =>
+        path === `/v1/resources/${DOMAIN}/parent`
+          ? { status: 200, json: PARENT }
+          : path === DOMAIN_PATH
+            ? { status: 200, json: direct }
+            : { status: 200, json: { cursor: CURSOR, domains: [direct] } },
+      );
+      const ran = yield* alloco(["domain", "update", DOMAIN, "--primary"], fake);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(writesOf(fake), [["PATCH", DOMAIN_PATH, { primary: true }]]);
+      assert.strictEqual(ran.out[0], "mc.example.com (direct, primary)");
+      const listed = yield* alloco(["domain", "list", "--unit", UNIT], fake);
+      assert.include(listed.out[1] ?? "", "direct (primary)");
+    }),
+  );
+
   it.effect("verifies a claim by its ID alone and prints it", () =>
     Effect.gen(function* () {
       const fake = server();

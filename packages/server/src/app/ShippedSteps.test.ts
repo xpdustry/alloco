@@ -13,7 +13,7 @@ import { assert, describe, it } from "@effect/vitest";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 
-import * as StartContainer from "#lifecycle/StartContainer.ts";
+import { optionalVariables } from "#catalog/RecipeRevisions.ts";
 import * as Parser from "#recipe-format/Parser.ts";
 import * as Templates from "#storage/Templates.ts";
 
@@ -218,7 +218,7 @@ describe("shipped install steps", () => {
       RecipeFormat.volumeOf(recipe.volumes, config?.target ?? ""),
       "outside the volume: kept in memory, never on a disk or in a backup",
     );
-    const optional = StartContainer.optionalVariables(recipe);
+    const optional = optionalVariables(recipe);
     assert.deepStrictEqual([...optional], ["JOIN_PASSWORD"], "only the password may be left unset");
 
     /** The config as the node renders it for a server with `values`. */
@@ -233,7 +233,13 @@ describe("shipped install steps", () => {
           ]),
         ),
         project: new Map(),
-        builtins: { server: "world", project: "games", domain: null, url: null, ports: {} },
+        builtins: {
+          organisation: "acme",
+          project: "games",
+          server: "world",
+          domain: null,
+          ports: [],
+        },
         optional,
       });
     const defaults = { WORLD_SIZE: "2", DIFFICULTY: "0", MAX_PLAYERS: "8" };

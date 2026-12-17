@@ -264,7 +264,7 @@ describe("a recipe's YAML", () => {
     ]);
     expect(facts.volumes).toEqual([{ name: "data", target: "/data", sizeGiB: 10 }]);
     expect(facts.ports).toEqual([
-      { name: "game", containerPort: 25565, protocol: "tcp", http: false },
+      { name: "game", containerPort: 25565, protocol: "tcp", exposure: "public" },
     ]);
     expect(facts.limits).toEqual({ cpuMillis: 2000, memoryMiB: 4096, pidsLimit: null });
     expect(facts.installs).toBe(true);
@@ -389,6 +389,51 @@ variables:
     expect(stepProblem("basics", { ...draft, values }, context)).toBe(
       "ACCEPT_EULA must be true or false.",
     );
+  });
+
+  it("keeps UDP private beside legacy HTTP unless explicitly published", () => {
+    const room = { ranges: [{ fromPort: 32000, toPort: 32010 }], claims: [] };
+    const paired = (extra: string) =>
+      recipeFactsOf(`ports:
+  - {name: voice, containerPort: 8000, protocol: udp${extra}}
+  - {name: web, containerPort: 8000, http: true}
+`);
+    const draft = withRecipe(EMPTY, "rrv_1", paired(""), room);
+    expect(draft.ports).toEqual([
+      { container: "8000", protocol: "udp", exposure: "private", host: "" },
+      { container: "8000", protocol: "tcp", exposure: "http", host: "" },
+    ]);
+    expect(withRecipe(EMPTY, "rrv_1", paired(", exposure: public"), room).ports[0]).toMatchObject({
+      protocol: "udp",
+      exposure: "public",
+      host: "32000",
+    });
+  });
+
+  it("keeps explicit exposures separate on one number and assigns only public ports", () => {
+    const room = { ranges: [{ fromPort: 32000, toPort: 32010 }], claims: [] };
+    const facts = recipeFactsOf(`kind: app
+ports:
+  - {name: web, containerPort: 4000, exposure: http}
+  - {name: audio, containerPort: 4000, protocol: udp, exposure: public}
+  - {name: admin, containerPort: 9000, exposure: private}
+`);
+    const draft = withRecipe({ ...EMPTY, name: "media" }, "rrv_1", facts, room);
+    expect(createOf(draft, { ...room, recipeKind: "app" })).toMatchObject({
+      ports: [
+        { containerPort: 4000, protocol: "tcp", http: true },
+        { containerPort: 4000, protocol: "udp", hostPort: 32000 },
+        { containerPort: 9000, protocol: "tcp" },
+      ],
+    });
+    expect(
+      withRecipe(
+        EMPTY,
+        "rrv_1",
+        recipeFactsOf("ports: [{name: admin, containerPort: 9000, exposure: private}]"),
+        room,
+      ).ports,
+    ).toEqual([{ container: "9000", protocol: "tcp", exposure: "private", host: "" }]);
   });
 
   it("publishes each port on the next free public port, both protocols on one", () => {

@@ -79,6 +79,12 @@ export class StorageGroup extends HttpApiGroup.make("storage")
       success: created(Runtime.ManagedFile),
       error: Refusals,
     }),
+    HttpApiEndpoint.post("previewManagedFile", "/units/:unitId/managed-files/preview", {
+      params: UnitParams,
+      payload: Runtime.ManagedFilePreviewRequest,
+      success: Runtime.ManagedFilePreview,
+      error: Refusals,
+    }),
     HttpApiEndpoint.patch("updateManagedFile", "/units/:unitId/managed-files/:fileId", {
       params: { ...UnitParams, fileId: Ids.ManagedFileId },
       payload: Runtime.ManagedFileUpdate,

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
 import { json, press, setMobile, typed, until } from "../test/dom.ts";
+import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { draftOf, type Draft } from "./draft.ts";
 import { RecipeEditorView, type Saving } from "./Editor.tsx";
 import { useRecipeEditor, type Seed } from "./model.ts";
@@ -529,6 +530,24 @@ variables:
     expect(shown()).toContain("  - name: first\n");
   });
 
+  it("edits legacy HTTP ports with the network exposure choices", async () => {
+    const text = "slug: s\nname: n\nports: [{ name: web, containerPort: 8080, http: true }]\n";
+    await mount(text, text);
+    await press(button(/^Port\s*web /u));
+    await until(() => expect(dialog()).not.toBeNull());
+    expect(button(/^Domain \(HTTP\)$/u)?.getAttribute("aria-pressed")).toBe("true");
+    for (const [label, exposure] of [
+      [/^Private$/u, "private"],
+      [/^Public port$/u, "public"],
+      [/^Domain \(HTTP\)$/u, "http"],
+    ] as const) {
+      await press(button(label));
+      expect(draftOf(shown()).root["ports"]).toEqual([
+        { name: "web", containerPort: 8080, exposure },
+      ]);
+    }
+  });
+
   it("closes a port's sheet when a newer saved revision moves the ports under it", async () => {
     const ports = (names: ReadonlyArray<string>) =>
       `slug: s\nname: n\nports:\n${names.map((name, index) => `  - { name: ${name}, containerPort: ${index + 1} }\n`).join("")}`;
@@ -576,7 +595,12 @@ managedFiles:
     await until(() => expect(dialog()).toBeNull());
     await press(button(/^File/u));
     await until(() => expect(dialog()).not.toBeNull());
-    expect(dialog()?.textContent).toContain("Fill in {{NAME}} variables before writing it");
+    expect(dialog()?.textContent).toContain(TEMPLATE_HINT);
+    expect(
+      [...(dialog()?.querySelectorAll('[role="checkbox"]') ?? [])].map(
+        (each) => each.closest("[data-path]")?.getAttribute("data-path") ?? null,
+      ),
+    ).toEqual(["managedFiles.0.executable"]);
   });
 
   it("takes out the option deleted", async () => {

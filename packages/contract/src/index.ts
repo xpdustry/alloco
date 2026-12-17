@@ -52,3 +52,5 @@ export * as Resources from "./Resources.ts";
 export * as Runtime from "./Runtime.ts";
 export * as System from "./System.ts";
 export { BUILDER_IMAGE, VERSION } from "./Version.ts";
+
+export * as TemplateSyntax from "./TemplateSyntax.ts";

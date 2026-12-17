@@ -36,7 +36,6 @@ volumes:
 managedFiles:
   - target: /data/start.sh
     executable: true
-    templated: true
     content: |
       #!/bin/sh
       exec /data/server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame \

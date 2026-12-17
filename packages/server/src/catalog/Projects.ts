@@ -22,6 +22,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 
 import * as AddressPool from "./AddressPool.ts";
+import * as Environment from "./Environment.ts";
 import { ProjectNetworks } from "./ProjectNetworks.ts";
 import { endScope } from "./Scopes.ts";
 
@@ -347,6 +348,8 @@ const make = Effect.gen(function* () {
                   at: now,
                 }),
               ];
+        const changes =
+          updated.name === current.name ? [] : yield* Environment.projectChanges(current.id, now);
         return {
           result: updated,
           events: [
@@ -357,6 +360,7 @@ const make = Effect.gen(function* () {
               kind: "project",
               now,
             }),
+            ...changes,
             ...filed,
           ],
         };

@@ -35,7 +35,13 @@ const { MiB, VOLUMES } = TestFiles;
 const SHARE = 2000;
 /** The second server of the group: its own uid and group, the share group added. */
 const OTHER = { uid: 2001, groups: [2001, SHARE] };
-const BUILTINS = { server: "lobby", project: "games", domain: null, url: null, ports: {} };
+const BUILTINS = {
+  organisation: "acme",
+  project: "games",
+  server: "lobby",
+  domain: null,
+  ports: [],
+};
 const encoder = new TextEncoder();
 
 interface Scene {

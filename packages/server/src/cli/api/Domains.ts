@@ -48,13 +48,25 @@ const verificationOf = (verification: Gateway.DomainVerification) => {
   return `${how} (${Arr.join(details, ", ")})`;
 };
 
+const kindOf = (domain: Gateway.Domain) =>
+  domain.primary ? `${domain.kind} (primary)` : domain.kind;
+
 const domainCells = (domain: Gateway.Domain) =>
   domain.kind === "direct"
-    ? [domain.id, domain.hostname, "direct", "-", "-", "-", recordsOf(domain.dns), domain.portId]
+    ? [
+        domain.id,
+        domain.hostname,
+        kindOf(domain),
+        "-",
+        "-",
+        "-",
+        recordsOf(domain.dns),
+        domain.portId,
+      ]
     : [
         domain.id,
         domain.hostname,
-        domain.primary ? "http (primary)" : "http",
+        kindOf(domain),
         domain.verification.verifiedAt === null ? "NO" : (domain.verification.method ?? "yes"),
         certificateOf(domain),
         domain.dnsWarning === null
@@ -205,7 +217,7 @@ const httpLines = (domain: Gateway.HttpDomain) => {
 };
 
 const directLines = (domain: Gateway.DirectDomain) => [
-  `${domain.hostname} (direct)`,
+  `${domain.hostname} (${domain.primary ? "direct, primary" : "direct"})`,
   ...Render.fields([
     ["domain", domain.id],
     ["port", domain.portId],
@@ -458,7 +470,7 @@ const domainUpdate = Command.make(
     ),
     primary: Flag.Boolean("primary").pipe(
       Flag.withDescription(
-        "Make this exact HTTP hostname the primary domain (ALLOCO_DOMAIN, ALLOCO_URL), read on the server's next start",
+        "Make this exact hostname the primary domain (ALLOCO_DOMAIN, and ALLOCO_URL for an HTTP domain), read on the server's next start",
       ),
       Flag.withDefault(false),
     ),

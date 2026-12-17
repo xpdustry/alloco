@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Queue from "effect/Queue";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
@@ -18,6 +19,7 @@ import { join, NOWHERE, refusal, select, volume } from "#access/TestAccess.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Users } from "#access/Users.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
+import { EventBus } from "#events/EventBus.ts";
 import { Secrets } from "#store/Secrets.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -925,6 +927,30 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
   });
 
   describe("catalog/Variables", () => {
+    it.effect(
+      "notifies server readers about project names and built-in overrides without sending values",
+      catalogTest(function* ({ admin, org }) {
+        const projects = yield* Projects;
+        const project = yield* projects.create(admin, org, { name: "main" });
+        const unit = yield* (yield* Units).create(admin, project.id, {
+          name: "game",
+          kind: "game",
+        });
+        const live = yield* (yield* EventBus).subscribe({});
+        yield* projects.update(admin, project.id, { name: "primary", revision: project.revision });
+        yield* (yield* Variables).edit(admin, { kind: "project", id: project.id }, [
+          { op: "set", key: "ALLOCO_PROJECT", kind: "secret", value: "private" },
+        ]);
+        const signals = yield* Queue.takeAll(live);
+        const notices = Arr.flatMap(signals, (signal) =>
+          signal._tag === "event" && signal.event.scope === Access.unitScope(unit.id)
+            ? [signal.event.data]
+            : [],
+        );
+        assert.deepStrictEqual(notices, [{ kind: "variables" }, { kind: "variables" }]);
+      }),
+    );
+
     it.effect(
       "seals secrets into scv_ versions and never reads them back",
       catalogTest(function* ({ admin, org }) {

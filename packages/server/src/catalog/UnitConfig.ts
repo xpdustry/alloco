@@ -8,11 +8,12 @@
  * the current form once the hash is reproduced from the saved configuration and a memory limit the
  * container could have started with.
  */
-import { Catalog, Ids } from "@alloco/contract";
+import { Catalog, Ids, TemplateSyntax } from "@alloco/contract";
 import { OperationSteps } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Order from "effect/Order";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
@@ -20,6 +21,7 @@ import * as Str from "effect/String";
 import * as Crypto from "#crypto/Crypto.ts";
 import * as Rows from "#store/Rows.ts";
 
+import * as Builtins from "./Builtins.ts";
 import * as Environment from "./Environment.ts";
 
 /** The operation step that applies saved limits to a running container. */
@@ -130,30 +132,7 @@ const splitSpec = (spec: Readonly<Record<string, unknown>>) => {
 
 const LimitsRow = Schema.Struct({ limits_json: Schema.fromJsonString(Catalog.UnitLimits) });
 
-const templated = (unitId: Ids.UnitId) =>
-  SqlClient.SqlClient.use((sql) =>
-    sql`
-      SELECT (SELECT count(*) FROM managed_file WHERE unit_id = ${unitId} AND templated = 1)
-        + (SELECT count(*) FROM key_patch WHERE unit_id = ${unitId}) AS count
-    `.pipe(
-      Rows.count,
-      Effect.map((count) => count > 0),
-    ),
-  );
-
-/** Reads template built-ins not already hashed (project name and primary domain, matching `Domains.primaryDomain`). */
-const builtinsOf = Effect.fn("UnitConfig.builtinsOf")(function* (unitId: Ids.UnitId) {
-  const sql = yield* SqlClient.SqlClient;
-  const project = yield* sql`
-    SELECT p.name FROM unit u JOIN project p ON p.id = u.project_id WHERE u.id = ${unitId}
-  `.values;
-  const domain = yield* sql`
-    SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-    WHERE p.unit_id = ${unitId} AND d.kind = 'http'
-    ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
-  `.values;
-  return [project, domain];
-});
+const byName = Order.mapInput(Order.String, ([key]: readonly [string, string]) => key);
 
 /** Everything the saved configuration puts into a container, in the caller's SQLite snapshot. */
 const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
@@ -184,14 +163,42 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
   const environment = yield* Environment.read(unitId);
   const variables = Environment.effective(environment);
   const files = yield* sql`
-    SELECT target, kind, executable, templated, content, blob_ref FROM managed_file
+    SELECT target, kind, executable, content, blob_ref FROM managed_file
     WHERE unit_id = ${unitId} ORDER BY target
   `.values;
   const patches = yield* sql`
     SELECT target, format, entries_json FROM key_patch WHERE unit_id = ${unitId}
     ORDER BY target
   `.values;
-  const builtins = (yield* templated(unitId)) ? yield* builtinsOf(unitId) : null;
+  const given = yield* Builtins.read(unitId, "published");
+  // Rows as an earlier alloco hashed them: its project's name, then its primary domain.
+  const legacyBuiltins = Option.match(given, {
+    onNone: () => [[], []],
+    onSome: ({ project, domain }) => [
+      [[project]],
+      domain?.kind === "http" ? [[domain.hostname]] : [],
+    ],
+  });
+  // Sorted, as a recipe may list the same ports in another order. The server's name is hashed with
+  // its process.
+  const defaults = Arr.sort(
+    Arr.filter(
+      Object.entries(Option.match(given, { onNone: () => ({}), onSome: Builtins.valuesOf })),
+      ([key]) => key !== Builtins.SERVER,
+    ),
+    byName,
+  );
+  const supplied = new Set(Arr.map(variables, (entry) => entry.key));
+  const fixed = specOf(unit[0]?.[3])["env"];
+  const fallback = Arr.filter(defaults, ([key]) => !supplied.has(key));
+  const environmentBuiltins = Arr.filter(
+    fallback,
+    ([key]) => fixed == null || !Object.hasOwn(fixed, key),
+  );
+  const builtins =
+    patches.length > 0 || Arr.some(files, (row) => TemplateSyntax.fillsValues(String(row[3])))
+      ? fallback
+      : null;
   // Volume-backed managed files are matched against the deepest mount (last in sorted order).
   const placeOf = (row: ReadonlyArray<unknown>) => {
     const target = String(row[0]);
@@ -216,6 +223,8 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
     ports,
     variables,
     bound,
+    legacyBuiltins,
+    environmentBuiltins,
     patches,
     builtins,
     written: Arr.sort(written, Str.Order),
@@ -230,7 +239,7 @@ const sectionsOf = Effect.fnUntraced(function* (saved: Saved) {
   const sections: Fingerprint["sections"] = {
     image: yield* hashOf([digest, image]),
     process: yield* hashOf([name, bridgeIp, process]),
-    variables: yield* hashOf(saved.variables),
+    variables: yield* hashOf([saved.variables, saved.environmentBuiltins]),
     mounts: yield* hashOf(saved.mounts),
     ports: yield* hashOf(saved.ports),
     files: yield* hashOf([saved.bound, saved.patches, saved.builtins]),
@@ -288,9 +297,16 @@ const converted = Effect.fnUntraced(function* (
       saved.mounts,
       saved.ports,
       saved.variables,
-      saved.bound,
+      Arr.map(saved.bound, ([target, kind, executable, content, blob]) => [
+        target,
+        kind,
+        executable,
+        1,
+        content,
+        blob,
+      ]),
       saved.patches,
-      saved.builtins,
+      saved.builtins === null ? null : saved.legacyBuiltins,
     ]);
     if (hash !== legacy.hash) continue;
     const current: Fingerprint = {

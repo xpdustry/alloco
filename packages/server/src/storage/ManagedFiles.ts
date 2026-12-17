@@ -22,8 +22,11 @@ import * as Str from "effect/String";
 
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
+import type { Viewer } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as Builtins from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
+import { desiredRecipe, optionalVariables, unsealedSecret } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import type { Mount } from "#engine/Objects.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
@@ -101,8 +104,7 @@ interface ManagedFile {
   readonly unitId: Ids.UnitId;
   readonly target: string;
   readonly executable: boolean;
-  readonly templated: boolean;
-  /** The template or literal text, never the rendering, so it never contains secret values. */
+  /** The template, never the rendering, so it never contains secret values. */
   readonly content: string;
   readonly bytes: number;
   readonly large: boolean;
@@ -114,14 +116,17 @@ interface ManagedFileCreate {
   readonly target: string;
   readonly content: string;
   readonly executable?: boolean | undefined;
-  readonly templated?: boolean | undefined;
 }
 
 interface ManagedFileUpdate {
   readonly content?: string | undefined;
   readonly executable?: boolean | undefined;
-  readonly templated?: boolean | undefined;
   readonly revision?: number | undefined;
+}
+
+interface ManagedFilePreview {
+  readonly content: string;
+  readonly containsSecret: boolean;
 }
 
 /**
@@ -179,6 +184,19 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
   ) => Effect.Effect<Seen<ReadonlyArray<ManagedFile>>, ReadFailure<Forbidden | NotFound>>;
+  /**
+   * Renders the draft `content` as the unit's next start would, writing nothing. Secrets are never
+   * decrypted: each shows as `Templates.SECRET_MASK`. A project's variable is as unknown as a typo
+   * to a caller without Config read on the project.
+   */
+  readonly preview: (
+    principal: Principal,
+    unit: Ids.UnitId,
+    content: string,
+  ) => Effect.Effect<
+    ManagedFilePreview,
+    ReadFailure<Forbidden | NotFound | Conflict | Invalid | TemplateError>
+  >;
   readonly create: (
     principal: Principal,
     unit: Ids.UnitId,
@@ -277,7 +295,6 @@ const FileRow = Schema.Struct({
   unit_id: Ids.UnitId,
   target: Schema.String,
   executable: Schema.Literals([0, 1]),
-  templated: Schema.Literals([0, 1]),
   content: Schema.String,
   revision: Schema.Int,
   created_at: Schema.Int,
@@ -292,7 +309,6 @@ const fileOf = (row: typeof FileRow.Type): ManagedFile => {
     unitId: row.unit_id,
     target: row.target,
     executable: row.executable === 1,
-    templated: row.templated === 1,
     content: row.content,
     bytes,
     large: bytes > LARGE_BYTES,
@@ -304,7 +320,7 @@ const fileOf = (row: typeof FileRow.Type): ManagedFile => {
 const selectFiles = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id, unit_id, target, executable, templated, content, revision, created_at
+      SELECT id, unit_id, target, executable, content, revision, created_at
       FROM managed_file WHERE unit_id = ${unit} AND kind = 'text' ORDER BY target
     `.pipe(Rows.all(FileRow), Effect.map(Arr.map(fileOf))),
   );
@@ -312,7 +328,7 @@ const selectFiles = (unit: Ids.UnitId) =>
 const fetchFile = (unit: Ids.UnitId, file: Ids.ManagedFileId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id, unit_id, target, executable, templated, content, revision, created_at
+      SELECT id, unit_id, target, executable, content, revision, created_at
       FROM managed_file WHERE id = ${file} AND unit_id = ${unit} AND kind = 'text'
     `.pipe(
       Rows.oneOr(FileRow, () => NotFound.make({ resource: file })),
@@ -320,10 +336,7 @@ const fetchFile = (unit: Ids.UnitId, file: Ids.ManagedFileId) =>
     ),
   );
 
-const checkContent = Effect.fn("ManagedFiles.checkContent")(function* (
-  content: string,
-  templated: boolean,
-) {
+const checkContent = Effect.fn("ManagedFiles.checkContent")(function* (content: string) {
   const bytes = utf8Length(content);
   if (bytes > MAX_MANAGED_FILE_BYTES) {
     return yield* Invalid.make({
@@ -331,7 +344,7 @@ const checkContent = Effect.fn("ManagedFiles.checkContent")(function* (
       detail: `This managed file is ${bytes} bytes. The limit is ${MAX_MANAGED_FILE_BYTES} UTF-8 bytes.`,
     });
   }
-  if (templated) yield* Effect.fromResult(Templates.parse(content));
+  yield* Effect.fromResult(Templates.parse(content));
 });
 
 /** Refuses a target already used by another managed file or a key patch. */
@@ -374,7 +387,6 @@ const MountPlaceRow = Schema.Struct({
 const PlacedFileRow = Schema.Struct({
   id: Ids.ManagedFileId,
   target: Schema.String,
-  templated: Schema.Literals([0, 1]),
   rendered_secret: Schema.Literals([0, 1]),
   content: Schema.String,
 });
@@ -414,7 +426,7 @@ export const placesOf = Effect.fn("ManagedFiles.placesOf")(function* (unit: Ids.
   `.pipe(Rows.all(MountPlaceRow));
   if (mounts.length === 0) return [];
   const files = yield* sql`
-    SELECT id, target, templated, rendered_secret, content
+    SELECT id, target, rendered_secret, content
     FROM managed_file WHERE unit_id = ${unit} AND kind = 'text'
   `.pipe(Rows.all(PlacedFileRow));
   const environment = yield* Environment.read(unit);
@@ -434,19 +446,14 @@ export const placesOf = Effect.fn("ManagedFiles.placesOf")(function* (unit: Ids.
     const mount = longestPrefix(mounts, file.target, (row) => row.target);
     if (mount === undefined || mount.read_only === 1) return Result.failVoid;
     const renderedSecret = file.rendered_secret === 1;
-    const secret = renderedSecret || (file.templated === 1 && fillsSecret(file.content, secrets));
+    const secret = renderedSecret || fillsSecret(file.content, secrets);
     return Result.succeed<Place>({
       fileId: file.id,
       unitId: unit,
       volumeId: mount.volume_id,
       relPath: relativeTo(file.target, mount.target),
       secret,
-      redacted: renderedSecret
-        ? () =>
-            file.templated === 1
-              ? Templates.redact(file.content, plainOf(), secrets)
-              : Templates.REDACTED_FALLBACK
-        : null,
+      redacted: renderedSecret ? () => Templates.redact(file.content, plainOf(), secrets) : null,
     });
   });
 });
@@ -628,6 +635,30 @@ export const refuseSharedPlaces = Effect.fn("ManagedFiles.refuseSharedPlaces")(f
   }
 });
 
+const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
+
+/** Hide inherited names as well as their values from server-only readers. */
+const previewEnvironment = Effect.fn("ManagedFiles.previewEnvironment")(function* (
+  viewer: Viewer,
+  unit: Ids.UnitId,
+) {
+  const environment = yield* Environment.read(unit);
+  if (environment.project.length === 0) return { environment, hidden: undefined };
+  const sql = yield* SqlClient.SqlClient;
+  const { project_id: project } = yield* sql`
+    SELECT project_id FROM unit WHERE id = ${unit}
+  `.pipe(Rows.one(ProjectRow));
+  const decision = yield* viewer.decide({
+    action: "config.read",
+    targets: { scope: Access.projectScope(project) },
+  });
+  if (decision.status === "allow") return { environment, hidden: undefined };
+  return {
+    environment: { own: environment.own, project: [] },
+    hidden: new Set(Arr.map(environment.project, ({ key }) => key)),
+  };
+});
+
 export interface Options {
   readonly managedDir?: string;
   /** The engine's `userns-remap` offset, applied to owner ids of files written into volumes. */
@@ -649,6 +680,45 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
   const list: Shape["list"] = (principal, unit) =>
     readUnitConfig(authorizer, principal, unit, selectFiles(unit));
 
+  const preview: Shape["preview"] = Effect.fn("ManagedFiles.preview")(
+    function* (principal, unit, content) {
+      const seen = yield* authorizer.read(
+        principal,
+        Effect.fnUntraced(function* (viewer) {
+          yield* viewer.require("config.read", { scope: Access.unitScope(unit) });
+          yield* checkContent(content);
+          const parsed = yield* Effect.fromResult(Templates.namesOf(content));
+          const names = new Set(parsed);
+          const { environment, hidden } = yield* previewEnvironment(viewer, unit);
+          const builtins = yield* Builtins.read(unit, "all");
+          if (Option.isNone(builtins)) return yield* NotFound.make({ resource: unit });
+          const recipe = yield* desiredRecipe(unit);
+          const used = Arr.filter(Environment.effective(environment), ({ key }) => names.has(key));
+          const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, used));
+          if (Option.isSome(unsealed)) {
+            return yield* Conflict.make({
+              code: "unit_not_startable",
+              detail: `Set ${unsealed.value.key} as a secret before using it in a file.`,
+            });
+          }
+          return {
+            hidden,
+            builtins: builtins.value,
+            environment,
+            optional: Option.getOrUndefined(Option.map(recipe, optionalVariables)),
+          };
+        }),
+      );
+      const templates = yield* sources.load(unit, seen.value, false).pipe(
+        // Nothing is decrypted without `reveal`.
+        Effect.catchTags({ SecretNotFound: Effect.die, SecretDecryptError: Effect.die }),
+      );
+      return yield* Effect.fromResult(
+        Templates.preview(content, { ...templates, hidden: seen.value.hidden }),
+      );
+    },
+  );
+
   const create: Shape["create"] = (principal, unit, input) =>
     authorizer.run(
       principal,
@@ -658,15 +728,14 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
         const sql = yield* SqlClient.SqlClient;
         const unit = yield* unitOfScope(proof.targets.scope);
         const executable = input.executable === true;
-        const templated = input.templated === true;
-        yield* checkContent(input.content, templated);
+        yield* checkContent(input.content);
         yield* refuseTakenTarget(unit, input.target);
         const id = yield* Ids.make("mfl");
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
           INSERT INTO managed_file
-            (id, unit_id, target, kind, executable, templated, content, created_at, updated_at)
-          VALUES (${id}, ${unit}, ${input.target}, 'text', ${executable ? 1 : 0}, ${templated ? 1 : 0},
+            (id, unit_id, target, kind, executable, content, created_at, updated_at)
+          VALUES (${id}, ${unit}, ${input.target}, 'text', ${executable ? 1 : 0},
             ${input.content}, ${now}, ${now})
         `;
         yield* refuseSharedPlaces(unit);
@@ -695,12 +764,12 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
         }
         const content = input.content ?? current.content;
         const executable = input.executable ?? current.executable;
-        const templated = input.templated ?? current.templated;
-        yield* checkContent(content, templated);
+        // Text saved before may break today's rules: it stays editable around.
+        if (input.content !== undefined) yield* checkContent(content);
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
           UPDATE managed_file SET content = ${content}, executable = ${executable ? 1 : 0},
-            templated = ${templated ? 1 : 0}, revision = revision + 1, updated_at = ${now}
+            revision = revision + 1, updated_at = ${now}
           WHERE id = ${current.id}
         `;
         return {
@@ -911,13 +980,6 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     },
   );
 
-  const render = (file: ManagedFile, templates: Templates.TemplateContext | undefined) => {
-    if (!file.templated || templates === undefined) {
-      return Effect.succeed({ content: Redacted.make(file.content), containsSecret: false });
-    }
-    return Effect.fromResult(Templates.renderForHost(file.content, templates));
-  };
-
   const filesOf = Effect.fn("ManagedFiles.filesOf")(function* (
     unit: Ids.UnitId,
     inVolume: boolean,
@@ -938,20 +1000,15 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     files: ReadonlyArray<ManagedFile>,
     inputs: TemplateInputs,
   ) {
-    const templates = Arr.some(files, (file) => file.templated)
-      ? yield* sources.load(unit, inputs, true)
-      : undefined;
+    if (files.length === 0) return [];
+    // Secrets are decrypted only for a unit whose files fill something in.
+    const reveal = Arr.some(files, (file) => Templates.fillsValues(file.content));
+    const templates = yield* sources.load(unit, inputs, reveal);
     return yield* Effect.forEach(
       files,
       Effect.fnUntraced(function* (file) {
-        const rendered = yield* render(file, templates);
+        const rendered = yield* Effect.fromResult(Templates.renderForHost(file.content, templates));
         const content = encoder.encode(Redacted.value(rendered.content));
-        if (content.length > MAX_MANAGED_FILE_BYTES) {
-          return yield* Invalid.make({
-            code: "managed_file_too_large",
-            detail: `A managed file holds at most ${MAX_MANAGED_FILE_BYTES} bytes of UTF-8; this one reaches ${content.length}.`,
-          });
-        }
         return { file, content, containsSecret: rendered.containsSecret };
       }),
       { concurrency: 1 },
@@ -1193,6 +1250,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
 
   return ManagedFiles.of({
     list,
+    preview,
     create,
     update,
     delete: remove,

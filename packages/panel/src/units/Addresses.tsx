@@ -10,7 +10,7 @@ import { cn } from "../ui/cn.ts";
 import { useCopy } from "../ui/CopyButton.tsx";
 import { Tooltip as Root, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { formatHostPort } from "./addressFormat.ts";
-import { certificateState, directAddress, directNameOf } from "./domains.ts";
+import { certificateState, directAddress, directDomainOf } from "./domains.ts";
 
 export type AddressKind = "domain" | "port" | "inside";
 
@@ -106,12 +106,8 @@ const addressesOf = (
           certificate: null,
           redirects: false,
         }));
-  // The primary domain leads, so lists of a server's addresses start where the node points.
-  const ordered = domains.toSorted(
-    (a, b) => Number(b.kind === "http" && b.primary) - Number(a.kind === "http" && a.primary),
-  );
-  return merged([
-    ...ordered.flatMap((domain): ReadonlyArray<Address> =>
+  const addresses = merged([
+    ...domains.flatMap((domain): ReadonlyArray<Address> =>
       domain.kind === "http"
         ? [
             {
@@ -128,13 +124,14 @@ const addressesOf = (
     ),
     ...ports.flatMap((port): ReadonlyArray<Address> => {
       if (port.hostPort === null) return [];
-      const name = directNameOf(port, ports, domains);
+      const direct = directDomainOf(port, ports, domains);
       return [
         {
           text:
-            name === undefined
+            direct === undefined
               ? formatHostPort(port.hostPort, nodeAddresses)
-              : directAddress(name, port.hostPort),
+              : directAddress(direct.hostname, port.hostPort),
+          primary: direct?.primary === true,
           kind: "port",
           port: port.containerPort,
           protocol: port.protocol,
@@ -145,6 +142,7 @@ const addressesOf = (
     }),
     ...inside,
   ]);
+  return addresses.toSorted((a, b) => Number(b.primary === true) - Number(a.primary === true));
 };
 
 const ADDRESS_WORD: Readonly<Record<AddressKind, string>> = {

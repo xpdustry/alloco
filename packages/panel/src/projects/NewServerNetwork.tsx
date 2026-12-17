@@ -24,7 +24,7 @@ import {
   type VariableRow,
 } from "./newServerDraft.ts";
 import type { useOrgUnits } from "./orgUnits.ts";
-import { EMPTY_PORT, exposureOf, type PortDraft } from "./portDraft.ts";
+import { EMPTY_PORT, exposureOf, protocolsOf, type PortDraft } from "./portDraft.ts";
 import { PortFields, type OrgPorts } from "./PortFields.tsx";
 import type { RecipeFacts } from "./recipeFacts.ts";
 import { REMOVE_MARK, useRowFocus } from "./rowFocus.ts";
@@ -43,7 +43,7 @@ const listed = (words: ReadonlyArray<string>) =>
 
 const ASK_ADMIN = "An organisation admin can add a public port range under Organisation, Budget.";
 
-/** Says why a game's port stays private, which leaves players unable to join from the internet. */
+/** Says why a recommended public port stays private, which leaves players unable to join from the internet. */
 export function PortReach({
   ports,
   facts,
@@ -56,18 +56,32 @@ export function PortReach({
   readonly change: (next: (draft: Draft) => Draft) => void;
 }) {
   const [adding, setAdding] = useState(false);
-  const shut = draft.ports.filter((port) => exposureOf(port) === "private");
-  const game = fromRecipe(draft) && facts?.kind === "game";
-  if (!game || shut.length === 0 || ports.ranges === undefined) return null;
+  if (!fromRecipe(draft) || facts === undefined || ports.ranges === undefined) return null;
+  const shouldPublish = (port: PortDraft) =>
+    exposureOf(port) === "private" &&
+    protocolsOf(port.protocol).every((protocol) =>
+      facts.ports.some(
+        (declared) =>
+          declared.containerPort === Number(port.container) &&
+          declared.protocol === protocol &&
+          declared.exposure === "public",
+      ),
+    );
+  const shut = draft.ports.filter(shouldPublish);
+  if (shut.length === 0) return null;
   const room = { ranges: ports.ranges, claims: ports.claims };
-  const opened = published(draft.ports, room);
+  const opened = published(draft.ports, room, shouldPublish);
   const which = `${shut.length === 1 ? "Port" : "Ports"} ${listed(shut.map((port) => port.container))}`;
-  const free = opened.some((port, index) => port !== draft.ports[index]);
-  let reason = `${which} ${shut.length === 1 ? "is" : "are"} private to this project, so players cannot join from the internet.`;
+  const free = opened.some((port, index) => port.exposure !== draft.ports[index]?.exposure);
+  const impact =
+    facts.kind === "game"
+      ? "players cannot join from the internet"
+      : "external clients cannot connect";
+  let reason = `${which} ${shut.length === 1 ? "is" : "are"} private to this project, so ${impact}.`;
   if (ports.ranges.length === 0) {
-    reason = `This organisation has no public port range yet, so ${which.toLowerCase()} ${shut.length === 1 ? "stays" : "stay"} private and players cannot join from the internet. ${ASK_ADMIN}`;
+    reason = `This organisation has no public port range yet, so ${which.toLowerCase()} ${shut.length === 1 ? "stays" : "stay"} private and ${impact}. ${ASK_ADMIN}`;
   } else if (!free) {
-    reason = `Every public port in this organisation's ranges is taken, so ${which.toLowerCase()} ${shut.length === 1 ? "stays" : "stay"} private and players cannot join from the internet. ${ASK_ADMIN}`;
+    reason = `Every public port in this organisation's ranges is taken, so ${which.toLowerCase()} ${shut.length === 1 ? "stays" : "stay"} private and ${impact}. ${ASK_ADMIN}`;
   }
   return (
     <div
@@ -124,7 +138,7 @@ function Ports({
       </Heading>
       {list.length === 0 && recipePorts ? (
         <p className="text-xs text-muted-foreground">
-          The recipe opens {recipePorts} privately by default.
+          The recipe declares {recipePorts}. No public port will be assigned.
         </p>
       ) : null}
       {children}

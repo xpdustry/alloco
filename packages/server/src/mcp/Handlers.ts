@@ -725,14 +725,8 @@ const managedFilesEdit = (
         ),
       );
     case "update":
-      if (
-        edit.content === undefined &&
-        edit.executable === undefined &&
-        edit.templated === undefined
-      ) {
-        return Effect.fail(
-          refused(400, "Pass at least one of `content`, `executable`, or `templated`.", {}),
-        );
+      if (edit.content === undefined && edit.executable === undefined) {
+        return Effect.fail(refused(400, "Pass `content` or `executable`.", {}));
       }
       return change(
         Effect.map(

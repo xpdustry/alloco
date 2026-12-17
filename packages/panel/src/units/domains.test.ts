@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
 import {
-  directNameOf,
+  directDomainOf,
   directProblem,
   endpointsForPort,
   factsOf,
@@ -51,6 +51,7 @@ const direct = (
   portId,
   hostname: "play.example.org",
   kind: "direct",
+  primary: false,
   dnsIntegrationId: "int_1",
   dns: { state, detail },
   createdAt: AT,
@@ -244,11 +245,18 @@ describe("domains", () => {
   it("names both halves of a pair by a synced direct domain, and nothing before it syncs", () => {
     const ports = [GAME_TCP, GAME_UDP, QUERY];
     const synced = [http, direct(GAME_TCP.id, "synced")];
-    expect(directNameOf(GAME_TCP, ports, synced)).toBe("play.example.org");
-    expect(directNameOf(GAME_UDP, ports, synced)).toBe("play.example.org");
-    expect(directNameOf(QUERY, ports, synced)).toBeUndefined();
-    expect(directNameOf(GAME_UDP, ports, [direct(GAME_TCP.id, "pending")])).toBeUndefined();
-    expect(directNameOf(PRIVATE, [...ports, PRIVATE], synced)).toBeUndefined();
+    expect(directDomainOf(GAME_TCP, ports, synced)?.hostname).toBe("play.example.org");
+    expect(directDomainOf(GAME_UDP, ports, synced)?.hostname).toBe("play.example.org");
+    const preferred = {
+      ...direct(GAME_UDP.id, "synced"),
+      id: "dom_other",
+      hostname: "arena.example.org",
+      primary: true,
+    };
+    expect(directDomainOf(GAME_TCP, ports, [...synced, preferred])).toBe(preferred);
+    expect(directDomainOf(QUERY, ports, synced)).toBeUndefined();
+    expect(directDomainOf(GAME_UDP, ports, [direct(GAME_TCP.id, "pending")])).toBeUndefined();
+    expect(directDomainOf(PRIVATE, [...ports, PRIVATE], synced)).toBeUndefined();
   });
 
   it("warns that making a port private deletes its direct domains, and keeps its HTTP ones", () => {

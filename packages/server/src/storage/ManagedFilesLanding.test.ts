@@ -28,7 +28,7 @@ import { onNode, type Scene } from "./TestFiles.ts";
  */
 
 const INPUTS = {
-  builtins: { server: "paper", project: "games", domain: null, url: null, ports: {} },
+  builtins: { organisation: "acme", project: "games", server: "paper", domain: null, ports: [] },
 };
 const SECRET = "hunter2";
 const encoder = new TextEncoder();
@@ -105,12 +105,10 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
         const pending = yield* files.create(admin, unit, {
           target: "/data/sub/pending.conf",
           content: "q={{PASS}}",
-          templated: true,
         });
         const unplaced = yield* files.create(admin, unit, {
           target: "/elsewhere/z.conf",
           content: "p={{PASS}}",
-          templated: true,
         });
         yield* files.writeIntoVolumes(unit, INPUTS);
         yield* host.failWrites(directory, "ENOSPC");
@@ -126,7 +124,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
           const older = yield* files.create(admin, unit, {
             target: "/data/sub/z.conf",
             content: "old={{PASS}}",
-            templated: true,
           });
           yield* files.writeIntoVolumes(unit, INPUTS);
           yield* host.failWrites(directory, "ENOSPC");
@@ -136,7 +133,6 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
         const made = yield* files.create(admin, unit, {
           target: "/data/sub/z.conf",
           content: kind === "a plain render over a person's file" ? "p=plain" : "p={{PASS}}",
-          templated: true,
         });
         if (kind === "a plain render over an older secret") {
           // An earlier start landed the secret; the template no longer names it.
@@ -340,7 +336,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed file landings", (it) 
     const mountAt = (target: string) =>
       change((sql) => sql`UPDATE mount SET target = ${target} WHERE unit_id = ${unit}`);
     const secretFile = (target: string) =>
-      files.create(admin, unit, { target, content: "p={{PASS}}", templated: true });
+      files.create(admin, unit, { target, content: "p={{PASS}}" });
     const redacting = Effect.suspend(() =>
       Effect.forkDetach(LockOrder.detached(Effect.orDie(files.redactDropped(unit, null)))),
     );

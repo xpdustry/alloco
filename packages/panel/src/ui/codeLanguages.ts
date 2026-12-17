@@ -1,6 +1,8 @@
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 
+import { shellName } from "./shellScript.ts";
+
 const PROPERTIES = "Properties files";
 
 const BY_NAME: ReadonlyArray<readonly [RegExp, string]> = [
@@ -11,8 +13,6 @@ const BY_NAME: ReadonlyArray<readonly [RegExp, string]> = [
   [/nginx.*\.conf$/iu, "Nginx"],
   [/^\.env(?:\..+)?$/u, PROPERTIES],
   [/\.(?:cfg|conf|env|ini|properties)$/iu, PROPERTIES],
-  [/^\.(?:bashrc|bash_profile|bash_aliases|profile|zshrc|zprofile|zshenv)$/u, "Shell"],
-  [/\.(?:sh|bash|zsh)$/iu, "Shell"],
   [/\.(?:jsonc|json5|mcmeta)$/iu, "JSON"],
   [/\.ya?ml$/iu, "YAML"],
 ];
@@ -24,6 +24,7 @@ export const languageOf = (filename: string | undefined): LanguageDescription | 
   const base = filename.slice(filename.lastIndexOf("/") + 1);
   const pattern = BY_NAME.find(([test]) => test.test(base));
   if (pattern !== undefined) return named(pattern[1]);
+  if (shellName(base)) return named("Shell");
   return (
     LanguageDescription.matchFilename(languages, base) ??
     LanguageDescription.matchFilename(languages, base.toLowerCase())

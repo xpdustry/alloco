@@ -524,7 +524,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       Arr.map(recipe?.ports ?? [], (port) => ({
         containerPort: port.containerPort,
         protocol: port.protocol,
-        ...(port.http ? { http: true } : {}),
+        ...(port.http || port.exposure === "http" ? { http: true } : {}),
       }));
     if (recipe !== undefined) yield* refuseUnpublishedPorts(recipe, ports);
     const publishes = Arr.some(ports, (port) => (port.hostPort ?? null) !== null);

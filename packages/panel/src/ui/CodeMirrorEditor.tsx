@@ -37,6 +37,7 @@ import { useEffect, useEffectEvent, useImperativeHandle, useRef, useState, type 
 import { CodeFindBar, NO_FIND, type Find } from "./CodeFindBar.tsx";
 import { languageOf } from "./codeLanguages.ts";
 import { formatMatches, scanMatches, seedOf, type FindAction } from "./codeSearch.ts";
+import { placeholdersOf } from "./codeTemplates.ts";
 import { adoptEditorStyles, codeTheme } from "./codeTheme.ts";
 import { external, numberedLines, windowOf, type CodeWindow } from "./codeWindow.ts";
 import { echoed, emit } from "./echoes.ts";
@@ -45,6 +46,7 @@ import { echoed, emit } from "./echoes.ts";
 export interface CodeHandle {
   readonly find: () => void;
   readonly focus: () => void;
+  readonly insert: (text: string) => void;
 }
 
 interface Props {
@@ -104,16 +106,13 @@ const wrapping = new Compartment();
 const attributes = new Compartment();
 
 const variable = Decoration.mark({ class: "cm-templateVariable" });
-// Consume {{{{ as a literal before looking for a name, as in storage/Templates.ts.
 // The outer mark keeps a placeholder together even when YAML splits it into several tokens.
 const templateVariables = EditorView.outerDecorations.of((view) => {
   const marks = new RangeSetBuilder<Decoration>();
   for (const { from, to } of view.visibleRanges) {
     const text = view.state.doc.sliceString(from, to);
-    for (const match of text.matchAll(/\{\{(?:\{\{|\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\})?/gu)) {
-      if (match[1] === undefined) continue;
-      const start = from + match.index;
-      marks.add(start, start + match[0].length, variable);
+    for (const placeholder of placeholdersOf(text)) {
+      marks.add(from + placeholder.from, from + placeholder.to, variable);
     }
   }
   return marks.finish();
@@ -319,6 +318,15 @@ export function CodeMirrorEditor(props: Props) {
   useImperativeHandle(props.ref, () => ({
     find: () => openFind(false),
     focus: () => view.current?.focus(),
+    insert: (text) => {
+      const editor = view.current;
+      if (editor === null || editor.state.readOnly) return;
+      editor.dispatch({
+        ...editor.state.replaceSelection(text),
+        scrollIntoView: true,
+        userEvent: "input.insert",
+      });
+    },
   }));
 
   const closeFind = () => {

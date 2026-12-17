@@ -16,11 +16,11 @@ const context: Templates.TemplateContext = {
     ["ALLOCO_SERVER", { kind: "value", value: "overridden" }],
   ]),
   builtins: {
-    server: "lobby",
+    organisation: "acme",
     project: "games",
+    server: "lobby",
     domain: null,
-    url: null,
-    ports: { GAME: 25_565 },
+    ports: [{ name: "game", containerPort: 25_565, protocol: "tcp", hostPort: 25_565 }],
   },
 };
 
@@ -42,25 +42,92 @@ const failure = <A>(
 describe("storage/Templates", () => {
   it("fills names by precedence: server, project, then built-ins", () => {
     const rendered = Templates.renderForHost(
-      "motd={{MOTD}} region={{ REGION }} name={{ALLOCO_SERVER}} in={{ALLOCO_PROJECT}} port={{ALLOCO_PORT_GAME}}",
+      "motd={{MOTD}} region={{ REGION }} name={{ALLOCO_SERVER}} in={{ALLOCO_PROJECT}} org={{ALLOCO_ORG}} port={{ALLOCO_PORT_GAME}}",
       context,
     );
     assert.isTrue(Result.isSuccess(rendered));
     if (Result.isFailure(rendered)) return;
     assert.strictEqual(
       Redacted.value(rendered.success.content),
-      "motd=server wins region=eu-west name=overridden in=games port=25565",
+      "motd=server wins region=eu-west name=overridden in=games org=acme port=25565",
     );
     assert.isFalse(rendered.success.containsSecret);
   });
 
-  it("writes {{{{ as a literal {{ and leaves lone braces alone", () => {
-    const rendered = Templates.renderForHost("{{{{MOTD}} and }} and {", context);
+  it("fills a direct hostname without inventing an HTTPS URL", () => {
+    const direct: Templates.TemplateContext = {
+      ...context,
+      builtins: { ...context.builtins, domain: { hostname: "play.example.org", kind: "direct" } },
+    };
+    const domain = Result.getOrThrow(Templates.renderForHost("{{ALLOCO_DOMAIN}}", direct));
+    assert.strictEqual(Redacted.value(domain.content), "play.example.org");
+    assert.strictEqual(
+      failure(Templates.renderForHost("{{ALLOCO_URL}}", direct)),
+      "missing_builtin:ALLOCO_URL",
+    );
+  });
+
+  it("has no single URL under a wildcard primary domain, and says so", () => {
+    const wildcard = {
+      ...context,
+      builtins: {
+        ...context.builtins,
+        domain: { hostname: "*.example.com", kind: "http" as const },
+      },
+    };
+    const domain = Result.getOrThrow(Templates.renderForHost("{{ALLOCO_DOMAIN}}", wildcard));
+    assert.strictEqual(Redacted.value(domain.content), "*.example.com");
+    const url = Result.flip(Templates.renderForHost("{{ALLOCO_URL}}", wildcard));
+    assert.strictEqual(
+      Result.getOrThrow(url).message,
+      "ALLOCO_URL has no value. The primary domain *.example.com is a wildcard, so it has no single URL.",
+    );
+  });
+
+  it("writes \\{{ as a literal {{ and leaves lone braces alone", () => {
+    const rendered = Templates.renderForHost("\\{{MOTD}} and }} and {", context);
     assert.strictEqual(
       Redacted.value(Result.getOrThrow(rendered).content),
       "{{MOTD}} and }} and {",
     );
     assert.isFalse(Result.getOrThrow(rendered).containsSecret);
+  });
+
+  it("only consumes backslashes immediately before an opener", () => {
+    const rendered = Templates.renderForHost(
+      String.raw`C:\games\server \\{{MOTD}} \\\{{RCON_PASSWORD}} \{{`,
+      context,
+    );
+    const result = Result.getOrThrow(rendered);
+    assert.strictEqual(
+      Redacted.value(result.content),
+      String.raw`C:\games\server \server wins \{{RCON_PASSWORD}} {{`,
+    );
+    assert.isFalse(result.containsSecret);
+  });
+
+  it("masks every secret of a preview before rendering, so none is checked or counted", () => {
+    const preview = (secret: string, maxBytes?: number) =>
+      Templates.preview(
+        "{{MOTD}}: {{RCON_PASSWORD}}",
+        {
+          ...context,
+          server: new Map([
+            ...context.server,
+            ["RCON_PASSWORD", { kind: "secret", value: Redacted.make(secret) }],
+          ]),
+        },
+        maxBytes,
+      );
+    const shown = `server wins: ${Templates.SECRET_MASK}`;
+    const bytes = Templates.utf8Length(shown);
+    for (const secret of ["", "hunter2", "two\nlines", "nul\0", "x".repeat(1000)]) {
+      assert.deepStrictEqual(
+        preview(secret, bytes),
+        Result.succeed({ content: shown, containsSecret: true }),
+      );
+      assert.strictEqual(failure(preview(secret, bytes - 1)), tooLarge(bytes, bytes - 1));
+    }
   });
 
   it("marks host renders holding a secret as secret-bearing", () => {
@@ -146,7 +213,7 @@ describe("storage/Templates", () => {
   });
 
   it("lists the names a template fills, once each", () => {
-    assert.deepStrictEqual(Result.getOrUndefined(Templates.namesOf("{{A}}{{B}}{{ A }}{{{{C}}")), [
+    assert.deepStrictEqual(Result.getOrUndefined(Templates.namesOf("{{A}}{{B}}{{ A }}\\{{C}}")), [
       "A",
       "B",
     ]);

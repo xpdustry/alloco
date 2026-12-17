@@ -80,6 +80,7 @@ export function CodeArea({
   readonly text: string;
   readonly readOnly: boolean;
   readonly filename?: string | undefined;
+  /** Marks the `{{NAME}}` variables of a managed file. Any other text is literal. */
   readonly templated?: boolean;
   readonly wrap?: boolean;
   /** Borderless editor filling a card pane: draws an inset focus ring above the opaque gutter. */

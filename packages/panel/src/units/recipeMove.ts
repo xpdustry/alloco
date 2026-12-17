@@ -14,6 +14,7 @@ import {
   type Fields,
   type RecipeVariable,
 } from "../projects/recipeFacts.ts";
+import { placeholdersOf } from "../ui/codeTemplates.ts";
 
 export interface HeldVariable {
   readonly key: string;
@@ -26,7 +27,6 @@ export interface HeldFile {
   readonly target: string;
   readonly content: string;
   readonly executable: boolean;
-  readonly templated: boolean;
 }
 
 export interface MovingServer {
@@ -130,16 +130,15 @@ const filesOf = (root: Fields) =>
         target,
         content: textOf(file["content"]) ?? "",
         executable: file["executable"] === true,
-        templated: file["templated"] === true,
       };
       return [[target, made]];
     }),
   );
 
 const sameFile = (a: HeldFile | undefined, b: HeldFile | undefined) =>
-  a?.content === b?.content && a?.executable === b?.executable && a?.templated === b?.templated;
+  a?.content === b?.content && a?.executable === b?.executable;
 
-/** The secrets a server goes by, held or declared: a templated file naming one renders it. */
+/** The secrets a server goes by, held or declared: a file naming one renders it. */
 const secretsOf = (from: Fields, server: MovingServer) =>
   new Set([
     ...[...server.own, ...(server.project ?? [])]
@@ -151,10 +150,7 @@ const secretsOf = (from: Fields, server: MovingServer) =>
   ]);
 
 const namesSecret = (file: HeldFile, secrets: ReadonlySet<string>) =>
-  file.templated &&
-  [...file.content.matchAll(/\{\{\s*([\w.]+)\s*\}\}/gu)].some((match) =>
-    secrets.has(match[1] ?? ""),
-  );
+  placeholdersOf(file.content).some(({ name }) => secrets.has(name));
 
 /** The deepest mount `target` lies under; without one, a file is the container's own. */
 const mountOf = (target: string, server: MovingServer) =>

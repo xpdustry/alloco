@@ -30,6 +30,7 @@ function CommandDialog({
   open,
   onOpenChange,
   focusAfterRotation,
+  returnFocus,
 }: {
   title: string;
   description: string;
@@ -37,9 +38,10 @@ function CommandDialog({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   focusAfterRotation: () => HTMLElement | boolean;
+  returnFocus?: () => HTMLElement | boolean;
 }) {
   const { phone, rotated } = usePhoneSheet(open);
-  const finalFocus = rotated ? focusAfterRotation : undefined;
+  const finalFocus = rotated ? focusAfterRotation : returnFocus;
   if (phone) {
     return (
       <BottomSheet

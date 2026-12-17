@@ -19,7 +19,6 @@ const decodeSummary = Schema.decodeUnknownEffect(
       id: Ids.ManagedFileId,
       target: Schema.String,
       executable: Schema.Boolean,
-      templated: Schema.Boolean,
       bytes: Schema.Int,
       large: Schema.Boolean,
       revision: Schema.Int,
@@ -32,7 +31,6 @@ const decodeManaged = Schema.decodeUnknownEffect(
     id: Ids.ManagedFileId,
     target: Schema.String,
     executable: Schema.Boolean,
-    templated: Schema.Boolean,
     content: Schema.String,
     bytes: Schema.Int,
     revision: Schema.Int,
@@ -107,7 +105,6 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
                 op: "create",
                 target: "/data/server.properties",
                 content: "rcon.password={{RCON_PASSWORD}}\n",
-                templated: true,
               },
             }).pipe(Effect.flip, Effect.flatMap(refusal));
             assert.strictEqual(noConfigWrite.status, 403);
@@ -123,7 +120,6 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
                 op: "create",
                 target: "/data/broken.conf",
                 content: "pass={{UNCLOSED",
-                templated: true,
               },
             }).pipe(Effect.flip, Effect.flatMap(refusal));
             assert.strictEqual(badSyntax.status, 422);
@@ -137,19 +133,17 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             assert.strictEqual(badPath.status, 409);
             assert.strictEqual(badPath.problem["code"], "managed_file_conflict");
 
-            // Create a templated managed file referencing the secret variable + escaped literal `{{{{`.
+            // Create a managed file referencing the secret variable + escaped literal `\\{{`.
             const [createdRaw] = yield* asHost("alloco_managed_files_edit", {
               unitId,
               edit: {
                 op: "create",
                 target: "/data/server.properties",
-                content: "rcon.password={{RCON_PASSWORD}}\nliteral={{{{ok}}\n",
-                templated: true,
+                content: "rcon.password={{RCON_PASSWORD}}\nliteral=\\{{ok}}\n",
               },
             });
             const created = yield* decodeSummary(createdRaw);
             assert.strictEqual(created.result.revision, 1);
-            assert.strictEqual(created.result.templated, true);
             const createdText = yield* jsonText(createdRaw);
             assert.notInclude(createdText, '"content"');
             const fileId = created.result.id;
@@ -170,7 +164,6 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
                 op: "create",
                 target: "/data/zz-motd.txt",
                 content: "motd={{ALLOCO_SERVER}}\n",
-                templated: true,
               },
             });
 
@@ -181,14 +174,19 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
                 op: "create",
                 target: "/data/stale.conf",
                 content: "s={{RCON_PASSWORD}}\n",
-                templated: true,
               },
             });
             const stale = yield* decodeSummary(staleRaw);
 
             // Render the managed file into the volume, as a start would.
             yield* (yield* ManagedFiles).writeIntoVolumes(unitId, {
-              builtins: { server: "first", project: "main", domain: null, url: null, ports: {} },
+              builtins: {
+                organisation: "acme",
+                project: "main",
+                server: "first",
+                domain: null,
+                ports: [],
+              },
             });
 
             // Operator (config:read) can read the unrendered template via MCP managed file tools
@@ -196,7 +194,7 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             const [listed] = yield* asOperator("alloco_managed_files_list", { unitId });
             const [gotRaw] = yield* asOperator("alloco_managed_file_get", { unitId, fileId });
             const got = yield* decodeManaged(gotRaw);
-            assert.strictEqual(got.content, "rcon.password={{RCON_PASSWORD}}\nliteral={{{{ok}}\n");
+            assert.strictEqual(got.content, "rcon.password={{RCON_PASSWORD}}\nliteral=\\{{ok}}\n");
             const combined = yield* jsonText([listed, gotRaw, createdRaw]);
             assert.notInclude(combined, SECRET_MARKER);
 
@@ -268,7 +266,7 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             // still takes the right to reveal it, over HTTP and so over MCP.
             yield* asHost("alloco_managed_files_edit", {
               unitId,
-              edit: { op: "update", fileId: stale.result.id, templated: false, revision: 1 },
+              edit: { op: "update", fileId: stale.result.id, executable: false, revision: 1 },
             });
             const staleRead = yield* asOperator("alloco_files_read", {
               unitId,

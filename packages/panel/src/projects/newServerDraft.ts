@@ -27,7 +27,6 @@ import {
   portDraftProblem,
   portsOf,
   protocolsOf,
-  exposureOf,
   type Claim,
   type Exposure,
   type PortDraft,
@@ -158,39 +157,41 @@ const switched = (draft: Draft, source: Source, suggestion: string): Draft => {
 
 export type PortRoom = Pick<DraftContext, "ranges" | "claims">;
 
-/** Moves each private port to the next free public port, leaving it private when none is free. */
+/** Suggest free host ports in order, reserving both protocols together when requested. */
 export const published = (
   ports: ReadonlyArray<PortDraft>,
   room: PortRoom,
+  shouldPublish: (port: PortDraft) => boolean,
 ): ReadonlyArray<PortDraft> =>
   ports.reduce<ReadonlyArray<PortDraft>>((made, port, index) => {
-    if (exposureOf(port) !== "private") return [...made, port];
+    if (!shouldPublish(port)) return [...made, port];
     const others = [...made, ...ports.slice(index + 1)];
     const host = nextFreePort(room.ranges, protocolsOf(port.protocol), [
       ...room.claims,
       ...claimsOf(others),
     ]);
-    return [...made, host === null ? port : { ...port, exposure: "public", host: String(host) }];
+    return [
+      ...made,
+      host === null
+        ? { ...port, exposure: "private" }
+        : { ...port, exposure: "public", host: String(host) },
+    ];
   }, []);
 
-/** A recipe's ports, each private unless the recipe says it speaks HTTP. */
-const recipePortsOf = (facts: RecipeFacts): ReadonlyArray<PortDraft> => {
-  const protocols = new Map<number, ReadonlySet<string>>();
-  const http = new Set<number>();
+/** Combine TCP and UDP only when they share the same exposure and host allocation. */
+const recipePortsOf = (facts: RecipeFacts, room: PortRoom): ReadonlyArray<PortDraft> => {
+  const grouped = new Map<string, PortDraft>();
   for (const port of facts.ports) {
+    const key = `${port.containerPort}/${port.exposure}`;
     const protocol = port.protocol === "udp" ? "udp" : "tcp";
-    protocols.set(
-      port.containerPort,
-      new Set([...(protocols.get(port.containerPort) ?? []), protocol]),
-    );
-    if (port.http && protocol === "tcp") http.add(port.containerPort);
+    grouped.set(key, {
+      ...EMPTY_PORT,
+      container: String(port.containerPort),
+      protocol: grouped.has(key) ? "both" : protocol,
+      exposure: port.exposure,
+    });
   }
-  return [...protocols].map(([container, each]) => ({
-    ...EMPTY_PORT,
-    container: String(container),
-    protocol: each.size > 1 ? "both" : each.has("udp") ? "udp" : "tcp",
-    ...(http.has(container) ? { exposure: "http" as const } : {}),
-  }));
+  return published([...grouped.values()], room, (port) => port.exposure === "public");
 };
 
 export const withRecipe = (
@@ -206,8 +207,7 @@ export const withRecipe = (
     recipe,
     recipeSecrets: facts.variables.filter((each) => each.secret).map((each) => each.key),
     mounts: facts.volumes.map((volume) => newMount(volume.target, volume.name, volume.sizeGiB)),
-    // A game's players join over the internet; an app, such as a database, stays private.
-    ports: facts.kind === "game" ? published(recipePortsOf(facts), room) : recipePortsOf(facts),
+    ports: recipePortsOf(facts, room),
     cores: coresOf(facts.limits.cpuMillis, fresh.cores),
     memoryGiB: gibOf(facts.limits.memoryMiB, fresh.memoryGiB),
     processes: String(facts.limits.pidsLimit ?? EMPTY.processes),

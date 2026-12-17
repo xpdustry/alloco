@@ -577,9 +577,9 @@ export const managedEula = Effect.fn("managedEula")(function* (unit: Ids.UnitId)
     SqlClient.SqlClient.use(
       (sql) => sql`
       INSERT INTO managed_file
-        (id, unit_id, target, kind, content, executable, templated, revision, created_at,
+        (id, unit_id, target, kind, content, executable, revision, created_at,
           updated_at)
-      VALUES (${managedId}, ${unit}, '/data/eula.txt', 'text', 'eula=true', 0, 0, 1, 0, 0)
+      VALUES (${managedId}, ${unit}, '/data/eula.txt', 'text', 'eula=true', 0, 1, 0, 0)
     `,
     ),
   );

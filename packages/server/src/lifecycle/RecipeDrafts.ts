@@ -59,7 +59,7 @@ const portsOf = (ports: ReadonlyArray<Catalog.UnitPort>) =>
     name: `port-${port.containerPort}${port.protocol === "udp" ? "-udp" : ""}`,
     containerPort: port.containerPort,
     ...(port.protocol === "udp" ? { protocol: "udp" } : {}),
-    ...(port.http ? { http: true } : {}),
+    exposure: port.http ? "http" : port.hostPort === null ? "private" : "public",
   }));
 
 const volumesOf = Effect.fn("RecipeDrafts.volumesOf")(function* (

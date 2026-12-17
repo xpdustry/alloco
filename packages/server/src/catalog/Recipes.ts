@@ -207,7 +207,8 @@ const fetchRevisions = Effect.fn("Recipes.fetchRevisions")(function* (
           SELECT number FROM recipe_revision WHERE id = ${page.before} AND recipe_id = ${recipe}
         )`;
   const rows = yield* sql`
-    SELECT id, recipe_id, number, hash, created_at FROM recipe_revision
+    SELECT id, recipe_id, number, coalesce(w.hash, v.hash) AS hash, created_at
+    FROM recipe_revision v LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
     WHERE recipe_id = ${recipe} AND ${before} ORDER BY number DESC LIMIT ${page.limit + 1}
   `.pipe(Rows.all(SummaryRow));
   const revisions = Arr.map(Arr.take(rows, page.limit), summaryOf);
@@ -226,7 +227,8 @@ const fetchRevision = Effect.fn("Recipes.fetchRevision")(function* (
   const sql = yield* SqlClient.SqlClient;
   yield* fetchRecipe(recipe, visible);
   return yield* sql`
-    SELECT id, recipe_id, number, yaml, hash, created_at FROM recipe_revision
+    SELECT id, recipe_id, number, coalesce(w.yaml, v.yaml) AS yaml, coalesce(w.hash, v.hash) AS hash, created_at
+    FROM recipe_revision v LEFT JOIN recipe_revision_rewrite w ON w.revision_id = v.id
     WHERE id = ${revision} AND recipe_id = ${recipe}
   `.pipe(
     Rows.all(RevisionRow),

@@ -40,13 +40,12 @@ variables:
 managedFiles:
   - target: /data/eula.txt
     content: "eula={{EULA}}"
-    templated: true
 install:
   - name: Download
     shell: { script: "echo installing" }
 `;
 const DROPPED = KEPT.replace(
-  'managedFiles:\n  - target: /data/eula.txt\n    content: "eula={{EULA}}"\n    templated: true\n',
+  'managedFiles:\n  - target: /data/eula.txt\n    content: "eula={{EULA}}"\n',
   "",
 );
 

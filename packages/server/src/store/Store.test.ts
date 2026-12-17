@@ -59,6 +59,7 @@ const TABLES = [
   "project",
   "recipe",
   "recipe_revision",
+  "recipe_revision_rewrite",
   "role",
   "run",
   "secret_version",

@@ -1,3 +1,4 @@
+import type { TemplateSyntax } from "@alloco/contract";
 import * as Schema from "effect/Schema";
 
 import { MAX_WALK_DEPTH, MAX_WALK_ENTRIES } from "#host/Walks.ts";
@@ -68,15 +69,7 @@ export class SeedCapExceeded extends Schema.TaggedError<SeedCapExceeded>()("Seed
   }
 }
 
-export class TemplateError extends Schema.TaggedError<TemplateError>()("TemplateError", {
-  reason: Schema.Literals(["syntax", "unknown", "missing_builtin", "secret", "value"]),
-  variable: Schema.String,
-  detail: Schema.String,
-}) {
-  override get message() {
-    return this.detail;
-  }
-}
+export type TemplateError = TemplateSyntax.TemplateError;
 
 export class KeyPatchError extends Schema.TaggedError<KeyPatchError>()("KeyPatchError", {
   target: Schema.String,

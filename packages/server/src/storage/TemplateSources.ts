@@ -3,17 +3,18 @@ import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
 
+import type { Builtins } from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import { Secrets } from "#store/Secrets.ts";
 
-import type { Builtins, TemplateContext, TemplateValue } from "./Templates.ts";
+import type { TemplateContext, TemplateValue } from "./Templates.ts";
 
 export interface TemplateInputs {
   readonly builtins: Builtins;
   /** Pre-read container environment; loaded from the database when omitted. */
   readonly environment?: Environment.Environment | undefined;
-  /** Variables the recipe means to be left unset (`StartContainer.optionalVariables`): unset, they fill in empty. */
+  /** Variables the recipe means to be left unset (`RecipeRevisions.optionalVariables`): unset, they fill in empty. */
   readonly optional?: ReadonlySet<string> | undefined;
 }
 

@@ -139,10 +139,10 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
 /** Item fields whose words differ from their keys; the rest read as they are written. */
 const ITEM_FIELDS: Readonly<Record<string, string>> = {
   containerPort: "number",
-  http: "website",
+  http: "default exposure",
+  exposure: "default exposure",
   target: "path",
   sizeGiB: "size",
-  templated: "fill in variables",
   generate: "random value",
   min: "lowest",
   max: "highest",

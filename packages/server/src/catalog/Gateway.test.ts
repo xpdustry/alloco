@@ -577,11 +577,12 @@ layer(TestStore.platform, { buildPerTest: true })("catalog gateway", (it) => {
         assert.deepStrictEqual(left.value, []);
         const signals = yield* Queue.takeAll(live);
         const announced = Arr.filterMap(signals, (signal) =>
-          signal._tag === "event" && signal.event.resourceId === squatted.id
+          signal._tag === "event" &&
+          (signal.event.resourceId === squatted.id || signal.event.resourceId === squatter.unit.id)
             ? Result.succeed(signal.event.type)
             : Result.failVoid,
         );
-        assert.deepStrictEqual(announced, ["resource.deleted"]);
+        assert.deepStrictEqual(announced, ["resource.deleted", "resource.changed"]);
       }),
     );
 

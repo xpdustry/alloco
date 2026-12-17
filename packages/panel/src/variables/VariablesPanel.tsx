@@ -4,8 +4,7 @@ import { useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { recipeQuery, recipeRevisionQuery } from "../api/orgAdmin.ts";
-import { ProblemError } from "../api/problem.ts";
-import { answered, remoteOf } from "../api/remote.ts";
+import { remoteOf } from "../api/remote.ts";
 import { variablesQuery, type VariableOwner } from "../api/variables.ts";
 import { recipeFactsOf, type RecipeVariable } from "../projects/recipeFacts.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -16,6 +15,8 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { BuiltinVariables } from "./BuiltinVariables.tsx";
+import { NO_VARIABLES, useInherited } from "./inherited.ts";
 import { type Pending, VariableDialogs } from "./VariableDialogs.tsx";
 import { type Filter, matchesFilter, VariableFilter } from "./VariableFilter.tsx";
 import { VariableTable, type VariableRow } from "./VariableTable.tsx";
@@ -48,28 +49,6 @@ const useDefinitions = (recipe: UnitRecipe | undefined) => {
   return {
     definitions: definitionsOf(yaml),
     fixed: new Set(yaml === undefined ? [] : recipeFactsOf(yaml).fixed),
-  };
-};
-
-const NO_OWNER: VariableOwner = { kind: "project", id: "" };
-
-const NO_VARIABLES: ReadonlyArray<Variable> = [];
-
-const hidden = (error: unknown) =>
-  error instanceof ProblemError && (error.status === 403 || error.status === 404);
-
-const useInherited = (owner: VariableOwner, project: string | undefined) => {
-  const parent: VariableOwner =
-    owner.kind === "unit" && project !== undefined ? { kind: "project", id: project } : NO_OWNER;
-  const enabled = parent.id !== "";
-  const query = useQuery({ ...variablesQuery(parent), enabled });
-  const read = remoteOf(query, (data) => data.variables);
-
-  return {
-    owner: parent,
-    loading: enabled && read.state === "loading",
-    variables: enabled && !hidden(query.error) && answered(read) ? read.data : NO_VARIABLES,
-    failure: enabled && read.state === "failed" && !hidden(read.error) ? read : null,
   };
 };
 
@@ -143,89 +122,102 @@ export function VariablesPanel({
   };
   const { failure, loading } = inherited;
   return (
-    <Card className="@container min-w-0">
-      <HeaderBar className="@max-xl:flex-wrap">
-        <h2 className="flex flex-1 items-center gap-2 text-sm font-medium">
-          Variables
-          {!loading && rows.length > 0 && variables.data !== undefined ? (
-            <Badge size="sm" className="tabular-nums" aria-live="polite">
-              {matches.length === rows.length ? rows.length : `${matches.length} of ${rows.length}`}
-            </Badge>
+    <>
+      <Card className="@container min-w-0">
+        <HeaderBar className="@max-xl:flex-wrap">
+          <h2 className="flex flex-1 items-center gap-2 text-sm font-medium">
+            {owner.kind === "unit" ? "Custom variables" : "Variables"}
+            {!loading && rows.length > 0 && variables.data !== undefined ? (
+              <Badge size="sm" className="tabular-nums" aria-live="polite">
+                {matches.length === rows.length
+                  ? rows.length
+                  : `${matches.length} of ${rows.length}`}
+              </Badge>
+            ) : null}
+          </h2>
+          {rows.length > 0 ? (
+            <VariableFilter
+              rows={rows}
+              query={query}
+              filter={filter}
+              onQuery={setQuery}
+              onFilter={setFilter}
+            />
           ) : null}
-        </h2>
-        {rows.length > 0 ? (
-          <VariableFilter
-            rows={rows}
-            query={query}
-            filter={filter}
-            onQuery={setQuery}
-            onFilter={setFilter}
+          <GatedButton gate={write} size="toolbar" onClick={() => setPending({ kind: "add" })}>
+            <Icon name="plus" />
+            Add variable
+          </GatedButton>
+        </HeaderBar>
+        {failure === null ? null : (
+          <ProblemBanner
+            className="m-4 mb-0"
+            title="Could not load project variables"
+            hint="Inherited variables are not shown."
+            error={failure.error}
+            onRetry={failure.retry}
+          />
+        )}
+        <Remote
+          data={loading ? LOADING : remoteOf(variables, (data) => data.variables)}
+          retrying={variables.isFetching}
+          className="m-4"
+        >
+          {() => {
+            if (rows.length === 0)
+              return (
+                <EmptyState
+                  icon="key"
+                  title={owner.kind === "unit" ? "No custom variables yet" : "No variables yet"}
+                  className="py-6"
+                >
+                  {owner.kind === "project"
+                    ? "Project variables are shared by all servers in this project."
+                    : "Add a variable for this server or set a shared value in the project."}
+                </EmptyState>
+              );
+            if (matches.length === 0)
+              return (
+                <div className="flex flex-wrap items-center justify-center gap-3 p-5 text-sm text-muted-foreground">
+                  <span role="status">No matching variables.</span>
+                  <Button size="sm" onClick={reset}>
+                    Clear filters
+                  </Button>
+                </div>
+              );
+            return (
+              <VariableTable
+                rows={matches}
+                showSource={projectValues.size > 0}
+                canEdit={write.allowed}
+                onAct={setPending}
+              />
+            );
+          }}
+        </Remote>
+        {pending !== null ? (
+          <VariableDialogs
+            owner={owner}
+            pending={pending}
+            taken={taken}
+            definitions={definitions}
+            fixed={fixed}
+            projectValues={projectValues}
+            onClose={() => setPending(null)}
+            onSaved={(key, kind) => {
+              if (!key.toLowerCase().includes(name)) setQuery("");
+              if (!matchesFilter(filter, sourceOf(owner, projectValues.has(key)), kind))
+                setFilter("All");
+              setPending(null);
+            }}
           />
         ) : null}
-        <GatedButton gate={write} size="toolbar" onClick={() => setPending({ kind: "add" })}>
-          <Icon name="plus" />
-          Add variable
-        </GatedButton>
-      </HeaderBar>
-      {failure === null ? null : (
-        <ProblemBanner
-          className="m-4 mb-0"
-          title="Could not load project variables"
-          hint="Inherited variables are not shown."
-          error={failure.error}
-          onRetry={failure.retry}
-        />
-      )}
-      <Remote
-        data={loading ? LOADING : remoteOf(variables, (data) => data.variables)}
-        retrying={variables.isFetching}
-        className="m-4"
-      >
-        {() => {
-          if (rows.length === 0)
-            return (
-              <EmptyState icon="key" title="No variables yet" className="py-6">
-                {owner.kind === "project"
-                  ? "Project variables are shared by all servers in this project."
-                  : "Add a variable for this server or set a shared value in the project."}
-              </EmptyState>
-            );
-          if (matches.length === 0)
-            return (
-              <div className="flex flex-wrap items-center justify-center gap-3 p-5 text-sm text-muted-foreground">
-                <span role="status">No matching variables.</span>
-                <Button size="sm" onClick={reset}>
-                  Clear filters
-                </Button>
-              </div>
-            );
-          return (
-            <VariableTable
-              rows={matches}
-              showSource={projectValues.size > 0}
-              canEdit={write.allowed}
-              onAct={setPending}
-            />
-          );
-        }}
-      </Remote>
-      {pending !== null ? (
-        <VariableDialogs
-          owner={owner}
-          pending={pending}
-          taken={taken}
-          definitions={definitions}
-          fixed={fixed}
-          projectValues={projectValues}
-          onClose={() => setPending(null)}
-          onSaved={(key, kind) => {
-            if (!key.toLowerCase().includes(name)) setQuery("");
-            if (!matchesFilter(filter, sourceOf(owner, projectValues.has(key)), kind))
-              setFilter("All");
-            setPending(null);
-          }}
-        />
+      </Card>
+      {owner.kind === "unit" &&
+      variables.data?.builtins !== undefined &&
+      variables.data.builtins.length > 0 ? (
+        <BuiltinVariables rows={variables.data.builtins} />
       ) : null}
-    </Card>
+    </>
   );
 }

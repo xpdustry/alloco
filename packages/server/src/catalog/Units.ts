@@ -381,6 +381,25 @@ const domainsGone = (
     resourceDeleted({ scope: Access.unitScope(unit), resourceId: row.id, now }),
   );
 
+/** As `domainsGone`, for a unit that lives on: its primary domain may have been among them. */
+const domainsReleased = (
+  unit: Ids.UnitId,
+  released: ReadonlyArray<typeof ReleasedRow.Type>,
+  now: number,
+) =>
+  released.length === 0
+    ? []
+    : [
+        ...domainsGone(unit, released, now),
+        resourceChanged({
+          scope: Access.unitScope(unit),
+          resourceId: unit,
+          revision: null,
+          kind: "unit",
+          now,
+        }),
+      ];
+
 const DependantRow = Schema.Struct({
   unit_id: Ids.UnitId,
   name: Schema.String,
@@ -788,7 +807,7 @@ const make = Effect.gen(function* () {
                 kind: "port",
                 now,
               }),
-              ...domainsGone(target, released, now),
+              ...domainsReleased(target, released, now),
             ],
           };
         }),
@@ -817,18 +836,7 @@ const make = Effect.gen(function* () {
         return {
           result: undefined,
           events: [
-            ...domainsGone(target, released, now),
-            ...(released.some((row) => row.kind === "http")
-              ? [
-                  resourceChanged({
-                    scope: Access.unitScope(target),
-                    resourceId: target,
-                    revision: null,
-                    kind: "unit",
-                    now,
-                  }),
-                ]
-              : []),
+            ...domainsReleased(target, released, now),
             ...rerouted,
             resourceDeleted({ scope: Access.unitScope(target), resourceId: found.id, now }),
           ],

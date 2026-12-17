@@ -445,6 +445,15 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             ["RCON", null],
           ],
         );
+        assert.notProperty(listed, "builtins");
+        const onUnit = yield* send
+          .get(`/v1/units/${first.id}/variables`, cookie)
+          .pipe(bodyAs(Catalog.VariableList));
+        assert.deepStrictEqual(onUnit.variables, []);
+        assert.includeMembers(
+          Arr.map(onUnit.builtins ?? [], (builtin) => builtin.key),
+          ["ALLOCO_ORG", "ALLOCO_PROJECT", "ALLOCO_SERVER", "ALLOCO_DOMAIN", "ALLOCO_URL"],
+        );
         const revealed = yield* send.post(
           `/v1/projects/${project.id}/variables/RCON/reveal`,
           cookie,
@@ -859,6 +868,18 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           .patch(`${files}/${made.id}`, cookie, { executable: true, revision: made.revision })
           .pipe(bodyAs(Runtime.ManagedFile));
         assert.deepStrictEqual([script.executable, script.revision], [true, 2]);
+        const draft = yield* send
+          .post(`${files}/preview`, cookie, { content: "{{ALLOCO_SERVER}}" })
+          .pipe(bodyAs(Runtime.ManagedFilePreview));
+        assert.deepStrictEqual(draft, { content: first.name, containsSecret: false });
+        const typo = yield* refused(
+          send.post(`${files}/preview`, cookie, { content: "{{ALLOCO_SERVR}}" }),
+          422,
+        );
+        assert.deepInclude(typo, {
+          code: "template_error",
+          detail: "{{ALLOCO_SERVR}} is not a variable or built-in.",
+        });
         const clash = yield* refused(
           send.post(files, cookie, { target: "/data/motd.txt", content: "" }),
           409,

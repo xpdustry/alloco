@@ -43,7 +43,7 @@ runtime:
   stopSignal: SIGINT
 ports:
   - { name: sql, containerPort: 5432 }
-  - { name: web, containerPort: 8080, http: true }
+  - { name: web, containerPort: 8080, exposure: http }
 volumes:
   - { name: data, target: /var/lib/postgresql }
 variables:
@@ -252,7 +252,6 @@ layer(TestStore.platform, { buildPerTest: true })("app/App recipes", (it) => {
           const node = yield* setUp();
           const yaml = `${DATABASE}managedFiles:
   - target: /var/lib/postgresql/port.conf
-    templated: true
     content: "port={{ALLOCO_PORT_SQL}}"
 `;
           const revision = yield* recipeOf(node, { slug: "db", name: "Database", yaml });

@@ -511,7 +511,9 @@ const FORM: Cover = {
     stopGraceSeconds: true,
   },
   limits: { cpuMillis: true, memoryMiB: true, pidsLimit: true },
-  ports: { "#": { name: true, containerPort: true, protocol: true, http: true } },
+  ports: {
+    "#": { name: true, containerPort: true, protocol: true, exposure: true, http: true },
+  },
   volumes: { "#": { name: true, target: true, sizeGiB: true } },
   variables: {
     "*": {
@@ -526,7 +528,7 @@ const FORM: Cover = {
       generate: { length: true },
     },
   },
-  managedFiles: { "#": { target: true, content: true, executable: true, templated: true } },
+  managedFiles: { "#": { target: true, content: true, executable: true } },
   install: STEP,
   readiness: {
     type: true,

@@ -4,6 +4,8 @@
  */
 import { useDeferredValue, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
+import { EXPOSURE_LABELS } from "../projects/portDraft.ts";
+import { fieldsOf, recipeExposure } from "../projects/recipeFacts.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -631,28 +633,29 @@ function StorageGroup({ open }: Opens) {
   };
   return (
     <Group title="Ports and storage" lists={["ports", "volumes", "managedFiles"]}>
-      {ports.map((port, index) => (
-        <Row
-          // oxlint-disable-next-line react/no-array-index-key -- a port's place in the list is its identity while its name is edited.
-          key={`port-${index}`}
-          label="Port"
-          path={["ports", index]}
-          value={
-            <span className="font-mono text-xs">
-              {textAt(port, ["name"]) || "unnamed"} {textAt(port, ["containerPort"]) || "…"}/
-              {textAt(port, ["protocol"]) || "tcp"}
-            </span>
-          }
-          badges={
-            getIn(port, ["http"]) === true ? (
-              <Badge size="sm" tone="web">
-                Website
+      {ports.map((port, index) => {
+        const exposure = recipeExposure(root, fieldsOf(port));
+        return (
+          <Row
+            // oxlint-disable-next-line react/no-array-index-key -- a port's place in the list is its identity while its name is edited.
+            key={`port-${index}`}
+            label="Port"
+            path={["ports", index]}
+            value={
+              <span className="font-mono text-xs">
+                {textAt(port, ["name"]) || "unnamed"} {textAt(port, ["containerPort"]) || "…"}/
+                {textAt(port, ["protocol"]) || "tcp"}
+              </span>
+            }
+            badges={
+              <Badge size="sm" tone={exposure === "http" ? "web" : "outline"}>
+                {EXPOSURE_LABELS[exposure]}
               </Badge>
-            ) : undefined
-          }
-          onOpen={() => open({ kind: "port", index })}
-        />
-      ))}
+            }
+            onOpen={() => open({ kind: "port", index })}
+          />
+        );
+      })}
       {volumes.map((volume, index) => (
         <Row
           // oxlint-disable-next-line react/no-array-index-key -- a volume's place in the list is its identity while its name is edited.
@@ -677,11 +680,7 @@ function StorageGroup({ open }: Opens) {
           value={
             <span className="font-mono text-xs">{textAt(file, ["target"]) || "New file"}</span>
           }
-          detail={
-            getIn(file, ["templated"]) === true
-              ? "Filled in from variables before each start"
-              : "Written before each start"
-          }
+          detail="Overwritten before each start"
           onOpen={() => open({ kind: "file", index })}
         />
       ))}

@@ -42,6 +42,7 @@ describe("a tab that shows a view", () => {
     for (const [method, path] of [
       ["GET", "/v1/orgs"],
       ["POST", "/v1/checks"],
+      ["POST", "/v1/units/unt_1/managed-files/preview"],
       ["DELETE", "/v1/me/view"],
       ["POST", "/v1/auth/logout"],
     ] as const) {
