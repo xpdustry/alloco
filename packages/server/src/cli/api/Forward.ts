@@ -481,6 +481,6 @@ export const unitForward = Command.make(
   ({ unit, ports }) => Effect.scoped(run(unit, ports)),
 ).pipe(
   Command.withDescription(
-    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires Network write on the server. Web apps may redirect to their configured URL. Press Ctrl-C to stop",
+    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires Network write on the server. HTTP headers pass through unchanged. Browser apps may require the local URL to match their configured origin. Press Ctrl-C to stop",
   ),
 );
