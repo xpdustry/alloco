@@ -170,8 +170,14 @@ const landed = Effect.fn("Power.landed")(function* (
       lines: [`error: ${unitId} did not ${action}: ${detail}`, `  ${followUp}`],
     });
   }
+  return yield* didNot(action, unit);
+});
+
+/** Why `unit` did not end up where `action` asked: it rests, halted, or was stopped meanwhile. */
+const didNot = (action: Waited, unit: Catalog.Unit) => {
+  const unitId = unit.id;
   const cause = unit.runtime.cause;
-  return yield* Calls.refuseWith({
+  return Calls.refuseWith({
     code: EXIT.operationFailed,
     wire: {
       title: `${action} failed`,
@@ -185,6 +191,48 @@ const landed = Effect.fn("Power.landed")(function* (
       ...(cause === null ? [] : [`  detail: ${cause}`]),
     ],
   });
+};
+
+/**
+ * Where a server restarted by an operation stands: a later run than `previous` passed its check,
+ * or it halted or was stopped meanwhile. Between runs a restarting server reads `stopped`, so only
+ * `--timeout` ends a run that never comes.
+ */
+const standingAfter = (
+  unit: Catalog.Unit,
+  previous: Ids.RunId,
+): "landed" | "pending" | "missed" => {
+  const run = runOf(unit);
+  if (run !== null && run !== previous && unit.runtime.ready) return "landed";
+  return unit.wantedState === "stopped" || unit.observedState === "halted" ? "missed" : "pending";
+};
+
+/** The run `unitId` is on now; `null` when it is not running. */
+export const currentRun = (api: Client.V1, unitId: Ids.UnitId) =>
+  Effect.map(readUnit(api, unitId), runOf);
+
+/**
+ * Waits for a run after `previous` to be ready, once an operation such as a redeploy asked for the
+ * restart that ends `previous`.
+ */
+export const readyAfter = Effect.fn("Power.readyAfter")(function* (
+  api: Client.V1,
+  unitId: Ids.UnitId,
+  previous: Ids.RunId,
+) {
+  const unit = yield* Calls.watched(readUnit(api, unitId), {
+    settled: (read) => standingAfter(read, previous) !== "pending",
+    waitingFor: () =>
+      `Waiting for ${unitId} to ${GOAL.restart}; Ctrl-C stops waiting, not the restart.`,
+    keepsGoing: `the restart of ${unitId} keeps going`,
+    followUp: followUpOf(unitId),
+    accepted: {
+      handles: { unitId, action: "restart" },
+      stateOf: (read) => read?.observedState ?? null,
+    },
+  });
+  if (standingAfter(unit, previous) === "landed") return unit;
+  return yield* didNot("restart", unit);
 });
 
 export const command = (name: string, description: string, action: Runtime.PowerAction) =>

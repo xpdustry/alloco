@@ -10,7 +10,16 @@ import * as Effect from "effect/Effect";
 import * as Calls from "./Calls.ts";
 import { EXIT } from "./Exit.ts";
 import { InteractiveErr } from "./Render.ts";
-import { alloco, CURSOR, node, parsed, UNIT, unitJson } from "./TestNode.ts";
+import {
+  alloco,
+  CURSOR,
+  node,
+  OPERATION,
+  operationAt,
+  parsed,
+  UNIT,
+  unitJson,
+} from "./TestNode.ts";
 
 interface Seen {
   readonly observedState: string;
@@ -322,6 +331,98 @@ describe("cli/api unit power waits", () => {
       const ran = yield* run(["unit", "cancel-wait", UNIT], "cancel_wait", [STARTING]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.requests, [`POST /v1/units/${UNIT}/actions/cancel-wait`]);
+    }),
+  );
+});
+
+const DIGEST = `ghcr.io/acme/app@sha256:${"a".repeat(64)}`;
+
+/** A node that redeploys `UNIT` (or finds nothing to do), then shows it as each of `reads` in turn. */
+const redeploy = Effect.fn("redeploy")(function* (
+  argv: ReadonlyArray<string>,
+  reads: ReadonlyArray<object>,
+  { changed = true }: { readonly changed?: boolean } = {},
+) {
+  let read = 0;
+  const fake = node(({ method, path }) => {
+    if (method === "POST" && path === `/v1/units/${UNIT}/actions/redeploy`) {
+      return {
+        status: 200,
+        json: {
+          unitId: UNIT,
+          image: "ghcr.io/acme/app:master",
+          imageDigest: DIGEST,
+          changed,
+          operationId: changed ? OPERATION : null,
+        },
+      };
+    }
+    if (path === `/v1/operations/${OPERATION}`) return operationAt(OPERATION, "done");
+    if (path !== `/v1/units/${UNIT}`) return undefined;
+    read += 1;
+    return { status: 200, json: { cursor: CURSOR, unit: reads[Math.min(read, reads.length) - 1] } };
+  });
+  const ran = yield* alloco(argv, fake).pipe(Effect.provideService(Calls.PollInterval, "1 millis"));
+  return { ...ran, requests: Arr.map(fake.sent, ({ method, path }) => `${method} ${path}`) };
+});
+
+describe("cli/api unit redeploy waits", () => {
+  it.live("follows a redeploy until a later run than the one it replaced is ready", () =>
+    Effect.gen(function* () {
+      const ran = yield* redeploy(
+        ["unit", "redeploy", UNIT],
+        [
+          READY,
+          // The restart is asked, not yet done: the old run is still the one that is ready.
+          READY,
+          unitAt({ observedState: "stopped", cause: "Restarting.", runId: null }),
+          unitAt({ observedState: "running", runId: NEW_RUN }),
+          unitAt({ observedState: "running", runId: NEW_RUN, ready: true }),
+        ],
+      );
+      assert.deepStrictEqual(ran.err, []);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.out, [
+        `${UNIT}: redeployed ghcr.io/acme/app:master as ${DIGEST} (${OPERATION}), ready`,
+      ]);
+      assert.strictEqual(Arr.filter(ran.requests, (one) => one === READ).length, 5);
+    }),
+  );
+
+  it.live("exits 7 when the redeployed server halts", () =>
+    Effect.gen(function* () {
+      const cause = "The process exited with code 1.";
+      const ran = yield* redeploy(
+        ["unit", "redeploy", UNIT],
+        [READY, unitAt({ observedState: "halted", runId: null, cause })],
+      );
+      assert.strictEqual(ran.code, EXIT.operationFailed);
+      assert.deepStrictEqual(ran.err, [
+        `error: ${UNIT} did not restart: it is halted (wants running)`,
+        `  detail: ${cause}`,
+      ]);
+    }),
+  );
+
+  it.live("waits for no run on a stopped server, nor when nothing changed", () =>
+    Effect.gen(function* () {
+      const stopped = yield* redeploy(["unit", "redeploy", UNIT], [STOPPED]);
+      assert.strictEqual(stopped.code, EXIT.ok);
+      assert.strictEqual(Arr.filter(stopped.requests, (one) => one === READ).length, 1);
+      assert.deepStrictEqual(stopped.out, [
+        `${UNIT}: redeployed ghcr.io/acme/app:master as ${DIGEST} (${OPERATION})`,
+      ]);
+      const same = yield* redeploy(["unit", "redeploy", UNIT], [READY], { changed: false });
+      assert.strictEqual(same.code, EXIT.ok);
+      assert.strictEqual(Arr.filter(same.requests, (one) => one === READ).length, 1);
+    }),
+  );
+
+  it.live("reads nothing with --no-wait", () =>
+    Effect.gen(function* () {
+      const ran = yield* redeploy(["unit", "redeploy", UNIT, "--no-wait"], [READY]);
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.deepStrictEqual(ran.requests, [`POST /v1/units/${UNIT}/actions/redeploy`]);
     }),
   );
 });

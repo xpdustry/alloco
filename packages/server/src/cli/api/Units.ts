@@ -3,6 +3,7 @@ import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import type * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import { HttpClientError } from "effect/http";
 import * as Option from "effect/Option";
@@ -442,13 +443,25 @@ const recipeRun = (phase: "install" | "update" | "reinstall", description: strin
     ),
   );
 
-const showRedeploy = Calls.outcome(Runtime.RedeployResult, (result, ended) => [
+const redeployLines = (
+  result: Runtime.RedeployResult,
+  ended: Runtime.Operation | null,
+  ready: boolean,
+) =>
   result.operationId === null
-    ? `${result.unitId} already runs ${result.imageDigest}; nothing restarted (pass --force to restart anyway)`
+    ? [
+        `${result.unitId} already runs ${result.imageDigest}; nothing restarted (pass --force to restart anyway)`,
+      ]
     : ended === null
-      ? `${result.unitId}: redeploying ${result.image} as ${result.imageDigest}; ${Calls.startedLine(result.operationId)}`
-      : `${result.unitId}: redeployed ${result.image} as ${result.imageDigest} (${result.operationId})`,
-]);
+      ? [
+          `${result.unitId}: redeploying ${result.image} as ${result.imageDigest}; ${Calls.startedLine(result.operationId)}`,
+        ]
+      : [
+          `${result.unitId}: redeployed ${result.image} as ${result.imageDigest} (${result.operationId})${ready ? ", ready" : ""}`,
+        ];
+
+const showRedeploy = (ready: boolean) =>
+  Calls.outcome(Runtime.RedeployResult, (result, ended) => redeployLines(result, ended, ready));
 
 const unitRedeploy = Command.make(
   "redeploy",
@@ -460,15 +473,33 @@ const unitRedeploy = Command.make(
     ),
   },
   ({ unit, force }) =>
-    Calls.sendFollowed((api) =>
-      api.runtime.redeployUnit({
-        params: { unitId: unit },
-        payload: force ? { force: true } : {},
-      }),
-    ).pipe(Effect.flatMap(showRedeploy)),
+    Effect.gen(function* () {
+      const api = yield* Client.connect;
+      const waiting = yield* Calls.waiting;
+      // The run to see replaced: a stopped server only takes the digest at its next start.
+      const previous = waiting ? yield* Calls.call(Power.currentRun(api, unit)) : null;
+      const limit = yield* Settings.Timeout;
+      const [took, outcome] = yield* Effect.timed(
+        Calls.sendFollowed((client) =>
+          client.runtime.redeployUnit({
+            params: { unitId: unit },
+            payload: force ? { force: true } : {},
+          }),
+        ),
+      );
+      const restarted =
+        previous !== null && outcome.answer.operationId !== null && outcome.operation !== null;
+      if (restarted) {
+        const left = Option.map(limit, (duration) => Duration.subtract(duration, took));
+        yield* Power.readyAfter(api, unit, previous).pipe(
+          Effect.provideService(Settings.Timeout, left),
+        );
+      }
+      yield* showRedeploy(restarted)(outcome);
+    }),
 ).pipe(
   Command.withDescription(
-    "Check the image tag again. If the digest changed, save it and restart a running server without waiting for readiness",
+    "Check the image tag again. If the digest changed, save it and restart a running server, then wait for the new run to be ready",
   ),
 );
 
