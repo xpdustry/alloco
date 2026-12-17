@@ -323,6 +323,11 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
       source === null
         ? `Stopped sharing ${server} with ${text(d["receivingOrganisationId"]) ?? "another organisation"}`
         : `Stopped sharing ${server} from ${source} with this organisation`,
+      d["because"] === "server_deleted"
+        ? "The server was deleted"
+        : d["because"] === "organisation_deleted"
+          ? "The other organisation was deleted"
+          : null,
     );
   },
   "access.token.created": (d) =>

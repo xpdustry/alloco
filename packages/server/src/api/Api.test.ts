@@ -2088,9 +2088,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         yield* expectShareChange(rcvStream);
 
         yield* TestCatalog.retire(shared.id);
-        const retired = [yield* srcStream.next, yield* srcStream.next].map(typeOf).toSorted();
-        assert.deepStrictEqual(retired, ["capabilities.invalidated", "resource.deleted"]);
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        const retired = [yield* srcStream.next, yield* srcStream.next, yield* srcStream.next];
+        assert.deepStrictEqual(retired.map(typeOf).toSorted(), [
+          "capabilities.invalidated",
+          "history.appended",
+          "resource.deleted",
+        ]);
+        yield* expectShareChange(rcvStream);
 
         // Deleting the receiving organisation tells the source.
         yield* answers(
@@ -2103,7 +2107,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         yield* expectShareChange(srcStream);
 
         yield* answers(send.delete(`/v1/orgs/${third.id}`, adminCookie), 204);
-        yield* expectFrame(srcStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
       }),
     );
   });

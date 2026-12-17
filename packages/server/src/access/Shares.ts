@@ -12,7 +12,6 @@ import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
-import { append } from "./AccessHistory.ts";
 import {
   Authorizer,
   type ReadFailure,
@@ -21,8 +20,8 @@ import {
   rightsChanged,
 } from "./Authorizer.ts";
 import { type Forbidden } from "./Errors.ts";
-import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
+import * as ShareHistory from "./ShareHistory.ts";
 
 interface Shared {
   readonly outgoing: ReadonlyArray<Access.Share>;
@@ -85,47 +84,24 @@ const fetchShares = (where: Statement.Fragment) =>
     `,
   ).pipe(Rows.all(ShareRow), Effect.map(Arr.map(shareOf)));
 
-/**
- * Both organisations see the change. Either side can revoke alone, so one the caller is not a
- * member of learns that the other organisation did it, never the account or token. A token is a
- * member only where both its grants and its owner are.
- */
+/** The share as it now is, and what tells both organisations. */
 const changed = Effect.fn("Shares.changed")(function* (
   id: Ids.ShareId,
-  principal: PrincipalLoader.Principal,
+  actor: PrincipalLoader.Actor,
   at: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const [share] = yield* fetchShares(sql`s.id = ${id}`);
   if (share === undefined) return yield* Effect.die("a changed share returned no row");
-  const { scope, sourceOrganisationId, receivingOrganisationId } = share;
-  const events = [
-    yield* rightsChanged({ scope, resourceId: id }),
-    yield* rightsChanged({ scope: Access.orgScope(receivingOrganisationId), resourceId: id }),
+  const rights = [
+    yield* rightsChanged({ scope: share.scope, resourceId: id }),
+    yield* rightsChanged({
+      scope: Access.orgScope(share.receivingOrganisationId),
+      resourceId: id,
+    }),
   ];
-  const { actor, subject } = yield* PrincipalLoader.loadSubject(principal, at);
-  const seen = PermissionMatrix.organisationsSeen(subject);
-  for (const home of [sourceOrganisationId, receivingOrganisationId]) {
-    const known = seen === "all" || seen.has(home);
-    const filed = yield* append({
-      home,
-      at,
-      actor: known ? PrincipalLoader.actorKey(actor) : "other-organisation",
-      verb: share.revokedAt === null ? "access.share.created" : "access.share.revoked",
-      detail: {
-        shareId: id,
-        scope,
-        server: share.name,
-        sourceOrganisationId,
-        receivingOrganisationId,
-        ...(home === receivingOrganisationId
-          ? { sourceOrganisation: share.sourceOrganisationName }
-          : {}),
-      },
-    });
-    events.push(filed);
-  }
-  return { result: share, events };
+  const filed = yield* ShareHistory.file({ share: id, actor: PrincipalLoader.actorKey(actor), at });
+  return { result: share, events: [...rights, ...filed] };
 });
 
 const make = Effect.gen(function* () {
@@ -165,7 +141,7 @@ const make = Effect.gen(function* () {
             (id, source_organisation_id, scope, receiving_organisation_id, created_at)
           VALUES (${id}, ${place.org}, ${shared}, ${receiver}, ${now})
         `;
-        return yield* changed(id, principal, now);
+        return yield* changed(id, proof.actor, now);
       }),
       {
         additionalChecks: [
@@ -191,7 +167,7 @@ const make = Effect.gen(function* () {
             RETURNING id
           `.pipe(Rows.orNotFound(resource)),
         );
-        const { events } = yield* changed(resource, principal, now);
+        const { events } = yield* changed(resource, proof.actor, now);
         return { result: undefined, events: [...events, ...alerts] };
       }),
     );

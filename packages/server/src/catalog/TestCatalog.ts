@@ -1,4 +1,4 @@
-import type { Gateway, Ids } from "@alloco/contract";
+import type { Access, Gateway, Ids } from "@alloco/contract";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -366,7 +366,10 @@ export const lastAppliedCaddyConfig = Effect.flatMap(FakeCaddy.FakeCaddyControl,
 );
 
 /** Runs `retireUnit` directly in catalog tests without the operation runner. */
-export const retire = Effect.fn("TestCatalog.retire")(function* (unit: Ids.UnitId) {
+export const retire = Effect.fn("TestCatalog.retire")(function* (
+  unit: Ids.UnitId,
+  actor: Access.Actor = "system",
+) {
   const authorizer = yield* Authorizer;
   yield* authorizer.runSystem(
     "test retirement",
@@ -375,7 +378,7 @@ export const retire = Effect.fn("TestCatalog.retire")(function* (unit: Ids.UnitI
     Effect.fn("TestCatalog.retireBody")(function* () {
       const located = yield* fetchUnit(unit);
       const now = yield* Clock.currentTimeMillis;
-      const { events } = yield* retireUnit(located, now);
+      const { events } = yield* retireUnit(located, actor, now);
       return { result: undefined, events };
     }),
   );

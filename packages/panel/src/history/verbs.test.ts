@@ -111,6 +111,14 @@ describe("Server shares", () => {
     );
   });
 
+  it("say what was deleted when that ended one", () => {
+    const noteOf = (because?: string) =>
+      readVerb("access.share.revoked", because === undefined ? share : { ...share, because }).note;
+    expect(noteOf()).toBeNull();
+    expect(noteOf("server_deleted")).toBe("The server was deleted");
+    expect(noteOf("organisation_deleted")).toBe("The other organisation was deleted");
+  });
+
   it("say the other organisation acted, not alloco or a removed account", () => {
     expect(actorDisplay({ actor: "other-organisation", actorName: null })).toEqual({
       kind: "organisation",
