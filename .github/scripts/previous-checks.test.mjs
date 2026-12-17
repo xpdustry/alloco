@@ -43,11 +43,11 @@ await NodeTest.test("only successful jobs with a matching full-suite step count"
   NodeAssert.deepEqual([...result.passed], ["Deep tests"]);
 });
 
-await NodeTest.test("unavailable, stale, fork and unrelated results cannot narrow the plan", () => {
+await NodeTest.test("unavailable, fork and unrelated results cannot narrow the plan", () => {
+  NodeAssert.ok(previousChecks(env, api({ ...run, created_at: "2001-01-01" })));
   for (const changes of [
     { status: "queued" },
     { head_sha: "b".repeat(40) },
-    { created_at: "2001-01-01" },
     { head_repository: { full_name: "fork/repo" } },
     { pull_requests: [{ number: 8 }] },
   ])
@@ -128,6 +128,9 @@ const mergeApi =
   };
 
 await NodeTest.test("a squash merge finds the tested merge of its PR's final green run", () => {
+  // A PR merged days after its run is just as covered: the tree diff decides.
+  const old = mergeApi({ runs: [{ ...prRun, created_at: "2001-01-01" }] });
+  NodeAssert.equal(mergedChecks(mergeEnv, old).before, before);
   NodeAssert.deepEqual(mergedChecks(mergeEnv, mergeApi()), {
     before,
     passed: new Set(["Deep tests"]),
@@ -138,7 +141,7 @@ await NodeTest.test("a squash merge finds the tested merge of its PR's final gre
 });
 
 await NodeTest.test(
-  "anything but one recent green same-repo run on the merged head runs everything",
+  "anything but a green same-repo newest run on the merged head runs everything",
   () => {
     const cases = [
       { pulls: [] },
@@ -150,7 +153,6 @@ await NodeTest.test(
       { runs: [{ ...prRun, conclusion: "failure" }] },
       { runs: [{ ...prRun, conclusion: "cancelled" }] },
       { runs: [{ ...prRun, status: "in_progress", conclusion: null }] },
-      { runs: [{ ...prRun, created_at: "2001-01-01" }] },
       { runs: [{ ...prRun, head_branch: "other" }] },
       { runs: [{ ...prRun, head_repository: { full_name: "fork/repo" } }] },
       // The newest run decides, even when an older one was green.
