@@ -39,10 +39,12 @@ describe("ReleaseVersion", () => {
       prerelease: "rc.1",
       raw: "1.2.3-rc.1",
     });
-    assert.isUndefined(parseVersion("2026.04.0"));
-    assert.isUndefined(parseVersion("01.0.0"));
+    for (const invalid of ["2026.04.0", "01.0.0", "1.2.03", "1.2", "1.2.3-rc.", "1.2.3-"]) {
+      assert.isUndefined(parseVersion(invalid), invalid);
+    }
+    assert.isUndefined(parseVersionTag("x1.2.3"));
     assert.isUndefined(parseVersionTag("2026.12.0"));
-    assert.isUndefined(parseVersion("1.2"));
+    assert.strictEqual(parseVersion("1.2.123-rc.2.dev")?.patch, 123);
   });
 
   it("parses git describe --long output for SemVer, prerelease, and CalVer tags", () => {
@@ -50,111 +52,50 @@ describe("ReleaseVersion", () => {
       tag: "v2026.12.0",
       distance: 0,
     });
-    assert.deepStrictEqual(parseGitDescribe("v1.0.0-rc.1-4-gdeadbeef"), {
+    assert.deepStrictEqual(parseGitDescribe("v1.0.0-rc.1-42-gdeadbeef"), {
       tag: "v1.0.0-rc.1",
-      distance: 4,
+      distance: 42,
     });
-    assert.isUndefined(parseGitDescribe("not-a-tag"));
+    assert.isUndefined(parseGitDescribe("my-v1.2.3-1-ga"));
+    assert.isUndefined(parseGitDescribe("v1.2.3-1-ga-dirty"));
   });
 
   it("calculates automatic CalVer from HEAD's fixed UTC commit timestamp", () => {
     const dec = utc("2026-12-07T03:00:00Z");
     const jan = utc("2027-01-01T00:00:00Z");
 
-    assert.strictEqual(
-      computeReleaseVersion({ committedAtSeconds: dec, nearestTag: null, release: true }),
-      "2026.12.0",
-    );
-    assert.strictEqual(
-      computeReleaseVersion({ committedAtSeconds: dec, nearestTag: null, release: false }),
-      "2026.12.0-dev",
-    );
-    // Exact tagged commit stays exact even when release is false.
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: dec,
-        nearestTag: { tag: "v2026.12.0", distance: 0 },
-        release: false,
-      }),
-      "2026.12.0",
-    );
-    // Same month increments the build counter.
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: dec,
-        nearestTag: { tag: "v2026.12.0", distance: 3 },
-        release: true,
-      }),
-      "2026.12.1",
-    );
-    // Earlier commit timestamp than the latest tag's month stays monotonic.
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: utc("2026-11-30T23:59:59Z"),
-        nearestTag: { tag: "v2026.12.2", distance: 1 },
-        release: true,
-      }),
-      "2026.12.3",
-    );
-    // Newer month resets the build counter to 0.
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: jan,
-        nearestTag: { tag: "v2026.12.3", distance: 2 },
-        release: true,
-      }),
-      "2027.1.0",
-    );
-    // Graduating a prerelease in the same month strips the prerelease instead of skipping .0.
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: dec,
-        nearestTag: { tag: "v2026.12.0-rc.1", distance: 1 },
-        release: true,
-      }),
-      "2026.12.0",
-    );
-    // Moving from an earlier SemVer tag transitions cleanly into CalVer.
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: dec,
-        nearestTag: { tag: "v0.1.0", distance: 5 },
-        release: true,
-      }),
-      "2026.12.0",
-    );
+    for (const [committedAtSeconds, nearestTag, release, expected] of [
+      [dec, null, true, "2026.12.0"],
+      [dec, null, false, "2026.12.0-dev"],
+      [dec, { tag: "v2026.12.0", distance: 0 }, false, "2026.12.0"],
+      [dec, { tag: "v2026.12.0", distance: 3 }, true, "2026.12.1"],
+      // A commit dated before the tag still advances the build.
+      [utc("2026-11-30T23:59:59Z"), { tag: "v2026.12.2", distance: 1 }, true, "2026.12.3"],
+      [jan, { tag: "v2026.12.3", distance: 2 }, true, "2027.1.0"],
+      [dec, { tag: "v2026.12.0-rc.1", distance: 1 }, true, "2026.12.0"],
+      [dec, { tag: "v0.1.0", distance: 5 }, true, "2026.12.0"],
+    ] as const) {
+      assert.strictEqual(
+        computeReleaseVersion({ committedAtSeconds, nearestTag, release }),
+        expected,
+        nearestTag?.tag,
+      );
+    }
   });
 
   it("allows explicit SemVer or CalVer tags verbatim and rejects malformed ones", () => {
-    const dec = utc("2026-12-07T03:00:00Z");
-    assert.strictEqual(
+    const version = (explicitTag: string) =>
       computeReleaseVersion({
-        committedAtSeconds: dec,
+        committedAtSeconds: utc("2026-12-07T03:00:00Z"),
         nearestTag: null,
-        explicitTag: "v0.1.0",
+        explicitTag,
         release: true,
-      }),
-      "0.1.0",
-    );
-    assert.strictEqual(
-      computeReleaseVersion({
-        committedAtSeconds: dec,
-        nearestTag: null,
-        explicitTag: "v1.2.3-beta.1",
-        release: true,
-      }),
-      "1.2.3-beta.1",
-    );
-    assert.throws(
-      () =>
-        computeReleaseVersion({
-          committedAtSeconds: dec,
-          nearestTag: null,
-          explicitTag: "v2026.04.0",
-          release: true,
-        }),
-      /not a valid/u,
-    );
+      });
+    assert.strictEqual(version("v0.1.0"), "0.1.0");
+    assert.strictEqual(version("v1.2.3-beta.1"), "1.2.3-beta.1");
+    assert.strictEqual(version("v2026.12.42"), "2026.12.42");
+    assert.strictEqual(version(""), "2026.12.0");
+    assert.throws(() => version("v2026.04.0"), /not a valid/u);
   });
 
   it("orders CalVer and SemVer versions monotonically in Releases.compareVersions", () => {
@@ -187,25 +128,19 @@ describe("ReleaseVersion", () => {
     };
     try {
       git(["init", "-q"]);
-      NodeFS.writeFileSync(NodePath.join(dir, "a"), "1");
-      git(["add", "a"]);
-      git(["commit", "-q", "-m", "first"], "2026-12-07T00:00:00Z");
-      assert.strictEqual(readGitVersion({ cwd: dir, release: true }), "2026.12.0");
-      assert.strictEqual(readGitVersion({ cwd: dir, release: false }), "2026.12.0-dev");
-
+      const version = (release: boolean) => readGitVersion({ cwd: dir, release });
+      assert.strictEqual(version(true), "0.0.0");
+      assert.strictEqual(version(false), "0.0.0-dev");
+      git(["commit", "--allow-empty", "-q", "-m", "first"], "2026-12-07T00:00:00Z");
+      assert.strictEqual(version(false), "2026.12.0-dev");
       git(["tag", "v2026.12.0"]);
-      assert.strictEqual(readGitVersion({ cwd: dir, release: true }), "2026.12.0");
-      assert.strictEqual(readGitVersion({ cwd: dir, release: false }), "2026.12.0");
-
-      NodeFS.writeFileSync(NodePath.join(dir, "a"), "2");
-      git(["add", "a"]);
-      git(["commit", "-q", "-m", "second"], "2026-12-31T23:59:59Z");
-      assert.strictEqual(readGitVersion({ cwd: dir, release: true }), "2026.12.1");
-
-      NodeFS.writeFileSync(NodePath.join(dir, "a"), "3");
-      git(["add", "a"]);
-      git(["commit", "-q", "-m", "third"], "2027-01-01T00:00:00Z");
-      assert.strictEqual(readGitVersion({ cwd: dir, release: true }), "2027.1.0");
+      assert.strictEqual(version(false), "2026.12.0");
+      git(["commit", "--allow-empty", "-q", "-m", "second"], "2026-12-31T23:59:59Z");
+      assert.strictEqual(version(true), "2026.12.1");
+      assert.strictEqual(
+        readGitVersion({ cwd: dir, release: true, timestampSeconds: utc("2027-01-01T00:00:00Z") }),
+        "2027.1.0",
+      );
       assert.strictEqual(
         readGitVersion({ cwd: dir, release: true, explicitTag: "v0.2.0" }),
         "0.2.0",
