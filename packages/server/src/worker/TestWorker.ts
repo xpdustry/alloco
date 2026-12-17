@@ -169,34 +169,34 @@ export interface Outcome {
   readonly logs: string;
 }
 
-/** Auto-drives started worker containers using `decide`, appending an ok result line for exit-0 contained workers without one. */
-export const scripted = <R>(decide: (body: CreateBody) => Effect.Effect<Outcome, never, R>) =>
-  Layer.unwrap(
+/** Auto-drives started worker containers side by side using `decide`, appending an ok result line for exit-0 contained workers without one. */
+export const scripted = <R>(decide: (body: CreateBody) => Effect.Effect<Outcome, never, R>) => {
+  const run = Effect.fn("TestWorker.scriptedRun")(function* (id: ContainerId) {
+    const control = yield* FakeEngine.FakeEngineControl;
+    const created = yield* control.created;
+    const found = Arr.findFirst(created, (candidate) => candidate.id === id);
+    if (Option.isNone(found)) return yield* Effect.die(`worker ${id} was never created`);
+    const kind = found.value.body.Labels[Label.kind];
+    if (kind !== "helper" && kind !== "installer" && kind !== "builder") return;
+    const outcome = yield* decide(found.value.body);
+    const said =
+      outcome.exitCode === 0 && Option.isNone(AllocoWorker.resultOf(outcome.logs))
+        ? yield* succeeded(found.value.body)
+        : "";
+    yield* control.appendLogs(id, [
+      { stream: "stdout", chunk: new TextEncoder().encode(`${outcome.logs}${said}`) },
+    ]);
+    yield* exit(id, outcome.exitCode);
+  });
+  return Layer.unwrap(
     Effect.map(Queue.unbounded<ContainerId>(), (starts) =>
       Layer.effectDiscard(
         Queue.take(starts).pipe(
-          Effect.flatMap(
-            Effect.fn("TestWorker.scriptedRun")(function* (id: ContainerId) {
-              const control = yield* FakeEngine.FakeEngineControl;
-              const created = yield* control.created;
-              const found = Arr.findFirst(created, (candidate) => candidate.id === id);
-              if (Option.isNone(found)) return yield* Effect.die(`worker ${id} was never created`);
-              const kind = found.value.body.Labels[Label.kind];
-              if (kind !== "helper" && kind !== "installer" && kind !== "builder") return;
-              const outcome = yield* decide(found.value.body);
-              const said =
-                outcome.exitCode === 0 && Option.isNone(AllocoWorker.resultOf(outcome.logs))
-                  ? yield* succeeded(found.value.body)
-                  : "";
-              yield* control.appendLogs(id, [
-                { stream: "stdout", chunk: new TextEncoder().encode(`${outcome.logs}${said}`) },
-              ]);
-              yield* exit(id, outcome.exitCode);
-            }),
-          ),
+          Effect.flatMap((id) => Effect.forkChild(run(id))),
           Effect.forever,
           Effect.forkScoped,
         ),
       ).pipe(Layer.provideMerge(layer(starts))),
     ),
   );
+};

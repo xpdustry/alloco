@@ -163,6 +163,18 @@ const garage = Effect.gen(function* () {
         "alloco",
       ]),
     remove: (key: string) => aws(["s3", "rm", `s3://${BUCKET}/${PREFIX}/${key}`]),
+    /** The upload that wrote an object, as the bucket kept it in the object's metadata. */
+    writer: (object: string) =>
+      aws([
+        "s3api",
+        "head-object",
+        "--bucket",
+        BUCKET,
+        "--key",
+        object,
+        "--query",
+        'Metadata."alloco-upload"',
+      ]),
     objects: listed("list-objects-v2", "Contents[].Key"),
     incomplete: listed("list-multipart-uploads", "Uploads[].Key"),
   };
@@ -256,6 +268,10 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.isTrue(Arr.every(objects, Str.endsWith(".tar.zst")), Arr.join(objects, ", "));
             const incomplete = yield* bucket.incomplete;
             assert.deepStrictEqual(incomplete, []);
+            // An upload whose last answer is lost knows its object by this name.
+            const writers = yield* Effect.forEach(objects, bucket.writer, { concurrency: 1 });
+            for (const writer of writers) assert.match(writer, /^(?!None$)\S+$/u);
+            assert.notStrictEqual(writers[0], writers[1]);
 
             // The older one kept holds "two": restored from the bucket, the game starts on it.
             const older = kept[1];
@@ -351,6 +367,8 @@ layer(TestStore.platform, { excludeTestServices: true })(
             assert.deepStrictEqual(incompleteAfterSweep, []);
             const again = yield* store.put(destination, "vol_lab/bak_revoked.tar", encode("whole"));
             yield* store.verify(destination, "vol_lab/bak_revoked.tar", again);
+            const single = yield* bucket.writer(`${PREFIX}/vol_lab/bak_revoked.tar`);
+            assert.match(single, /^(?!None$)\S+$/u);
             yield* Lab.noLockOrderViolations;
           }),
         ),

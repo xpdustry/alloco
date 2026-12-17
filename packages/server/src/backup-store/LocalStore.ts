@@ -6,6 +6,7 @@ import * as NodeFSP from "node:fs/promises";
 
 import { FileMode } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Random from "effect/Random";
@@ -203,22 +204,71 @@ const readFrom = (handle: Handle, key: string) =>
     ),
   );
 
-/** Streams a regular file. Opens with `O_NONBLOCK` so a planted FIFO cannot block `open` before `stat` rejects it. */
+/** Opens a regular file, with `O_NONBLOCK` so a planted FIFO cannot block `open` before `stat` rejects it. */
+const openFile = Effect.fn("LocalStore.openFile")(function* (root: string, key: string) {
+  const place = yield* placeOf(root, key);
+  if (Option.isNone(place)) return yield* BackupNotFound.make({ key });
+  const path = place.value;
+  const handle = yield* Effect.acquireRelease(
+    optional("open", key, () => NodeFSP.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)),
+    (opened) => (Option.isSome(opened) ? closeLater(key)(opened.value) : Effect.void),
+  );
+  if (Option.isNone(handle)) return yield* BackupNotFound.make({ key });
+  const opened = handle.value;
+  const stats = yield* call("stat", key, () => opened.stat());
+  if (!stats.isFile()) return yield* refused(key, "not a regular file");
+  return opened;
+});
+
 export const get = (root: string, key: string) =>
+  Stream.unwrap(Effect.map(openFile(root, key), (handle) => readFrom(handle, key)));
+
+/** How often `follow` looks for what its writer added. */
+const FOLLOW_EVERY = Duration.millis(250);
+
+/**
+ * Streams a file while its writer still appends to it. It may not exist yet. The stream ends at
+ * the file's end once `finished` succeeds, so a reader never takes half a file for a whole one.
+ * Until then it gives whole runs of `step` bytes, never starting one it would have to wait in.
+ */
+export const follow = (root: string, key: string, step: number, finished: Effect.Effect<void>) =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const place = yield* placeOf(root, key);
-      if (Option.isNone(place)) return yield* BackupNotFound.make({ key });
-      const path = place.value;
-      const handle = yield* Effect.acquireRelease(
-        optional("open", key, () => NodeFSP.open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK)),
-        (opened) => (Option.isSome(opened) ? closeLater(key)(opened.value) : Effect.void),
+      let ended = false;
+      const wait = Effect.as(finished, true).pipe(
+        Effect.timeoutOrElse({ duration: FOLLOW_EVERY, orElse: () => Effect.succeed(false) }),
       );
-      if (Option.isNone(handle)) return yield* BackupNotFound.make({ key });
-      const opened = handle.value;
-      const stats = yield* call("stat", key, () => opened.stat());
-      if (!stats.isFile()) return yield* refused(key, "not a regular file");
-      return readFrom(opened, key);
+      let found = yield* head(root, key);
+      while (!ended && Option.isNone(found)) {
+        ended = yield* wait;
+        found = yield* head(root, key);
+      }
+      const handle = yield* openFile(root, key);
+      return Stream.paginate(
+        { position: 0, until: 0 },
+        Effect.fnUntraced(function* ({ position, until }) {
+          let end = until;
+          while (position === end) {
+            const { size } = yield* call("stat", key, () => handle.stat());
+            if (ended && size === position) return [[], Option.none()] as const;
+            if (ended || size - position >= step) end = Math.min(size, position + step);
+            else ended = yield* wait;
+          }
+          const length = Math.min(READ_CHUNK, end - position);
+          const { buffer, bytesRead } = yield* call("read", key, () =>
+            handle.read(new Uint8Array(Math.max(length, 0)), 0, length, position),
+          );
+          if (bytesRead <= 0) {
+            return yield* BackupStoreError.make({
+              operation: "read",
+              key,
+              detail: "the file was cut short while it was read",
+            });
+          }
+          const next = { position: position + bytesRead, until: end };
+          return [[buffer.subarray(0, bytesRead)], Option.some(next)] as const;
+        }),
+      );
     }),
   );
 

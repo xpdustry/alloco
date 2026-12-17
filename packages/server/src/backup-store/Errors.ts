@@ -4,6 +4,8 @@ export class BackupStoreError extends Schema.TaggedError<BackupStoreError>()("Ba
   operation: Schema.String,
   key: Schema.String,
   detail: Schema.String,
+  /** The bucket or the network failed this once: the same request may succeed if sent again. */
+  transient: Schema.optionalKey(Schema.Boolean),
 }) {
   override get message() {
     return `backup store ${this.operation} ${this.key}: ${this.detail}`;

@@ -3,6 +3,7 @@ import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
+import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -14,13 +15,16 @@ import * as Ref from "effect/Ref";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
+import * as Stream from "effect/Stream";
 
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as TestS3 from "#backup-store/TestS3.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
+import { Integrations } from "#catalog/Integrations.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
@@ -96,6 +100,8 @@ const makeScript = Effect.gen(function* () {
     packExit: yield* Ref.make(0),
     packResult: yield* Ref.make<AllocoWorker.Result | undefined>(undefined),
     packs: yield* Ref.make<ReadonlyArray<Pack>>([]),
+    // Runs once a pack wrote its archive, before its worker ends.
+    duringPack: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     // Each writer's state during the copy.
     seen: yield* Ref.make<ReadonlyArray<string>>([]),
     duringCopy: yield* Ref.make<(job: unknown) => Effect.Effect<void>>(() => Effect.void),
@@ -112,6 +118,7 @@ const makeScript = Effect.gen(function* () {
     watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
     aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
     aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
+    beforePut: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
     // Runs before each listing or sweep of the node's own backup folder: a dead mount never ends it.
     intoBackupsDir: yield* Ref.make<Effect.Effect<void>>(Effect.void),
@@ -189,6 +196,9 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       if (result?.snapshotted === true) {
         const host = yield* FakeHostControl;
         yield* host.addFile(`${source}/snapshot/entries.jsonl`, new Uint8Array());
+        // The upload looks here for the archive before the pack writes it.
+        const fs = yield* FileSystem.FileSystem;
+        yield* Effect.orDie(fs.makeDirectory(source, { recursive: true }));
       } else {
         yield* archiveIn(script, source);
       }
@@ -206,6 +216,7 @@ const helperOf = (script: Script) => (body: CreateBody) =>
       const seen = yield* statesOf(watched);
       const mounts = Arr.map(body.HostConfig.Mounts, (mount) => mount.Target);
       yield* Ref.update(script.packs, (packs) => [...packs, { job: input, mounts, seen }]);
+      yield* Effect.flatten(Ref.get(script.duringPack));
       const exitCode = yield* Ref.get(script.packExit);
       const result = yield* Ref.get(script.packResult);
       return { exitCode, logs: yield* resultLine(result, exitCode) };
@@ -268,6 +279,18 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
         Effect.map(BackupStore.BackupStore, (store) =>
           BackupStore.BackupStore.of({
             ...store,
+            // The archive grows in real time, whatever the test's clock says.
+            follow: (destination, key, finished) =>
+              Stream.provideService(
+                store.follow(destination, key, finished),
+                Clock.Clock,
+                Clock.Clock.defaultValue(),
+              ),
+            put: (destination, key, body, sha256) =>
+              Effect.andThen(
+                Effect.flatten(Ref.get(script.beforePut)),
+                store.put(destination, key, body, sha256),
+              ),
             remove: (destination, key) =>
               Effect.flatMap(Ref.get(script.aroundRemove), (around) =>
                 around(key, store.remove(destination, key)),
@@ -490,6 +513,40 @@ export const retainOne = Effect.fn("retainOne")(function* (scene: Scene) {
     name: "latest",
     tiers: { last: 1 },
     destination: { kind: "local" },
+  });
+  yield* write(
+    SqlClient.SqlClient.use(
+      (sql) => sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
+    ),
+  );
+});
+
+/** Sends the volume's scheduled backups to `stub`'s bucket, which keeps the `last` ones. */
+export const keepIn = Effect.fn("keepIn")(function* (
+  scene: Pick<Scene, "admin" | "org"> & { readonly volume: { readonly id: Ids.VolumeId } },
+  stub: TestS3.Stub,
+  last = 3,
+) {
+  const integrations = yield* Integrations;
+  const policies = yield* BackupPolicies;
+  const bucket = yield* integrations.create(scene.admin, scene.org, {
+    name: "bucket",
+    kind: "s3",
+    address: stub.endpoint,
+    accessKeyId: TestS3.CREDENTIALS.accessKeyId,
+    credential: TestS3.CREDENTIALS.secretAccessKey,
+  });
+  const policy = yield* policies.create(scene.admin, scene.org, {
+    name: "offsite",
+    tiers: { last },
+    destination: {
+      kind: "s3",
+      integrationId: bucket.id,
+      bucket: "backups",
+      region: "us-east-1",
+      prefix: "node-a",
+      addressing: "path",
+    },
   });
   yield* write(
     SqlClient.SqlClient.use(
