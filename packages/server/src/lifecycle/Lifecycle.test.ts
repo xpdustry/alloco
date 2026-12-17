@@ -16,6 +16,7 @@ import * as Ref from "effect/Ref";
 import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
+import * as Tracer from "effect/Tracer";
 
 import * as TestAccess from "#access/TestAccess.ts";
 import { Projects } from "#catalog/Projects.ts";
@@ -2118,6 +2119,47 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
         yield* expectValue(behind, false);
         yield* check(scene.logged, (actual) => assert.include(actual, "unit.swap.rezeroed"));
       }),
+  );
+
+  it.effect("leaves no spans while it samples, and traces the stop a sample leads to", () =>
+    onNode(function* (scene) {
+      yield* (yield* NodeProbe).runSystem;
+      const paper = yield* server(scene, "paper");
+      const data = yield* volume(scene, "data", 64 * MiB);
+      yield* mount(paper.id, data.id, "/data");
+      yield* startNow(paper.id);
+      const container = yield* containerOf(paper.id);
+      const host = yield* FakeHostControl;
+      yield* host.setCgroup(
+        ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container),
+        FakeHost.freshCgroup,
+      );
+      const spans: Array<Tracer.NativeSpan> = [];
+      const tracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+          spans.push(span);
+          return span;
+        },
+      });
+      const metrics = yield* MetricsLoop;
+      const tick = metrics.tickOnce.pipe(Effect.withTracer(tracer));
+      const names = () => Arr.map(spans, (span) => span.name);
+
+      // Its first sample also checks the disk limits, as every 30 s.
+      yield* tick;
+      const sampled = yield* metrics.readMetrics(scene.admin, paper.id);
+      assert.strictEqual(sampled.value.samples.length, 1);
+      assert.deepStrictEqual(names(), []);
+
+      yield* host.setUsage(data.directory, { bytesUsed: 65 * MiB, inodesUsed: 3 });
+      yield* (yield* Host).invalidateDiskUsageCache(data.directory);
+      yield* TestClock.adjust(30_000);
+      yield* tick;
+      assert.strictEqual((yield* runtimeOf(paper.id)).state, "stopped");
+      assert.include(names(), "UnitReconciler.stopForDiskLimit");
+      assert.notInclude(names(), "MetricsLoop.checkDisk");
+    }),
   );
 
   it.effect("checks a running server's soft disk limit every 30 seconds, not every sample", () =>

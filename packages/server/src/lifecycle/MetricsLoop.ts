@@ -4,6 +4,9 @@
  * Collects cgroup v2 and Docker counters into a 1-hour ring buffer, publishes `unit.metrics`, and
  * flushes 1-minute rollups to SQLite (7-day retention). Also feeds OOM samples to the reconciler,
  * re-zeros swap if `systemd` re-enables it, and stops units exceeding soft disk limits.
+ *
+ * Sampling leaves no spans: several per unit every 2 seconds were most of an idle node's traces,
+ * and repeated what the metrics say. What a sample makes the node do is traced, on its own.
  */
 import { Access, type Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -83,6 +86,9 @@ const DISK_CHECK_INTERVAL_MS = 30_000;
 const SAMPLE_CONCURRENCY = 8;
 const NANOS_PER_MILLI = 1_000_000;
 const NANOS_PER_MICRO = 1000;
+
+/** Traces what a sample led to. The sampling around it has no spans, so this is its own trace. */
+const traced = Effect.withTracerEnabled(true);
 
 const RollupRow = Schema.Struct({
   bucket: Schema.Int,
@@ -200,12 +206,8 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const rezeroSwap = Effect.fn("MetricsLoop.rezeroSwap")(function* (
     unit: UnitView,
     containerId: string,
-    cgroup: CgroupMetrics,
-    driver: string,
+    swapMax: number | "max",
   ) {
-    const swapMax = cgroup.memory.swapMax;
-    // `"max"` means swap was re-enabled unbounded; `null` means the cgroup has no swap file.
-    if (driver !== "systemd" || swapMax === null || swapMax === 0) return;
     const row = yield* readDb.read(ReconcileRows.readUnit(unit.unitId));
     if (Option.isNone(row)) return;
     const applied = row.value.limits;
@@ -242,7 +244,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const over = yield* volumes.overCapVolumes(unitId);
     const soft = Arr.filter(over, (usage) => usage.source === "walk");
     // A failed check or stop is retried on the next sample, not 30 s later.
-    if (soft.length > 0) yield* reconciler.stopForDiskLimit(unitId, soft);
+    if (soft.length > 0) yield* traced(reconciler.stopForDiskLimit(unitId, soft));
     diskCheckedAt.set(runId, now);
   });
 
@@ -314,8 +316,10 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
         oomKill,
       });
     }
-    if (fromCgroup !== undefined && driver !== null) {
-      yield* rezeroSwap(unit, run.containerId, fromCgroup, driver).pipe(
+    // `"max"` means swap was re-enabled unbounded; `null` means the cgroup has no swap file.
+    const swapMax = fromCgroup?.memory.swapMax ?? null;
+    if (driver === "systemd" && swapMax !== null && swapMax !== 0) {
+      yield* traced(rezeroSwap(unit, run.containerId, swapMax)).pipe(
         Effect.catch((error) =>
           logger.emit("unit.swap.failed", { unitId: unit.unitId, reason: error._tag }, "warn"),
         ),
@@ -361,7 +365,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
       concurrency: SAMPLE_CONCURRENCY,
       discard: true,
     });
-  });
+  }).pipe(Effect.withTracerEnabled(false));
 
   const pendingRollups = (now: number) =>
     Arr.flatMap(Array.from(ring), ([unitId, samples]) =>
