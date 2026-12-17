@@ -3,6 +3,7 @@
  * it: a bearer token on every request, sessions that belong to the token that opened them, a 2 MiB
  * body, and tools that call `/v1` with the request's own token.
  */
+import { Runtime } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as McpClient from "effect/ai/McpClient";
@@ -75,6 +76,7 @@ const loggedStatuses = Effect.fn("loggedStatuses")(function* (requestId: string)
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeOperations = Schema.decodeUnknownEffect(Schema.fromJsonString(Runtime.OperationList));
 const decodeMinted = Schema.decodeUnknownEffect(
   Schema.Struct({ secret: Schema.String, token: Schema.Struct({ id: Schema.String }) }),
 );
@@ -212,25 +214,33 @@ const admin = Effect.gen(function* () {
     return { id: created.token.id, secret: created.secret };
   });
   const revoke = (id: string) => v1("DELETE", `/v1/me/tokens/${id}`);
-  return { v1, mint, revoke };
-});
-
-/** Where the newest operation stands, if it is an archive job a token asked for. */
-const latestJob = Effect.gen(function* () {
-  const { v1 } = yield* admin;
-  const listed = yield* v1("GET", "/v1/operations?limit=1");
-  return /"kind":"files\.helper","actor":"token:[^"]+","state":"(\w+)"/u.exec(listed.text)?.[1];
-});
-
-/** Once the node runs the archive job a tool call asked for, which `Archives` holds. */
-const archiving = Effect.repeat(latestJob, { until: (state) => state === "running" });
-
-/** Lets the archive job end, and waits until it did. */
-const finishArchive = Effect.gen(function* () {
-  const archives = yield* Archives;
-  yield* archives.open;
-  yield* Effect.repeat(latestJob, { until: (state) => state === "done" });
-  yield* archives.close;
+  const archiving = Effect.fn("archiving")(function* (tokenId: string) {
+    const latest = Effect.gen(function* () {
+      const listed = yield* v1("GET", "/v1/operations?limit=1");
+      assert.strictEqual(listed.status, 200, listed.text);
+      const { operations } = yield* Effect.orDie(decodeOperations(listed.text));
+      return operations[0];
+    });
+    const job = yield* Effect.repeat(latest, {
+      until: (op) =>
+        op?.kind === "files.helper" && op.actor === `token:${tokenId}` && op.state === "running",
+    });
+    const state = Effect.gen(function* () {
+      const current = yield* latest;
+      assert.strictEqual(current?.id, job?.id);
+      return current?.state;
+    });
+    const finish = Effect.gen(function* () {
+      const archives = yield* Archives;
+      yield* archives.open;
+      yield* Effect.repeat(state, { until: (value) => value !== "running" }).pipe(
+        Effect.tap((value) => Effect.sync(() => assert.strictEqual(value, "done"))),
+        Effect.ensuring(archives.close),
+      );
+    });
+    return { state, finish };
+  });
+  return { v1, mint, revoke, archiving };
 });
 
 /** The project and the paper game the fake node seeds, read through `token`. */
@@ -451,7 +461,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
 
     it.effect("stops waiting when the client goes away, and the operation goes on", () =>
       Effect.gen(function* () {
-        const { mint } = yield* admin;
+        const { mint, archiving } = yield* admin;
         const token = yield* mint("as-me");
         const session = yield* open(token.secret);
         const { paper } = yield* seeded(token.secret, session);
@@ -473,18 +483,18 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
             waitMs: 30_000,
           }),
         );
-        yield* archiving;
+        const archive = yield* archiving(token.id);
         yield* Fiber.interrupt(waiting);
-        const left = yield* latestJob;
+        const left = yield* archive.state;
         assert.strictEqual(left, "running", "leaving cancels nothing");
-        yield* finishArchive;
+        yield* archive.finish;
         assert.strictEqual((yield* listing(token.secret, session)).status, 200, "session lives");
       }),
     );
 
     it.effect("ends a wait on the token's revocation, not when the wait is over", () =>
       Effect.gen(function* () {
-        const { mint, revoke } = yield* admin;
+        const { mint, revoke, archiving } = yield* admin;
         const token = yield* mint("as-me");
         const session = yield* open(token.secret);
         const { paper } = yield* seeded(token.secret, session);
@@ -506,15 +516,15 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
             waitMs: 30_000,
           }),
         );
-        yield* archiving;
+        const archive = yield* archiving(token.id);
         yield* revoke(token.id);
         // The wait's next read is refused: it answers with what it saw last, the job still going.
         const answered = yield* Fiber.join(waiting);
-        const job = yield* latestJob;
+        const job = yield* archive.state;
         assert.strictEqual(job, "running");
         assert.include(answered.text, "is still running");
         assert.strictEqual((yield* listing(token.secret, session)).status, 401);
-        yield* finishArchive;
+        yield* archive.finish;
       }),
     );
   });
@@ -584,7 +594,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp respons
     "logs and marks what is really sent: a 202, and a 404 for a session ended mid-call",
     () =>
       Effect.gen(function* () {
-        const { mint } = yield* admin;
+        const { mint, archiving } = yield* admin;
         const token = yield* mint("as-me");
         const opened = yield* mcp(INITIALIZE, bearer(token.secret));
         const session = opened.headers["mcp-session-id"] ?? "";
@@ -623,10 +633,11 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp respons
             bearer(token.secret, session),
           ),
         );
-        yield* archiving;
+        const archive = yield* archiving(token.id);
         assert.strictEqual((yield* mcp({}, bearer(token.secret, session), "DELETE")).status, 204);
         const ended = yield* Fiber.join(waiting);
         assert.strictEqual(ended.status, 404);
+        yield* archive.finish;
         for (const sent of [noted, ended]) {
           const requestId = sent.headers["x-request-id"] ?? "";
           assert.notStrictEqual(requestId, "");
@@ -715,7 +726,7 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
 
     it.effect("keeps a busy session while others open past the cap, and delivers its result", () =>
       Effect.gen(function* () {
-        const { mint } = yield* admin;
+        const { mint, archiving } = yield* admin;
         const a = yield* mint("as-me");
         const b = yield* mint("as-me");
         const busy = yield* open(a.secret);
@@ -738,9 +749,9 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
             waitMs: 30_000,
           }),
         );
-        yield* archiving;
+        const archive = yield* archiving(a.id);
         yield* Effect.forEach(Arr.range(1, CAP * 2), () => open(b.secret), { concurrency: 1 });
-        yield* finishArchive;
+        yield* archive.finish;
         const answered = yield* Fiber.join(waiting);
         assert.isFalse(answered.isError, answered.text);
         assert.include(answered.text, '"state":"done"');
