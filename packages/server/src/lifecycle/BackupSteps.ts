@@ -49,6 +49,7 @@
 import { Access, FileMode, type Events, Ids } from "@alloco/contract";
 import { OperationSteps, Retention } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
+import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
@@ -1032,7 +1033,10 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         : yield* objectKeyOf(volume.id, input.backupId);
       yield* insertRunning(context, input, volume, key);
       const written = yield* packAndUpload(context, input, volume, key, checkpoint).pipe(
-        Effect.tapError(() => finish(context, volume, input, null)),
+        // Interrupted, the step runs again after a restart. Anything else ends it, a defect too.
+        Effect.tapCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.void : finish(context, volume, input, null),
+        ),
       );
       yield* finish(context, volume, input, written);
     }

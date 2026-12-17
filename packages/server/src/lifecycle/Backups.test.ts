@@ -1428,6 +1428,19 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
     }),
   );
 
+  it.effect("records a backup whose step died as failed, so it can be deleted", () =>
+    onNode(function* (scene, backups) {
+      yield* Ref.set(scene.script.beforePut, Effect.die("a bug"));
+      const died = yield* ran(backups.backup(scene.admin, scene.volume.id));
+      assert.strictEqual(died.state, "failed");
+      assert.include(died.error ?? "", "a bug");
+      const record = yield* firstRecord(scene);
+      assert.strictEqual(record.state, "failed");
+      yield* backups.delete(scene.admin, record.id);
+      yield* expectValue(TestAccess.select`SELECT id FROM backup`, []);
+    }),
+  );
+
   it.effect("keeps a refused restore's archive while an abandon cannot stop its worker", () =>
     onNode(function* (scene, backups, operationRunner) {
       const control = yield* FakeEngineControl;

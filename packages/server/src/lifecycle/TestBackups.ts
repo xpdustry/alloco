@@ -118,6 +118,7 @@ const makeScript = Effect.gen(function* () {
     watched: yield* Ref.make<ReadonlyArray<Ids.UnitId>>([]),
     aroundCleanup: yield* Ref.make<AroundCleanup>((context, cleanup) => cleanup(context)),
     aroundRun: yield* Ref.make<AroundRun>((_tag, run) => run),
+    beforePut: yield* Ref.make<Effect.Effect<void>>(Effect.void),
     aroundRemove: yield* Ref.make<AroundRemove>((_key, remove) => remove),
     // Runs before each listing or sweep of the node's own backup folder: a dead mount never ends it.
     intoBackupsDir: yield* Ref.make<Effect.Effect<void>>(Effect.void),
@@ -284,6 +285,11 @@ const zone = (directory: string, volumesDir: string, backupsDir: string, script:
                 store.follow(destination, key, finished),
                 Clock.Clock,
                 Clock.Clock.defaultValue(),
+              ),
+            put: (destination, key, body, sha256) =>
+              Effect.andThen(
+                Effect.flatten(Ref.get(script.beforePut)),
+                store.put(destination, key, body, sha256),
               ),
             remove: (destination, key) =>
               Effect.flatMap(Ref.get(script.aroundRemove), (around) =>

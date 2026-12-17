@@ -129,7 +129,8 @@ const isTransientStatus = (status: number, error: string | undefined) =>
   (status >= 500 && status !== 501 && status !== 505) ||
   (status === 400 && error !== undefined && /^RequestTimeout\b/u.test(error));
 
-const COMPLETED = /<(?:\w+:)?CompleteMultipartUploadResult[\s/>]/u;
+const COMPLETED =
+  /<\/(?:\w+:)?CompleteMultipartUploadResult>|<(?:\w+:)?CompleteMultipartUploadResult(?:\s[^>]*)?\/>/u;
 
 /** Errors S3 may answer a completion with after it already sent a 200. */
 const TRANSIENT_COMPLETION = /^(?:InternalError|RequestTimeout|ServiceUnavailable|SlowDown)\b/u;
@@ -849,15 +850,9 @@ export const make = Effect.fn("S3Store.make")(function* (
   const remove = Effect.fn("S3Store.remove")(function* (destination: S3, key: string) {
     const object = yield* fullKey(destination, key);
     const target = yield* targetOf(reach, destination, object);
-    yield* send(
-      "delete",
-      key,
-      destination,
-      target,
-      { method: "DELETE" },
-      headersOf("delete", key),
-    ).pipe(Effect.catchTags({ BackupNotFound: () => Effect.void }));
-    // `sweepUploads` goes by the node's records, and this key's goes with its object.
+    // `sweepUploads` goes by the node's records, and the caller forgets this key's once it is
+    // removed. So a failure that may pass fails the removal, to be tried again. A bucket that
+    // refuses to list or abort uploads still gets its object removed.
     yield* listUploads(destination, object).pipe(
       Effect.flatMap((pending) =>
         Effect.forEach(
@@ -866,9 +861,21 @@ export const make = Effect.fn("S3Store.make")(function* (
           { concurrency: 1, discard: true },
         ),
       ),
-      Effect.timeoutOption(CLEAR_TIMEOUT),
-      Effect.ignore,
+      Effect.catchTags({
+        BackupStoreError: (error) =>
+          error.transient === true
+            ? Effect.fail(error)
+            : Effect.logWarning("the bucket kept a backup's unfinished uploads", error),
+      }),
     );
+    yield* send(
+      "delete",
+      key,
+      destination,
+      target,
+      { method: "DELETE" },
+      headersOf("delete", key),
+    ).pipe(Effect.catchTags({ BackupNotFound: () => Effect.void }));
   });
 
   const list = Effect.fn("S3Store.list")(function* (destination: S3, prefix = "") {

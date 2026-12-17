@@ -384,19 +384,22 @@ describe("S3Store uploads", () => {
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
-  it.live("completes again after a 200 cut short before it says anything", () =>
+  it.live.each([
+    ["before it says anything", "  \n "],
+    ["inside its result", "<CompleteMultipartUploadResult xmlns='s3'><ETag>"],
+  ] as const)("completes again after a 200 cut short %s", ([, body]) =>
     Effect.gen(function* () {
       let completions = 0;
       const stub = yield* stubServerWith((call, answer) => {
         if (!isCompletion(call)) return answer;
         completions += 1;
-        return completions === 1 ? Effect.succeed({ status: 200, body: "  \n " }) : answer;
+        return completions === 1 ? Effect.succeed({ status: 200, body }) : answer;
       });
       const backups = yield* BackupStore;
-      const body = bodyOf(1);
-      yield* backups.put(s3(stub), KEY, body.stream);
+      const archive = bodyOf(1);
+      yield* backups.put(s3(stub), KEY, archive.stream);
       assert.strictEqual(completions, 2);
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(archive.bytes));
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -410,6 +413,23 @@ describe("S3Store uploads", () => {
       assert.deepStrictEqual([...stub.uploads.keys()], ["same", "another"]);
       yield* backups.remove(s3(stub), KEY);
       assert.deepStrictEqual([...stub.uploads.keys()], ["another"]);
+      assert.strictEqual(stub.objects.size, 0);
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.live("fails a removal that may leave uploads behind, unless the bucket refuses to say", () =>
+    Effect.gen(function* () {
+      let reply = s3Error(503, "SlowDown");
+      const stub = yield* stubServerWith((call, answer) =>
+        call.method === "GET" && call.params.has("uploads") ? Effect.succeed(reply) : answer,
+      );
+      stub.uploads.set("left", { key: OBJECT, parts: new Map() });
+      stub.objects.set(OBJECT, new Uint8Array(1));
+      const backups = yield* BackupStore;
+      const failed = yield* Effect.flip(backups.remove(s3(stub), KEY));
+      assert.include(failed.message, "SlowDown");
+      reply = s3Error(403, "AccessDenied");
+      yield* backups.remove(s3(stub), KEY);
       assert.strictEqual(stub.objects.size, 0);
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
