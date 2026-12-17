@@ -119,7 +119,6 @@ interface Shape {
     attr: { readonly projectId: number; readonly inherit: boolean } | undefined,
   ) => Effect.Effect<void>;
   readonly setUsage: (dir: string, usage: Usage) => Effect.Effect<void>;
-  readonly walks: Effect.Effect<number>;
   readonly entry: (path: string) => Effect.Effect<Entry | undefined>;
   readonly addDirectory: (path: string) => Effect.Effect<void>;
   readonly addFile: (
@@ -135,7 +134,6 @@ interface Shape {
     path: string,
     update: (metrics: CgroupMetrics) => CgroupMetrics,
   ) => Effect.Effect<void>;
-  readonly removeCgroup: (path: string) => Effect.Effect<void>;
   /** Runs `effect` once before the next matching `operation` on `path` to inject concurrent interleavings. */
   readonly interceptOnce: (
     operation:
@@ -247,7 +245,6 @@ const make = Effect.gen(function* () {
   const storages = new Map<string, Option.Option<Omit<Storage, "device">>>();
   const memory = new Map<string, boolean>();
   let quotaUnavailable: string | undefined;
-  let walks = 0;
 
   const walk = (dir: string, visit?: Visit) =>
     Effect.suspend((): Effect.Effect<Measured, HostFsError> => {
@@ -272,13 +269,7 @@ const make = Effect.gen(function* () {
       return Effect.succeed(usages.get(dir) ?? { bytesUsed: 0, inodesUsed: 1 });
     });
 
-  const diskUsage = yield* DiskUsageCache.make((dir) =>
-    Effect.tap(walk(dir), () =>
-      Effect.sync(() => {
-        walks += 1;
-      }),
-    ),
-  );
+  const diskUsage = yield* DiskUsageCache.make((dir) => walk(dir));
 
   const typeOf = (path: string): PathGuard.EntryType | undefined => entries.get(path)?.type;
   const openVirtual = (path: string): PathGuard.OpenResult<string> => {
@@ -781,7 +772,6 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         usages.set(dir, usage);
       }),
-    walks: Effect.sync(() => walks),
     entry: (path) => Effect.sync(() => entries.get(path)),
     addDirectory: (path) =>
       Effect.sync(() => {
@@ -824,10 +814,6 @@ const make = Effect.gen(function* () {
       Effect.sync(() => {
         const metrics = cgroups.get(path);
         if (metrics !== undefined) cgroups.set(path, update(metrics));
-      }),
-    removeCgroup: (path) =>
-      Effect.sync(() => {
-        cgroups.delete(path);
       }),
     interceptOnce: (operation, path, effect) =>
       Effect.sync(() => {

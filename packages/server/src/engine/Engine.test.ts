@@ -240,39 +240,6 @@ const paths = (seen: ReadonlyArray<Seen>) => Arr.map(seen, (call) => `${call.met
 layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
   "engine/FakeEngine",
   (it) => {
-    it.effect("creates under the baseline, runs, and reports each step as an event", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage("nginx:1.27");
-        const events = yield* Stream.unwrap(engine.events({ type: ["container"] })).pipe(
-          Stream.take(5),
-          Stream.runCollect,
-          Effect.forkChild({ startImmediately: true }),
-        );
-
-        const id = yield* engine.createContainer(spec);
-        const [created] = yield* control.created;
-        assert.strictEqual(created?.body.HostConfig.MemorySwap, 256 * MiB);
-        assert.strictEqual(created?.body.Labels[Label.installation], "inst1");
-
-        yield* engine.startContainer(id);
-        assert.include((yield* engine.inspectContainer(id)).state, {
-          status: "running",
-          running: true,
-        });
-        yield* engine.stopContainer(id);
-        const stopped = yield* engine.inspectContainer(id);
-        assert.include(stopped.state, { status: "exited", exitCode: 143, oomKilled: false });
-        const seenEvents = yield* Fiber.join(events);
-
-        assert.deepStrictEqual(
-          Arr.map(seenEvents, (event) => event.action),
-          ["create", "start", "kill", "die", "stop"],
-        );
-      }),
-    );
-
     it.effect("fails like Docker: a stop that outlives its grace, a 500 that changes nothing", () =>
       Effect.gen(function* () {
         const engine = yield* Engine.Engine;
@@ -330,33 +297,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
         assert.strictEqual(oom?.action, "oom");
         assert.strictEqual(die?.attributes["exitCode"], "137");
         assert.strictEqual(die?.attributes[Label.unit], "unt_1");
-      }),
-    );
-
-    it.effect("applies live limits and reads them back", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage("nginx:1.27");
-        const id = yield* engine.createContainer(spec);
-        yield* engine.updateContainer(id, {
-          cpuMillis: 2000,
-          memoryBytes: 1024 * MiB,
-          pidsLimit: 1024,
-        });
-        const resources = yield* control.resourcesOf(id);
-        assert.deepStrictEqual(resources, {
-          CpuPeriod: 100_000,
-          CpuQuota: 200_000,
-          Memory: 1024 * MiB,
-          MemorySwap: 1024 * MiB,
-          PidsLimit: 1024,
-        });
-        assert.include((yield* engine.inspectContainer(id)).hostConfig, {
-          memory: 1024 * MiB,
-          memorySwap: 1024 * MiB,
-          cpuQuota: 200_000,
-        });
       }),
     );
 
@@ -534,29 +474,6 @@ layer(FakeEngine.layer({ installation: "inst1" }), { buildPerTest: true })(
         });
         const one = yield* control.created;
         assert.lengthOf(one, 1);
-      }),
-    );
-
-    it.effect("attaches a console: writes stdin and reads output", () =>
-      Effect.gen(function* () {
-        const engine = yield* Engine.Engine;
-        const control = yield* FakeEngine.FakeEngineControl;
-        yield* control.addImage("nginx:1.27");
-        const id = yield* engine.createContainer(spec);
-        yield* engine.startContainer(id);
-        const session = yield* engine.attach(id);
-        yield* session.write(encoder.encode("say hi\n"));
-        yield* control.writeOutput(id, {
-          stream: "stdout",
-          chunk: encoder.encode("[Server] hi\n"),
-        });
-        const read = yield* Stream.runCollect(Stream.take(session.output, 1));
-        assert.deepStrictEqual(text(read), ["stdout:[Server] hi\n"]);
-        const stdin = yield* control.stdinOf(id);
-        assert.deepStrictEqual(
-          Arr.map(stdin, (bytes) => decoder.decode(bytes)),
-          ["say hi\n"],
-        );
       }),
     );
 

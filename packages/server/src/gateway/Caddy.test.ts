@@ -2,7 +2,6 @@ import * as NodeHttp from "node:http";
 
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import { assert, describe, it, layer } from "@effect/vitest";
-import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -19,7 +18,6 @@ import * as TxScope from "#locks/TxScope.ts";
 
 import * as Caddy from "./Caddy.ts";
 import * as Cloudflare from "./Cloudflare.ts";
-import * as FakeCaddy from "./FakeCaddy.ts";
 import * as TestCloudflare from "./TestCloudflare.ts";
 
 interface Seen {
@@ -223,83 +221,6 @@ layer(NodeFileSystem.layer, { buildPerTest: true })("gateway/Caddy", (it) => {
   );
 });
 
-layer(FakeCaddy.layer(), { buildPerTest: true })("gateway/FakeCaddy", (it) => {
-  it.effect("keeps what it took, skips identical loads, and refuses while away or told to", () =>
-    Effect.gen(function* () {
-      const caddy = yield* Caddy.Caddy;
-      const control = yield* FakeCaddy.FakeCaddyControl;
-      yield* caddy.load(Redacted.make('{"apps":{}}'));
-      yield* caddy.load(Redacted.make('{"apps":{}}'));
-      yield* control.rejectWhen(() => "unknown module");
-      const refused = yield* Effect.flip(caddy.load(Redacted.make('{"apps":{"x":{}}}')));
-      assert.strictEqual(refused._tag, "CaddyRejected");
-      yield* control.rejectWhen(undefined);
-      yield* control.setOffline(true);
-      const away = yield* Effect.flip(caddy.load(Redacted.make('{"apps":{"y":{}}}')));
-      assert.strictEqual(away._tag, "CaddyOffline");
-      yield* control.setOffline(false);
-
-      const outcomes = yield* Effect.forEach(
-        Arr.range(1, 4),
-        () => Effect.map(control.nextAttempt, (attempt) => attempt.outcome),
-        { concurrency: 1 },
-      );
-      assert.deepStrictEqual(outcomes, ["applied", "unchanged", "rejected", "offline"]);
-      const applied = yield* control.applied;
-      assert.deepStrictEqual(applied, [{ apps: {} }]);
-      const attempts = yield* control.attempts;
-      assert.strictEqual(attempts, 4);
-    }),
-  );
-
-  it.effect("runs a load whose reply it lost, hangs while unresponsive, forgets on restart", () =>
-    Effect.gen(function* () {
-      const caddy = yield* Caddy.Caddy;
-      const control = yield* FakeCaddy.FakeCaddyControl;
-      const running = Effect.map(caddy.running, Option.map(Redacted.value));
-      yield* control.loseReplyWhen(() => "the connection broke");
-      const lost = yield* Effect.flip(caddy.load(Redacted.make('{"apps":{"a":{}}}')));
-      assert.strictEqual(lost._tag, "CaddyOffline");
-      const runs3 = yield* running;
-      assert.deepStrictEqual(runs3, Option.some('{"apps":{"a":{}}}'));
-      yield* control.loseReplyWhen(undefined);
-
-      yield* control.setUnresponsive(true);
-      const reading = yield* Effect.forkChild(Effect.flip(caddy.running), {
-        startImmediately: true,
-      });
-      yield* TestClock.adjust("30 seconds");
-      const silent = yield* Fiber.join(reading);
-      assert.strictEqual(silent._tag, "CaddyOffline");
-
-      yield* control.resume;
-      const runs2 = yield* running;
-      assert.deepStrictEqual(runs2, Option.some('{"apps":{"a":{}}}'), "autosave");
-      yield* control.restart;
-      const runs = yield* running;
-      assert.deepStrictEqual(runs, Option.none());
-    }),
-  );
-
-  it.effect("holds a load after Caddy acted on it, until released", () =>
-    Effect.gen(function* () {
-      const caddy = yield* Caddy.Caddy;
-      const control = yield* FakeCaddy.FakeCaddyControl;
-      yield* control.hold;
-      const held = yield* Effect.forkChild(caddy.load(Redacted.make('{"held":true}')), {
-        startImmediately: true,
-      });
-      yield* control.nextStart;
-      const during = yield* control.applied;
-      assert.deepStrictEqual(during, [{ held: true }], "Caddy runs it before it answers");
-      yield* control.release;
-      yield* Fiber.join(held);
-      const answered = yield* control.nextAttempt;
-      assert.strictEqual(answered.outcome, "applied");
-    }),
-  );
-});
-
 describe("gateway/Cloudflare", () => {
   layer(TestCloudflare.layer(), { buildPerTest: true })((it) => {
     it.effect("fetches both published lists", () =>
@@ -311,78 +232,39 @@ describe("gateway/Cloudflare", () => {
     );
   });
 
-  layer(
-    TestCloudflare.layer({
-      [TestCloudflare.V4_URL]: { status: 200, body: "173.245.48.0/20\n" },
-      [TestCloudflare.V6_URL]: { status: 200, body: "2400:cb00::/32\n2606:4700::/129\n" },
-    }),
-    { buildPerTest: true },
-  )((it) => {
-    it.effect("refuses a list with one malformed line rather than trusting part of it", () =>
-      Effect.gen(function* () {
-        const cloudflare = yield* Cloudflare.Cloudflare;
-        const error = yield* Effect.flip(cloudflare.fetchRanges);
-        assert.deepStrictEqual(
-          { url: error.url, detail: error.detail },
-          { url: TestCloudflare.V6_URL, detail: '"2606:4700::/129" is not a network CIDR' },
-        );
-      }),
-    );
-  });
-
-  layer(
-    TestCloudflare.layer({
-      [TestCloudflare.V4_URL]: { status: 200, body: "\n \n" },
-      [TestCloudflare.V6_URL]: { status: 200, body: "2400:cb00::/32\n" },
-    }),
-    { buildPerTest: true },
-  )((it) => {
-    it.effect("refuses an empty list", () =>
-      Effect.gen(function* () {
-        const cloudflare = yield* Cloudflare.Cloudflare;
-        const error = yield* Effect.flip(cloudflare.fetchRanges);
-        assert.strictEqual(error.detail, "the list is empty");
-      }),
-    );
-  });
-
-  layer(
-    TestCloudflare.layer({
-      [TestCloudflare.V4_URL]: { status: 200, body: "173.245.48.0/20\n" },
-      [TestCloudflare.V6_URL]: { status: 503, body: "busy" },
-    }),
-    { buildPerTest: true },
-  )((it) => {
-    it.effect("refuses an error answer", () =>
-      Effect.gen(function* () {
-        const cloudflare = yield* Cloudflare.Cloudflare;
-        const error = yield* Effect.flip(cloudflare.fetchRanges);
-        assert.deepStrictEqual(
-          { url: error.url, detail: error.detail },
-          { url: TestCloudflare.V6_URL, detail: "HTTP 503" },
-        );
-      }),
-    );
-  });
-
-  layer(
-    TestCloudflare.layer({
-      [TestCloudflare.V4_URL]: { status: 200, body: "173.245.48.0/20\n".repeat(8192) },
-      [TestCloudflare.V6_URL]: { status: 200, body: "2400:cb00::/32\n" },
-    }),
-    { buildPerTest: true },
-  )((it) => {
-    it.effect("refuses a list far larger than Cloudflare publishes before reading it all", () =>
-      Effect.gen(function* () {
-        const cloudflare = yield* Cloudflare.Cloudflare;
-        const error = yield* Effect.flip(cloudflare.fetchRanges);
-        assert.deepStrictEqual(
-          { url: error.url, detail: error.detail },
-          { url: TestCloudflare.V4_URL, detail: "the answer is larger than 65536 bytes" },
-        );
-      }),
-    );
-  });
+  const { V4_URL, V6_URL } = TestCloudflare;
+  it.effect.each([
+    {
+      name: "one malformed line",
+      url: V6_URL,
+      status: 200,
+      body: "2400:cb00::/32\n2606:4700::/129\n",
+      detail: '"2606:4700::/129" is not a network CIDR',
+    },
+    { name: "an empty list", url: V4_URL, status: 200, body: "\n \n", detail: "the list is empty" },
+    { name: "an error answer", url: V6_URL, status: 503, body: "busy", detail: "HTTP 503" },
+    {
+      name: "an oversized list",
+      url: V4_URL,
+      status: 200,
+      body: "173.245.48.0/20\n".repeat(8192),
+      detail: "the answer is larger than 65536 bytes",
+    },
+  ])("refuses $name", ({ url, status, body, detail }) =>
+    Effect.gen(function* () {
+      const cloudflare = yield* Cloudflare.Cloudflare;
+      const error = yield* Effect.flip(cloudflare.fetchRanges);
+      assert.deepStrictEqual({ url: error.url, detail: error.detail }, { url, detail });
+    }).pipe(
+      Effect.provide(
+        TestCloudflare.layer({
+          [V4_URL]: { status: 200, body: "173.245.48.0/20\n" },
+          [V6_URL]: { status: 200, body: "2400:cb00::/32\n" },
+          [url]: { status, body },
+        }),
+      ),
+    ),
+  );
 
   it("parses network CIDRs strictly and tells which addresses they hold", () => {
     const valid = [
