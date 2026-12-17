@@ -72,14 +72,16 @@ export function CopyButton({
   text,
   what,
   children,
+  fallback,
   className,
 }: {
   readonly className?: string;
   readonly text: string;
   readonly what: string;
   readonly children?: ReactNode;
+  readonly fallback?: () => void;
 }) {
-  const { copied, onClick } = useCopy(text, what);
+  const { copied, onClick } = useCopy(text, what, fallback);
   const glyph = <CopyMark copied={copied} />;
   return children === undefined ? (
     <Tooltip content={copied ? "Copied" : `Copy ${inSentence(what)}`}>
@@ -213,6 +215,13 @@ function MeasuredValue(props: ValueProps) {
 function ExpandableValue({ text, what, className }: ValueProps) {
   const [open, setOpen] = useState(false);
   const id = useId();
+  const full = useRef<HTMLSpanElement>(null);
+  const selectFullValue = () => {
+    if (!full.current) return;
+    setOpen(true);
+    full.current.style.setProperty("-webkit-user-select", "text");
+    window.getSelection()?.selectAllChildren(full.current);
+  };
   return (
     <>
       <button
@@ -230,23 +239,27 @@ function ExpandableValue({ text, what, className }: ValueProps) {
           <span
             data-slot="copy-text"
             aria-hidden="true"
-            className="absolute inset-x-0 top-0 truncate"
+            className="absolute inset-x-0 top-0 truncate whitespace-pre select-none"
           >
             {text}
           </span>
-          <span id={id} className="min-h-4 overflow-hidden wrap-anywhere whitespace-pre-wrap">
+          <span
+            ref={full}
+            id={id}
+            className="min-h-4 overflow-hidden wrap-anywhere whitespace-pre-wrap select-text"
+          >
             {keepFlags(text)}
           </span>
         </span>
         <ChevronDown
           aria-hidden
           className={cn(
-            "mt-0.5 size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-300",
+            "size-4 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-300",
             open && "rotate-180",
           )}
         />
       </button>
-      <CopyButton text={text} what={what} className="max-md:size-10" />
+      <CopyButton text={text} what={what} fallback={selectFullValue} className="max-md:size-10" />
     </>
   );
 }
@@ -293,6 +306,7 @@ function CopyLabel({ text, what, shown = text, hint, truncate, className }: Valu
           className={cn(
             "min-w-0 select-text pointer-coarse:select-none",
             truncate ? "truncate" : "break-all",
+            truncate && shown === text && "whitespace-pre",
           )}
         >
           {shown}

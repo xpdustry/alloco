@@ -1153,6 +1153,7 @@ test("clipped values unfold inline and return to direct copy when they fit", asy
   node,
 }) => {
   const vars = `/v1/units/${node.paper}/variables`;
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   const key = "PANEL_WRAP_EXAMPLE";
   const value = "-Xms1g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled";
   await page.route(`**${vars}`, (route) =>
@@ -1167,17 +1168,62 @@ test("clipped values unfold inline and return to direct copy when they fit", asy
   await expect(toggle).toBeVisible();
   await waitUntilSettled(page);
   const closed = await boxOf(toggle);
+  const chevron = await boxOf(toggle.locator("svg"));
+  const glyph = await boxOf(copy.locator("svg"));
+  expect(chevron.y + chevron.height / 2).toBeCloseTo(glyph.y + glyph.height / 2, 0);
+  expect(glyph.y + glyph.height / 2).toBeCloseTo(closed.y + closed.height / 2, 0);
   await toggle.press("Enter");
   const collapse = page.getByRole("button", { name: `Collapse ${key} value` });
   await expect(collapse).toBeFocused();
   await waitUntilSettled(page);
   expect((await boxOf(collapse)).height).toBeGreaterThan(closed.height);
   await copy.click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   await expect(collapse).toBeVisible();
   await collapse.click();
   await waitUntilSettled(page);
   expect((await boxOf(toggle)).height).toBe(closed.height);
+  await page.evaluate(() => Object.defineProperty(navigator, "clipboard", { value: undefined }));
+  await copy.click();
+  await expect(collapse).toBeVisible();
+  await expect.poll(() => page.evaluate(() => getSelection()?.toString())).toBe(value);
   await page.setViewportSize({ width: 1800, height: 900 });
   await expect(copy).toHaveText(value);
   await expect(toggle).toHaveCount(0);
+});
+
+test("copying a clipped redirect leaves domain details closed", async ({ page, node }) => {
+  const hostname = "redirect.example.org";
+  const to = "https://example.org/" + "long-path/".repeat(12);
+  await page.route(`**/v1/units/${node.paper}/domains`, (route) =>
+    route.fulfill({
+      json: {
+        domains: [
+          {
+            id: "dom_redirect",
+            dnsWarning: null,
+            lastCheck: null,
+            unitId: node.paper,
+            kind: "http",
+            hostname,
+            routes: [],
+            acmeState: "active",
+            dns: { state: "synced", detail: null },
+            verification: { verifiedAt: "2026-01-01T00:00:00Z" },
+            certificate: { state: "pending" },
+            redirect: { status: 301, to, preservePath: true },
+          },
+        ],
+      },
+    }),
+  );
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto(`${node.paperPath}/network`);
+  await page.getByRole("button", { name: "Expand redirect URL" }).click();
+  await page.getByRole("button", { name: "Copy redirect URL" }).click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(to);
+  await expect(page.getByRole("button", { name: `Details for ${hostname}` })).toHaveAttribute(
+    "aria-expanded",
+    "false",
+  );
 });

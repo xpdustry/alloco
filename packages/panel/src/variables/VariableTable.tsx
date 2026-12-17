@@ -184,7 +184,7 @@ export function VariableTable({
             </Td>
           ) : null}
           {canEdit ? (
-            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2 max-md:@max-xl:top-1">
+            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2 max-md:@max-xl:top-1 max-md:@max-xl:right-4">
               <RowActions
                 row={row}
                 inherited={showSource && row.source === "Project"}
