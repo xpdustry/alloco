@@ -1,5 +1,5 @@
-import { Check, Copy } from "lucide-react";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Check, ChevronDown, Copy } from "lucide-react";
+import { useId, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
@@ -72,7 +72,9 @@ export function CopyButton({
   text,
   what,
   children,
+  className,
 }: {
+  readonly className?: string;
   readonly text: string;
   readonly what: string;
   readonly children?: ReactNode;
@@ -86,7 +88,7 @@ export function CopyButton({
         variant="ghost"
         size="icon-xs"
         aria-label={`Copy ${inSentence(what)}`}
-        className="text-muted-foreground"
+        className={cn("text-muted-foreground", className)}
         onClick={onClick}
       >
         {glyph}
@@ -153,13 +155,12 @@ export function CopyField({
   );
 }
 
-/** Display a short label when needed, but always copy the entire value. Pass `hint={false}` to skip the tooltip. */
-/** Keeps each dash with what follows it, so a wrapped `-XX:` flag never ends a line on its dash. */
-const keepDashes = (text: string): ReactNode =>
-  text.split(/((?<!-)-{1,2}[^\s-])/u).map((part, index) =>
+/** Keep each flag together if it fits. A flag longer than the cell can still break inside it. */
+const keepFlags = (text: string): ReactNode =>
+  text.split(/((?<!\S)-{1,2}[^\s-]\S*)/u).map((part, index) =>
     index % 2 === 1 ? (
       // oxlint-disable-next-line react/no-array-index-key -- parts of one fixed string, in order.
-      <span key={index} className="whitespace-nowrap">
+      <span key={index} className="inline-block max-w-full align-top">
         {part}
       </span>
     ) : (
@@ -167,24 +168,90 @@ const keepDashes = (text: string): ReactNode =>
     ),
   );
 
-export function CopyableValue({
-  text,
-  what,
-  shown = text,
-  hint,
-  truncate = false,
-  wrap,
-  className,
-}: {
+interface ValueProps {
   readonly text: string;
   readonly what: string;
   readonly shown?: ReactNode;
   readonly hint?: ReactNode;
   readonly truncate?: boolean;
-  /** Wraps like prose, breaking long tokens anywhere, and keeps line breaks. Clamped shows three lines. */
-  readonly wrap?: "clamped" | "full" | undefined;
   readonly className?: string | undefined;
-}) {
+}
+
+/** Only plain truncated text unfolds. Custom labels (paths, shortened digests) keep their own layout. */
+export function CopyableValue(props: ValueProps) {
+  return props.truncate && props.shown === undefined ? (
+    <MeasuredValue {...props} />
+  ) : (
+    <CopyLabel {...props} />
+  );
+}
+
+function MeasuredValue(props: ValueProps) {
+  const [box, ref] = useState<HTMLSpanElement | null>(null);
+  const clipped = useSyncExternalStore(
+    (notify) => {
+      if (!box) return () => {};
+      const observer = new ResizeObserver(notify);
+      observer.observe(box);
+      return () => observer.disconnect();
+    },
+    () => {
+      const preview = box?.querySelector<HTMLElement>("[data-slot=copy-text]");
+      // Compare with the whole slot so showing the extra controls cannot keep a fitting value clipped.
+      return (
+        !!box && !!preview && (preview.scrollWidth > box.clientWidth || /[\r\n]/u.test(props.text))
+      );
+    },
+  );
+  return (
+    <span ref={ref} className="inline-flex max-w-full min-w-0 items-start gap-1 align-middle">
+      {clipped ? <ExpandableValue {...props} /> : <CopyLabel {...props} />}
+    </span>
+  );
+}
+
+function ExpandableValue({ text, what, className }: ValueProps) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  return (
+    <>
+      <button
+        type="button"
+        aria-label={`${open ? "Collapse" : "Expand"} ${inSentence(what)}`}
+        aria-expanded={open}
+        aria-describedby={id}
+        onClick={() => setOpen(!open)}
+        className={cn(
+          "flex min-h-6 min-w-0 flex-1 items-start gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted max-md:min-h-10 max-md:py-3",
+          className,
+        )}
+      >
+        <span className="value-disclosure">
+          <span
+            data-slot="copy-text"
+            aria-hidden="true"
+            className="absolute inset-x-0 top-0 truncate"
+          >
+            {text}
+          </span>
+          <span id={id} className="min-h-4 overflow-hidden wrap-anywhere whitespace-pre-wrap">
+            {keepFlags(text)}
+          </span>
+        </span>
+        <ChevronDown
+          aria-hidden
+          className={cn(
+            "mt-0.5 size-3.5 shrink-0 text-muted-foreground motion-safe:transition-transform motion-safe:duration-300",
+            open && "rotate-180",
+          )}
+        />
+      </button>
+      <CopyButton text={text} what={what} className="max-md:size-10" />
+    </>
+  );
+}
+
+function CopyLabel({ text, what, shown = text, hint, truncate, className }: ValueProps) {
   const value = useRef<HTMLSpanElement>(null);
   // A press copies, so it selects nothing unless that fails and leaves copying to the person.
   const { copied, onClick } = useCopy(text, what, () => {
@@ -225,15 +292,10 @@ export function CopyableValue({
           data-slot="copy-text"
           className={cn(
             "min-w-0 select-text pointer-coarse:select-none",
-            wrap === undefined
-              ? truncate
-                ? "truncate"
-                : "break-all"
-              : "wrap-anywhere whitespace-pre-wrap",
-            wrap === "clamped" && "line-clamp-3",
+            truncate ? "truncate" : "break-all",
           )}
         >
-          {wrap !== undefined && shown === text ? keepDashes(text) : shown}
+          {shown}
         </span>
       </button>
     </Tooltip>

@@ -649,6 +649,38 @@
   }
 }
 
+/* Keep one line in the flow while the full value unfolds. Both layers share the same baseline. */
+.value-disclosure {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.3s cubic-bezier(0.33, 1, 0.68, 1);
+
+  > span {
+    transition: opacity 0.15s ease-out;
+  }
+  > :last-child {
+    opacity: 0;
+  }
+  [aria-expanded="true"] > & {
+    grid-template-rows: 1fr;
+    > :first-child {
+      opacity: 0;
+    }
+    > :last-child {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    > span {
+      transition: none;
+    }
+  }
+}
+
 /* Base UI keeps the panel mounted during exit. Both disclosures and accordions
    measure their contents, so an interrupted transition can reverse in place. */
 [data-slot="disclosure-panel"] {

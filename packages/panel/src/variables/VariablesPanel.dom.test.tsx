@@ -190,44 +190,33 @@ it("marks the variables its recipe's fixed values hide, and warns as one is adde
   }
 });
 
-it("wraps a long value to three lines, opens the rest and still copies all of it", async () => {
-  // Happy DOM lays nothing out: a value's text is as tall as its length makes it.
-  const scrollHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollHeight");
-  Object.defineProperty(HTMLElement.prototype, "scrollHeight", {
-    configurable: true,
-    get(this: HTMLElement) {
-      return this.dataset["slot"] === "copy-text" && (this.textContent ?? "").length > 100
-        ? 200
-        : 16;
-    },
+it("unfolds a clipped value on press and copies independently in either state", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return (this.textContent ?? "").length > 100 ? 300 : 0;
   });
   const { host, root, value, writeText } = await mount();
   try {
-    const more = (key: string) =>
-      host.querySelector<HTMLButtonElement>(`button[aria-label$=" of ${key}"]`);
-    const text = (key: string) =>
-      host.querySelector<HTMLElement>(
-        `button[aria-label="Copy ${key} value"] [data-slot=copy-text]`,
-      );
-    expect(more("REGION")).toBeNull();
-    expect(more("SAMPLE")).toBeNull();
-    expect(text("REGION")?.classList.contains("line-clamp-3")).toBe(true);
-    expect(more("WEB_URL")?.textContent).toBe("Show more");
-    expect(more("WEB_URL")?.getAttribute("aria-expanded")).toBe("false");
-    expect(text("WEB_URL")?.classList.contains("line-clamp-3")).toBe(true);
-    await act(async () => more("WEB_URL")?.click());
-    expect(more("WEB_URL")?.textContent).toBe("Show less");
-    expect(more("WEB_URL")?.getAttribute("aria-label")).toBe("Show less of WEB_URL");
-    expect(more("WEB_URL")?.getAttribute("aria-expanded")).toBe("true");
-    expect(text("WEB_URL")?.classList.contains("line-clamp-3")).toBe(false);
+    const button = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(button("Expand REGION value")).toBeNull();
+    expect(button("Copy REGION value")?.textContent).toBeTruthy();
+    const toggle = button("Expand WEB_URL value");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle?.click());
+    expect(button("Collapse WEB_URL value")).toBe(toggle);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
     expect(writeText).not.toHaveBeenCalled();
-    await act(async () => text("WEB_URL")?.click());
+    await act(async () => button("Copy WEB_URL value")?.click());
     expect(writeText).toHaveBeenCalledWith(value);
-    await act(async () => more("WEB_URL")?.click());
-    expect(text("WEB_URL")?.classList.contains("line-clamp-3")).toBe(true);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => toggle?.click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => button("Copy WEB_URL value")?.click());
+    expect(writeText).toHaveBeenCalledTimes(2);
   } finally {
+    width.mockRestore();
     await act(async () => root.unmount());
-    if (scrollHeight !== undefined)
-      Object.defineProperty(HTMLElement.prototype, "scrollHeight", scrollHeight);
   }
 });

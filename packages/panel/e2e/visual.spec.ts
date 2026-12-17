@@ -1147,3 +1147,37 @@ test("mouse drags and keyboard steps share the node slider", async ({ page }) =>
   await page.keyboard.press("ArrowLeft");
   await expect(slider).toHaveAttribute("aria-valuetext", "64 GiB");
 });
+
+test("clipped values unfold inline and return to direct copy when they fit", async ({
+  page,
+  node,
+}) => {
+  const vars = `/v1/units/${node.paper}/variables`;
+  const key = "PANEL_WRAP_EXAMPLE";
+  const value = "-Xms1g -Xmx2g -XX:+UseG1GC -XX:MaxGCPauseMillis=200 -XX:+ParallelRefProcEnabled";
+  await page.route(`**${vars}`, (route) =>
+    route.fulfill({
+      json: { variables: [{ id: "example", key, kind: "value", revision: 1, value }] },
+    }),
+  );
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${node.paperPath}/variables`);
+  const toggle = page.getByRole("button", { name: `Expand ${key} value` });
+  const copy = page.getByRole("button", { name: `Copy ${key} value` });
+  await expect(toggle).toBeVisible();
+  await waitUntilSettled(page);
+  const closed = await boxOf(toggle);
+  await toggle.press("Enter");
+  const collapse = page.getByRole("button", { name: `Collapse ${key} value` });
+  await expect(collapse).toBeFocused();
+  await waitUntilSettled(page);
+  expect((await boxOf(collapse)).height).toBeGreaterThan(closed.height);
+  await copy.click();
+  await expect(collapse).toBeVisible();
+  await collapse.click();
+  await waitUntilSettled(page);
+  expect((await boxOf(toggle)).height).toBe(closed.height);
+  await page.setViewportSize({ width: 1800, height: 900 });
+  await expect(copy).toHaveText(value);
+  await expect(toggle).toHaveCount(0);
+});
