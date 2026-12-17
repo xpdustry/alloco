@@ -65,6 +65,7 @@ import {
   VOLUME_ARCHIVE,
   workerJobs,
   write,
+  keepIn,
 } from "./TestBackups.ts";
 import { expectValue } from "./TestLifecycle.ts";
 
@@ -1218,33 +1219,7 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
   it.effect("restores from S3 what it read back, and marks an archive gone from the bucket", () =>
     onNode(function* (scene, backups) {
       const stub = yield* TestS3.stubServer;
-      const integrations = yield* Integrations;
-      const policies = yield* BackupPolicies;
-      const bucket = yield* integrations.create(scene.admin, scene.org, {
-        name: "bucket",
-        kind: "s3",
-        address: stub.endpoint,
-        accessKeyId: TestS3.CREDENTIALS.accessKeyId,
-        credential: TestS3.CREDENTIALS.secretAccessKey,
-      });
-      const policy = yield* policies.create(scene.admin, scene.org, {
-        name: "offsite",
-        tiers: { last: 3 },
-        destination: {
-          kind: "s3",
-          integrationId: bucket.id,
-          bucket: "backups",
-          region: "us-east-1",
-          prefix: "node-a",
-          addressing: "path",
-        },
-      });
-      yield* write(
-        SqlClient.SqlClient.use(
-          (sql) =>
-            sql`UPDATE volume SET backup_policy_id = ${policy.id} WHERE id = ${scene.volume.id}`,
-        ),
-      );
+      yield* keepIn(scene, stub);
       const source = yield* takeBackup(scene, "scheduled");
       const key = `node-a/${yield* keyOf(source.id)}`;
       assert.isTrue(stub.objects.has(key));

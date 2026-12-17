@@ -39,6 +39,15 @@ interface Shape {
     destination: Destination,
     key: string,
   ) => Stream.Stream<Uint8Array, Failure | BackupNotFound>;
+  /**
+   * Streams a local file another process still appends to, or has yet to create, and ends with it
+   * once `finished` succeeds. Gives whole S3 parts until then.
+   */
+  readonly follow: (
+    destination: Extract<Destination, { readonly kind: "local" }>,
+    key: string,
+    finished: Effect.Effect<void>,
+  ) => Stream.Stream<Uint8Array, Failure | BackupNotFound>;
   readonly head: (
     destination: Destination,
     key: string,
@@ -164,6 +173,14 @@ const make = Effect.fn("BackupStore.make")(function* (
       ),
     );
 
+  const follow: Shape["follow"] = (destination, key, finished) =>
+    Stream.unwrap(
+      Effect.as(
+        outside("follow"),
+        LocalStore.follow(destination.root, key, S3Store.PART_BYTES, finished),
+      ),
+    );
+
   const readBack = Effect.fn("BackupStore.readBack")(function* (
     destination: Destination,
     key: string,
@@ -213,6 +230,7 @@ const make = Effect.fn("BackupStore.make")(function* (
   return BackupStore.of({
     put,
     get,
+    follow,
     head: (destination, key) =>
       Effect.andThen(
         outside("head"),

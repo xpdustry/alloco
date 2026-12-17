@@ -10,7 +10,9 @@
  *   file cloned into scratch, which takes about as long as listing the volume, so writers stay
  *   quiet for that only. Elsewhere it is the archive itself, written while they stay quiet.
  * - `store` archives the snapshot if `copy` took one, uploads the archive and verifies what the
- *   destination keeps, records the backup, and prunes the policy's scheduled backups.
+ *   destination keeps, records the backup, and prunes the policy's scheduled backups. A bucket
+ *   gets the archive while it is still being written, but no object before all of it is: the
+ *   upload ends only after the archive does, and either failing stops the other.
  * Neither step changes data in place, so a failure in either ends the operation `failed` on its
  * own. A failed prune is retried on the next pass.
  *
@@ -49,6 +51,7 @@ import { OperationSteps, Retention } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -945,27 +948,58 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     input: typeof StoreInput.Type,
     volume: CopySource,
     key: string,
+    archiveKey: string,
+    archive: Stream.Stream<Uint8Array, Stream.Error<ReturnType<typeof store.get>>>,
   ) {
-    const archiveKey = `${input.backupId}/${ARCHIVE}`;
     const destination = yield* resolve(input.destination, volume.organisationId, backupsDir);
     if (input.destination.kind === "local") {
       // Read the size from the scratch store: what the copy left there, or nothing to store.
-      const archive = yield* store.head(scratch, archiveKey);
-      if (Option.isNone(archive)) {
+      const packed = yield* store.head(scratch, archiveKey);
+      if (Option.isNone(packed)) {
         return yield* StepFailed.make({
           reason: `Backup ${input.backupId} is missing from storage.`,
         });
       }
       yield* room
         .admit(input.kind === "safety" ? "the safety backup before this restore" : "this backup", [
-          { path: backupsDir, bytes: archive.value.bytes },
+          { path: backupsDir, bytes: packed.value.bytes },
         ])
         .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
     }
-    const written = yield* store.put(destination, key, store.get(scratch, archiveKey));
+    const written = yield* store.put(destination, key, archive);
     yield* store.verify(destination, key, written);
     return written;
   }, Effect.scoped);
+
+  /** Packs the snapshot and uploads the archive, at the same time where that is safe. */
+  const packAndUpload = Effect.fn("BackupSteps.packAndUpload")(function* (
+    context: Steps.StepContext,
+    input: typeof StoreInput.Type,
+    volume: CopySource,
+    key: string,
+    checkpoint: Steps.Checkpoint<typeof StoreState.Type>,
+  ) {
+    const archiveKey = `${input.backupId}/${ARCHIVE}`;
+    const whole = upload(input, volume, key, archiveKey, store.get(scratch, archiveKey));
+    const { snapshot } = volume;
+    if (snapshot === undefined) return yield* whole;
+    const packing = pack(context, input, snapshot, checkpoint);
+    // The node's own disk reserves room by the archive's final size. A retried step may find an
+    // earlier attempt's archive, which its worker will truncate. A restart resumes the same worker.
+    if (input.destination.kind === "local" || context.attempt > 1) {
+      return yield* Effect.andThen(packing, whole);
+    }
+    const packed = yield* Deferred.make<void>();
+    const archive = store.follow(scratch, archiveKey, Deferred.await(packed));
+    const [, written] = yield* Effect.all(
+      [
+        Effect.tap(packing, () => Deferred.succeed(packed, undefined)),
+        upload(input, volume, key, archiveKey, archive),
+      ],
+      { concurrency: 2 },
+    );
+    return written;
+  });
 
   const copiedSource = Effect.fn("BackupSteps.copiedSource")(function* (
     context: Steps.StepContext,
@@ -997,10 +1031,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         ? existing.value.object_key
         : yield* objectKeyOf(volume.id, input.backupId);
       yield* insertRunning(context, input, volume, key);
-      const { snapshot } = volume;
-      const packed =
-        snapshot === undefined ? Effect.void : pack(context, input, snapshot, checkpoint);
-      const written = yield* Effect.andThen(packed, upload(input, volume, key)).pipe(
+      const written = yield* packAndUpload(context, input, volume, key, checkpoint).pipe(
         Effect.tapError(() => finish(context, volume, input, null)),
       );
       yield* finish(context, volume, input, written);

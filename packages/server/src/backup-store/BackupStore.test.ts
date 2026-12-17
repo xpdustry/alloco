@@ -243,6 +243,54 @@ describe("LocalStore", () => {
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
+  it.live("follows a file from before it exists to the end its writer says it has", () =>
+    Effect.gen(function* () {
+      const root = yield* tempRoot;
+      const backups = yield* BackupStore;
+      const destination = { kind: "local", root } as const;
+      const looked = yield* Deferred.make<void>();
+      const finished = yield* Deferred.make<void>();
+      const whole = yield* Deferred.make<void>();
+      const part = new Uint8Array(S3Store.PART_BYTES).fill(1);
+      const rest = encoder.encode("and less than another part");
+      let read = 0;
+      const reading = yield* backups
+        .follow(
+          destination,
+          "a.tar",
+          Deferred.succeed(looked, undefined).pipe(Effect.andThen(Deferred.await(finished))),
+        )
+        .pipe(
+          Stream.tap((chunk) => {
+            read += chunk.length;
+            return read === part.length ? Deferred.succeed(whole, undefined) : Effect.void;
+          }),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+      yield* Deferred.await(looked);
+      yield* Effect.promise(() => NodeFSP.writeFile(`${root}/a.tar`, part));
+      yield* Effect.promise(() => NodeFSP.appendFile(`${root}/a.tar`, rest));
+      yield* Deferred.await(whole);
+      // The rest might still grow into a part.
+      assert.strictEqual(read, part.length);
+      assert.isUndefined(reading.pollUnsafe());
+      yield* Deferred.succeed(finished, undefined);
+      yield* Fiber.join(reading);
+      assert.strictEqual(read, part.length + rest.length);
+      const missing = yield* backups
+        .follow(destination, "b.tar", Effect.void)
+        .pipe(Stream.runDrain, Effect.flip);
+      assert.strictEqual(missing._tag, "BackupNotFound");
+      const cut = yield* backups.follow(destination, "a.tar", Effect.void).pipe(
+        Stream.tap(() => Effect.promise(() => NodeFSP.truncate(`${root}/a.tar`, 0))),
+        Stream.runDrain,
+        Effect.flip,
+      );
+      assert.include(cut.message, "cut short");
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
   it.effect("finds an object changed after it was written", () =>
     Effect.gen(function* () {
       const root = yield* tempRoot;

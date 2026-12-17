@@ -6,6 +6,7 @@
  * restored, and servers returned to their prior states.
  */
 import { Ids } from "@alloco/contract";
+import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Cause from "effect/Cause";
@@ -28,6 +29,8 @@ import * as AccessLayer from "#access/AccessLayer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
+import * as S3Reach from "#backup-store/S3Reach.ts";
+import * as TestS3 from "#backup-store/TestS3.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
 import * as CatalogLayer from "#catalog/CatalogLayer.ts";
@@ -72,6 +75,7 @@ import * as BackupsLayer from "./Backups.ts";
 import * as BackupSteps from "./BackupSteps.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import * as LifecycleLayer from "./LifecycleLayer.ts";
+import * as TestBackups from "./TestBackups.ts";
 import * as TestLifecycle from "./TestLifecycle.ts";
 import { desire } from "./TestLifecycle.ts";
 
@@ -92,6 +96,8 @@ interface Machine {
   readonly outside: Context.Context<Outside>;
   readonly starts: Queue.Queue<ContainerId>;
   readonly restores: () => number;
+  /** The bucket scheduled backups go to, if the scenario has one. */
+  readonly bucket: TestS3.Stub | undefined;
   readonly unsafe: () => ReadonlyArray<string>;
   readonly violations: () => ReadonlyArray<string>;
 }
@@ -248,7 +254,11 @@ const tempDir = Effect.flatMap(FileSystem.FileSystem, (fs) =>
 
 const messageOf = (message: unknown) => Arr.join(Arr.map(Arr.ensure(message), String), " ");
 
-const machineFor = Effect.fn("machineFor")(function* (refuse: boolean, snapshot: boolean) {
+const machineFor = Effect.fn("machineFor")(function* (
+  refuse: boolean,
+  snapshot: boolean,
+  bucket: TestS3.Stub | undefined,
+) {
   const directory = yield* TestStore.dataDir;
   const volumesDir = yield* tempDir;
   const backupsDir = yield* tempDir;
@@ -272,6 +282,7 @@ const machineFor = Effect.fn("machineFor")(function* (refuse: boolean, snapshot:
     backupsDir,
     outside,
     starts,
+    bucket,
     restores: () => seen.restores,
     unsafe: () => [...seen.unsafe],
     violations: () => [...violations],
@@ -340,7 +351,15 @@ const boot = (machine: Machine, crash: TestCrash.Crash, watching: Deferred.Defer
       Layer.effect(
         BackupStore.BackupStore,
         Effect.map(BackupStore.BackupStore, (store) => crash.wrap("store", store)),
-      ).pipe(Layer.provideMerge(BackupStore.layer.pipe(Layer.provide(noHttp)))),
+      ).pipe(
+        Layer.provideMerge(
+          machine.bucket === undefined
+            ? BackupStore.layer.pipe(Layer.provide(noHttp))
+            : BackupStore.layerWith(undefined, S3Reach.anywhere).pipe(
+                Layer.provide(NodeHttpClient.layerNodeHttp),
+              ),
+        ),
+      ),
     ),
     Layer.provideMerge(TestOps.workersOn),
     Layer.provideMerge(
@@ -432,7 +451,7 @@ const BackupIdRow = Schema.Struct({ id: Ids.BackupId });
 
 const budgetHeld = TestOps.budgetHolds;
 
-const arrange = Effect.gen(function* () {
+const arrange = Effect.fn("arrange")(function* (bucket: TestS3.Stub | undefined) {
   const control = yield* FakeEngineControl;
   yield* control.addImage(IMAGE);
   yield* control.addImage(WORKER);
@@ -460,8 +479,14 @@ const arrange = Effect.gen(function* () {
     { concurrency: 1 },
   );
   const backups = yield* Backups;
-  const taken = yield* backups.backup(admin, created.id);
-  yield* operationRunner.awaitOperation(taken.operationId);
+  if (bucket !== undefined) {
+    yield* TestBackups.keepIn({ admin, org, volume: created }, bucket, 100);
+  }
+  const taken =
+    bucket === undefined
+      ? (yield* backups.backup(admin, created.id)).operationId
+      : yield* backups.scheduled(created.id);
+  yield* operationRunner.awaitOperation(taken);
   const readDb = yield* ReadDb;
   const [first] = yield* readDb.read(
     SqlClient.SqlClient.use((sql) => sql`SELECT id FROM backup`.pipe(Rows.all(BackupIdRow))),
@@ -486,6 +511,10 @@ const calls = {
       Effect.flatMap(Backups, (backups) =>
         Effect.map(backups.backup(scene.admin, scene.volume), (taken) => taken.operationId),
       ),
+  },
+  offsite: {
+    kind: "volume.backup",
+    call: (scene: Scene) => Effect.flatMap(Backups, (backups) => backups.scheduled(scene.volume)),
   },
   export: {
     kind: "volume.backup",
@@ -524,6 +553,7 @@ const importing = (scene: Scene) =>
 const ENDS = {
   backup: "done",
   snapshot: "done",
+  offsite: "done",
   export: "done",
   restore: "done",
   import: "done",
@@ -602,6 +632,7 @@ const helpersLeft = Effect.gen(function* () {
 const KEPT = {
   backup: "manual",
   snapshot: "manual",
+  offsite: "scheduled",
   export: "export",
   restore: "safety",
   import: "safety",
@@ -609,7 +640,7 @@ const KEPT = {
 } as const;
 
 const expectedBackups = (scenario: Scenario, calls: number) => [
-  ["manual", "done"],
+  [scenario === "offsite" ? "scheduled" : "manual", "done"],
   ...Arr.replicate([KEPT[scenario], "done"], calls),
 ];
 
@@ -634,8 +665,13 @@ const converged = Effect.fn("converged")(function* (
   const [[latest] = []] =
     yield* TestAccess.select`SELECT object_key FROM backup WHERE kind != 'uploaded' ORDER BY seq DESC LIMIT 1`;
   const fs = yield* FileSystem.FileSystem;
-  const stored = yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`);
+  const { bucket } = machine;
+  const stored =
+    bucket === undefined
+      ? yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`)
+      : (bucket.objects.get(`node-a/${String(latest)}`) ?? new Uint8Array());
   assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
+  assert.deepStrictEqual([...(bucket?.uploads.keys() ?? [])], []);
   if (scenario === "restore" || scenario === "import") {
     assert.strictEqual(machine.restores(), calls);
   }
@@ -678,10 +714,11 @@ interface Shard {
 const sweep = Effect.fn("TestBackupCrash.sweep")(function* (scenario: Scenario, shard: Shard) {
   const { machine: node, loggers } = yield* machineFor(
     scenario === "importRefused",
-    scenario === "snapshot",
+    scenario === "snapshot" || scenario === "offsite",
+    scenario === "offsite" ? yield* TestS3.stubServer : undefined,
   );
   return yield* Effect.gen(function* () {
-    const scene = yield* run(node, TestCrash.make(), arrange);
+    const scene = yield* run(node, TestCrash.make(), arrange(node.bucket));
     const counted = Effect.fn("counted")(function* () {
       const crash = TestCrash.make();
       const operation = yield* run(
