@@ -135,16 +135,34 @@ const manifestOf = (body: Uint8Array) =>
 
 const md5 = (bytes: Uint8Array) => NodeCrypto.createHash("md5").update(bytes).digest();
 
-/** S3's multipart `ETag`: the MD5 of the parts' MD5s, then `-` and how many parts there are. */
-const multipartTag = (parts: ReadonlyArray<Uint8Array>) =>
-  `"${NodeCrypto.createHash("md5")
-    .update(Buffer.concat(Arr.map(parts, md5)))
-    .digest("hex")}-${parts.length}"`;
+/** A plain view of `chunks` joined: a part is megabytes, so it is not copied once more. */
+const joined = (chunks: ReadonlyArray<Uint8Array>) => {
+  const { buffer, byteOffset, byteLength } = Buffer.concat(chunks);
+  return new Uint8Array(buffer, byteOffset, byteLength);
+};
 
-const completed = (upload: Upload, body: Uint8Array): Reply | Uint8Array => {
+/**
+ * S3's multipart `ETag`: the MD5 of the parts' MD5s, then `-` and how many parts there are. Each
+ * part's own `ETag` is its MD5, taken when it came in.
+ */
+const multipartTag = (etags: ReadonlyArray<string>) =>
+  `"${NodeCrypto.createHash("md5")
+    .update(
+      Arr.join(
+        Arr.map(etags, (etag) => etag.slice(1, -1)),
+        "",
+      ),
+      "hex",
+    )
+    .digest("hex")}-${etags.length}"`;
+
+const completed = (
+  upload: Upload,
+  body: Uint8Array,
+): Reply | { readonly object: Uint8Array; readonly etag: string } => {
   const manifest = manifestOf(body);
   if (manifest.length === 0) return s3Error(400, "MalformedXML");
-  const chosen: Array<Uint8Array> = [];
+  const chosen: Array<{ readonly etag: string; readonly body: Uint8Array }> = [];
   for (const [index, part] of manifest.entries()) {
     const previous = manifest[index - 1];
     if (previous !== undefined && previous.number >= part.number) {
@@ -157,9 +175,12 @@ const completed = (upload: Upload, body: Uint8Array): Reply | Uint8Array => {
     if (index < manifest.length - 1 && stored.body.length < MIN_PART_BYTES) {
       return s3Error(400, "EntityTooSmall");
     }
-    chosen.push(stored.body);
+    chosen.push(stored);
   }
-  return new Uint8Array(Buffer.concat(chosen));
+  return {
+    object: joined(Arr.map(chosen, (part) => part.body)),
+    etag: multipartTag(Arr.map(chosen, (part) => part.etag)),
+  };
 };
 
 const xmlUploads = (uploads: Map<string, Upload>, prefix: string) =>
@@ -215,13 +236,9 @@ const bucketOf = () => {
       uploads.delete(uploadId);
       return { status: 204 };
     }
-    const object = completed(upload, body);
-    if (!(object instanceof Uint8Array)) return object;
-    const parts = Arr.map(
-      manifestOf(body),
-      (part) => upload.parts.get(part.number)?.body ?? new Uint8Array(0),
-    );
-    const etag = store(key, object, multipartTag(parts), upload.metadata);
+    const done = completed(upload, body);
+    if (!("object" in done)) return done;
+    const etag = store(key, done.object, done.etag, upload.metadata);
     uploads.delete(uploadId);
     return {
       status: 200,
@@ -293,7 +310,7 @@ export const stubServerWith = Effect.fn("TestS3.stubServerWith")(function* (
         request.on("data", (chunk: Buffer) => chunks.push(chunk));
         request.on("end", () => {
           run(
-            Effect.map(answer(request, new Uint8Array(Buffer.concat(chunks))), (reply) => {
+            Effect.map(answer(request, joined(chunks)), (reply) => {
               if (reply === undefined) return request.socket.destroy();
               response.writeHead(reply.status, reply.headers ?? {});
               return response.end(reply.body);

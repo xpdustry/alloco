@@ -16,7 +16,7 @@ import { sha256Hex } from "#crypto/Crypto.ts";
 import { BackupStore, layerWith } from "./BackupStore.ts";
 import * as S3Reach from "./S3Reach.ts";
 import { PART_BYTES, PARTS_IN_FLIGHT } from "./S3Store.ts";
-import { s3, s3Error, stubServerWith, type Tamper } from "./TestS3.ts";
+import { s3, s3Error, type Stub, stubServerWith, type Tamper } from "./TestS3.ts";
 
 const KEY = "vol_a/bak_1.tar.zst";
 const OBJECT = `node-a/${KEY}`;
@@ -42,6 +42,15 @@ const bodyOf = (parts: number) => {
   );
   return { bytes, stream: Stream.fromIterable(chunks) };
 };
+
+/** Byte for byte, and without a diff of megabytes when it is not. */
+const assertStored = (stub: Pick<Stub, "objects">, key: string, bytes: Uint8Array) =>
+  assert.isTrue(
+    Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).equals(
+      stub.objects.get(key) ?? new Uint8Array(0),
+    ),
+    key,
+  );
 
 const partIn = (call: Parameters<Tamper>[0]) =>
   call.method === "PUT" ? Number(call.params.get("partNumber") ?? "0") : 0;
@@ -89,7 +98,7 @@ describe("S3Store uploads", () => {
       const written = yield* backups.put(s3(stub), KEY, body.stream, sha256Hex(body.bytes));
       assert.isAbove(accepted.indexOf(1), accepted.indexOf(5));
       assert.strictEqual(written.bytes, body.bytes.length);
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+      assertStored(stub, OBJECT, body.bytes);
       assert.match(written.etag ?? "", /-6"$/u);
       yield* backups.verify(s3(stub), KEY, written);
     }).pipe(Effect.scoped, Effect.provide(patient)),
@@ -128,8 +137,7 @@ describe("S3Store uploads", () => {
       yield* Fiber.joinAll(uploads);
       assert.strictEqual(seen.peak, PARTS_IN_FLIGHT);
       for (const key of keys) {
-        const stored = stub.objects.get(`node-a/${key}`) ?? "";
-        assert.strictEqual(sha256Hex(stored), sha256Hex(body.bytes));
+        assertStored(stub, `node-a/${key}`, body.bytes);
       }
     }).pipe(Effect.scoped, Effect.provide(patient)),
   );
@@ -159,7 +167,7 @@ describe("S3Store uploads", () => {
           [4, 1],
         ],
       );
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+      assertStored(stub, OBJECT, body.bytes);
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -321,7 +329,7 @@ describe("S3Store uploads", () => {
       const written = yield* backups.put(s3(stub), KEY, body.stream);
       assert.isTrue(dropped);
       yield* backups.verify(s3(stub), KEY, written);
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+      assertStored(stub, OBJECT, body.bytes);
       assert.strictEqual(stub.uploads.size, left);
       assert.isTrue(Arr.every([...stub.uploads.values()], (upload) => upload.parts.size === 0));
     }).pipe(Effect.scoped, Effect.provide(store)),
@@ -343,7 +351,7 @@ describe("S3Store uploads", () => {
       const written = yield* backups.put(s3(stub), KEY, body.stream);
       assert.strictEqual(asked, limits.attempts);
       yield* backups.verify(s3(stub), KEY, written);
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+      assertStored(stub, OBJECT, body.bytes);
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -399,7 +407,7 @@ describe("S3Store uploads", () => {
       const archive = bodyOf(1);
       yield* backups.put(s3(stub), KEY, archive.stream);
       assert.strictEqual(completions, 2);
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(archive.bytes));
+      assertStored(stub, OBJECT, archive.bytes);
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
@@ -513,7 +521,7 @@ describe("S3Store uploads", () => {
         const written = yield* backups.put(s3(stub), KEY, body.stream);
         yield* backups.verify(s3(stub), KEY, written);
       }).pipe(Effect.provide(reusing));
-      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+      assertStored(stub, OBJECT, body.bytes);
       assert.isAbove(stub.requests.length, 14);
       // One for each slot, and one for the connection that was dropped.
       assert.isAtMost(stub.connections.opened, PARTS_IN_FLIGHT + 1);
