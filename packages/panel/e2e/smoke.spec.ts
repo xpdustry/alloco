@@ -2039,42 +2039,45 @@ test("makes a direct game domain primary alongside an HTTP domain @mobile", asyn
   const { ports } = await node.call<components["schemas"]["PortList"]>("GET", `${unit}/ports`);
   const udp = ports.find((port) => port.protocol === "udp");
   if (!udp) throw new Error("Missing UDP port");
-  const web = await node.call<{ id: string }>("POST", `${unit}/ports`, {
-    containerPort: 8182,
-    protocol: "tcp",
-    http: true,
-  });
   const zone = "game.example.org";
   const integration = await cloudflareFor(node, zone);
   const hostname = `play.${zone}`;
   try {
-    await node.call("POST", `${unit}/domains`, { portId: web.id, hostname: "map.example.org" });
-    await node.call("POST", `${unit}/domains`, {
-      portId: udp.id,
-      hostname,
-      dnsIntegrationId: integration.id,
+    const web = await node.call<{ id: string }>("POST", `${unit}/ports`, {
+      containerPort: 8182,
+      protocol: "tcp",
+      http: true,
     });
-    await page.goto(`${base}/network`);
-    await page.getByRole("button", { name: `Actions for ${hostname}` }).click();
-    await expect(page.getByText(/Managed files that need it/u)).toBeVisible();
-    await page.getByRole("menuitem", { name: "Make primary" }).click();
-    await expect(
-      page.getByRole("row").filter({ hasText: hostname }).getByText("Primary", { exact: true }),
-    ).toBeVisible();
-    await page.goto(`${base}/variables`);
-    await expect(page.getByRole("button", { name: "Copy ALLOCO_DOMAIN value" })).toHaveText(
-      hostname,
-    );
-    await expect(page.getByText(/The primary domain connects directly/u)).toBeVisible();
+    try {
+      await node.call("POST", `${unit}/domains`, { portId: web.id, hostname: "map.example.org" });
+      await node.call("POST", `${unit}/domains`, {
+        portId: udp.id,
+        hostname,
+        dnsIntegrationId: integration.id,
+      });
+      await page.goto(`${base}/network`);
+      await page.getByRole("button", { name: `Actions for ${hostname}` }).click();
+      await expect(page.getByText(/Managed files that need it/u)).toBeVisible();
+      await page.getByRole("menuitem", { name: "Make primary" }).click();
+      await expect(
+        page.getByRole("row").filter({ hasText: hostname }).getByText("Primary", { exact: true }),
+      ).toBeVisible();
+      await page.goto(`${base}/variables`);
+      await expect(page.getByRole("button", { name: "Copy ALLOCO_DOMAIN value" })).toHaveText(
+        hostname,
+      );
+      await expect(page.getByText(/The primary domain connects directly/u)).toBeVisible();
+    } finally {
+      await page.goto("about:blank");
+      const { domains } = await node.call<components["schemas"]["DomainList"]>(
+        "GET",
+        `${unit}/domains`,
+      );
+      for (const domain of domains.filter((each) => each.hostname === hostname))
+        await node.call("DELETE", `${unit}/domains/${domain.id}`);
+      await node.call("DELETE", `${unit}/ports/${web.id}`);
+    }
   } finally {
-    await page.goto("about:blank");
-    const { domains } = await node.call<components["schemas"]["DomainList"]>(
-      "GET",
-      `${unit}/domains`,
-    );
-    for (const domain of domains.filter((each) => each.hostname === hostname))
-      await node.call("DELETE", `${unit}/domains/${domain.id}`);
-    await node.call("DELETE", `${unit}/ports/${web.id}`);
     await dropIntegration(node, integration.id);
   }
 });

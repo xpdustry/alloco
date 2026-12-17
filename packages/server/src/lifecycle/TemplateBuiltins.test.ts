@@ -41,6 +41,35 @@ install:
 const TEMPLATE =
   "port={{ALLOCO_PORT_GAME_WEB}}\ndomain={{ALLOCO_DOMAIN}}\nurl={{ALLOCO_URL}}\nname={{ALLOCO_SERVER}}\norg={{ALLOCO_ORG}}\n";
 
+const gameWithDomain = Effect.fn("gameWithDomain")(function* (world: TestLifecycle.World) {
+  const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
+  const units = yield* Units;
+  const unit = yield* units.create(world.admin, project.id, { name: "arena", kind: "game" });
+  yield* (yield* Organisations).addPortRange(world.admin, world.org, {
+    fromPort: 30000,
+    toPort: 30100,
+  });
+  const port = yield* units.addPort(world.admin, unit.id, {
+    containerPort: 25565,
+    protocol: "udp",
+    hostPort: 30001,
+  });
+  const integration = yield* (yield* Integrations).create(world.admin, world.org, {
+    name: "Cloudflare",
+    kind: "cloudflare",
+    address: "example.com",
+    credential: Redacted.make(TOKEN),
+  });
+  const game = yield* (yield* Domains).claim(world.admin, unit.id, {
+    hostname: "play.example.com",
+    portId: port.id,
+    dnsIntegrationId: integration.id,
+  });
+  const revision = yield* TestLifecycle.recipeRevision(RECIPE);
+  yield* TestLifecycle.desire(unit.id, revision);
+  return { unit, domain: game.domain };
+});
+
 layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", (it) => {
   it.effect("fills a published port by its recipe name and the primary domain on start", () =>
     TestLifecycle.world((world) =>
@@ -285,31 +314,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
   it.effect("uses a game hostname in templates and the environment without an HTTPS URL", () =>
     TestLifecycle.world((world) =>
       Effect.gen(function* () {
-        const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
-        const units = yield* Units;
-        const unit = yield* units.create(world.admin, project.id, { name: "arena", kind: "game" });
-        yield* (yield* Organisations).addPortRange(world.admin, world.org, {
-          fromPort: 30000,
-          toPort: 30100,
-        });
-        const port = yield* units.addPort(world.admin, unit.id, {
-          containerPort: 25565,
-          protocol: "udp",
-          hostPort: 30001,
-        });
-        const integration = yield* (yield* Integrations).create(world.admin, world.org, {
-          name: "Cloudflare",
-          kind: "cloudflare",
-          address: "example.com",
-          credential: Redacted.make(TOKEN),
-        });
-        yield* (yield* Domains).claim(world.admin, unit.id, {
-          hostname: "play.example.com",
-          portId: port.id,
-          dnsIntegrationId: integration.id,
-        });
-        const revision = yield* TestLifecycle.recipeRevision(RECIPE);
-        yield* TestLifecycle.desire(unit.id, revision);
+        const { unit } = yield* gameWithDomain(world);
         const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
           target: "/srv/server.txt",
           content: "{{ALLOCO_DOMAIN}}:{{ALLOCO_PORT_QUERY}}",
@@ -324,6 +329,46 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
           `${TestLifecycle.MANAGED}/${unit.id}/${file.id}`,
         );
         assert.strictEqual(content, "play.example.com:30001");
+      }),
+    ),
+  );
+
+  it.effect("flags a restart and refuses a managed URL after switching to a direct primary", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const { unit, domain } = yield* gameWithDomain(world);
+        const units = yield* Units;
+        const domains = yield* Domains;
+        const reconciler = yield* UnitReconciler;
+        const web = yield* units.addPort(world.admin, unit.id, {
+          containerPort: 8080,
+          protocol: "tcp",
+          http: true,
+        });
+        yield* domains.claim(world.admin, unit.id, { portId: web.id, hostname: "map.example.com" });
+        yield* (yield* ManagedFiles).create(world.admin, unit.id, {
+          target: "/srv/map.txt",
+          content: "{{ALLOCO_URL}}",
+        });
+        yield* reconciler.start(world.admin, unit.id);
+        yield* TestLifecycle.started(unit.id);
+        const config = Effect.map(units.get(world.admin, unit.id), (row) => row.value.config);
+        const initial = yield* config;
+        assert.isFalse(initial?.pendingRestart);
+        yield* domains.update(world.admin, unit.id, domain.id, { primary: true });
+        const changed = yield* config;
+        assert.isTrue(changed?.pendingRestart);
+        assert.deepStrictEqual(changed?.pendingRestartReasons, ["variables", "files"]);
+        const refused = yield* Effect.flip(reconciler.restart(world.admin, unit.id));
+        assert.deepInclude(refused, {
+          _tag: "TemplateError",
+          reason: "missing_builtin",
+          variable: "ALLOCO_URL",
+          detail:
+            "ALLOCO_URL has no value. The primary domain connects directly to a TCP or UDP port. It has no HTTPS URL.",
+        });
+        const created = yield* (yield* FakeEngineControl).created;
+        assert.lengthOf(created, 1);
       }),
     ),
   );
