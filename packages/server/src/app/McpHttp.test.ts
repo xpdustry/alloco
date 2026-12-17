@@ -15,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -34,16 +35,31 @@ const DataDir = Context.Reference<string>("alloco/app/McpHttp.test/DataDir", {
   defaultValue: () => "",
 });
 
+/** Holds the node's `*.slow.*` archive jobs until a test opens it. */
+const Archives = Context.Reference<Latch.Latch>("alloco/app/McpHttp.test/Archives", {
+  defaultValue: () => Latch.makeUnsafe(true),
+});
+
 /** The seeded fake node on its own loopback port, with `settings` for its MCP endpoint. */
 const nodeWith = (settings: Layer.Layer<never>, origins: ReadonlyArray<URL> = []) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const port = yield* freePort;
       const dataDir = yield* FakeNode.tempDataDir;
+      const archives = yield* Latch.make();
       yield* Layer.build(
-        FakeNode.layer({ port, dataDir, panelDir: dataDir, origins }).pipe(Layer.provide(settings)),
+        FakeNode.layer({
+          port,
+          dataDir,
+          panelDir: dataDir,
+          origins,
+          archives: archives.await,
+        }).pipe(Layer.provide(settings)),
       );
-      return Context.make(Origin, `http://127.0.0.1:${port}`).pipe(Context.add(DataDir, dataDir));
+      return Context.make(Origin, `http://127.0.0.1:${port}`).pipe(
+        Context.add(DataDir, dataDir),
+        Context.add(Archives, archives),
+      );
     }),
   ).pipe(Layer.provideMerge(TestStore.platform), Layer.provideMerge(NodeHttpClient.layerNodeHttp));
 
@@ -197,6 +213,24 @@ const admin = Effect.gen(function* () {
   });
   const revoke = (id: string) => v1("DELETE", `/v1/me/tokens/${id}`);
   return { v1, mint, revoke };
+});
+
+/** Where the newest operation stands, if it is an archive job a token asked for. */
+const latestJob = Effect.gen(function* () {
+  const { v1 } = yield* admin;
+  const listed = yield* v1("GET", "/v1/operations?limit=1");
+  return /"kind":"files\.helper","actor":"token:[^"]+","state":"(\w+)"/u.exec(listed.text)?.[1];
+});
+
+/** Once the node runs the archive job a tool call asked for, which `Archives` holds. */
+const archiving = Effect.repeat(latestJob, { until: (state) => state === "running" });
+
+/** Lets the archive job end, and waits until it did. */
+const finishArchive = Effect.gen(function* () {
+  const archives = yield* Archives;
+  yield* archives.open;
+  yield* Effect.repeat(latestJob, { until: (state) => state === "done" });
+  yield* archives.close;
 });
 
 /** The project and the paper game the fake node seeds, read through `token`. */
@@ -417,7 +451,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
 
     it.effect("stops waiting when the client goes away, and the operation goes on", () =>
       Effect.gen(function* () {
-        const { mint, v1 } = yield* admin;
+        const { mint } = yield* admin;
         const token = yield* mint("as-me");
         const session = yield* open(token.secret);
         const { paper } = yield* seeded(token.secret, session);
@@ -439,14 +473,11 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
             waitMs: 30_000,
           }),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        yield* archiving;
         yield* Fiber.interrupt(waiting);
-        // The fake node takes four seconds for a `.slow.` archive.
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- the fake node's archive job takes four real seconds, and nothing else marks its end.
-        yield* Effect.sleep("6 seconds");
-        const ops = yield* v1("GET", `/v1/operations?limit=1`);
-        assert.match(ops.text, /"kind":"files.helper","actor":"token:[^"]+","state":"done"/u);
+        const left = yield* latestJob;
+        assert.strictEqual(left, "running", "leaving cancels nothing");
+        yield* finishArchive;
         assert.strictEqual((yield* listing(token.secret, session)).status, 200, "session lives");
       }),
     );
@@ -464,27 +495,26 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
           content: "x",
         });
         const waiting = yield* Effect.forkChild(
-          Effect.timed(
-            call(token.secret, session, "alloco_files_edit", {
-              unitId: paper,
-              edit: {
-                op: "compress",
-                source: "/data/revoked.txt",
-                archive: "/data/revoked.slow.tar.gz",
-                replace: false,
-              },
-              waitMs: 30_000,
-            }),
-          ),
+          call(token.secret, session, "alloco_files_edit", {
+            unitId: paper,
+            edit: {
+              op: "compress",
+              source: "/data/revoked.txt",
+              archive: "/data/revoked.slow.tar.gz",
+              replace: false,
+            },
+            waitMs: 30_000,
+          }),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        yield* archiving;
         yield* revoke(token.id);
-        // The wait's next read is refused: it answers with what it saw last, well before the end.
-        const [took, answered] = yield* Fiber.join(waiting);
-        assert.isBelow(Duration.toMillis(took), 3500, "before the four-second job ended");
+        // The wait's next read is refused: it answers with what it saw last, the job still going.
+        const answered = yield* Fiber.join(waiting);
+        const job = yield* latestJob;
+        assert.strictEqual(job, "running");
         assert.include(answered.text, "is still running");
         assert.strictEqual((yield* listing(token.secret, session)).status, 401);
+        yield* finishArchive;
       }),
     );
   });
@@ -593,8 +623,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp respons
             bearer(token.secret, session),
           ),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        yield* archiving;
         assert.strictEqual((yield* mcp({}, bearer(token.secret, session), "DELETE")).status, 204);
         const ended = yield* Fiber.join(waiting);
         assert.strictEqual(ended.status, 404);
@@ -709,9 +738,9 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
             waitMs: 30_000,
           }),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        yield* archiving;
         yield* Effect.forEach(Arr.range(1, CAP * 2), () => open(b.secret), { concurrency: 1 });
+        yield* finishArchive;
         const answered = yield* Fiber.join(waiting);
         assert.isFalse(answered.isError, answered.text);
         assert.include(answered.text, '"state":"done"');
