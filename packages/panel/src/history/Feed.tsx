@@ -2,6 +2,7 @@ import {
   Archive,
   ArrowRight,
   Bot,
+  Building2,
   Box,
   Folder,
   Globe,
@@ -186,11 +187,13 @@ const MARK_TONE: Readonly<Record<ActorView["kind"], string>> = {
   system: "rounded-sm bg-foreground/10 text-foreground",
   agent: "bg-info/15 text-info-foreground",
   person: "",
+  organisation: "",
 };
 
 const actorGlyph = (actor: ActorView) => {
   if (actor.kind === "agent") return <Bot />;
   if (actor.kind === "system") return <Cog />;
+  if (actor.kind === "organisation") return <Building2 />;
   return actor.removed ? <User /> : actor.name.slice(0, 1).toUpperCase();
 };
 

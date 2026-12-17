@@ -398,7 +398,11 @@ const make = Effect.gen(function* () {
         const [rights, alerts] = yield* EndedAlerts.during(
           Effect.andThen(
             sql`UPDATE project SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${target.id}`,
-            endScope({ scope: Access.projectScope(target.id), id: target.id }, now),
+            endScope(
+              { scope: Access.projectScope(target.id), id: target.id },
+              { actor: PrincipalLoader.actorKey(proof.actor), org: target.organisationId },
+              now,
+            ),
           ),
         );
         // Mark succeeded build images eligible for cleanup now that no unit in the project remains.

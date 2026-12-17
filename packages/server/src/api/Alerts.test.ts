@@ -684,7 +684,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
             });
             const located = yield* fetchUnit(second.id);
             const now = yield* Clock.currentTimeMillis;
-            const { events } = yield* retireUnit(located, now);
+            const { events } = yield* retireUnit(located, "system", now);
             return { result: undefined, events: [raised, ...events] };
           }),
         );

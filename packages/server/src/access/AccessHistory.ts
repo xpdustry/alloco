@@ -1,4 +1,4 @@
-import { Access, type Events, Ids } from "@alloco/contract";
+import { Access, type Events, type History, Ids } from "@alloco/contract";
 import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -15,7 +15,7 @@ const encodeDetail = Schema.encodeEffect(
 
 /** Persist in the mutation's transaction. Only the entry ID goes on the live stream. */
 export const append = Effect.fn("AccessHistory.append")(function* (entry: {
-  readonly actor: Access.Actor;
+  readonly actor: History.HistoryActor;
   readonly home: Home;
   readonly verb: HistoryVerbs.Verb;
   readonly detail: Readonly<Record<string, string | boolean>>;

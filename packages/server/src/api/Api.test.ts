@@ -2048,6 +2048,17 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           assert.strictEqual(expected === ": open" ? raw : typeOf(raw), expected);
         });
 
+        const expectShareChange = Effect.fn("Api.test.expectShareChange")(function* (stream: {
+          readonly next: Effect.Effect<string>;
+        }) {
+          yield* expectFrame(stream, "capabilities.invalidated");
+          const appended = yield* stream.next;
+          assert.strictEqual(typeOf(appended), "history.appended");
+          // The entry is read with the reader's own rights; the frame names nobody.
+          assert.notMatch(appended, /person:|token:|actor/u);
+          assert.notInclude(appended, ADMIN.username);
+        });
+
         yield* expectFrame(srcStream, ": open");
         yield* expectFrame(rcvStream, ": open");
 
@@ -2058,12 +2069,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             receivingOrgId: other.id,
           })
           .pipe(bodyAs(Access.Share));
-        yield* expectFrame(srcStream, "capabilities.invalidated");
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
+        yield* expectShareChange(rcvStream);
 
         yield* answers(send.delete(`/v1/shares/${created.id}`, adminCookie), 204);
-        yield* expectFrame(srcStream, "capabilities.invalidated");
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
+        yield* expectShareChange(rcvStream);
 
         // Deleting the shared server tells the receiver.
         yield* answers(
@@ -2073,13 +2084,17 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           }),
           201,
         );
-        yield* expectFrame(srcStream, "capabilities.invalidated");
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
+        yield* expectShareChange(rcvStream);
 
         yield* TestCatalog.retire(shared.id);
-        const retired = [yield* srcStream.next, yield* srcStream.next].map(typeOf).toSorted();
-        assert.deepStrictEqual(retired, ["capabilities.invalidated", "resource.deleted"]);
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        const retired = [yield* srcStream.next, yield* srcStream.next, yield* srcStream.next];
+        assert.deepStrictEqual(retired.map(typeOf).toSorted(), [
+          "capabilities.invalidated",
+          "history.appended",
+          "resource.deleted",
+        ]);
+        yield* expectShareChange(rcvStream);
 
         // Deleting the receiving organisation tells the source.
         yield* answers(
@@ -2089,10 +2104,10 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           }),
           201,
         );
-        yield* expectFrame(srcStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
 
         yield* answers(send.delete(`/v1/orgs/${third.id}`, adminCookie), 204);
-        yield* expectFrame(srcStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
       }),
     );
   });

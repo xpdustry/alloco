@@ -36,6 +36,7 @@ import { fetchVolume } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import type { Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
+import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
 import * as ContainerSpec from "./ContainerSpec.ts";
@@ -65,6 +66,15 @@ const ProcessInput = Schema.Struct({
 });
 
 const UnitInput = Schema.Struct({ unitId: Ids.UnitId });
+
+const AskedByRow = Schema.Struct({ actor: Access.Actor });
+
+/** Who asked for the operation. */
+const askedBy = (operation: Ids.OperationId) =>
+  SqlClient.SqlClient.use((sql) => sql`SELECT actor FROM operation WHERE id = ${operation}`).pipe(
+    Rows.one(AskedByRow),
+    Effect.map(({ actor }) => actor),
+  );
 
 const RepinInput = Schema.Struct({
   unitId: Ids.UnitId,
@@ -192,13 +202,16 @@ const make = Effect.gen(function* () {
 
   /** Removes the unit and the volumes its create made, leaving the same state as a delete. */
   const undoBody = Effect.fn("UnitSteps.undoBody")(function* (
+    operationId: Ids.OperationId,
     unitId: Ids.UnitId,
     made: ReadonlyArray<Ids.VolumeId>,
-    now: number,
   ) {
+    // Read on every attempt: a full disk can hold the commit back for long.
+    const now = yield* Clock.currentTimeMillis;
     const sql = yield* SqlClient.SqlClient;
     const located = yield* fetchUnit(unitId);
-    const { events } = yield* retireUnit(located, now);
+    const actor = yield* askedBy(operationId);
+    const { events } = yield* retireUnit(located, actor, now);
     const project = Access.projectScope(located.unit.projectId);
     const [, alerts] = yield* EndedAlerts.during(
       Effect.forEach(
@@ -223,10 +236,9 @@ const make = Effect.gen(function* () {
     made: ReadonlyArray<Ids.VolumeId>,
     failure: Steps.StepError,
   ) {
-    const now = yield* Clock.currentTimeMillis;
     // On a re-run after the undo committed, the unit is already gone.
     yield* context
-      .commitStepData(undoBody(input.unitId, made, now))
+      .commitStepData(undoBody(context.operationId, input.unitId, made))
       .pipe(Effect.catchTags({ NotFound: () => Effect.void }));
     yield* managedFiles.removeSources(input.unitId).pipe(Effect.ignore);
     // The volumes never reached the disk; free their allocations now instead of on the next sweep.
@@ -570,12 +582,18 @@ const make = Effect.gen(function* () {
    * Tombstones the unit and its configuration rows, records secret-holding files in its volumes
    * for redaction, and deletes volumes from an unfinished create.
    */
-  const retireBody = Effect.fn("UnitSteps.retireBody")(function* (unitId: Ids.UnitId, now: number) {
+  const retireBody = Effect.fn("UnitSteps.retireBody")(function* (
+    operationId: Ids.OperationId,
+    unitId: Ids.UnitId,
+  ) {
+    // Read on every attempt: a full disk can hold the commit back for long.
+    const now = yield* Clock.currentTimeMillis;
     const located = yield* fetchUnit(unitId);
     yield* refuseDependants(located);
     const before = yield* placesOf(unitId);
     const made = yield* unfinishedVolumes(located);
-    const { events, routed } = yield* retireUnit(located, now);
+    const actor = yield* askedBy(operationId);
+    const { events, routed } = yield* retireUnit(located, actor, now);
     // The redactions are due once this commits, whatever happens to the rest of the delete.
     yield* recordRedactions(unitId, before);
     const deleted = yield* deleteUnheld(made, now);
@@ -611,9 +629,8 @@ const make = Effect.gen(function* () {
         wanted: "stopped",
       });
       yield* containers.discard(input.unitId);
-      const now = yield* Clock.currentTimeMillis;
       const retired = yield* context
-        .commitStepData(retireBody(input.unitId, now))
+        .commitStepData(retireBody(context.operationId, input.unitId))
         .pipe(Effect.catchTags({ Invalid: refuse }));
       yield* reconciler.retired(input.unitId);
       if (retired.routed > 0) yield* routeSignal.wake;

@@ -306,6 +306,30 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "access.role.created": (d) => access(`Created role ${role(d)}`),
   "access.role.updated": (d) => access(`Changed role ${role(d)}`),
   "access.role.deleted": (d) => access(`Deleted role ${role(d)}`),
+  // Only the receiving organisation's entry names the source.
+  "access.share.created": (d) => {
+    const server = text(d["server"]) ?? "a server";
+    const source = text(d["sourceOrganisation"]);
+    return access(
+      source === null
+        ? `Shared ${server} with ${text(d["receivingOrganisationId"]) ?? "another organisation"}`
+        : `Shared ${server} from ${source} with this organisation`,
+    );
+  },
+  "access.share.revoked": (d) => {
+    const server = text(d["server"]) ?? "a server";
+    const source = text(d["sourceOrganisation"]);
+    return access(
+      source === null
+        ? `Stopped sharing ${server} with ${text(d["receivingOrganisationId"]) ?? "another organisation"}`
+        : `Stopped sharing ${server} from ${source} with this organisation`,
+      d["because"] === "server_deleted"
+        ? "The server was deleted"
+        : d["because"] === "organisation_deleted"
+          ? "The other organisation was deleted"
+          : null,
+    );
+  },
   "access.token.created": (d) =>
     access(
       `Created ${token(d)}`,
@@ -449,6 +473,8 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "access.role.created": null,
   "access.role.updated": null,
   "access.role.deleted": null,
+  "access.share.created": null,
+  "access.share.revoked": null,
   "access.token.created": null,
   "access.token.updated": null,
   "access.token.revoked": null,

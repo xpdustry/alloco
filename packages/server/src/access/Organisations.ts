@@ -25,7 +25,8 @@ import {
   rightsChanged,
 } from "./Authorizer.ts";
 import { type Forbidden } from "./Errors.ts";
-import type { Principal } from "./PrincipalLoader.ts";
+import { actorKey, type Principal } from "./PrincipalLoader.ts";
+import * as ShareHistory from "./ShareHistory.ts";
 import type { ActionTargets } from "./Targets.ts";
 
 interface Shape {
@@ -108,6 +109,7 @@ export const NodePorts = Context.Reference<ReadonlyArray<number>>("alloco/access
 });
 
 const ShareOrgRow = Schema.Struct({
+  id: Ids.ShareId,
   source_organisation_id: Ids.OrgId,
   receiving_organisation_id: Ids.OrgId,
 });
@@ -561,7 +563,7 @@ const make = Effect.gen(function* () {
               UPDATE share SET revoked_at = ${now}
               WHERE (source_organisation_id = ${target} OR receiving_organisation_id = ${target})
                 AND revoked_at IS NULL
-              RETURNING source_organisation_id, receiving_organisation_id
+              RETURNING id, source_organisation_id, receiving_organisation_id
             `.pipe(Rows.all(ShareOrgRow)),
           ),
         );
@@ -594,9 +596,15 @@ const make = Effect.gen(function* () {
           revision: null,
           data: {},
         }));
+        const filed = yield* ShareHistory.file({
+          shares: revokedShares.map((row) => row.id),
+          actor: actorKey(proof.actor),
+          at: now,
+          because: "organisation_deleted",
+        });
         return {
           result: undefined,
-          events: [...rights, ...counterpartRights, ...alerts, deleted(target, now)],
+          events: [...rights, ...counterpartRights, ...filed, ...alerts, deleted(target, now)],
         };
       }),
     );

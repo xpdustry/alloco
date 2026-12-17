@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { actorDisplay } from "./actor.ts";
 import { KNOWN_VERBS, localSentence, pluralOf, readVerb, runSearchOf } from "./verbs.ts";
 
 describe("History lines about projects", () => {
@@ -90,6 +91,41 @@ describe("Access changes", () => {
     expect(
       readVerb("access.token.created", { tokenId: "tok_123456789", grants: "owner" }).note,
     ).toBe("Same as its owner’s account");
+  });
+});
+
+describe("Server shares", () => {
+  const share = { server: "paper", receivingOrganisationId: "org_receiver" };
+
+  it("name the other organisation from each side", () => {
+    const received = { ...share, sourceOrganisation: "acme" };
+    expect(readVerb("access.share.created", share).before).toBe("Shared paper with org_receiver");
+    expect(readVerb("access.share.revoked", share).before).toBe(
+      "Stopped sharing paper with org_receiver",
+    );
+    expect(readVerb("access.share.created", received).before).toBe(
+      "Shared paper from acme with this organisation",
+    );
+    expect(readVerb("access.share.revoked", received).before).toBe(
+      "Stopped sharing paper from acme with this organisation",
+    );
+  });
+
+  it("say what was deleted when that ended one", () => {
+    const noteOf = (because?: string) =>
+      readVerb("access.share.revoked", because === undefined ? share : { ...share, because }).note;
+    expect(noteOf()).toBeNull();
+    expect(noteOf("server_deleted")).toBe("The server was deleted");
+    expect(noteOf("organisation_deleted")).toBe("The other organisation was deleted");
+  });
+
+  it("say the other organisation acted, not alloco or a removed account", () => {
+    expect(actorDisplay({ actor: "other-organisation", actorName: null })).toEqual({
+      kind: "organisation",
+      name: "The other organisation",
+      owner: null,
+      removed: false,
+    });
   });
 });
 

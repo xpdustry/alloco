@@ -1,4 +1,4 @@
-import { Api } from "@alloco/contract";
+import { Access, Api } from "@alloco/contract";
 import { assert, describe, it } from "@effect/vitest";
 import type { AiError, Tool } from "effect/ai";
 import * as Arr from "effect/Array";
@@ -211,6 +211,45 @@ const NODE_WRITE = { kind: "level", category: "node", level: "write", scope: "no
 const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power%3Awrite%3A${UNIT}`;
 
 describe("mcp/Handlers", () => {
+  describe("access", () => {
+    it.effect("lists node roles and invites only when explicitly asked for the node", () =>
+      Effect.gen(function* () {
+        const roles = { cursor: "boot1:7", roles: [] };
+        const invites = { cursor: "boot1:8", invites: [] };
+        const node = over({
+          "GET /v1/node/roles": [200, roles],
+          "GET /v1/node/invites": [200, invites],
+        });
+        const listedRoles = yield* node.handle("alloco_roles_list", { node: true });
+        const listedInvites = yield* node.handle("alloco_invites_list", { node: true });
+        assert.deepStrictEqual(listedRoles, [roles]);
+        assert.deepStrictEqual(listedInvites, [invites]);
+        for (const name of ["alloco_roles_list", "alloco_invites_list"] as const) {
+          const neither = yield* node.refused(name, {});
+          const both = yield* node.refused(name, { node: true, orgId: ORG });
+          assert.strictEqual(neither.status, 400);
+          assert.strictEqual(both.status, 400);
+        }
+        assert.strictEqual(node.sent.length, 2);
+      }),
+    );
+
+    it.effect("resolves a missing Access write link without retrying the invite", () =>
+      Effect.gen(function* () {
+        const scope = `unit:${UNIT}` as const;
+        const missing = [{ kind: "level", category: "access", level: "write", scope }] as const;
+        const link = `/account/tokens/${TOKEN}?add=access%3Awrite%3A${UNIT}`;
+        const node = over({ "POST /v1/invites": [403, forbidden(missing, link)] });
+        const body = { scope, roleId: Access.VIEWER_ROLE_ID };
+        const denied = yield* node.refused("alloco_invite_create", body);
+        assert.strictEqual(denied.status, 403);
+        assert.deepStrictEqual(denied.missing, missing);
+        assert.strictEqual(denied.extendUrl, `${ORIGIN}${link}`);
+        assert.deepStrictEqual(node.sent, [{ route: "POST /v1/invites", body }]);
+      }),
+    );
+  });
+
   describe("files", () => {
     it.effect("answers an extract with the operation that runs it", () =>
       Effect.gen(function* () {

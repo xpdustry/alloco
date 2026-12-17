@@ -16,6 +16,7 @@ const INSTRUCTIONS = [
   "If an operation is still running after waitMs, follow its operationId with alloco_operation_get. Do not resubmit the change.",
   "Check unit.runtime.ready with alloco_unit_get. A server waits for the dependencies in its startsAfter list. After a start or node reboot, check alloco_alerts_list for timeouts, crash loops, failed backups and certificate errors.",
   "Any member can check capacity with alloco_node_status. The full alloco_node_health report requires Node read.",
+  "Find role IDs with alloco_roles_list. For an existing account, use alloco_people_list and alloco_member_grant. Otherwise alloco_invite_create returns a code shown only once.",
   "Both the token and its owner need permission. On denial, check missing. If given an extendUrl, ask the owner to review it and wait for approval before retrying. Use alloco_token_extend_url to request specific permissions in advance.",
 ].join("\n");
 

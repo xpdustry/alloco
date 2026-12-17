@@ -40,7 +40,7 @@ const EntryRow = Schema.Struct({
   organisation_id: Schema.NullOr(Ids.OrgId),
   project_id: Schema.NullOr(Ids.ProjectId),
   unit_id: Schema.NullOr(Ids.UnitId),
-  actor: Access.Actor,
+  actor: History.HistoryActor,
   actor_name: Schema.NullOr(Schema.String),
   member_name: Schema.NullOr(Schema.String),
   actor_owner_name: Schema.NullOr(Schema.String),
@@ -91,6 +91,8 @@ const phrases: Partial<Record<HistoryVerbs.Verb, string>> = {
   "access.role.created": "created role",
   "access.role.updated": "changed role",
   "access.role.deleted": "deleted role",
+  "access.share.created": "shared with",
+  "access.share.revoked": "stopped sharing with",
   "access.token.created": "created api token",
   "access.token.updated": "changed renamed api token grants",
   "access.token.revoked": "revoked api token",
@@ -138,6 +140,7 @@ const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) =>
     OR ${extra.length === 0 ? sql`0` : sql.in("verb", extra)}
     OR ${restarts ? restartMatch(sql) : sql`0`}
     OR (i.actor = 'system' AND instr('alloco system', ${term}) > 0)
+    OR (i.actor = 'other-organisation' AND instr('the other organisation', ${term}) > 0)
     OR i.actor IN (
       SELECT 'person:' || id FROM person
       WHERE deactivated_at IS NULL AND instr(lower(username), ${term}) > 0

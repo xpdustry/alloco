@@ -5,16 +5,22 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import { rightsChanged } from "#access/Authorizer.ts";
+import * as ShareHistory from "#access/ShareHistory.ts";
 import * as Rows from "#store/Rows.ts";
 
-const ReceiverRow = Schema.Struct({ receiving_organisation_id: Ids.OrgId });
+const ReceiverRow = Schema.Struct({
+  id: Ids.ShareId,
+  receiving_organisation_id: Ids.OrgId,
+});
 
 /**
  * Removes memberships, token grants, pending invites, and active shares on a deleted scope and
- * returns `rights.changed` events. An invite that also joins other places ends whole.
+ * returns their events. Each share's end is filed as done by `by.actor`, for `by.org`. An invite
+ * that also joins other places ends whole.
  */
 export const endScope = Effect.fn("Scopes.endScope")(function* (
   place: { readonly scope: Access.TenantScope; readonly id: Ids.ProjectId | Ids.UnitId },
+  by: { readonly actor: Access.Actor; readonly org: Ids.OrgId },
   now: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -28,7 +34,7 @@ export const endScope = Effect.fn("Scopes.endScope")(function* (
   `;
   const revoked = yield* sql`
     UPDATE share SET revoked_at = ${now} WHERE scope = ${scope} AND revoked_at IS NULL
-    RETURNING receiving_organisation_id
+    RETURNING id, receiving_organisation_id
   `.pipe(Rows.all(ReceiverRow));
   const sourceRights = yield* rightsChanged({ scope, resourceId: place.id });
   const receivers = [...new Set(revoked.map((row) => row.receiving_organisation_id))];
@@ -40,5 +46,12 @@ export const endScope = Effect.fn("Scopes.endScope")(function* (
     revision: null,
     data: {},
   }));
-  return [sourceRights, ...receiverRights];
+  const filed = yield* ShareHistory.file({
+    shares: revoked.map((row) => row.id),
+    actor: by.actor,
+    at: now,
+    acting: by.org,
+    because: "server_deleted",
+  });
+  return [sourceRights, ...receiverRights, ...filed];
 });

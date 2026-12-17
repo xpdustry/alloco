@@ -609,6 +609,15 @@ const scopeOf = ({
   return Effect.fail(refused(400, "Pass exactly one of `projectId` or `unitId`.", {}));
 };
 
+const accessHome = ({
+  orgId,
+  node,
+}: Params<"alloco_roles_list">): Effect.Effect<Ids.OrgId | typeof Access.NODE_SCOPE, Refused> => {
+  if (orgId !== undefined && node === undefined) return Effect.succeed(orgId);
+  if (node !== undefined && orgId === undefined) return Effect.succeed(Access.NODE_SCOPE);
+  return Effect.fail(refused(400, "Pass exactly one of `orgId` or `node: true`.", {}));
+};
+
 /** Where a list looks, as `alloco_history_list` and the other lists take it. */
 interface PlaceGiven {
   readonly orgId: Ids.OrgId | undefined;
@@ -1171,6 +1180,44 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
           onSome: (scope) => call(api.history.listHistory({ query: { ...query, scope } })),
         }),
       ),
+    alloco_people_list: () => call(api.system.listPeople()),
+    alloco_members_list: (query) => call(api.access.listMemberships({ query })),
+    alloco_member_grant: (payload) => change(api.access.grantMembership({ payload })),
+    alloco_member_update: ({ membershipId, ...payload }) =>
+      change(api.access.updateMembership({ params: { membershipId }, payload })),
+    alloco_member_remove: (params) => change(emptied(api.access.removeMembership({ params }))),
+    alloco_invites_list: (place) =>
+      Effect.flatMap(accessHome(place), (home) =>
+        call(
+          home === Access.NODE_SCOPE
+            ? api.access.listNodeInvites()
+            : api.access.listInvites({ params: { orgId: home } }),
+        ),
+      ),
+    alloco_invite_create: (payload) =>
+      Effect.map(call(api.access.createInvite({ payload })), (result) => ({
+        result,
+        next: "The invite code is shown only once. Share it privately with the intended recipient.",
+      })),
+    alloco_invite_withdraw: (params) => change(emptied(api.access.withdrawInvite({ params }))),
+    alloco_roles_list: (place) =>
+      Effect.flatMap(accessHome(place), (home) =>
+        call(
+          home === Access.NODE_SCOPE
+            ? api.access.listNodeRoles()
+            : api.access.listRoles({ params: { orgId: home } }),
+        ),
+      ),
+    alloco_role_create: ({ orgId, ...payload }) =>
+      change(api.access.createRole({ params: { orgId }, payload })),
+    alloco_role_duplicate: ({ orgId, roleId, ...payload }) =>
+      change(api.access.duplicateRole({ params: { orgId, roleId }, payload })),
+    alloco_role_update: ({ orgId, roleId, ...payload }) =>
+      change(api.access.updateRole({ params: { orgId, roleId }, payload })),
+    alloco_role_delete: (params) => change(emptied(api.access.deleteRole({ params }))),
+    alloco_shares_list: (params) => call(api.access.listShares({ params })),
+    alloco_share_create: (payload) => change(api.access.createShare({ payload })),
+    alloco_share_revoke: (params) => change(emptied(api.access.revokeShare({ params }))),
     alloco_capabilities_check: ({ checks }) => call(api.access.check({ payload: { checks } })),
     alloco_token_extend_url: (params) => extendUrl(api, origin, params),
     alloco_node_status: () => call(api.health.nodeStatus()),

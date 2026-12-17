@@ -325,6 +325,12 @@ const OperationDetail = Schema.Struct({
   log: Runtime.OperationLog,
 });
 
+const AccessHome = Schema.Struct({
+  orgId: Schema.optionalKey(OrgId),
+  node: Schema.optionalKey(Schema.Literal(true)),
+});
+const RoleParams = { orgId: OrgId, roleId: Ids.RoleId };
+
 const BuildParams = { buildId: BuildId };
 
 /**
@@ -801,9 +807,102 @@ export const definitions = [
     }),
     success: History.HistoryPage,
   }),
+  bare("alloco_people_list", READS, {
+    description:
+      "List accounts on this node to find a personId for alloco_member_grant. Needs Access read on the node.",
+    success: System.PersonList,
+  }),
+  tool("alloco_members_list", READS, {
+    description:
+      "List memberships that apply to or fall within a scope. Use the membership ID to update or remove one.",
+    parameters: Schema.Struct({ scope: Access.Scope }),
+    success: Access.MembershipList,
+  }),
+  tool("alloco_member_grant", CREATES, {
+    description:
+      "Grant an existing person a role on a scope. Find IDs with alloco_people_list and alloco_roles_list. Both the token and its owner must hold every right granted there.",
+    parameters: Access.MembershipGrant,
+    success: changed(Access.Membership),
+  }),
+  tool("alloco_member_update", CHANGES, {
+    description:
+      "Change a membership's role, move it to another scope, or both. Pass the membershipId from alloco_members_list and only the fields to change.",
+    parameters: Schema.Struct({
+      membershipId: Ids.MembershipId,
+      ...Access.MembershipUpdate.fields,
+    }),
+    success: changed(Access.Membership),
+  }),
+  tool("alloco_member_remove", REMOVES, {
+    description: "Remove one membership by ID from alloco_members_list. Other memberships remain.",
+    parameters: Schema.Struct({ membershipId: Ids.MembershipId }),
+    success: changed(Schema.Null),
+  }),
+  tool("alloco_invites_list", READS, {
+    description:
+      "List invites and their states, without codes. Pass exactly one of `orgId` or `node: true`.",
+    parameters: AccessHome,
+    success: Access.InviteList,
+  }),
+  tool("alloco_invite_create", CREATES, {
+    description:
+      "Invite someone to a role. To join several places, give distinct projects or servers in one organisation as `scope` and `additionalScopes`. Both the token and its owner must hold every right granted at each place. The code is shown only once.",
+    parameters: Access.InviteCreate,
+    success: changed(Access.InviteCreated),
+  }),
+  tool("alloco_invite_withdraw", REMOVES, {
+    description: "Withdraw a pending invite by ID from alloco_invites_list, invalidating its code.",
+    parameters: Schema.Struct({ inviteId: Ids.InviteId }),
+    success: changed(Schema.Null),
+  }),
+  tool("alloco_roles_list", READS, {
+    description:
+      "List built-in and custom roles with their levels, holders and revisions. Pass exactly one of `orgId` or `node: true` for node roles.",
+    parameters: AccessHome,
+    success: Access.RoleList,
+  }),
+  tool("alloco_role_create", CREATES, {
+    description:
+      "Create an organisation role with a name and a level for every category. Set `node` to `none`.",
+    parameters: Schema.Struct({ orgId: OrgId, ...Access.RoleInput.fields }),
+    success: changed(Access.Role),
+  }),
+  tool("alloco_role_duplicate", CREATES, {
+    description: "Copy an organisation role, including a built-in one, under a new name.",
+    parameters: Schema.Struct({ ...RoleParams, ...Access.RoleDuplicate.fields }),
+    success: changed(Access.Role),
+  }),
+  tool("alloco_role_update", CHANGES, {
+    description:
+      "Replace a custom organisation role's name and levels for every holder. Send its current `revision` from alloco_roles_list.",
+    parameters: Schema.Struct({ ...RoleParams, ...Access.RoleUpdate.fields }),
+    success: changed(Access.Role),
+  }),
+  tool("alloco_role_delete", REMOVES, {
+    description: "Delete an unused custom organisation role by ID from alloco_roles_list.",
+    parameters: Schema.Struct(RoleParams),
+    success: changed(Schema.Null),
+  }),
+  tool("alloco_shares_list", READS, {
+    description: "List active server shares into and out of an organisation.",
+    parameters: Schema.Struct({ orgId: OrgId }),
+    success: Access.SharesOverview,
+  }),
+  tool("alloco_share_create", CREATES, {
+    description:
+      "Share a server so another organisation's servers can depend on it. Needs Access write on both the server and the receiving organisation.",
+    parameters: Access.ShareCreate,
+    success: changed(Access.Share),
+  }),
+  tool("alloco_share_revoke", REMOVES, {
+    description:
+      "Revoke a server share by ID from alloco_shares_list. Needs Access write on the server or the receiving organisation.",
+    parameters: Schema.Struct({ shareId: Ids.ShareId }),
+    success: changed(Schema.Null),
+  }),
   tool("alloco_capabilities_check", READS, {
     description:
-      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
+      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs Access write (full on the node) and every right the role gives on each scope. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
     parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
     success: Access.CheckResult,
   }),

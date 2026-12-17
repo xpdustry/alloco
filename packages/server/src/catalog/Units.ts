@@ -412,7 +412,11 @@ export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (l
 });
 
 /** Soft-deletes `located` (trigger `units_retire` cleans up config rows) and returns commit events and dropped route count. */
-export const retireUnit = Effect.fn("Units.retireUnit")(function* (located: Located, now: number) {
+export const retireUnit = Effect.fn("Units.retireUnit")(function* (
+  located: Located,
+  actor: Access.Actor,
+  now: number,
+) {
   const sql = yield* SqlClient.SqlClient;
   const released = yield* sql`
     SELECT d.id, d.kind FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
@@ -426,7 +430,11 @@ export const retireUnit = Effect.fn("Units.retireUnit")(function* (located: Loca
       sql`
         UPDATE unit SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${located.unit.id}
       `,
-      endScope({ scope: Access.unitScope(located.unit.id), id: located.unit.id }, now),
+      endScope(
+        { scope: Access.unitScope(located.unit.id), id: located.unit.id },
+        { actor, org: located.organisationId },
+        now,
+      ),
     ),
   );
   const events = [
