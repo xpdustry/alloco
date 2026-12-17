@@ -18,6 +18,7 @@ import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 import { TestClock } from "effect/testing";
+import * as Tracer from "effect/Tracer";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer, rightsChanged } from "#access/Authorizer.ts";
@@ -1281,6 +1282,51 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           "resource.changed",
         ]);
         assert.include(replayed[1], unit.id);
+      }),
+    );
+
+    it.effect(
+      "gives what an open stream does its own traces, so the request's stops growing",
+      withAdmin(function* ({ send, cookie }, { org }) {
+        const spans: Array<Tracer.NativeSpan> = [];
+        const tracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+            spans.push(span);
+            return span;
+          },
+        });
+        yield* Effect.gen(function* () {
+          const opened = yield* send.get(`/v1/events?scope=org:${org}`, cookie);
+          const live = yield* watch(opened);
+          const openedFrame = yield* live.next;
+          assert.strictEqual(openedFrame, ": open");
+          const before = spans.length;
+
+          // Adopting the new project, then a rights change: both recheck standing in the database.
+          yield* send.post(`/v1/orgs/${org}/projects`, cookie, PROJECT);
+          const created = yield* live.next;
+          assert.strictEqual(typeOf(created), "resource.changed");
+          const entry = yield* live.next;
+          assert.strictEqual(typeOf(entry), "history.appended");
+          yield* inviteBob(send, cookie, Access.orgScope(org));
+          while (!spans.some((span) => span.name === "EventsStream.settle")) yield* live.next;
+
+          const traceOf = (span: Tracer.AnySpan): string =>
+            span._tag === "Span" && Option.isSome(span.parent)
+              ? traceOf(span.parent.value)
+              : span._tag === "Span"
+                ? span.name
+                : "external";
+          const traces = spans
+            .slice(before)
+            .filter((span) => span.name.startsWith("EventsStream."))
+            .map(traceOf);
+          assert.deepStrictEqual(Arr.dedupe(traces), [
+            "EventsStream.adoptChild",
+            "EventsStream.settle",
+          ]);
+        }).pipe(Effect.withTracer(tracer));
       }),
     );
 
