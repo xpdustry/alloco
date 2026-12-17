@@ -9,11 +9,11 @@ import {
 } from "../../packages/server/src/app/docker-labs/DindPlan.ts";
 import { dockerShards } from "./plan-ci.mjs";
 
-export const dindShard = dockerShards.at(-1);
+export const dindShards = dockerShards.slice(-2);
 
 // Each hosted runner owns one engine. Split the serial labs separately so
-// restarts never overlap with another file. Labs with a gateway share the last
-// shard, whose DinD harness gives them ports 80 and 443 of their own.
+// restarts never overlap with another file. Labs with a gateway take the last
+// two shards, whose DinD harness gives them ports 80 and 443 of their own.
 export function labShards() {
   const files = NodeChildProcess.execFileSync("git", ["ls-files", "-z", "packages/server/src"], {
     encoding: "utf8",
@@ -24,7 +24,9 @@ export function labShards() {
   const host = files.filter((file) => !startsGateway(file));
   const shared = host.filter(canShareEngine);
   const serial = host.filter((file) => !canShareEngine(file));
-  return [...pack(shared, dockerShards.length - 2).map((bin) => bin.files), serial, nested];
+  const filesOf = (labs, shards) => pack(labs, shards).map((bin) => bin.files);
+  const hosted = dockerShards.length - dindShards.length;
+  return [...filesOf(shared, hosted - 1), serial, ...filesOf(nested, dindShards.length)];
 }
 
 export function labArgs(files) {

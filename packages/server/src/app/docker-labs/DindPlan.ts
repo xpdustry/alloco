@@ -146,6 +146,7 @@ export const LAB_SUFFIX = ".docker.test.ts";
 
 /** Approximate durations (seconds) used to balance lab files across runners and engines. */
 const WEIGHTS: Readonly<Record<string, number>> = {
+  InstallDrill: 119,
   Updater: 101,
   BuildDisks: 99,
   Gateway: 90,
@@ -157,7 +158,6 @@ const WEIGHTS: Readonly<Record<string, number>> = {
   Network: 32,
   StorageFailures: 28,
   ManagedFiles: 26,
-  InstallDrill: 25,
   Wake: 22,
   VolumeTransfer: 20,
   Conformance: 18,

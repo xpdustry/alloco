@@ -8,7 +8,7 @@ import * as NodeTest from "node:test";
 
 import { incremental, matrices, plan } from "./plan-ci.mjs";
 import { planRecipeShards, RECIPE_SUFFIX, recipeShards } from "./recipes.mjs";
-import { dindShard, labArgs, labShards } from "./run-selected.mjs";
+import { dindShards, labArgs, labShards } from "./run-selected.mjs";
 
 const { parse } = NodeModule.createRequire(
   new URL("../../packages/server/package.json", import.meta.url),
@@ -243,15 +243,17 @@ await NodeTest.test("hosted shards cover every lab once and keep exclusive files
   NodeAssert.equal(shards.length, 5);
   // Hosted runners can hold 443 themselves, so every lab with a gateway runs in DinD.
   NodeAssert.deepEqual(
-    shards.at(-1).map((file) => NodePath.basename(file, ".docker.test.ts")),
-    ["Gateway", "GatewayFence", "Hardening", "InstallDrill"],
+    shards
+      .slice(-2)
+      .map((files) => files.map((file) => NodePath.basename(file, ".docker.test.ts"))),
+    [["InstallDrill"], ["Gateway", "GatewayFence", "Hardening"]],
   );
   const labs = Array.from(NodeFS.globSync("packages/server/src/**/*.docker.test.ts"));
   NodeAssert.deepEqual(shards.flat().sort(), labs.sort());
-  for (const files of shards.slice(0, 3)) {
+  for (const files of shards.slice(0, 2)) {
     NodeAssert.deepEqual(labArgs(files), ["--fileParallelism", "--maxWorkers=4", ...files]);
   }
-  for (const files of shards.slice(3)) NodeAssert.deepEqual(labArgs(files), files);
+  for (const files of shards.slice(2)) NodeAssert.deepEqual(labArgs(files), files);
   for (const name of ["Wake", "InstallDrill", "Gateway", "New"]) {
     const pair = [name + ".docker.test.ts", "Runs.docker.test.ts"];
     NodeAssert.deepEqual(labArgs(pair), pair);
@@ -266,8 +268,11 @@ await NodeTest.test("lab preparation matches the chosen shard and build stages",
   NodeAssert.ok(prepare.run.includes('wait "$prepare"'));
   NodeAssert.equal(
     steps.find((step) => step.name === "Warm Docker-in-Docker").if,
-    `matrix.shard == '${dindShard}'`,
+    dindShards.map((shard) => `matrix.shard == '${shard}'`).join(" || "),
   );
+  for (const shard of dindShards) {
+    NodeAssert.ok(prepare.run.includes(`"\${{ matrix.shard }}" != "${shard}"`));
+  }
   NodeAssert.equal(
     steps.find((step) => step.with?.file === "docker/alloco.Dockerfile").with["build-contexts"],
     "${{ steps.prepare.outputs.contexts }}",
