@@ -124,6 +124,19 @@ alloco variable set --unit unt_t9wsab --dotenv .env.secrets --secret
 
 Each file is applied in one change. Existing secrets stay secret. Use single quotes for literal dollar signs and quote values that start with `#`. Restart a running server to pick up new values.
 
+### Deploy from GitHub Actions
+
+The [Alloco action](action/README.md) installs a pinned CLI and deploys a server: it pulls a moving tag again, switches to a new image, or rebuilds from Git. It then waits until the server is ready.
+
+```yaml
+- uses: xpdustry/alloco@<commit-sha> # vYYYY.M.N
+  with:
+    url: ${{ vars.ALLOCO_URL }}
+    token: ${{ secrets.ALLOCO_TOKEN }}
+    unit: unt_t9wsab
+    image: ghcr.io/acme/app:${{ github.sha }}
+```
+
 ## Connect an MCP agent
 
 ### Over stdio

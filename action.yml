@@ -1,0 +1,77 @@
+name: Alloco
+description: Install the alloco CLI and deploy a server, waiting until it is ready.
+author: xpdustry
+branding:
+  icon: upload-cloud
+  color: orange
+
+inputs:
+  url:
+    description: The node's URL, such as https://alloco.example.com. Exported as ALLOCO_URL for later steps.
+    required: true
+  token:
+    description: An agent token (secret). Needed to deploy; later steps that run alloco set ALLOCO_TOKEN themselves.
+    required: false
+    default: ""
+  version:
+    description: >-
+      CLI release to install: vYYYY.M.N, latest, or preinstalled to use the alloco already on PATH.
+      Defaults to the release this action is pinned to.
+    required: false
+    default: ""
+  unit:
+    description: Server to deploy (unt_...). Leave empty to only install the CLI.
+    required: false
+    default: ""
+  image:
+    description: Run this registry image, then restart. Without image or build, the server's image tag is checked again (redeploy).
+    required: false
+    default: ""
+  build:
+    description: Build the server's Git build again at `ref`, with its repository, Dockerfile and arguments, then restart.
+    required: false
+    default: "false"
+  ref:
+    description: Branch, tag or commit to build when `build` is true.
+    required: false
+    default: ${{ github.sha }}
+  timeout:
+    description: Longest each step (build, switch, restart) may take before the job fails. The work itself goes on.
+    required: false
+    default: 15m
+
+outputs:
+  version:
+    description: The CLI version installed, such as 2026.12.9.
+    value: ${{ steps.install.outputs.version }}
+  build-id:
+    description: The build deployed when `build` is true (bld_...).
+    value: ${{ steps.deploy.outputs.build-id }}
+  image:
+    description: The image the server runs after the deploy.
+    value: ${{ steps.deploy.outputs.image }}
+
+runs:
+  using: composite
+  steps:
+    - name: Install the alloco CLI
+      id: install
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_URL: ${{ inputs.url }}
+        ACTION_REF: ${{ github.action_ref }}
+      run: bash "$GITHUB_ACTION_PATH/action/install.sh"
+
+    - name: Deploy ${{ inputs.unit }}
+      id: deploy
+      if: inputs.unit != ''
+      shell: bash
+      env:
+        ALLOCO_TOKEN: ${{ inputs.token }}
+        INPUT_UNIT: ${{ inputs.unit }}
+        INPUT_IMAGE: ${{ inputs.image }}
+        INPUT_BUILD: ${{ inputs.build }}
+        INPUT_REF: ${{ inputs.ref }}
+        INPUT_TIMEOUT: ${{ inputs.timeout }}
+      run: bash "$GITHUB_ACTION_PATH/action/deploy.sh"

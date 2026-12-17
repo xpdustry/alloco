@@ -1,0 +1,209 @@
+name: Action
+
+# Runs the GitHub Action at the repository root as app repositories use it: it installs published
+# CLI releases, and deploys servers of a fake node with tokens granted only what each deploy needs.
+on:
+  push:
+    branches: [master]
+    paths:
+      - action.yml
+      - action/**
+      - .github/workflows/action.yaml
+      - packages/server/src/cli/**
+  pull_request:
+    paths:
+      - action.yml
+      - action/**
+      - .github/workflows/action.yaml
+      - packages/server/src/cli/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: action-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  install:
+    name: Install (${{ matrix.runs-on }})
+    runs-on: ${{ matrix.runs-on }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runs-on: [ubuntu-latest, ubuntu-24.04-arm]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Name the releases to install
+        id: releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --limit 2 --json tagName --jq '"latest=\(.[0].tagName)\nprevious=\(.[1].tagName)"' >>"$GITHUB_OUTPUT"
+
+      # A local action is pinned to nothing: it warns and installs the latest release.
+      - name: Install the latest CLI
+        id: latest
+        uses: ./
+        with:
+          url: https://alloco.example.com
+
+      - name: Check the latest CLI
+        env:
+          WANTED: ${{ steps.releases.outputs.latest }}
+          GOT: ${{ steps.latest.outputs.version }}
+        run: |
+          test "v$GOT" = "$WANTED"
+          test "$(alloco --version)" = "alloco $WANTED"
+          test "$ALLOCO_URL" = https://alloco.example.com
+          test "$ALLOCO_NO_UPDATE_CHECK" = 1
+
+      - name: Install an older CLI by version
+        id: pinned
+        uses: ./
+        with:
+          url: https://alloco.example.com
+          version: ${{ steps.releases.outputs.previous }}
+
+      - name: Check the older CLI took its place
+        env:
+          WANTED: ${{ steps.releases.outputs.previous }}
+          GOT: ${{ steps.pinned.outputs.version }}
+        run: |
+          test "v$GOT" = "$WANTED"
+          test "$(alloco --version)" = "alloco $WANTED"
+
+      # As `uses: xpdustry/alloco@<sha>` would: the runner names the commit, the action finds its tag.
+      - name: Install the release a commit SHA pins
+        env:
+          WANTED: ${{ steps.releases.outputs.previous }}
+          GITHUB_ACTION_PATH: ${{ github.workspace }}
+        run: |
+          sha=$(git ls-remote --tags "https://github.com/$GITHUB_REPOSITORY.git" "refs/tags/$WANTED" | cut -f1)
+          ACTION_REF=$sha bash action/install.sh
+          test "$("$RUNNER_TEMP/alloco-cli/alloco" --version)" = "alloco $WANTED"
+
+  deploy:
+    name: Deploy to a fake node
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/install
+
+      # This commit's CLI, so a change to it is tested here before it is released.
+      - name: Put this commit's CLI on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          cat >"$RUNNER_TEMP/bin/alloco" <<EOF
+          #!/usr/bin/env bash
+          exec node "$PWD/packages/server/src/app/Cli.ts" "\$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/bin/alloco"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
+      - name: Start a fake node and mint the tokens each deploy needs
+        id: node
+        run: |
+          pnpm dev:fake >"$RUNNER_TEMP/fake.log" 2>&1 &
+          timeout 120 sh -c 'until grep -q "sign in as" "$1"; do sleep 1; done' sh "$RUNNER_TEMP/fake.log"
+          url=$(grep -o 'http://127\.0\.0\.1:[0-9]*' "$RUNNER_TEMP/fake.log" | head -n 1)
+          export ALLOCO_URL=$url XDG_CONFIG_HOME="$RUNNER_TEMP/admin" ALLOCO_NO_UPDATE_CHECK=1
+          ALLOCO_PASSWORD=alloco-fake-admin alloco auth login --username admin
+          project=$(alloco project list --json | jq -er '.projects[] | select(.name == "extra") | .id')
+          unit=$(alloco unit list --project "$project" --json | jq -er '.units[] | select(.name == "xpdustry-website") | .id')
+          mint() { alloco token mint --name "$1" --expires-at 1d "${@:2}" --json | jq -er .secret; }
+          redeploy=$(mint redeploy --grant "power:write:$unit")
+          deploy=$(mint deploy --grant "power:write:$unit" --grant "config:full:$project")
+          echo "::add-mask::$redeploy"
+          echo "::add-mask::$deploy"
+          {
+            echo "url=$url"
+            echo "project=$project"
+            echo "unit=$unit"
+            echo "redeploy=$redeploy"
+            echo "deploy=$deploy"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Redeploy with power:write on the server
+        uses: ./
+        with:
+          version: preinstalled
+          url: ${{ steps.node.outputs.url }}
+          token: ${{ steps.node.outputs.redeploy }}
+          unit: ${{ steps.node.outputs.unit }}
+          timeout: 2m
+
+      - name: Switching images is refused without config:full
+        id: refused
+        continue-on-error: true
+        uses: ./
+        with:
+          version: preinstalled
+          url: ${{ steps.node.outputs.url }}
+          token: ${{ steps.node.outputs.redeploy }}
+          unit: ${{ steps.node.outputs.unit }}
+          image: ghcr.io/example/xpdustry-website:latest
+          timeout: 2m
+
+      - name: Switch images
+        id: image
+        uses: ./
+        with:
+          version: preinstalled
+          url: ${{ steps.node.outputs.url }}
+          token: ${{ steps.node.outputs.deploy }}
+          unit: ${{ steps.node.outputs.unit }}
+          image: ghcr.io/example/xpdustry-website:latest
+          timeout: 2m
+
+      # A server deployed from Git once, from the panel, as the build input expects.
+      - name: Deploy a first Git build as the admin
+        env:
+          ALLOCO_URL: ${{ steps.node.outputs.url }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/admin
+          PROJECT: ${{ steps.node.outputs.project }}
+          UNIT: ${{ steps.node.outputs.unit }}
+        run: |
+          first=$(alloco build create --project "$PROJECT" --repository "https://github.com/$GITHUB_REPOSITORY.git" \
+            --ref master --dockerfile docker/alloco.Dockerfile --arg FIRST=1 --json | jq -er .buildId)
+          alloco unit edit "$UNIT" --build "$first"
+
+      - name: Build again at this commit
+        id: build
+        uses: ./
+        with:
+          version: preinstalled
+          url: ${{ steps.node.outputs.url }}
+          token: ${{ steps.node.outputs.deploy }}
+          unit: ${{ steps.node.outputs.unit }}
+          build: true
+          timeout: 2m
+
+      - name: Check each deploy
+        env:
+          ALLOCO_URL: ${{ steps.node.outputs.url }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/admin
+          UNIT: ${{ steps.node.outputs.unit }}
+          REFUSED: ${{ steps.refused.outcome }}
+          IMAGE: ${{ steps.image.outputs.image }}
+          BUILD: ${{ steps.build.outputs.build-id }}
+        run: |
+          test "$REFUSED" = failure
+          [[ $IMAGE == ghcr.io/example/xpdustry-website@sha256:* ]]
+          built=$(alloco build get "$BUILD" --json)
+          jq -e --arg sha "$GITHUB_SHA" '.build.state == "succeeded" and .build.ref == $sha
+            and .build.dockerfile == "docker/alloco.Dockerfile" and (.build.args | has("FIRST"))' <<<"$built"
+          alloco unit get "$UNIT" --json | jq -e --arg build "$BUILD" '
+            .unit.config.process.buildId == $build and .unit.runtime.ready'
+
+      - name: Show the fake node's log
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/fake.log"
