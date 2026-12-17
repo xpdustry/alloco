@@ -1170,6 +1170,9 @@ test("clipped values unfold inline and return to direct copy when they fit", asy
   const closed = await boxOf(toggle);
   const chevron = await boxOf(toggle.locator("svg"));
   const glyph = await boxOf(copy.locator("svg"));
+  const menu = await boxOf(page.getByRole("button", { name: `Actions for ${key}` }).locator("svg"));
+  expect(glyph.x + glyph.width / 2).toBeCloseTo(menu.x + menu.width / 2, 0);
+  expect(glyph.y).toBeGreaterThan(menu.y);
   expect(chevron.y + chevron.height / 2).toBeCloseTo(glyph.y + glyph.height / 2, 0);
   expect(glyph.y + glyph.height / 2).toBeCloseTo(closed.y + closed.height / 2, 0);
   await toggle.press("Enter");
