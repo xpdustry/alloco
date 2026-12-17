@@ -31,7 +31,7 @@ import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
 import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
 import { Fleet } from "./Fleet.tsx";
-import { lookOf, useLooks, type Look } from "./look.ts";
+import { lookOf, type Look } from "./look.ts";
 import { MobileAddresses } from "./MobileAddresses.tsx";
 import { LABELS, SECONDARY, secondary } from "./ProjectDock.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
@@ -182,10 +182,17 @@ function ProjectHeader({
   readonly pinned: boolean;
   readonly count: number | undefined;
   readonly running: number | undefined;
-  readonly customize: () => void;
+  /** `null` for whoever may not change the project. */
+  readonly customize: (() => void) | null;
   readonly menu: ReactNode;
   readonly mobile: boolean;
 }) {
+  const icon = (
+    <ProjectIcon
+      look={look}
+      className="size-11 rounded-xl ring-1 ring-current/15 ring-inset [&_svg]:size-5"
+    />
+  );
   return (
     <Imprime
       project={{ id: project.id, look }}
@@ -196,6 +203,8 @@ function ProjectHeader({
           <Link to={paths.home(org)} aria-label="Back to Fleet" className={GLASS}>
             <ChevronLeft aria-hidden className="size-5" />
           </Link>
+        ) : customize === null ? (
+          icon
         ) : (
           <Tooltip>
             <TooltipTrigger
@@ -208,10 +217,7 @@ function ProjectHeader({
                 />
               }
             >
-              <ProjectIcon
-                look={look}
-                className="size-11 rounded-xl ring-1 ring-current/15 ring-inset [&_svg]:size-5"
-              />
+              {icon}
             </TooltipTrigger>
             <TooltipContent>Customize project</TooltipContent>
           </Tooltip>
@@ -282,9 +288,9 @@ function ProjectView({
 
   const person = useMe().person.id;
   const pins = usePins(person);
-  const looks = useLooks();
-  const look = lookOf(looks, project.id, project.name);
+  const look = lookOf(project);
   const pinned = pins.includes(project.id);
+  const update = useCapability({ action: "project.update", targets: { project: project.id } });
   const [customizing, setCustomizing] = useState(false);
   const gates = useProjectTabGates(project.id);
   const units = useQuery(unitsQuery(project.id));
@@ -362,7 +368,7 @@ function ProjectView({
         pinned={pinned}
         count={list?.length}
         running={running}
-        customize={() => setCustomizing(true)}
+        customize={update.allowed ? () => setCustomizing(true) : null}
         menu={menu}
         mobile={mobile}
       />

@@ -73,7 +73,7 @@ their existing layers. The playground should import the same component as the pr
   unwrapped until the browser turns wrapping on. Keep a file's wrap toggle in sight on phones too;
   move Pin into the file's menu instead so the name keeps its room.
 - **Icons.** Use [Icon](src/ui/Icons.tsx) and the project and server helpers. The panel uses Lucide for actions and shared solid symbols for games, services and databases.
-  Pass the project ID and name to `lookOf`. Saved choices take precedence over suggestions. Judge a terminal action at 15–16 px and a navigation icon at 20 px. Avoid fine
+  Pass the project to `lookOf`. Saved choices take precedence over suggestions. Judge a terminal action at 15–16 px and a navigation icon at 20 px. Avoid fine
   detail that disappears at those sizes. Give icon-only buttons an accessible name.
 - **Motion.** Keep row order stable while a target is being selected. Use motion to explain a
   change of place or state. Honour reduced motion. Give translucent controls a readable fallback.

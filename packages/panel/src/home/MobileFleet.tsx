@@ -18,7 +18,7 @@ import { answered, type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { togglePin } from "../pins/pins.ts";
-import { lookOf, useLooks, type Look } from "../projects/look.ts";
+import { lookOf, type Look } from "../projects/look.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
 import { cn } from "../ui/cn.ts";
@@ -536,7 +536,6 @@ function FleetProjects({
   readonly pins: ReadonlyArray<string>;
   readonly person: string;
 }) {
-  const looks = useLooks();
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => {
     const urgent = shown.find(({ summary }) => summary.units.some(needsAttention));
     return new Set(urgent === undefined ? [] : [urgent.summary.project.id]);
@@ -557,7 +556,7 @@ function FleetProjects({
           summary,
           only,
           needle,
-          look: lookOf(looks, id, summary.project.name),
+          look: lookOf(summary.project),
           pinned: pins.includes(id),
           onTogglePin: () => togglePin(person, id),
         };

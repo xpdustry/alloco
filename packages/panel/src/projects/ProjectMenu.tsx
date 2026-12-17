@@ -15,6 +15,69 @@ import {
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
 
+const pinLabel = (pinned: boolean) => (pinned ? "Unpin from sidebar" : "Pin to sidebar");
+
+/** The menu's actions as buttons on a sidebar row; an action the person may not take is `null`. */
+function SidebarShortcuts({
+  project,
+  pinned,
+  onTogglePin,
+  onCustomize,
+  onNewServer,
+}: {
+  readonly project: Schemas["Project"];
+  readonly pinned: boolean;
+  readonly onTogglePin: () => void;
+  readonly onCustomize: (() => void) | null;
+  readonly onNewServer: (() => void) | null;
+}) {
+  const PinIcon = pinned ? PinOff : Pin;
+  return (
+    <div
+      data-project-shortcuts=""
+      className="absolute inset-y-0 right-1 hidden items-center gap-0.5 text-muted-foreground group-data-[collapsible=icon]:hidden"
+    >
+      <Tooltip content={pinLabel(pinned)}>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label={
+            pinned ? `Unpin ${project.name} from sidebar` : `Pin ${project.name} to sidebar`
+          }
+          onClick={onTogglePin}
+        >
+          <PinIcon />
+        </Button>
+      </Tooltip>
+      {onCustomize ? (
+        <Tooltip content="Customize project">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`Customize ${project.name}`}
+            aria-haspopup="dialog"
+            onClick={onCustomize}
+          >
+            <Palette />
+          </Button>
+        </Tooltip>
+      ) : null}
+      {onNewServer ? (
+        <Tooltip content="New server">
+          <Button
+            size="icon-xs"
+            variant="ghost"
+            aria-label={`New server in ${project.name}`}
+            onClick={onNewServer}
+          >
+            <Plus />
+          </Button>
+        </Tooltip>
+      ) : null}
+    </div>
+  );
+}
+
 export function ProjectMenu({
   org,
   project,
@@ -41,58 +104,27 @@ export function ProjectMenu({
   readonly sidebar?: boolean;
 }) {
   const create = useCapability({ action: "unit.create", targets: { project: project.id } });
+  const update = useCapability({ action: "project.update", targets: { project: project.id } });
   const [customizing, setCustomizing] = useState(false);
-  const addServer = includeNewServer && create.allowed;
-  const customize = onCustomize ?? (() => setCustomizing(true));
-  const newServer = () => {
-    onNavigate?.();
-    navigate(paths.newServer(org, project.id));
-  };
-  const pin = pinned ? "Unpin from sidebar" : "Pin to sidebar";
+  const customize = update.allowed ? (onCustomize ?? (() => setCustomizing(true))) : null;
+  const newServer =
+    includeNewServer && create.allowed
+      ? () => {
+          onNavigate?.();
+          navigate(paths.newServer(org, project.id));
+        }
+      : null;
   const PinIcon = pinned ? PinOff : Pin;
   return (
     <>
       {sidebar ? (
-        <div
-          data-project-shortcuts=""
-          className="absolute inset-y-0 right-1 hidden items-center gap-0.5 text-muted-foreground group-data-[collapsible=icon]:hidden"
-        >
-          <Tooltip content={pin}>
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={
-                pinned ? `Unpin ${project.name} from sidebar` : `Pin ${project.name} to sidebar`
-              }
-              onClick={onTogglePin}
-            >
-              <PinIcon />
-            </Button>
-          </Tooltip>
-          <Tooltip content="Customize project">
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              aria-label={`Customize ${project.name}`}
-              aria-haspopup="dialog"
-              onClick={customize}
-            >
-              <Palette />
-            </Button>
-          </Tooltip>
-          {addServer ? (
-            <Tooltip content="New server">
-              <Button
-                size="icon-xs"
-                variant="ghost"
-                aria-label={`New server in ${project.name}`}
-                onClick={newServer}
-              >
-                <Plus />
-              </Button>
-            </Tooltip>
-          ) : null}
-        </div>
+        <SidebarShortcuts
+          project={project}
+          pinned={pinned}
+          onTogglePin={onTogglePin}
+          onCustomize={customize}
+          onNewServer={newServer}
+        />
       ) : null}
       <DropdownMenu>
         <DropdownMenuTrigger render={trigger}>
@@ -101,19 +133,23 @@ export function ProjectMenu({
         <DropdownMenuContent side={side} align={align} className="w-auto min-w-44">
           <DropdownMenuItem onClick={onTogglePin}>
             <PinIcon />
-            {pin}
+            {pinLabel(pinned)}
           </DropdownMenuItem>
-          {addServer ? (
+          {newServer ? (
             <DropdownMenuItem onClick={newServer}>
               <Plus />
               New server
             </DropdownMenuItem>
           ) : null}
-          <DropdownMenuSeparator />
-          <DropdownMenuItem onClick={customize}>
-            <Palette />
-            Customize…
-          </DropdownMenuItem>
+          {customize ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem onClick={customize}>
+                <Palette />
+                Customize…
+              </DropdownMenuItem>
+            </>
+          ) : null}
         </DropdownMenuContent>
       </DropdownMenu>
       {customizing ? (

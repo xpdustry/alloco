@@ -36,7 +36,7 @@ import { offeredRelease, systemUpdateQuery } from "../api/system.ts";
 import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
-import { type Look, lookOf, useLooks } from "../projects/look.ts";
+import { type Look, lookOf } from "../projects/look.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
@@ -241,7 +241,6 @@ function OrganisationNav({
 }) {
   const read = remoteOf(useQuery(projectsQuery(org)), (data) => data.projects);
   const pins = usePins(person);
-  const looks = useLooks();
   const projects = pinnedFirst(answered(read) ? read.data : [], pins, (project) => project.id);
   const counts = useQueries({
     queries: projects.map((project) => unitsQuery(project.id)),
@@ -277,7 +276,7 @@ function OrganisationNav({
                 project={project}
                 units={counts[index]}
                 active={current === project.id}
-                look={lookOf(looks, project.id, project.name)}
+                look={lookOf(project)}
                 pinned={pins.includes(project.id)}
                 onTogglePin={() => togglePin(person, project.id)}
               />

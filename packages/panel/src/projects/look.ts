@@ -1,6 +1,6 @@
 /**
- * Each project's icon and colour, picked per browser and kept in localStorage like pins: a
- * project without a saved choice gets a suggested glyph and a stable tint.
+ * Each project's icon and colour, kept on the project for everyone who sees it: one without a
+ * saved choice gets a suggested glyph and a stable tint.
  */
 import {
   Activity,
@@ -69,7 +69,8 @@ import {
   Zap,
   type LucideIcon,
 } from "lucide-react";
-import { useSyncExternalStore } from "react";
+
+import type { Schemas } from "../api/client.ts";
 
 interface Glyph {
   readonly id: string;
@@ -224,10 +225,7 @@ export const COLOURS: ReadonlyArray<Colour> = [
   },
 ];
 
-export interface Look {
-  readonly icon: string;
-  readonly color: string;
-}
+export type Look = Schemas["ProjectLook"];
 
 const [NEUTRAL] = COLOURS;
 
@@ -247,61 +245,6 @@ export const searchGlyphs = (query: string): ReadonlyArray<Glyph> => {
     return words.every((word) => haystack.includes(word));
   });
 };
-
-const KEY = "alloco_project_looks";
-const listeners = new Set<() => void>();
-let cache: ReadonlyMap<string, Look> | null = null;
-
-const isLook = (value: unknown): value is Look =>
-  typeof value === "object" &&
-  value !== null &&
-  "icon" in value &&
-  "color" in value &&
-  typeof value.icon === "string" &&
-  typeof value.color === "string";
-
-export const parseLooks = (raw: string | null): ReadonlyMap<string, Look> => {
-  try {
-    const value: unknown = JSON.parse(raw ?? "{}");
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return new Map();
-    return new Map(
-      Object.entries(value).filter((entry): entry is [string, Look] => isLook(entry[1])),
-    );
-  } catch {
-    return new Map();
-  }
-};
-
-const stored = () => {
-  try {
-    return globalThis.localStorage.getItem(KEY);
-  } catch {
-    return null;
-  }
-};
-
-const looks = () => {
-  cache ??= parseLooks(stored());
-  return cache;
-};
-
-const subscribe = (listener: () => void) => {
-  listeners.add(listener);
-  const onStorage = (event: StorageEvent) => {
-    // storage event sets key to null when another tab calls localStorage.clear().
-    if (event.key !== null && event.key !== KEY) return;
-    cache = null;
-    listener();
-  };
-  globalThis.addEventListener("storage", onStorage);
-  return () => {
-    listeners.delete(listener);
-    globalThis.removeEventListener("storage", onStorage);
-  };
-};
-
-/** Every project's look, so a list reads them all from one subscription. */
-export const useLooks = () => useSyncExternalStore(subscribe, looks);
 
 // Match whole words only. "mail" should suggest an envelope, "mailbox" should not.
 const suggestions = new Map<string, string>();
@@ -325,16 +268,6 @@ export const suggestedLook = (id: string, name: string): Look => {
   };
 };
 
-export const lookOf = (all: ReadonlyMap<string, Look>, project: string, name: string): Look =>
-  all.get(project) ?? suggestedLook(project, name);
-
-export const saveLook = (project: string, look: Look | null) => {
-  const next = new Map(looks());
-  if (look === null) next.delete(project);
-  else next.set(project, look);
-  cache = next;
-  try {
-    globalThis.localStorage.setItem(KEY, JSON.stringify(Object.fromEntries(next)));
-  } catch {}
-  for (const notify of listeners) notify();
-};
+/** A look saved by a newer panel may name an icon this one lacks: `GLYPH_BY_ID` falls back. */
+export const lookOf = (project: Pick<Schemas["Project"], "id" | "name" | "look">): Look =>
+  project.look ?? suggestedLook(project.id, project.name);

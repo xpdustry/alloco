@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { MeContext } from "../navigation/me.ts";
-import { lookOf, saveLook, useLooks } from "../projects/look.ts";
+import { lookOf } from "../projects/look.ts";
 import { answerChecks, json, press, typed } from "../test/dom.ts";
 import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
 import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
@@ -42,29 +42,35 @@ const UNITS = [
 
 function Tile({
   pinned,
+  look,
   onTogglePin,
 }: {
   readonly pinned: boolean;
+  readonly look: Schemas["ProjectLook"] | null;
   readonly onTogglePin: () => void;
 }) {
-  const looks = useLooks();
+  const shown = { ...project, look };
   return (
     <ProjectTile
       org={ORG}
-      summary={summarise(project, { state: "loaded", data: UNITS }, new Map())}
+      summary={summarise(shown, { state: "loaded", data: UNITS }, new Map())}
       needle=""
       only={undefined}
-      look={lookOf(looks, PROJECT, project.name)}
+      look={lookOf(shown)}
       pinned={pinned}
       onTogglePin={onTogglePin}
     />
   );
 }
 
-const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
-  const rename = vi.fn((_body: unknown) => json({ project, cursor: "c2" }));
+const mount = async (
+  pinned = false,
+  allowed: ReadonlyArray<string> = [],
+  look: Schemas["ProjectLook"] | null = null,
+) => {
+  const update = vi.fn((_body: unknown) => json({ project, cursor: "c2" }));
   vi.stubGlobal("fetch", async (request: Request) => {
-    if (request.method === "PATCH") return rename(await request.json());
+    if (request.method === "PATCH") return update(await request.json());
     return answerChecks(request, (check) => allowed.includes(check.action));
   });
   const toggled = vi.fn();
@@ -74,7 +80,7 @@ const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
     root.render(
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <TooltipProvider>
-          <Tile pinned={pinned} onTogglePin={toggled} />
+          <Tile pinned={pinned} look={look} onTogglePin={toggled} />
         </TooltipProvider>
       </QueryClientProvider>,
     ),
@@ -84,7 +90,7 @@ const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
   return {
     host,
     toggled,
-    rename,
+    update,
     items,
     item,
     openMenu: () => press(host.querySelector('[aria-label="Actions for mindustry-hub"]')),
@@ -95,7 +101,6 @@ const mount = async (pinned = false, allowed: ReadonlyArray<string> = []) => {
 describe("ProjectTile", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    saveLook(PROJECT, null);
     globalThis.localStorage.clear();
     document.body.innerHTML = "";
   });
@@ -114,14 +119,11 @@ describe("ProjectTile", () => {
     await tile.unmount();
   });
 
-  it("puts Pin and Customize in its menu even without project write access", async () => {
+  it("offers only Pin without project write access", async () => {
     const tile = await mount();
     await tile.openMenu();
     await vi.waitFor(() => expect(tile.items().length).toBeGreaterThan(0));
-    expect(tile.items().map((each) => each.textContent?.trim())).toEqual([
-      "Pin to sidebar",
-      "Customize…",
-    ]);
+    expect(tile.items().map((each) => each.textContent?.trim())).toEqual(["Pin to sidebar"]);
     await press(tile.item("Pin to sidebar"));
     expect(tile.toggled).toHaveBeenCalledOnce();
     await tile.unmount();
@@ -147,12 +149,23 @@ describe("ProjectTile", () => {
     await tile.unmount();
   });
 
-  it("picks an icon and a colour, and keeps them for this browser", async () => {
-    const tile = await mount();
+  const customize = async (look: Schemas["ProjectLook"] | null = null) => {
+    const tile = await mount(false, ["project.update"], look);
     await tile.openMenu();
     await vi.waitFor(() => expect(tile.item("Customize…")).toBeDefined());
     await press(tile.item("Customize…"));
-    await vi.waitFor(() => expect(document.body.querySelector("form input")).toBeNull());
+    const field = document.body.querySelector<HTMLInputElement>("form input");
+    if (field === null) throw new Error("Missing project name");
+    await vi.waitFor(() => expect(field.disabled).toBe(false));
+    const button = (name: string) =>
+      [...document.body.querySelectorAll("button")].find(
+        (each) => each.textContent?.trim() === name,
+      );
+    return { ...tile, field, button };
+  };
+
+  it("saves the picked icon and colour on the project", async () => {
+    const tile = await customize();
     const search = document.body.querySelector<HTMLInputElement>(
       'input[aria-label="Search icons"]',
     );
@@ -162,58 +175,55 @@ describe("ProjectTile", () => {
     await typed(search, "redis");
     await press(document.body.querySelector('input[aria-label="layers"]'));
     await press(document.body.querySelector('input[aria-label="Violet"]'));
-    const save = [...document.body.querySelectorAll("button")].find(
-      (each) => each.textContent?.trim() === "Save",
-    );
-    await press(save);
-    expect(JSON.parse(globalThis.localStorage.getItem("alloco_project_looks") ?? "{}")).toEqual({
-      [PROJECT]: { icon: "layers", color: "violet" },
+    await press(tile.button("Save"));
+    expect(tile.update).toHaveBeenCalledWith({
+      name: project.name,
+      look: { icon: "layers", color: "violet" },
+      revision: project.revision,
     });
     await tile.unmount();
   });
 
-  it("saves local appearance only after rename succeeds, retaining the draft on error", async () => {
-    const tile = await mount(false, ["project.update"]);
-    await tile.openMenu();
-    await vi.waitFor(() => expect(tile.item("Customize…")).toBeDefined());
-    await press(tile.item("Customize…"));
-    const field = document.body.querySelector<HTMLInputElement>("form input");
-    if (field === null) throw new Error("Missing project name");
-    await vi.waitFor(() => expect(field.disabled).toBe(false));
-    await typed(field, "  campfire  ");
+  it("saves name and look together, retaining the draft on error", async () => {
+    const tile = await customize({ icon: "layers", color: "violet" });
+    await typed(tile.field, "  campfire  ");
     await press(document.body.querySelector('input[aria-label="Neutral"]'));
     const save = document.body.querySelector('button[type="submit"]');
-    tile.rename.mockReturnValueOnce(new Response(null, { status: 409 }));
+    tile.update.mockReturnValueOnce(new Response(null, { status: 409 }));
     await press(save);
     await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')).not.toBeNull());
-    expect(tile.rename).toHaveBeenCalledWith({ name: "campfire", revision: project.revision });
-    expect(globalThis.localStorage.getItem("alloco_project_looks")).toBeNull();
-    expect(field.value.trim()).toBe("campfire");
+    const sent = {
+      name: "campfire",
+      look: { icon: "layers", color: "neutral" },
+      revision: project.revision,
+    };
+    expect(tile.update).toHaveBeenLastCalledWith(sent);
+    expect(tile.field.value.trim()).toBe("campfire");
     await press(save);
     await vi.waitFor(() => expect(document.body.querySelector('[role="dialog"]')).toBeNull());
-    expect(
-      JSON.parse(globalThis.localStorage.getItem("alloco_project_looks") ?? "{}"),
-    ).toMatchObject({
-      [PROJECT]: { color: "neutral" },
-    });
+    expect(tile.update).toHaveBeenCalledTimes(2);
+    expect(tile.update).toHaveBeenLastCalledWith(sent);
     await tile.unmount();
   });
 
-  it("returns to the suggested icon on reset", async () => {
-    saveLook(PROJECT, { icon: "layers", color: "violet" });
-    const tile = await mount();
-    await tile.openMenu();
-    await vi.waitFor(() => expect(tile.item("Customize…")).toBeDefined());
-    await press(tile.item("Customize…"));
-    const button = (name: string) =>
-      [...document.body.querySelectorAll("button")].find(
-        (each) => each.textContent?.trim() === name,
-      );
-    await press(button("Reset look"));
-    await press(button("Save"));
-    expect(lookOf(new Map(), PROJECT, project.name).icon).toBe("gamepad");
-    expect(JSON.parse(globalThis.localStorage.getItem("alloco_project_looks") ?? "{}")).toEqual({});
+  it("returns to the suggested look on reset, and sends nothing when nothing changed", async () => {
+    const tile = await customize({ icon: "layers", color: "violet" });
+    await press(tile.button("Reset look"));
+    expect(
+      document.body.querySelector<HTMLInputElement>('input[aria-label="gamepad"]')?.checked,
+    ).toBe(true);
+    await press(tile.button("Save"));
+    expect(tile.update).toHaveBeenCalledWith({
+      name: project.name,
+      look: null,
+      revision: project.revision,
+    });
     await tile.unmount();
+
+    const untouched = await customize();
+    await press(untouched.button("Save"));
+    expect(untouched.update).not.toHaveBeenCalled();
+    await untouched.unmount();
   });
 });
 
@@ -349,7 +359,7 @@ describe("Desktop Fleet Home", () => {
     expect(imprime?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(view.host.querySelector("h1[data-page-heading]")?.textContent).toBe("xpdustry");
 
-    // Suggested tinted project icons render without saved localStorage overrides
+    // Suggested tinted project icons render without a saved look
     const tiles = view.host.querySelectorAll('[data-slot="card"]');
     expect(tiles).toHaveLength(3);
     const tintedIcons = view.host.querySelectorAll('span[aria-hidden][class*="ring-current/15"]');

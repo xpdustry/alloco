@@ -10,7 +10,6 @@ import type { ProjectTab } from "../navigation/router.ts";
 import { answerChecks, json, until as waitForRender, press, setMobile } from "../test/dom.ts";
 import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
-import { saveLook } from "./look.ts";
 import { ProjectPage } from "./ProjectPage.tsx";
 
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
@@ -60,7 +59,9 @@ const mount = async ({
   units = UNITS,
   tab = "servers",
   allowed = ["network.read", "unit.create"],
+  look = null,
 }: {
+  readonly look?: Schemas["ProjectLook"] | null;
   readonly mobile?: boolean;
   readonly units?: ReadonlyArray<Schemas["Unit"]>;
   readonly tab?: ProjectTab;
@@ -78,7 +79,7 @@ const mount = async ({
       return json({ cursor: "c1", organisation: { id: ORG, name: "xpdustry" } });
     }
     if (path === `/v1/projects/${PROJECT}`) {
-      return json({ cursor: "c1", project: PROJECT_DATA });
+      return json({ cursor: "c1", project: { ...PROJECT_DATA, look } });
     }
     if (path === `/v1/projects/${PROJECT}/units`) {
       return json({ cursor: "c1", units });
@@ -195,21 +196,21 @@ describe("Mobile ProjectPage & Fleet", () => {
   });
 
   it("recolours the project print without changing the cuts, even with no icon on screen", async () => {
-    const view = await mount();
-    try {
+    const printed = async (color: string) => {
+      const view = await mount({ look: { icon: "gamepad", color } });
       const print = () => view.host.querySelector('[data-slot="imprime"] > svg');
       await until(() => expect(print()).not.toBeNull());
-      const shape = print()?.innerHTML;
-      await act(async () => saveLook(PROJECT, { icon: "gamepad", color: "teal" }));
-      expect(print()?.classList.contains("text-teal-300")).toBe(true);
-      expect(print()?.hasAttribute("data-accent")).toBe(true);
-      await act(async () => saveLook(PROJECT, { icon: "gamepad", color: "neutral" }));
-      expect(print()?.hasAttribute("data-accent")).toBe(false);
-      expect(print()?.innerHTML).toBe(shape);
-    } finally {
-      await act(async () => saveLook(PROJECT, null));
+      const seen = {
+        shape: print()?.innerHTML,
+        teal: print()?.classList.contains("text-teal-300"),
+        accent: print()?.hasAttribute("data-accent"),
+      };
       await view.unmount();
-    }
+      return seen;
+    };
+    const teal = await printed("teal");
+    expect(teal).toMatchObject({ teal: true, accent: true });
+    expect(await printed("neutral")).toEqual({ shape: teal.shape, teal: false, accent: false });
   });
 
   it("renders flat mobile addresses list on the network tab with address copy", async () => {

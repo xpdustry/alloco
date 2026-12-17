@@ -1,9 +1,9 @@
 import { useId, useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
-import { useRenameProject } from "../api/catalog.ts";
+import { useUpdateProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
-import { useEdit } from "../api/seen.ts";
+import { same, useEdit } from "../api/seen.ts";
 import { Button } from "../ui/Button.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
@@ -12,7 +12,7 @@ import { Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { COLOURS, suggestedLook, useLooks, type Look, saveLook, searchGlyphs } from "./look.ts";
+import { COLOURS, suggestedLook, type Look, searchGlyphs } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
 /** Focus draws an outline so it sits outside the checked ring instead of replacing it. */
@@ -30,63 +30,55 @@ export function CustomizeProjectDialog({
   readonly onClose: () => void;
 }) {
   const update = useCapability({ action: "project.update", targets: { project: project.id } });
-  const rename = useRenameProject();
-  const edit = useEdit(project, (base) => base.name);
-  const name = edit.value.trim();
-  const changed = name !== edit.base.name;
+  const save = useUpdateProject();
+  // A null look shows the suggested one, which follows the name as it is typed.
+  const edit = useEdit(project, (base) => ({ name: base.name, look: base.look ?? null }));
+  const name = edit.value.name.trim();
+  const { look } = edit.value;
+  const changed = name !== edit.base.name || !same(look, edit.base.look ?? null);
   const blocked = !name || edit.moved || (changed && !update.allowed);
-  // Undefined leaves the stored choice untouched. Null restores automatic suggestions.
-  const [choice, setChoice] = useState<Look | null>();
-  const stored = useLooks().get(project.id);
-  const draft = (choice === undefined ? stored : choice) ?? suggestedLook(project.id, name);
+  const draft = look ?? suggestedLook(project.id, name);
+  const setLook = (next: Look | null) => edit.set({ ...edit.value, look: next });
   const formId = useId();
-  const finish = () => {
-    if (choice !== undefined) saveLook(project.id, choice);
-    onClose();
-  };
   const submit = () => {
-    if (rename.isPending || blocked) return;
-    if (!changed) return finish();
-    // A rename may remove this tile from a filtered list before the query refresh ends.
-    // The local choice must still commit after success. ProblemBanner shows any failure.
-    void rename
-      .mutateAsync({ project: project.id, name, revision: edit.revision })
-      .then(finish, () => undefined);
+    if (save.isPending || blocked) return;
+    if (!changed) return onClose();
+    // Awaited rather than passed as onSuccess: a rename may unmount this tile from a filtered
+    // list before the refresh ends. ProblemBanner shows any failure.
+    void save
+      .mutateAsync({ project: project.id, name, look, revision: edit.revision })
+      .then(onClose, () => undefined);
   };
   return (
     <Dialog
       open
       onClose={onClose}
-      dismissible={!rename.isPending}
+      dismissible={!save.isPending}
       title={
         <span data-autofocus="" tabIndex={-1} className="flex items-center gap-2.5 outline-none">
           <ProjectIcon look={draft} className="size-9 [&_svg]:size-4.5" />
           <span className="min-w-0 wrap-anywhere">Customize {project.name}</span>
         </span>
       }
-      description={
-        update.allowed
-          ? "The name changes for everyone. Icon and colour are saved in this browser."
-          : "Icon and colour are saved in this browser."
-      }
+      description="Changes apply for everyone in this project."
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <Button
             variant="ghost"
             className="mr-auto"
-            disabled={rename.isPending}
-            onClick={() => setChoice(null)}
+            disabled={!update.allowed || save.isPending}
+            onClick={() => setLook(null)}
           >
             Reset look
           </Button>
-          <Button variant="outline" disabled={rename.isPending} onClick={onClose}>
+          <Button variant="outline" disabled={save.isPending} onClick={onClose}>
             Cancel
           </Button>
           <Button
             variant="default"
             form={formId}
             type="submit"
-            loading={rename.isPending}
+            loading={save.isPending}
             disabled={blocked}
           >
             Save
@@ -103,30 +95,28 @@ export function CustomizeProjectDialog({
           }}
           className="contents"
         >
-          {update.allowed || update.state === "checking" || changed ? (
-            <Field label="Name" error={changed ? update.reason : null}>
-              {(id) => (
-                <Input
-                  id={id}
-                  value={edit.value}
-                  disabled={!update.allowed || rename.isPending}
-                  onChange={(event) => edit.set(event.target.value)}
-                />
-              )}
-            </Field>
-          ) : null}
+          <Field label="Name" error={changed ? update.reason : null}>
+            {(id) => (
+              <Input
+                id={id}
+                value={edit.value.name}
+                disabled={!update.allowed || save.isPending}
+                onChange={(event) => edit.set({ ...edit.value, name: event.target.value })}
+              />
+            )}
+          </Field>
           {update.state === "failed" ? (
             <ProblemBanner error={update.error} onRetry={update.retry} />
           ) : null}
           {changed && !update.allowed && update.state !== "checking" ? (
             <Button type="button" size="sm" variant="outline" onClick={edit.restart}>
-              Discard name change
+              Discard changes
             </Button>
           ) : null}
-          <ChangedSince moved={edit.moved && !rename.isPending} onRestart={edit.restart} />
-          <ProblemBanner error={rename.error} />
+          <ChangedSince moved={edit.moved && !save.isPending} onRestart={edit.restart} />
+          <ProblemBanner error={save.error} />
         </form>
-        <Appearance draft={draft} setDraft={setChoice} disabled={rename.isPending} />
+        <Appearance draft={draft} setDraft={setLook} disabled={!update.allowed || save.isPending} />
       </div>
     </Dialog>
   );

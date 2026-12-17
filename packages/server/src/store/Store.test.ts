@@ -108,6 +108,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "key_patch.entries_json": "key patches fill no secret into a file",
   "operation_step.writer_states_json": "units and their states",
   "organisation.allowed_recipe_ids_json": "recipe ids",
+  "project.look_json": "an icon and a colour, by name",
   "recipe.share_groups_json": "group names and ids",
   "run.ready_probe_json": "a readiness check's answer",
   "unit.applied_limits_json": "resource limits",
