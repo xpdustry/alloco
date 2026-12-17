@@ -30,6 +30,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import * as BackupStore from "#backup-store/BackupStore.ts";
 import * as S3Reach from "#backup-store/S3Reach.ts";
+import { PART_BYTES } from "#backup-store/S3Store.ts";
 import * as TestS3 from "#backup-store/TestS3.ts";
 import * as BuildDisks from "#builds/BuildDisks.ts";
 import * as FakeBuildKit from "#builds/FakeBuildKit.ts";
@@ -87,6 +88,9 @@ const VOLUME_ARCHIVE = archive(
   entry({ name: "./level.dat", content: "the world as it was" }),
 );
 
+/** More than one part, so an off-site backup is a multipart upload. The fakes never unpack it. */
+const PARTED_ARCHIVE = new Uint8Array(PART_BYTES + 1000).fill(7);
+
 type Outside = FakeHost.FakeHostControl | Host | FakeEngineControl | Engine;
 
 interface Machine {
@@ -96,6 +100,8 @@ interface Machine {
   readonly outside: Context.Context<Outside>;
   readonly starts: Queue.Queue<ContainerId>;
   readonly restores: () => number;
+  /** What every copy or pack writes. */
+  readonly archive: Uint8Array;
   /** The bucket scheduled backups go to, if the scenario has one. */
   readonly bucket: TestS3.Stub | undefined;
   readonly unsafe: () => ReadonlyArray<string>;
@@ -103,6 +109,7 @@ interface Machine {
 }
 
 interface Seen {
+  readonly archive: Uint8Array;
   restores: number;
   readonly unsafe: Array<string>;
   /** Whether every restore worker refuses its archive, having changed nothing. */
@@ -193,7 +200,7 @@ const archiveOut = Effect.fn("archiveOut")(function* (
       seen.unsafe.push(`a pack bound to ${String(bound)}, its copy measured ${seen.bound}`);
     }
   }
-  yield* Effect.orDie(fs.writeFile(`${out}/archive.tar.zst`, VOLUME_ARCHIVE));
+  yield* Effect.orDie(fs.writeFile(`${out}/archive.tar.zst`, seen.archive));
   return undefined;
 });
 
@@ -264,7 +271,16 @@ const machineFor = Effect.fn("machineFor")(function* (
   const backupsDir = yield* tempDir;
   const outside = yield* Layer.build(Layer.merge(FakeHost.layer, FakeEngine.layer()));
   const starts = yield* Queue.unbounded<ContainerId>();
-  const seen: Seen = { restores: 0, unsafe: [], refuse, snapshot, bound: undefined, grown: false };
+  const packed = bucket === undefined ? VOLUME_ARCHIVE : PARTED_ARCHIVE;
+  const seen: Seen = {
+    archive: packed,
+    restores: 0,
+    unsafe: [],
+    refuse,
+    snapshot,
+    bound: undefined,
+    grown: false,
+  };
   yield* Queue.take(starts).pipe(
     Effect.flatMap(runHelper(helperOf(seen))),
     Effect.forever,
@@ -282,6 +298,7 @@ const machineFor = Effect.fn("machineFor")(function* (
     backupsDir,
     outside,
     starts,
+    archive: packed,
     bucket,
     restores: () => seen.restores,
     unsafe: () => [...seen.unsafe],
@@ -670,7 +687,7 @@ const converged = Effect.fn("converged")(function* (
     bucket === undefined
       ? yield* fs.readFile(`${machine.backupsDir}/${String(latest)}`)
       : (bucket.objects.get(`node-a/${String(latest)}`) ?? new Uint8Array());
-  assert.strictEqual(sha256Hex(stored), sha256Hex(VOLUME_ARCHIVE));
+  assert.strictEqual(sha256Hex(stored), sha256Hex(machine.archive));
   assert.deepStrictEqual([...(bucket?.uploads.keys() ?? [])], []);
   if (scenario === "restore" || scenario === "import") {
     assert.strictEqual(machine.restores(), calls);

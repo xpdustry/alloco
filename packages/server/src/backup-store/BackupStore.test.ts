@@ -442,8 +442,6 @@ describe("S3Store", () => {
           "PUT node-a/big.tar?partNumber=1&uploadId=*",
           "PUT node-a/big.tar?partNumber=2&uploadId=*",
           "POST node-a/big.tar?uploadId=*",
-          // Nothing else may be left staged for the same object.
-          "GET ?prefix=node-a%2Fbig.tar&uploads=",
         ],
       );
       yield* backups.verify(s3(stub), "big.tar", written);

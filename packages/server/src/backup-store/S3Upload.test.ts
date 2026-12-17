@@ -8,6 +8,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Scheduler from "effect/Scheduler";
 import * as Stream from "effect/Stream";
 
 import { sha256Hex } from "#crypto/Crypto.ts";
@@ -166,6 +167,7 @@ describe("S3Store uploads", () => {
     ["bad credentials", s3Error(403, "InvalidAccessKeyId"), "InvalidAccessKeyId"],
     ["a missing bucket", s3Error(404, "NoSuchBucket"), "the bucket does not exist"],
     ["a malformed request", s3Error(400, "InvalidArgument"), "InvalidArgument"],
+    ["a request it cannot serve", s3Error(501, "NotImplemented"), "NotImplemented"],
   ] as const)("never sends a part again for %s", ([, reply, detail]) =>
     Effect.gen(function* () {
       const { seen, tamper } = counting((call, answer) =>
@@ -303,9 +305,10 @@ describe("S3Store uploads", () => {
   );
 
   it.live.each([
-    ["creating", isCreation],
-    ["completing", isCompletion],
-  ] as const)("survives the answer to %s the upload being lost", ([, lost]) =>
+    // Nobody learnt the first one's ID. It holds no parts, and a sweep or removal clears it.
+    ["creating", isCreation, 1],
+    ["completing", isCompletion, 0],
+  ] as const)("survives the answer to %s the upload being lost", ([, lost, left]) =>
     Effect.gen(function* () {
       let dropped = false;
       const stub = yield* stubServerWith((call, answer) => {
@@ -319,32 +322,125 @@ describe("S3Store uploads", () => {
       assert.isTrue(dropped);
       yield* backups.verify(s3(stub), KEY, written);
       assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
-      assert.strictEqual(stub.uploads.size, 0);
+      assert.strictEqual(stub.uploads.size, left);
+      assert.isTrue(Arr.every([...stub.uploads.values()], (upload) => upload.parts.size === 0));
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
-  it.live("leaves neither upload nor object when no completion is ever answered", () =>
+  it.live.each([
+    ["a multipart upload", 1, isCompletion],
+    ["a single PUT", 0, (call: Parameters<Tamper>[0]) => call.method === "PUT"],
+  ] as const)("knows its own object when the last answer to %s is lost", ([, parts, last]) =>
     Effect.gen(function* () {
-      const stub = yield* stubServerWith((call, answer) =>
-        isCompletion(call) || call.method === "HEAD" ? Effect.as(answer, undefined) : answer,
-      );
+      let asked = 0;
+      const stub = yield* stubServerWith((call, answer) => {
+        if (!last(call)) return answer;
+        asked += 1;
+        return asked < limits.attempts ? Effect.undefined : Effect.as(answer, undefined);
+      });
+      const backups = yield* BackupStore;
+      const body = bodyOf(parts);
+      const written = yield* backups.put(s3(stub), KEY, body.stream);
+      assert.strictEqual(asked, limits.attempts);
+      yield* backups.verify(s3(stub), KEY, written);
+      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.live("never takes another upload's object of the same size for its own", () =>
+    Effect.gen(function* () {
+      let asked = 0;
+      const stub = yield* stubServerWith((call, answer) => {
+        if (!isCompletion(call)) return answer;
+        asked += 1;
+        if (asked > 1) return answer;
+        stub.uploads.clear();
+        return Effect.undefined;
+      });
+      const body = bodyOf(1);
+      const other = new Uint8Array(body.bytes.length);
+      stub.objects.set(OBJECT, other);
+      const backups = yield* BackupStore;
+      const failed = yield* Effect.flip(backups.put(s3(stub), KEY, body.stream));
+      assert.include(failed.message, "aborted before it finished");
+      assert.strictEqual(asked, 2);
+      assert.strictEqual(stub.objects.get(OBJECT), other);
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.live.each([
+    ["is refused", Effect.succeed(s3Error(400, "InvalidPart"))],
+    ["is never answered", Effect.undefined],
+  ] as const)("leaves a stored object alone when the completion %s", ([, reply]) =>
+    Effect.gen(function* () {
+      const stub = yield* stubServerWith((call, answer) => (isCompletion(call) ? reply : answer));
+      const stored = new TextEncoder().encode("stored before");
+      stub.objects.set(OBJECT, stored);
       const backups = yield* BackupStore;
       const failed = yield* Effect.flip(backups.put(s3(stub), KEY, bodyOf(1).stream));
       assert.strictEqual(failed._tag, "BackupStoreError");
       assert.strictEqual(stub.uploads.size, 0);
+      assert.strictEqual(stub.objects.get(OBJECT), stored);
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.live("completes again after a 200 cut short before it says anything", () =>
+    Effect.gen(function* () {
+      let completions = 0;
+      const stub = yield* stubServerWith((call, answer) => {
+        if (!isCompletion(call)) return answer;
+        completions += 1;
+        return completions === 1 ? Effect.succeed({ status: 200, body: "  \n " }) : answer;
+      });
+      const backups = yield* BackupStore;
+      const body = bodyOf(1);
+      yield* backups.put(s3(stub), KEY, body.stream);
+      assert.strictEqual(completions, 2);
+      assert.strictEqual(sha256Hex(stub.objects.get(OBJECT) ?? ""), sha256Hex(body.bytes));
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
+  it.live("leaves other uploads of its object alone; removing the object clears them", () =>
+    Effect.gen(function* () {
+      const stub = yield* stubServerWith();
+      stub.uploads.set("same", { key: OBJECT, parts: new Map() });
+      stub.uploads.set("another", { key: `${OBJECT}.more`, parts: new Map() });
+      const backups = yield* BackupStore;
+      yield* backups.put(s3(stub), KEY, bodyOf(1).stream);
+      assert.deepStrictEqual([...stub.uploads.keys()], ["same", "another"]);
+      yield* backups.remove(s3(stub), KEY);
+      assert.deepStrictEqual([...stub.uploads.keys()], ["another"]);
       assert.strictEqual(stub.objects.size, 0);
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
-  it.live("clears what a killed process staged for the same object, and nothing else", () =>
+  it.live("keeps no slot of an upload interrupted at any point while it takes one", () =>
     Effect.gen(function* () {
-      const stub = yield* stubServerWith();
-      stub.uploads.set("killed", { key: OBJECT, parts: new Map() });
-      stub.uploads.set("another", { key: `${OBJECT}.more`, parts: new Map() });
+      const full = yield* Deferred.make<void>();
+      const { seen, tamper } = counting((_call, answer) =>
+        Effect.suspend(() =>
+          seen.now === PARTS_IN_FLIGHT ? Deferred.succeed(full, undefined) : Effect.void,
+        ).pipe(Effect.andThen(Deferred.await(full)), Effect.andThen(answer)),
+      );
+      const stub = yield* stubServerWith(tamper);
       const backups = yield* BackupStore;
-      yield* backups.put(s3(stub), KEY, bodyOf(1).stream);
-      assert.deepStrictEqual([...stub.uploads.keys()], ["another"]);
-    }).pipe(Effect.scoped, Effect.provide(store)),
+      const waiting = Stream.concat(Stream.succeed(new Uint8Array(1)), Stream.never);
+      // The upload yields at each of its steps, so some interruption lands between any two.
+      for (let steps = 0; steps < 600; steps += 1) {
+        const upload = yield* Effect.forkChild(
+          backups
+            .put(s3(stub), KEY, waiting)
+            .pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 1)),
+        );
+        for (let step = 0; step < steps; step += 1) yield* Effect.yieldNow;
+        yield* Fiber.interrupt(upload);
+      }
+      const after = yield* backups
+        .put(s3(stub), KEY, bodyOf(PARTS_IN_FLIGHT).stream)
+        .pipe(Effect.timeoutOption("10 seconds"));
+      assert.isTrue(Option.isSome(after), "a slot was never given back");
+      assert.strictEqual(seen.peak, PARTS_IN_FLIGHT);
+    }).pipe(Effect.scoped, Effect.provide(patient)),
   );
 
   it.live("reuses its connections, and outlives one the bucket closed while it was idle", () =>

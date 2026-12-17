@@ -54,6 +54,7 @@ const QUOTES: Record<CompletedTag, string> = {
 interface Upload {
   readonly key: string;
   readonly initiated?: number;
+  readonly metadata?: Readonly<Record<string, string>>;
   readonly parts: Map<number, { readonly etag: string; readonly body: Uint8Array }>;
 }
 
@@ -73,7 +74,7 @@ const signedCorrectly = (request: NodeHttp.IncomingMessage, url: URL, body: Uint
   const headers = Object.fromEntries(
     Arr.filter(
       Arr.map(signedNames, (name) => [name, String(request.headers[name] ?? "")] as const),
-      ([name]) => name !== "host" && !name.startsWith("x-amz-"),
+      ([name]) => name !== "host" && (!name.startsWith("x-amz-") || name.startsWith("x-amz-meta-")),
     ),
   );
   const payload = String(request.headers["x-amz-content-sha256"] ?? "");
@@ -113,6 +114,8 @@ interface Call {
   readonly method: string;
   readonly key: string;
   readonly params: URLSearchParams;
+  /** The `x-amz-meta-*` headers: the bucket keeps them with the object. */
+  readonly metadata: Readonly<Record<string, string>>;
   readonly body: Uint8Array;
   readonly at: number;
 }
@@ -173,26 +176,28 @@ const xmlUploads = (uploads: Map<string, Upload>, prefix: string) =>
     "",
   )}</ListMultipartUploadsResult>`;
 
+type Written = Readonly<Record<string, string>>;
+
 const bucketOf = () => {
   const completedTag: { tag: CompletedTag } = { tag: "named" };
   const objects = new Map<string, Uint8Array>();
   const uploads = new Map<string, Upload>();
-  // The tag each object got when it was written; bytes swapped in `objects` since get a new one.
-  const tags = new Map<string, { readonly body: Uint8Array; readonly etag: string }>();
-  const store = (key: string, body: Uint8Array, etag: string) => {
+  // What each object got when it was written; bytes swapped in `objects` since have none of it.
+  const written = new Map<string, { readonly body: Uint8Array; readonly headers: Written }>();
+  const store = (key: string, body: Uint8Array, etag: string, metadata: Written = {}) => {
     objects.set(key, body);
-    tags.set(key, { body, etag });
+    written.set(key, { body, headers: { ...metadata, etag } });
     return etag;
   };
-  const tagOf = (key: string, body: Uint8Array) => {
-    const tagged = tags.get(key);
-    return tagged?.body === body ? tagged.etag : `"${md5(body).toString("hex")}"`;
+  const headersOf = (key: string, body: Uint8Array): Written => {
+    const found = written.get(key);
+    return found?.body === body ? found.headers : { etag: `"${md5(body).toString("hex")}"` };
   };
-  const multipart = ({ method, key, params, body, at }: Call): Reply | undefined => {
+  const multipart = ({ method, key, params, metadata, body, at }: Call): Reply | undefined => {
     const uploadId = params.get("uploadId");
     if (method === "POST" && params.has("uploads")) {
       const id = NodeCrypto.randomUUID();
-      uploads.set(id, { key, parts: new Map(), initiated: at });
+      uploads.set(id, { key, parts: new Map(), initiated: at, metadata });
       return { status: 200, body: `<Result><UploadId>${id}</UploadId></Result>` };
     }
     if (method === "GET" && params.has("uploads")) {
@@ -216,20 +221,21 @@ const bucketOf = () => {
       manifestOf(body),
       (part) => upload.parts.get(part.number)?.body ?? new Uint8Array(0),
     );
-    const etag = store(key, object, multipartTag(parts));
+    const etag = store(key, object, multipartTag(parts), upload.metadata);
     uploads.delete(uploadId);
     return {
       status: 200,
       body: `<CompleteMultipartUploadResult><ETag>${etag.replaceAll('"', QUOTES[completedTag.tag])}</ETag></CompleteMultipartUploadResult>`,
     };
   };
-  const simple = ({ method, key, params, body }: Call): Reply => {
+  const simple = ({ method, key, params, metadata, body }: Call): Reply => {
     if (method === "DELETE") {
       objects.delete(key);
       return { status: 204 };
     }
     if (method === "PUT") {
-      return { status: 200, headers: { etag: store(key, body, `"${md5(body).toString("hex")}"`) } };
+      const etag = store(key, body, `"${md5(body).toString("hex")}"`, metadata);
+      return { status: 200, headers: { etag } };
     }
     if (params.get("list-type") === "2") {
       return { status: 200, body: xmlList(objects, params.get("prefix") ?? "") };
@@ -238,7 +244,7 @@ const bucketOf = () => {
     if (found === undefined) return { status: 404, body: "<Error><Code>NoSuchKey</Code></Error>" };
     return {
       status: 200,
-      headers: { "content-length": String(found.length), etag: tagOf(key, found) },
+      headers: { ...headersOf(key, found), "content-length": String(found.length) },
       body: method === "HEAD" ? "" : found,
     };
   };
@@ -271,9 +277,13 @@ export const stubServerWith = Effect.fn("TestS3.stubServerWith")(function* (
     }
     const at = parseAmzDate(String(request.headers["x-amz-date"] ?? ""));
     const method = request.method ?? "";
+    const metadata: Record<string, string> = {};
+    for (const [name, value] of Object.entries(request.headers)) {
+      if (name.startsWith("x-amz-meta-")) metadata[name] = String(value);
+    }
     return tamper(
       { method, key, params },
-      Effect.sync(() => bucket.handle({ method, key, params, body, at })),
+      Effect.sync(() => bucket.handle({ method, key, params, metadata, body, at })),
     );
   };
   const server = yield* Effect.acquireRelease(

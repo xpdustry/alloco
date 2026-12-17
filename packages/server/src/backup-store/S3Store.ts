@@ -9,18 +9,23 @@
  * `PARTS_IN_FLIGHT * PART_BYTES` (64 MiB) however many run.
  *
  * Every request is sent again by itself after a failure that may pass. An upload that fails or is
- * interrupted aborts what it staged before it ends.
+ * interrupted aborts what it staged before it ends, and never deletes an object: the one under its
+ * key may be another upload's. Each upload names itself in its object's metadata, so one whose last
+ * answer was lost can tell whether the object is its own.
  */
+import { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FiberSet from "effect/FiberSet";
-import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
+import { type Headers, HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 import * as Schedule from "effect/Schedule";
+import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
@@ -89,6 +94,9 @@ const CLOCK_SKEW = Duration.hours(1);
 /** How long a failed upload may spend aborting what it staged; `sweepUploads` gets the rest. */
 const CLEAR_TIMEOUT = Duration.seconds(30);
 
+/** Names the upload that wrote an object, in the object's metadata. */
+const UPLOAD_HEADER = "x-amz-meta-alloco-upload";
+
 const UPLOAD_GONE = "the multipart upload was aborted before it finished";
 
 /**
@@ -117,8 +125,11 @@ const isDropped = (cause: unknown) =>
 const isTransientStatus = (status: number, error: string | undefined) =>
   status === 408 ||
   status === 429 ||
-  status >= 500 ||
+  // 501 and 505 say the bucket cannot do this at all.
+  (status >= 500 && status !== 501 && status !== 505) ||
   (status === 400 && error !== undefined && /^RequestTimeout\b/u.test(error));
+
+const COMPLETED = /<(?:\w+:)?CompleteMultipartUploadResult[\s/>]/u;
 
 /** Errors S3 may answer a completion with after it already sent a 200. */
 const TRANSIENT_COMPLETION = /^(?:InternalError|RequestTimeout|ServiceUnavailable|SlowDown)\b/u;
@@ -500,32 +511,33 @@ export const make = Effect.fn("S3Store.make")(function* (
         Effect.map(({ text }) => text),
       );
 
-  /** Aborts every upload the bucket lists under exactly `object`. */
-  const abortUploadsOf = Effect.fn("S3Store.abortUploadsOf")(function* (
-    destination: S3,
-    key: string,
-    object: string,
-  ) {
+  /** Every unfinished multipart upload whose object starts with `prefix`. */
+  const listUploads = Effect.fn("S3Store.listUploads")(function* (destination: S3, prefix: string) {
     const bucket = yield* targetOf(reach, destination, "");
-    const answer = yield* send(
-      "list uploads",
-      key,
-      destination,
-      bucket,
-      {
-        method: "GET",
-        query: [
-          ["uploads", ""],
-          ["prefix", object],
-        ],
-      },
-      xml("list uploads", key),
-    );
-    const own = Arr.filter(parseUploads(answer).uploads, (upload) => upload.key === object);
-    yield* Effect.forEach(own, (upload) => abortUpload(destination, key, object, upload.id), {
-      concurrency: 1,
-      discard: true,
-    });
+    const pending: Array<Pending> = [];
+    let marker: { readonly key: string; readonly upload: string } | undefined;
+    do {
+      const query: Array<readonly [string, string]> = [
+        ["uploads", ""],
+        ["prefix", prefix],
+      ];
+      if (marker !== undefined) {
+        query.push(["key-marker", marker.key], ["upload-id-marker", marker.upload]);
+      }
+      const body = yield* send(
+        "list uploads",
+        prefix,
+        destination,
+        bucket,
+        { method: "GET", query },
+        xml("list uploads", prefix),
+      ).pipe(Effect.catchTags({ BackupNotFound: bucketMissing }));
+      const page = parseUploads(body);
+      pending.push(...page.uploads);
+      marker = page.next;
+    } while (marker !== undefined);
+    const listed: ReadonlyArray<Pending> = pending;
+    return listed;
   });
 
   const abortUpload = Effect.fn("S3Store.abortUpload")(function* (
@@ -551,6 +563,23 @@ export const make = Effect.fn("S3Store.make")(function* (
     );
   });
 
+  /** The headers of the object under `key`, if there is one. */
+  const stat = Effect.fn("S3Store.head")(function* (
+    destination: S3,
+    key: string,
+  ): Effect.fn.Return<Option.Option<Headers.Headers>, BackupStoreError | BackupDestinationInvalid> {
+    const object = yield* fullKey(destination, key);
+    const target = yield* targetOf(reach, destination, object);
+    return yield* send(
+      "head",
+      key,
+      destination,
+      target,
+      { method: "HEAD" },
+      headersOf("head", key),
+    ).pipe(Effect.asSome, Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }));
+  });
+
   const put = Effect.fn("S3Store.put")(function* <E>(
     destination: S3,
     key: string,
@@ -569,18 +598,33 @@ export const make = Effect.fn("S3Store.make")(function* (
         Effect.catchTags({ BackupNotFound: bucketMissing }),
       );
     const digest = digester();
-    let filling: Filling | undefined;
+    let filling: Slotted | undefined;
+    const identity = { [UPLOAD_HEADER]: yield* Ids.nonce };
     let begun = 0;
-    let held = 0;
-    let staging = false;
     let uploadId: string | undefined;
-    let completing = false;
+
+    /**
+     * Settles a failed last request: its answer may be lost after the bucket stored the object. An
+     * object that does not name this upload is another's, whatever its size.
+     */
+    const settled = (bytes: number) =>
+      Effect.catch((error: BackupStoreError) =>
+        stat(destination, key).pipe(
+          Effect.orElseSucceed(() => Option.none<Headers.Headers>()),
+          Effect.flatMap((found) =>
+            Option.isSome(found) &&
+            found.value[UPLOAD_HEADER] === identity[UPLOAD_HEADER] &&
+            infoOf(key, found.value).bytes === bytes
+              ? Effect.succeed(found.value["etag"])
+              : Effect.fail(error),
+          ),
+        ),
+      );
 
     const begin = Effect.fn("S3Store.beginUpload")(function* () {
-      staging = true;
       const answer = yield* execute(
         "create upload",
-        { method: "POST", query: [["uploads", ""]] },
+        { method: "POST", query: [["uploads", ""]], headers: identity },
         xml("create upload", key),
       );
       const id = /<UploadId>([^<]+)<\/UploadId>/u.exec(answer)?.[1];
@@ -621,10 +665,7 @@ export const make = Effect.fn("S3Store.make")(function* (
       return etag;
     });
 
-    /**
-     * Completes the upload. An answer may be lost after the bucket assembled the object, and some
-     * buckets then say the upload is gone when asked again: the object itself settles it.
-     */
+    /** Completes the upload. Buckets may say it is gone when asked again after a lost answer. */
     const complete = Effect.fn("S3Store.completeUpload")(function* (
       id: string,
       etags: ReadonlyArray<string>,
@@ -644,9 +685,7 @@ export const make = Effect.fn("S3Store.make")(function* (
           `<CompleteMultipartUpload>${parts}</CompleteMultipartUpload>`,
         ),
       };
-      let maybeDone = false;
-      completing = true;
-      return yield* attempt("complete upload", key, destination, target, call, (response) =>
+      return yield* execute("complete upload", call, (response) =>
         xml(
           "complete upload",
           key,
@@ -654,71 +693,54 @@ export const make = Effect.fn("S3Store.make")(function* (
           Effect.flatMap((answer) => {
             // S3 can return HTTP 200 with an `<Error>` XML body on CompleteMultipartUpload failure.
             const refused = s3ErrorOf(answer);
-            return refused === undefined
+            if (refused !== undefined) {
+              return Effect.fail(
+                BackupStoreError.make({
+                  operation: "complete upload",
+                  key,
+                  detail: refused,
+                  ...(TRANSIENT_COMPLETION.test(refused) ? { transient: true } : {}),
+                }),
+              );
+            }
+            // S3 sends spaces while it assembles the object; an answer cut short has only those.
+            return COMPLETED.test(answer)
               ? Effect.succeed(xmlField(answer, "ETag"))
               : Effect.fail(
                   BackupStoreError.make({
                     operation: "complete upload",
                     key,
-                    detail: refused,
-                    ...(TRANSIENT_COMPLETION.test(refused) ? { transient: true } : {}),
+                    detail: "the answer does not say the upload is complete",
+                    transient: true,
                   }),
                 );
           }),
         ),
-      ).pipe(
-        Effect.catchTags({
-          BackupNotFound: bucketMissing,
-          BackupStoreError: Effect.fnUntraced(function* (error) {
-            if (error.transient === true) maybeDone = true;
-            if (error.detail !== UPLOAD_GONE || !maybeDone) return yield* error;
-            const found = yield* head(destination, key);
-            if (Option.isNone(found) || found.value.bytes !== bytes) return yield* error;
-            return found.value.etag;
-          }),
-        }),
-        retried,
-      );
+      ).pipe(settled(bytes));
     });
 
-    /**
-     * Leaves nothing staged: not this upload, not one whose `create` answer was lost, nor one a
-     * killed process began for the same object. After a failed completion, not the object either.
-     */
-    const clear = Effect.suspend(() => {
-      if (!staging) return Effect.void;
-      return Effect.all(
-        [
-          uploadId === undefined
-            ? Effect.void
-            : Effect.ignore(abortUpload(destination, key, object, uploadId)),
-          Effect.ignore(abortUploadsOf(destination, key, object)),
-          completing ? Effect.ignore(remove(destination, key)) : Effect.void,
-        ],
-        { concurrency: "unbounded", discard: true },
-      ).pipe(Effect.timeoutOption(CLEAR_TIMEOUT));
-    });
-
-    const takeSlot = Effect.uninterruptibleMask((restore) =>
-      Effect.tap(restore(slots.take(1)), () =>
-        Effect.sync(() => {
-          held += 1;
-        }),
-      ),
+    /** An upload whose `create` answer was lost has no known ID: `sweepUploads` gets it. */
+    const clear = Effect.suspend(() =>
+      uploadId === undefined
+        ? Effect.void
+        : abortUpload(destination, key, object, uploadId).pipe(
+            Effect.timeoutOption(CLEAR_TIMEOUT),
+            Effect.ignore,
+          ),
     );
-    const giveBack = (count: number) =>
-      Effect.suspend(() => {
-        held -= count;
-        return slots.release(count);
-      });
 
     const upload = Effect.gen(function* () {
+      // Opened before `uploads`, so closed after it: no slot is free while its part still runs.
+      const slotted = yield* Effect.flatMap(Effect.scope, (scope) => Scope.fork(scope));
       const uploads = yield* FiberSet.make<string, BackupStoreError>();
       const parts: Array<Fiber.Fiber<string, BackupStoreError>> = [];
-      const dispatch = Effect.fnUntraced(function* (full: Filling) {
+      const dispatch = Effect.fnUntraced(function* ({ part: full, slot }: Slotted) {
         filling = undefined;
         const id = uploadId ?? (yield* begin());
-        const sending = Effect.ensuring(uploadPart(id, full.finish()), giveBack(1));
+        const sending = Effect.ensuring(
+          uploadPart(id, full.finish()),
+          Scope.close(slot, Exit.void),
+        );
         const part = yield* FiberSet.run(uploads, sending);
         parts.push(part);
       });
@@ -727,12 +749,13 @@ export const make = Effect.fn("S3Store.make")(function* (
         let rest = chunk;
         while (rest.length > 0) {
           if (filling === undefined) {
-            yield* takeSlot;
+            const slot = yield* Scope.fork(slotted);
+            yield* Scope.provide(slots.takeScoped(1), slot);
             begun += 1;
-            filling = fillingPart(begun);
+            filling = { part: fillingPart(begun), slot };
           }
-          rest = filling.add(rest);
-          if (filling.isFull()) yield* dispatch(filling);
+          rest = filling.part.add(rest);
+          if (filling.part.isFull()) yield* dispatch(filling);
         }
       });
       const sendAll = Effect.gen(function* () {
@@ -747,26 +770,25 @@ export const make = Effect.fn("S3Store.make")(function* (
           });
         }
         if (uploadId === undefined) {
-          const only = filling?.finish();
-          const headers = yield* execute(
+          const only = filling?.part.finish();
+          const etag = yield* execute(
             "put",
             {
               method: "PUT",
+              headers: identity,
               body: only?.body ?? new Uint8Array(0),
               bodySha256: only?.sha256 ?? EMPTY_SHA256,
             },
             headersOf("put", key),
+          ).pipe(
+            Effect.map((headers) => headers["etag"]),
+            settled(written.bytes),
           );
-          return tagged(written, headers["etag"]);
+          return tagged(written, etag);
         }
         if (filling !== undefined) yield* dispatch(filling);
         const etags = yield* Fiber.joinAll(parts);
         const etag = yield* complete(uploadId, etags, written.bytes);
-        // What a killed process, or a `create` whose answer was lost, left of the same object.
-        yield* abortUploadsOf(destination, key, object).pipe(
-          Effect.timeoutOption(CLEAR_TIMEOUT),
-          Effect.ignore,
-        );
         return tagged(written, etag);
       });
       // The first part to fail for good ends the upload, whatever it waits on.
@@ -774,7 +796,6 @@ export const make = Effect.fn("S3Store.make")(function* (
     }).pipe(Effect.scoped);
 
     return yield* upload.pipe(
-      Effect.ensuring(Effect.suspend(() => giveBack(held))),
       Effect.timeoutOrElse({
         duration: limits.uploadTimeout,
         orElse: () =>
@@ -819,23 +840,11 @@ export const make = Effect.fn("S3Store.make")(function* (
       }),
     );
 
-  const head = Effect.fn("S3Store.head")(function* (destination: S3, key: string) {
-    const object = yield* fullKey(destination, key);
-    const target = yield* targetOf(reach, destination, object);
-    const response = yield* send(
-      "head",
-      key,
-      destination,
-      target,
-      { method: "HEAD" },
-      headersOf("head", key),
-    ).pipe(Effect.asSome, Effect.catchTags({ BackupNotFound: () => Effect.succeedNone }));
-    return Option.map(response, (found): ObjectInfo => {
-      const etag = found["etag"];
-      const bytes = Number(found["content-length"] ?? "0");
-      return etag === undefined ? { key, bytes } : { key, bytes, etag };
-    });
-  });
+  const head = (destination: S3, key: string) =>
+    Effect.map(
+      stat(destination, key),
+      Option.map((headers) => infoOf(key, headers)),
+    );
 
   const remove = Effect.fn("S3Store.remove")(function* (destination: S3, key: string) {
     const object = yield* fullKey(destination, key);
@@ -848,6 +857,18 @@ export const make = Effect.fn("S3Store.make")(function* (
       { method: "DELETE" },
       headersOf("delete", key),
     ).pipe(Effect.catchTags({ BackupNotFound: () => Effect.void }));
+    // `sweepUploads` goes by the node's records, and this key's goes with its object.
+    yield* listUploads(destination, object).pipe(
+      Effect.flatMap((pending) =>
+        Effect.forEach(
+          Arr.filter(pending, (upload) => upload.key === object),
+          (upload) => abortUpload(destination, key, object, upload.id),
+          { concurrency: 1, discard: true },
+        ),
+      ),
+      Effect.timeoutOption(CLEAR_TIMEOUT),
+      Effect.ignore,
+    );
   });
 
   const list = Effect.fn("S3Store.list")(function* (destination: S3, prefix = "") {
@@ -893,30 +914,8 @@ export const make = Effect.fn("S3Store.make")(function* (
     const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
     const staleBefore =
       now - Duration.toMillis(limits.uploadTimeout) - Duration.toMillis(CLOCK_SKEW);
-    const bucket = yield* targetOf(reach, destination, "");
     const base = prefixed(destination.prefix, "");
-    const pending: Array<Pending> = [];
-    let marker: { readonly key: string; readonly upload: string } | undefined;
-    do {
-      const query: Array<readonly [string, string]> = [
-        ["uploads", ""],
-        ["prefix", base],
-      ];
-      if (marker !== undefined) {
-        query.push(["key-marker", marker.key], ["upload-id-marker", marker.upload]);
-      }
-      const body = yield* send(
-        "list uploads",
-        base,
-        destination,
-        bucket,
-        { method: "GET", query },
-        xml("list uploads", base),
-      ).pipe(Effect.catchTags({ BackupNotFound: bucketMissing }));
-      const page = parseUploads(body);
-      pending.push(...page.uploads);
-      marker = page.next;
-    } while (marker !== undefined);
+    const pending = yield* listUploads(destination, base);
     const swept: Array<string> = [];
     for (const upload of pending) {
       if (!Str.startsWith(base)(upload.key)) continue;
@@ -1017,7 +1016,17 @@ interface Part {
   readonly sha256: string;
 }
 
-type Filling = ReturnType<typeof fillingPart>;
+/** A part being gathered, and the scope that holds its slot until it is uploaded. */
+interface Slotted {
+  readonly part: ReturnType<typeof fillingPart>;
+  readonly slot: Scope.Closeable;
+}
+
+const infoOf = (key: string, headers: Headers.Headers): ObjectInfo => {
+  const etag = headers["etag"];
+  const bytes = Number(headers["content-length"] ?? "0");
+  return etag === undefined ? { key, bytes } : { key, bytes, etag };
+};
 
 /** Gathers one part's bytes, hashing each chunk as it comes instead of 16 MiB at a stretch. */
 const fillingPart = (number: number) => {
