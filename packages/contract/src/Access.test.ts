@@ -31,15 +31,20 @@ describe("Access", () => {
     assert.isTrue(Arr.every(scopes, isScope));
   });
 
-  it("keeps the Node category to the node roles, and every built-in role within its caps", () => {
-    const node = Arr.filter(Access.BUILT_IN_ROLES, ({ levels }) => levels.node !== "none");
+  it("limits node and access rights by built-in role", () => {
     assert.deepStrictEqual(
-      Arr.map(node, ({ id, levels }) => [id, levels.node]),
-      [
-        [Access.NODE_ADMIN_ROLE_ID, "full"],
-        [Access.NODE_OPERATOR_ROLE_ID, "write"],
-        [Access.NODE_VIEWER_ROLE_ID, "read"],
-      ],
+      Object.fromEntries(
+        Access.BUILT_IN_ROLES.map(({ levels, id }) => [id, [levels.access, levels.node]]),
+      ),
+      {
+        [Access.OWNER_ROLE_ID]: ["write", "none"],
+        [Access.HOST_ROLE_ID]: ["read", "none"],
+        [Access.OPERATOR_ROLE_ID]: ["read", "none"],
+        [Access.VIEWER_ROLE_ID]: ["read", "none"],
+        [Access.NODE_ADMIN_ROLE_ID]: ["full", "full"],
+        [Access.NODE_OPERATOR_ROLE_ID]: ["none", "write"],
+        [Access.NODE_VIEWER_ROLE_ID]: ["none", "read"],
+      },
     );
     assert.deepStrictEqual(TokenExtension.CATEGORIES, Access.Category.literals);
     assert.deepStrictEqual(TokenExtension.LEVELS, Access.GrantedLevel.literals);
