@@ -15,6 +15,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { isShellScript } from "../ui/shellScript.ts";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 
 type ManagedFile = Schemas["ManagedFile"];
@@ -103,7 +104,7 @@ function FileDialog({
         <Field
           label="Contents"
           hint={
-            draft.target.endsWith(".sh")
+            isShellScript(draft.target, draft.content)
               ? TEMPLATE_HINT + " Shell scripts can also use $NAME without file management."
               : TEMPLATE_HINT
           }
@@ -241,7 +242,7 @@ export function RemoveFile({
           will include it.
         </p>
       )}
-      {volume && file.target.endsWith(".sh") ? (
+      {volume && isShellScript(file.target, file.content) ? (
         <p>
           To keep a value up to date, edit the script on disk to use <code>$NAME</code> instead of{" "}
           <code>{"{{NAME}}"}</code>.

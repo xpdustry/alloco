@@ -874,6 +874,45 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   ]);
 });
 
+test("shows shell variable hints for an extensionless startup script @mobile", async ({
+  page,
+  node,
+}) => {
+  const target = "/data/run-server";
+  const files = `/v1/units/${node.paper}/managed-files`;
+  await node.write(target, "#!/bin/sh");
+  try {
+    await page.goto(`${node.paperPath}/files`);
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByRole("menuitem", { name: /New managed file/u }).click();
+    const dialog = page.getByRole("dialog", { name: /managed file/u });
+    await dialog.getByLabel("File path").fill(target);
+    const hint = dialog.getByText(/Shell scripts can also use/u);
+    await expect(hint).toHaveCount(0);
+    await dialog.getByRole("textbox", { name: "Contents" }).focus();
+    await page.keyboard.insertText(
+      "#!/usr/bin/env bash\nexec ./server --port={{ALLOCO_PORT_RELIABLE}}",
+    );
+    await expect(hint).toBeVisible();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await page.getByRole("button", { name: "run-server", exact: true }).click();
+    if (isCompactViewport(page)) {
+      await page.getByRole("button", { name: "More file actions" }).click();
+      await page.getByRole("menuitem", { name: /Stop managing this file/u }).click();
+    } else {
+      await page.getByRole("button", { name: "Stop managing this file" }).click();
+    }
+    const confirmation = page.getByRole("alertdialog", { name: "Stop managing this file?" });
+    await expect(confirmation).toContainText("use $NAME instead of {{NAME}}");
+  } finally {
+    const file = (
+      await node.call<components["schemas"]["ManagedFileList"]>("GET", files)
+    ).files.find((item) => item.target === target);
+    if (file) await node.call("DELETE", `${files}/${file.id}?revision=${file.revision}`);
+    await node.remove(target);
+  }
+});
+
 test("highlights managed YAML in the read-only preview and the editor", async ({ page, node }) => {
   const files = `/v1/units/${node.paper}/managed-files`;
   const target = "/data/application.yaml";
