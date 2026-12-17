@@ -731,6 +731,13 @@ function VariableName({
 }) {
   const editor = useEditor();
   const [typed, setTyped] = useState(name);
+  // Follows a rename without a `key`: replacing the field drops its focus, and the dialog then
+  // takes focus for itself a moment later, from whatever is being typed in by then.
+  const [named, setNamed] = useState(name);
+  if (name !== named) {
+    setNamed(name);
+    setTyped(name);
+  }
   const taken = typed !== name && variableNamesOf(editor.root).includes(typed);
   const path = ["variables", name];
   const error = taken ? `Another variable is called ${typed}.` : editor.problemAt(path);
@@ -872,7 +879,7 @@ export function VariableFields({
   return (
     <Fields>
       <div className={grid}>
-        <VariableName key={name} name={name} onRenamed={onRenamed} onClose={onClose} />
+        <VariableName name={name} onRenamed={onRenamed} onClose={onClose} />
         <ChoiceField
           path={at("type")}
           label="Type"

@@ -288,6 +288,20 @@ describe("recipe editor", () => {
     await until(() => expect(document.activeElement?.getAttribute("data-add")).toBe("variables"));
   });
 
+  it("keeps focus in the name of a variable renamed with Enter", async () => {
+    await mount(RECIPE, RECIPE);
+    await press(button(/^Add variable$/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    const name = field("variables.NEW_VARIABLE");
+    await act(async () => name.focus());
+    await typed(name, "WORLD_SIZE");
+    await key(name, "Enter");
+    expect(shown()).toContain("  WORLD_SIZE: {}\n");
+    // The same field, not a new one: the dialog takes focus when the focused field goes.
+    expect(field("variables.WORLD_SIZE")).toBe(name);
+    expect(document.activeElement).toBe(name);
+  });
+
   it("shows an option called none as the default it is", async () => {
     const text =
       `${RECIPE}  AUTH_MODE: { type: choice, options: [none, token], default: none }\n`.replace(
