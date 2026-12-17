@@ -677,11 +677,7 @@ function StorageGroup({ open }: Opens) {
           value={
             <span className="font-mono text-xs">{textAt(file, ["target"]) || "New file"}</span>
           }
-          detail={
-            getIn(file, ["templated"]) === true
-              ? "Filled in from variables before each start"
-              : "Written before each start"
-          }
+          detail="Overwritten before each start"
           onOpen={() => open({ kind: "file", index })}
         />
       ))}

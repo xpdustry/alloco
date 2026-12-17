@@ -51,10 +51,11 @@ function ManagedFacts({
             className="w-64 px-3 py-2 text-xs"
           >
             {volume === null ? (
-              "Alloco mounts this file read-only each time the server starts."
+              "Alloco fills in this file's variables and mounts it read-only before each start. Volume backups never include it."
             ) : (
               <>
-                Alloco writes this file before each start.{" "}
+                Alloco fills in this file's variables and overwrites the whole file before each
+                start. Changes made on disk are lost.{" "}
                 {volume === undefined
                   ? null
                   : volume.includeManagedFiles
@@ -64,11 +65,6 @@ function ManagedFacts({
             )}
           </PopoverContent>
         </Popover>
-        {file.templated ? (
-          <Badge tone="info" className="@max-xs:text-2xs">
-            Templated
-          </Badge>
-        ) : null}
         {file.executable ? (
           <Badge tone="outline" className="@max-xs:text-2xs">
             Executable
@@ -101,18 +97,20 @@ function ManagedContent({
       </p>
     );
   }
-  return <FileCode path={file.target} text={file.content} templated={file.templated} view={view} />;
+  return <FileCode path={file.target} text={file.content} templated view={view} />;
 }
 
 function InspectorDialog({
   unit,
   file,
+  volume,
   asking,
   onDeleted,
   onClose,
 }: {
   readonly unit: string;
   readonly file: Schemas["ManagedFile"];
+  readonly volume: Schemas["Volume"] | null | undefined;
   readonly asking: Inspecting;
   readonly onDeleted: () => void;
   readonly onClose: () => void;
@@ -121,7 +119,15 @@ function InspectorDialog({
     case "edit":
       return <EditFile unit={unit} file={file} onClose={onClose} />;
     case "remove":
-      return <RemoveFile unit={unit} file={file} onClose={onClose} onDeleted={onDeleted} />;
+      return (
+        <RemoveFile
+          unit={unit}
+          file={file}
+          volume={volume}
+          onClose={onClose}
+          onDeleted={onDeleted}
+        />
+      );
     case null:
       return null;
   }
@@ -153,7 +159,7 @@ export function ManagedInspector({
     ? [
         {
           key: "remove",
-          label: "Delete managed file…",
+          label: "Stop managing this file…",
           icon: "trash",
           group: "managed",
           danger: true,
@@ -191,7 +197,7 @@ export function ManagedInspector({
             gate={write}
             size="toolbar-icon"
             variant="ghost"
-            aria-label="Delete managed file"
+            aria-label="Stop managing this file"
             onClick={() => setAsking("remove")}
           >
             <Icon name="trash" />
@@ -203,6 +209,7 @@ export function ManagedInspector({
       <InspectorDialog
         unit={unit}
         file={file}
+        volume={volume}
         asking={asking}
         onClose={() => setAsking(null)}
         onDeleted={() => {

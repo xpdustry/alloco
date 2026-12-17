@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
 import { json, press, setMobile, typed, until } from "../test/dom.ts";
+import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { draftOf, type Draft } from "./draft.ts";
 import { RecipeEditorView, type Saving } from "./Editor.tsx";
 import { useRecipeEditor, type Seed } from "./model.ts";
@@ -576,7 +577,12 @@ managedFiles:
     await until(() => expect(dialog()).toBeNull());
     await press(button(/^File/u));
     await until(() => expect(dialog()).not.toBeNull());
-    expect(dialog()?.textContent).toContain("Fill in {{NAME}} variables before writing it");
+    expect(dialog()?.textContent).toContain(TEMPLATE_HINT);
+    expect(
+      [...(dialog()?.querySelectorAll('[role="checkbox"]') ?? [])].map(
+        (each) => each.closest("[data-path]")?.getAttribute("data-path") ?? null,
+      ),
+    ).toEqual(["managedFiles.0.executable"]);
   });
 
   it("takes out the option deleted", async () => {

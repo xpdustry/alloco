@@ -881,10 +881,11 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     "server:",
     '  name: "{{SERVER_NAME}}"',
     '  url: "https://{{ HOST }}{{PATH}}"',
-    '  literal: "{{{{LITERAL}}"',
+    String.raw`  literal: '\{{LITERAL}}'`,
+    String.raw`  path: 'C:\\{{FOLDER}}'`,
     "  port: 8080 # HTTP",
   ].join("\n");
-  const variables = ["{{SERVER_NAME}}", "{{ HOST }}", "{{PATH}}"];
+  const variables = ["{{SERVER_NAME}}", "{{ HOST }}", "{{PATH}}", "{{FOLDER}}"];
   const read = async () =>
     (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
       (file) => file.target === target,
@@ -914,10 +915,7 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     await discard.getByRole("button", { name: "Keep editing" }).click();
     await expect(discard).toBeHidden();
     await expect(editor).toContainText("SERVER_NAME");
-    const templated = dialog.getByRole("checkbox", { name: "Templated" });
     const highlights = editor.locator(".cm-templateVariable");
-    await expect(highlights).toHaveCount(0);
-    await templated.check();
     await expect(highlights).toHaveText(variables);
     const save = dialog.getByRole("button", { name: "Save", exact: true });
     await save.click();
@@ -941,25 +939,22 @@ test("highlights managed YAML in the read-only preview and the editor", async ({
     await page.getByRole("button", { name: "Edit", exact: true }).click();
     await expect(editor.getByText("server", { exact: true })).toBeVisible();
     await expect(highlights).toHaveText(variables);
-    await templated.uncheck();
-    await expect(highlights).toHaveCount(0);
-    await templated.check();
     await editor.press("ControlOrMeta+End");
     await page.keyboard.type(" port");
     await save.click();
     await expect(dialog).toBeHidden();
-    expect(await read()).toMatchObject({ content: `${content} port`, templated: true });
+    expect(await read()).toMatchObject({ content: `${content} port` });
     const reads: string[] = [];
     page.on("request", (req) => {
       if (pathOf(req.url()) === `/v1/units/${node.paper}/files/content`) reads.push(req.url());
     });
-    const remove = page.getByRole("button", { name: "Delete managed file" });
+    const remove = page.getByRole("button", { name: "Stop managing this file" });
     await remove.click();
-    const confirmation = page.getByRole("alertdialog", { name: "Delete managed file?" });
+    const confirmation = page.getByRole("alertdialog", { name: "Stop managing this file?" });
     await confirmation.getByRole("button", { name: "Cancel" }).click();
     await expect(preview).toBeVisible();
     await remove.click();
-    await confirmation.getByRole("button", { name: "Delete file" }).click();
+    await confirmation.getByRole("button", { name: "Stop managing" }).click();
     await expect(page.getByRole("button", { name: "Close file" })).toBeHidden();
     await expect(page).not.toHaveURL(/[?&]file=/u);
     expect(await read()).toBeUndefined();

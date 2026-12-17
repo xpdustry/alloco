@@ -142,7 +142,6 @@ const ITEM_FIELDS: Readonly<Record<string, string>> = {
   http: "website",
   target: "path",
   sizeGiB: "size",
-  templated: "fill in variables",
   generate: "random value",
   min: "lowest",
   max: "highest",

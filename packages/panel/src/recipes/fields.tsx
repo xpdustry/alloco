@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { CodeArea } from "../ui/CodeArea.tsx";
+import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { Checkbox, Field, FormLabel, Input, Select, Textarea } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import {
@@ -1038,6 +1039,10 @@ export function PortFields({
         path={[...path, "http"]}
         label="It serves a website, so a domain can point to it"
       />
+      <CheckField
+        path={[...path, "requirePublished"]}
+        label="Require a published port when creating the server"
+      />
       <Remove label="Remove this port" onRemove={onRemoved} />
     </Fields>
   );
@@ -1093,10 +1098,10 @@ export function FileFields({
         label="Path"
         mono
         placeholder="/data/server.properties"
-        hint="Overwrites the file before every start."
+        hint="Alloco overwrites the whole file before each start."
       />
       <Slot path={[...path, "content"]}>
-        <Field label="Content" error={error}>
+        <Field label="Content" hint={TEMPLATE_HINT} error={error}>
           {(id, described) =>
             // The code box writes line breaks as LF: text holding a CR is edited in the YAML.
             !editor.readOnly && !fitsControl(textAt(file, ["content"]), true) ? (
@@ -1107,7 +1112,7 @@ export function FileFields({
                 describedBy={described}
                 label={`Content of ${basename(target)}`}
                 filename={basename(target)}
-                templated={getIn(file, ["templated"]) === true}
+                templated
                 className="h-56 resize-y"
                 text={textAt(file, ["content"])}
                 revision={editor.revision}
@@ -1120,13 +1125,7 @@ export function FileFields({
           }
         </Field>
       </Slot>
-      <div className="flex flex-col">
-        <CheckField
-          path={[...path, "templated"]}
-          label="Fill in {{NAME}} variables before writing it"
-        />
-        <CheckField path={[...path, "executable"]} label="Executable" />
-      </div>
+      <CheckField path={[...path, "executable"]} label="Executable" />
       <Remove label="Remove this file" onRemove={onRemoved} />
     </Fields>
   );

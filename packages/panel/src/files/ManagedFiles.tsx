@@ -10,6 +10,7 @@ import {
 import { Button } from "../ui/Button.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
+import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
@@ -22,14 +23,12 @@ interface Draft {
   readonly target: string;
   readonly content: string;
   readonly executable: boolean;
-  readonly templated: boolean;
 }
 
-const draftOf = ({ target, content, executable, templated }: ManagedFile): Draft => ({
+const draftOf = ({ target, content, executable }: ManagedFile): Draft => ({
   target,
   content,
   executable,
-  templated,
 });
 
 function FileDialog({
@@ -70,6 +69,7 @@ function FileDialog({
       dismissible={!pending}
       onClose={close}
       title={title}
+      description="Alloco overwrites the whole file before each start, so changes made on disk are lost. Backups leave it out unless its volume includes managed files."
       footer={
         <>
           <Button variant="ghost" disabled={pending} onClick={close}>
@@ -100,14 +100,21 @@ function FileDialog({
             />
           )}
         </Field>
-        <Field label="Contents" hint="Templated files use {{NAME}} for server variables.">
+        <Field
+          label="Contents"
+          hint={
+            draft.target.endsWith(".sh")
+              ? TEMPLATE_HINT + " Shell scripts can also use $NAME without file management."
+              : TEMPLATE_HINT
+          }
+        >
           {(id, hint) => (
             <CodeArea
               id={id}
               describedBy={hint}
               label="Contents"
               filename={draft.target}
-              templated={draft.templated}
+              templated
               className="h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!"
               text={draft.content}
               readOnly={false}
@@ -115,18 +122,11 @@ function FileDialog({
             />
           )}
         </Field>
-        <div className="flex flex-wrap gap-4">
-          <Checkbox
-            label="Executable"
-            checked={draft.executable}
-            onCheckedChange={(checked) => setDraft({ ...draft, executable: checked })}
-          />
-          <Checkbox
-            label="Templated"
-            checked={draft.templated}
-            onCheckedChange={(checked) => setDraft({ ...draft, templated: checked })}
-          />
-        </div>
+        <Checkbox
+          label="Executable"
+          checked={draft.executable}
+          onCheckedChange={(checked) => setDraft({ ...draft, executable: checked })}
+        />
         <ProblemBanner error={error} />
         {discarding ? (
           <DiscardDialog
@@ -154,7 +154,6 @@ export function AddFile({
     target: folder === null ? "" : `${folder.replace(/\/$/u, "")}/`,
     content: "",
     executable: false,
-    templated: false,
   });
   const [draft, setDraft] = useState(original);
   return (
@@ -195,9 +194,9 @@ export function EditFile({
       error={update.error}
       onDraft={edit.set}
       onClose={onClose}
-      onSave={({ content, executable, templated }) =>
+      onSave={({ content, executable }) =>
         update.mutate(
-          { fileId: file.id, update: { content, executable, templated, revision: edit.revision } },
+          { fileId: file.id, update: { content, executable, revision: edit.revision } },
           { onSuccess: onClose },
         )
       }
@@ -208,11 +207,14 @@ export function EditFile({
 export function RemoveFile({
   unit,
   file,
+  volume,
   onClose,
   onDeleted,
 }: {
   readonly unit: string;
   readonly file: ManagedFile;
+  /** `null` outside every volume, `undefined` when that is not known. */
+  readonly volume: Schemas["Volume"] | null | undefined;
   readonly onDeleted: () => void;
   readonly onClose: () => void;
 }) {
@@ -220,19 +222,37 @@ export function RemoveFile({
   const pinned = usePinned(file);
   return (
     <ConfirmDialog
-      title="Delete managed file?"
-      confirmLabel="Delete file"
+      title="Stop managing this file?"
+      confirmLabel="Stop managing"
       pending={remove.isPending}
       error={remove.error}
       onClose={onClose}
       onConfirm={() => remove.mutate({ fileId: file.id, revision: pinned.revision })}
     >
       <p>
-        <span className="font-mono text-xs">{file.target}</span> will no longer be managed by
-        Alloco. In a volume, plain files stay as they are; files rendered with secrets are
-        overwritten with <span className="font-mono text-xs">&lt;REDACTED_BY_ALLOCO&gt;</span>.
-        Outside volumes, the managed file is removed on the next start.
+        Alloco will stop writing <span className="font-mono text-xs">{file.target}</span> and forget
+        the contents saved here.
       </p>
+      {volume === null ? null : (
+        <p>
+          {volume === undefined ? "In a volume, the" : "The"} last version written stays as an
+          ordinary file, with its variables filled in. Secret values in it are replaced with{" "}
+          <span className="font-mono text-xs">&lt;REDACTED_BY_ALLOCO&gt;</span>. New volume backups
+          will include it.
+        </p>
+      )}
+      {volume && file.target.endsWith(".sh") ? (
+        <p>
+          To keep a value up to date, edit the script on disk to use <code>$NAME</code> instead of{" "}
+          <code>{"{{NAME}}"}</code>.
+        </p>
+      ) : null}
+      {volume ? null : (
+        <p>
+          {volume === undefined ? "Outside volumes, the" : "The"} file disappears from the server at
+          the next start.
+        </p>
+      )}
     </ConfirmDialog>
   );
 }

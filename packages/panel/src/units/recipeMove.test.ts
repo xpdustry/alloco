@@ -44,7 +44,6 @@ const file = (
   target,
   content,
   executable: false,
-  templated: false,
   ...flags,
 });
 
@@ -213,7 +212,7 @@ describe("movePlanOf", () => {
       ...SERVER,
       files: [
         file("/var/lib/postgresql/a.conf", "a = 1"),
-        file("/var/lib/postgresql/b.conf", "b = 1", { templated: true }),
+        file("/var/lib/postgresql/b.conf", "b = 1", { executable: true }),
         file("/var/lib/postgresql/run.sh", "run"),
         file("/var/lib/postgresql/c.conf", "c = 9"),
       ],
@@ -229,18 +228,21 @@ describe("movePlanOf", () => {
 
   it("says a dropped file that renders a secret is blanked now, and only a file in a volume stays", () => {
     const from = `${POSTGRESQL}managedFiles:
-  - { target: /var/lib/postgresql/app.conf, content: "pw={{POSTGRES_PASSWORD}}", templated: true }
+  - { target: /var/lib/postgresql/app.conf, content: "pw={{POSTGRES_PASSWORD}}" }
+  - { target: /var/lib/postgresql/help.txt, content: 'set \\{{POSTGRES_PASSWORD}}' }
   - { target: /etc/motd, content: "hi" }
 `;
     const server: MovingServer = {
       ...SERVER,
       files: [
-        file("/var/lib/postgresql/app.conf", "pw={{POSTGRES_PASSWORD}}", { templated: true }),
+        file("/var/lib/postgresql/app.conf", "pw={{POSTGRES_PASSWORD}}"),
+        file("/var/lib/postgresql/help.txt", "set \\{{POSTGRES_PASSWORD}}"),
         file("/etc/motd", "hi"),
       ],
     };
     expect(movePlanOf(from, POSTGRESQL, server).changes).toEqual([
       "Stops managing /var/lib/postgresql/app.conf and blanks the secrets in it now, before any restart.",
+      "Stops managing /var/lib/postgresql/help.txt. It stays in the volume as it was last written.",
       "Stops managing /etc/motd.",
     ]);
     // The node writes nothing there: a file of the container's own, or a read-only mount.
