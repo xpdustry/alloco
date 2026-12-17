@@ -474,7 +474,7 @@ export const cases: ReadonlyArray<Case> = [
     ),
   },
   {
-    name: "times a run's events from its start: its kill before its end, its die after",
+    name: "times a run's events from its start: its kill before its die, its die after its end",
     run: scoped("times", (made) =>
       Effect.gen(function* () {
         const engine = yield* Engine;
@@ -488,7 +488,9 @@ export const cases: ReadonlyArray<Case> = [
         const [startedAt, finishedAt] = [nanosOf(state.startedAt), nanosOf(state.finishedAt)];
         // alloco judges a run by what Docker said between its StartedAt and its `die`.
         assert.isTrue(at("start") >= startedAt, "start at or after StartedAt");
-        assert.isTrue(at("kill") >= startedAt && at("kill") <= finishedAt, "kill within the run");
+        // Not bounded by FinishedAt: Docker logs `kill` once the signal is sent, and a process quick
+        // to exit has ended by then. The container's lock keeps that `kill` before the `die`.
+        assert.isTrue(at("kill") >= startedAt && at("kill") <= at("die"), "kill within the run");
         assert.isTrue(at("die") >= finishedAt, "die at or after FinishedAt");
       }),
     ),
