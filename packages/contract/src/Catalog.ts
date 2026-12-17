@@ -15,10 +15,25 @@ import * as VariableValues from "./pure/VariableValues.ts";
 import { ContainerGid, ContainerUid } from "./Runtime.ts";
 import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
+/** The panel owns the list of icons and colours, so a new one needs no change here. */
+const LookId = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9 -]{0,31}$/u));
+
+export const ProjectLook = Schema.Struct({ icon: LookId, color: LookId }).annotate({
+  identifier: "ProjectLook",
+  description: "The icon and colour a project was given, by their names in the panel.",
+});
+export type ProjectLook = typeof ProjectLook.Type;
+
 export const Project = Schema.Struct({
   id: Ids.ProjectId,
   organisationId: Ids.OrgId,
   name: Name,
+  look: Schema.NullOr(ProjectLook)
+    .annotate({
+      description:
+        "`null` until someone picks one: the panel then suggests a look from the name. Older nodes omit this field.",
+    })
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   subnet: Schema.String,
   revision: Revision,
   createdAt: Schema.DateTimeUtcFromString,
@@ -502,6 +517,9 @@ export const ProjectCreate = Schema.Struct({ name: Name }).annotate({
 
 export const ProjectUpdate = Schema.Struct({
   name: Name,
+  look: ProjectLook.pipe(Schema.NullOr, Schema.optionalKey).annotate({
+    description: "Left out, the look stays as it is. `null` returns to the suggested one.",
+  }),
   revision: Revision,
 }).annotate({ identifier: "ProjectUpdate" });
 

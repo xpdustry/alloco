@@ -1,4 +1,4 @@
-import { Access, type Catalog, type Events, Ids } from "@alloco/contract";
+import { Access, Catalog, type Events, Ids } from "@alloco/contract";
 import type { HistoryVerbs } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -28,6 +28,9 @@ import { endScope } from "./Scopes.ts";
 const encodeDetail = Schema.encodeEffect(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
 );
+
+const LookJson = Schema.fromJsonString(Catalog.ProjectLook);
+const encodeLook = Schema.encodeEffect(LookJson);
 
 /** Files a History entry under the project, announced on `scope`. */
 const appendHistory = Effect.fn("Projects.appendHistory")(function* (entry: {
@@ -79,7 +82,12 @@ interface Shape {
   readonly update: (
     principal: Principal,
     project: Ids.ProjectId,
-    input: { readonly name: string; readonly revision: number },
+    input: {
+      readonly name: string;
+      /** Absent keeps the stored look; `null` clears it. */
+      readonly look?: Catalog.ProjectLook | null;
+      readonly revision: number;
+    },
   ) => Effect.Effect<Catalog.Project, RunFailure<Conflict | NotFound>>;
   /** Soft-deletes a project; fails with `Conflict` if units, volumes, backups, or active backup/restore/build ops remain. */
   readonly delete: (
@@ -96,6 +104,7 @@ const ProjectRow = Schema.Struct({
   id: Ids.ProjectId,
   organisation_id: Ids.OrgId,
   name: Schema.String,
+  look_json: Schema.NullOr(LookJson),
   subnet: Schema.String,
   revision: Schema.Int,
   created_at: Schema.Int,
@@ -107,6 +116,7 @@ const projectOf = (row: typeof ProjectRow.Type): Catalog.Project => ({
   id: row.id,
   organisationId: row.organisation_id,
   name: row.name,
+  look: row.look_json,
   subnet: row.subnet,
   revision: row.revision,
   createdAt: DateTime.makeUnsafe(row.created_at),
@@ -115,7 +125,7 @@ const projectOf = (row: typeof ProjectRow.Type): Catalog.Project => ({
 const selectProjects = (where: ReturnType<SqlClient.SqlClient["and"]>) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT id, organisation_id, name, subnet, revision, created_at FROM project
+      SELECT id, organisation_id, name, look_json, subnet, revision, created_at FROM project
       WHERE deleted_at IS NULL AND ${where} ORDER BY name
     `.pipe(Rows.all(ProjectRow), Effect.map(Arr.map(projectOf))),
   );
@@ -315,9 +325,12 @@ const make = Effect.gen(function* () {
           });
         }
         yield* refuseTakenName(current.organisationId, input.name, current.id);
+        const look = input.look === undefined ? current.look : input.look;
+        const lookJson = look === null ? null : yield* Effect.orDie(encodeLook(look));
         const now = yield* Clock.currentTimeMillis;
         yield* sql`
-          UPDATE project SET name = ${input.name}, revision = revision + 1, updated_at = ${now}
+          UPDATE project
+          SET name = ${input.name}, look_json = ${lookJson}, revision = revision + 1, updated_at = ${now}
           WHERE id = ${current.id}
         `;
         const updated = yield* fetchProject(current.id);

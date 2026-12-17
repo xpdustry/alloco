@@ -103,24 +103,25 @@ export const useCreateProject = (org: string) =>
     { inline: true, invalidates: () => [keys.projects(org)] },
   );
 
-export const useRenameProject = () =>
+export const useUpdateProject = () =>
   useAction(
     ({
       project,
-      name,
-      revision,
+      ...body
     }: {
       readonly project: string;
       readonly name: string;
+      /** Left out, the look stays as it is; `null` returns to the suggested one. */
+      readonly look?: Schemas["ProjectLook"] | null;
       readonly revision: SeenRevision;
     }) =>
       send(
         api.PATCH("/v1/projects/{projectId}", {
           params: { path: { projectId: project } },
-          body: { name, revision },
+          body,
         }),
       ),
-    { inline: true, success: "Project renamed", invalidates: () => [roots.projects] },
+    { inline: true, success: "Project updated", invalidates: () => [roots.projects] },
   );
 
 export const unitsQuery = (project: string) =>

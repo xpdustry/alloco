@@ -9,7 +9,7 @@ import { answered } from "../api/remote.ts";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { pinnedFirst, togglePin, usePins } from "../pins/pins.ts";
-import { lookOf, useLooks } from "../projects/look.ts";
+import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
@@ -118,7 +118,6 @@ function NewServer({
   readonly first: boolean;
   readonly compact?: boolean;
 }) {
-  const looks = useLooks();
   const [only] = allowed;
   if (first) return <FirstServer org={org} compact={compact} />;
   if (only === undefined) return null;
@@ -151,7 +150,7 @@ function NewServer({
               key={row.project.id}
               onClick={() => navigate(paths.newServer(org, row.project.id))}
             >
-              <ProjectGlyph look={lookOf(looks, row.project.id, row.project.name)} />
+              <ProjectGlyph look={lookOf(row.project)} />
               <span className="truncate">{row.project.name}</span>
             </DropdownMenuItem>
           ))}
@@ -219,7 +218,6 @@ function Tiles({
   readonly onCreateProject: () => void;
   readonly onClearFilters: () => void;
 }) {
-  const looks = useLooks();
   if (shown.length > 0) {
     const Item = layout === "list" ? ProjectRow : ProjectTile;
     const items = shown.map(({ summary, only }) => (
@@ -229,7 +227,7 @@ function Tiles({
         summary={summary}
         needle={needle}
         only={only}
-        look={lookOf(looks, summary.project.id, summary.project.name)}
+        look={lookOf(summary.project)}
         pinned={pins.includes(summary.project.id)}
         onTogglePin={() => togglePin(person, summary.project.id)}
       />

@@ -111,6 +111,28 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     );
   });
 
+  describe("catalog/Projects look", () => {
+    it.effect(
+      "keeps a look for every reader through renames until it is cleared",
+      catalogTest(function* ({ admin, org }) {
+        const projects = yield* Projects;
+        const project = yield* projects.create(admin, org, { name: "main" });
+        assert.isNull(project.look);
+        const look = { icon: "hard drive", color: "violet" };
+        yield* projects.update(admin, project.id, { name: "main", look, revision: 1 });
+        yield* projects.update(admin, project.id, { name: "primary", revision: 2 });
+        const listed = yield* projects.list(admin, org);
+        assert.deepStrictEqual(listed.value[0]?.look, look);
+        const cleared = yield* projects.update(admin, project.id, {
+          name: "primary",
+          look: null,
+          revision: 3,
+        });
+        assert.isNull(cleared.look);
+      }),
+    );
+  });
+
   describe("catalog/Projects history", () => {
     it.effect(
       "files a project's creation, rename and deletion under it",

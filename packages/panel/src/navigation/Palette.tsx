@@ -16,7 +16,7 @@ import { orgsQuery, projectsQuery, recipesQuery, unitsQuery } from "../api/catal
 import type { Schemas } from "../api/client.ts";
 import { answered, type Failure, failureOf, type RemoteData, remoteOf } from "../api/remote.ts";
 import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
-import { lookOf, useLooks } from "../projects/look.ts";
+import { lookOf } from "../projects/look.ts";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import {
@@ -159,7 +159,6 @@ function Unloaded({ failure }: { readonly failure: Failure | null }) {
 export function Palette({ org }: { readonly org: string | null }) {
   const node = useHoldsOnNode("node", "read");
   const access = useHoldsOnNode("access", "read");
-  const looks = useLooks();
   const open = usePaletteOpen();
   useShortcut();
   const { found, failure, loading } = useFindables(open);
@@ -216,7 +215,7 @@ export function Palette({ org }: { readonly org: string | null }) {
                   value={`project ${project.name} ${each.name} ${project.id}`}
                   onSelect={go(paths.project(each.id, project.id))}
                 >
-                  <ProjectGlyph look={lookOf(looks, project.id, project.name)} />
+                  <ProjectGlyph look={lookOf(project)} />
                   <span className="min-w-0 flex-1 wrap-anywhere">
                     {project.name}
                     {many ? (
