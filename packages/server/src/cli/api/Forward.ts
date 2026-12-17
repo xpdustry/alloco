@@ -62,7 +62,7 @@ export const Unreachable = Context.Reference<Duration.Input>("alloco/cli/api/For
   defaultValue: () => "30 seconds",
 });
 
-/** How many checks in a row must miss the node. Counted, so waking from sleep gets them all. */
+/** How many checks in a row must miss the node before a last one decides. */
 const REACH_CHECKS = 6;
 
 /** How long a failed send waits for the close that explains it. */
@@ -147,24 +147,22 @@ const preflight = Effect.fn("Forward.preflight")(function* (target: Target, remo
   );
 });
 
-/** Set by whatever the node sends on any connection, so a busy link never counts as a lost one. */
+/** Set when a connection opens and by whatever the node sends on one: signs that it is there. */
 interface Contact {
   heard: boolean;
 }
 
-/** Fails once the node stayed out of reach for `Unreachable`. Any answer of its own counts. */
-const reach = Effect.fn("Forward.reach")(function* (
-  target: Target,
-  remote: number,
-  contact: Contact,
-) {
-  const client = yield* Client.connectRaw;
+/**
+ * Fails once the node stayed out of reach for `Unreachable`. Asks `healthz`, which a node answers
+ * while a restart settles, and takes only its own answer: a gateway or a captive portal may reply.
+ */
+const reach = Effect.fn("Forward.reach")(function* (contact: Contact) {
+  const api = yield* Client.connect;
   const limit = yield* Unreachable;
   const window = Duration.fromInputUnsafe(limit);
   const tick = Duration.divideUnsafe(window, REACH_CHECKS);
-  const answers = client.execute(HttpClientRequest.get(pathOf(target, remote))).pipe(
-    // The gateway answers these for a node that is down.
-    Effect.map(({ status }) => status !== 502 && status !== 503 && status !== 504),
+  const answers = api.health.healthz().pipe(
+    Effect.as(true),
     Effect.timeout(tick),
     Effect.orElseSucceed(() => false),
   );
@@ -175,12 +173,16 @@ const reach = Effect.fn("Forward.reach")(function* (
     });
     missed = answered || contact.heard ? 0 : missed + 1;
     contact.heard = false;
-    if (missed >= REACH_CHECKS) {
+    if (missed < REACH_CHECKS) continue;
+    // The last miss may be a whole tick old, or a laptop's sleep.
+    const back = yield* answers;
+    if (!back && !contact.heard) {
       return yield* stop(
         EXIT.failed,
         `error: could not reach the node for ${Duration.format(window)}; stopped forwarding`,
       );
     }
+    missed = 0;
   }
 });
 
@@ -372,8 +374,6 @@ const silence = Effect.fn("Forward.silence")(function* (ws: Ws.WebSocket) {
 });
 
 const run = Effect.fn("Forward.run")(function* (unit: Ids.UnitId, given: ReadonlyArray<Pair>) {
-  const [first] = given;
-  if (first === undefined) return yield* usage("give at least one port");
   const locals = Arr.map(given, (pair) => pair.local);
   if (Arr.dedupe(locals).length !== locals.length) {
     return yield* usage("each local port may be given once");
@@ -430,6 +430,7 @@ const run = Effect.fn("Forward.run")(function* (unit: Ids.UnitId, given: Readonl
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => (finished.clean ? ws.close(1000) : ws.terminate())),
     );
+    hear();
     ws.on("message", hear).on("ping", hear).on("pong", hear);
     const closed = yield* Deferred.make<Forward.PipeEnded>();
     ws.once("close", (code, reason) =>
@@ -507,7 +508,7 @@ const run = Effect.fn("Forward.run")(function* (unit: Ids.UnitId, given: Readonl
       { concurrency: "unbounded", discard: true },
     ),
     Effect.raceFirst(
-      Effect.raceFirst(Deferred.await(fatal), reach(target, first.remote, contact)),
+      Effect.raceFirst(Deferred.await(fatal), reach(contact)),
       Deferred.await(hungUp),
     ),
   );
