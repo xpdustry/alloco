@@ -27,8 +27,9 @@ import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 
+import * as ForwardStream from "#api/ForwardStream.ts";
 import * as Render from "#cli/api/Render.ts";
-import { capturing, exitCode } from "#cli/api/TestOutput.ts";
+import { capturing, exitCode, watched } from "#cli/api/TestOutput.ts";
 import * as TestStore from "#store/TestStore.ts";
 import { freePort } from "#test/Ports.ts";
 
@@ -38,18 +39,28 @@ import * as FakeNode from "./FakeNode.ts";
 /** Where the file's fake node listens, once it booted. */
 const Origin = Context.Reference<string>("alloco/app/Cli.test/Origin", { defaultValue: () => "" });
 
+/** In place of the fake engine's container, a real service can listen here. */
+const UnitPort = Context.Reference<number>("alloco/app/Cli.test/UnitPort", {
+  defaultValue: () => 0,
+});
+
 /** The seeded fake node, once for the file, on its own loopback port. */
 const node = Layer.effect(
   Origin,
   Effect.gen(function* () {
     const port = yield* freePort;
     const dataDir = yield* FakeNode.tempDataDir;
+    const unitPort = yield* UnitPort;
     yield* Layer.build(
-      FakeNode.layer({ port, dataDir, panelDir: dataDir, slow: Duration.millis(400) }),
+      FakeNode.layer({ port, dataDir, panelDir: dataDir, slow: Duration.millis(400) }).pipe(
+        Layer.provide(
+          Layer.succeed(ForwardStream.Dial, () => ForwardStream.dialNet("127.0.0.1", unitPort)),
+        ),
+      ),
     );
     return `http://127.0.0.1:${port}`;
   }),
-).pipe(Layer.provide(TestStore.platform));
+).pipe(Layer.provideMerge(Layer.effect(UnitPort, freePort)), Layer.provide(TestStore.platform));
 
 interface Ran {
   readonly code: number;
@@ -69,8 +80,8 @@ const alloco = Effect.fn("alloco")(function* (
   env: Readonly<Record<string, string>>,
   stdio: Layer.Layer<Stdio.Stdio> = Stdio.layerTest({}),
   terminal = false,
+  printed = capturing(),
 ) {
-  const printed = capturing();
   const exit = yield* Cli.run(argv).pipe(
     Effect.provideService(Console.Console, printed.console),
     Effect.provideService(Render.InteractiveIn, terminal),
@@ -266,6 +277,55 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
         }).pipe(Effect.scoped),
       );
 
+      it.effect("forwards concurrent HTTP requests with their original Host and Origin", () =>
+        Effect.gen(function* () {
+          const env = yield* environment();
+          const { paper } = yield* signedIn(env);
+          const port = yield* UnitPort;
+          const local = yield* freePort;
+          // Neither request can finish until both connections have reached the service.
+          const replies: Array<() => void> = [];
+          const service = NodeHttp.createServer((request, response) => {
+            const { host, origin } = request.headers;
+            replies.push(() => response.end(`${request.url} ${host} ${origin}`));
+            if (replies.length === 2) for (const reply of replies) reply();
+          });
+          yield* Effect.acquireRelease(
+            Effect.callback<void>((resume) => {
+              service.listen(port, "127.0.0.1", () => resume(Effect.void));
+            }),
+            () =>
+              Effect.sync(() => {
+                service.closeAllConnections();
+                service.close();
+              }),
+          );
+          const printed = watched();
+          const running = yield* Effect.forkChild(
+            alloco(["unit", "forward", paper, `${local}:25565`], env, undefined, false, printed),
+          );
+          yield* Effect.raceFirst(
+            printed.until((line) => line === "press Ctrl-C to stop"),
+            Effect.flatMap(Fiber.join(running), (ran) => Effect.die(ran.err)),
+          );
+          const client = yield* HttpClient.HttpClient;
+          const origin = `http://127.0.0.1:${local}`;
+          yield* Effect.forEach(
+            ["/one", "/two"],
+            (path) =>
+              Effect.gen(function* () {
+                const response = yield* client.get(origin + path, {
+                  headers: { origin, connection: "close" },
+                });
+                const body = yield* response.text;
+                assert.strictEqual(body, `${path} 127.0.0.1:${local} ${origin}`);
+              }),
+            { concurrency: 2 },
+          );
+          yield* Fiber.interrupt(running);
+        }).pipe(Effect.scoped, Effect.provide(NodeHttpClient.layerNodeHttp)),
+      );
+
       it.effect("never sends a stored login to another node", () =>
         Effect.gen(function* () {
           const env = yield* environment();
@@ -353,6 +413,11 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
 
           const read = yield* expect(0, ["unit", "get", paper], asToken);
           assert.include(read.out, "name:     paper");
+
+          const forward = yield* expect(3, ["unit", "forward", paper, "25565"], asToken);
+          assert.deepStrictEqual(extensionOf(linkIn(forward.err), token.id), [
+            `network:write:${paper}`,
+          ]);
 
           const refused = yield* expect(3, ["unit", "restart", paper], asToken);
           assert.include(refused.err, `  missing: Power write on server ${paper}`);
