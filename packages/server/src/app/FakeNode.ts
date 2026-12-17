@@ -19,6 +19,7 @@ import * as Random from "effect/Random";
 import * as Redacted from "effect/Redacted";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import type * as Types from "effect/Types";
 
 import { Authenticator } from "#access/Authenticator.ts";
@@ -70,6 +71,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as WriteDb from "#store/WriteDb.ts";
 import * as NodeSettings from "#system/NodeSettings.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
+import { JOBS } from "#worker/contained/Jobs.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
 
 import * as Assembly from "./Assembly.ts";
@@ -141,9 +143,49 @@ const WORLD_ARCHIVE = archive(
 
 const ARCHIVE_JOBS = new Set(["extract", "compress"]);
 
+const decodeRename = Schema.decodeUnknownOption(Schema.fromJsonString(JOBS.rename));
+const decodeRemove = Schema.decodeUnknownOption(Schema.fromJsonString(JOBS.remove));
+
+const REFUSALS = {
+  missing: { missing: true, detail: "the entry or its destination does not exist" },
+  exists: { exists: true, detail: "the destination already exists" },
+  inside: { detail: "a directory cannot move into itself" },
+} as const;
+
+/** Renames and removals change the fake host's files, so the panel shows what a real node would. */
+const changedFiles = Effect.fn("FakeNode.changedFiles")(function* (body: CreateBody) {
+  const [job = "", input = ""] = body.Cmd ?? [];
+  const rename = job === "rename" ? decodeRename(input) : Option.none();
+  const remove = job === "remove" ? decodeRemove(input) : Option.none();
+  const mount = Arr.findFirst(body.HostConfig.Mounts, (each) => each.Type === "volume");
+  if (Option.isNone(mount) || (Option.isNone(rename) && Option.isNone(remove))) {
+    return Option.none();
+  }
+  const engine = yield* Engine;
+  const host = yield* FakeHost.FakeHostControl;
+  const { mountpoint } = yield* engine.inspectVolume(mount.value.Source);
+  const outcome = Option.isSome(rename)
+    ? yield* host.moveTree(`${mountpoint}/${rename.value.from}`, `${mountpoint}/${rename.value.to}`)
+    : Option.isSome(remove) && (yield* host.removeTree(`${mountpoint}/${remove.value.path}`))
+      ? "moved"
+      : "missing";
+  return Option.some(
+    outcome === "moved"
+      ? { exitCode: 0, logs: yield* TestWorker.resultLine({ status: "ok" }) }
+      : {
+          exitCode: AllocoWorker.EXIT_REFUSED,
+          logs: yield* TestWorker.resultLine({ status: "refused", ...REFUSALS[outcome] }),
+        },
+  );
+});
+
 const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
   Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
     const command = Arr.join(body.Cmd ?? [], " ");
+    const changed = AllocoWorker.isWorker(body.Entrypoint)
+      ? yield* changedFiles(body)
+      : Option.none();
+    if (Option.isSome(changed)) return changed.value;
     const archiving =
       AllocoWorker.isWorker(body.Entrypoint) && ARCHIVE_JOBS.has(body.Cmd?.[0] ?? "");
     // Archives named `*.slow.*` take a while and `*.broken.*` fail, so the panel shows both.
@@ -215,9 +257,10 @@ const domainOf = (options: Options) =>
       update: { dataDir: options.dataDir },
     },
     {
+      // The same host layer as below, so both see one set of files.
       engine: TestWorker.scripted(
         helpersOf(options.archives ?? Effect.sleep(slowOf(options)), options.seed === "showcase"),
-      ),
+      ).pipe(Layer.provide(FakeHost.layer)),
       host: FakeHost.layer,
       gateway: GatewayLayer.layer({
         adminSocket: `${options.dataDir}/gateway.sock`,

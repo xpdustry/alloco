@@ -1016,6 +1016,7 @@ test("shows shell variable hints for an extensionless startup script @mobile", a
     const confirmation = page.getByRole("alertdialog", { name: "Stop managing this file?" });
     await expect(confirmation).toContainText("use $NAME instead of {{NAME}}");
   } finally {
+    await page.goto("about:blank");
     const file = (
       await node.call<components["schemas"]["ManagedFileList"]>("GET", files)
     ).files.find((item) => item.target === target);
