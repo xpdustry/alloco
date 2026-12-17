@@ -11,7 +11,14 @@ const route = (path: string): DomainRouting.PathRoute => ({ path, stripPrefix: f
 
 describe("pure/DomainRouting", () => {
   it("takes path prefixes ending in /*, one or more segments deep", () => {
-    for (const path of ["/api/*", "/v1/users/*", "/a.b-c_d~e/*", "/@scope/pkg/*", "/:id/*"]) {
+    for (const path of [
+      "/api/*",
+      "/v1/users/*",
+      "/a.b-c_d~e/*",
+      "/@scope/pkg/*",
+      "/:id/*",
+      `/${"a".repeat(125)}/*`,
+    ]) {
       assert.isUndefined(DomainRouting.pathProblem(path), path);
     }
   });
@@ -57,91 +64,90 @@ describe("pure/DomainRouting", () => {
 
   it("orders routes longest prefix first, ties by path", () => {
     const ordered = DomainRouting.byPrecedence([
-      route("/b/*"),
+      route("/B/*"),
+      route("/c/*"),
       route("/api/*"),
       route("/api/v2/*"),
       route("/a/*"),
     ]);
     assert.deepStrictEqual(
-      ordered.map((each) => each.path),
-      ["/api/v2/*", "/api/*", "/a/*", "/b/*"],
+      ordered.map((each) => DomainRouting.prefixOf(each.path)),
+      ["/api/v2", "/api", "/a", "/B", "/c"],
     );
   });
 
-  it("takes absolute http(s) redirects off the domain's own name", () => {
+  it("refuses redirects Caddy would misread, that loop, or carry a login", () => {
     for (const to of [
-      "https://www.example.com",
-      "https://www.example.com/",
-      "https://new.example.org/base",
-      "http://legacy.example.net:8080/x",
+      "https://www.example.com{uri}",
+      "https://{env.SECRET}.example.org",
+      "https://www.example.com/\\x",
+      "https://www.example.com/a b",
+      "https://www.exämple.com",
+      "/relative",
+      "https:new.example.org",
+      "https:/new.example.org",
+      "https:///new.example.org",
+      "https://",
+      "https://?x",
+      "//new.example.org",
+      "https://example.com./elsewhere",
+      "ftp://example.org",
+      "javascript:alert(1)",
+      "https://user:pass@example.org",
+      "https://EXAMPLE.com/elsewhere",
+      `https://example.org/${"a".repeat(2048)}`,
+      `https://example.org/${"^".repeat(700)}`,
+      "https://%7b.example",
+      "https://a%7Db.example/x",
+      "https://%65xample.com/elsewhere",
+      "https://user@example.org",
+      "https://example.org:bad",
+      "ftp://example.org/https://a.com",
     ]) {
-      assert.isUndefined(DomainRouting.redirectProblem("example.com", redirect(to)), to);
-    }
-    assert.isUndefined(
-      DomainRouting.redirectProblem(
-        "example.com",
-        redirect("https://www.example.com/landing?ref=old#top", { preservePath: false }),
-      ),
-    );
-  });
-
-  it("refuses redirects Caddy would read as a placeholder, that loop, or carry a login", () => {
-    const refused: ReadonlyArray<readonly [DomainRouting.Redirect, string]> = [
-      [redirect("https://www.example.com{uri}"), "/redirect/to"],
-      [redirect("https://{env.SECRET}.example.org"), "/redirect/to"],
-      [redirect("https://www.example.com/\\x"), "/redirect/to"],
-      [redirect("https://www.example.com/a b"), "/redirect/to"],
-      [redirect("https://www.exämple.com"), "/redirect/to"],
-      [redirect("/relative"), "/redirect/to"],
-      [redirect("https:new.example.org"), "/redirect/to"],
-      [redirect("https:/new.example.org"), "/redirect/to"],
-      [redirect("https:///new.example.org"), "/redirect/to"],
-      [redirect("https://"), "/redirect/to"],
-      [redirect("https://?x"), "/redirect/to"],
-      [redirect("//new.example.org"), "/redirect/to"],
-      [redirect("https://example.com./elsewhere"), "/redirect/to"],
-      [redirect("ftp://example.org"), "/redirect/to"],
-      [redirect("javascript:alert(1)"), "/redirect/to"],
-      [redirect("https://user:pass@example.org"), "/redirect/to"],
-      [redirect("https://EXAMPLE.com/elsewhere"), "/redirect/to"],
-      [redirect("https://www.example.com?x=1"), "/redirect/preservePath"],
-      [redirect("https://www.example.com/#top"), "/redirect/preservePath"],
-      [redirect("https://www.example.com/?"), "/redirect/preservePath"],
-      [redirect(`https://example.org/${"a".repeat(2048)}`), "/redirect/to"],
-      [redirect(`https://example.org/${"^".repeat(700)}`), "/redirect/to"],
-      [redirect("https://%7b.example"), "/redirect/to"],
-      [redirect("https://a%7Db.example/x"), "/redirect/to"],
-      [redirect("https://%65xample.com/elsewhere"), "/redirect/to"],
-    ];
-    for (const [given, pointer] of refused) {
       assert.strictEqual(
-        DomainRouting.redirectProblem("example.com", given)?.pointer,
-        pointer,
-        given.to,
-      );
-    }
-  });
-
-  it("keeps a redirect URL as browsers read it, a bare host as typed", () => {
-    const kept: ReadonlyArray<readonly [string, string]> = [
-      ["https://x.example", "https://x.example"],
-      ["https://x.example/", "https://x.example/"],
-      ["https://x.example/base", "https://x.example/base"],
-      ["https://x.example/base/", "https://x.example/base/"],
-      ["HTTPS://X.Example", "https://x.example"],
-      ["https://x.example:443/", "https://x.example/"],
-      ["http://x.example:8080", "http://x.example:8080"],
-      ["https://x.example?a=1", "https://x.example/?a=1"],
-      ["https://x.example#top", "https://x.example/#top"],
-      ["https://x.example/a^b", "https://x.example/a%5Eb"],
-    ];
-    for (const [to, canonical] of kept) {
-      assert.isUndefined(
-        DomainRouting.redirectProblem("example.com", redirect(to, { preservePath: false })),
+        DomainRouting.redirectProblem("Example.com", redirect(to))?.pointer,
+        "/redirect/to",
         to,
       );
-      assert.strictEqual(DomainRouting.canonicalRedirect(to), canonical, to);
-      assert.strictEqual(DomainRouting.canonicalRedirect(canonical), canonical, `${to} twice`);
+    }
+  });
+
+  it("refuses a query or fragment when preserving the request path", () => {
+    for (const suffix of ["?x=1", "/#top", "/?"]) {
+      const target = redirect(`https://www.example.com${suffix}`);
+      assert.strictEqual(
+        DomainRouting.redirectProblem("example.com", target)?.pointer,
+        "/redirect/preservePath",
+        suffix,
+      );
+    }
+  });
+
+  it("accepts a redirect before and after canonicalising it for storage", () => {
+    const longest = "https://example.org/".padEnd(2048, "a");
+    for (const [to, canonical, preservePath = true] of [
+      [longest, longest],
+      ["https://xxample.com", "https://xxample.com"],
+      ["https://xn--bcher-kva.example/a", "https://xn--bcher-kva.example/a"],
+      ["HTTPS://WWW.Example.ORG/Base", "https://www.example.org/Base"],
+      ["https://www.example.com", "https://www.example.com"],
+      ["https://x.example/", "https://x.example/"],
+      ["https://x.example/base/", "https://x.example/base/"],
+      ["HTTPS://X.Example:443", "https://x.example"],
+      ["http://x.example:80/", "http://x.example/"],
+      ["http://x.example:8080/x", "http://x.example:8080/x"],
+      ["https://x.example?a=1", "https://x.example/?a=1", false],
+      ["https://x.example#top", "https://x.example/#top", false],
+      ["https://x.example/landing?ref=old#top", "https://x.example/landing?ref=old#top", false],
+      ["https://x.example/a^b", "https://x.example/a%5Eb"],
+    ] as const) {
+      for (const url of new Set([to, canonical])) {
+        assert.isUndefined(
+          DomainRouting.redirectProblem("example.com", redirect(url, { preservePath })),
+          url,
+        );
+        assert.strictEqual(DomainRouting.canonicalRedirect(url), canonical, url);
+      }
     }
   });
 
@@ -156,29 +162,5 @@ describe("pure/DomainRouting", () => {
     assert.isUndefined(
       DomainRouting.redirectProblem("*.example.com", redirect("https://a.b.example.com")),
     );
-  });
-
-  it("takes back what it stores: the canonical form checks and canonicalises unchanged", () => {
-    const taken: ReadonlyArray<DomainRouting.Redirect> = [
-      redirect("https://xn--bcher-kva.example/a"),
-      redirect("HTTPS://WWW.Example.ORG/Base"),
-      redirect("https://x.example:443"),
-      redirect("http://x.example:80/"),
-      redirect("https://x.example"),
-      redirect("https://x.example/"),
-      redirect("https://x.example/path/"),
-      redirect("https://x.example/a^b"),
-      redirect("https://x.example/landing?ref=old#top", { preservePath: false }),
-      redirect("https://x.example#top", { preservePath: false }),
-    ];
-    for (const given of taken) {
-      assert.isUndefined(DomainRouting.redirectProblem("example.com", given), given.to);
-      const canonical = DomainRouting.canonicalRedirect(given.to);
-      assert.isUndefined(
-        DomainRouting.redirectProblem("example.com", { ...given, to: canonical }),
-        canonical,
-      );
-      assert.strictEqual(DomainRouting.canonicalRedirect(canonical), canonical, given.to);
-    }
   });
 });

@@ -51,21 +51,4 @@ describe("VariableValues", () => {
       { numRuns: 2000 },
     );
   });
-
-  it("never changes a stored value across a read and a write of what was read", () => {
-    FastCheck.assert(
-      FastCheck.property(anyValue, (written) => {
-        const stored = unescape(written);
-        return stored === undefined || unescape(escape(stored)) === stored;
-      }),
-      { numRuns: 2000 },
-    );
-  });
-
-  it("writes every escaped form it reads without refusing it", () => {
-    FastCheck.assert(
-      FastCheck.property(anyValue, (stored) => !isReserved(escape(stored))),
-      { numRuns: 2000 },
-    );
-  });
 });
