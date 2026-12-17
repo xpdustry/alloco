@@ -11301,6 +11301,131 @@
         }
       }
     },
+    "/v1/units/{unitId}/managed-files/preview": {
+      "post": {
+        "tags": [
+          "storage"
+        ],
+        "operationId": "storage.previewManagedFile",
+        "parameters": [
+          {
+            "name": "unitId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/UnitId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedFilePreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ManagedFilePreviewRequest"
+              }
+            }
+          },
+          "required": true
+        }
+      }
+    },
     "/v1/units/{unitId}/managed-files/{fileId}": {
       "patch": {
         "tags": [
@@ -31969,6 +32094,37 @@
         ],
         "additionalProperties": false,
         "description": "`revision` is the one the change was based on: refused (`managed_file_conflict`) once the file is at another."
+      },
+      "ManagedFilePreview": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "containsSecret": {
+            "type": "boolean",
+            "description": "Whether the draft uses a secret variable, whose value is masked in `content`."
+          }
+        },
+        "required": [
+          "content",
+          "containsSecret"
+        ],
+        "additionalProperties": false,
+        "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines."
+      },
+      "ManagedFilePreviewRequest": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "content"
+        ],
+        "additionalProperties": false,
+        "description": "A draft template, saved or not."
       },
       "ManagedFileCreate": {
         "type": "object",

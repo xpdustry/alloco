@@ -191,6 +191,26 @@ export const ManagedFileUpdate = Schema.Struct({
 });
 export type ManagedFileUpdate = typeof ManagedFileUpdate.Type;
 
+export const ManagedFilePreviewRequest = Schema.Struct({
+  content: Schema.String,
+}).annotate({
+  identifier: "ManagedFilePreviewRequest",
+  description: "A draft template, saved or not.",
+});
+export type ManagedFilePreviewRequest = typeof ManagedFilePreviewRequest.Type;
+
+export const ManagedFilePreview = Schema.Struct({
+  content: Schema.String,
+  containsSecret: Schema.Boolean.annotate({
+    description: "Whether the draft uses a secret variable, whose value is masked in `content`.",
+  }),
+}).annotate({
+  identifier: "ManagedFilePreview",
+  description:
+    "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
+});
+export type ManagedFilePreview = typeof ManagedFilePreview.Type;
+
 export const PatchFormat = Schema.Literals(["properties", "ini", "yaml", "json"])
   .annotate({
     identifier: "PatchFormat",

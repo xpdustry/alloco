@@ -106,6 +106,30 @@ describe("storage/Templates", () => {
     assert.isFalse(result.containsSecret);
   });
 
+  it("masks every secret of a preview before rendering, so none is checked or counted", () => {
+    const preview = (secret: string, maxBytes?: number) =>
+      Templates.preview(
+        "{{MOTD}}: {{RCON_PASSWORD}}",
+        {
+          ...context,
+          server: new Map([
+            ...context.server,
+            ["RCON_PASSWORD", { kind: "secret", value: Redacted.make(secret) }],
+          ]),
+        },
+        maxBytes,
+      );
+    const shown = `server wins: ${Templates.SECRET_MASK}`;
+    const bytes = Templates.utf8Length(shown);
+    for (const secret of ["", "hunter2", "two\nlines", "nul\0", "x".repeat(1000)]) {
+      assert.deepStrictEqual(
+        preview(secret, bytes),
+        Result.succeed({ content: shown, containsSecret: true }),
+      );
+      assert.strictEqual(failure(preview(secret, bytes - 1)), tooLarge(bytes, bytes - 1));
+    }
+  });
+
   it("marks host renders holding a secret as secret-bearing", () => {
     const host = Templates.renderForHost("rcon.password={{RCON_PASSWORD}}", context);
     assert.isTrue(Result.getOrUndefined(host)?.containsSecret);

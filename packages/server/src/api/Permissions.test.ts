@@ -415,6 +415,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "storage.getVolumeUsage": {},
   "storage.listManagedFiles": {},
   "storage.createManagedFile": { ...ADMINISTERS, request: body({ target: "/x", content: "" }) },
+  "storage.previewManagedFile": { request: body({ content: "x" }) },
   "storage.updateManagedFile": { ...ADMINISTERS, request: body({ content: "x", revision: 1 }) },
   "storage.deleteManagedFile": { ...ADMINISTERS, query: () => "?revision=1" },
   "storage.listKeyPatches": {},
@@ -592,6 +593,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
 const READ_BY_POST = [
   "access.check",
   "catalog.checkRecipe",
+  "storage.previewManagedFile",
   "auth.previewPairing",
   "system.checkSystemUpdate",
 ];

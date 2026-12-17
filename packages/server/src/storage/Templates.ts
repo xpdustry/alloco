@@ -1,6 +1,6 @@
 /**
  * Pure `{{NAME}}` template parser and renderer for managed files.
- * Secret values are only ever rendered via `renderForHost`.
+ * Secret values are only ever rendered via `renderForHost`; `preview` masks them first.
  */
 import { TemplateSyntax } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -23,6 +23,8 @@ export type TemplateValue =
 
 /** Variable lookup layers in precedence order: unit, project, built-ins, then optional names. */
 export interface TemplateContext {
+  /** Inaccessible inherited names must not fall through to a built-in or optional value. */
+  readonly hidden?: ReadonlySet<string> | undefined;
   readonly server: ReadonlyMap<string, TemplateValue>;
   readonly project: ReadonlyMap<string, TemplateValue>;
   readonly builtins: Builtins.Builtins;
@@ -59,6 +61,15 @@ const supplied = (builtin: Builtins.Builtin): Result.Result<TemplateValue, Templ
 
 type BuiltinsByKey = ReadonlyMap<string, Builtins.Builtin>;
 
+const unknownName = (name: string) =>
+  Result.fail(
+    TemplateError.make({
+      reason: "unknown",
+      variable: name,
+      detail: `{{${name}}} is not a variable or built-in.`,
+    }),
+  );
+
 const resolve = (
   context: TemplateContext,
   builtins: BuiltinsByKey,
@@ -66,6 +77,7 @@ const resolve = (
 ): Result.Result<Resolved, TemplateError> => {
   const server = context.server.get(name);
   if (server !== undefined) return Result.succeed({ source: "server", value: server });
+  if (context.hidden?.has(name) === true) return unknownName(name);
   const project = context.project.get(name);
   if (project !== undefined) return Result.succeed({ source: "project", value: project });
   const builtin = builtins.get(name);
@@ -74,13 +86,7 @@ const resolve = (
   if (context.optional?.has(name) === true) {
     return Result.succeed({ source: "optional", value: value("") });
   }
-  return Result.fail(
-    TemplateError.make({
-      reason: "unknown",
-      variable: name,
-      detail: `{{${name}}} is not a variable or built-in.`,
-    }),
-  );
+  return unknownName(name);
 };
 
 const LINE_BREAK = /[\r\n]/u;
@@ -160,6 +166,35 @@ export const renderForHost = (
     content: Redacted.make(out),
     containsSecret,
   }));
+
+/** What a preview shows for every secret, whatever its value or length. */
+export const SECRET_MASK = "••••••••";
+
+const masked = (values: ReadonlyMap<string, TemplateValue>): ReadonlyMap<string, TemplateValue> =>
+  new Map(
+    Arr.map([...values], ([name, filled]): readonly [string, TemplateValue] => [
+      name,
+      filled.kind === "secret" ? { kind: "secret", value: Redacted.make(SECRET_MASK) } : filled,
+    ]),
+  );
+
+/**
+ * Renders a template for a person to read. Secrets are masked before anything is rendered or
+ * checked, so neither the output nor a refusal depends on a secret's value.
+ */
+export const preview = (
+  text: string,
+  context: TemplateContext,
+  maxBytes = MAX_MANAGED_FILE_BYTES,
+) =>
+  Result.map(
+    render(
+      text,
+      { ...context, server: masked(context.server), project: masked(context.project) },
+      maxBytes,
+    ),
+    ({ out, containsSecret }) => ({ content: out, containsSecret }),
+  );
 
 const REDACTED = "<REDACTED_BY_ALLOCO>";
 

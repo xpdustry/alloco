@@ -4,17 +4,16 @@
  * container whenever it no longer matches the desired spec.
  */
 import type { Ids } from "@alloco/contract";
-import { variableOf, type Recipe } from "@alloco/contract/recipe-format";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Result from "effect/Result";
 import { SqlClient } from "effect/sql";
 
 import { ipv6NetworkOf } from "#catalog/AddressPool.ts";
 import * as Builtins from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
 import { networkOf } from "#catalog/Projects.ts";
+import { optionalVariables, unsealedSecret } from "#catalog/RecipeRevisions.ts";
 import { Registries } from "#catalog/Registries.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
@@ -39,34 +38,16 @@ import { NodeProbe } from "./NodeProbe.ts";
 import { recipeOfSpec } from "./RecipeRevisions.ts";
 import * as ReconcileRows from "./reconciler/ReconcileRows.ts";
 
-/**
- * The variables `recipe` means to be left unset: neither required nor given a default or a
- * generated value. One that has a value by design stops the start when unset, as an undeclared
- * name does.
- */
-export const optionalVariables = (recipe: Pick<Recipe, "variables">): ReadonlySet<string> =>
-  new Set(
-    Arr.filterMap(Object.entries(recipe.variables), ([name, variable]) =>
-      !variable.required && variable.default === undefined && variable.generate === undefined
-        ? Result.succeed(name)
-        : Result.failVoid,
-    ),
-  );
-
 export const templateInputs = Effect.fn("StartContainer.templateInputs")(function* (
   inputs: ContainerSpec.SpecInputs,
 ) {
   const recipe = yield* recipeOfSpec(inputs.specId);
-  // Older units could inherit a plain project value for a recipe secret.
-  if (Option.isSome(recipe)) {
-    for (const { key, value } of inputs.variables) {
-      if (value.kind === "value" && variableOf(recipe.value, key)?.secret === true) {
-        return yield* Conflict.make({
-          code: "unit_not_startable",
-          detail: `Set ${key} as a secret before starting this server.`,
-        });
-      }
-    }
+  const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, inputs.variables));
+  if (Option.isSome(unsealed)) {
+    return yield* Conflict.make({
+      code: "unit_not_startable",
+      detail: `Set ${unsealed.value.key} as a secret before starting this server.`,
+    });
   }
   const { unit } = inputs;
   const templates: TemplateInputs = {

@@ -129,6 +129,9 @@ export const layer = HttpApiBuilder.group(
       .handle("createManagedFile", ({ params, payload }) =>
         call(files.create, params.unitId, payload).pipe(concealed(params.unitId)),
       )
+      .handle("previewManagedFile", ({ params, payload }) =>
+        call(files.preview, params.unitId, payload.content).pipe(concealed(params.unitId)),
+      )
       .handle("updateManagedFile", ({ params, payload }) =>
         call(files.update, params.unitId, params.fileId, payload).pipe(concealed(params.fileId)),
       )

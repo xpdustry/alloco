@@ -116,6 +116,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "storage.updateVolumeCap": REVISION,
   "storage.setVolumeBackupPolicy": REVISION,
   "storage.createManagedFile": CREATES,
+  "storage.previewManagedFile": READS,
   "storage.updateManagedFile": { base: ["body.revision"] },
   "storage.deleteManagedFile": { base: ["query.revision"] },
   "storage.setKeyPatch": { base: ["body.revision"] },

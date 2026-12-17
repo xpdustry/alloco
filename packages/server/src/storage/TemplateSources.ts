@@ -14,7 +14,7 @@ export interface TemplateInputs {
   readonly builtins: Builtins;
   /** Pre-read container environment; loaded from the database when omitted. */
   readonly environment?: Environment.Environment | undefined;
-  /** Variables the recipe means to be left unset (`StartContainer.optionalVariables`): unset, they fill in empty. */
+  /** Variables the recipe means to be left unset (`RecipeRevisions.optionalVariables`): unset, they fill in empty. */
   readonly optional?: ReadonlySet<string> | undefined;
 }
 

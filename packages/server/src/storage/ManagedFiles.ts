@@ -22,8 +22,11 @@ import * as Str from "effect/String";
 
 import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
+import type { Viewer } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
+import * as Builtins from "#catalog/Builtins.ts";
 import * as Environment from "#catalog/Environment.ts";
+import { desiredRecipe, optionalVariables, unsealedSecret } from "#catalog/RecipeRevisions.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import type { Mount } from "#engine/Objects.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
@@ -121,6 +124,11 @@ interface ManagedFileUpdate {
   readonly revision?: number | undefined;
 }
 
+interface ManagedFilePreview {
+  readonly content: string;
+  readonly containsSecret: boolean;
+}
+
 /**
  * The user the unit's container runs as, and the `userns-remap` offset if the engine remaps ids.
  */
@@ -176,6 +184,19 @@ interface Shape {
     principal: Principal,
     unit: Ids.UnitId,
   ) => Effect.Effect<Seen<ReadonlyArray<ManagedFile>>, ReadFailure<Forbidden | NotFound>>;
+  /**
+   * Renders the draft `content` as the unit's next start would, writing nothing. Secrets are never
+   * decrypted: each shows as `Templates.SECRET_MASK`. A project's variable is as unknown as a typo
+   * to a caller without Config read on the project.
+   */
+  readonly preview: (
+    principal: Principal,
+    unit: Ids.UnitId,
+    content: string,
+  ) => Effect.Effect<
+    ManagedFilePreview,
+    ReadFailure<Forbidden | NotFound | Conflict | Invalid | TemplateError>
+  >;
   readonly create: (
     principal: Principal,
     unit: Ids.UnitId,
@@ -614,6 +635,30 @@ export const refuseSharedPlaces = Effect.fn("ManagedFiles.refuseSharedPlaces")(f
   }
 });
 
+const ProjectRow = Schema.Struct({ project_id: Ids.ProjectId });
+
+/** Hide inherited names as well as their values from server-only readers. */
+const previewEnvironment = Effect.fn("ManagedFiles.previewEnvironment")(function* (
+  viewer: Viewer,
+  unit: Ids.UnitId,
+) {
+  const environment = yield* Environment.read(unit);
+  if (environment.project.length === 0) return { environment, hidden: undefined };
+  const sql = yield* SqlClient.SqlClient;
+  const { project_id: project } = yield* sql`
+    SELECT project_id FROM unit WHERE id = ${unit}
+  `.pipe(Rows.one(ProjectRow));
+  const decision = yield* viewer.decide({
+    action: "config.read",
+    targets: { scope: Access.projectScope(project) },
+  });
+  if (decision.status === "allow") return { environment, hidden: undefined };
+  return {
+    environment: { own: environment.own, project: [] },
+    hidden: new Set(Arr.map(environment.project, ({ key }) => key)),
+  };
+});
+
 export interface Options {
   readonly managedDir?: string;
   /** The engine's `userns-remap` offset, applied to owner ids of files written into volumes. */
@@ -634,6 +679,45 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
 
   const list: Shape["list"] = (principal, unit) =>
     readUnitConfig(authorizer, principal, unit, selectFiles(unit));
+
+  const preview: Shape["preview"] = Effect.fn("ManagedFiles.preview")(
+    function* (principal, unit, content) {
+      const seen = yield* authorizer.read(
+        principal,
+        Effect.fnUntraced(function* (viewer) {
+          yield* viewer.require("config.read", { scope: Access.unitScope(unit) });
+          yield* checkContent(content);
+          const parsed = yield* Effect.fromResult(Templates.namesOf(content));
+          const names = new Set(parsed);
+          const { environment, hidden } = yield* previewEnvironment(viewer, unit);
+          const builtins = yield* Builtins.read(unit, "all");
+          if (Option.isNone(builtins)) return yield* NotFound.make({ resource: unit });
+          const recipe = yield* desiredRecipe(unit);
+          const used = Arr.filter(Environment.effective(environment), ({ key }) => names.has(key));
+          const unsealed = Option.flatMap(recipe, (found) => unsealedSecret(found, used));
+          if (Option.isSome(unsealed)) {
+            return yield* Conflict.make({
+              code: "unit_not_startable",
+              detail: `Set ${unsealed.value.key} as a secret before using it in a file.`,
+            });
+          }
+          return {
+            hidden,
+            builtins: builtins.value,
+            environment,
+            optional: Option.getOrUndefined(Option.map(recipe, optionalVariables)),
+          };
+        }),
+      );
+      const templates = yield* sources.load(unit, seen.value, false).pipe(
+        // Nothing is decrypted without `reveal`.
+        Effect.catchTags({ SecretNotFound: Effect.die, SecretDecryptError: Effect.die }),
+      );
+      return yield* Effect.fromResult(
+        Templates.preview(content, { ...templates, hidden: seen.value.hidden }),
+      );
+    },
+  );
 
   const create: Shape["create"] = (principal, unit, input) =>
     authorizer.run(
@@ -1166,6 +1250,7 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
 
   return ManagedFiles.of({
     list,
+    preview,
     create,
     update,
     delete: remove,

@@ -34,6 +34,7 @@ const NODE = not("No tool yet: node administration stays in the CLI and panel.")
 const HOUSEKEEPING = not("No tool yet: renaming and deleting these stays in the CLI and panel.");
 const SETTINGS = not("No tool yet: set in the CLI or panel.");
 const PREVIEW = not("The panel shows images, video and audio inline; download them to keep them.");
+const DRAFT = not("The panel previews a file's text while a person edits it.");
 const PANEL_LINK = not("Panel navigation resolves short links. Agents already have full IDs.");
 
 const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Coverage }>> = {
@@ -161,6 +162,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "storage.getVolumeUsage": { cli: "volume usage", mcp: SETTINGS },
   "storage.listManagedFiles": { cli: "managed-file list", mcp: "alloco_managed_files_list" },
   "storage.createManagedFile": { cli: "managed-file create", mcp: "alloco_managed_files_edit" },
+  "storage.previewManagedFile": { cli: DRAFT, mcp: DRAFT },
   "storage.updateManagedFile": { cli: "managed-file edit", mcp: "alloco_managed_files_edit" },
   "storage.deleteManagedFile": { cli: "managed-file delete", mcp: "alloco_managed_files_edit" },
   "storage.listKeyPatches": { cli: "key-patch list", mcp: SETTINGS },

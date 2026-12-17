@@ -868,6 +868,18 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           .patch(`${files}/${made.id}`, cookie, { executable: true, revision: made.revision })
           .pipe(bodyAs(Runtime.ManagedFile));
         assert.deepStrictEqual([script.executable, script.revision], [true, 2]);
+        const draft = yield* send
+          .post(`${files}/preview`, cookie, { content: "{{ALLOCO_SERVER}}" })
+          .pipe(bodyAs(Runtime.ManagedFilePreview));
+        assert.deepStrictEqual(draft, { content: first.name, containsSecret: false });
+        const typo = yield* refused(
+          send.post(`${files}/preview`, cookie, { content: "{{ALLOCO_SERVR}}" }),
+          422,
+        );
+        assert.deepInclude(typo, {
+          code: "template_error",
+          detail: "{{ALLOCO_SERVR}} is not a variable or built-in.",
+        });
         const clash = yield* refused(
           send.post(files, cookie, { target: "/data/motd.txt", content: "" }),
           409,
