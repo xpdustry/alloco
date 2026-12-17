@@ -37,6 +37,13 @@ export class SystemGroup extends HttpApiGroup.make("system")
       success: removed,
       error: Refusals,
     }),
+    // The caller's session sees the node as this person, read-only, until `DELETE /me/view` or an
+    // hour passes.
+    HttpApiEndpoint.post("viewAsPerson", "/people/:personId/view", {
+      params: PersonParams,
+      success: removed,
+      error: Refusals,
+    }),
     HttpApiEndpoint.delete("revokePersonSessions", "/people/:personId/sessions", {
       params: PersonParams,
       success: removed,

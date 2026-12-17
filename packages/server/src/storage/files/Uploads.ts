@@ -45,7 +45,6 @@ import {
   inPlace,
   type Located,
   make as makePathAccess,
-  mayWrite,
   notRoot,
   type PathAccess,
   type CommittedResult,
@@ -562,7 +561,9 @@ export const make = Effect.fn("Files.makeUploads")(function* (
         Effect.gen(function* () {
           const now = yield* Clock.currentTimeMillis;
           const row = yield* readDb.read(findUpload(id, now));
-          yield* authorizer.read(principal, (viewer) => mayWrite(viewer, row.unit_id));
+          yield* authorizer
+            .admits(principal, [{ action: "files.write", targets: { unit: row.unit_id } }])
+            .pipe(Effect.catchTags({ Invalid: Effect.die }));
           const located = yield* landingOf(readDb, row);
           yield* writable(located);
           yield* guarded(principal, located, "change");

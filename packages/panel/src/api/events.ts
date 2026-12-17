@@ -17,6 +17,7 @@ import { useEffect, useSyncExternalStore } from "react";
 
 import { toast } from "../ui/Toaster.tsx";
 import { STALE_MS } from "../units/freshness.ts";
+import { eyesOf } from "./auth.ts";
 import { type BuildWatch, pageBuild } from "./build.ts";
 import type { Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
@@ -159,6 +160,23 @@ const invalidate = (client: QueryClient, families: ReadonlyArray<QueryKey>) => {
 
 /** Invalidates all queries including capability checks, cancelling in-flight fetches so older results cannot land. */
 const refetchAll = (client: QueryClient) => refresh(client);
+
+/**
+ * Rights may have changed because the session now sees the node as someone else: who that is lands
+ * first, so nothing is read again for a person the tab no longer shows.
+ */
+const rightsChanged = (client: QueryClient) => {
+  const me = client.getQueryCache().find({ queryKey: keys.me, exact: true });
+  const before = client.getQueryData<Schemas["Me"] | null>(keys.me);
+  // Its first read may predate the change: refreshing cancels it.
+  if (me === undefined || before === undefined) return refetchAll(client);
+  void client.refetchQueries({ queryKey: keys.me, exact: true }).then(() => {
+    const after = client.getQueryData<Schemas["Me"] | null>(keys.me);
+    // Someone else now: what the one before read is gone, and the new screen reads its own.
+    if (before && after && eyesOf(before) !== eyesOf(after)) return;
+    refresh(client, { predicate: (query) => query !== me });
+  });
+};
 
 const mentions = (id: string) => (query: Query) => query.queryKey.includes(id);
 
@@ -318,8 +336,8 @@ const HANDLERS: {
   "alert.changed": invalidating(() => [roots.alerts]),
   "resource.changed": (client, event) => invalidate(client, RESOURCE_ROOTS[event.data.kind]),
   "resource.deleted": (client, event) => forget(client, event.resourceId),
-  "capabilities.invalidated": refetchAll,
-  "rights.changed": refetchAll,
+  "capabilities.invalidated": rightsChanged,
+  "rights.changed": rightsChanged,
   reset: (client, event, build) => {
     if (!build(event.data.buildId)) refetchAll(client);
   },
@@ -488,7 +506,11 @@ export const connect = (
     opened.addEventListener("open", () => {
       attempt = 0;
       setState(scope, "open");
-      if (dropped) refetchFailed(client);
+      if (dropped) {
+        // The node drops the stream as a view runs out, so ask again whose eyes these are.
+        refresh(client, { queryKey: keys.me });
+        refetchFailed(client);
+      }
       dropped = false;
     });
     for (const type of Object.keys(HANDLERS)) opened.addEventListener(type, onMessage);

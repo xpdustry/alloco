@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { afterCleared } from "../console/ConsoleTab.tsx";
+import { ADA, PHINNER } from "../test/fixtures.ts";
 import type { Schemas } from "./client.ts";
 import {
   ConsoleConnection,
@@ -12,6 +13,7 @@ import {
   type ConsoleSocket,
   type ReadOutput,
 } from "./console.ts";
+import { READ_ONLY, showAs } from "./viewing.ts";
 
 type Frame = Schemas["ConsoleServerFrame"];
 
@@ -620,5 +622,24 @@ describe("gap reads a chatty console leaves behind", () => {
     }
     // Stopped, nothing is left out.
     expect(signals.filter((signal) => !signal.aborted)).toHaveLength(0);
+  });
+});
+
+describe("a console open in a tab that shows a view", () => {
+  it("sends nothing, though the session may be its own person's again, and says why", () => {
+    const { connection, socket, stop } = connect("unt_viewing");
+    socket.frame(READY);
+    showAs({
+      ...ADA,
+      viewing: { by: PHINNER.person, until: "2026-12-17T14:32:00.000Z" },
+    });
+    try {
+      expect(connection.send("stop")).toBe(false);
+      expect(socket.sent).toEqual([]);
+      expect(connection.getSnapshot().notice).toBe(READ_ONLY);
+    } finally {
+      showAs(null);
+      stop();
+    }
   });
 });

@@ -356,6 +356,10 @@
   gap: inherit;
 }
 
+@utility pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
 @utility pt-safe-3 {
   padding-top: calc(0.75rem + env(safe-area-inset-top));
 }

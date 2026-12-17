@@ -32,7 +32,11 @@ import { Pairings } from "#system/Pairings.ts";
 import { call, snapshot } from "./Callers.ts";
 import { type Known, problems, problemsThrottled } from "./ProblemMap.ts";
 
-const MeRow = Schema.Struct({ ...Users.PersonRow.fields, follows_owner: Schema.Literals([0, 1]) });
+const MeRow = Schema.Struct({
+  ...Users.PersonRow.fields,
+  follows_owner: Schema.Literals([0, 1]),
+  viewer_username: Schema.NullOr(Schema.String),
+});
 
 const isTooManyRequests = Schema.is(Errors.TooManyRequests);
 
@@ -107,6 +111,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
       const memberships = yield* Memberships;
       const pairings = yield* Pairings;
       const tokens = yield* Tokens;
+      const users = yield* Users.Users;
       const authorizer = yield* Authorizer;
       const gateway = yield* CaddySync;
       const domains = yield* Domains;
@@ -131,6 +136,20 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
           )
           .pipe(problemsThrottled, sayingWhen);
       });
+
+      /** Answers an agent for the account, yes or no: only for whoever may mint it a token. */
+      const deciding = <A, E extends Known, R>(
+        decide: (principal: Person) => Effect.Effect<A, E, R>,
+      ) =>
+        Effect.flatMap(asPerson, (principal) =>
+          withCode(
+            principal,
+            Effect.andThen(
+              authorizer.admits(principal, [{ action: "token.mint", targets: { grants: [] } }]),
+              decide(principal),
+            ),
+          ),
+        );
 
       return handlers
         .handle("bootstrap", ({ payload }) =>
@@ -200,8 +219,10 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               authorizer.read(principal, (viewer) =>
                 SqlClient.SqlClient.use((sql) =>
                   sql`
-                  SELECT p.id AS person_id, p.username, coalesce(t.follows_owner, 0) AS follows_owner
+                  SELECT p.id AS person_id, p.username, coalesce(t.follows_owner, 0) AS follows_owner,
+                    v.username AS viewer_username
                   FROM person p
+                  LEFT JOIN person v ON v.id = ${viewer.viewing?.by ?? null}
                   LEFT JOIN token t ON t.id = ${principal.kind === "token" ? principal.id : null}
                   WHERE p.id = ${viewer.actor.personId}
                 `.pipe(
@@ -213,6 +234,13 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
                       person: Users.summaryOf(row),
                       node: viewer.node,
                       followsOwner: row.follows_owner === 1,
+                      viewing:
+                        viewer.viewing === null || row.viewer_username === null
+                          ? null
+                          : {
+                              by: { id: viewer.viewing.by, username: row.viewer_username },
+                              until: DateTime.makeUnsafe(viewer.viewing.until),
+                            },
                     })),
                   ),
                 ),
@@ -225,9 +253,16 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
               tokenId: principal.kind === "token" ? principal.id : null,
               followsOwner: seen.value.followsOwner,
               node: seen.value.node,
+              viewing: seen.value.viewing,
             };
             return me;
           }),
+        )
+        .handle("stopViewing", () =>
+          Effect.flatMap(CurrentPrincipal, (principal) =>
+            // A token never views as anyone.
+            principal.kind === "token" ? Effect.void : problems(users.stopViewing(principal.id)),
+          ),
         )
         .handle("listSessions", () => snapshot("sessions", authenticator.listSessions))
         .handle("revokeSession", ({ params }) =>
@@ -259,16 +294,11 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
           ),
         )
         .handle("approvePairing", ({ payload }) =>
-          Effect.flatMap(asPerson, (principal) =>
-            withCode(
-              principal,
-              pairings.approve(payload.code, tokens.mint(principal, payload.token)),
-            ),
+          deciding((principal) =>
+            pairings.approve(payload.code, tokens.mint(principal, payload.token)),
           ),
         )
-        .handle("denyPairing", ({ payload }) =>
-          Effect.flatMap(asPerson, (principal) => withCode(principal, pairings.deny(payload.code))),
-        )
+        .handle("denyPairing", ({ payload }) => deciding(() => pairings.deny(payload.code)))
         .handle("previewInvite", ({ query }) =>
           problems(memberships.previewInvite(Redacted.make(query.code))),
         )

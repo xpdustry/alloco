@@ -1,24 +1,54 @@
-import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { hashKey, queryOptions, useQueryClient, type QueryClient } from "@tanstack/react-query";
 
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { forgetConsoles } from "./console.ts";
 import { forgetKept } from "./kept.ts";
 import { keys, roots } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
+import { showAs } from "./viewing.ts";
+
+type Me = Schemas["Me"];
+
+/** Who the node answers, and whose session asks: one changes without the other as a view starts. */
+export const eyesOf = (me: Me) => `${me.person.id} ${me.viewing?.by.id ?? ""}`;
+
+/**
+ * Takes in who the session sees the node as. Once that changes, here or in another tab, nothing
+ * read as the one before is kept: the next screen starts from what this one may see.
+ */
+const settleMe = (client: QueryClient, me: Me | null) => {
+  const before = client.getQueryData<Me | null>(keys.me) ?? null;
+  if (before !== null && (me === null || eyesOf(me) !== eyesOf(before))) {
+    forgetConsoles();
+    client.removeQueries({ predicate: (query) => query.queryHash !== hashKey(keys.me) });
+  }
+  showAs(me);
+  return me;
+};
 
 /** Returns null when unauthenticated so the app renders the sign-in gate instead of an error. */
 export const meQuery = queryOptions({
   queryKey: keys.me,
-  queryFn: async ({ signal }): Promise<Schemas["Me"] | null> => {
+  queryFn: async ({ client, signal }): Promise<Me | null> => {
     try {
-      return await read(api.GET("/v1/me", { signal }));
+      const me = await read(api.GET("/v1/me", { signal }));
+      // A newer read replaced this one: the tab shows what that one says.
+      signal.throwIfAborted();
+      return settleMe(client, me);
     } catch (error) {
-      if (error instanceof ProblemError && error.status === 401) return null;
+      if (error instanceof ProblemError && error.status === 401) return settleMe(client, null);
       throw error;
     }
   },
   staleTime: 60_000,
 });
+
+/** How often to ask again past the hour, should this device's clock run ahead of the node's. */
+const PAST_END_MS = 15_000;
+
+/** Asks again as a view runs out: the node ends it by the clock and tells no one. */
+export const untilViewEnds = (me: Me | null | undefined): number | false =>
+  me?.viewing ? Math.max(Date.parse(me.viewing.until) - Date.now(), PAST_END_MS) : false;
 
 export const useSignIn = () => {
   const client = useQueryClient();
@@ -88,7 +118,7 @@ export const useSignOut = () => {
   const client = useQueryClient();
   return useAction(() => send(api.POST("/v1/auth/logout")), {
     after: () => {
-      client.setQueryData(keys.me, null);
+      client.setQueryData(keys.me, settleMe(client, null));
       forgetConsoles();
       forgetKept();
       client.removeQueries({ predicate: (query) => query.queryKey[0] !== keys.me[0] });

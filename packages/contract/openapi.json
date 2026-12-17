@@ -331,7 +331,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Who the credential belongs to: a session or an agent token of this person.",
+            "description": "Who the credential belongs to: a session or an agent token of this person. While `viewing`, the person it sees the node as.",
             "content": {
               "application/json": {
                 "schema": {
@@ -339,6 +339,105 @@
                 }
               }
             }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/me/view": {
+      "delete": {
+        "tags": [
+          "auth"
+        ],
+        "operationId": "auth.stopViewing",
+        "parameters": [],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
           },
           "400": {
             "description": "Bad Request",
@@ -21688,6 +21787,114 @@
         }
       }
     },
+    "/v1/people/{personId}/view": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "operationId": "system.viewAsPerson",
+        "parameters": [
+          {
+            "name": "personId",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/PersonId"
+            },
+            "required": true
+          }
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "cookie": []
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BadRequestProblemEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign in or use a valid token",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthenticatedEncoded"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Permission denied",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ForbiddenEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Resource not found",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NotFoundEncoded"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request conflicts with the current state | Resource busy",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/BusyEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid request values",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ValidationProblemEncoded"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Internal Server Error",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InternalServerErrorProblemEncoded"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/people/{personId}/sessions": {
       "delete": {
         "tags": [
@@ -34627,6 +34834,7 @@
           "person.create",
           "person.update",
           "person.resetPassword",
+          "person.view",
           "person.revokeSessions",
           "system.read",
           "system.update",
@@ -36072,6 +36280,17 @@
           },
           "node": {
             "$ref": "#/components/schemas/Levels"
+          },
+          "viewing": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Viewing"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Set while this session sees the node as `person`, read-only. `null` otherwise. Older nodes omit this field."
           }
         },
         "required": [
@@ -36083,7 +36302,40 @@
           "node"
         ],
         "additionalProperties": false,
-        "description": "Who the credential belongs to: a session or an agent token of this person."
+        "description": "Who the credential belongs to: a session or an agent token of this person. While `viewing`, the person it sees the node as."
+      },
+      "Viewing": {
+        "type": "object",
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/PersonSummary_1"
+          },
+          "until": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "by",
+          "until"
+        ],
+        "additionalProperties": false
+      },
+      "PersonSummary_1": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/PersonId"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username"
+        ],
+        "additionalProperties": false,
+        "description": "Whose session it is."
       },
       "Levels": {
         "type": "object",

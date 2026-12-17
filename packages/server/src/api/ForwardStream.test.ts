@@ -757,6 +757,29 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
       ),
     );
 
+    it.effect("carries nothing while its session views the node as someone else", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const org = Access.orgScope(world.org);
+          // Bob may forward himself: what ends it is the view.
+          yield* inviteBob(at.send, at.cookie, org, Access.OWNER_ROLE_ID);
+          const people = yield* TestAccess.select`SELECT id FROM person WHERE username = 'bob'`;
+          const client = yield* open(at);
+          yield* Queue.take(at.dialed);
+          yield* answers(at.send.post(`/v1/people/${String(people[0]?.[0])}/view`, at.cookie), 204);
+          yield* yields(closed(client), Forward.ENDINGS.forbidden);
+          yield* yields(Queue.take(at.heard), "RST");
+          yield* refusedAt(at, 403, pathOf(at.running.id), { cookie: at.cookie });
+          yield* yields(Queue.size(at.dialed), 0);
+
+          yield* answers(at.send("/v1/me/view", { method: "DELETE", cookie: at.cookie }), 204);
+          yield* open(at);
+          yield* yields(Queue.take(at.dialed), `${at.running.bridgeIp}:${PORT}`);
+        }),
+      ),
+    );
+
     it.effect("resets the unit's side when the client leaves before its FIN", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {

@@ -23,6 +23,7 @@ import {
 } from "./Authorizer.ts";
 import * as Credentials from "./Credentials.ts";
 import type { Forbidden } from "./Errors.ts";
+import * as Policy from "./Policy.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 
 interface Shape {
@@ -236,10 +237,18 @@ const make = Effect.gen(function* () {
   const list: Shape["list"] = (principal) =>
     authorizer.read(principal, (viewer) =>
       SqlClient.SqlClient.use((sql) =>
-        Effect.andThen(
-          viewer.require("token.list", {}),
-          fetchTokens(sql`t.person_id = ${viewer.actor.personId}`),
-        ),
+        viewer
+          .require("token.list", {})
+          .pipe(
+            Effect.andThen(
+              Policy.asThemselves(
+                viewer,
+                "token.list",
+                "Someone's tokens are theirs alone to see.",
+              ),
+            ),
+            Effect.andThen(fetchTokens(sql`t.person_id = ${viewer.actor.personId}`)),
+          ),
       ),
     );
 

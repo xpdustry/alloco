@@ -135,6 +135,7 @@ export const layer = HttpApiBuilder.group(
       .handle("resetPassword", ({ params, payload }) =>
         call(users.resetPassword, params.personId, Redacted.make(payload.password)),
       )
+      .handle("viewAsPerson", ({ params }) => call(users.view, params.personId))
       .handle("revokePersonSessions", ({ params }) => call(users.revokeSessions, params.personId))
       .handle("getSystem", () => asCaller((principal) => problemsUpstream(statusFor(principal))))
       .handle("getSystemUpdate", () => call(updates.status))

@@ -11,6 +11,7 @@ import {
   useResetPassword,
   useRevokePersonSessions,
   useUpdatePerson,
+  useViewAs,
 } from "../api/people.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
@@ -395,12 +396,36 @@ const needsAccess = (level: "write" | "full") =>
 const NEEDS_WRITE = needsAccess("write");
 const NEEDS_FULL = needsAccess("full");
 
+/** Why `person` cannot be viewed as, or null. */
+const notViewable = (person: Person, me: string, powers: Powers) => {
+  if (!powers.entrust) return NEEDS_FULL;
+  if (person.id === me) return "This is you.";
+  return person.disabled ? "This account is disabled." : null;
+};
+
+interface RowIntents {
+  readonly update: (change: Schemas["PersonUpdate"]) => void;
+  readonly ask: (asking: Asking) => void;
+  readonly view: () => void;
+}
+
+const viewEntry = (person: Person, unable: string | null, view: () => void): MenuEntry => ({
+  key: "view",
+  label: `View as ${person.username}`,
+  icon: "eye",
+  group: "view",
+  disabled: unable !== null,
+  reason: unable,
+  onSelect: view,
+});
+
 const entriesOf = (
   person: Person,
+  me: string,
   powers: Powers,
-  update: (change: Schemas["PersonUpdate"]) => void,
-  ask: (asking: Asking) => void,
+  { update, ask, view }: RowIntents,
 ): ReadonlyArray<MenuEntry> => [
+  viewEntry(person, notViewable(person, me, powers), view),
   {
     key: "role",
     label: person.nodeMembership === null ? "Give node role" : "Change node role",
@@ -481,6 +506,7 @@ function PeopleTable({
   saving,
   onUpdate,
   onAsk,
+  onView,
 }: {
   readonly people: ReadonlyArray<Person>;
   readonly me: string;
@@ -488,6 +514,7 @@ function PeopleTable({
   readonly saving: string | undefined;
   readonly onUpdate: (person: Person, change: Schemas["PersonUpdate"]) => void;
   readonly onAsk: (person: Person, asking: Asking) => void;
+  readonly onView: (person: Person) => void;
 }) {
   const roles = useNodeRoles();
   const mobile = useIsMobile();
@@ -549,12 +576,11 @@ function PeopleTable({
               <RowActions
                 person={person}
                 busy={saving === person.id}
-                entries={entriesOf(
-                  person,
-                  powers,
-                  (change) => onUpdate(person, change),
-                  (asking) => onAsk(person, asking),
-                )}
+                entries={entriesOf(person, me, powers, {
+                  update: (change) => onUpdate(person, change),
+                  ask: (asking) => onAsk(person, asking),
+                  view: () => onView(person),
+                })}
               />
             </Td>
           </Tr>
@@ -570,6 +596,7 @@ function PeopleTable({
 function PeopleCard({ me }: { readonly me: string }) {
   const people = useQuery(peopleQuery);
   const update = useUpdatePerson();
+  const view = useViewAs();
   const powers = {
     manage: useHoldsOnNode("access", "write"),
     entrust: useHoldsOnNode("access", "full"),
@@ -580,7 +607,9 @@ function PeopleCard({ me }: { readonly me: string }) {
     null,
   );
   const open = (next: () => void) => {
-    update.reset();
+    // Resetting one still under way would lose its error.
+    if (!update.isPending) update.reset();
+    if (!view.isPending) view.reset();
     next();
   };
   return (
@@ -610,19 +639,26 @@ function PeopleCard({ me }: { readonly me: string }) {
           ) : undefined
         }
       />
-      <ProblemBanner error={update.error} className="m-4" />
+      <ProblemBanner error={update.error ?? view.error} className="m-4" />
       <Loaded query={people} className="m-4">
         {({ people: list }) => (
           <PeopleTable
             people={list}
             me={me}
             powers={powers}
-            saving={update.isPending ? update.variables.person : undefined}
+            saving={
+              update.isPending
+                ? update.variables.person
+                : view.isPending
+                  ? view.variables
+                  : undefined
+            }
             onUpdate={(person, change) => {
               if (update.isPending) return;
               update.mutate({ person: person.id, update: change });
             }}
             onAsk={(person, kind) => open(() => setAsking({ person, kind }))}
+            onView={(person) => open(() => view.mutate(person.id))}
           />
         )}
       </Loaded>

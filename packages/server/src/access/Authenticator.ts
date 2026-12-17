@@ -32,6 +32,7 @@ import {
 } from "./Errors.ts";
 import * as Memberships from "./Memberships.ts";
 import * as Organisations from "./Organisations.ts";
+import * as Policy from "./Policy.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import type { ActionTargets } from "./Targets.ts";
 import * as Users from "./Users.ts";
@@ -280,6 +281,7 @@ const make = Effect.gen(function* () {
       proof.actor.kind === "system" ? sql`1 = 1` : sql`person_id = ${proof.actor.personId}`;
     const now = yield* Clock.currentTimeMillis;
     yield* scrubExpired(now);
+    const ended = yield* Users.endView(session, now);
     const found = yield* sql`
       UPDATE session SET revoked_at = ${now}, user_agent = NULL, ip = NULL
       WHERE id = ${session} AND revoked_at IS NULL AND ${owner}
@@ -294,6 +296,7 @@ const make = Effect.gen(function* () {
         scope: `person:${revoked.person_id}`,
         resourceId: session,
       }),
+      ...ended,
     ];
   });
 
@@ -315,6 +318,11 @@ const make = Effect.gen(function* () {
             missing: [{ kind: "person" }],
           });
         }
+        yield* Policy.asThemselves(
+          viewer,
+          "session.list",
+          "Where someone is signed in is theirs alone to see.",
+        );
         const now = yield* Clock.currentTimeMillis;
         const sql = yield* SqlClient.SqlClient;
         const rows = yield* sql`

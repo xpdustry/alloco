@@ -21,6 +21,7 @@ const not = (excluded: string) => ({ excluded });
 
 const ACCOUNT = not("A person's own sign-in; an agent acts on its token.");
 const ACCOUNTS = not("Account changes stay in the CLI and panel.");
+const VIEWING = not("The panel shows the node as someone else sees it; a token views as nobody.");
 const TOKENS = not(
   "Only a signed-in person lists, mints or changes tokens: an agent asks for more with alloco_token_extend_url.",
 );
@@ -45,6 +46,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
 
   "auth.logout": { cli: "auth logout", mcp: ACCOUNT },
   "auth.me": { cli: "auth whoami", mcp: ACCOUNT },
+  "auth.stopViewing": { cli: VIEWING, mcp: VIEWING },
   "auth.listSessions": { cli: "auth sessions list", mcp: ACCOUNT },
   "auth.revokeSession": { cli: "auth sessions revoke", mcp: ACCOUNT },
   "auth.acceptInvite": { cli: "invite accept", mcp: ACCOUNT },
@@ -261,6 +263,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "system.createPerson": { cli: "people create", mcp: ACCOUNTS },
   "system.updatePerson": { cli: "people update", mcp: ACCOUNTS },
   "system.resetPassword": { cli: "people reset-password", mcp: ACCOUNTS },
+  "system.viewAsPerson": { cli: VIEWING, mcp: VIEWING },
   "system.revokePersonSessions": { cli: "people revoke-sessions", mcp: ACCOUNTS },
   "system.getSystem": { cli: "system status", mcp: NODE },
   "system.getSystemUpdate": { cli: "system update status", mcp: NODE },

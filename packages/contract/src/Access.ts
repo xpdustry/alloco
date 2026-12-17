@@ -3,6 +3,7 @@
  * The server enforces all permissions; clients only render what it returns.
  */
 import * as Arr from "effect/Array";
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as Str from "effect/String";
 
@@ -211,6 +212,7 @@ export const Action = Schema.Literals([
   "person.create",
   "person.update",
   "person.resetPassword",
+  "person.view",
   "person.revokeSessions",
   "system.read",
   "system.update",
@@ -597,6 +599,13 @@ export const SignedIn = Schema.Struct({
   description: "The session secret travels only in the `HttpOnly` cookie.",
 });
 
+export const Viewing = Schema.Struct({
+  by: PersonSummary.annotate({ description: "Whose session it is." }),
+  until: Schema.DateTimeUtcFromString.annotate({
+    description: "When the session is its own person's again, unless they end the view sooner.",
+  }),
+}).annotate({ identifier: "Viewing" });
+
 export const Me = Schema.Struct({
   cursor: Cursor,
   person: PersonSummary,
@@ -610,9 +619,16 @@ export const Me = Schema.Struct({
     description:
       "What the credential holds on the `node` scope, and so everywhere: a token's within its owner's.",
   }),
+  viewing: Schema.NullOr(Viewing)
+    .annotate({
+      description:
+        "Set while this session sees the node as `person`, read-only. `null` otherwise. Older nodes omit this field.",
+    })
+    .pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
 }).annotate({
   identifier: "Me",
-  description: "Who the credential belongs to: a session or an agent token of this person.",
+  description:
+    "Who the credential belongs to: a session or an agent token of this person. While `viewing`, the person it sees the node as.",
 });
 
 export const OrganisationCreate = Schema.Struct({ name: Name, budget: Budget }).annotate({

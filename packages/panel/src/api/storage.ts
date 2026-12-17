@@ -4,6 +4,7 @@ import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts
 import { keys, roots } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
 import type { Based, SeenRevision } from "./seen.ts";
+import { isViewing, REFUSAL } from "./viewing.ts";
 
 export const volumesQuery = (project: string) =>
   readQuery(keys.volumes(project), (signal) =>
@@ -360,6 +361,10 @@ const isBackup = (answer: unknown): answer is Schemas["Backup"] =>
 /** Sends `file` as one body, since `fetch` reports no upload progress and XHR does. */
 const uploadArchive = ({ volume, file, onProgress, onSent, signal }: ArchiveUpload) =>
   new Promise<Schemas["Backup"]>((resolve, reject) => {
+    if (isViewing()) {
+      reject(new ProblemError(REFUSAL, REFUSAL.status));
+      return;
+    }
     const request = new XMLHttpRequest();
     request.open("POST", `/v1/volumes/${encodeURIComponent(volume)}/uploads`);
     request.setRequestHeader("content-type", "application/octet-stream");

@@ -2,6 +2,7 @@ import type { Schemas } from "../api/client.ts";
 import { NODE_HOME } from "../org/grid.ts";
 import { RoleDetails } from "../org/RoleAccess.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
+import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
@@ -44,8 +45,16 @@ export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org:
       description={<CopyableId id={me.person.id} what="Person ID" />}
       actions={<NodeAccess levels={me.node} />}
     >
-      <Tokens org={org} />
-      <Sessions />
+      {me.viewing ? (
+        <EmptyState icon="lock" title="Only for them">
+          {me.person.username}’s agent tokens and sessions are theirs alone to see.
+        </EmptyState>
+      ) : (
+        <>
+          <Tokens org={org} />
+          <Sessions />
+        </>
+      )}
     </Page>
   );
 }

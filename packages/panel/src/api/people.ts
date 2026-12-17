@@ -1,3 +1,6 @@
+import { useQueryClient } from "@tanstack/react-query";
+
+import { navigate, paths } from "../navigation/router.ts";
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 
@@ -44,3 +47,30 @@ export const useRevokePersonSessions = () =>
       ),
     { inline: true, success: "Signed out of all sessions", invalidates: () => [roots.people] },
   );
+
+/** Sees the node as `person`, read-only, from the front page: the one open now may not be theirs. */
+export const useViewAs = () => {
+  const client = useQueryClient();
+  return useAction(
+    (person: string) =>
+      send(api.POST("/v1/people/{personId}/view", { params: { path: { personId: person } } })),
+    {
+      inline: true,
+      after: async () => {
+        navigate("/");
+        await client.refetchQueries({ queryKey: keys.me, exact: true });
+      },
+    },
+  );
+};
+
+/** Gives the session back to its own person, where they started the view from. */
+export const useStopViewing = () => {
+  const client = useQueryClient();
+  return useAction(() => send(api.DELETE("/v1/me/view")), {
+    after: async () => {
+      await client.refetchQueries({ queryKey: keys.me, exact: true });
+      navigate(paths.node("people"));
+    },
+  });
+};

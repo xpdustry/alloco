@@ -350,6 +350,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   // A new password is a way in as that person: it takes covering all they hold, and being a person.
   // A token may make new people, never become one who exists already.
   "person.resetPassword": { ...people("full"), ...PERSON, ceiling: true },
+  // Seeing the node as them shows all they can see, so it takes what a way in as them does.
+  "person.view": { ...people("full"), ...PERSON, ceiling: true },
   "person.revokeSessions": people("write"),
   "system.read": node("read"),
   "system.update": node("full"),
