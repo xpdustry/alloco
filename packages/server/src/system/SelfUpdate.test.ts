@@ -139,24 +139,21 @@ const RECORD = (stage: UpdateRecord.Stage): UpdateRecord.UpdateRecord => ({
   imageId: RELEASE_ID,
   settingsFile: "/data/launch.json",
   backup: null,
-  failure: stage === "rolled_back" ? "999.0.0 failed to start: it never answered" : null,
+  failure: stage === "rolled_back" ? "9999.1.0 failed to start: it never answered" : null,
   startedAt: 1,
   updatedAt: 2,
 });
 
 describe("Releases", () => {
-  it("orders versions by semver precedence", () => {
+  it("orders CalVer builds numerically and promotes a development build to its release", () => {
     const cases: ReadonlyArray<readonly [string, string, number | undefined]> = [
-      ["1.2.3", "1.2.3", 0],
-      ["1.2.4", "1.2.3", 1],
-      ["1.10.0", "1.9.9", 1],
-      ["2.0.0", "10.0.0", -1],
-      ["1.0.0-rc.1", "1.0.0", -1],
-      ["1.0.0-rc.2", "1.0.0-rc.10", -1],
-      ["1.0.0-alpha", "1.0.0-alpha.1", -1],
-      ["1.0.0-beta", "1.0.0-1", 1],
-      ["1.0.0+build.2", "1.0.0+build.1", 0],
-      ["nightly", "1.0.0", undefined],
+      ["2026.1.0", "2026.1.0", 0],
+      ["2026.1.10", "2026.1.9", 1],
+      ["2026.10.0", "2026.9.9", 1],
+      ["2026.12.8", "2027.1.0", -1],
+      ["2026.1.0-dev", "2026.1.0", -1],
+      ["2026.1.1-dev", "2026.1.0", 1],
+      ["1.2.3", "2026.1.0", undefined],
     ];
     for (const [left, right, sign] of cases) {
       const order = Releases.compareVersions(left, right);
@@ -174,12 +171,15 @@ describe("Releases", () => {
       manifest: { version, images: { alloco: `x@${digest}` } },
       digest,
     });
-    assert.isFalse(Releases.isUpToDate(of("1.0.1"), { version: "1.0.0", digest }));
-    assert.isTrue(Releases.isUpToDate(of("0.9.0"), { version: "1.0.0", digest }));
-    assert.isTrue(Releases.isUpToDate(of("1.0.0"), { version: "1.0.0", digest }));
-    assert.isTrue(Releases.isUpToDate(of("1.0.0"), { version: "1.0.0", digest: undefined }));
+    assert.isFalse(Releases.isUpToDate(of("2026.1.1"), { version: "2026.1.0", digest }));
+    assert.isTrue(Releases.isUpToDate(of("2025.12.0"), { version: "2026.1.0", digest }));
+    assert.isTrue(Releases.isUpToDate(of("2026.1.0"), { version: "2026.1.0", digest }));
+    assert.isTrue(Releases.isUpToDate(of("2026.1.0"), { version: "2026.1.0", digest: undefined }));
     assert.isFalse(
-      Releases.isUpToDate(of("1.0.0"), { version: "1.0.0", digest: `sha256:${"b".repeat(64)}` }),
+      Releases.isUpToDate(of("2026.1.0"), {
+        version: "2026.1.0",
+        digest: `sha256:${"b".repeat(64)}`,
+      }),
     );
     assert.isFalse(Releases.isUpToDate(of("nightly-2"), { version: "nightly-1", digest }));
   });
@@ -241,7 +241,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
               kind: "update",
               stage: "rolled_back",
               targetVersion: RELEASE.version,
-              failure: "999.0.0 failed to start: it never answered",
+              failure: "9999.1.0 failed to start: it never answered",
               updatedAt: 2,
             },
           );
@@ -296,8 +296,8 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         "an unpinned alloco image",
         {
           releases: release({
-            version: "9.0.0",
-            images: { alloco: "ghcr.io/xpdustry/alloco:9.0.0" },
+            version: "2026.1.0",
+            images: { alloco: "ghcr.io/xpdustry/alloco:2026.1.0" },
           }),
         },
         "alloco image",
@@ -306,7 +306,7 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
         "a digest too short",
         {
           releases: release({
-            version: "9.0.0",
+            version: "2026.1.0",
             images: { alloco: "ghcr.io/xpdustry/alloco@sha256:abc" },
           }),
         },
@@ -314,14 +314,19 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       ],
       [
         "an unpinned gateway image",
-        { releases: release({ version: "9.0.0", images: { alloco: pinned, gateway: "caddy:2" } }) },
+        {
+          releases: release({
+            version: "2026.1.0",
+            images: { alloco: pinned, gateway: "caddy:2" },
+          }),
+        },
         "gateway image",
       ],
       [
         "an unpinned builder image",
         {
           releases: release({
-            version: "9.0.0",
+            version: "2026.1.0",
             images: { alloco: pinned, builder: "moby/buildkit:latest" },
           }),
         },
@@ -330,9 +335,14 @@ layer(TestStore.platform, { buildPerTest: true })("SelfUpdate", (it) => {
       [
         "an odd version",
         { releases: release({ version: "9.0.0; rm -rf /", images: { alloco: pinned } }) },
-        "not a version",
+        "not a CalVer release",
       ],
-      ["no images", { releases: release({ version: "9.0.0" }) }, "manifest"],
+      [
+        "a development build",
+        { releases: release({ version: "2026.1.0-dev", images: { alloco: pinned } }) },
+        "not a CalVer release",
+      ],
+      ["no images", { releases: release({ version: "2026.1.0" }) }, "manifest"],
       ["not JSON", { releases: TestSystem.feed("<html>rate limited</html>") }, "manifest"],
       ["an error status", { releases: TestSystem.feed("{}", { status: 404 }) }, "404"],
       [

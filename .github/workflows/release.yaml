@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional tag (vX.Y.Z or vX.Y.Z-pre). Leave blank for auto CalVer. For a backfill, run the workflow from that tag.
+        description: Optional tag (vYYYY.M.BUILD). Leave blank for auto CalVer. For a backfill, run the workflow from that tag.
         required: false
         type: string
 
@@ -42,7 +42,7 @@ jobs:
         with:
           node-version: "26"
 
-      # Compute version once from HEAD's fixed commit timestamp (UTC) or the explicit SemVer/CalVer
+      # Compute version once from HEAD's fixed commit timestamp (UTC) or the explicit CalVer
       # tag, and pass version + tag + sha unchanged to every downstream verification and publish job.
       - name: Calculate and validate version
         id: version
@@ -316,7 +316,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           extra=()
-          [[ $VERSION == *-* ]] && extra+=(--prerelease)
           [[ -n $PREVIOUS_TAG ]] && extra+=(--notes-start-tag "$PREVIOUS_TAG")
           gh release create "$TAG" \
             --target "$RELEASE_SHA" \

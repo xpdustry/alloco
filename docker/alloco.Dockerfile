@@ -48,9 +48,9 @@ ARG ALLOCO_VERSION
 RUN node --input-type=module -e ' \
   import * as fs from "node:fs"; \
   const v = process.env.ALLOCO_VERSION ?? ""; \
-  const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/u; \
-  if (!semver.test(v)) { \
-    console.error(`--build-arg ALLOCO_VERSION=${v} is not a valid SemVer/CalVer version`); \
+  import { parseVersion } from "./packages/server/src/system/ReleaseVersion.ts"; \
+  if (!parseVersion(v)) { \
+    console.error(`--build-arg ALLOCO_VERSION=${v} is not a valid CalVer build`); \
     process.exit(1); \
   } \
   const file = "/app/packages/contract/src/Version.ts"; \

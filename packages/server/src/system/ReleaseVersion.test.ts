@@ -5,59 +5,28 @@ import * as NodePath from "node:path";
 
 import { assert, describe, it } from "@effect/vitest";
 
-import { compareVersions } from "./Releases.ts";
 import {
   computeReleaseVersion,
   parseGitDescribe,
   parseVersion,
-  parseVersionTag,
   readGitVersion,
 } from "./ReleaseVersion.ts";
 
 const utc = (iso: string) => Math.floor(Date.parse(iso) / 1000);
 
 describe("ReleaseVersion", () => {
-  it("accepts SemVer and unpadded CalVer, and rejects leading zeros", () => {
-    assert.deepStrictEqual(parseVersion("0.1.0"), {
-      major: 0,
-      minor: 1,
-      patch: 0,
-      prerelease: undefined,
-      raw: "0.1.0",
+  it("reads a development build and the distance from a release tag", () => {
+    assert.deepStrictEqual(parseVersion("2026.12.123-dev"), {
+      year: 2026,
+      month: 12,
+      build: 123,
+      dev: true,
     });
-    assert.deepStrictEqual(parseVersion("2026.12.0"), {
-      major: 2026,
-      minor: 12,
-      patch: 0,
-      prerelease: undefined,
-      raw: "2026.12.0",
-    });
-    assert.deepStrictEqual(parseVersionTag("v1.2.3-rc.1"), {
-      major: 1,
-      minor: 2,
-      patch: 3,
-      prerelease: "rc.1",
-      raw: "1.2.3-rc.1",
-    });
-    for (const invalid of ["2026.04.0", "01.0.0", "1.2.03", "1.2", "1.2.3-rc.", "1.2.3-"]) {
-      assert.isUndefined(parseVersion(invalid), invalid);
-    }
-    assert.isUndefined(parseVersionTag("x1.2.3"));
-    assert.isUndefined(parseVersionTag("2026.12.0"));
-    assert.strictEqual(parseVersion("1.2.123-rc.2.dev")?.patch, 123);
-  });
-
-  it("parses git describe --long output for SemVer, prerelease, and CalVer tags", () => {
-    assert.deepStrictEqual(parseGitDescribe("v2026.12.0-0-g1234abcd\n"), {
+    assert.deepStrictEqual(parseGitDescribe("v2026.12.0-42-g1234abcd\n"), {
       tag: "v2026.12.0",
-      distance: 0,
-    });
-    assert.deepStrictEqual(parseGitDescribe("v1.0.0-rc.1-42-gdeadbeef"), {
-      tag: "v1.0.0-rc.1",
       distance: 42,
     });
-    assert.isUndefined(parseGitDescribe("my-v1.2.3-1-ga"));
-    assert.isUndefined(parseGitDescribe("v1.2.3-1-ga-dirty"));
+    assert.isUndefined(parseGitDescribe("v2026.12.0-1-ga-dirty"));
   });
 
   it("calculates automatic CalVer from HEAD's fixed UTC commit timestamp", () => {
@@ -72,8 +41,6 @@ describe("ReleaseVersion", () => {
       // A commit dated before the tag still advances the build.
       [utc("2026-11-30T23:59:59Z"), { tag: "v2026.12.2", distance: 1 }, true, "2026.12.3"],
       [jan, { tag: "v2026.12.3", distance: 2 }, true, "2027.1.0"],
-      [dec, { tag: "v2026.12.0-rc.1", distance: 1 }, true, "2026.12.0"],
-      [dec, { tag: "v0.1.0", distance: 5 }, true, "2026.12.0"],
     ] as const) {
       assert.strictEqual(
         computeReleaseVersion({ committedAtSeconds, nearestTag, release }),
@@ -83,7 +50,7 @@ describe("ReleaseVersion", () => {
     }
   });
 
-  it("allows explicit SemVer or CalVer tags verbatim and rejects malformed ones", () => {
+  it("accepts only unpadded CalVer release tags", () => {
     const version = (explicitTag: string) =>
       computeReleaseVersion({
         committedAtSeconds: utc("2026-12-07T03:00:00Z"),
@@ -91,19 +58,22 @@ describe("ReleaseVersion", () => {
         explicitTag,
         release: true,
       });
-    assert.strictEqual(version("v0.1.0"), "0.1.0");
-    assert.strictEqual(version("v1.2.3-beta.1"), "1.2.3-beta.1");
     assert.strictEqual(version("v2026.12.42"), "2026.12.42");
     assert.strictEqual(version(""), "2026.12.0");
-    assert.throws(() => version("v2026.04.0"), /not a valid/u);
-  });
-
-  it("orders CalVer and SemVer versions monotonically in Releases.compareVersions", () => {
-    assert.isBelow(compareVersions("0.1.0", "2026.12.0") ?? 0, 0);
-    assert.isBelow(compareVersions("2026.9.0", "2026.12.0") ?? 0, 0);
-    assert.isBelow(compareVersions("2026.12.0-rc.1", "2026.12.0") ?? 0, 0);
-    assert.isBelow(compareVersions("2026.12.0", "2026.12.1") ?? 0, 0);
-    assert.isBelow(compareVersions("2026.12.5", "2027.1.0") ?? 0, 0);
+    for (const tag of [
+      "2026.1.0",
+      "v0.0.0",
+      "v1.2.3",
+      "v2026.0.0",
+      "v2026.04.0",
+      "v2026.13.0",
+      "v2026.1.01",
+      "v2026.1.0-dev",
+      "v2026.1.0-rc.1",
+      "v2026.1.0+build",
+    ]) {
+      assert.throws(() => version(tag), /not a valid/u, tag);
+    }
   });
 
   it("reads HEAD's fixed commit timestamp and tags from a real git repository", () => {
@@ -129,7 +99,7 @@ describe("ReleaseVersion", () => {
     try {
       git(["init", "-q"]);
       const version = (release: boolean) => readGitVersion({ cwd: dir, release });
-      assert.strictEqual(version(true), "0.0.0");
+      assert.throws(() => version(true), /Git commit/u);
       assert.strictEqual(version(false), "0.0.0-dev");
       git(["commit", "--allow-empty", "-q", "-m", "first"], "2026-12-07T00:00:00Z");
       assert.strictEqual(version(false), "2026.12.0-dev");
@@ -142,8 +112,8 @@ describe("ReleaseVersion", () => {
         "2027.1.0",
       );
       assert.strictEqual(
-        readGitVersion({ cwd: dir, release: true, explicitTag: "v0.2.0" }),
-        "0.2.0",
+        readGitVersion({ cwd: dir, release: true, explicitTag: "v2025.9.4" }),
+        "2025.9.4",
       );
     } finally {
       NodeFS.rmSync(dir, { recursive: true, force: true });

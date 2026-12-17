@@ -11,6 +11,7 @@ import { KiB, readText } from "#gateway/BoundedBody.ts";
 
 import { UpdaterUnavailable } from "./Errors.ts";
 import * as Manifest from "./Manifest.ts";
+import { parseVersion } from "./ReleaseVersion.ts";
 
 export const DEFAULT_MANIFEST_URL =
   "https://github.com/xpdustry/alloco/releases/latest/download/manifest.json";
@@ -20,7 +21,6 @@ const TIMEOUT = Duration.seconds(10);
 /** GitHub's `releases/latest/download` answers with two redirects before the asset itself. */
 const MAX_REDIRECTS = 5;
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-const VERSION = /^[0-9A-Za-z][0-9A-Za-z.+-]{0,63}$/u;
 const PINNED = /^[\w./:-]+@(sha256:[0-9a-f]{64})$/u;
 
 const unavailable = (detail: string) => UpdaterUnavailable.make({ detail });
@@ -75,7 +75,9 @@ const fetchText = Effect.fn("Releases.fetchText")(function* (url: URL) {
 
 /** Refuses a manifest with an odd version or any image not pinned by `@sha256:` digest. */
 const pinnedProblem = (manifest: Manifest.Manifest): string | undefined => {
-  if (!VERSION.test(manifest.version)) return `its version ${manifest.version} is not a version`;
+  const version = parseVersion(manifest.version);
+  if (version === undefined || version.dev)
+    return `its version ${manifest.version} is not a CalVer release`;
   const images = [
     ["alloco", manifest.images.alloco],
     ["gateway", Manifest.imageOf(manifest.images.gateway)],
@@ -123,39 +125,12 @@ export const fetchLatest = Effect.fn("Releases.fetchLatest")(
     }),
 );
 
-const SEMVER = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/u;
-
-const compareIdentifiers = (left: string, right: string) => {
-  const numeric = /^\d+$/u;
-  if (numeric.test(left) && numeric.test(right)) return Number(left) - Number(right);
-  if (numeric.test(left)) return -1;
-  if (numeric.test(right)) return 1;
-  return left < right ? -1 : left > right ? 1 : 0;
-};
-
-const comparePrerelease = (left: string | undefined, right: string | undefined) => {
-  if (left === undefined || right === undefined) {
-    return left === right ? 0 : left === undefined ? 1 : -1;
-  }
-  const lefts = left.split(".");
-  const rights = right.split(".");
-  for (let index = 0; index < Math.min(lefts.length, rights.length); index++) {
-    const order = compareIdentifiers(lefts[index] ?? "", rights[index] ?? "");
-    if (order !== 0) return order;
-  }
-  return lefts.length - rights.length;
-};
-
-/** Orders two versions by semver precedence: negative when `left` is older, `undefined` if either is not semver. */
+/** A development build precedes the corresponding release. */
 export const compareVersions = (left: string, right: string): number | undefined => {
-  const a = SEMVER.exec(left);
-  const b = SEMVER.exec(right);
-  if (a === null || b === null) return undefined;
-  for (const index of [1, 2, 3]) {
-    const order = Number(a[index]) - Number(b[index]);
-    if (order !== 0) return order;
-  }
-  return comparePrerelease(a[4], b[4]);
+  const a = parseVersion(left);
+  const b = parseVersion(right);
+  if (a === undefined || b === undefined) return undefined;
+  return a.year - b.year || a.month - b.month || a.build - b.build || Number(b.dev) - Number(a.dev);
 };
 
 /**
