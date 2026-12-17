@@ -298,7 +298,10 @@ function Workspace({
     link,
   });
   const [needle, setNeedle] = useState("");
-  const [dotted, setDotted] = useState(false);
+  const [dotted, toggleDotted] = useFlag("alloco_files_dotted", true);
+  const setDotted = (on: boolean) => {
+    if (on !== dotted) toggleDotted();
+  };
   const [treeShown, toggleTree] = useFlag("alloco_files_tree", true);
   const pane: PaneProps = {
     unit,
@@ -311,7 +314,7 @@ function Workspace({
     dotted,
     kept: [...roots, ...notable.view.extra],
     back: <TreeToggle shown={treeShown} onBack={() => nav.setPaned(false)} onToggle={toggleTree} />,
-    onDotted: () => setDotted((was) => !was),
+    onDotted: toggleDotted,
     onAsk,
     onShow: nav.show,
   };
