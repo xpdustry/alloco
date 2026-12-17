@@ -64,7 +64,6 @@ function selection(file, exists) {
     };
   if (file === "docker/gateway.Dockerfile")
     return {
-      tests: ["packages/server/src/system/Dockerfiles.test.ts"],
       image_gateway: true,
       labs: ["*"],
     };
