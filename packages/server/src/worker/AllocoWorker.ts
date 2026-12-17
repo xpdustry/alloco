@@ -35,8 +35,8 @@ const GiB = 1024 * 1024 * 1024;
 export const ARCHIVE_LIMITS = { cpuMillis: 1000, memoryBytes: GiB, pidsLimit: 64 };
 
 /**
- * A backup's copy: two CPUs, for the tar and zstd's threads, as its writers wait on it frozen and
- * use none of theirs meanwhile.
+ * What writes a backup's archive: two CPUs, for the tar and zstd's threads. A copy's writers wait
+ * on it frozen and use none of theirs meanwhile; packing a snapshot is most of a backup's time.
  */
 export const COPY_LIMITS = { ...ARCHIVE_LIMITS, cpuMillis: 2000 };
 

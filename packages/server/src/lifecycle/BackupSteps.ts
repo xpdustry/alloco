@@ -934,7 +934,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           maxBytes: zstdBound(snapshot.tarBytes),
         }),
         mounts: [{ type: "folder", source: directory, target: "/out" }],
-        limits: AllocoWorker.ARCHIVE_LIMITS,
+        limits: AllocoWorker.COPY_LIMITS,
       })
       .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
     yield* checkpoint.write({ phase: "packed" });
