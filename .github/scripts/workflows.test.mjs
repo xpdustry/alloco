@@ -169,6 +169,7 @@ await NodeTest.test("an identical squash merge passes Check with only cheap jobs
   // Only master pushes look for a merged PR. Releases and PRs never do.
   const env = jobs.plan.steps.find((step) => step.id === "plan").env;
   for (const term of [
+    "github.workflow == 'CI'",
     "github.event_name == 'push'",
     "github.ref == 'refs/heads/master'",
     "!inputs.ref",

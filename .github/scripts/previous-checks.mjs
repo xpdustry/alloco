@@ -37,10 +37,19 @@ function api(path) {
 
 const runsPath = (repo, head) =>
   "repos/" + repo + "/actions/workflows/ci.yaml/runs?event=pull_request&head_sha=" + head;
-const jobsPath = (repo, run) => "repos/" + repo + "/actions/runs/" + run.id + "/jobs?per_page=100";
+// Pin the attempt whose verdict was read. A rerun started in between must not
+// lend its jobs to an earlier conclusion.
+const jobsPath = (repo, run) =>
+  "repos/" +
+  repo +
+  "/actions/runs/" +
+  run.id +
+  "/attempts/" +
+  run.run_attempt +
+  "/jobs?per_page=100";
 const recent = (run) => Date.now() - Date.parse(run.created_at) < day;
-const newest = (runs) =>
-  runs.toSorted((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+// Run numbers increase strictly. Creation times can tie within a second.
+const newest = (runs) => runs.toSorted((a, b) => b.run_number - a.run_number);
 
 export function previousChecks(env = NodeProcess.env, request = api) {
   const { PR_BEFORE: before, PR_NUMBER, GITHUB_REPOSITORY: repo, GITHUB_RUN_ATTEMPT } = env;
@@ -82,10 +91,7 @@ export function mergedChecks(env = NodeProcess.env, request = api) {
   if (!sha.test(merged) || GITHUB_RUN_ATTEMPT !== "1") return;
   try {
     const pulls = request("repos/" + repo + "/commits/" + merged + "/pulls").filter(
-      (pr) =>
-        pr.merge_commit_sha === merged &&
-        pr.merged_at &&
-        pr.head.repo?.full_name === repo,
+      (pr) => pr.merge_commit_sha === merged && pr.merged_at && pr.head.repo?.full_name === repo,
     );
     if (pulls.length !== 1) return;
     const [pr] = pulls;
@@ -96,6 +102,7 @@ export function mergedChecks(env = NodeProcess.env, request = api) {
         candidate.head_repository?.full_name === repo,
     );
     if (!run || run.status !== "completed" || run.conclusion !== "success" || !recent(run)) return;
+    if (!Number.isInteger(run.run_attempt) || !Number.isInteger(run.run_number)) return;
     const checks = passedChecks(request(jobsPath(repo, run)).jobs);
     if (checks) return { ...checks, url: run.html_url, green: true, pr: pr.number };
   } catch {

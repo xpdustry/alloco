@@ -12,6 +12,8 @@ const env = {
 };
 const run = {
   id: 123,
+  run_number: 10,
+  run_attempt: 1,
   head_sha: before,
   status: "completed",
   conclusion: "success",
@@ -121,7 +123,7 @@ const mergeApi =
     if (path.endsWith("/commits/" + merged + "/pulls")) return pulls;
     if (path.includes("/workflows/ci.yaml/runs?event=pull_request&head_sha=" + head))
       return { workflow_runs: runs };
-    if (path.includes("/jobs?")) return { jobs };
+    if (path.includes("/attempts/")) return { jobs };
     throw new Error("unexpected " + path);
   };
 
@@ -143,7 +145,7 @@ await NodeTest.test(
       { pulls: [pr, { ...pr, number: 8 }] },
       { pulls: [{ ...pr, merge_commit_sha: head }] },
       { pulls: [{ ...pr, merged_at: null }] },
-        { pulls: [{ ...pr, head: { ...pr.head, repo: { full_name: "fork/repo" } } }] },
+      { pulls: [{ ...pr, head: { ...pr.head, repo: { full_name: "fork/repo" } } }] },
       { runs: [] },
       { runs: [{ ...prRun, conclusion: "failure" }] },
       { runs: [{ ...prRun, conclusion: "cancelled" }] },
@@ -155,12 +157,8 @@ await NodeTest.test(
       {
         runs: [
           prRun,
-          {
-            ...prRun,
-            id: 124,
-            conclusion: "failure",
-            created_at: new Date(Date.now() + 1000).toISOString(),
-          },
+          // Created in the same second. Only the run number orders them.
+          { ...prRun, id: 124, run_number: 11, conclusion: "failure" },
         ],
       },
       { jobs: [] },
@@ -186,3 +184,21 @@ await NodeTest.test(
     );
   },
 );
+
+await NodeTest.test("the jobs come from the attempt whose verdict was read", () => {
+  const rerun = { ...prRun, run_attempt: 2 };
+  const failedRoot = { name: "Root", conclusion: "failure", steps: [] };
+  const request = (path) => {
+    if (path.endsWith("/pulls")) return [pr];
+    if (path.includes("/workflows/")) return { workflow_runs: [rerun] };
+    // The latest jobs would mix in a later attempt's failure.
+    if (path.endsWith("/runs/123/attempts/2/jobs?per_page=100")) return { jobs: [success] };
+    throw new Error("unpinned " + path);
+  };
+  NodeAssert.equal(mergedChecks(mergeEnv, request).before, before);
+  NodeAssert.equal(passedChecks([success, failedRoot]).passed.has("Root"), false);
+  NodeAssert.equal(
+    mergedChecks(mergeEnv, mergeApi({ runs: [{ ...prRun, run_attempt: undefined }] })),
+    undefined,
+  );
+});
