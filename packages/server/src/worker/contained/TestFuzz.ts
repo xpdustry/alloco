@@ -891,6 +891,14 @@ export const runRestoreCase = async (work: string, seed: number, data: Buffer) =
   const exclude = managedFor(new Rng(seed ^ 0xc0ffee), await listing(archive));
   const beforeOutside = snapshot(outside);
   const beforeVolume = snapshot(volume);
+  // `syncfs` also writes out what everything else left on the disk, so a case is not charged for it.
+  let flushing = 0;
+  const syncfs = (fd: number) => {
+    const began = performance.now();
+    const errno = RESTORE_TOOLS.syncfs(fd);
+    flushing += performance.now() - began;
+    return errno;
+  };
   const started = performance.now();
   let fields: Readonly<Record<string, unknown>>;
   let unchanged = true;
@@ -905,12 +913,12 @@ export const runRestoreCase = async (work: string, seed: number, data: Buffer) =
       shared: null,
       exclude,
     };
-    fields = { ...(await restore(job, { ...RESTORE_TOOLS, setfacl: "" })), status: "ok" };
+    fields = { ...(await restore(job, { ...RESTORE_TOOLS, setfacl: "", syncfs })), status: "ok" };
   } catch (error) {
     unchanged = error instanceof Stopped && !error.mutated;
     [fields] = verdictOf(error);
   }
-  const ms = performance.now() - started;
+  const ms = performance.now() - started - flushing;
   const status = String(fields["status"]);
   const problems: Array<string> = [];
   for (const changed of changes(beforeOutside, snapshot(outside))) {
