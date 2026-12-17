@@ -2,7 +2,7 @@
  * Prints the computed release or dev version for the current git checkout.
  *
  * Usage:
- *   node packages/server/src/app/PrintVersion.ts [--release] [--tag vX.Y.Z] [--timestamp UNIX]
+ *   node packages/server/src/app/PrintVersion.ts [--release] [--tag vYYYY.M.BUILD] [--timestamp UNIX]
  */
 import * as NodeProcess from "node:process";
 

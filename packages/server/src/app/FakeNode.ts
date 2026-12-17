@@ -113,6 +113,8 @@ export interface Options {
   readonly origins?: ReadonlyArray<URL> | undefined;
   /** How long a `*.slow.*` archive job and a release update take; 4 seconds unless given. */
   readonly slow?: Duration.Duration | undefined;
+  /** What a `*.slow.*` archive job waits for, in place of `slow`. */
+  readonly archives?: Effect.Effect<void> | undefined;
   /** When true (`pnpm dev`), mints a fake-admin session on unauthenticated `GET /v1/me` requests. */
   readonly autoLogin?: boolean | undefined;
   /**
@@ -139,7 +141,7 @@ const WORLD_ARCHIVE = archive(
 
 const ARCHIVE_JOBS = new Set(["extract", "compress"]);
 
-const helpersOf = (slow: Duration.Duration, showcase: boolean) =>
+const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
   Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
     const command = Arr.join(body.Cmd ?? [], " ");
     const archiving =
@@ -150,7 +152,7 @@ const helpersOf = (slow: Duration.Duration, showcase: boolean) =>
       exitCode: 0,
       logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
     };
-    if (job.includes(".slow.")) return yield* Effect.as(Effect.sleep(slow), archived);
+    if (job.includes(".slow.")) return yield* Effect.as(archives, archived);
     if (job.includes(".broken.")) {
       return {
         exitCode: 2,
@@ -213,7 +215,9 @@ const domainOf = (options: Options) =>
       update: { dataDir: options.dataDir },
     },
     {
-      engine: TestWorker.scripted(helpersOf(slowOf(options), options.seed === "showcase")),
+      engine: TestWorker.scripted(
+        helpersOf(options.archives ?? Effect.sleep(slowOf(options)), options.seed === "showcase"),
+      ),
       host: FakeHost.layer,
       gateway: GatewayLayer.layer({
         adminSocket: `${options.dataDir}/gateway.sock`,

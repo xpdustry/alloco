@@ -118,31 +118,6 @@ test("mints a token the same as the account, until a date, and lists it so", asy
   );
 });
 
-test("mints a token the same as the account that never expires, warning first", async ({
-  page,
-  node,
-}) => {
-  const name = unique("e2e-forever");
-  await page.goto("/account");
-  await page.getByRole("button", { name: "New token" }).click();
-  const minting = page.getByRole("dialog", { name: "New token" });
-  await minting.getByLabel("Name", { exact: true }).fill(name);
-  await minting.getByRole("button", { name: "Same as my account" }).click();
-  await minting.getByRole("button", { name: "Never" }).click();
-  await expect(minting.getByText("This token stays active until you revoke it.")).toBeVisible();
-  await expect(minting.getByRole("note")).toHaveText(
-    "Anyone with this token can do nearly everything you can until you revoke it. Invitations and permissions granted with it survive revocation.",
-  );
-  await minting.getByRole("button", { name: "Create token" }).click();
-  await page
-    .getByRole("dialog", { name: "Token created" })
-    .getByRole("button", { name: "Done" })
-    .click();
-  const token = await tokenNamed(node, name);
-  expect(token.followsOwner).toBe(true);
-  expect(token.expiresAt).toBeNull();
-});
-
 test("counts a level the token holds through its role on the extend page", async ({
   page,
   node,

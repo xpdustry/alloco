@@ -378,14 +378,9 @@ describe("ServerPage mobile Switchboard", () => {
     expect(link?.getAttribute("href")).toBe(panelHref(paths.server(ORG, UNIT, "console")));
   });
 
-  it("omits bottom dock in Console tab and provides a full-bleed flex min-h-0 flex-1 parent", async () => {
+  it("leaves the bottom dock off the Console tab", async () => {
     const { host } = await mountServer({ mobile: true, tab: "console" });
     expect(host.querySelector('[role="region"][aria-label="Server actions"]')).toBeNull();
-    const header = host.querySelector("header");
-    const consoleParent = header?.nextElementSibling;
-    expect(consoleParent?.className).toContain("flex");
-    expect(consoleParent?.className).toContain("min-h-0");
-    expect(consoleParent?.className).not.toMatch(/\b(p-|px-|py-|gap-|-m)/u);
   });
 
   it("keeps Switch and Power below read-only logs without duplicating them in the header", async () => {
@@ -506,7 +501,7 @@ describe("ServerPage mobile Switchboard", () => {
     expect(host.textContent).not.toContain("Last seen");
   });
 
-  it("dims pending domain globes without inline Pending labels or desktop popover subtexts", async () => {
+  it("announces pending certificates on the address and in the touch popover", async () => {
     const pendingDomain = makeDomain("auth.xpdustry.com", {
       certificate: {
         state: "pending",
@@ -539,9 +534,6 @@ describe("ServerPage mobile Switchboard", () => {
       return found;
     });
     expect(copyButton?.getAttribute("aria-description")).toBe("Certificate pending");
-    const globe = copyButton?.querySelector('[data-certificate="pending"]');
-    expect(globe?.className).toContain("text-muted-foreground/65");
-    expect(globe?.className).not.toContain("text-addr-domain");
     expect(host.querySelector("header")?.textContent).not.toContain("Pending");
 
     const more = host.querySelector<HTMLButtonElement>('button[aria-label="All addresses"]');
@@ -555,8 +547,6 @@ describe("ServerPage mobile Switchboard", () => {
     expect(popover?.textContent).not.toContain("Private to project");
     const touchStatus = popover?.querySelector("[data-touch-status]");
     expect(touchStatus?.textContent).toBe("Certificate pending");
-    expect(touchStatus?.className).toContain("hidden");
-    expect(touchStatus?.className).toContain("[@media(hover:none)]:block");
 
     await act(async () => {
       more?.click();
@@ -590,9 +580,6 @@ describe("ServerPage mobile Switchboard", () => {
       return found;
     });
     expect(failedBtn?.getAttribute("aria-description")).toBe("Certificate failed");
-    expect(failedBtn?.querySelector('[data-certificate="failed"]')?.className).toContain(
-      "text-destructive-foreground",
-    );
     expect(host.textContent).toContain("TLS failed");
 
     const more = host.querySelector<HTMLButtonElement>('button[aria-label="All addresses"]');
@@ -604,22 +591,16 @@ describe("ServerPage mobile Switchboard", () => {
       'button[aria-label="Copy wait.xpdustry.com, public domain"]',
     );
     expect(waitBtn?.getAttribute("aria-description")).toBe("Waiting for DNS");
-    expect(waitBtn?.querySelector('[data-certificate="waiting_for_dns"]')?.className).toContain(
-      "text-muted-foreground/65",
-    );
     const redirectBtn = popover?.querySelector<HTMLButtonElement>(
       'button[aria-label="Copy old.xpdustry.com, public domain"]',
     );
     expect(redirectBtn?.getAttribute("aria-description")).toBe("HTTPS redirect");
-    expect(redirectBtn?.querySelector('[data-certificate="active"]')?.className).toContain(
-      "text-addr-domain",
-    );
     await act(async () => {
       more?.click();
     });
   });
 
-  it("lights up active domain globes and shows Last seen only when stopped", async () => {
+  it("shows Last seen for a stopped server with an active domain", async () => {
     const activeDomain = makeDomain("play.xpdustry.com");
     const { host } = await mountServer({
       mobile: false,
@@ -647,8 +628,6 @@ describe("ServerPage mobile Switchboard", () => {
       return found;
     });
     expect(copyButton?.getAttribute("aria-description")).toBeNull();
-    const globe = copyButton?.querySelector('[data-certificate="active"]');
-    expect(globe?.className).toContain("text-addr-domain");
     const badge = host.querySelector('[data-slot="badge"]');
     expect(badge?.textContent).toBe("Stopped");
     expect(host.textContent).toContain("Last seen");

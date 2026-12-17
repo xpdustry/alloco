@@ -1,13 +1,21 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
-import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildQuery, buildsKey } from "../api/builds.ts";
 import type { Schemas } from "../api/client.ts";
 import { keys, roots } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
-import { answerChecks, json, press, setMobile, typed, until } from "../test/dom.ts";
+import {
+  answerChecks,
+  json,
+  press,
+  rooted,
+  setMobile,
+  typed,
+  unmountRoots,
+  until,
+} from "../test/dom.ts";
 import { ADA } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
@@ -40,17 +48,15 @@ const build = (n: number, state: Schemas["BuildState"] = "failed"): Schemas["Bui
   finishedAt: state === "running" ? null : new Date(EPOCH + n * 60_000 + 1_000).toISOString(),
 });
 
-/** Roots a failed test left mounted: their reads must not reach the next test's node. */
-const mounted: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  await unmountRoots();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  document.body.innerHTML = "";
+});
 
 const builds = (count: number) => Array.from({ length: count }, (_, i) => build(count - i));
 
-/**
- * A node holding `newestFirst`, answering as alloco does. `hold` delivers the next read of the
- * newest page, taken at once, only once it resolves, as a slow answer would; `holdBuild` does the
- * same for one build's read. `failLists` answers the next reads of the list 503. `sent` lists
- * every read of the list, and of a build.
- */
 /** One page of `newestFirst`, as alloco answers a read of the list. */
 const pageOf = (newestFirst: ReadonlyArray<Schemas["Build"]>, url: URL) => {
   const before = url.searchParams.get("before");
@@ -71,6 +77,22 @@ const waited = async (holds: Holds, which: keyof Holds) => {
   const waiting = holds[which];
   holds[which] = null;
   if (waiting !== null) await waiting;
+};
+
+const renderTab = async () => {
+  const client = createQueryClient({ retryDelay: 0 });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = rooted(host);
+  await act(async () => {
+    root.render(
+      <QueryClientProvider client={client}>
+        <TooltipProvider>
+          <BuildsTab org={ORG} project={PROJECT} />
+        </TooltipProvider>
+      </QueryClientProvider>,
+    );
+  });
+  return { host, client };
 };
 
 const mount = async (newestFirst: Array<Schemas["Build"]>) => {
@@ -115,19 +137,7 @@ const mount = async (newestFirst: Array<Schemas["Build"]>) => {
       ? one(read[1])
       : json({ entries: [], next: 0, epoch: "e1", reset: false, done: true });
   });
-  const client = createQueryClient({ retryDelay: 0 });
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  mounted.push(() => act(async () => root.unmount()));
-  await act(async () => {
-    root.render(
-      <QueryClientProvider client={client}>
-        <TooltipProvider>
-          <BuildsTab org={ORG} project={PROJECT} />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    );
-  });
+  const { host, client } = await renderTab();
   const rows = () => [...host.querySelectorAll('[aria-label="Build history"] > li')];
   const refs = () =>
     rows().map(
@@ -152,7 +162,6 @@ const mount = async (newestFirst: Array<Schemas["Build"]>) => {
     );
   return {
     client,
-    sent,
     refs,
     states,
     lists: () => sent.filter((each) => each.startsWith("list")).length,
@@ -180,20 +189,15 @@ const mount = async (newestFirst: Array<Schemas["Build"]>) => {
       holds.list = gate.promise;
       return gate.resolve;
     },
-    unmount: () => act(async () => root.unmount()),
   };
 };
 
 const newest = (count: number, from: number) =>
   Array.from({ length: count }, (_, index) => `r${from - index}`);
 
-describe("BuildsTab", () => {
-  afterEach(async () => {
-    for (const unmount of mounted.splice(0)) await unmount();
-    vi.unstubAllGlobals();
-    document.body.innerHTML = "";
-  });
+const poll = () => act(() => vi.advanceTimersByTimeAsync(2_000));
 
+describe("BuildsTab", () => {
   it("loads older builds a page at a time, the running one first", async () => {
     const node = [build(60, "running"), ...builds(59)];
     const tab = await mount(node);
@@ -206,7 +210,6 @@ describe("BuildsTab", () => {
     expect(tab.more()).toBeUndefined();
     expect(tab.count()).toContain("60");
     expect(tab.count()).not.toContain("+");
-    await tab.unmount();
   });
 
   it("takes in a new build without dropping or repeating the pages it holds", async () => {
@@ -220,7 +223,6 @@ describe("BuildsTab", () => {
     await until(() => expect(tab.refs()).toEqual(newest(50, 81)));
     await press(tab.more());
     await until(() => expect(tab.refs()).toEqual(newest(75, 81)));
-    await tab.unmount();
   });
 
   it("keeps a refresh under way when Load more is pressed meanwhile", async () => {
@@ -237,7 +239,6 @@ describe("BuildsTab", () => {
     await until(() => expect(tab.refs()).toEqual(newest(25, 81)));
     await press(tab.more());
     await until(() => expect(tab.refs()).toEqual(newest(50, 81)));
-    await tab.unmount();
   });
 
   it("keeps a log open by its build as rows move, and never reopens one by itself", async () => {
@@ -262,7 +263,6 @@ describe("BuildsTab", () => {
     await press(tab.more());
     await until(() => expect(tab.refs()).toEqual(newest(50, 81)));
     expect(tab.sheets()).toHaveLength(0);
-    await tab.unmount();
   });
 
   it("opens the log of a build a rebuild started", async () => {
@@ -282,10 +282,10 @@ describe("BuildsTab", () => {
     node.shift();
     await act(() => tab.client.invalidateQueries({ queryKey: buildsKey(PROJECT) }));
     await until(() => expect(tab.sheets()[0]?.textContent).toContain("This build is gone"));
-    await tab.unmount();
   });
 
   it("polls only the build still going, wherever it is loaded, and refreshes once it ends", async () => {
+    vi.useFakeTimers();
     const node = builds(40);
     const stuck = node[30];
     if (stuck === undefined) throw new Error("no build");
@@ -294,17 +294,14 @@ describe("BuildsTab", () => {
     await until(() => expect(tab.refs()).toHaveLength(25));
     await press(tab.more());
     await until(() => expect(tab.refs()).toHaveLength(40));
-    const lists = () => tab.sent.filter((each) => each.startsWith("list")).length;
-    const listed = lists();
-    await until(
-      () => expect(tab.sent.filter((each) => each === `build ${stuck.id}`)).toHaveLength(2),
-      6_000,
-    );
-    expect(lists()).toBe(listed);
+    const listed = tab.lists();
+    await poll();
+    expect(tab.reads(stuck.id)).toBe(2);
+    expect(tab.lists()).toBe(listed);
     Object.assign(stuck, { state: "cancelled", finishedAt: new Date(EPOCH).toISOString() });
-    await until(() => expect(tab.host.textContent).not.toContain("Needs attention"), 6_000);
+    await poll();
+    await until(() => expect(tab.host.textContent).not.toContain("Needs attention"));
     expect(tab.refs()).toEqual(newest(40, 40));
-    await tab.unmount();
   });
 
   it("lets a refresh under way finish when Load more is pressed before it shows", async () => {
@@ -320,17 +317,18 @@ describe("BuildsTab", () => {
     release();
     await act(() => refreshing);
     await until(() => expect(tab.refs()).toEqual(newest(25, 81)));
-    await tab.unmount();
   });
 
   it("catches up with a build that moved on while its list was refreshing", async () => {
+    vi.useFakeTimers();
     const node = [build(1, "running")];
     const tab = await mount(node);
     await until(() => expect(tab.states()).toEqual(["Building"]));
     const release = tab.hold();
     // The builder resolves the commit: the next read of the build sees it, the list refreshes…
     Object.assign(node[0] ?? {}, { commit: "a".repeat(40) });
-    await until(() => expect(tab.lists()).toBe(2), 5_000);
+    await poll();
+    await until(() => expect(tab.lists()).toBe(2));
     // …slowly, and the build fails meanwhile: that refresh brings an answer already old.
     const read = tab.reads(idOf(1));
     Object.assign(node[0] ?? {}, {
@@ -338,13 +336,15 @@ describe("BuildsTab", () => {
       error: "exit 1",
       finishedAt: new Date(EPOCH).toISOString(),
     });
-    await until(() => expect(tab.reads(idOf(1))).toBeGreaterThan(read), 5_000);
-    release();
-    await until(() => expect(tab.states()).toEqual(["Failed"]), 8_000);
-    await tab.unmount();
+    await poll();
+    expect(tab.reads(idOf(1))).toBeGreaterThan(read);
+    await act(async () => release());
+    await poll();
+    await until(() => expect(tab.states()).toEqual(["Failed"]));
   });
 
   it("catches up with a build that ended while its list could not be read", async () => {
+    vi.useFakeTimers();
     const node = [build(1, "running")];
     const tab = await mount(node);
     await until(() => expect(tab.states()).toEqual(["Building"]));
@@ -355,9 +355,10 @@ describe("BuildsTab", () => {
       error: "exit 1",
       finishedAt: new Date(EPOCH).toISOString(),
     });
-    await until(() => expect(tab.lists()).toBe(4), 5_000);
-    await until(() => expect(tab.states()).toEqual(["Failed"]), 8_000);
-    await tab.unmount();
+    await poll();
+    await until(() => expect(tab.lists()).toBe(4));
+    await poll();
+    await until(() => expect(tab.states()).toEqual(["Failed"]));
   });
 
   it("stops offering actions on a build the node no longer shows", async () => {
@@ -377,7 +378,6 @@ describe("BuildsTab", () => {
       expect(sheet()?.textContent).toContain("This build is gone, or no longer yours to see."),
     );
     expect(tab.button("Rebuild", sheet())).toBeUndefined();
-    await tab.unmount();
   });
 
   it("keeps a build's actions when the node only says it was asked too often", async () => {
@@ -395,18 +395,19 @@ describe("BuildsTab", () => {
     const [sheet] = tab.sheets();
     expect(sheet?.textContent).not.toContain("This build is gone");
     expect(tab.button("Rebuild", sheet)).toBeDefined();
-    await tab.unmount();
   });
 
   it("shows a running build's commit, then its call for attention, as each comes", async () => {
+    vi.useFakeTimers();
     const node = [build(1, "running")];
     const tab = await mount(node);
     await until(() => expect(tab.states()).toEqual(["Building"]));
     Object.assign(node[0] ?? {}, { commit: "a".repeat(40) });
-    await until(() => expect(tab.host.textContent).toContain("aaaaaaa"), 5_000);
+    await poll();
+    await until(() => expect(tab.host.textContent).toContain("aaaaaaa"));
     Object.assign(node[0] ?? {}, { state: "needs_attention" });
-    await until(() => expect(tab.states()).toEqual(["Needs attention"]), 5_000);
-    await tab.unmount();
+    await poll();
+    await until(() => expect(tab.states()).toEqual(["Needs attention"]));
   });
 
   it("says a search covers only the builds loaded so far", async () => {
@@ -424,7 +425,6 @@ describe("BuildsTab", () => {
     expect(tab.host.textContent).toContain("Load more to search older ones.");
     await press(tab.more());
     await until(() => expect(tab.refs()).toEqual(["r10"]));
-    await tab.unmount();
   });
 });
 
@@ -531,18 +531,7 @@ const mountRunning = async ({ operationHeld }: { readonly operationHeld?: Promis
     if (path === "/v1/checks") return answerChecks(request, () => true);
     return json({ cursor: "c1", lines: [] });
   });
-  const client = createQueryClient({ retryDelay: 0 });
-  const host = document.body.appendChild(document.createElement("div"));
-  const root = createRoot(host);
-  await act(async () =>
-    root.render(
-      <QueryClientProvider client={client}>
-        <TooltipProvider>
-          <BuildsTab org={ORG} project={PROJECT} />
-        </TooltipProvider>
-      </QueryClientProvider>,
-    ),
-  );
+  const { host, client } = await renderTab();
   const row = () => host.querySelector("[aria-label='Build history'] li");
   /** The step words shown in `within`. */
   const shown = (within: Element | null | undefined) =>
@@ -553,15 +542,10 @@ const mountRunning = async ({ operationHeld }: { readonly operationHeld?: Promis
     steps = next;
     await act(async () => client.invalidateQueries({ queryKey: keys.operation(RUNNING_OP) }));
   };
-  return { root, host, client, read, row, shown, step };
+  return { host, client, read, row, shown, step };
 };
 
 describe("BuildsTab step words", () => {
-  afterEach(() => {
-    vi.unstubAllGlobals();
-    document.body.innerHTML = "";
-  });
-
   it("says which step a running build is on, reading only that build's operation", async () => {
     setMobile(false);
     const tab = await mountRunning();
@@ -592,7 +576,6 @@ describe("BuildsTab step words", () => {
     const failed = tab.host.querySelectorAll("[aria-label='Build history'] li")[2];
     expect(failed?.textContent).toContain("Failed");
     expect(tab.shown(failed)).toEqual([]);
-    await act(async () => tab.root.unmount());
   });
 
   it("shows the step in the log sheet, read by the word alone, and announces only the end", async () => {
@@ -619,7 +602,6 @@ describe("BuildsTab step words", () => {
     await tab.step(stepsAt(3));
     await until(() => expect(tab.shown(badge())).toEqual(["Loading"]));
     expect(sheet()?.querySelector("[role=status]")?.textContent).toBe("Building");
-    await act(async () => tab.root.unmount());
   });
 
   it("says Building until the operation answers", async () => {
@@ -629,6 +611,5 @@ describe("BuildsTab step words", () => {
     await until(() => expect(tab.shown(tab.row())).toEqual(["Building", "Building"]));
     await act(async () => answered.resolve());
     await until(() => expect(tab.shown(tab.row())).toEqual(["Queued", "Queued"]));
-    await act(async () => tab.root.unmount());
   });
 });

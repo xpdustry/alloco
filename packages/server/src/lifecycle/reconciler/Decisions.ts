@@ -894,7 +894,7 @@ const asked = (decided: Plan, pass: Pass): Plan =>
 export const awaitsStart = (plan: Plan) =>
   plan.row === null || plan.row === "waitingOnDependencies" || plan.row === "queued";
 
-export const rowNumber = (row: Row) => ROWS.indexOf(row) + 1;
+const rowNumber = (row: Row) => ROWS.indexOf(row) + 1;
 
 export const described = (plan: Plan) => {
   const action = plan.action;

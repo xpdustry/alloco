@@ -307,7 +307,7 @@ export const holdsControl = (settings: UpdateRecord.LaunchSettings) =>
 export const shellQuote = (word: string) =>
   /^[\w@%+=:,./-]+$/u.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`;
 
-export const logsCommand = (layout: Layout, image: string) =>
+const logsCommand = (layout: Layout, image: string) =>
   `docker run --rm -v ${shellQuote(`${layout.dataDir}:/data:ro`)} ${shellQuote(image)} alloco recover logs --data-dir /data --tail 200`;
 
 /**

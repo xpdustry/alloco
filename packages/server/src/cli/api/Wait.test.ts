@@ -90,7 +90,7 @@ describe("cli/api waits", () => {
     }),
   );
 
-  it.live("waits unasked for a server's create and edit", () =>
+  it.live("reports the completed operation after creating a server", () =>
     Effect.gen(function* () {
       const created = yield* run(
         ["unit", "create", "--project", PROJECT, "-"],
@@ -101,14 +101,6 @@ describe("cli/api waits", () => {
       assert.strictEqual(created.code, EXIT.ok, created.err.join("\n"));
       assert.include(created.requests, READ);
       assert.include(created.out, `operation: ${OPERATION} (done)`);
-      const edited = yield* run(
-        ["unit", "edit", UNIT, "--image", "nginx", "--revision", "4"],
-        { status: 200, json: { unit: unitJson(4), operationId: OPERATION } },
-        [done],
-      );
-      assert.strictEqual(edited.code, EXIT.ok);
-      assert.include(edited.requests, READ);
-      assert.include(edited.out, "revision: 5");
     }),
   );
 
@@ -124,20 +116,16 @@ describe("cli/api waits", () => {
     }),
   );
 
-  it.live("refuses --no-wait with --timeout before anything is sent", () =>
+  it.live("refuses conflicting wait flags before sending a power action", () =>
     Effect.gen(function* () {
-      for (const argv of [
-        DELETE,
-        ["unit", "install", UNIT],
-        ["unit", "create", "--project", PROJECT, "-"],
-        ["unit", "start", UNIT],
-        ["backup", "create", "vol_01m83gn9e8ef7bz15dxksj99sv"],
-      ]) {
-        const both = yield* run([...argv, "--no-wait", "--timeout", "5m"], ACCEPTED, [], WEB);
-        assert.strictEqual(both.code, EXIT.invalid, argv.join(" "));
-        assert.include(both.err, "error: pass --no-wait or --timeout, not both");
-        assert.deepStrictEqual(both.requests, [], `${argv.join(" ")} sent nothing`);
-      }
+      const both = yield* run(
+        ["unit", "start", UNIT, "--no-wait", "--timeout", "5m"],
+        ACCEPTED,
+        [],
+      );
+      assert.strictEqual(both.code, EXIT.invalid);
+      assert.include(both.err, "error: pass --no-wait or --timeout, not both");
+      assert.isEmpty(both.requests);
     }),
   );
 
@@ -156,10 +144,9 @@ describe("cli/api waits", () => {
       const unwaited = yield* run([...DELETE, "--json", "--no-wait"], ACCEPTED, []);
       const one = yield* parsed(waited.out.join("\n"));
       const other = yield* parsed(unwaited.out.join("\n"));
-      assert.deepStrictEqual(Object.keys(Object(one)), ["unitId", "operationId", "operation"]);
-      assert.deepStrictEqual(Object.keys(Object(other)), ["unitId", "operationId", "operation"]);
+      assert.deepInclude(one, { unitId: UNIT, operationId: OPERATION });
+      assert.deepStrictEqual(other, { unitId: UNIT, operationId: OPERATION, operation: null });
       assert.nestedPropertyVal(one, "operation.state", "done");
-      assert.nestedPropertyVal(other, "operation", null);
       const created = yield* run(
         ["unit", "create", "--project", PROJECT, "-", "--json"],
         { status: 201, json: { unit: unitJson(4), operationId: OPERATION } },

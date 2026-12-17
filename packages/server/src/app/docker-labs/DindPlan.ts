@@ -175,7 +175,7 @@ const UNLISTED_WEIGHT = 12;
 
 const nameOf = (file: string) => Str.split(file, "/").at(-1)?.replace(LAB_SUFFIX, "") ?? "";
 
-export const weightOf = (file: string) => WEIGHTS[nameOf(file)] ?? UNLISTED_WEIGHT;
+const weightOf = (file: string) => WEIGHTS[nameOf(file)] ?? UNLISTED_WEIGHT;
 
 // Matches Vitest's case-insensitive substring file filtering.
 const matchesFilter = (file: string, filter: string) =>

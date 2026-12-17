@@ -115,7 +115,7 @@ describe("OperationDetail", () => {
           {
             ...resolved,
             index: 2,
-            tag: "lifecycle.unit.restart",
+            tag: "storage.volume.defragment",
             state: "cancelled",
             startedAt: null,
             finishedAt: null,
@@ -137,6 +137,7 @@ describe("OperationDetail", () => {
       "No space left on the volume",
     );
     expect(rows[1]?.querySelector("button")?.textContent).toBe("8 ms");
+    expect(rows[2]?.textContent).toContain("Storage volume defragment");
     expect(rows[2]?.textContent).toContain("Cancelled");
     expect(rows[2]?.querySelector("button")).toBeNull();
     await view.unmount();

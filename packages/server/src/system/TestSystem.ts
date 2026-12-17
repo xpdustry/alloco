@@ -75,9 +75,9 @@ export const releaseFeed = (manifest: unknown) =>
     Effect.map(Effect.orDie(encodeJson(manifest)), (body) => answering(body, {})),
   );
 
-/** A release one major version ahead of anything this repository ships, every image pinned. */
+/** A future release, every image pinned. */
 export const RELEASE = {
-  version: "999.0.0",
+  version: "9999.1.0",
   images: {
     alloco: `ghcr.io/xpdustry/alloco@sha256:${"a".repeat(64)}`,
     gateway: `ghcr.io/xpdustry/alloco-gateway@sha256:${"b".repeat(64)}`,

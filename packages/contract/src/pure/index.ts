@@ -20,7 +20,6 @@ export * as RecipeLimits from "./RecipeLimits.ts";
 export * as Retention from "./Retention.ts";
 export * as Terminal from "./Terminal.ts";
 export * as TokenExtension from "./TokenExtension.ts";
-export * as TestRecipeVariables from "./TestRecipeVariables.ts";
 export * as TestTerminal from "./TestTerminal.ts";
 export * as VariableValues from "./VariableValues.ts";
 export * as DomainRouting from "./DomainRouting.ts";

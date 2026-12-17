@@ -185,7 +185,16 @@ const COMMANDS: Readonly<Record<string, ReadonlyArray<Run>>> = {
   ],
   "builds.createBuild": [
     {
-      argv: ["build", "create", "--project", PROJECT, "--repository", "https://a.example/b"],
+      argv: [
+        "build",
+        "create",
+        "--project",
+        PROJECT,
+        "--repository",
+        "https://a.example/b",
+        "--ref",
+        "main",
+      ],
       answer: always({ status: 202, json: { operationId: OPERATION, buildId: BUILD } }),
     },
   ],
@@ -193,10 +202,6 @@ const COMMANDS: Readonly<Record<string, ReadonlyArray<Run>>> = {
     { argv: ["build", "cancel", BUILD], answer: always({ status: 200, json: buildJson() }) },
   ],
 };
-
-/** `--ref` is required, and a value no other command takes. */
-const completed = (argv: ReadonlyArray<string>) =>
-  argv[0] === "build" && argv[1] === "create" ? [...argv, "--ref", "main"] : argv;
 
 /** A node taking `run`'s change, whose operation is done at its first read. */
 const nodeFor = (run: Run) =>
@@ -227,7 +232,7 @@ const each = Effect.fn("each")(function* (
   yield* fs.writeFileString(local, "0123456789");
   for (const run of Arr.flatten(Object.values(COMMANDS))) {
     yield* check(run, (...flags) => [
-      ...Arr.map(completed(run.argv), (word) => (word === "FILE" ? local : word)),
+      ...Arr.map(run.argv, (word) => (word === "FILE" ? local : word)),
       ...flags,
     ]);
   }

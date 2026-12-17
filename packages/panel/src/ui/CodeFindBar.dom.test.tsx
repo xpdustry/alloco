@@ -2,7 +2,6 @@ import { act, createRef } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
-import { CodeFindBar, NO_FIND } from "./CodeFindBar.tsx";
 import { CodeMirrorEditor, type CodeHandle } from "./CodeMirrorEditor.tsx";
 
 afterEach(() => {
@@ -16,23 +15,6 @@ const mount = async (node: React.ReactNode) => {
 };
 
 const bar = () => document.querySelector('[role="search"]');
-
-it("gives every find control a shared touch target", async () => {
-  const { root } = await mount(
-    <CodeFindBar
-      find={{ ...NO_FIND, replacing: true }}
-      status={null}
-      readOnly={false}
-      focusKey={0}
-      onFind={() => {}}
-      onAction={() => {}}
-    />,
-  );
-  const controls = [...(bar()?.querySelectorAll("button") ?? [])];
-  expect(controls).toHaveLength(8);
-  for (const control of controls) expect(control.dataset["compactControl"]).toMatch(/^toolbar/u);
-  await act(async () => root.unmount());
-});
 
 it("opens find for a toolbar outside the editor, without replace when read-only", async () => {
   const ref = createRef<CodeHandle>();

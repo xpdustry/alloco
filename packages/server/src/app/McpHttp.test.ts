@@ -3,6 +3,7 @@
  * it: a bearer token on every request, sessions that belong to the token that opened them, a 2 MiB
  * body, and tools that call `/v1` with the request's own token.
  */
+import { Runtime } from "@alloco/contract";
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, describe, it, layer } from "@effect/vitest";
 import * as McpClient from "effect/ai/McpClient";
@@ -15,6 +16,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import { HttpClient, HttpClientRequest } from "effect/http";
+import * as Latch from "effect/Latch";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
@@ -34,16 +36,31 @@ const DataDir = Context.Reference<string>("alloco/app/McpHttp.test/DataDir", {
   defaultValue: () => "",
 });
 
+/** Holds the node's `*.slow.*` archive jobs until a test opens it. */
+const Archives = Context.Reference<Latch.Latch>("alloco/app/McpHttp.test/Archives", {
+  defaultValue: () => Latch.makeUnsafe(true),
+});
+
 /** The seeded fake node on its own loopback port, with `settings` for its MCP endpoint. */
 const nodeWith = (settings: Layer.Layer<never>, origins: ReadonlyArray<URL> = []) =>
   Layer.effectContext(
     Effect.gen(function* () {
       const port = yield* freePort;
       const dataDir = yield* FakeNode.tempDataDir;
+      const archives = yield* Latch.make();
       yield* Layer.build(
-        FakeNode.layer({ port, dataDir, panelDir: dataDir, origins }).pipe(Layer.provide(settings)),
+        FakeNode.layer({
+          port,
+          dataDir,
+          panelDir: dataDir,
+          origins,
+          archives: archives.await,
+        }).pipe(Layer.provide(settings)),
       );
-      return Context.make(Origin, `http://127.0.0.1:${port}`).pipe(Context.add(DataDir, dataDir));
+      return Context.make(Origin, `http://127.0.0.1:${port}`).pipe(
+        Context.add(DataDir, dataDir),
+        Context.add(Archives, archives),
+      );
     }),
   ).pipe(Layer.provideMerge(TestStore.platform), Layer.provideMerge(NodeHttpClient.layerNodeHttp));
 
@@ -59,6 +76,7 @@ const loggedStatuses = Effect.fn("loggedStatuses")(function* (requestId: string)
 
 const decodeJson = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const encodeJson = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeOperations = Schema.decodeUnknownEffect(Schema.fromJsonString(Runtime.OperationList));
 const decodeMinted = Schema.decodeUnknownEffect(
   Schema.Struct({ secret: Schema.String, token: Schema.Struct({ id: Schema.String }) }),
 );
@@ -196,7 +214,33 @@ const admin = Effect.gen(function* () {
     return { id: created.token.id, secret: created.secret };
   });
   const revoke = (id: string) => v1("DELETE", `/v1/me/tokens/${id}`);
-  return { v1, mint, revoke };
+  const archiving = Effect.fn("archiving")(function* (tokenId: string) {
+    const latest = Effect.gen(function* () {
+      const listed = yield* v1("GET", "/v1/operations?limit=1");
+      assert.strictEqual(listed.status, 200, listed.text);
+      const { operations } = yield* Effect.orDie(decodeOperations(listed.text));
+      return operations[0];
+    });
+    const job = yield* Effect.repeat(latest, {
+      until: (op) =>
+        op?.kind === "files.helper" && op.actor === `token:${tokenId}` && op.state === "running",
+    });
+    const state = Effect.gen(function* () {
+      const current = yield* latest;
+      assert.strictEqual(current?.id, job?.id);
+      return current?.state;
+    });
+    const finish = Effect.gen(function* () {
+      const archives = yield* Archives;
+      yield* archives.open;
+      yield* Effect.repeat(state, { until: (value) => value !== "running" }).pipe(
+        Effect.tap((value) => Effect.sync(() => assert.strictEqual(value, "done"))),
+        Effect.ensuring(archives.close),
+      );
+    });
+    return { state, finish };
+  });
+  return { v1, mint, revoke, archiving };
 });
 
 /** The project and the paper game the fake node seeds, read through `token`. */
@@ -417,7 +461,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
 
     it.effect("stops waiting when the client goes away, and the operation goes on", () =>
       Effect.gen(function* () {
-        const { mint, v1 } = yield* admin;
+        const { mint, archiving } = yield* admin;
         const token = yield* mint("as-me");
         const session = yield* open(token.secret);
         const { paper } = yield* seeded(token.secret, session);
@@ -439,21 +483,18 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
             waitMs: 30_000,
           }),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        const archive = yield* archiving(token.id);
         yield* Fiber.interrupt(waiting);
-        // The fake node takes four seconds for a `.slow.` archive.
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- the fake node's archive job takes four real seconds, and nothing else marks its end.
-        yield* Effect.sleep("6 seconds");
-        const ops = yield* v1("GET", `/v1/operations?limit=1`);
-        assert.match(ops.text, /"kind":"files.helper","actor":"token:[^"]+","state":"done"/u);
+        const left = yield* archive.state;
+        assert.strictEqual(left, "running", "leaving cancels nothing");
+        yield* archive.finish;
         assert.strictEqual((yield* listing(token.secret, session)).status, 200, "session lives");
       }),
     );
 
     it.effect("ends a wait on the token's revocation, not when the wait is over", () =>
       Effect.gen(function* () {
-        const { mint, revoke } = yield* admin;
+        const { mint, revoke, archiving } = yield* admin;
         const token = yield* mint("as-me");
         const session = yield* open(token.secret);
         const { paper } = yield* seeded(token.secret, session);
@@ -464,27 +505,26 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
           content: "x",
         });
         const waiting = yield* Effect.forkChild(
-          Effect.timed(
-            call(token.secret, session, "alloco_files_edit", {
-              unitId: paper,
-              edit: {
-                op: "compress",
-                source: "/data/revoked.txt",
-                archive: "/data/revoked.slow.tar.gz",
-                replace: false,
-              },
-              waitMs: 30_000,
-            }),
-          ),
+          call(token.secret, session, "alloco_files_edit", {
+            unitId: paper,
+            edit: {
+              op: "compress",
+              source: "/data/revoked.txt",
+              archive: "/data/revoked.slow.tar.gz",
+              replace: false,
+            },
+            waitMs: 30_000,
+          }),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        const archive = yield* archiving(token.id);
         yield* revoke(token.id);
-        // The wait's next read is refused: it answers with what it saw last, well before the end.
-        const [took, answered] = yield* Fiber.join(waiting);
-        assert.isBelow(Duration.toMillis(took), 3500, "before the four-second job ended");
+        // The wait's next read is refused: it answers with what it saw last, the job still going.
+        const answered = yield* Fiber.join(waiting);
+        const job = yield* archive.state;
+        assert.strictEqual(job, "running");
         assert.include(answered.text, "is still running");
         assert.strictEqual((yield* listing(token.secret, session)).status, 401);
+        yield* archive.finish;
       }),
     );
   });
@@ -554,7 +594,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp respons
     "logs and marks what is really sent: a 202, and a 404 for a session ended mid-call",
     () =>
       Effect.gen(function* () {
-        const { mint } = yield* admin;
+        const { mint, archiving } = yield* admin;
         const token = yield* mint("as-me");
         const opened = yield* mcp(INITIALIZE, bearer(token.secret));
         const session = opened.headers["mcp-session-id"] ?? "";
@@ -593,11 +633,11 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp respons
             bearer(token.secret, session),
           ),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        const archive = yield* archiving(token.id);
         assert.strictEqual((yield* mcp({}, bearer(token.secret, session), "DELETE")).status, 204);
         const ended = yield* Fiber.join(waiting);
         assert.strictEqual(ended.status, 404);
+        yield* archive.finish;
         for (const sent of [noted, ended]) {
           const requestId = sent.headers["x-request-id"] ?? "";
           assert.notStrictEqual(requestId, "");
@@ -686,7 +726,7 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
 
     it.effect("keeps a busy session while others open past the cap, and delivers its result", () =>
       Effect.gen(function* () {
-        const { mint } = yield* admin;
+        const { mint, archiving } = yield* admin;
         const a = yield* mint("as-me");
         const b = yield* mint("as-me");
         const busy = yield* open(a.secret);
@@ -709,9 +749,9 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
             waitMs: 30_000,
           }),
         );
-        // oxlint-disable-next-line alloco/no-real-time-wait-in-tests -- nothing the client sees marks the moment the node accepted the change it is waiting on.
-        yield* Effect.sleep("500 millis");
+        const archive = yield* archiving(a.id);
         yield* Effect.forEach(Arr.range(1, CAP * 2), () => open(b.secret), { concurrency: 1 });
+        yield* archive.finish;
         const answered = yield* Fiber.join(waiting);
         assert.isFalse(answered.isError, answered.text);
         assert.include(answered.text, '"state":"done"');

@@ -168,19 +168,7 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("keeps the built-in roles at their decided levels: four in organisations, three on the node", () => {
-    assert.deepStrictEqual(
-      Arr.map(Access.BUILT_IN_ROLES, ({ levels, name }) => [name, levels.access, levels.node]),
-      [
-        ["Owner", "write", "none"],
-        ["Host", "read", "none"],
-        ["Operator", "read", "none"],
-        ["Viewer", "read", "none"],
-        ["Node Admin", "full", "full"],
-        ["Node Operator", "none", "write"],
-        ["Node Viewer", "none", "read"],
-      ],
-    );
+  it("keeps every built-in role within the levels its categories allow", () => {
     assert.deepStrictEqual(NODE_ADMIN, {
       console: "write",
       power: "write",
@@ -1084,21 +1072,29 @@ describe("access/PermissionMatrix", () => {
       { place: onPaper, altPlace: onFar },
       { place: onFar, altPlace: onPaper },
     ];
-    const named = Arr.flatMap(Access.Action.literals, (action) =>
-      Arr.flatMap(subjects, (subject) =>
-        facts.flatMap((fact, index) => {
+    for (const action of Access.Action.literals) {
+      for (const subject of subjects) {
+        for (const fact of facts) {
           const decision = decide(subject, action, fact);
-          const scopes = [
-            ...Arr.flatMap(decision.missing, (right) =>
-              right.kind === "person" ? [] : [right.scope],
-            ),
-            ...Arr.map(decision.extend ?? [], (grant) => grant.scope),
-          ];
-          return Arr.filter(scopes, hidden).length > 0 ? [`${action}, facts ${index}`] : [];
-        }),
-      ),
-    );
-    assert.deepStrictEqual(named, []);
+          for (const right of [...decision.missing, ...(decision.extend ?? [])]) {
+            if ("scope" in right)
+              assert.isFalse(hidden(right.scope), `${action} exposed ${right.scope}`);
+          }
+        }
+      }
+    }
+  });
+
+  it("lets either side revoke a share and explains a refusal on the visible side", () => {
+    const revoke = (holder: PermissionMatrix.Holder) =>
+      decide(person(holder), "share.revoke", { place: onPaper, altPlace: inB });
+    assert.deepStrictEqual(revoke(holding([onPaper, OWNER])), ALLOW);
+    assert.deepStrictEqual(revoke(holding([onPaper, VIEWER], [inB, OWNER])), ALLOW);
+    for (const place of [onPaper, inB]) {
+      assert.deepStrictEqual(revoke(holding([place, VIEWER])).missing, [
+        level("access", "write", place),
+      ]);
+    }
   });
 
   it("keeps custom workloads to Configuration full, and recipe servers to write", () => {

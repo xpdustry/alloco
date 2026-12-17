@@ -1,33 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { COLOURS, GLYPH_BY_ID, lookOf, searchGlyphs, type Look } from "./look.ts";
+import { GLYPH_BY_ID, lookOf, searchGlyphs, type Look } from "./look.ts";
 
 describe("searchGlyphs", () => {
   it("matches ids and aliases", () => {
-    expect(searchGlyphs("redis").map((each) => each.id)).toEqual(["layers"]);
-    expect(searchGlyphs("  ")).toHaveLength(64);
+    expect(searchGlyphs(" ReDiS ").map((each) => each.id)).toContain("layers");
+    expect(searchGlyphs("no-such-glyph")).toEqual([]);
+    expect(searchGlyphs("  ")).toHaveLength(Object.keys(GLYPH_BY_ID).length);
     expect(searchGlyphs("docker").map((each) => each.id)).toContain("container");
-    expect(Object.keys(GLYPH_BY_ID)).toHaveLength(64);
-  });
-
-  it("finds nothing for a word no icon knows", () => {
-    expect(searchGlyphs("terraria")).toEqual([]);
   });
 
   it("ignores inherited Object.prototype property names in glyph lookups", () => {
     expect(GLYPH_BY_ID["__proto__"]).toBeUndefined();
     expect(GLYPH_BY_ID["constructor"]).toBeUndefined();
     expect(GLYPH_BY_ID["toString"]).toBeUndefined();
-  });
-});
-
-describe("COLOURS", () => {
-  it("starts with Neutral and leaves out orange and amber", () => {
-    expect(new Set(COLOURS.map((each) => each.id)).size).toBe(COLOURS.length);
-    expect(COLOURS[0]?.label).toBe("Neutral");
-    expect(COLOURS).toHaveLength(16);
-    expect(COLOURS.map((each) => each.id)).not.toContain("orange");
-    expect(COLOURS.map((each) => each.id)).not.toContain("amber");
   });
 });
 

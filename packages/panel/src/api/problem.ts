@@ -13,7 +13,7 @@ type ProblemBodyOf<R> = R extends {
   ? B
   : never;
 
-export type WireProblem = ProblemBodyOf<ResponsesOf<operations[keyof operations]>>;
+type WireProblem = ProblemBodyOf<ResponsesOf<operations[keyof operations]>>;
 
 interface BoundaryProblem {
   readonly type: "boundary";

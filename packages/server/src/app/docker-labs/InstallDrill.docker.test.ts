@@ -38,6 +38,14 @@ layer(Layer.provideMerge(Installed.layer, platform), { excludeTestServices: true
         assert.isTrue(running.State.Running);
         assert.strictEqual(running.HostConfig.RestartPolicy.Name, "always");
         assert.strictEqual(running.HostConfig.NetworkMode, "host");
+        // A node can answer healthz while it cannot serve requests.
+        const probe = yield* Lab.docker([
+          "inspect",
+          "--format",
+          "{{json .Config.Healthcheck.Test}}",
+          NAME,
+        ]);
+        assert.include(probe, "/v1/readyz");
         const root = node.data.slice(0, -"/data".length);
         assert.deepStrictEqual(
           Arr.map(running.HostConfig.Mounts ?? [], (mount) => [

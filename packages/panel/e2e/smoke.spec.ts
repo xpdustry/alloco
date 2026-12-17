@@ -2364,18 +2364,19 @@ test("deploys an older build from its log, however many builds came since", asyn
 }) => {
   const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
   const id = (n: number) => `bld_01j0qp${String(n).padStart(20, "0")}`;
-  // A server runs one image, so every build of it stays usable: 205 of them, then 50 failures.
-  const usable = Array.from({ length: 205 }, (_, index): components["schemas"]["Build"] => ({
+  // A server runs one image, so every build of it stays usable: 105 of them, the oldest on the
+  // picker's third page, then 50 failures.
+  const usable = Array.from({ length: 105 }, (_, index): components["schemas"]["Build"] => ({
     ...runningBuild(node.project),
     id: id(1000 - index),
-    ref: index === 204 ? "first-release" : `release-${205 - index}`,
+    ref: index === 104 ? "first-release" : `release-${105 - index}`,
     state: "succeeded",
     imageAvailable: true,
     commit: "a1b2c3d".padEnd(40, "0"),
     createdAt: at(100 + index),
     finishedAt: at(100 + index),
   }));
-  const oldest = usable[204];
+  const oldest = usable[104];
   if (oldest === undefined) throw new Error("no build");
   const failed = Array.from({ length: 50 }, (_, index) => ({
     ...oldest,
@@ -2407,10 +2408,10 @@ test("deploys an older build from its log, however many builds came since", asyn
   );
   await page.goto(`${node.projectPath}/builds`);
   const rows = page.getByRole("list", { name: "Build history" }).getByRole("listitem");
-  for (let count = 50; count <= 255; count = Math.min(count + 25, 255)) {
+  for (let count = 50; ; count = Math.min(count + 25, all.length)) {
     await page.getByRole("button", { name: "Load more" }).click();
     await expect(rows).toHaveCount(count);
-    if (count === 255) break;
+    if (count === all.length) break;
   }
   await page.getByRole("button", { name: /View log for .*first-release/u }).click();
   await page.getByRole("dialog").getByRole("button", { name: "New server" }).click();

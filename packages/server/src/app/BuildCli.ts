@@ -3,7 +3,7 @@
  * module and embedded in the node running this script (a Node single executable application), with
  * its checksum in `sha256sum`'s format.
  *
- * Usage: pnpm build:cli [--version X.Y.Z] [--out-dir DIR] [--node PATH]
+ * Usage: pnpm build:cli [--version YYYY.M.BUILD] [--out-dir DIR] [--node PATH]
  *
  * The binary needs the shared libraries its node does, so `--node` (default: this one) must be an
  * official build from nodejs.org: a distribution's links to libraries only it has, and is refused.
@@ -153,7 +153,9 @@ const build = Effect.fn("BuildCli.build")(function* (args: {
   readonly node: string;
 }) {
   if (parseVersion(args.version) === undefined) {
-    return yield* failed(`--version ${args.version} is not X.Y.Z or X.Y.Z-pre, without a v`);
+    return yield* failed(
+      `--version ${args.version} is not YYYY.M.BUILD or YYYY.M.BUILD-dev, without a v`,
+    );
   }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;

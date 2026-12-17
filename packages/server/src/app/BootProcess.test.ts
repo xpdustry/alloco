@@ -1,8 +1,8 @@
 /**
- * The node as the image runs it, bundled (`Bundle.ts`): a real process on a free loopback port, a
- * fresh data directory and no Docker at all. It serves, says it is alive but not ready, seeds the
- * built-in recipes, leaves its first-run code private, stops on SIGTERM, and refuses to boot when
- * the update record says so. The bundled CLI and contained worker run too.
+ * The node as the image runs it, bundled (`Bundle.ts`): a real process on a free loopback port and a
+ * fresh data directory, with no Docker at all or an empty one. It serves, says it is alive but not
+ * ready, seeds the built-in recipes, leaves its first-run code private, stops on SIGTERM, and
+ * refuses to boot when the update record says so. The bundled CLI and contained worker run too.
  */
 import * as NodeChildProcess from "node:child_process";
 import * as NodeHttp from "node:http";
@@ -84,6 +84,39 @@ const recordAt = (stage: UpdateRecord.Stage) =>
   });
 
 /**
+ * A Docker that holds nothing and refuses all but being listed. Without one, boot looks for IDs in
+ * it for five seconds before it goes on, which only the first row is about.
+ */
+const emptyDocker = Effect.fn("emptyDocker")(function* (socketPath: string) {
+  const answers: Readonly<Record<string, string>> = {
+    "/info": '{"ServerVersion":"29.0.0"}',
+    "/version": '{"Version":"29.0.0","ApiVersion":"1.52"}',
+    "/containers/json": "[]",
+    "/networks": "[]",
+    "/volumes": '{"Volumes":[]}',
+    "/images/json": "[]",
+  };
+  yield* Effect.acquireRelease(
+    Effect.callback<NodeHttp.Server>((resume) => {
+      const server = NodeHttp.createServer((request, response) => {
+        const route = (request.url ?? "").replace(/^\/v[\d.]+|\?.*$/gu, "");
+        const answer = answers[route];
+        // No default bridge either: `info` reads that as a 404, and any other refusal as a failure.
+        response.statusCode = route === "/networks/bridge" ? 404 : answer === undefined ? 503 : 200;
+        response.setHeader("content-type", "application/json");
+        response.end(answer ?? '{"message":"not in this Docker"}');
+      });
+      server.listen(socketPath, () => resume(Effect.succeed(server)));
+    }),
+    (server) =>
+      Effect.callback<void>((resume) => {
+        server.closeAllConnections();
+        server.close(() => resume(Effect.void));
+      }),
+  );
+});
+
+/**
  * The bundled `Boot.ts` in a process of its own over a fresh data directory holding a record at `stage`, if
  * given: once it listens or exits, whichever comes first, with all it printed by then.
  */
@@ -92,6 +125,7 @@ const boot = Effect.fn("boot")(function* (
   env: Readonly<Record<string, string>> = {},
   /** A root an earlier boot left, to boot again over its data. */
   again?: string,
+  docker: "empty" | "none" = "empty",
 ) {
   const fs = yield* FileSystem.FileSystem;
   const root = again ?? (yield* fs.makeTempDirectoryScoped({ prefix: "alloco-boot-" }));
@@ -101,6 +135,8 @@ const boot = Effect.fn("boot")(function* (
     const record = yield* recordAt(stage);
     yield* fs.writeFileString(`${dataDir}/update.json`, record, { mode: 0o600 });
   }
+  const socket = `${root}/docker.sock`;
+  if (docker === "empty" && again === undefined) yield* emptyDocker(socket);
   const port = yield* freePort;
   const path = yield* Config.String("PATH").pipe(Config.withDefault(""));
   const script = yield* entry("boot");
@@ -118,7 +154,7 @@ const boot = Effect.fn("boot")(function* (
           ALLOCO_DATA_DIR: dataDir,
           ALLOCO_PORT: String(port),
           ALLOCO_IMAGE: IMAGE,
-          ALLOCO_DOCKER_SOCKET: `${root}/no-docker.sock`,
+          ALLOCO_DOCKER_SOCKET: socket,
           ALLOCO_VOLUMES_DIR: `${root}/volumes`,
           ALLOCO_MANAGED_DIR: `${root}/managed`,
           ALLOCO_BACKUPS_DIR: `${root}/backups`,
@@ -231,7 +267,7 @@ describe("the bundled node, run as the image runs it", () => {
     () =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const node = yield* boot();
+        const node = yield* boot(undefined, {}, undefined, "none");
         assert.isTrue(node.up, node.output());
         // Found from a bundle chunk, as from `src/app/`.
         yield* node.says('"recipe.builtin.seeded"');

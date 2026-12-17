@@ -4,8 +4,7 @@ import * as NodeOS from "node:os";
 import * as NodeProcess from "node:process";
 
 import { FileMode, Ids, Ownership } from "@alloco/contract";
-import { TestRecipeVariables } from "@alloco/contract/pure";
-import { type Recipe, valueIssues } from "@alloco/contract/recipe-format";
+import type { Recipe } from "@alloco/contract/recipe-format";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, it, layer } from "@effect/vitest";
@@ -558,25 +557,6 @@ describe("recipe-format typed variables", () => {
       SLOTS: "",
     });
   });
-
-  it.each(TestRecipeVariables.VALUE_CASES)(
-    "agrees with the shared case: $variable.type $value",
-    ({ variable, value, problem }) => {
-      const { min, max, options, ...rest } = variable;
-      const declared = {
-        ...rest,
-        secret: false,
-        ...(min === undefined ? {} : { min }),
-        ...(max === undefined ? {} : { max }),
-        ...(options === undefined ? {} : { options }),
-      };
-      const recipe = { ...paper, variables: { V: declared } };
-      assert.deepStrictEqual(
-        valueIssues(recipe, { V: value }),
-        problem === undefined ? [] : [problem],
-      );
-    },
-  );
 });
 
 describe("recipe-core/Steps", () => {

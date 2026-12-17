@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import * as Sink from "effect/Sink";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
+import * as TestClock from "effect/testing/TestClock";
 
 import * as ForwardStream from "#api/ForwardStream.ts";
 import * as Render from "#cli/api/Render.ts";
@@ -44,7 +45,9 @@ const UnitPort = Context.Reference<number>("alloco/app/Cli.test/UnitPort", {
   defaultValue: () => 0,
 });
 
-/** The seeded fake node, once for the file, on its own loopback port. */
+const UPDATE_DELAY = Duration.millis(400);
+
+/** A seeded fake node on its own loopback port. */
 const node = Layer.effect(
   Origin,
   Effect.gen(function* () {
@@ -52,7 +55,7 @@ const node = Layer.effect(
     const dataDir = yield* FakeNode.tempDataDir;
     const unitPort = yield* UnitPort;
     yield* Layer.build(
-      FakeNode.layer({ port, dataDir, panelDir: dataDir, slow: Duration.millis(400) }).pipe(
+      FakeNode.layer({ port, dataDir, panelDir: dataDir, slow: UPDATE_DELAY }).pipe(
         Layer.provide(
           Layer.succeed(ForwardStream.Dial, () => ForwardStream.dialNet("127.0.0.1", unitPort)),
         ),
@@ -194,6 +197,56 @@ const linkIn = (err: string) => {
 };
 
 const MISSING_UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
+
+// Keep the updater on a private clock. It must still be running for the second start,
+// and a failure must not leave the shared node refusing writes.
+layer(node.pipe(Layer.provideMerge(TestStore.platform)), { buildPerTest: true })(
+  "app/Cli update",
+  (it) => {
+    it.effect("checks for a release, starts the update, and refuses a second one", () =>
+      Effect.gen(function* () {
+        const env = yield* environment();
+        yield* expect(3, ["system", "update", "status"], env);
+        yield* signedIn(env);
+
+        const human = yield* expect(0, ["system", "update", "status"], env);
+        assert.match(human.out, new RegExp(`^version: +${VERSION}$`, "mu"));
+        assert.match(human.out, /^self-update: +supported$/mu);
+        const checked = yield* answer(System.SystemUpdateStatus)(
+          ["system", "update", "check"],
+          env,
+        );
+        const release = checked.available?.version ?? "";
+        assert.notStrictEqual(release, VERSION);
+        assert.isFalse(checked.available?.upToDate);
+        const shown = yield* expect(0, ["system", "update", "status"], env);
+        assert.match(
+          shown.out,
+          new RegExp(`^latest release: +${release} \\(newer\\), checked `, "mu"),
+        );
+        const started = yield* answer(System.SystemUpdateStarted)(
+          ["system", "update", "start"],
+          env,
+        );
+        assert.strictEqual(started.targetVersion, release);
+        const running = yield* answer(System.SystemUpdateStatus)(
+          ["system", "update", "status"],
+          env,
+        );
+        assert.isTrue(running.inProgress);
+        assert.strictEqual(running.record?.updateId, started.updateId);
+        const refused = yield* expect(5, ["system", "update", "start"], env);
+        assert.include(refused.err, "already");
+        yield* TestClock.adjust(UPDATE_DELAY);
+        const settled = yield* answer(System.SystemUpdateStatus)(
+          ["system", "update", "status"],
+          env,
+        );
+        assert.strictEqual(settled.record?.stage, "done");
+      }).pipe(Effect.scoped),
+    );
+  },
+);
 
 layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: true })(
   "app/Cli",
@@ -694,51 +747,6 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             readyTimeoutSeconds: 600,
             revision: 2,
           });
-        }).pipe(Effect.scoped),
-      );
-
-      it.effect("checks for a release, starts the update, and refuses a second one", () =>
-        Effect.gen(function* () {
-          const env = yield* environment();
-          yield* expect(3, ["system", "update", "status"], env);
-          yield* signedIn(env);
-
-          const human = yield* expect(0, ["system", "update", "status"], env);
-          assert.match(human.out, new RegExp(`^version: +${VERSION}$`, "mu"));
-          assert.match(human.out, /^self-update: +supported$/mu);
-          const checked = yield* answer(System.SystemUpdateStatus)(
-            ["system", "update", "check"],
-            env,
-          );
-          const release = checked.available?.version ?? "";
-          assert.notStrictEqual(release, VERSION);
-          assert.isFalse(checked.available?.upToDate);
-          const shown = yield* expect(0, ["system", "update", "status"], env);
-          assert.match(
-            shown.out,
-            new RegExp(`^latest release: +${release} \\(newer\\), checked `, "mu"),
-          );
-          const started = yield* answer(System.SystemUpdateStarted)(
-            ["system", "update", "start"],
-            env,
-          );
-          assert.strictEqual(started.targetVersion, release);
-          const running = yield* answer(System.SystemUpdateStatus)(
-            ["system", "update", "status"],
-            env,
-          );
-          assert.isTrue(running.inProgress);
-          assert.strictEqual(running.record?.updateId, started.updateId);
-          const refused = yield* expect(5, ["system", "update", "start"], env);
-          assert.include(refused.err, "already");
-          // The node takes no changes until it settles: the tests after this one make some.
-          const settled = yield* answer(System.SystemUpdateStatus)(
-            ["system", "update", "status"],
-            env,
-          ).pipe(
-            Effect.repeat({ until: (status) => status.record?.stage === "done", times: 2000 }),
-          );
-          assert.strictEqual(settled.record?.stage, "done");
         }).pipe(Effect.scoped),
       );
 

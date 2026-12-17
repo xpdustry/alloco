@@ -1,26 +1,30 @@
-/**
- * Computes release versions from git history using HEAD's fixed commit timestamp (UTC) so every
- * job in a CI or release run calculates the exact same version, even across month rollovers.
- *
- * Supports both automatic CalVer (`YYYY.M.BUILD`, matching `xpdustry/distributor`) and explicit
- * SemVer tags (`v0.1.0`, `v1.2.3-rc.1`, `v2026.12.0`). `YYYY.M.BUILD` without zero-padding is
- * valid SemVer too, so npm/pnpm, `Releases.compareVersions`, and OCI labels handle both uniformly.
- */
+/** Git and UTC commit time determine the same CalVer in every release job. */
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- PrintVersion runs in CI before pnpm install, with no Effect/npm dependencies.
 import * as NodeChildProcess from "node:child_process";
 
-/** Strict SemVer 2.0 core + optional prerelease (no leading zeros on numeric core segments). */
-const SEMVER_CORE =
-  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/u;
+const CALVER = /^([1-9]\d{3})\.([1-9]|1[0-2])\.(0|[1-9]\d*)(-dev)?$/u;
 const DESCRIBE_LINE = /^(v.+)-(\d+)-g[0-9a-f]+$/u;
 
-export interface ParsedVersion {
-  readonly major: number;
-  readonly minor: number;
-  readonly patch: number;
-  readonly prerelease: string | undefined;
-  readonly raw: string;
-}
+/** Local checkouts and Docker labs use 0.0.0 until a build stamps the version. */
+export const parseVersion = (value: string) => {
+  if (value === "0.0.0" || value === "0.0.0-dev") {
+    return { year: 0, month: 0, build: 0, dev: value.endsWith("-dev") };
+  }
+  const match = CALVER.exec(value);
+  if (match === null) return undefined;
+  const build = Number(match[3]);
+  if (!Number.isSafeInteger(build)) return undefined;
+  return { year: Number(match[1]), month: Number(match[2]), build, dev: match[4] !== undefined };
+};
+
+const releaseTag = (tag: string) => {
+  const version = tag.slice(1);
+  const parsed = parseVersion(version);
+  if (!tag.startsWith("v") || parsed === undefined || parsed.dev || parsed.year === 0) {
+    throw new Error(`Tag "${tag}" is not a valid vYYYY.M.BUILD release tag.`);
+  }
+  return { ...parsed, version };
+};
 
 export interface NearestTag {
   readonly tag: string;
@@ -32,28 +36,11 @@ export interface VersionInput {
   readonly committedAtSeconds: number;
   /** Nearest reachable `v*` tag and commit distance from HEAD, or `null` if untagged. */
   readonly nearestTag: NearestTag | null;
-  /** Explicit tag (`vX.Y.Z` or `vX.Y.Z-pre`) from a tag push or manual workflow input. */
+  /** Explicit tag (`vYYYY.M.BUILD`) from a tag push or manual workflow input. */
   readonly explicitTag?: string | undefined;
   /** When `false` (non-release CI builds), appends `-dev` unless HEAD is directly tagged. */
   readonly release: boolean;
 }
-
-/** Parses a strict SemVer / unpadded CalVer version string, or returns `undefined` if invalid. */
-export const parseVersion = (value: string): ParsedVersion | undefined => {
-  const match = SEMVER_CORE.exec(value);
-  if (match === null) return undefined;
-  return {
-    major: Number(match[1]),
-    minor: Number(match[2]),
-    patch: Number(match[3]),
-    prerelease: match[4],
-    raw: value,
-  };
-};
-
-/** Parses a `v`-prefixed version tag (e.g. `v0.1.0`, `v2026.12.0`, `v1.0.0-rc.1`). */
-export const parseVersionTag = (tag: string): ParsedVersion | undefined =>
-  tag.startsWith("v") ? parseVersion(tag.slice(1)) : undefined;
 
 /** Parses `git describe --tags --match 'v[0-9]*' --long` output. */
 export const parseGitDescribe = (output: string): NearestTag | undefined => {
@@ -62,57 +49,25 @@ export const parseGitDescribe = (output: string): NearestTag | undefined => {
   return { tag: match[1] ?? "", distance: Number(match[2]) };
 };
 
-/**
- * Computes the version for a build or release from a fixed commit timestamp and nearest tag:
- * - An explicit tag (`vX.Y.Z` or `vX.Y.Z-pre`) is validated and used verbatim (SemVer or CalVer).
- * - Otherwise, calculates `YYYY.M.BUILD` in UTC from `committedAtSeconds`:
- *   - On a tagged commit (`distance === 0`), returns that tag's version verbatim.
- *   - With no prior tag, returns `${year}.${month}.0`.
- *   - If `committedAtSeconds` is in the same or earlier month than the nearest tag, bumps the
- *     micro build (`${tagYear}.${tagMonth}.${tagBuild + 1}`), or graduates a prerelease tag of
- *     that month to `${tagYear}.${tagMonth}.${tagBuild}`.
- *   - Otherwise (a newer month, or moving from an earlier SemVer tag like `v0.1.0`), starts
- *     `${year}.${month}.0`.
- * - Non-release builds (`release: false`) append `-dev` unless HEAD is directly tagged.
- */
+/** Keep a tagged commit exact. Advance the build even if the commit clock went backwards. */
 export const computeReleaseVersion = (input: VersionInput): string => {
-  if (input.explicitTag !== undefined && input.explicitTag !== "") {
-    const parsed = parseVersionTag(input.explicitTag);
-    if (parsed === undefined) {
-      throw new Error(
-        `Tag "${input.explicitTag}" is not a valid vMAJOR.MINOR.PATCH[-prerelease] SemVer/CalVer tag (no leading zeros).`,
-      );
-    }
-    return parsed.raw;
-  }
+  if (input.explicitTag !== undefined && input.explicitTag !== "")
+    return releaseTag(input.explicitTag).version;
 
-  // oxlint-disable-next-line effecttsgo/global-date -- PrintVersion runs in CI before pnpm install, with no Effect/npm dependencies.
+  // oxlint-disable-next-line effecttsgo/global-date -- PrintVersion runs before pnpm install.
   const date = new Date(input.committedAtSeconds * 1000);
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth() + 1;
-
-  let next: string;
-  if (input.nearestTag === null) {
-    next = `${year}.${month}.0`;
-  } else {
-    const parsed = parseVersionTag(input.nearestTag.tag);
-    if (parsed === undefined) {
-      throw new Error(
-        `Nearest tag "${input.nearestTag.tag}" is not a valid vMAJOR.MINOR.PATCH[-prerelease] tag.`,
-      );
-    }
-    if (input.nearestTag.distance === 0) {
-      return parsed.raw;
-    }
-    const sameOrEarlierMonth = year * 12 + month <= parsed.major * 12 + parsed.minor;
-    if (sameOrEarlierMonth) {
-      const nextPatch = parsed.prerelease !== undefined ? parsed.patch : parsed.patch + 1;
-      next = `${parsed.major}.${parsed.minor}.${nextPatch}`;
-    } else {
-      next = `${year}.${month}.0`;
+  let next = `${year}.${month}.0`;
+  if (input.nearestTag !== null) {
+    const last = releaseTag(input.nearestTag.tag);
+    if (input.nearestTag.distance === 0) return last.version;
+    if (year * 12 + month <= last.year * 12 + last.month) {
+      next = `${last.year}.${last.month}.${last.build + 1}`;
     }
   }
-
+  if (parseVersion(next) === undefined)
+    throw new Error(`Cannot generate a release version: ${next}`);
   return input.release ? next : `${next}-dev`;
 };
 
@@ -138,7 +93,10 @@ export const readGitVersion = (options: {
   let committedAtSeconds = options.timestampSeconds;
   if (committedAtSeconds === undefined) {
     const shown = runGit(["show", "--no-patch", "--format=%ct", "HEAD"], options.cwd);
-    if (shown.status !== 0) return options.release ? "0.0.0" : "0.0.0-dev";
+    if (shown.status !== 0) {
+      if (options.release) throw new Error("Cannot calculate a release without a Git commit.");
+      return "0.0.0-dev";
+    }
     committedAtSeconds = Number(shown.stdout.trim());
     if (!Number.isFinite(committedAtSeconds)) {
       throw new Error(`Could not parse git HEAD timestamp: "${shown.stdout.trim()}"`);

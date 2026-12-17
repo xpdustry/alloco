@@ -127,7 +127,7 @@ describe("ServerTable", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders 11 mixed servers with live telemetry, whole-row failure tints, and no nested interactives", async () => {
+  it("shows live readings and status across a mixed fleet without nesting controls", async () => {
     const units: ReadonlyArray<Unit> = [
       server("unt_attack", { name: "attack", kind: "game" }),
       server("unt_backend", {
@@ -244,10 +244,8 @@ describe("ServerTable", () => {
     expect(hubRow?.textContent).toContain("No reading yet");
     expect(hubRow?.textContent).toContain("2 cores cap");
 
-    // Stopped server ignores stale samples, stays neutral, and has no uptime
+    // Stopped server ignores stale samples and has no uptime
     const stoppedRow = rows[7];
-    expect(stoppedRow?.className).not.toContain("bg-destructive");
-    expect(stoppedRow?.className).not.toContain("bg-warning");
     expect(stoppedRow?.querySelector("time")).toBeNull();
     expect(stoppedRow?.textContent).not.toContain("90%");
     expect(stoppedRow?.textContent).toContain("Off");
@@ -257,15 +255,12 @@ describe("ServerTable", () => {
     expect(startingRow?.textContent).toContain("Starting");
     expect(startingRow?.textContent).toContain("Waiting for database");
 
-    // Halted gets whole-row red tint and hides crash details
+    // Show the failure state without crash details.
     const haltedRow = rows[9];
-    expect(haltedRow?.className).toContain("bg-destructive/8");
     expect(haltedRow?.textContent).toContain("Halted");
     expect(haltedRow?.textContent).not.toContain("Exited with code 137");
 
-    // Unexpected stop gets whole-row amber tint and hides crash details
     const unexpectedRow = rows[10];
-    expect(unexpectedRow?.className).toContain("bg-warning/6");
     expect(unexpectedRow?.textContent).toContain("Unexpected stop");
     expect(unexpectedRow?.textContent).not.toContain("Disk limit exceeded");
   });

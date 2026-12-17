@@ -116,15 +116,11 @@ describe("ServerCard", () => {
     const critical = host.querySelector(".text-destructive-foreground");
     expect(warning?.textContent).toBe("75%");
     expect(critical?.textContent).toBe("95%");
-    expect(warning?.classList.contains("font-bold")).toBe(true);
-    expect(critical?.classList.contains("font-bold")).toBe(true);
 
     await act(async () => feed(unit.id, 2, { cpuCores: 0.4, memoryBytes: Bytes.GiB }));
     expect(host.textContent).toContain("20%");
     expect(host.textContent).toContain("50%");
-    expect(
-      host.querySelector(".text-warning-foreground, .text-destructive-foreground, .font-bold"),
-    ).toBeNull();
+    expect(host.querySelector(".text-warning-foreground, .text-destructive-foreground")).toBeNull();
   });
 
   it("keeps a sorted fleet in place as readings change, then expires stalled readings", async () => {

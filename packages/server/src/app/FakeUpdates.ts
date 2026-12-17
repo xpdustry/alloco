@@ -1,10 +1,9 @@
 /**
- * One-click updates on the fake node (`pnpm serve:fake`): a release feed answering a release one
- * patch ahead, the node's own Docker holding the running node container, and an updater container
+ * One-click updates on the fake node (`pnpm serve:fake`): a feed with a future release,
+ * the node's own Docker holding the running node container, and an updater container
  * that records `running`, then `done` (or a restart `rolled_back`) a few seconds later, so the panel's Updates card can be
  * driven end to end without Docker or the network.
  */
-import { VERSION } from "@alloco/contract";
 import * as Clock from "effect/Clock";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -32,14 +31,8 @@ const RELEASE_DIGEST = `sha256:${"3".repeat(64)}`;
 /** A restart onto a gateway with less memory than this rolls back, as Caddy would not start. */
 const FAILING_BELOW_MIB = 256;
 
-/** The running version's next patch, so the fake release is always newer. */
-const nextPatch = (version: string) => {
-  const [major = "0", minor = "0", patch = "0"] = version.split(/[.+-]/u);
-  return `${major}.${minor}.${Number(patch) + 1}`;
-};
-
 const RELEASE: Manifest.Manifest = {
-  version: nextPatch(VERSION),
+  version: TestSystem.RELEASE.version,
   images: {
     alloco: `ghcr.io/xpdustry/alloco@${RELEASE_DIGEST}`,
     gateway: null,

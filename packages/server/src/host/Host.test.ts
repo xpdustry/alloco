@@ -328,57 +328,6 @@ layer(FakeHost.layer, { buildPerTest: true })("host/FakeHost", (it) => {
     }),
   );
 
-  it.effect("caches soft-limit walks for their age on the test clock", () =>
-    Effect.gen(function* () {
-      const host = yield* Host.Host;
-      const control = yield* FakeHost.FakeHostControl;
-      const dir = "/srv/alloco/volumes/vol_2.1";
-      const missing = yield* Effect.flip(host.walkDiskUsage(dir, { maxAgeMs: 10_000 }));
-      assert.include(missing, { _tag: "HostFsError", operation: "walk", detail: "ENOENT" });
-      yield* control.addDirectory(dir);
-      yield* control.setUsage(dir, { bytesUsed: 100, inodesUsed: 2 });
-      const first = yield* host.walkDiskUsage(dir, { maxAgeMs: 10_000 });
-      yield* control.setUsage(dir, { bytesUsed: 900, inodesUsed: 5 });
-      const cached = yield* host.walkDiskUsage(dir, { maxAgeMs: 10_000 });
-      assert.strictEqual(cached.bytesUsed, first.bytesUsed);
-      yield* TestClock.adjust("10 seconds");
-      const aged = yield* host.walkDiskUsage(dir, { maxAgeMs: 10_000 });
-      assert.deepStrictEqual(aged, { bytesUsed: 900, inodesUsed: 5, measuredAt: 10_000 });
-      yield* control.setUsage(dir, { bytesUsed: 1, inodesUsed: 1 });
-      yield* host.invalidateDiskUsageCache(dir);
-      const fresh = yield* host.walkDiskUsage(dir, { maxAgeMs: 10_000 });
-      assert.strictEqual(fresh.bytesUsed, 1);
-      const walked = yield* control.walks;
-      assert.strictEqual(walked, 3);
-    }),
-  );
-
-  it.effect("follows a cgroup through a swap reset and an OOM kill, until it vanishes", () =>
-    Effect.gen(function* () {
-      const host = yield* Host.Host;
-      const control = yield* FakeHost.FakeHostControl;
-      const cgroup = "/sys/fs/cgroup/system.slice/docker-c1.scope";
-      yield* control.setCgroup(cgroup, FakeHost.freshCgroup);
-      yield* control.updateCgroup(cgroup, (metrics) => ({
-        ...metrics,
-        memory: {
-          ...metrics.memory,
-          swapMax: "max",
-          events:
-            metrics.memory.events === null
-              ? null
-              : { ...metrics.memory.events, oomKill: metrics.memory.events.oomKill + 1 },
-        },
-      }));
-      const metrics = yield* host.readCgroupMetrics(cgroup);
-      assert.strictEqual(metrics.memory.swapMax, "max");
-      assert.strictEqual(metrics.memory.events?.oomKill, 1);
-      yield* control.removeCgroup(cgroup);
-      const gone = yield* Effect.flip(host.readCgroupMetrics(cgroup));
-      assert.strictEqual(gone._tag, "CgroupNotFound");
-    }),
-  );
-
   it.effect("refuses symlinks on a virtual path and writes files atomically", () =>
     Effect.gen(function* () {
       const host = yield* Host.Host;

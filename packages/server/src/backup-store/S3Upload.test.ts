@@ -462,9 +462,12 @@ describe("S3Store uploads", () => {
       );
       const stub = yield* stubServerWith(tamper);
       const backups = yield* BackupStore;
-      const waiting = Stream.concat(Stream.succeed(new Uint8Array(1)), Stream.never);
-      // The upload yields at each of its steps, so some interruption lands between any two.
-      for (let steps = 0; steps < 600; steps += 1) {
+      const interruptAt = Effect.fnUntraced(function* (steps: number) {
+        const buffered = yield* Deferred.make<void>();
+        const waiting = Stream.concat(
+          Stream.succeed(new Uint8Array(1)),
+          Stream.fromEffect(Effect.andThen(Deferred.succeed(buffered, undefined), Effect.never)),
+        );
         const upload = yield* Effect.forkChild(
           backups
             .put(s3(stub), KEY, waiting)
@@ -472,7 +475,15 @@ describe("S3Store uploads", () => {
         );
         for (let step = 0; step < steps; step += 1) yield* Effect.yieldNow;
         yield* Fiber.interrupt(upload);
+        return yield* Deferred.isDone(buffered);
+      });
+      // Interrupt a fresh upload at each yield. Once it asks for the second chunk,
+      // it holds the slot and waits forever, so all later interruptions are identical.
+      let buffered = false;
+      for (let steps = 0; steps < 600 && !buffered; steps += 1) {
+        buffered = yield* interruptAt(steps);
       }
+      assert.isTrue(buffered, "the interruption sweep reached a held slot");
       const after = yield* backups
         .put(s3(stub), KEY, bodyOf(PARTS_IN_FLIGHT).stream)
         .pipe(Effect.timeoutOption("10 seconds"));

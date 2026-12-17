@@ -1,4 +1,4 @@
-# Synced with .gitignore (keep in order; verified by Dockerfiles.test.ts).
+# Follows .gitignore, in the same order: keep both up to date.
 **/node_modules
 **/dist
 /result
