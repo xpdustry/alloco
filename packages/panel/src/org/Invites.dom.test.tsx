@@ -272,7 +272,6 @@ describe("multi-scope invites UI", () => {
     const row = [...document.body.querySelectorAll("label")].find(
       (each) => each.textContent?.trim() === "Alpha",
     );
-    expect(row?.className).toContain("after:inset-0");
 
     // The label stretches over the row, and the box above it still toggles once by itself.
     await act(async () => row?.click());

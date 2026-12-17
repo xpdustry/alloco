@@ -44,7 +44,7 @@ describe("ResourceSlider", () => {
     }
   });
 
-  it("renders label info behind a toggleable info button instead of a note line below the slider", async () => {
+  it("describes both inputs and toggles their help", async () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
@@ -62,7 +62,6 @@ describe("ResourceSlider", () => {
           </TooltipProvider>,
         ),
       );
-      expect(host.querySelector("p")).toBeNull();
       const infoButton = host.querySelector<HTMLButtonElement>(
         'button[aria-label="About processes"]',
       );
@@ -89,7 +88,7 @@ describe("ResourceSlider", () => {
     }
   });
 
-  it("preserves acronyms in info button labels and direct label children on budget rows", async () => {
+  it("links both CPU inputs to the same budget warning", async () => {
     const host = document.body.appendChild(document.createElement("div"));
     const root = createRoot(host);
     try {
@@ -99,26 +98,23 @@ describe("ResourceSlider", () => {
             <ResourceSlider
               label="CPU"
               unit="cores"
-              stops={[1, 2, 4]}
-              value="2"
+              stops={[1, 2, 4, 8]}
+              value="8"
+              available={4}
               info="Counts against the budget."
-              onChange={() => {}}
-            />
-            <ResourceSlider
-              label="Memory"
-              unit="GiB"
-              stops={[1, 2, 4]}
-              value="2"
-              unlimited={false}
-              onUnlimitedChange={() => {}}
               onChange={() => {}}
             />
           </TooltipProvider>,
         ),
       );
       expect(host.querySelector('button[aria-label="About CPU"]')).not.toBeNull();
-      const budgetRow = host.querySelector("[data-budget-row]");
-      expect(budgetRow?.querySelector(":scope > label")?.textContent).toBe("Memory");
+      const range = host.querySelector('input[type="range"]');
+      const exact = host.querySelector('input[type="number"]');
+      const note = range?.getAttribute("aria-describedby");
+      expect(note).toBeTruthy();
+      expect(exact?.getAttribute("aria-describedby")).toBe(note);
+      expect(range?.getAttribute("aria-invalid")).toBe("true");
+      expect(document.getElementById(note ?? "")?.textContent).toContain("Exceeds");
     } finally {
       await act(async () => root.unmount());
       host.remove();

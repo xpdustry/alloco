@@ -28,6 +28,7 @@ it("keeps the previous amount per resource without sending it as an active limit
     });
   try {
     await act(async () => render());
+    const cpu = host.querySelector('input[type="range"]');
     expect(fields()[2]?.placeholder).toBe("∞");
     await toggle(0);
     await toggle(1);
@@ -36,10 +37,12 @@ it("keeps the previous amount per resource without sending it as an active limit
       ["6", true],
       ["", true],
     ]);
+    expect(cpu?.getAttribute("aria-valuetext")).toBe("Unlimited");
     expect(budgetOf(draft)).toEqual({ cpuMillis: null, memoryMiB: null, diskMiB: null });
     await toggle(0);
     await toggle(1);
     await toggle(2);
+    expect(cpu?.getAttribute("aria-valuetext")).toBe("3.25 cores");
     expect(budgetOf(draft)).toEqual({ cpuMillis: 3250, memoryMiB: 6144, diskMiB: 102400 });
   } finally {
     await act(async () => root.unmount());

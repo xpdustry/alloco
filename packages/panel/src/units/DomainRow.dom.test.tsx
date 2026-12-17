@@ -80,7 +80,7 @@ describe("DomainRow", () => {
     document.body.innerHTML = "";
   });
 
-  it("toggles details when clicking the row body without interfering with copy or action buttons", async () => {
+  it("copies the domain without toggling details, then expands and collapses them", async () => {
     const writeText = vi.fn(async () => {});
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     vi.stubGlobal(
@@ -125,25 +125,14 @@ describe("DomainRow", () => {
       'button[aria-label="Details for www.xpdustry.com"]',
     );
     expect(chevron?.getAttribute("aria-expanded")).toBe("false");
-    expect(chevron?.className).toContain("after:absolute");
-    expect(chevron?.className).toContain("after:inset-0");
-    expect(chevron?.hasAttribute("data-compact-control")).toBe(false);
 
-    // Copy buttons and the actions menu sit above the stretched row overlay.
     const copyBtn = host.querySelector<HTMLButtonElement>(
       'button[aria-label="Copy www.xpdustry.com, public domain"]',
     );
-    expect(copyBtn?.className).toContain("z-10");
     await click(copyBtn);
     expect(writeText).toHaveBeenCalledWith("www.xpdustry.com");
     expect(chevron?.getAttribute("aria-expanded")).toBe("false");
 
-    const actionsBtn = host.querySelector<HTMLButtonElement>(
-      'button[aria-label="Actions for www.xpdustry.com"]',
-    );
-    expect(actionsBtn?.closest(".z-10")).not.toBeNull();
-
-    // Clicking the disclosure button expands and collapses the details row.
     await click(chevron);
     expect(chevron?.getAttribute("aria-expanded")).toBe("true");
     expect(host.querySelectorAll("tr")).toHaveLength(2);

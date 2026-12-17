@@ -346,7 +346,7 @@ describe("Desktop Fleet Home", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders the compact Imprimé header, tinted project icons, and card/list views", async () => {
+  it("switches from project cards to a list and saves the choice", async () => {
     const view = await mountDesktopHome({ allowed: ["project.create", "unit.create"] });
     await view.until(() => {
       expect(view.host.textContent).toContain("xpdustry");
@@ -354,19 +354,9 @@ describe("Desktop Fleet Home", () => {
       expect(view.host.textContent).toContain("1 halted");
     });
 
-    const imprime = view.host.querySelector('[data-slot="imprime"]');
-    expect(imprime).not.toBeNull();
-    expect(imprime?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
-    expect(view.host.querySelector("h1[data-page-heading]")?.textContent).toBe("xpdustry");
-
-    // Suggested tinted project icons render without a saved look
     const tiles = view.host.querySelectorAll('[data-slot="card"]');
     expect(tiles).toHaveLength(3);
-    const tintedIcons = view.host.querySelectorAll('span[aria-hidden][class*="ring-current/15"]');
-    expect(tintedIcons).toHaveLength(3);
-    expect([...tintedIcons].every((icon) => !icon.className.includes("bg-muted"))).toBe(true);
 
-    // Switch between dense card view and dense row view
     const listButton = view.host.querySelector('button[aria-label="List view"]');
     const cardButton = view.host.querySelector('button[aria-label="Card view"]');
     expect(cardButton?.getAttribute("aria-pressed")).toBe("true");

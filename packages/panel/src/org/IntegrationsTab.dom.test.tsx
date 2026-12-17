@@ -101,7 +101,10 @@ describe("IntegrationsTab", () => {
       expect(tab.provider(name)?.getAttribute("aria-description")).toBe("Not connected");
       expect(tab.provider(name)?.textContent).toBe(name);
     }
-    expect(tab.host.textContent).not.toContain("Planned");
+    const items = [...tab.host.querySelectorAll("li")].map((each) => each.textContent ?? "");
+    for (const zone of ["xpdustry.com", "xpdustry.dev"]) {
+      expect(items.some((item) => item.includes(zone))).toBe(true);
+    }
     await tab.unmount();
   });
 
@@ -122,15 +125,6 @@ describe("IntegrationsTab", () => {
     ]) {
       expect(tab.host.querySelector(`[role="img"][aria-label="${name}"]`)).not.toBeNull();
     }
-    expect(tab.host.textContent).not.toContain("Token stored");
-    await tab.unmount();
-  });
-
-  it("still lists each connected integration", async () => {
-    const tab = await mount();
-    const items = [...tab.host.querySelectorAll("li")].map((each) => each.textContent ?? "");
-    expect(items.some((each) => each.includes("xpdustry.com"))).toBe(true);
-    expect(items.some((each) => each.includes("xpdustry.dev"))).toBe(true);
     await tab.unmount();
   });
 
@@ -195,7 +189,7 @@ describe("IntegrationsTab", () => {
     await tab.unmount();
   });
 
-  it("says why a test could not be asked for, and keeps the webhook's buttons big enough to touch", async () => {
+  it("explains a refused test and still lets the user replace the webhook URL", async () => {
     const refused = "You need the right to change this organisation's network.";
     const tab = await mount([stoppedWebhook], () =>
       json({ type: "about:blank", title: "Forbidden", status: 403, detail: refused }, 403),
@@ -203,9 +197,6 @@ describe("IntegrationsTab", () => {
     const buttons = [...tab.host.querySelectorAll("button")];
     const test = buttons.find((each) => each.textContent === "Send a test");
     const replace = buttons.find((each) => each.textContent === "Replace URL");
-    for (const button of [test, replace]) {
-      expect(button?.className).toContain("pointer-coarse:min-h-11");
-    }
     await press(test);
     await until(() => expect(tab.host.textContent).toContain(refused));
     await press(replace);

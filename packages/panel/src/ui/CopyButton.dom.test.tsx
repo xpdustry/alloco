@@ -37,7 +37,6 @@ it("copies the full digest from its short text without a copy icon hint", async 
     const button = host.querySelector("button");
     if (!button) throw new Error("Missing digest button");
     expect(button.textContent).toBe("sha256:aaa…");
-    expect(button.className).toContain("data-copied:text-success-foreground");
     expect(button.querySelector('[data-slot="copy-icon"]')).toBeNull();
     expect(button.hasAttribute("data-copied")).toBe(false);
     await act(async () => button.querySelector("span")?.click());

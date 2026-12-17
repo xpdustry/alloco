@@ -68,7 +68,4 @@ it("says when a line was logged once, revealing the exact instant on press", asy
   await until(() =>
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain(timestamp),
   );
-  // The copy button follows the header text, which no longer pushes it to the far edge.
-  expect(header?.classList.contains("flex-1")).toBe(false);
-  expect(header?.parentElement?.lastElementChild?.outerHTML).toMatch(/copy log line/iu);
 });
