@@ -895,9 +895,11 @@ export const runRestoreCase = async (work: string, seed: number, data: Buffer) =
   let flushing = 0;
   const syncfs = (fd: number) => {
     const began = performance.now();
-    const errno = RESTORE_TOOLS.syncfs(fd);
-    flushing += performance.now() - began;
-    return errno;
+    try {
+      return RESTORE_TOOLS.syncfs(fd);
+    } finally {
+      flushing += performance.now() - began;
+    }
   };
   const started = performance.now();
   let fields: Readonly<Record<string, unknown>>;

@@ -10,7 +10,7 @@ import {
   labImageTag,
   UPSTREAM_IMAGES,
 } from "../../packages/server/src/app/docker-labs/CheckoutImages.ts";
-import { startsGateway } from "../../packages/server/src/app/docker-labs/DindPlan.ts";
+import { requiresGateway } from "../../packages/server/src/app/docker-labs/DindPlan.ts";
 import { filtersFor } from "./run-selected.mjs";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
@@ -25,8 +25,8 @@ async function build({ name, dockerfile }) {
 }
 
 // The DinD harness prepares everything else these labs need.
-const nested = files.every(startsGateway);
-const gateway = files.some(startsGateway);
+const nested = files.every(requiresGateway);
+const gateway = files.some(requiresGateway);
 const output = (line) => NodeFS.appendFileSync(NodeProcess.env.GITHUB_OUTPUT, line + "\n");
 output(`version=${VERSION}`);
 output(`gateway=${gateway}`);

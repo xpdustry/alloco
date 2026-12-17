@@ -6,6 +6,10 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeTest from "node:test";
 
+import {
+  canShareEngine,
+  requiresGateway,
+} from "../../packages/server/src/app/docker-labs/DindPlan.ts";
 import { incremental, matrices, plan } from "./plan-ci.mjs";
 import { planRecipeShards, RECIPE_SUFFIX, recipeShards } from "./recipes.mjs";
 import { dindShards, labArgs, labShards } from "./run-selected.mjs";
@@ -241,7 +245,7 @@ await NodeTest.test("invalid shard names and filters fail before starting a test
 await NodeTest.test("hosted shards cover every lab once and keep exclusive files serial", () => {
   const shards = labShards();
   NodeAssert.equal(shards.length, 5);
-  // Hosted runners can hold 443 themselves, so every lab with a gateway runs in DinD.
+  // Hosted runners can hold 443 themselves, so every lab that needs a gateway runs in DinD.
   NodeAssert.deepEqual(
     shards
       .slice(-2)
@@ -250,6 +254,12 @@ await NodeTest.test("hosted shards cover every lab once and keep exclusive files
   );
   const labs = Array.from(NodeFS.globSync("packages/server/src/**/*.docker.test.ts"));
   NodeAssert.deepEqual(shards.flat().sort(), labs.sort());
+  const unclassified = labs.filter((file) => !canShareEngine(file) && !requiresGateway(file));
+  NodeAssert.deepEqual(
+    unclassified.map((file) => NodePath.basename(file, ".docker.test.ts")).sort(),
+    ["Exec", "Wake"],
+    "Add a new lab to SHARED or GATEWAYS in DindPlan.ts, or here if it needs its own engine but no gateway",
+  );
   for (const files of shards.slice(0, 2)) {
     NodeAssert.deepEqual(labArgs(files), ["--fileParallelism", "--maxWorkers=4", ...files]);
   }

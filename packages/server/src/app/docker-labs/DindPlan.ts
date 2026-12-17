@@ -208,7 +208,7 @@ export const pack = (
 };
 
 /**
- * Lab files safe to run concurrently in one Docker daemon: none binds host ports 80/443 or
+ * Lab files safe to run concurrently in one Docker daemon: none needs host ports 80/443 or
  * restarts dockerd, their fixed ports are disjoint (Updater 4186/4187, Network 18080,
  * BackupS3 3900, BuildDisks 8443), and each Vitest worker gets its own subnet pool (`Lab.live`).
  * Unlisted files default to an exclusive engine.
@@ -237,13 +237,13 @@ const SHARED = new Set([
 export const canShareEngine = (file: string) => SHARED.has(nameOf(file));
 
 /**
- * Lab files that start a gateway, which binds 80 and 443 on its engine's host network. CI runs
- * them in DinD: some hosted runners already listen on 127.0.0.2:443, which refuses Caddy's `:443`
+ * Lab files that need a gateway serving on 80 and 443 of its engine's host network. Other labs may
+ * start one too, but pass without those ports. CI runs these in DinD: some hosted runners already listen on 127.0.0.2:443, which refuses Caddy's `:443`
  * (https://github.com/actions/runner-images/issues/15496).
  */
 const GATEWAYS = new Set(["Gateway", "GatewayFence", "Hardening", "InstallDrill"]);
 
-export const startsGateway = (file: string) => GATEWAYS.has(nameOf(file));
+export const requiresGateway = (file: string) => GATEWAYS.has(nameOf(file));
 
 const EXCLUSIVE_ENGINES = 2;
 
