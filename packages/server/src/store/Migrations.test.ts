@@ -965,6 +965,115 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
     }),
   );
 
+  it.effect("dates each token's last use by the latest thing it was asked to do", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 26);
+      const id = (kind: string, index: number) => `${kind}_${String(index).padStart(26, "0")}`;
+      const op = id("op", 1);
+      /** A token, when it was revoked and expired, what is filed under it, and its last use. */
+      const tokens: ReadonlyArray<{
+        readonly name: string;
+        readonly ends?: readonly [revoked: number | null, expired: number | null];
+        readonly history?: ReadonlyArray<
+          readonly [at: number, verb: string, operation?: string | null, detail?: string]
+        >;
+        readonly operationAt?: number;
+        readonly lastUsed: number | null;
+      }> = [
+        {
+          name: "history",
+          history: [
+            [20, "unit.exec"],
+            [10, "unit.exec"],
+          ],
+          operationAt: 15,
+          lastUsed: 20,
+        },
+        { name: "operation", history: [[10, "unit.exec"]], operationAt: 30, lastUsed: 30 },
+        { name: "unused", lastUsed: null },
+        {
+          name: "what an operation filed later",
+          history: [
+            [10, "unit.update", op],
+            [50, "unit.stop", op],
+          ],
+          lastUsed: 10,
+        },
+        {
+          name: "recovered another's operation",
+          history: [
+            [10, "unit.exec"],
+            [60, "operation.recovered", op],
+          ],
+          lastUsed: 60,
+        },
+        {
+          name: "shares a slow delete ended",
+          history: [
+            [10, "unit.delete", op],
+            [50, "access.share.revoked", null, '{"because":"server_deleted"}'],
+          ],
+          lastUsed: 10,
+        },
+        {
+          name: "revoked itself",
+          ends: [20, null],
+          history: [
+            [20, "access.token.revoked"],
+            [30, "unit.exec"],
+          ],
+          lastUsed: 20,
+        },
+        {
+          name: "expired",
+          ends: [null, 20],
+          history: [
+            [10, "unit.exec"],
+            [30, "unit.exec"],
+          ],
+          lastUsed: 10,
+        },
+      ];
+      withFile(file, (db) => {
+        db.exec(
+          `INSERT INTO person (id, username, password_hash, created_at, updated_at)
+           VALUES ('${id("per", 1)}', 'ada', 'x', 1, 1)`,
+        );
+        const token = db.prepare(
+          `INSERT INTO token (id, person_id, name, secret_hash, created_at, revoked_at, expires_at)
+           VALUES (?, '${id("per", 1)}', ?, ?, 1, ?, ?)`,
+        );
+        const entry = db.prepare(
+          `INSERT INTO history_entry (id, at, actor, verb, operation_id, detail_json)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        const operation = db.prepare(
+          `INSERT INTO operation (id, kind, actor, state, scope, created_at, finished_at)
+           VALUES (?, 'x', ?, 'done', 'node', ?, 99)`,
+        );
+        let entries = 0;
+        entry.run(id("aud", ++entries), 90, `person:${id("per", 1)}`, "unit.exec", null, "{}");
+        for (const [index, { name, ends, history, operationAt }] of tokens.entries()) {
+          const actor = `token:${id("tok", index + 1)}`;
+          token.run(id("tok", index + 1), name, name, ends?.[0] ?? null, ends?.[1] ?? null);
+          for (const [at, verb, under, detail] of history ?? []) {
+            entry.run(id("aud", ++entries), at, actor, verb, under ?? null, detail ?? "{}");
+          }
+          if (operationAt !== undefined) operation.run(id("op", index + 10), actor, operationAt);
+        }
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      assert.deepStrictEqual(
+        rowsOf(file, "SELECT name, last_used_at FROM token ORDER BY id"),
+        tokens.map(({ name, lastUsed }) => ({ name, last_used_at: lastUsed })),
+      );
+    }),
+  );
+
   it.effect("makes every managed file and key a template that still writes what it did", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;
