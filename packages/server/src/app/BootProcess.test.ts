@@ -85,7 +85,7 @@ const recordAt = (stage: UpdateRecord.Stage) =>
 
 /**
  * A Docker that holds nothing and refuses all but being listed. Without one, boot looks for IDs in
- * it for five seconds before it goes on, which only the first row is about.
+ * it for five seconds before it goes on, which only one row is about.
  */
 const emptyDocker = Effect.fn("emptyDocker")(function* (socketPath: string) {
   const answers: Readonly<Record<string, string>> = {
@@ -259,42 +259,9 @@ const runScript = (script: string, args: ReadonlyArray<string>) =>
     },
   );
 
-// One boot at a time: concurrent cold boots compile the same chunks side by side, and on a loaded
+// One cold boot at a time: concurrent ones compile the same chunks side by side, and on a loaded
 // machine each then waits on all the others; in turn, the first warms the cache for the rest.
 describe("the bundled node, run as the image runs it", () => {
-  it.live(
-    "serves without Docker, alive but not ready, its first-run code private, and stops on SIGTERM",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const node = yield* boot(undefined, {}, undefined, "none");
-        assert.isTrue(node.up, node.output());
-        // Found from a bundle chunk, as from `src/app/`.
-        yield* node.says('"recipe.builtin.seeded"');
-        const live = yield* node.get("/v1/healthz");
-        assert.strictEqual(live.status, 200);
-        const ready = yield* node.get("/v1/readyz");
-        assert.strictEqual(ready.status, 503, "liveness is not readiness");
-        const body = yield* ready.json;
-        const { checks } = yield* decodeChecks(body);
-        assert.deepStrictEqual(
-          checks.map((check) => [check.name, check.ready]),
-          [
-            ["store", true],
-            ["engine", false],
-            ["gateway", true],
-          ],
-        );
-        const codeFile = `${node.dataDir}/bootstrap.code`;
-        const info = yield* fs.stat(codeFile);
-        assert.strictEqual(info.mode & 0o777, 0o600);
-        const code = yield* fs.readFileString(codeFile);
-        assert.notInclude(node.output(), code.trim(), "the code never enters a log");
-        const stopped = yield* node.stop;
-        assert.strictEqual(stopped, STOPPED, node.output());
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
-
   it.live("refuses to boot while an update rolls back, and says why on its last line", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -358,57 +325,94 @@ describe("the bundled node, run as the image runs it", () => {
       }).pipe(Effect.scoped, Effect.provide(platform)),
   );
 
-  it.live(
-    "imports OTLP settings with sealed headers on the first boot, exports with them, and ignores the env after",
-    () =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const collector = yield* failingCollector;
-        const secret = "s3cr3t-bearer-value";
-        const env = {
-          ALLOCO_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}/collector`,
-          ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${secret}`,
-          ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
-        };
-        const first = yield* boot(undefined, env);
-        assert.isTrue(first.up, first.output());
-        yield* first.says('"node.settings.imported"');
-        const firstStopped = yield* first.stop;
-        assert.strictEqual(firstStopped, STOPPED, first.output());
-        // Stopping flushes what was batched: the collector refused it.
-        assert.isAbove(collector.seen.length, 0, first.output());
-        for (const { url, authorization } of collector.seen) {
-          assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
-          assert.strictEqual(authorization, `Bearer ${secret}`);
-        }
-        // The env says otherwise now; the second boot still sends the headers it sealed.
-        const changed = "changed-env-bearer";
-        const firstBatches = collector.seen.length;
-        const again = yield* boot(
-          undefined,
-          { ...env, ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${changed}` },
-          first.root,
-        );
-        assert.isTrue(again.up, again.output());
-        yield* again.says('"node.settings.env_ignored"');
-        const againStopped = yield* again.stop;
-        assert.strictEqual(againStopped, STOPPED, again.output());
-        const secondBatches = collector.seen.slice(firstBatches);
-        assert.isAbove(secondBatches.length, 0, again.output());
-        for (const { url, authorization } of secondBatches) {
-          assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
-          assert.strictEqual(authorization, `Bearer ${secret}`);
-        }
-        const said = again.output();
-        assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
-        assert.notInclude(said, '"node.settings.imported"');
-        const kept = yield* fs.readFileString(`${first.dataDir}/log/alloco.log`);
-        for (const text of [first.output(), said, kept]) {
-          assert.notInclude(text, secret, "the headers never enter a log");
-          assert.notInclude(text, changed, "nor the ones the env says now");
-        }
-      }).pipe(Effect.scoped, Effect.provide(platform)),
-  );
+  // These two mostly wait: for a Docker that is not there, and for a collector to refuse what a stop
+  // flushes. The rows above warmed the cache, and each has its own process, port and directory.
+  describe.concurrent("while it waits", () => {
+    it.live(
+      "serves without Docker, alive but not ready, its first-run code private, and stops on SIGTERM",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const node = yield* boot(undefined, {}, undefined, "none");
+          assert.isTrue(node.up, node.output());
+          // Found from a bundle chunk, as from `src/app/`.
+          yield* node.says('"recipe.builtin.seeded"');
+          const live = yield* node.get("/v1/healthz");
+          assert.strictEqual(live.status, 200);
+          const ready = yield* node.get("/v1/readyz");
+          assert.strictEqual(ready.status, 503, "liveness is not readiness");
+          const body = yield* ready.json;
+          const { checks } = yield* decodeChecks(body);
+          assert.deepStrictEqual(
+            checks.map((check) => [check.name, check.ready]),
+            [
+              ["store", true],
+              ["engine", false],
+              ["gateway", true],
+            ],
+          );
+          const codeFile = `${node.dataDir}/bootstrap.code`;
+          const info = yield* fs.stat(codeFile);
+          assert.strictEqual(info.mode & 0o777, 0o600);
+          const code = yield* fs.readFileString(codeFile);
+          assert.notInclude(node.output(), code.trim(), "the code never enters a log");
+          const stopped = yield* node.stop;
+          assert.strictEqual(stopped, STOPPED, node.output());
+        }).pipe(Effect.scoped, Effect.provide(platform)),
+    );
+
+    it.live(
+      "imports OTLP settings with sealed headers on the first boot, exports with them, and ignores the env after",
+      () =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const collector = yield* failingCollector;
+          const secret = "s3cr3t-bearer-value";
+          const env = {
+            ALLOCO_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}/collector`,
+            ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${secret}`,
+            ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
+          };
+          const first = yield* boot(undefined, env);
+          assert.isTrue(first.up, first.output());
+          yield* first.says('"node.settings.imported"');
+          const firstStopped = yield* first.stop;
+          assert.strictEqual(firstStopped, STOPPED, first.output());
+          // Stopping flushes what was batched: the collector refused it.
+          assert.isAbove(collector.seen.length, 0, first.output());
+          for (const { url, authorization } of collector.seen) {
+            assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
+            assert.strictEqual(authorization, `Bearer ${secret}`);
+          }
+          // The env says otherwise now; the second boot still sends the headers it sealed.
+          const changed = "changed-env-bearer";
+          const firstBatches = collector.seen.length;
+          const again = yield* boot(
+            undefined,
+            { ...env, ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${changed}` },
+            first.root,
+          );
+          assert.isTrue(again.up, again.output());
+          yield* again.says('"node.settings.env_ignored"');
+          const againStopped = yield* again.stop;
+          assert.strictEqual(againStopped, STOPPED, again.output());
+          const secondBatches = collector.seen.slice(firstBatches);
+          assert.isAbove(secondBatches.length, 0, again.output());
+          for (const { url, authorization } of secondBatches) {
+            assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
+            assert.strictEqual(authorization, `Bearer ${secret}`);
+          }
+          const said = again.output();
+          assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
+          assert.notInclude(said, '"node.settings.imported"');
+          const kept = yield* fs.readFileString(`${first.dataDir}/log/alloco.log`);
+          for (const text of [first.output(), said, kept]) {
+            assert.notInclude(text, secret, "the headers never enter a log");
+            assert.notInclude(text, changed, "nor the ones the env says now");
+          }
+        }).pipe(Effect.scoped, Effect.provide(platform)),
+    );
+  });
 
   it.live("skips an OTLP endpoint holding a query, naming it and never what it holds", () =>
     Effect.gen(function* () {
