@@ -14,6 +14,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { resetComposerStore } from "../console/composerState.ts";
 import { api, read, readQuery, type Schemas } from "./client.ts";
 import { ProblemError } from "./problem.ts";
+import { isViewing, READ_ONLY } from "./viewing.ts";
 import { parseJson, typeOf } from "./wire.ts";
 
 type Line = Schemas["ConsoleLine"];
@@ -336,6 +337,10 @@ export class ConsoleConnection {
   };
 
   readonly send = (line: string): boolean => {
+    if (isViewing()) {
+      this.#update({ notice: READ_ONLY });
+      return false;
+    }
     if (this.#socket?.readyState !== WebSocket.OPEN || this.#snapshot.status.kind !== "live")
       return false;
     const frame: ClientFrame = { type: "command", line };

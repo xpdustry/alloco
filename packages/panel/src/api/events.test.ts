@@ -1,7 +1,9 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { ADA, PHINNER } from "../test/fixtures.ts";
 import { watchBuild } from "./build.ts";
+import type { Schemas } from "./client.ts";
 import {
   appendSample,
   applyEvent,
@@ -15,6 +17,8 @@ import {
 } from "./events.ts";
 import { keys } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
+
+type Me = Schemas["Me"];
 
 const deferred = <T>() => {
   let resolve!: (value: T) => void;
@@ -180,6 +184,81 @@ describe("panel SSE cache refresh", () => {
 
     unsubscribe();
     client.clear();
+  });
+
+  const rightsMoved = (client: QueryClient) =>
+    applyEvent(client, "capabilities.invalidated", {
+      id: "1:5",
+      type: "capabilities.invalidated",
+      resourceId: null,
+      scope: "node",
+      at: "2026-11-23T00:00:00.000Z",
+      revision: null,
+      data: {},
+    });
+
+  /** Mounted reads of who the session is, answered by `answer`, and of the recipes. */
+  const mounted = (initial: Me | undefined, answer: () => Promise<Me>) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const reads: Array<string> = [];
+    const stops = [
+      new QueryObserver<Me>(client, {
+        queryKey: keys.me,
+        ...(initial === undefined ? {} : { initialData: initial }),
+        staleTime: Infinity,
+        queryFn: () => {
+          reads.push("me");
+          return answer();
+        },
+      }).subscribe(() => {}),
+      new QueryObserver<string>(client, {
+        queryKey: keys.recipes,
+        initialData: "before",
+        staleTime: Infinity,
+        queryFn: () => {
+          reads.push("recipes");
+          return Promise.resolve("after");
+        },
+      }).subscribe(() => {}),
+    ];
+    const end = () => {
+      for (const stop of stops) stop();
+      client.clear();
+    };
+    return { client, reads, end };
+  };
+
+  it("learns who the session sees the node as before reading the rest again", async () => {
+    const settled = deferred<Me>();
+    const { client, reads, end } = mounted(PHINNER, () => settled.promise);
+    rightsMoved(client);
+    await Promise.resolve();
+    expect(reads).toEqual(["me"]);
+    settled.resolve(PHINNER);
+    await vi.waitFor(() => expect(reads).toEqual(["me", "recipes"]));
+    end();
+  });
+
+  it("reads nothing again for a person the tab no longer shows", async () => {
+    const { client, reads, end } = mounted(PHINNER, () => Promise.resolve(ADA));
+    rightsMoved(client);
+    await vi.waitFor(() => expect(client.getQueryData(keys.me)).toEqual(ADA));
+    // The next change, under the same eyes, is the first to read the recipes.
+    rightsMoved(client);
+    await vi.waitFor(() => expect(reads).toContain("recipes"));
+    expect(reads).toEqual(["me", "me", "recipes"]);
+    end();
+  });
+
+  it("asks anew when the first read of who the session is may predate the change", async () => {
+    const first = deferred<Me>();
+    const answers = [first.promise, Promise.resolve(ADA)];
+    const { client, reads, end } = mounted(undefined, () => answers.shift() ?? first.promise);
+    rightsMoved(client);
+    first.resolve(PHINNER);
+    await vi.waitFor(() => expect(client.getQueryData(keys.me)).toEqual(ADA));
+    expect(reads.filter((read) => read === "me")).toHaveLength(2);
+    end();
   });
 
   it("refetches after a reset from the same build, and reloads once the node runs another", async () => {
@@ -431,6 +510,22 @@ const pageShow = (persisted: boolean) => Object.assign(new Event("pageshow"), { 
 describe("panel SSE page lifecycle", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("asks again who the session sees the node as once a dropped stream is back", () => {
+    const client = new QueryClient();
+    const { host, sources } = fakeHost();
+    client.setQueryData(keys.me, "someone");
+    const stale = () => client.getQueryState(keys.me)?.isInvalidated;
+    const stop = connect(client, "me", undefined, host);
+    sources[0]?.emit("open");
+    expect(stale()).toBe(false);
+    // The browser reconnects by itself: the source never reads as closed.
+    sources[0]?.emit("error");
+    sources[0]?.emit("open");
+    expect(stale()).toBe(true);
+    stop();
+    client.clear();
   });
 
   it("closes the stream on pagehide and reopens it after its cursor on a bfcache restore", () => {

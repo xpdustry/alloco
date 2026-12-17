@@ -65,6 +65,7 @@ import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
+import { ViewingBanner } from "./ViewingBanner.tsx";
 
 const Account = lazy(() =>
   import("../auth/Account.tsx").then((module) => ({ default: module.Account })),
@@ -560,16 +561,19 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);
   const orgs = useQuery(orgsQuery);
-  const last = useLastOrg();
-  // Start from the organisation visited last rather than waiting for the list to confirm it.
+  const lastOrg = useLastOrg();
+  // Start from the organisation visited last rather than waiting for the list to confirm it. It was
+  // visited by the session's own person, so not while they see the node as someone else.
+  const viewing = Boolean(me.viewing);
+  const last = viewing ? null : lastOrg;
   const fallback = orgs.isPending ? last : orgOr(orgs.data?.organisations, last);
   const org = "org" in route ? route.org : fallback;
   const shownOrg = "org" in shown ? shown.org : fallback;
   const visited = "org" in route ? route.org : null;
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- records the organisation being visited in localStorage, outside React, for pages without one in their path.
   useEffect(() => {
-    if (visited !== null) rememberOrg(visited);
-  }, [visited]);
+    if (visited !== null && !viewing) rememberOrg(visited);
+  }, [visited, viewing]);
   const pending = shownPath !== path;
   const shownKey = screenKey(shown);
   const leaving = shownKey !== screenKey(route);
@@ -583,6 +587,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
         <Sidebar me={me} org={org} route={route} />
         <ServerJump org={shownOrg} route={shown} path={shownPath}>
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+            <ViewingBanner />
             <TopBar route={shown} org={shownOrg} pending={pending} />
             <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
               <ScrollArea

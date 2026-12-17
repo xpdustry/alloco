@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, type ReactNode } from "react";
 
-import { meQuery } from "./api/auth.ts";
+import { eyesOf, meQuery, untilViewEnds } from "./api/auth.ts";
 import { whileFailing } from "./api/queryClient.ts";
 import { SignIn } from "./auth/SignIn.tsx";
 import { useRoute, type Route } from "./navigation/router.ts";
@@ -33,7 +33,12 @@ function Doorways() {
  * page offline, and retry with backoff.
  */
 function Gate() {
-  const me = useQuery({ ...meQuery, refetchInterval: whileFailing });
+  const me = useQuery({
+    ...meQuery,
+    refetchInterval: (query) => whileFailing(query) || untilViewEnds(query.state.data),
+    // A view runs out in a hidden tab too.
+    refetchIntervalInBackground: true,
+  });
   if (me.data === undefined && me.isPending) {
     return (
       <main className="grid min-h-svh place-items-center">
@@ -52,7 +57,7 @@ function Gate() {
       </main>
     );
   }
-  return me.data === null ? <Doorways /> : <Shell me={me.data} />;
+  return me.data === null ? <Doorways /> : <Shell key={eyesOf(me.data)} me={me.data} />;
 }
 
 export function App() {

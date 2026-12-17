@@ -14,6 +14,7 @@ import { confirmDeleted, deleting, giveBack } from "./gone.ts";
 import { keys } from "./keys.ts";
 import { ProblemError } from "./problem.ts";
 import type { components, paths } from "./schema.d.ts";
+import { heldBack } from "./viewing.ts";
 import { isObject } from "./wire.ts";
 
 export type Schemas = components["schemas"];
@@ -35,7 +36,7 @@ export const api = createClient<paths>({
   baseUrl:
     typeof globalThis.location === "undefined" ? "http://127.0.0.1" : globalThis.location.origin,
   // Look up globalThis.fetch per call so hook tests can stub individual requests.
-  fetch: (request) => globalThis.fetch(request),
+  fetch: async (request) => heldBack(request) ?? globalThis.fetch(request),
 });
 
 const referenceOf = (response: Response) => response.headers.get("x-request-id");
