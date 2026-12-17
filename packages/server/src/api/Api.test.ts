@@ -1298,9 +1298,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         });
         yield* Effect.gen(function* () {
           const opened = yield* send.get(`/v1/events?scope=org:${org}`, cookie);
-          const live = yield* watch(opened);
+          // The harness pulls the body under its reader's span, where a server pulls it under the request's.
+          const live = yield* watch(opened).pipe(Effect.withSpan("reader", { root: true }));
           const openedFrame = yield* live.next;
           assert.strictEqual(openedFrame, ": open");
+          const reader = spans.find((span) => span.name === "reader");
+          assert.isDefined(reader);
           const before = spans.length;
 
           // Adopting the new project, then a rights change: both recheck standing in the database.
@@ -1312,20 +1315,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           yield* inviteBob(send, cookie, Access.orgScope(org));
           while (!spans.some((span) => span.name === "EventsStream.settle")) yield* live.next;
 
-          const traceOf = (span: Tracer.AnySpan): string =>
-            span._tag === "Span" && Option.isSome(span.parent)
-              ? traceOf(span.parent.value)
-              : span._tag === "Span"
-                ? span.name
-                : "external";
-          const traces = spans
-            .slice(before)
-            .filter((span) => span.name.startsWith("EventsStream."))
-            .map(traceOf);
-          assert.deepStrictEqual(Arr.dedupe(traces), [
-            "EventsStream.adoptChild",
-            "EventsStream.settle",
-          ]);
+          const added = spans.slice(before);
+          assert.deepStrictEqual(
+            added.filter((span) => span.traceId === reader.traceId).map((span) => span.name),
+            [],
+          );
+          assert.isTrue(added.some((span) => span.name === "EventsStream.adoptChild"));
         }).pipe(Effect.withTracer(tracer));
       }),
     );
