@@ -424,10 +424,20 @@
                 "title": "Protocol",
                 "default": "tcp"
               },
+              "exposure": {
+                "type": "string",
+                "enum": [
+                  "private",
+                  "http",
+                  "public"
+                ],
+                "title": "Default exposure",
+                "description": "New Server suggests a public port for games and keeps apps private unless set here. HTTP requires TCP. Pick the host port when creating the server."
+              },
               "http": {
                 "type": "boolean",
                 "title": "HTTP",
-                "description": "The port speaks HTTP, so a domain can route to it.",
+                "description": "Legacy HTTP routing flag. Use exposure: http for new recipes.",
                 "default": false
               }
             },

@@ -14,17 +14,16 @@ import { Icon } from "../ui/Icons.tsx";
 import { Pills, type Choice } from "../ui/Pills.tsx";
 import {
   allowedWords,
-  carriesTcp,
   exposureOf,
   hostPortProblem,
   nextFreePort,
   portDraftProblem,
   protocolsOf,
   type Claim,
-  type Exposure,
   type PortDraft,
   type ProtocolChoice,
 } from "./portDraft.ts";
+import { PortExposure } from "./PortExposure.tsx";
 import { REMOVE_MARK } from "./rowFocus.ts";
 
 type PortRange = Schemas["PortRange"];
@@ -54,12 +53,6 @@ const PROTOCOLS: ReadonlyArray<Choice<ProtocolChoice>> = [
   { value: "tcp", label: "TCP" },
   { value: "udp", label: "UDP" },
   { value: "both", label: "Both" },
-];
-
-const exposures = (protocol: ProtocolChoice): ReadonlyArray<Choice<Exposure>> => [
-  { value: "private", label: "Private" },
-  { value: "http", label: "Domain (HTTP)", disabled: !carriesTcp(protocol) },
-  { value: "public", label: "Public port" },
 ];
 
 function NoRanges({ ports }: { readonly ports: OrgPorts }) {
@@ -204,10 +197,10 @@ export function PortFields({
           />
         </Labeled>
         <Labeled label="Exposure" className="@max-sm/form:col-span-full @max-sm/form:row-start-2">
-          <Pills
+          <PortExposure
             label="Exposure"
             value={exposure}
-            choices={exposures(value.protocol)}
+            protocol={value.protocol}
             onChange={(next) => onChange({ ...value, exposure: next })}
           />
         </Labeled>

@@ -172,9 +172,16 @@ const Port = Schema.Struct({
   protocol: Schema.Literals(["tcp", "udp"])
     .annotate({ title: "Protocol", default: "tcp" })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("tcp"))),
+  exposure: Schema.optionalKey(
+    Schema.Literals(["private", "http", "public"]).annotate({
+      title: "Default exposure",
+      description:
+        "New Server suggests a public port for games and keeps apps private unless set here. HTTP requires TCP. Pick the host port when creating the server.",
+    }),
+  ),
   http: Schema.Boolean.annotate({
     title: "HTTP",
-    description: "The port speaks HTTP, so a domain can route to it.",
+    description: "Legacy HTTP routing flag. Use exposure: http for new recipes.",
     default: false,
   }).pipe(Schema.withDecodingDefaultKey(Effect.succeed(false))),
 });
@@ -836,9 +843,15 @@ const portIssues = (recipe: Recipe) => [
     ({ value, index }) => at(["ports", index, "containerPort"], `${value} is declared twice`),
   ),
   ...Arr.filterMap(recipe.ports, (port, index) =>
-    port.http && port.protocol !== "tcp"
-      ? Result.succeed(at(["ports", index, "http"], "HTTP runs over tcp"))
-      : Result.failVoid,
+    port.http && port.exposure !== undefined
+      ? Result.succeed(
+          at(["ports", index, "exposure"], "Use exposure instead of combining it with http: true"),
+        )
+      : (port.http || port.exposure === "http") && port.protocol !== "tcp"
+        ? Result.succeed(
+            at(["ports", index, port.http ? "http" : "exposure"], "HTTP runs over tcp"),
+          )
+        : Result.failVoid,
   ),
 ];
 

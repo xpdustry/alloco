@@ -9,6 +9,12 @@ export type ProtocolChoice = Protocol | "both";
 /** Port exposure mode. Public ports never also route HTTP because raw TCP would bypass the HTTPS gateway. */
 export type Exposure = "private" | "http" | "public";
 
+export const EXPOSURE_LABELS: Record<Exposure, string> = {
+  private: "Private",
+  http: "Domain (HTTP)",
+  public: "Public port",
+};
+
 export interface PortDraft {
   readonly container: string;
   readonly protocol: ProtocolChoice;

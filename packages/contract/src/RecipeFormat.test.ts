@@ -39,6 +39,17 @@ describe("RecipeFormat", () => {
     ]);
   });
 
+  it("only routes TCP over HTTP and rejects conflicting exposure fields", () => {
+    const port = { name: "web", containerPort: 8080 };
+    assert.deepStrictEqual(
+      problemsOf({ ...BASE, ports: [{ ...port, protocol: "udp", exposure: "http" }] }),
+      [{ path: ["ports", 0, "exposure"], message: "HTTP runs over tcp" }],
+    );
+    assert.isNotEmpty(
+      problemsOf({ ...BASE, ports: [{ ...port, http: true, exposure: "private" }] }),
+    );
+  });
+
   it("reads a recipe without a kind as a game, and its console line as before", () => {
     const checked = RecipeFormat.validate({ ...BASE, readiness: { doneLine: "Done" } });
     if (Result.isFailure(checked))

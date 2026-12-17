@@ -43,7 +43,7 @@ runtime:
   stopSignal: SIGINT
 ports:
   - { name: sql, containerPort: 5432 }
-  - { name: web, containerPort: 8080, http: true }
+  - { name: web, containerPort: 8080, exposure: http }
 volumes:
   - { name: data, target: /var/lib/postgresql }
 variables:

@@ -197,10 +197,10 @@ readiness: { type: tcp, port: 5432 }
             assert.deepStrictEqual(recipe.runtime.cmd, ["serve", "--port", "8080"]);
             assert.deepStrictEqual(recipe.readiness, { type: "http", port: 8080, path: "/health" });
             assert.deepStrictEqual(
-              recipe.ports.map((port) => [port.containerPort, port.protocol, port.http]),
+              recipe.ports.map((port) => [port.containerPort, port.protocol, port.exposure]),
               [
-                [8080, "tcp", true],
-                [9000, "udp", false],
+                [8080, "tcp", "http"],
+                [9000, "udp", "public"],
               ],
             );
             assert.deepStrictEqual(recipe.volumes, [

@@ -1482,6 +1482,31 @@ test("shows a manual backup that committed even when its HTTP reply is lost", as
   }
 });
 
+test("keeps recipe port exposure when reopening and disables HTTP for UDP @mobile", async ({
+  page,
+}) => {
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  await page.goto("/recipes");
+  await button("New recipe").click();
+  await button("Add port").click();
+  await page.getByRole("textbox", { name: "Number" }).fill("7777");
+  const dialog = page.getByRole("dialog");
+  const choice = (name: string) => dialog.getByText(name, { exact: true });
+  await expect(choice("Public port")).toHaveAttribute("aria-pressed", "true");
+  await choice("Private").click();
+  await expect(choice("Private")).toHaveAttribute("aria-pressed", "true");
+  await choice("Domain (HTTP)").click();
+  await expect(choice("Domain (HTTP)")).toHaveAttribute("aria-pressed", "true");
+  await dialog.locator('[data-slot="select-trigger"]').click();
+  await page.getByRole("option", { name: "UDP" }).click();
+  await expect(choice("Private")).toHaveAttribute("aria-pressed", "true");
+  await expect(choice("Domain (HTTP)")).toBeDisabled();
+  await choice("Public port").click();
+  await button("Done").click();
+  await page.getByRole("button", { name: /^Port game/u }).click();
+  await expect(choice("Public port")).toHaveAttribute("aria-pressed", "true");
+});
+
 test("imports a recipe, inspects its defaults, and deploys a saved revision", async ({
   page,
   node,

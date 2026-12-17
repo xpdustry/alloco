@@ -2,6 +2,7 @@ import { RecipeVariables } from "@alloco/contract/pure";
 import { parseDocument } from "yaml";
 
 import { recipeProcesses } from "./limits.ts";
+import type { Exposure } from "./portDraft.ts";
 
 export interface RecipeVariable extends RecipeVariables.Typed {
   readonly key: string;
@@ -25,7 +26,7 @@ export interface RecipeFacts {
     readonly name: string | null;
     readonly containerPort: number;
     readonly protocol: string;
-    readonly http: boolean;
+    readonly exposure: Exposure;
   }>;
   readonly limits: {
     readonly cpuMillis: number | null;
@@ -123,11 +124,30 @@ const ownerOf = (root: Fields): RecipeFacts["owner"] => {
   return uid === null || gid === null ? null : { uid, gid };
 };
 
+export const recipeExposure = (root: Fields, port: Fields): Exposure => {
+  const value = port["exposure"];
+  if (value === "private" || value === "public" || value === "http") return value;
+  if (port["http"] === true) return "http";
+  if (root["kind"] === "app") return "private";
+  // A combined HTTP/UDP row historically routed TCP and kept its UDP sibling private.
+  if (
+    port["protocol"] === "udp" &&
+    listOf(root["ports"]).some(
+      (other) =>
+        other["containerPort"] === port["containerPort"] &&
+        (other["http"] === true || other["exposure"] === "http"),
+    )
+  )
+    return "private";
+  return "public";
+};
+
 const factsOf = (root: Fields): RecipeFacts => {
   const limits = fieldsOf(root["limits"]);
   const processes = intOf(limits["pidsLimit"]);
+  const kind = root["kind"] === "app" ? "app" : "game";
   return {
-    kind: root["kind"] === "app" ? "app" : "game",
+    kind,
     variables: variablesOf(root),
     volumes: listOf(root["volumes"]).flatMap((volume) => {
       const name = textOf(volume["name"]);
@@ -145,7 +165,7 @@ const factsOf = (root: Fields): RecipeFacts => {
               name: textOf(port["name"]),
               containerPort,
               protocol: textOf(port["protocol"]) ?? "tcp",
-              http: port["http"] === true,
+              exposure: recipeExposure(root, port),
             },
           ];
     }),

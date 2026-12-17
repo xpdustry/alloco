@@ -10,7 +10,7 @@ runtime:
   stopGraceSeconds: 30
 limits: { cpuMillis: 500, memoryMiB: 512 }
 ports:
-  - { name: web, containerPort: 3001, http: true }
+  - { name: web, containerPort: 3001, exposure: http }
 volumes:
   - { name: data, target: /app/data, sizeGiB: 2 }
 managedFiles:
