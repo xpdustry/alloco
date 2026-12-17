@@ -1060,6 +1060,23 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
   });
 
   describe("over a real socket", () => {
+    it.effect("cancels a pending connection when the unit does not answer", () =>
+      Effect.gen(function* () {
+        const pending = new NodeNet.Socket();
+        const dialed = yield* ForwardStream.dialNet(HOST, PORT, () => pending);
+        const opening = yield* Effect.forkChild(Effect.flip(dialed.socket.reader), {
+          startImmediately: true,
+        });
+        yield* TestClock.adjust("5 seconds");
+        // Let a broken timeout fail the assertion without leaving the test waiting on connect.
+        const cancelled = pending.destroyed;
+        if (!cancelled) pending.destroy(new Error("still connecting"));
+        const failure = yield* Fiber.join(opening);
+        assert.include(failure.reason, { _tag: "SocketOpenError", kind: "Timeout" });
+        assert.isTrue(cancelled);
+      }),
+    );
+
     it.effect("holds a finished upload until the unit took all of it", () =>
       Effect.gen(function* () {
         const unit = yield* realUnit("upload");
