@@ -48,6 +48,15 @@ const listOf = (scene: Scene, unit: Ids.UnitId) =>
     Effect.map(domains.list(scene.admin, unit), ({ value }) => value),
   );
 
+/** The hostnames listed as the unit's primary: one, unless it has no domain. */
+const primariesOf = (scene: Scene, unit: Ids.UnitId) =>
+  Effect.map(listOf(scene, unit), (listed) =>
+    Arr.map(
+      Arr.filter(listed, (domain) => domain.primary),
+      (domain) => domain.hostname,
+    ),
+  );
+
 const reconcile = Effect.flatMap(DnsRecords, (records) => records.reconcile);
 
 const control = FakeCloudflareDns.FakeCloudflareDnsControl;
@@ -939,7 +948,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
             update({ proxied: true }),
             update({ provisionDns: false }),
             update({ dnsIntegrationId: other.id }),
-            update({ primary: true }),
+            update({ primary: true, proxied: true }),
           ],
           { concurrency: 1 },
         );
@@ -1167,7 +1176,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
     );
 
     it.effect(
-      "keeps ALLOCO_DOMAIN on the first http domain, even after an older direct one",
+      "has ALLOCO_DOMAIN on a direct domain until the server has an http one",
       onNode(function* (scene) {
         const domains = yield* Domains;
         const integration = yield* cloudflare(scene);
@@ -1177,19 +1186,122 @@ layer(TestStore.platform, { buildPerTest: true })("catalog DNS records", (it) =>
           hostname: "play.example.com",
           dnsIntegrationId: integration.id,
         });
-        assert.deepStrictEqual(first.primary, { before: null, after: null, changed: false });
+        assert.deepStrictEqual(first.primary, {
+          before: null,
+          after: "play.example.com",
+          changed: true,
+        });
+        assert.isTrue(first.domain.primary);
         yield* TestClock.adjust("1 second");
         const second = yield* domains.claim(scene.admin, game.unit.id, {
           portId: game.http?.id ?? game.port.id,
           hostname: "www.example.com",
         });
         assert.deepStrictEqual(second.primary, {
-          before: null,
+          before: "play.example.com",
           after: "www.example.com",
           changed: true,
         });
-        const released = yield* domains.release(scene.admin, game.unit.id, first.domain.id);
-        assert.isFalse(released.changed);
+        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), ["www.example.com"]);
+        const released = yield* domains.release(scene.admin, game.unit.id, second.domain.id);
+        assert.deepStrictEqual(released, {
+          before: "www.example.com",
+          after: "play.example.com",
+          changed: true,
+        });
+        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), ["play.example.com"]);
+      }),
+    );
+
+    it.effect(
+      "makes a direct domain primary among both kinds, moving no route and no record",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const integration = yield* cloudflare(scene);
+        const game = yield* gameUnit(scene, scene.org, true);
+        const unit = game.unit.id;
+        const primaries = primariesOf(scene, unit);
+        const www = yield* domains.claim(scene.admin, unit, {
+          portId: game.http?.id ?? game.port.id,
+          hostname: "www.example.com",
+        });
+        yield* TestClock.adjust("1 second");
+        const play = yield* direct(scene, game, "play.example.com", integration.id);
+        yield* TestClock.adjust("1 second");
+        const mc = yield* direct(scene, game, "mc.example.com", integration.id);
+        assert.deepStrictEqual(yield* primaries, ["www.example.com"]);
+        yield* reconcile;
+        const gatewayRevision = select`SELECT gateway_revision FROM installation`;
+        const before = { gateway: yield* gatewayRevision, zone: yield* zone };
+
+        const live = yield* (yield* EventBus).subscribe({});
+        const made = yield* domains.update(scene.admin, unit, mc.id, { primary: true });
+        assert.strictEqual(made.kind, "direct");
+        assert.isTrue(made.primary);
+        assert.deepStrictEqual(made.dns, { state: "synced", detail: null });
+        assert.deepStrictEqual(yield* primaries, ["mc.example.com"]);
+        const announcedIds = Arr.filterMap(yield* Queue.takeAll(live), (signal) =>
+          signal._tag === "event" ? Result.succeed(signal.event.resourceId) : Result.failVoid,
+        );
+        assert.deepStrictEqual(
+          announcedIds,
+          [mc.id, www.domain.id, unit],
+          "both domains and the server, whose next start reads another ALLOCO_DOMAIN",
+        );
+        yield* reconcile;
+        assert.deepStrictEqual(
+          { gateway: yield* gatewayRevision, zone: yield* zone },
+          before,
+          "a primary domain is a template input only",
+        );
+
+        yield* domains.update(scene.admin, unit, www.domain.id, { primary: true });
+        assert.deepStrictEqual(yield* primaries, ["www.example.com"]);
+        yield* domains.update(scene.admin, unit, mc.id, { primary: true });
+        const released = yield* domains.release(scene.admin, unit, mc.id);
+        assert.deepStrictEqual(
+          released,
+          { before: "mc.example.com", after: "www.example.com", changed: true },
+          "back to the earliest http domain, though a direct one is left",
+        );
+        yield* domains.release(scene.admin, unit, www.domain.id);
+        assert.deepStrictEqual(yield* primaries, [play.hostname]);
+      }),
+    );
+
+    it.effect(
+      "keeps a direct domain chosen while it was primary by default over a later http one",
+      onNode(function* (scene) {
+        const domains = yield* Domains;
+        const integration = yield* cloudflare(scene);
+        const game = yield* gameUnit(scene, scene.org, true);
+        const play = yield* direct(scene, game, "play.example.com", integration.id);
+        assert.isTrue(play.primary, "by default, as the server's only domain");
+        const chosen = yield* domains.update(scene.admin, game.unit.id, play.id, {
+          primary: true,
+        });
+        assert.isTrue(chosen.primary);
+        yield* TestClock.adjust("1 second");
+        const www = yield* domains.claim(scene.admin, game.unit.id, {
+          portId: game.http?.id ?? game.port.id,
+          hostname: "www.example.com",
+        });
+        assert.isFalse(www.primary.changed);
+        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), ["play.example.com"]);
+      }),
+    );
+
+    it.effect(
+      "announces the server when its primary direct domain goes with its port's publication",
+      onNode(function* (scene) {
+        const units = yield* Units;
+        const integration = yield* cloudflare(scene);
+        const game = yield* gameUnit(scene);
+        yield* direct(scene, game, "play.example.com", integration.id);
+        const live = yield* (yield* EventBus).subscribe({});
+        yield* units.updatePort(scene.admin, game.unit.id, game.port.id, { hostPort: null });
+        assert.deepStrictEqual(yield* announced(live, game.unit.id), ["resource.changed unit"]);
+        assert.deepStrictEqual(yield* primariesOf(scene, game.unit.id), []);
       }),
     );
   });

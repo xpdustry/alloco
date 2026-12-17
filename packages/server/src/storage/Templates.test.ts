@@ -54,8 +54,27 @@ describe("storage/Templates", () => {
     assert.isFalse(rendered.success.containsSecret);
   });
 
+  it("fills a direct hostname without inventing an HTTPS URL", () => {
+    const direct: Templates.TemplateContext = {
+      ...context,
+      builtins: { ...context.builtins, domain: { hostname: "play.example.org", kind: "direct" } },
+    };
+    const domain = Result.getOrThrow(Templates.renderForHost("{{ALLOCO_DOMAIN}}", direct));
+    assert.strictEqual(Redacted.value(domain.content), "play.example.org");
+    assert.strictEqual(
+      failure(Templates.renderForHost("{{ALLOCO_URL}}", direct)),
+      "missing_builtin:ALLOCO_URL",
+    );
+  });
+
   it("has no single URL under a wildcard primary domain, and says so", () => {
-    const wildcard = { ...context, builtins: { ...context.builtins, domain: "*.example.com" } };
+    const wildcard = {
+      ...context,
+      builtins: {
+        ...context.builtins,
+        domain: { hostname: "*.example.com", kind: "http" as const },
+      },
+    };
     const domain = Result.getOrThrow(Templates.renderForHost("{{ALLOCO_DOMAIN}}", wildcard));
     assert.strictEqual(Redacted.value(domain.content), "*.example.com");
     const url = Result.flip(Templates.renderForHost("{{ALLOCO_URL}}", wildcard));

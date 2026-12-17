@@ -547,6 +547,61 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
       }),
   );
 
+  it.effect("keeps each chosen primary domain, and lets a direct one be chosen too", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 25);
+      const choose =
+        "UPDATE domain_claim SET primary_at = 20 WHERE id = 'dom_00000000000000000000000008'";
+      withFile(file, (db) => {
+        for (const statement of [...SEED, ...DOMAINS]) db.exec(statement);
+        db.exec(
+          `INSERT INTO integration (id, organisation_id, name, kind, address, created_at, updated_at)
+           VALUES ('int_00000000000000000000000001', 'org_00000000000000000000000001', 'dns',
+             'cloudflare', 'example.com', 3, 3)`,
+        );
+        db.exec(
+          `INSERT INTO unit_port (id, unit_id, container_port, protocol, http, created_at)
+           VALUES ('prt_00000000000000000000000002', 'unt_00000000000000000000000001', 25565,
+             'tcp', 0, 1)`,
+        );
+        db.exec(
+          `INSERT INTO domain_claim (id, port_id, kind, hostname, dns_integration_id,
+             dns_provision, dns_state, created_at, updated_at)
+           VALUES ('dom_00000000000000000000000008', 'prt_00000000000000000000000002', 'direct',
+             'play.example.com', 'int_00000000000000000000000001', 1, 'synced', 1, 1)`,
+        );
+        db.exec(
+          "UPDATE domain_claim SET primary_at = 12 WHERE id = 'dom_00000000000000000000000002'",
+        );
+        assert.throws(() => db.exec(choose), /CHECK/u, "as migration 19 had it");
+      });
+      // Every column but the one rebuilt, which goes last.
+      const others = (row: Record<string, unknown>) => {
+        const { primary_at: _, ...rest } = row;
+        return rest;
+      };
+      const all = "SELECT * FROM domain_claim ORDER BY id";
+      const revision = "SELECT gateway_revision FROM installation";
+      const before = { claims: rowsOf(file, all), revision: rowsOf(file, revision) };
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      const claims = rowsOf(file, all);
+      assert.deepStrictEqual(claims.map(others), before.claims.map(others));
+      assert.deepStrictEqual(
+        claims.map((row) => row["primary_at"]),
+        [null, 12, null, null, null, null, null, null],
+      );
+      assert.deepStrictEqual(rowsOf(file, revision), before.revision, "no route moved");
+      withFile(file, (db) => db.exec(choose));
+      assert.deepStrictEqual(rowsOf(file, "SELECT id FROM domain_claim WHERE primary_at = 20"), [
+        { id: "dom_00000000000000000000000008" },
+      ]);
+    }),
+  );
+
   it.effect("orders History as its long IDs did, then as entries are written", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;

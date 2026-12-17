@@ -1,12 +1,15 @@
 import { Access, type Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Redacted from "effect/Redacted";
 import * as TestClock from "effect/testing/TestClock";
 
 import { Organisations } from "#access/Organisations.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Domains } from "#catalog/Domains.ts";
+import { Integrations } from "#catalog/Integrations.ts";
 import { Projects } from "#catalog/Projects.ts";
+import { TOKEN } from "#catalog/TestCatalog.ts";
 import { Units } from "#catalog/Units.ts";
 import { Variables } from "#catalog/Variables.ts";
 import { FakeEngineControl } from "#engine/FakeEngine.ts";
@@ -209,7 +212,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         const plain = { overridden: false, fixed: false };
         const noDomain = {
           value: null,
-          unavailable: "The server has no HTTP domain yet.",
+          unavailable: "This server has no domain yet.",
           ...plain,
         };
         const names = [
@@ -275,6 +278,52 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
         ]);
         const refused = yield* TestAccess.refusal(listed(blind));
         assert.strictEqual(refused, "Forbidden");
+      }),
+    ),
+  );
+
+  it.effect("uses a game hostname in templates and the environment without an HTTPS URL", () =>
+    TestLifecycle.world((world) =>
+      Effect.gen(function* () {
+        const project = yield* (yield* Projects).create(world.admin, world.org, { name: "games" });
+        const units = yield* Units;
+        const unit = yield* units.create(world.admin, project.id, { name: "arena", kind: "game" });
+        yield* (yield* Organisations).addPortRange(world.admin, world.org, {
+          fromPort: 30000,
+          toPort: 30100,
+        });
+        const port = yield* units.addPort(world.admin, unit.id, {
+          containerPort: 25565,
+          protocol: "udp",
+          hostPort: 30001,
+        });
+        const integration = yield* (yield* Integrations).create(world.admin, world.org, {
+          name: "Cloudflare",
+          kind: "cloudflare",
+          address: "example.com",
+          credential: Redacted.make(TOKEN),
+        });
+        yield* (yield* Domains).claim(world.admin, unit.id, {
+          hostname: "play.example.com",
+          portId: port.id,
+          dnsIntegrationId: integration.id,
+        });
+        const revision = yield* TestLifecycle.recipeRevision(RECIPE);
+        yield* TestLifecycle.desire(unit.id, revision);
+        const file = yield* (yield* ManagedFiles).create(world.admin, unit.id, {
+          target: "/srv/server.txt",
+          content: "{{ALLOCO_DOMAIN}}:{{ALLOCO_PORT_QUERY}}",
+        });
+        yield* (yield* UnitReconciler).start(world.admin, unit.id);
+        yield* TestLifecycle.started(unit.id);
+        const [created] = yield* (yield* FakeEngineControl).created;
+        const env = created?.body.Env ?? [];
+        assert.include(env, "ALLOCO_DOMAIN=play.example.com");
+        assert.isFalse(env.some((line) => line.startsWith("ALLOCO_URL=")));
+        const content = yield* TestLifecycle.onHost(
+          `${TestLifecycle.MANAGED}/${unit.id}/${file.id}`,
+        );
+        assert.strictEqual(content, "play.example.com:30001");
       }),
     ),
   );

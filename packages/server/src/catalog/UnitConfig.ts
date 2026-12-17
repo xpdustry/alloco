@@ -174,7 +174,10 @@ const read = Effect.fn("UnitConfig.read")(function* (unitId: Ids.UnitId) {
   // Rows as an earlier alloco hashed them: its project's name, then its primary domain.
   const legacyBuiltins = Option.match(given, {
     onNone: () => [[], []],
-    onSome: ({ project, domain }) => [[[project]], domain === null ? [] : [[domain]]],
+    onSome: ({ project, domain }) => [
+      [[project]],
+      domain?.kind === "http" ? [[domain.hostname]] : [],
+    ],
   });
   // Sorted, as a recipe may list the same ports in another order. The server's name is hashed with
   // its process.

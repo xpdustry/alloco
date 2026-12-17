@@ -1217,6 +1217,7 @@ describe("mcp/Handlers", () => {
           kind: "direct",
           dnsIntegrationId: INTEGRATION,
           dns: { state: "conflict", detail: "Delete the A record you created, then retry." },
+          primary: true,
           createdAt: AT,
           updatedAt: AT,
         };

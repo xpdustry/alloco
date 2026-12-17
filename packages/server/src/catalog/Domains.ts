@@ -32,7 +32,7 @@ import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
 import { Secrets } from "#store/Secrets.ts";
 
-import { primaryDomain } from "./Builtins.ts";
+import { primaryDomain, primaryOrder } from "./Builtins.ts";
 import { type AddressAnswer, DnsCheck, type Session, type TxtAnswer } from "./DnsCheck.ts";
 import { DnsRecords, verificationOf } from "./DnsRecords.ts";
 import * as Diagnostics from "./DomainDiagnostics.ts";
@@ -221,6 +221,8 @@ const domainColumns = {
   dns_detail: Schema.NullOr(Schema.String),
   created_at: Schema.Int,
   updated_at: Schema.Int,
+  primary_at: Schema.NullOr(Schema.Int),
+  is_primary: Schema.Literals([0, 1]),
 };
 
 const HttpRow = Schema.Struct({
@@ -243,7 +245,6 @@ const HttpRow = Schema.Struct({
   dns_provision: Schema.Literals([0, 1]),
   dns_proxied: Schema.Literals([0, 1]),
   dns_state: Schema.NullOr(Gateway.DnsState),
-  is_primary: Schema.Literals([0, 1]),
   ...DomainRoutes.RoutingColumns,
 });
 type HttpRow = typeof HttpRow.Type;
@@ -386,6 +387,7 @@ const directDomainOf = (row: DirectRow): Gateway.DirectDomain => ({
   kind: "direct",
   dnsIntegrationId: row.dns_integration_id,
   dns: { state: row.dns_state, detail: row.dns_detail },
+  primary: row.is_primary === 1,
   createdAt: DateTime.makeUnsafe(row.created_at),
   updatedAt: DateTime.makeUnsafe(row.updated_at),
 });
@@ -403,11 +405,11 @@ const rowsWhere = (where: Where & { readonly kind?: Gateway.Domain["kind"] }) =>
         d.verification_by, d.last_check_json AS last_check,
         d.acme_state, d.dns_integration_id, d.origin_lock, d.route_revision,
         d.dns_lost_at, d.dns_lost_detail, d.dns_provision, d.dns_proxied, d.dns_state, d.dns_detail,
-        ${DomainRoutes.routingSql(sql)}, d.created_at, d.updated_at,
+        ${DomainRoutes.routingSql(sql)}, d.created_at, d.updated_at, d.primary_at,
         d.id IS (
           SELECT q.id FROM domain_claim q JOIN unit_port r ON r.id = q.port_id
-          WHERE r.unit_id = p.unit_id AND q.kind = 'http'
-          ORDER BY q.primary_at IS NULL, q.primary_at DESC, q.created_at, q.id LIMIT 1
+          WHERE r.unit_id = p.unit_id
+          ORDER BY ${primaryOrder(sql)} LIMIT 1
         ) AS is_primary
       FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
       JOIN unit u ON u.id = p.unit_id
@@ -445,6 +447,19 @@ const primaryEvents = (unit: Ids.UnitId, changed: boolean, now: number) =>
         }),
       ]
     : [];
+
+/** Losing a waiting claim can change the unit's primary domain. */
+const waitingClaimsGone = (
+  rows: ReadonlyArray<{ readonly id: Ids.DomainClaimId; readonly unit_id: Ids.UnitId }>,
+  now: number,
+) => [
+  ...Arr.map(rows, (row) =>
+    resourceDeleted({ scope: Access.unitScope(row.unit_id), resourceId: row.id, now }),
+  ),
+  ...Arr.flatMap(Arr.dedupe(Arr.map(rows, (row) => row.unit_id)), (unit) =>
+    primaryEvents(unit, true, now),
+  ),
+];
 
 const domainChanged = (domain: Gateway.Domain, now: number): Events.EventDraft =>
   domain.kind === "direct"
@@ -503,14 +518,6 @@ const requireDnsIntegration = Effect.fn("Domains.requireDnsIntegration")(functio
 
 /** Refuses settings only the gateway's HTTP serving has on a `direct` domain. */
 const refuseHttpOnly = (hostname: string, input: Gateway.DomainUpdate) => {
-  if (input.primary === true) {
-    return Effect.fail(
-      invalid(
-        hostname,
-        "Only an HTTP port's domain can be primary: ALLOCO_DOMAIN and ALLOCO_URL name an HTTPS address.",
-      ),
-    );
-  }
   if (DomainRoutes.asksRouting(input)) {
     return Effect.fail(
       invalid(
@@ -938,9 +945,7 @@ const supersede = Effect.fn("Domains.supersede")(function* (
       Arr.map(superseded, (rival) => rival.id),
     )}`;
   }
-  return Arr.map(superseded, (rival) =>
-    resourceDeleted({ scope: Access.unitScope(rival.unit_id), resourceId: rival.id, now }),
-  );
+  return waitingClaimsGone(superseded, now);
 });
 
 /**
@@ -1284,10 +1289,13 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return { ...made, domain };
   });
 
-  /** Makes `current` its unit's primary domain, returning the domain that was primary before. */
+  /**
+   * Makes `current` its unit's primary domain, returning the other domain that was primary before.
+   * One that is primary by default is kept as the choice, so no later claim takes its place.
+   */
   const makePrimary = Effect.fn("Domains.makePrimary")(function* (
     unit: Ids.UnitId,
-    current: Gateway.HttpDomain,
+    current: Gateway.Domain,
     now: number,
   ) {
     if (Str.startsWith("*.")(current.hostname)) {
@@ -1296,9 +1304,10 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         "Choose an exact hostname. A wildcard cannot supply ALLOCO_URL.",
       );
     }
-    if (current.primary) return [];
     const sql = yield* SqlClient.SqlClient;
-    const before = yield* selectHttpRows({ unit });
+    const before = yield* selectRows({ unit });
+    const primary = Arr.filter(before, (row) => row.is_primary === 1);
+    if (primary.some((row) => row.id === current.id && row.primary_at !== null)) return [];
     // Keep only the current choice, even if the clock moves backwards.
     yield* sql`
       UPDATE domain_claim SET primary_at = NULL
@@ -1307,7 +1316,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     yield* sql`
       UPDATE domain_claim SET primary_at = ${now}, updated_at = ${now} WHERE id = ${current.id}
     `;
-    const demoted = Arr.filter(before, (row) => row.is_primary === 1);
+    const demoted = Arr.filter(primary, (row) => row.id !== current.id);
     return yield* Effect.forEach(demoted, (row) => fetchDomain(unit, row.id), { concurrency: 1 });
   });
 
@@ -1399,7 +1408,10 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
       }),
     );
 
-  /** A `direct` domain takes only another Cloudflare integration whose zone holds its hostname. */
+  /**
+   * A `direct` domain takes only another Cloudflare integration whose zone holds its hostname, and
+   * being its unit's primary.
+   */
   const updateDirect = Effect.fn("Domains.updateDirect")(function* (
     org: Ids.OrgId,
     current: Gateway.DirectDomain,
@@ -1424,12 +1436,18 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         WHERE id = ${current.id}
       `;
     }
+    const demoted = input.primary === true ? yield* makePrimary(current.unitId, current, now) : [];
     const domain = yield* fetchDomain(current.unitId, current.id);
     return {
       result: domain,
-      events: [domainChanged(domain, now)],
-      // A claim that waits is asked about again through the integration it now has.
-      hotUpdates: [dnsRecords.wake, checkSoon(current.id)],
+      events: [
+        domainChanged(domain, now),
+        ...Arr.map(demoted, (other) => domainChanged(other, now)),
+        ...primaryEvents(current.unitId, demoted.length > 0, now),
+      ],
+      // A claim that waits is asked about again through the integration it now has. Choosing a
+      // primary changes template inputs only.
+      hotUpdates: integration === undefined ? [] : [dnsRecords.wake, checkSoon(current.id)],
     };
   });
 
@@ -2159,9 +2177,7 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
         );
         return {
           result: revision,
-          events: Arr.map(reserved?.dropped ?? [], (row) =>
-            resourceDeleted({ scope: Access.unitScope(row.unit_id), resourceId: row.id, now }),
-          ),
+          events: waitingClaimsGone(reserved?.dropped ?? [], now),
           hotUpdates: [Ref.set(panel, hostname), routeSignal.wake],
         };
       }),

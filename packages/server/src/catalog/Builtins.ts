@@ -31,7 +31,7 @@ export interface Builtins {
   readonly project: string;
   readonly server: string;
   /** Primary hostname, or `null` if unclaimed. */
-  readonly domain: string | null;
+  readonly domain: typeof PrimaryRow.Type | null;
   readonly ports: ReadonlyArray<NamedPort>;
 }
 
@@ -43,15 +43,20 @@ export interface Builtin {
 }
 
 export const SERVER = "ALLOCO_SERVER";
-const NO_DOMAIN = "The server has no HTTP domain yet.";
+const NO_DOMAIN = "This server has no domain yet.";
 
 const has = (key: string, value: string): Builtin => ({ key, value });
 const lacks = (key: string, unavailable: string): Builtin => ({ key, value: null, unavailable });
 
-const urlOf = (domain: string) =>
-  Str.startsWith("*.")(domain)
-    ? lacks("ALLOCO_URL", `The primary domain ${domain} is a wildcard, so it has no single URL.`)
-    : has("ALLOCO_URL", `https://${domain}`);
+const urlOf = ({ hostname: domain, kind }: typeof PrimaryRow.Type) =>
+  kind === "direct"
+    ? lacks(
+        "ALLOCO_URL",
+        "The primary domain connects directly to a TCP or UDP port. It has no HTTPS URL.",
+      )
+    : Str.startsWith("*.")(domain)
+      ? lacks("ALLOCO_URL", `The primary domain ${domain} is a wildcard, so it has no single URL.`)
+      : has("ALLOCO_URL", `https://${domain}`);
 
 const portOf = ({ name, containerPort, protocol, hostPort }: NamedPort) => {
   const key = TemplateSyntax.portBuiltin(name);
@@ -70,7 +75,7 @@ export const entriesOf = (builtins: Builtins): ReadonlyArray<Builtin> => [
   has(SERVER, builtins.server),
   ...(builtins.domain === null
     ? [lacks("ALLOCO_DOMAIN", NO_DOMAIN), lacks("ALLOCO_URL", NO_DOMAIN)]
-    : [has("ALLOCO_DOMAIN", builtins.domain), urlOf(builtins.domain)]),
+    : [has("ALLOCO_DOMAIN", builtins.domain.hostname), urlOf(builtins.domain)]),
   ...Arr.map(builtins.ports, portOf),
 ];
 
@@ -82,23 +87,26 @@ export const valuesOf = (builtins: Builtins): Readonly<Record<string, string>> =
     ),
   );
 
-const HostnameRow = Schema.Struct({ hostname: Schema.String });
+const PrimaryRow = Schema.Struct({
+  hostname: Schema.String,
+  kind: Schema.Literals(["http", "direct"]),
+});
 
-/**
- * Returns the unit's primary hostname (`ALLOCO_DOMAIN`): the `http` domain made primary last, else
- * its earliest, or `null` if it has none. The domain rows order them alike.
- */
-export const primaryDomain = (unit: Ids.UnitId) =>
+/** Preserve the previous implicit HTTP primary when upgrading a server with both kinds. */
+export const primaryOrder = (sql: SqlClient.SqlClient) =>
+  sql`q.primary_at IS NULL, q.primary_at DESC, q.kind = 'direct', q.created_at, q.id`;
+
+export const primaryClaim = (unit: Ids.UnitId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`
-      SELECT d.hostname FROM domain_claim d JOIN unit_port p ON p.id = d.port_id
-      WHERE p.unit_id = ${unit} AND d.kind = 'http'
-      ORDER BY d.primary_at IS NULL, d.primary_at DESC, d.created_at, d.id LIMIT 1
-    `.pipe(
-      Rows.oneOption(HostnameRow),
-      Effect.map(Option.match({ onNone: () => null, onSome: (row) => row.hostname })),
-    ),
+      SELECT q.hostname, q.kind FROM domain_claim q JOIN unit_port p ON p.id = q.port_id
+      WHERE p.unit_id = ${unit}
+      ORDER BY ${primaryOrder(sql)} LIMIT 1
+    `.pipe(Rows.oneOption(PrimaryRow), Effect.map(Option.getOrNull)),
   );
+
+export const primaryDomain = (unit: Ids.UnitId) =>
+  Effect.map(primaryClaim(unit), (claim) => claim?.hostname ?? null);
 
 const PortRow = Schema.Struct({
   container_port: Schema.Int,
@@ -171,7 +179,7 @@ export const read = Effect.fn("Builtins.read")(function* (
         );
   const builtins: Builtins = {
     ...names,
-    domain: yield* primaryDomain(unit),
+    domain: yield* primaryClaim(unit),
     ports: namedPorts(declared, ports),
   };
   return Option.some(builtins);

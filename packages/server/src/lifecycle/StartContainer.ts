@@ -74,7 +74,7 @@ export const templateInputs = Effect.fn("StartContainer.templateInputs")(functio
       organisation: unit.organisationName,
       project: unit.projectName,
       server: unit.name,
-      domain: yield* Builtins.primaryDomain(unit.facts.unitId),
+      domain: yield* Builtins.primaryClaim(unit.facts.unitId),
       ports: Option.match(recipe, {
         onNone: () => [],
         onSome: (found) => Builtins.namedPorts(found.ports, inputs.ports),
