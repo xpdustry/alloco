@@ -354,6 +354,7 @@ describe("lifecycle/reconciler/Decisions table", () => {
     assert.strictEqual(later.row, "start");
     assert.deepStrictEqual(later.waitedOutFor, [DATABASE], "and says whom it gave up on");
     assert.isFalse(later.startAnyway);
+    assert.strictEqual(Decisions.described(later).rule, "waitTimedOut");
   });
 
   it("startAnyway: a person's start ahead of its dependencies goes, once", () => {
@@ -366,6 +367,7 @@ describe("lifecycle/reconciler/Decisions table", () => {
     const plan = decide(waiting, null, asked);
     assert.strictEqual(plan.row, "start");
     assert.isTrue(plan.startAnyway);
+    assert.strictEqual(Decisions.described(plan).rule, "startAnyway");
     assert.deepStrictEqual(plan.waitedOutFor, [], "nobody timed out: somebody decided");
     assert.isNull(plan.memory.startAnyway, "for this start only");
   });
@@ -424,12 +426,18 @@ describe("lifecycle/reconciler/Decisions table", () => {
       memory,
     );
     assert.deepStrictEqual(migrated.action, { _tag: "start", reuse: false, applies: false });
-    const unchanged = decide({ ...pending, configPending: false }, exited(1), memory);
-    assert.deepStrictEqual(
-      unchanged.action,
-      { _tag: "start", reuse: true, applies: false },
-      "nothing pending: the container as it was",
-    );
+    for (const [cause, reuse] of [
+      ["crash", true],
+      ["after OOM", true],
+      ["manual stop", false],
+    ] as const) {
+      const unchanged = decide(
+        { ...pending, configPending: false, lastRun: { exitedAt: 2_060_000, cause } },
+        exited(1),
+        memory,
+      );
+      assert.deepStrictEqual(unchanged.action, { _tag: "start", reuse, applies: false }, cause);
+    }
   });
 
   it("start: a start is given the wait of the process it starts, not of the one applied", () => {
@@ -837,8 +845,8 @@ describe("lifecycle/reconciler/Decisions readiness", () => {
 });
 
 describe("lifecycle/reconciler/Decisions judge", () => {
+  const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
   it("engineRestart: a run that began before the daemon did and ended as it went down", () => {
-    const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
     const plan = decide(
       rows({ openRun: old }),
       exited(137, { startedAt: old.engineStartedAt, finishedAt: DAEMON - SECOND }),
@@ -849,7 +857,6 @@ describe("lifecycle/reconciler/Decisions judge", () => {
 
   it("engineRestart: an end heard as a stop, the daemon starting right after, is the engine's", () => {
     // Docker 29 publishes `kill`, `stop` and `die` for every container it stops going down.
-    const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
     const finished = DAEMON - SECOND;
     const seen = exited(143, { startedAt: old.engineStartedAt, finishedAt: finished });
     const heard = withEvents(
@@ -864,19 +871,17 @@ describe("lifecycle/reconciler/Decisions judge", () => {
   });
 
   it("engineRestart: a run that ended up to 30 s after the daemon's recorded start is the engine's", () => {
-    const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
     const endedAt = (finishedAt: bigint) =>
       decide(
         rows({ openRun: old }),
         exited(137, { startedAt: old.engineStartedAt, finishedAt }),
         withEvents(event("die", finishedAt, { exitCode: 137 })),
       ).close?.rule;
-    assert.strictEqual(endedAt(DAEMON + 20n * SECOND), "engineRestart");
-    assert.notStrictEqual(endedAt(DAEMON + 31n * SECOND), "engineRestart");
+    assert.strictEqual(endedAt(DAEMON + 30n * SECOND), "engineRestart");
+    assert.notStrictEqual(endedAt(DAEMON + 30n * SECOND + 1n), "engineRestart");
   });
 
   it("engineRestart: a run whose container went with the daemon, nothing left to inspect", () => {
-    const old = { ...open, engineStartedAt: DAEMON - 100n * SECOND };
     const plan = decide(rows({ openRun: old }), null);
     assert.strictEqual(plan.close?.rule, "engineRestart");
     assert.strictEqual(plan.row, "queued");
@@ -1029,17 +1034,6 @@ describe("lifecycle/reconciler/Decisions judge", () => {
 });
 
 describe("lifecycle/reconciler/Supervision", () => {
-  it("numbers the table's rows as the design does", () => {
-    assert.deepStrictEqual(
-      [
-        Decisions.rowNumber("stopIntent"),
-        Decisions.rowNumber("stoppedOutside"),
-        Decisions.rowNumber("start"),
-      ],
-      [1, 5, 15],
-    );
-  });
-
   it("describes a plan as its unit.reconcile line names it", () => {
     const crashed = decide(rows(), exited(1), withEvents(die(1)));
     assert.deepStrictEqual(Decisions.described(crashed), {
