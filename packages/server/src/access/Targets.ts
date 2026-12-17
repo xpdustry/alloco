@@ -124,5 +124,7 @@ export type SystemAction =
   | "bootstrap.issue"
   | "bootstrap.complete"
   | "session.login"
+  /** Noting that a session or token was just used: its only target is that credential. */
+  | "credential.used"
   /** A token revoking itself: its only target is the token the request came with. */
   | "token.revokeSelf";

@@ -310,6 +310,62 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
     ),
   );
 
+  it.effect("notes when a session or token was last used, at most once a minute", () =>
+    TestAccess.world(({ admin }) =>
+      Effect.gen(function* () {
+        const authenticator = yield* Authenticator;
+        const tokens = yield* Tokens;
+        const session = yield* authenticator.login("piper", TestAccess.PASSWORD);
+        const { secret, token } = yield* tokens.mint(admin, {
+          name: "deployer",
+          grants: [],
+          followsOwner: true,
+          expiresAt: null,
+        });
+        const start = yield* Clock.currentTimeMillis;
+        // Uses are recorded in the background; a commit of our own waits behind them.
+        const settled = Effect.gen(function* () {
+          yield* Effect.yieldNow;
+          yield* TestStore.write(Effect.void);
+          const sessions = (yield* authenticator.listSessions(admin)).value;
+          const seen = sessions.find(({ id }) => id === session.principal.id)?.lastSeenAt;
+          const used = (yield* tokens.list(admin)).value[0]?.lastUsedAt;
+          return [seen, used].map((at) =>
+            at === undefined || at === null ? null : DateTime.toEpochMillis(at) - start,
+          );
+        });
+        const use = Effect.andThen(
+          authenticator.authenticateCookie(session.secret),
+          authenticator.authenticateBearer(Redacted.make(secret)),
+        );
+
+        yield* TestClock.adjust("10 seconds");
+        yield* refusal(
+          authenticator.authenticateCookie(Redacted.make(`${session.principal.id}.forged`)),
+        );
+        yield* refusal(
+          authenticator.authenticateBearer(
+            Redacted.make(`${Credentials.TOKEN_PREFIX}${token.id}.forged`),
+          ),
+        );
+        const forged = yield* settled;
+        yield* use;
+        const first = yield* settled;
+        yield* TestClock.adjust("59 seconds");
+        yield* use;
+        const withinTheMinute = yield* settled;
+        yield* TestClock.adjust("1 second");
+        yield* use;
+        const aMinuteOn = yield* settled;
+
+        assert.deepStrictEqual(forged, [0, null], "a wrong secret is not a use");
+        assert.deepStrictEqual(first, [10_000, 10_000]);
+        assert.deepStrictEqual(withinTheMinute, [10_000, 10_000]);
+        assert.deepStrictEqual(aMinuteOn, [70_000, 70_000]);
+      }),
+    ),
+  );
+
   it.effect("forgets where an expired session signed in from, on the next sign-in", () =>
     TestAccess.world(() =>
       Effect.gen(function* () {
