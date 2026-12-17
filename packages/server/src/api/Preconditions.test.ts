@@ -62,6 +62,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "auth.logout": OWN,
   "auth.stopViewing": OWN,
   "auth.revokeSession": OWN,
+  "auth.updatePin": ONE_FIELD,
   "auth.acceptInvite": CREATES,
   "auth.bootstrap": { none: "runs once on a node nobody set up yet, refused after" },
   "auth.login": OWN,

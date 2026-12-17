@@ -1,0 +1,119 @@
+/** What each person pinned in the panel, kept on their account so it follows them everywhere. */
+import { Access, Ids, type Pins as Wire } from "@alloco/contract";
+import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
+import { SqlClient } from "effect/sql";
+
+import * as Drafts from "#events/Drafts.ts";
+import * as Rows from "#store/Rows.ts";
+
+import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "./Authorizer.ts";
+import { Forbidden } from "./Errors.ts";
+import type * as PrincipalLoader from "./PrincipalLoader.ts";
+
+type Listed = Omit<Wire.PinList, "cursor">;
+
+interface Shape {
+  /** The caller's own pins, or those of whoever they view as. */
+  readonly list: (
+    principal: PrincipalLoader.Principal,
+  ) => Effect.Effect<Seen<Listed>, ReadFailure<Forbidden>>;
+  /** Pins or unpins one thing the caller can see; does nothing if it already is as asked. */
+  readonly update: (
+    principal: PrincipalLoader.Principal,
+    input: Wire.PinUpdate,
+  ) => Effect.Effect<void, RunFailure>;
+}
+
+export class Pins extends Context.Service<Pins, Shape>()("alloco/access/Pins") {}
+
+const PinRow = Schema.Struct({
+  project_id: Schema.NullOr(Ids.ProjectId),
+  unit_id: Schema.NullOr(Ids.UnitId),
+  path: Schema.NullOr(Schema.String),
+});
+
+const make = Effect.gen(function* () {
+  const authorizer = yield* Authorizer;
+
+  const list: Shape["list"] = (principal) =>
+    authorizer.read(
+      principal,
+      Effect.fn("Pins.list")(function* ({ actor }) {
+        if (actor.kind !== "person") {
+          return yield* Forbidden.make({
+            action: "pin.list",
+            reason: "Sign in to see your pins. Tokens have none.",
+            missing: [{ kind: "person" }],
+          });
+        }
+        const sql = yield* SqlClient.SqlClient;
+        const rows = yield* sql`
+          SELECT project_id, unit_id, path FROM pin
+          WHERE person_id = ${actor.personId} ORDER BY seq
+        `.pipe(Rows.all(PinRow));
+        return {
+          projects: Arr.flatMap(rows, (row) => (row.project_id === null ? [] : [row.project_id])),
+          files: Arr.flatMap(rows, (row) =>
+            row.unit_id === null || row.path === null
+              ? []
+              : [{ unitId: row.unit_id, path: row.path }],
+          ),
+        };
+      }),
+    );
+
+  const update: Shape["update"] = (principal, { pin, pinned }) =>
+    authorizer.run(
+      principal,
+      "pin.update",
+      {
+        scope:
+          "projectId" in pin ? Access.projectScope(pin.projectId) : Access.unitScope(pin.unitId),
+      },
+      Effect.fn("Pins.update")(function* ({ actor }) {
+        const sql = yield* SqlClient.SqlClient;
+        const person = actor.personId;
+        if (pinned) {
+          yield* "projectId" in pin
+            ? sql`
+                INSERT INTO pin (person_id, project_id) VALUES (${person}, ${pin.projectId})
+                ON CONFLICT DO NOTHING
+              `
+            : sql`
+                INSERT INTO pin (person_id, unit_id, path)
+                VALUES (${person}, ${pin.unitId}, ${pin.path})
+                ON CONFLICT DO NOTHING
+              `;
+        } else {
+          yield* "projectId" in pin
+            ? sql`DELETE FROM pin WHERE person_id = ${person} AND project_id = ${pin.projectId}`
+            : sql`
+                DELETE FROM pin
+                WHERE person_id = ${person} AND unit_id = ${pin.unitId} AND path = ${pin.path}
+              `;
+        }
+        const now = yield* Clock.currentTimeMillis;
+        return {
+          result: undefined,
+          events: [
+            Drafts.resourceChanged({
+              scope: `person:${person}`,
+              resourceId: null,
+              revision: null,
+              kind: "pins",
+              now,
+            }),
+          ],
+        };
+      }),
+    );
+
+  return Pins.of({ list, update });
+});
+
+export const layer = Layer.effect(Pins, make);

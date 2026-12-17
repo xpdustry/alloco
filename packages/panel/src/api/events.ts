@@ -42,6 +42,7 @@ const RESOURCE_ROOTS: Readonly<Record<Schemas["ResourceKind"], ReadonlyArray<Que
   backup_policy: [roots.policies, roots.volumes],
   build: [roots.builds],
   domain: [roots.domains],
+  pins: [roots.pins],
 };
 
 const DELETED_ROOTS = new Map<string, QueryKey>([

@@ -10,12 +10,11 @@ import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
 import { Link } from "../navigation/Link.tsx";
-import { useMe } from "../navigation/me.ts";
 import { MobileSectionList, useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
-import { togglePin, usePins } from "../pins/pins.ts";
+import { useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { GatedPane } from "../ui/GatedPane.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded, Remote } from "../ui/Loaded.tsx";
@@ -286,8 +285,8 @@ function ProjectView({
 }) {
   const mobile = useIsMobile();
 
-  const person = useMe().person.id;
-  const pins = usePins(person);
+  const pins = useProjectPins();
+  const togglePin = useTogglePin();
   const look = lookOf(project);
   const pinned = pins.includes(project.id);
   const update = useCapability({ action: "project.update", targets: { project: project.id } });
@@ -339,7 +338,7 @@ function ProjectView({
       org={org}
       project={project}
       pinned={pinned}
-      onTogglePin={() => togglePin(person, project.id)}
+      onTogglePin={() => togglePin({ projectId: project.id })}
       onCustomize={() => setCustomizing(true)}
       includeNewServer={false}
       trigger={

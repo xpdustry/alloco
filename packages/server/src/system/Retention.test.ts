@@ -637,6 +637,8 @@ layer(TestStore.platform, { buildPerTest: true })("retention over a year", (it) 
             "volume",
             "volume_allocation",
             "mount",
+            // What people pinned, gone with the project or server.
+            "pin",
             "managed_file",
             "key_patch",
             "variable",

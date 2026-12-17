@@ -8,9 +8,8 @@ import { fileRootsQuery, filesQuery } from "../api/files.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
 import { keyPatchesQuery, managedFilesQuery, volumesQuery } from "../api/storage.ts";
 import { useMobileKeyboard } from "../console/mobileKeyboard.ts";
-import { useMe } from "../navigation/me.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
-import { togglePin, usePins } from "../pins/pins.ts";
+import { useFilePins, useTogglePin } from "../pins/pins.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -71,9 +70,8 @@ const useNotables = (unit: string, roots: ReadonlyArray<string>, reads: Capabili
     : reads.state === "checking"
       ? LOADING
       : none<KeyPatch>();
-  const person = useMe().person.id;
-  const pinList = `${person}_files_${unit}`;
-  const notables = notableOf(dataOf(managed) ?? [], dataOf(patches) ?? [], usePins(pinList));
+  const togglePin = useTogglePin();
+  const notables = notableOf(dataOf(managed) ?? [], dataOf(patches) ?? [], useFilePins(unit));
   const [filter, setFilter] = useState<Filter>("all");
   const view: Omit<View, "dotted"> = {
     extra: pathsOf(notables, "all"),
@@ -85,7 +83,7 @@ const useNotables = (unit: string, roots: ReadonlyArray<string>, reads: Capabili
     filter,
     setFilter,
     view,
-    togglePin: (path: string) => togglePin(pinList, path),
+    togglePin: (path: string) => togglePin({ unitId: unit, path }),
   };
 };
 

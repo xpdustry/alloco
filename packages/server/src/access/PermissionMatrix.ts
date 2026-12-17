@@ -263,6 +263,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "invite.withdraw": { ...on("access", "write"), grants: true },
   "invite.accept": PERSON,
   "session.revoke": PERSON,
+  "pin.update": PERSON,
   "token.list": PERSON,
   "token.mint": { ...PERSON, ceiling: true },
   "token.update": { ...PERSON, ceiling: true },

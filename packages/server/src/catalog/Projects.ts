@@ -408,6 +408,7 @@ const make = Effect.gen(function* () {
           });
         }
         const now = yield* Clock.currentTimeMillis;
+        yield* sql`DELETE FROM pin WHERE project_id = ${target.id}`;
         const [rights, alerts] = yield* EndedAlerts.during(
           Effect.andThen(
             sql`UPDATE project SET deleted_at = ${now}, updated_at = ${now} WHERE id = ${target.id}`,

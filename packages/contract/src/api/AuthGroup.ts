@@ -6,6 +6,7 @@ import * as Access from "../Access.ts";
 import { TooManyRequests } from "../Errors.ts";
 import * as Ids from "../Ids.ts";
 import * as Pairings from "../Pairings.ts";
+import * as Pins from "../Pins.ts";
 import { Authentication } from "./Authentication.ts";
 import { Refusals, created, removed } from "./Endpoints.ts";
 
@@ -19,6 +20,12 @@ export class AuthGroup extends HttpApiGroup.make("auth")
     }),
     HttpApiEndpoint.get("me", "/me", { success: Access.Me, error: Refusals }),
     HttpApiEndpoint.delete("stopViewing", "/me/view", { success: removed, error: Refusals }),
+    HttpApiEndpoint.get("listPins", "/me/pins", { success: Pins.PinList, error: Refusals }),
+    HttpApiEndpoint.put("updatePin", "/me/pins", {
+      payload: Pins.PinUpdate,
+      success: removed,
+      error: Refusals,
+    }),
     HttpApiEndpoint.get("listSessions", "/me/sessions", {
       success: Access.SessionList,
       error: Refusals,

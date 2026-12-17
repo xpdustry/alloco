@@ -157,6 +157,7 @@ export const Action = Schema.Literals([
   "invite.withdraw",
   "invite.accept",
   "session.revoke",
+  "pin.update",
   "token.list",
   "token.mint",
   "token.update",

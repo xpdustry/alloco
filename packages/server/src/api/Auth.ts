@@ -19,6 +19,7 @@ import * as Str from "effect/String";
 import { Authenticator } from "#access/Authenticator.ts";
 import { Authorizer } from "#access/Authorizer.ts";
 import { Memberships } from "#access/Memberships.ts";
+import { Pins } from "#access/Pins.ts";
 import { Tokens } from "#access/Tokens.ts";
 import * as Users from "#access/Users.ts";
 import { Domains } from "#catalog/Domains.ts";
@@ -110,6 +111,7 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
       const authenticator = yield* Authenticator;
       const memberships = yield* Memberships;
       const pairings = yield* Pairings;
+      const pins = yield* Pins;
       const tokens = yield* Tokens;
       const users = yield* Users.Users;
       const authorizer = yield* Authorizer;
@@ -264,6 +266,10 @@ export const layer = (options: { readonly secureCookies: boolean }) =>
             principal.kind === "token" ? Effect.void : problems(users.stopViewing(principal.id)),
           ),
         )
+        .handle("listPins", () =>
+          Effect.map(call(pins.list), ({ cursor, value }) => ({ cursor, ...value })),
+        )
+        .handle("updatePin", ({ payload }) => call(pins.update, payload))
         .handle("listSessions", () => snapshot("sessions", authenticator.listSessions))
         .handle("revokeSession", ({ params }) =>
           call(authenticator.revokeSession, params.sessionId),

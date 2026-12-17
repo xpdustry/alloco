@@ -53,6 +53,7 @@ const TABLES = [
   "operation_step",
   "organisation",
   "person",
+  "pin",
   "port_claim",
   "port_range",
   "project",

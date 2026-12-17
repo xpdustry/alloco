@@ -21,6 +21,9 @@ const meWith = (node: Partial<Schemas["Levels"]>): Schemas["Me"] => ({
 
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 
+/** What the node keeps pinned. */
+const pinned: Array<string> = [];
+
 const answer = async (
   request: Request,
   allowed: ReadonlyArray<string>,
@@ -48,6 +51,12 @@ const answer = async (
     });
   if (path === "/v1/node") return json({ cursor: "c1", node: { name: "xn4", addresses: [] } });
   if (path === "/v1/healthz") return json({ status: "ok", version: "0.9.0", buildId: "b1" });
+  if (path === "/v1/me/pins") {
+    if (request.method !== "PUT") return json({ cursor: "c1", projects: pinned, files: [] });
+    const { pin }: { readonly pin: { readonly projectId: string } } = await request.json();
+    pinned.push(pin.projectId);
+    return new Response(null, { status: 204 });
+  }
   if (path.endsWith("/projects")) return json({ cursor: "c1", projects });
   if (path.endsWith("/units")) return json({ cursor: "c1", units: [] });
   return json({ cursor: "c1", incoming: [], outgoing: [] });
@@ -67,6 +76,7 @@ const mount = async (
   open = true,
   projects: ReadonlyArray<Schemas["Project"]> = [],
 ) => {
+  pinned.length = 0;
   vi.stubGlobal("fetch", (request: Request) => answer(request, allowed, projects));
   globalThis.history.replaceState(null, "", `/o/${ORG}`);
   const host = document.body.appendChild(document.createElement("div"));

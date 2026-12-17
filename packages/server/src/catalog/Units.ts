@@ -425,6 +425,7 @@ export const retireUnit = Effect.fn("Units.retireUnit")(function* (
   // Path routes of other domains to this unit's ports go with them.
   const rerouted = yield* DomainRoutes.rerouteReferrers({ unit: located.unit.id }, now);
   const routed = Arr.filter(released, (row) => row.kind === "http").length + rerouted.length;
+  yield* sql`DELETE FROM pin WHERE unit_id = ${located.unit.id}`;
   const [rights, alerts] = yield* EndedAlerts.during(
     Effect.andThen(
       sql`
