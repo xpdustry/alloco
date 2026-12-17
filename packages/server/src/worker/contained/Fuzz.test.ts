@@ -3,13 +3,16 @@
  * bounded: a few hundred seeded cases here, the full run with `pnpm fuzz:archives` (its sizes in
  * `vitest.config.ts`).
  */
+import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
 import { assert, describe, it } from "@effect/vitest";
+import * as Yauzl from "yauzl";
 
+import { compress } from "./Compress.ts";
 import { caseOf, Rng, runCase, runRace, runRestoreCase, runRoundTrip } from "./TestFuzz.ts";
-import { scratch, tarOf } from "./TestTrees.ts";
+import { scratch, tarOf, TEST_KEY } from "./TestTrees.ts";
 
 const count = (name: string, fallback: number) => {
   // oxlint-disable-next-line effecttsgo/process-env -- a plain Vitest file: the full run's size comes from its command line
@@ -118,6 +121,48 @@ describe("Extract under fuzzing", () => {
       // Both verdicts come up: most trees travel, and the names that cannot are reached.
       assert.isAbove(statuses["ok"] ?? 0, ROUND_TRIPS / 4);
       assert.isAbove(statuses["refused"] ?? 0, ROUND_TRIPS / 10);
+    },
+    LONG,
+  );
+});
+
+describe("Compress at scale", () => {
+  it(
+    "writes a zip past the 32-bit limits that reads back whole",
+    async () => {
+      const root = NodePath.join(scratch(), "v");
+      // More entries than 16 bits count, and a sparse file longer than 32 bits hold.
+      const folders = 66_000;
+      for (let index = 0; index < folders; index += 1) {
+        NodeFS.mkdirSync(NodePath.join(root, "a", String(index)), { recursive: true });
+      }
+      const size = 4 * 1024 ** 3 + 5;
+      NodeFS.writeFileSync(NodePath.join(root, "a", "huge"), "");
+      NodeFS.truncateSync(NodePath.join(root, "a", "huge"), size);
+      await compress(
+        {
+          exclude: [],
+          replace: false,
+          volume: root,
+          sources: ["a"],
+          archive: "a.zip",
+          format: "zip",
+          maxBytes: null,
+        },
+        TEST_KEY,
+      );
+      const zip = await Yauzl.openPromise(NodePath.join(root, "a.zip"), { lazyEntries: true });
+      let entries = 0;
+      let bytes = 0;
+      for await (const entry of zip.eachEntry()) {
+        entries += 1;
+        if (entry.fileName !== "a/huge") continue;
+        for await (const chunk of await zip.openReadStreamPromise(entry)) {
+          bytes += Buffer.from(chunk).length;
+        }
+      }
+      assert.strictEqual(entries, folders + 2);
+      assert.strictEqual(bytes, size);
     },
     LONG,
   );

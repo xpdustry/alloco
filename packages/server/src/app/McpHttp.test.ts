@@ -476,7 +476,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
             unitId: paper,
             edit: {
               op: "compress",
-              source: "/data/gone.txt",
+              sources: ["/data/gone.txt"],
               archive: "/data/gone.slow.tar.gz",
               replace: false,
             },
@@ -509,7 +509,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
             unitId: paper,
             edit: {
               op: "compress",
-              source: "/data/revoked.txt",
+              sources: ["/data/revoked.txt"],
               archive: "/data/revoked.slow.tar.gz",
               replace: false,
             },
@@ -622,7 +622,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp respons
                   unitId: paper,
                   edit: {
                     op: "compress",
-                    source: "/data/ended.txt",
+                    sources: ["/data/ended.txt"],
                     archive: "/data/ended.slow.tar.gz",
                     replace: false,
                   },
@@ -742,7 +742,7 @@ layer(nodeWith(Layer.succeed(McpHttp.MaxSessions, CAP)), { excludeTestServices: 
             unitId: paper,
             edit: {
               op: "compress",
-              source: "/data/busy.txt",
+              sources: ["/data/busy.txt"],
               archive: "/data/busy.slow.tar.gz",
               replace: false,
             },

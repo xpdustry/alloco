@@ -228,7 +228,7 @@ describe("alloco's names at a volume's root", () => {
         compress(
           {
             volume: root,
-            source: "src",
+            sources: ["src"],
             archive: ".alloco-x.tar",
             format: "tar",
             maxBytes: null,

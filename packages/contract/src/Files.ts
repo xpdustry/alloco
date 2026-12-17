@@ -194,14 +194,19 @@ export const ArchiveExtract = Schema.Struct({
 });
 export type ArchiveExtract = typeof ArchiveExtract.Type;
 
+/** Most files and folders one archive is made of: what a person selects by hand. */
+export const COMPRESS_SOURCES_LIMIT = 1000;
+
 export const ArchiveCompress = Schema.Struct({
-  source: FilePath,
+  sources: Schema.Array(FilePath)
+    .check(Schema.isMinLength(1), Schema.isMaxLength(COMPRESS_SOURCES_LIMIT))
+    .annotate({ description: "Files and folders of one folder, archived under their own names." }),
   archive: FilePath,
   replace: Schema.Boolean,
 }).annotate({
   identifier: "ArchiveCompress",
   description:
-    "Compresses a file or folder. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true.",
+    "Compresses files and folders into one archive while the server keeps running. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true.",
 });
 export type ArchiveCompress = typeof ArchiveCompress.Type;
 

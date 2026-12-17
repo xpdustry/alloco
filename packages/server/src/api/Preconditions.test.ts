@@ -683,7 +683,11 @@ const STALE: Readonly<
       url: `${stage.unit}/files/compress`,
       request: {
         method: "POST",
-        json: { source: "/data/server.properties", archive: "/data/world.tar.gz", replace: false },
+        json: {
+          sources: ["/data/server.properties"],
+          archive: "/data/world.tar.gz",
+          replace: false,
+        },
       },
       code: "already_exists",
     } satisfies Stale;

@@ -146,6 +146,8 @@ const ARCHIVE_JOBS = new Set(["extract", "compress"]);
 const decodeRename = Schema.decodeUnknownOption(Schema.fromJsonString(JOBS.rename));
 const decodeRemove = Schema.decodeUnknownOption(Schema.fromJsonString(JOBS.remove));
 
+const decodeCompress = Schema.decodeUnknownOption(Schema.fromJsonString(JOBS.compress));
+
 const REFUSALS = {
   missing: { missing: true, detail: "the entry or its destination does not exist" },
   exists: { exists: true, detail: "the destination already exists" },
@@ -179,6 +181,18 @@ const changedFiles = Effect.fn("FakeNode.changedFiles")(function* (body: CreateB
   );
 });
 
+/** Puts a stand-in where a compress job would write its archive, so the panel lists one. */
+const packed = Effect.fn("FakeNode.packed")(function* (body: CreateBody) {
+  const [job = "", input = ""] = body.Cmd ?? [];
+  const compress = job === "compress" ? decodeCompress(input) : Option.none();
+  const mount = Arr.findFirst(body.HostConfig.Mounts, (each) => each.Type === "volume");
+  if (Option.isNone(compress) || Option.isNone(mount)) return;
+  const engine = yield* Engine;
+  const host = yield* FakeHost.FakeHostControl;
+  const { mountpoint } = yield* engine.inspectVolume(mount.value.Source);
+  yield* host.addFile(`${mountpoint}/${compress.value.archive}`, WORLD_ARCHIVE);
+});
+
 const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
   Effect.fn("FakeNode.helpers")(function* (body: CreateBody) {
     const command = Arr.join(body.Cmd ?? [], " ");
@@ -194,7 +208,7 @@ const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
       exitCode: 0,
       logs: `ran: ${command}\n${AllocoWorker.RESULT_PREFIX}{"status":"ok"}\n`,
     };
-    if (job.includes(".slow.")) return yield* Effect.as(archives, archived);
+    if (job.includes(".slow.")) yield* archives;
     if (job.includes(".broken.")) {
       return {
         exitCode: 2,
@@ -205,7 +219,10 @@ const helpersOf = (archives: Effect.Effect<void>, showcase: boolean) =>
       FakeHelpers.refusesReplacing(body),
     );
     if (Option.isSome(done)) return done.value;
-    if (archiving) return archived;
+    if (archiving) {
+      yield* packed(body);
+      return archived;
+    }
     const out = Arr.findFirst(body.HostConfig.Mounts, (mount) => mount.Target === "/out");
     if (body.Cmd?.[0] === "backup" && Option.isSome(out)) {
       const fs = yield* FileSystem.FileSystem;

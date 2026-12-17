@@ -1,7 +1,8 @@
 /**
- * Uploads and moves for the whole Files tab, and the drag and drop that starts them. One owner, so
+ * Uploads, moves and compressions for the whole Files tab, and the drag and drop that starts them. One owner, so
  * the tree takes a drop while a file is open and a batch outlives the folder it started in.
  */
+import { useQueryClient } from "@tanstack/react-query";
 import {
   createContext,
   use,
@@ -15,10 +16,18 @@ import {
   type ReactNode,
 } from "react";
 
+import { eyesOf, meQuery } from "../api/auth.ts";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { alreadyExists, useMoveFiles, type PathFailure } from "../api/files.ts";
-import { ProblemError, problemText } from "../api/problem.ts";
+import {
+  alreadyExists,
+  landingUnknown,
+  useCompressArchive,
+  useMoveFiles,
+  type PathFailure,
+} from "../api/files.ts";
+import { describeProblem, ProblemError, problemText } from "../api/problem.ts";
+import { useMe } from "../navigation/me.ts";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { nameOf } from "./download.ts";
@@ -55,6 +64,7 @@ interface TransfersValue {
     directory: string,
   ) => ReadonlyArray<PathMove> | null;
   readonly move: (moves: ReadonlyArray<PathMove>) => void;
+  readonly compress: (archive: Schemas["ArchiveCompress"]) => void;
 }
 
 const Context = createContext<TransfersValue | null>(null);
@@ -80,8 +90,14 @@ const NAMED = 3;
 
 const reasonOf = (error: unknown) => {
   if (alreadyExists(error)) return "the destination already has an item with this name";
-  return (error instanceof ProblemError ? error.detail : null) ?? problemText(error);
+  if (!(error instanceof ProblemError)) return problemText(error);
+  const { title, detail, points } = describeProblem(error.problem);
+  return [detail ?? title, ...points].join("\n");
 };
+
+/** Says which batch holds the lane. */
+export const waitFor = (running: TransferState["running"]) =>
+  `Wait for the current ${running ?? "batch"} to finish`;
 
 const reportFailures = (failures: ReadonlyArray<PathFailure>) => {
   const tried = failures.filter((failure) => failure.error !== null);
@@ -113,7 +129,7 @@ const useMoves = (unit: string, store: TransferStore) => {
       return;
     }
     if (!store.begin("move")) {
-      toast("info", `Wait for the current ${store.get().running ?? "move"} to finish`);
+      toast("info", waitFor(store.get().running));
       return;
     }
     const directory = parentOf(first.to);
@@ -149,6 +165,48 @@ const useMoves = (unit: string, store: TransferStore) => {
   return run;
 };
 
+/** Compresses beside the running server: nothing is paused. */
+const useCompressions = (unit: string, store: TransferStore) => {
+  const action = useCompressArchive(unit);
+  const me = useMe();
+  const client = useQueryClient();
+  /** Says how it ended, unless someone else signed in meanwhile. */
+  const say = (...notice: Parameters<typeof toast>) => {
+    const now = client.getQueryData(meQuery.queryKey);
+    if (now === undefined || (now !== null && eyesOf(now) === eyesOf(me))) toast(...notice);
+  };
+  return (archive: Schemas["ArchiveCompress"]) => {
+    if (!store.begin("compression")) {
+      toast("info", waitFor(store.get().running));
+      return;
+    }
+    const name = nameOf(archive.archive);
+    store.report(`Compressing ${whatOf(archive.sources)} into ${name}`);
+    void action
+      .mutateAsync(archive)
+      .finally(store.finish)
+      .then(
+        (ended) => {
+          if (ended === "needs_attention") {
+            say("danger", `${name} needs attention`, "Find its operation under Activity.");
+            return;
+          }
+          store.land([archive.archive]);
+          say("success", `Created ${name}`);
+        },
+        (error: unknown) => {
+          if (landingUnknown(error)) {
+            say(
+              "danger",
+              `Could not confirm ${name} was created`,
+              "It may be there all the same. Refresh to see.",
+            );
+          } else say("danger", `Could not create ${name}`, reasonOf(error));
+        },
+      );
+  };
+};
+
 /** Files from the computer, without the folders among them: a browser hands those over as empty files. */
 const droppedFiles = (event: DragEvent) => {
   const items = [...event.dataTransfer.items].filter((item) => item.kind === "file");
@@ -182,6 +240,7 @@ export function Transfers({
   useLayoutEffect(() => store.show(shown), [store, shown]);
   const uploads = useUploads(unit, store);
   const move = useMoves(unit, store);
+  const compress = useCompressions(unit, store);
   return (
     <Context
       value={{
@@ -191,6 +250,7 @@ export function Transfers({
         upload: uploads.run,
         plan: (paths, directory) => movesInto(mounts, paths, directory),
         move: (planned) => move(planned),
+        compress,
       }}
     >
       {/* What no folder took ends here, so a missed file never replaces the page. */}

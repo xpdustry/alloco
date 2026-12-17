@@ -2704,9 +2704,11 @@ test("selects a range of files, downloads it and deletes it @mobile", async ({ p
     await checkCompactControls(page);
 
     const size = page.viewportSize() ?? { width: 1440, height: 900 };
-    await page.setViewportSize({ width: 320, height: 640 });
-    const remove = await boxOf(bar.getByRole("button", { name: "Delete selected" }));
-    expect(remove.x + remove.width).toBeLessThanOrEqual(320);
+    for (const width of [412, 360, 320]) {
+      await page.setViewportSize({ width, height: 640 });
+      const last = await boxOf(bar.getByRole("button", { name: "Clear selection" }));
+      expect(last.x + last.width).toBeLessThanOrEqual(width);
+    }
     await pickOf("log-21.txt").scrollIntoViewIfNeeded();
     await bar.getByRole("button", { name: "Clear selection" }).click();
     await expect(bar).toBeHidden();
@@ -2910,4 +2912,38 @@ test("uploads files dropped on a folder in the list or the tree", async ({
   await expect(page.getByRole("alertdialog", { name: "Replace tree.jar?" })).toContainText(
     `${path}/plugins/tree.jar`,
   );
+});
+
+test("compresses a selection beside the running server @mobile", async ({ page, node }) => {
+  const path = `/data/pack-${Date.now()}`;
+  for (const folder of [path, `${path}/logs`]) {
+    await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
+  }
+  await node.write(`${path}/a.txt`, "a");
+  const sent: Array<unknown> = [];
+  page.on("request", (request) => {
+    if (request.url().endsWith("/files/compress")) sent.push(request.postDataJSON());
+  });
+  await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
+  await page.getByRole("checkbox", { name: "Select a.txt" }).click();
+  await page.getByRole("checkbox", { name: "Select logs" }).click();
+
+  await page.getByRole("button", { name: "Compress selected" }).click();
+  const dialog = page.getByRole("dialog", { name: "Compress 2 items" });
+  // The fake node takes a while over a name with `.slow.` in it.
+  await dialog.getByRole("textbox", { name: "Archive name" }).fill("both.slow");
+  await dialog.getByRole("button", { name: "Compress", exact: true }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.getByText("Compressing 2 items into both.slow.zip")).toBeVisible();
+  await expect(page.getByText("Created both.slow.zip")).toBeVisible();
+  await expect(
+    page
+      .getByRole("row")
+      .filter({ has: page.getByRole("checkbox", { name: "Select both.slow.zip" }) }),
+  ).toHaveAttribute("data-landed", "true");
+  const sources = [`${path}/logs`, `${path}/a.txt`];
+  expect(sent).toEqual([{ sources, archive: `${path}/both.slow.zip`, replace: false }]);
+  expect(await node.status("GET", `/v1/units/${node.paper}`)).toBe(200);
+  await page.goto("about:blank");
+  await node.remove(path);
 });

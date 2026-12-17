@@ -34,7 +34,7 @@ import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import { entryActions, sorted, visibleOf } from "./listing.ts";
-import { undownloadable, useSelection, type Selection } from "./selection.ts";
+import { uncompressible, undownloadable, useSelection, type Selection } from "./selection.ts";
 import { useDragSource, useDropZone, useLanded } from "./Transfers.tsx";
 import { joinPath } from "./tree.ts";
 
@@ -228,7 +228,7 @@ function Row({
                   },
                 );
               },
-              compress: () => onAct({ kind: "compress", entry }),
+              compress: () => onAct({ kind: "compress", entries: [entry] }),
               rename: () => onAct({ kind: "rename", entry }),
               move: () => onAct({ kind: "move", entries: [entry] }),
               remove: () => onAct({ kind: "delete", entry }),
@@ -287,6 +287,7 @@ function SelectionBar({
   write,
   onDownload,
   onMove,
+  onCompress,
   onDelete,
   onClear,
 }: {
@@ -295,11 +296,13 @@ function SelectionBar({
   readonly write: Capability;
   readonly onDownload: () => void;
   readonly onMove: () => void;
+  readonly onCompress: () => void;
   readonly onDelete: () => void;
   readonly onClear: () => void;
 }) {
   const count = selection.entries.length;
   const unread = undownloadable(selection.entries);
+  const unpackable = uncompressible(selection.entries);
   return (
     <div
       role="group"
@@ -308,16 +311,18 @@ function SelectionBar({
     >
       <span role="status" className="px-1 whitespace-nowrap tabular-nums">
         {count}
-        <span className="@max-sm:sr-only"> selected</span>
+        <span className="@max-lg:sr-only"> selected</span>
       </span>
       {count === total ? null : (
         <Button
           size="toolbar"
           variant="ghost"
+          aria-label="Select all"
           className="font-normal @lg:hidden"
           onClick={selection.all}
         >
-          Select all
+          <span className="@max-sm:hidden">Select all</span>
+          <span className="@sm:hidden">All</span>
         </Button>
       )}
       <span className="flex-1 @lg:hidden" />
@@ -326,33 +331,44 @@ function SelectionBar({
         size="toolbar"
         variant="ghost"
         aria-label="Download selected"
-        className="@max-md:w-8 @max-md:px-0"
+        className="@max-2xl:w-8 @max-2xl:px-0"
         onClick={onDownload}
       >
         <Icon name="download" />
-        <span className="@max-md:hidden">Download</span>
+        <span className="@max-2xl:hidden">Download</span>
       </GatedButton>
       <GatedButton
         gate={write}
         size="toolbar"
         variant="ghost"
         aria-label="Move selected"
-        className="@max-md:w-8 @max-md:px-0"
+        className="@max-2xl:w-8 @max-2xl:px-0"
         onClick={onMove}
       >
         <Icon name="move" />
-        <span className="@max-md:hidden">Move to…</span>
+        <span className="@max-2xl:hidden">Move to…</span>
+      </GatedButton>
+      <GatedButton
+        gate={write.allowed ? { allowed: unpackable === null, reason: unpackable } : write}
+        size="toolbar"
+        variant="ghost"
+        aria-label="Compress selected"
+        className="@max-2xl:w-8 @max-2xl:px-0"
+        onClick={onCompress}
+      >
+        <Icon name="archive" />
+        <span className="@max-2xl:hidden">Compress…</span>
       </GatedButton>
       <GatedButton
         gate={write}
         size="toolbar"
         variant="destructive"
         aria-label="Delete selected"
-        className="@max-sm:w-8 @max-sm:px-0"
+        className="@max-lg:w-8 @max-lg:px-0"
         onClick={onDelete}
       >
         <Icon name="trash" />
-        <span className="@max-sm:hidden">Delete</span>
+        <span className="@max-lg:hidden">Delete</span>
       </GatedButton>
       <span className="flex-1 @max-lg:hidden" />
       <Tooltip content="Clear selection">
@@ -470,6 +486,7 @@ export function FolderEntries({
               );
             }}
             onMove={() => onAct({ kind: "move", entries: picked })}
+            onCompress={() => onAct({ kind: "compress", entries: picked })}
             onDelete={() => onAct({ kind: "deleteMany", entries: picked })}
           />
         )}

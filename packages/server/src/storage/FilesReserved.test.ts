@@ -84,14 +84,14 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
           "compress into a temporary": files.compressArchive(
             admin,
             unit,
-            "/data/a",
+            ["/data/a"],
             "/data/.alloco-x.tar",
             true,
           ),
           "compress a temporary": files.compressArchive(
             admin,
             unit,
-            "/data/.alloco-1.tmp",
+            ["/data/.alloco-1.tmp"],
             "/data/x.tar",
             true,
           ),
@@ -148,7 +148,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files and alloco's reserved n
         const before = (yield* engine.created).length;
         yield* files.rename(admin, unit, "/data/a", "/data/b");
         yield* files.remove(admin, unit, "/data/b");
-        yield* files.compressArchive(admin, unit, "/data/cfg", "/data/cfg.tar", true);
+        yield* files.compressArchive(admin, unit, ["/data/cfg"], "/data/cfg.tar", true);
         yield* files.extractArchive(admin, unit, "/data/cfg.tar", "/data", true);
         const keyRing = yield* KeyRing;
         const key = yield* keyRing.hmac("merge-journal", volume.id);

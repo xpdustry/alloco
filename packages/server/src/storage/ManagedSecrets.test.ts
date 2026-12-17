@@ -169,7 +169,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
             (caller) =>
               outcomeOf(
                 files
-                  .compressArchive(caller, unit, "/data/cfg", "/data/cfg.tgz", true)
+                  .compressArchive(caller, unit, ["/data/cfg"], "/data/cfg.tgz", true)
                   .pipe(Effect.andThen(lastExclusions)),
                 (left) => left,
               ),
@@ -337,7 +337,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
             );
             const packed = yield* outcomeOf(
               files
-                .compressArchive(caller, other, "/srv/cfg", "/srv/cfg.tgz", true)
+                .compressArchive(caller, other, ["/srv/cfg"], "/srv/cfg.tgz", true)
                 .pipe(Effect.andThen(lastExclusions)),
               (left) => left,
             );
@@ -381,7 +381,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
             compress: yield* outcomes((caller) =>
               outcomeOf(
                 files
-                  .compressArchive(caller, unit, "/data/cfg", "/data/cfg.tgz", true)
+                  .compressArchive(caller, unit, ["/data/cfg"], "/data/cfg.tgz", true)
                   .pipe(Effect.andThen(lastExclusions)),
                 (left) => left,
               ),
@@ -670,7 +670,7 @@ layer(TestStore.platform, { buildPerTest: true })("managed secrets in volumes", 
         yield* run((sql) => sql`DELETE FROM operation_lock`);
         const packed = yield* outcomeOf(
           files
-            .compressArchive(owner, unit, "/data/cfg", "/data/cfg.tgz", true)
+            .compressArchive(owner, unit, ["/data/cfg"], "/data/cfg.tgz", true)
             .pipe(Effect.andThen(lastExclusions)),
           (left) => left,
         );

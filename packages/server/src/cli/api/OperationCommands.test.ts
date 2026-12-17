@@ -154,6 +154,10 @@ const COMMANDS: Readonly<Record<string, ReadonlyArray<Run>>> = {
   ],
   "files.compressArchive": [
     { argv: ["file", "compress", UNIT, "/data/a", "/data/a.zip"], answer: always(ACCEPTED) },
+    {
+      argv: ["file", "compress", UNIT, "/data/a", "/data/b", "/data/ab.zip"],
+      answer: always(ACCEPTED),
+    },
   ],
   "files.completeUpload": [
     {

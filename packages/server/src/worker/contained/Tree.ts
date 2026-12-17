@@ -426,6 +426,11 @@ export interface WalkOptions {
   readonly exclude?: ReadonlySet<string>;
   /** Leaves out these names, of any kind, with everything below them. */
   readonly leaveOut?: ReadonlySet<string>;
+  /**
+   * Shared by several walks, so a file linked from two of them is one: `as` names this one's top.
+   * With "apart", every name is a file with its own contents.
+   */
+  readonly links?: { readonly names: Map<string, string>; readonly as: string } | "apart";
 }
 
 /** Walks parents before children without following symlinks; emits multi-link regular files once and later names as hard links. */
@@ -436,7 +441,7 @@ export const walk = async (
 ): Promise<Skipped> => {
   let sockets = 0;
   let devices = 0;
-  const firstNames = new Map<string, string>();
+  const links = options.links ?? { names: new Map<string, string>(), as: "" };
 
   const itemOf = (dir: number, base: string, name: string, stat: NodeFS.BigIntStats) => {
     if (options.skip !== undefined && sameInode(stat, options.skip)) return undefined;
@@ -456,11 +461,13 @@ export const walk = async (
         return { entry: { ...common, kind: "directory" } } satisfies Item;
       case S_IFREG: {
         const key = `${stat.dev}:${stat.ino}`;
-        const first = firstNames.get(key);
+        // With one name left it is no link: its inode may be a deleted file's, used again.
+        const linked = links !== "apart" && stat.nlink > 1n;
+        const first = linked ? links.names.get(key) : undefined;
         if (first !== undefined) {
           return { entry: { ...common, kind: "hard link", link: first } } satisfies Item;
         }
-        if (stat.nlink > 1n) firstNames.set(key, name);
+        if (linked) links.names.set(key, join(links.as, name));
         return {
           entry: { ...common, kind: "regular file", size: Number(stat.size) },
           contents: function* () {

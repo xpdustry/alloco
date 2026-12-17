@@ -1,11 +1,9 @@
-import { Archives } from "@alloco/contract/pure";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import {
   filesQuery,
-  useCompressArchive,
   useExtractArchive,
   blockedByModes,
   useDeleteFile,
@@ -13,22 +11,15 @@ import {
   useMakeDirectory,
   useRenameFile,
   useWriteFile,
-  alreadyExists,
   type PathFailure,
 } from "../api/files.ts";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
+import { Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import {
-  archiveCheck,
-  formatOf,
-  replaceLabel,
-  submitLabel,
-  type ArchiveFormat,
-} from "./archive.ts";
+import { CompressDialog } from "./CompressDialog.tsx";
 import { itemsOf, newNameProblem } from "./listing.ts";
 import { MoveDialog } from "./MoveDialog.tsx";
 import { relisted } from "./selection.ts";
@@ -37,9 +28,9 @@ import { joinPath } from "./tree.ts";
 type Entry = Schemas["FileEntry"];
 
 export type Pending =
-  | { readonly kind: "rename" | "delete" | "compress"; readonly entry: Entry }
+  | { readonly kind: "rename" | "delete"; readonly entry: Entry }
   | { readonly kind: "extract"; readonly entry: Entry; readonly entries: number }
-  | { readonly kind: "deleteMany" | "move"; readonly entries: ReadonlyArray<Entry> }
+  | { readonly kind: "deleteMany" | "move" | "compress"; readonly entries: ReadonlyArray<Entry> }
   | { readonly kind: "mkdir" | "touch" }
   | null;
 
@@ -454,116 +445,6 @@ function ExtractDialog({
   );
 }
 
-function CompressDialog({
-  unit,
-  directory,
-  entry,
-  onClose,
-}: DialogProps & { readonly entry: Entry }) {
-  const formId = useId();
-  const compress = useCompressArchive(unit);
-  const listing = useQuery(filesQuery(unit, directory));
-  const [name, setName] = useState(entry.name);
-  const [format, setFormat] = useState<ArchiveFormat>(".tar.gz");
-  const [replacing, setReplacing] = useState(false);
-  const trimmed = name.trim();
-  const archive = `${trimmed}${format}`;
-  const { problem, replaces } = archiveCheck(trimmed, archive, entry.name, listing.data);
-  const ready = problem === null && (replaces === null || replacing);
-  return (
-    <Dialog
-      open
-      onClose={onClose}
-      dismissible={!compress.isPending}
-      title={<span className="wrap-anywhere">Compress {entry.name}</span>}
-      description={
-        entry.type === "directory"
-          ? "Archives this folder and its contents beside the original."
-          : "Creates an archive beside the original file."
-      }
-      footer={
-        <>
-          <Button variant="ghost" disabled={compress.isPending} onClick={onClose}>
-            Cancel
-          </Button>
-          <Button
-            variant="default"
-            type="submit"
-            form={formId}
-            disabled={!ready}
-            loading={compress.isPending}
-          >
-            {submitLabel(replaces)}
-          </Button>
-        </>
-      }
-    >
-      <form
-        id={formId}
-        className="grid gap-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!ready) return;
-          compress.mutate(
-            {
-              source: joinPath(directory, entry.name),
-              archive: joinPath(directory, archive),
-              replace: replaces !== null && replacing,
-            },
-            {
-              onSuccess: onClose,
-              // A conflicting file appeared after the last listing; refresh so the replace option renders.
-              onError: (error) => {
-                if (alreadyExists(error)) void listing.refetch();
-              },
-            },
-          );
-        }}
-      >
-        <Field
-          label="Archive name"
-          error={problem}
-          hint={<span className="font-mono wrap-anywhere">{joinPath(directory, archive)}</span>}
-        >
-          {(id, note) => (
-            <div className="flex gap-1.5">
-              <Input
-                id={id}
-                data-autofocus
-                className="font-mono text-xs"
-                value={name}
-                aria-describedby={note}
-                onChange={(event) => {
-                  setName(event.target.value);
-                  setReplacing(false);
-                }}
-              />
-              <Select
-                aria-label="Archive format"
-                className="w-32 shrink-0 font-mono text-xs"
-                value={format}
-                options={Archives.SUFFIXES.map((option) => ({ value: option, label: option }))}
-                onValueChange={(next) => {
-                  setFormat(formatOf(next));
-                  setReplacing(false);
-                }}
-              />
-            </div>
-          )}
-        </Field>
-        {replaces === null ? null : (
-          <Checkbox
-            label={replaceLabel(replaces, archive)}
-            checked={replacing}
-            onCheckedChange={(checked) => setReplacing(checked)}
-          />
-        )}
-        <ProblemBanner error={compress.error} />
-      </form>
-    </Dialog>
-  );
-}
-
 type PendingOf = { readonly [P in NonNullable<Pending> as P["kind"]]: P };
 
 const DIALOGS: {
@@ -583,7 +464,9 @@ const DIALOGS: {
       onClose={onClose}
     />
   ),
-  compress: (pending, props) => <CompressDialog {...props} entry={pending.entry} />,
+  compress: (pending, { unit, directory, onClose }) => (
+    <CompressDialog unit={unit} directory={directory} entries={pending.entries} onClose={onClose} />
+  ),
   extract: (pending, props) => (
     <ExtractDialog {...props} entry={pending.entry} entries={pending.entries} />
   ),

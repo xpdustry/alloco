@@ -28606,8 +28606,14 @@
       "ArchiveCompress": {
         "type": "object",
         "properties": {
-          "source": {
-            "$ref": "#/components/schemas/FilePath"
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FilePath"
+            },
+            "minItems": 1,
+            "maxItems": 1000,
+            "description": "Files and folders of one folder, archived under their own names."
           },
           "archive": {
             "$ref": "#/components/schemas/FilePath"
@@ -28617,12 +28623,12 @@
           }
         },
         "required": [
-          "source",
+          "sources",
           "archive",
           "replace"
         ],
         "additionalProperties": false,
-        "description": "Compresses a file or folder. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true."
+        "description": "Compresses files and folders into one archive while the server keeps running. The archive extension selects the format: `.tar.gz` (`.tgz`), `.tar.xz` (`.txz`), `.tar.zst` (`.tzst`), `.zip` or `.tar`. `.tar.bz2` supports extraction only. If `archive` already exists, returns `already_exists` unless `replace` is true."
       },
       "ArchiveExtract": {
         "type": "object",

@@ -212,7 +212,7 @@ const FilesEdit = Schema.Union([
   op("compress", Files.ArchiveCompress.fields),
 ]).annotate({
   description:
-    "`mkdir` a directory (parents too); `rename` (never replaces `to`); `delete` a file or directory with its contents; `extract` a tar/zip `archive` into a folder; `compress` a file or folder into `archive`, the extension (.tar.gz, .tar.xz, .tar.zst, .zip, .tar) picking the format. `replace` lets extract/compress overwrite.",
+    "`mkdir` a directory (parents too); `rename` (never replaces `to`); `delete` a file or directory with its contents; `extract` a tar/zip `archive` into a folder; `compress` files and folders of one folder (`sources`) into `archive` without pausing the server, the extension (.tar.gz, .tar.xz, .tar.zst, .zip, .tar) picking the format. `replace` lets extract/compress overwrite.",
 });
 
 const ManagedFileSummary = Schema.Struct({

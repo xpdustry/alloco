@@ -11,6 +11,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { compress } from "./Compress.ts";
 import { extract } from "./Extract.ts";
 import { COMPRESS_FORMATS } from "./Jobs.ts";
+import { JOURNAL_KEY_ENV, RESULT_PREFIX } from "./Protocol.ts";
 import { put, scratch, TEST_KEY } from "./TestTrees.ts";
 
 /** Whole even seconds: a zip keeps times as MS-DOS does, to two seconds. */
@@ -84,7 +85,7 @@ describe("Compress then Extract", () => {
         exclude: [],
         replace: true,
         volume: root,
-        source: "srv",
+        sources: ["srv"],
         archive: `srv.${format}`,
         format,
         maxBytes: null,
@@ -108,7 +109,7 @@ describe("Compress then Extract", () => {
         exclude: [],
         replace: true,
         volume: root,
-        source: "srv",
+        sources: ["srv"],
         archive: "s.tar.zst",
         format: "tar.zst",
         maxBytes: null,
@@ -132,7 +133,7 @@ describe("Compress then Extract", () => {
           exclude: [],
           replace: true,
           volume: root,
-          source: "map",
+          sources: ["map"],
           archive: `m.${format}`,
           format,
           maxBytes: null,
@@ -171,7 +172,7 @@ describe("Compress then Extract", () => {
     // A plugin that joined a path with Windows separators made this one literal name.
     put(root, "plugins/Foo\\config.yml", "written by a buggy plugin");
     put(root, "restore/plugins/Foo/config.yml", "the owner's real config");
-    const job = { volume: root, source: "plugins", maxBytes: null } as const;
+    const job = { volume: root, sources: ["plugins"], maxBytes: null } as const;
     await compress(
       { exclude: [], replace: true, ...job, archive: "p.zip", format: "zip" },
       TEST_KEY,
@@ -200,7 +201,7 @@ describe("Compress then Extract", () => {
   it("refuses a zip of a name a reader takes for a drive, naming it", async () => {
     const root = NodePath.join(scratch(), "v");
     put(root, "C:/boot.ini", "a folder a server named C:");
-    const job = { volume: root, source: "C:", maxBytes: null, replace: true } as const;
+    const job = { volume: root, sources: ["C:"], maxBytes: null, replace: true } as const;
     await compress({ exclude: [], ...job, archive: "c.zip", format: "zip" }, TEST_KEY).then(
       () => assert.fail("a zip would land it at a drive's root"),
       (error: unknown) =>
@@ -208,4 +209,112 @@ describe("Compress then Extract", () => {
     );
     assert.isFalse(NodeFS.existsSync(NodePath.join(root, "c.zip")));
   });
+
+  it.each(COMPRESS_FORMATS)(
+    "packs several files and folders under their own names as %s",
+    async (format) => {
+      const root = NodePath.join(scratch(), "v");
+      put(root, "srv/a.txt", "a");
+      put(root, "srv/world/level.dat", "level");
+      NodeFS.linkSync(
+        NodePath.join(root, "srv/world/level.dat"),
+        NodePath.join(root, "srv/world/linked.dat"),
+      );
+      put(root, "srv/plugins/level.dat", "another level");
+      NodeFS.linkSync(
+        NodePath.join(root, "srv/plugins/level.dat"),
+        NodePath.join(root, "srv/plugins/linked.dat"),
+      );
+      put(root, "srv/left.txt", "not picked");
+      const archive = `srv/picked.${format}`;
+      await compress(
+        {
+          exclude: ["srv/plugins/managed.yml"],
+          replace: false,
+          volume: root,
+          sources: ["srv/a.txt", "srv/world", "srv/plugins"],
+          archive,
+          format,
+          maxBytes: null,
+        },
+        TEST_KEY,
+      );
+      NodeFS.mkdirSync(NodePath.join(root, "out"));
+      await extractInto(root, archive, "out");
+      assert.deepStrictEqual(NodeFS.readdirSync(NodePath.join(root, "out")).toSorted(), [
+        "a.txt",
+        "plugins",
+        "world",
+      ]);
+      for (const [path, content] of [
+        ["world/linked.dat", "level"],
+        ["plugins/linked.dat", "another level"],
+      ] as const) {
+        assert.strictEqual(NodeFS.readFileSync(NodePath.join(root, "out", path), "utf8"), content);
+      }
+    },
+  );
+
+  /** The worker as its container runs it: a process of its own, saying how it ended. */
+  const spawned = (job: object) => {
+    const worker = NodeChildProcess.spawn(
+      process.execPath,
+      [NodePath.join(import.meta.dirname, "Main.ts"), "compress", JSON.stringify(job)],
+      { env: { ...process.env, [JOURNAL_KEY_ENV]: TEST_KEY.toString("hex") } },
+    );
+    let said = "";
+    worker.stderr.on("data", (chunk: Buffer) => (said += chunk.toString()));
+    const ended = new Promise<{ code: number | null; said: string }>((resolve) =>
+      worker.once("close", (code) => resolve({ code, said })),
+    );
+    return { worker, ended };
+  };
+
+  it("packs as a process of its own", async () => {
+    const root = NodePath.join(scratch(), "v");
+    put(root, "a", "data");
+    const { ended } = spawned({
+      exclude: [],
+      replace: false,
+      volume: root,
+      sources: ["a"],
+      archive: "a.zip",
+      format: "zip",
+      maxBytes: null,
+    });
+    const { code, said } = await ended;
+    assert.strictEqual(code, 0, said);
+    assert.match(said, new RegExp(`^${RESULT_PREFIX}.*"status":"ok"`, "mu"));
+    assert.deepStrictEqual(NodeFS.readdirSync(root).toSorted(), ["a", "a.zip"]);
+  });
+
+  it.each(COMPRESS_FORMATS)(
+    "keeps a file linked from two sources whole in a %s",
+    async (format) => {
+      const root = NodePath.join(scratch(), "v");
+      put(root, "srv/dir/a", "shared");
+      NodeFS.linkSync(NodePath.join(root, "srv/dir/a"), NodePath.join(root, "srv/b"));
+      const archive = `srv/x.${format}`;
+      await compress(
+        {
+          exclude: [],
+          replace: false,
+          volume: root,
+          sources: ["srv/dir", "srv/b"],
+          archive,
+          format,
+          maxBytes: null,
+        },
+        TEST_KEY,
+      );
+      NodeFS.mkdirSync(NodePath.join(root, "out"));
+      await extractInto(root, archive, "out");
+      const stats = ["out/dir/a", "out/b"].map((path) =>
+        NodeFS.statSync(NodePath.join(root, path)),
+      );
+      assert.strictEqual(NodeFS.readFileSync(NodePath.join(root, "out/b"), "utf8"), "shared");
+      // A zip has no hard links: each name there is a file of its own.
+      assert.strictEqual(stats[0]?.ino === stats[1]?.ino, format !== "zip");
+    },
+  );
 });

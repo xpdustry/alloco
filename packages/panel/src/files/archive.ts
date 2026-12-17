@@ -6,8 +6,11 @@ type Entry = Schemas["FileEntry"];
 
 export type ArchiveFormat = (typeof Archives.SUFFIXES)[number];
 
+/** Opens anywhere, with nothing to install. */
+export const DEFAULT_FORMAT: ArchiveFormat = ".zip";
+
 export const formatOf = (value: string): ArchiveFormat =>
-  Archives.SUFFIXES.find((format) => format === value) ?? ".tar.gz";
+  Archives.SUFFIXES.find((format) => format === value) ?? DEFAULT_FORMAT;
 
 const nameProblem = (name: string) => {
   if (name === "") return "Enter an archive name.";
@@ -39,14 +42,14 @@ const unseen = (listing: Schemas["FileListing"] | undefined): Replaces => {
 export const archiveCheck = (
   name: string,
   archive: string,
-  source: string,
+  sources: ReadonlyArray<string>,
   listing: Schemas["FileListing"] | undefined,
 ): { readonly problem: string | null; readonly replaces: Replaces } => {
   const named = nameProblem(name);
   if (named !== null) return { problem: named, replaces: null };
-  if (archive === source) {
+  if (sources.includes(archive)) {
     return {
-      problem: "Archive cannot overwrite the source file. Choose another name.",
+      problem: "Archive cannot overwrite a file it contains. Choose another name.",
       replaces: null,
     };
   }

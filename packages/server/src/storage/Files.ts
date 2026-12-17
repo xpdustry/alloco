@@ -202,13 +202,13 @@ interface Shape {
     replace: boolean,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
   /**
-   * Packs a file or directory into an archive whose format matches its extension. Fails with
+   * Packs files and directories of one directory into an archive whose format matches its extension. Fails with
    * `already_exists` if `archive` exists and `replace` is not set.
    */
   readonly compressArchive: (
     principal: Principal,
     unit: Ids.UnitId,
-    source: string,
+    sources: ReadonlyArray<string>,
     archive: string,
     replace: boolean,
   ) => Effect.Effect<Ids.OperationId, FilesWriteFailure>;
@@ -489,8 +489,10 @@ const make = Effect.fn("Files.make")(function* (options: Options) {
     remove: (principal, unit, path) => changes.remove(principal, unit, path).pipe(inPlace(path)),
     extractArchive: (principal, unit, archive, into, replace) =>
       changes.extractArchive(principal, unit, archive, into, replace).pipe(inPlace(archive)),
-    compressArchive: (principal, unit, source, archive, replace) =>
-      changes.compressArchive(principal, unit, source, archive, replace).pipe(inPlace(source)),
+    compressArchive: (principal, unit, sources, archive, replace) =>
+      changes
+        .compressArchive(principal, unit, sources, archive, replace)
+        .pipe(inPlace(sources[0] ?? archive)),
     createUpload: (principal, unit, path, totalBytes, write) =>
       uploads.createUpload(principal, unit, path, totalBytes, write).pipe(inPlace(path)),
     appendChunk: uploads.appendChunk,

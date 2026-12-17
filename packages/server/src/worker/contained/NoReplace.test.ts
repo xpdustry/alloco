@@ -102,7 +102,7 @@ describe("an archive job not asked to replace", () => {
       compress(
         {
           volume: root,
-          source: "src",
+          sources: ["src"],
           archive: "src.tar",
           format: "tar",
           maxBytes: null,

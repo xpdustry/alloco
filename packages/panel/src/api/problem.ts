@@ -90,6 +90,12 @@ export class ProblemError extends Error {
   }
 }
 
+/** True when a request got no answer of the node's own: it may have done what was asked. */
+export const isUnanswered = (error: unknown) =>
+  error instanceof ProblemError &&
+  error.problem.type === "boundary" &&
+  (error.status === 0 || UNREACHABLE.has(error.status));
+
 const amountOf = (capacity: Capacity, value: number) =>
   capacity.resource === "cpu"
     ? `${(value / 1000).toFixed(2).replace(/\.?0+$/u, "")} CPU`

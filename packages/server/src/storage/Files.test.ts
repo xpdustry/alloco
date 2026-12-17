@@ -162,7 +162,7 @@ const ArchiveJob = Schema.Struct({
   archive: Schema.String,
   into: Schema.optional(Schema.String),
   staging: Schema.optional(Schema.String),
-  source: Schema.optional(Schema.String),
+  sources: Schema.optional(Schema.Array(Schema.String)),
   format: Schema.optional(Schema.String),
   shared: Schema.optional(Schema.Boolean),
   maxBytes: Schema.optional(Schema.Int),
@@ -377,7 +377,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           );
           assert.strictEqual(upload, "FilesOverDiskLimit");
           const packed = yield* Effect.flip(
-            files.compressArchive(admin, unit, "/data/small.bin", "/data/small.tar.gz", true),
+            files.compressArchive(admin, unit, ["/data/small.bin"], "/data/small.tar.gz", true),
           );
           assert.strictEqual(packed._tag, "FilesOverDiskLimit");
           const small = yield* host.entry(`${directory}/small.bin`);
@@ -485,7 +485,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
               files.compressArchive(
                 admin,
                 unit,
-                "/data/existing.txt",
+                ["/data/existing.txt"],
                 "/data/new_pack.tar.gz",
                 true,
               ),
@@ -502,7 +502,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             yield* files.compressArchive(
               admin,
               unit,
-              "/data/existing.txt",
+              ["/data/existing.txt"],
               "/data/existing.tar.gz",
               true,
             );
@@ -559,13 +559,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           });
           yield* Ref.set(behaviour, () => ({ exitCode: 3, logs: edquot }));
           const refused = yield* Effect.flip(
-            files.compressArchive(
-              admin,
-              unit,
-              "/data/existing.tar.gz",
-              "/data/existing.tar.gz",
-              true,
-            ),
+            files.compressArchive(admin, unit, ["/data/world"], "/data/existing.tar.gz", true),
           );
           assert.deepInclude(refused, {
             _tag: "FilesOverDiskLimit",
@@ -791,7 +785,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
               files.extractArchive(admin, unit, "/data/huge.zip", "/data", true),
             );
             const compress = yield* Effect.flip(
-              files.compressArchive(admin, unit, "/data/world", "/data/world.tar.gz", true),
+              files.compressArchive(admin, unit, ["/data/world"], "/data/world.tar.gz", true),
             );
             for (const refusal of [extract, compress]) {
               assert.deepInclude(refusal, {
@@ -817,7 +811,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
             assert.match(unpack?.input.staging ?? "", /^\.alloco-extract-op_/u);
             assert.deepInclude(pack?.input, {
               volume: "/v",
-              source: "world",
+              sources: ["world"],
               archive: "world.tar.gz",
               format: "tar.gz",
               maxBytes: 10,
@@ -1030,7 +1024,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         yield* files.extractArchive(admin, unit, "/data/pack.zip", "/data", true);
         yield* Ref.set(behaviour, () => ({ exitCode: 137, logs: "killed\n" }));
         const killed = yield* Effect.flip(
-          files.compressArchive(admin, unit, "/data/world", "/data/world.zip", true),
+          files.compressArchive(admin, unit, ["/data/world"], "/data/world.zip", true),
         );
         assert.deepInclude(killed, { _tag: "FilesHelperFailed", exitCode: 137 });
         const states = yield* Ref.get(seen);
@@ -1108,6 +1102,38 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
       ),
   );
 
+  it.effect("archives together only what one folder holds", () =>
+    onNode(({ admin, unit }) =>
+      Effect.gen(function* () {
+        const files = yield* TestFiles.settling;
+        const pack = (...sources: ReadonlyArray<string>) =>
+          files.compressArchive(admin, unit, sources, "/data/x.tar", true);
+        yield* pack("/data/world", "/data/plugins", "/data/world");
+        const [job] = yield* archiveJobs;
+        assert.deepInclude(job?.input, { sources: ["world", "plugins"] });
+        const apart = yield* Effect.flip(pack("/data/world", "/data/plugins/a.jar"));
+        assert.deepInclude(apart, {
+          _tag: "FilesPathRefused",
+          path: "/data/plugins/a.jar",
+          reason: "not in the same folder as the others",
+        });
+        const itself = yield* Effect.flip(pack("/data/world", "/data/x.tar"));
+        assert.deepInclude(itself, {
+          _tag: "FilesPathRefused",
+          reason: "the archive would replace a file it contains",
+        });
+        // Written to disk, half a surrogate pair is U+FFFD: this would be the archive's own name.
+        const same = yield* Effect.flip(
+          files.compressArchive(admin, unit, ["/data/\uFFFD.zip"], "/data/\uD800.zip", true),
+        );
+        assert.deepInclude(same, { _tag: "FilesPathRefused", reason: "not valid Unicode" });
+        const long = Array.from({ length: 400 }, (_, index) => `/data/${index}${"n".repeat(200)}`);
+        const many = yield* Effect.flip(pack(...long));
+        assert.deepInclude(many, { _tag: "FilesPathRefused", path: "/data" });
+      }),
+    ),
+  );
+
   it.effect("packs in the format the archive's name asks for, over what it replaces", () =>
     onNode(
       ({ admin, unit, volume, directory, behaviour }) =>
@@ -1118,13 +1144,13 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           yield* host.setUsage(directory, { bytesUsed: used, inodesUsed: 5 });
           yield* Effect.flatMap(Host, (live) => live.invalidateDiskUsageCache(directory));
           yield* files.writeFile(admin, unit, "/data/world.TAR", encoder.encode("old archive"));
-          yield* files.compressArchive(admin, unit, "/data/world", "/data/world.TAR", true);
+          yield* files.compressArchive(admin, unit, ["/data/world"], "/data/world.TAR", true);
           const [pack] = yield* archiveJobs;
           assert.deepInclude(pack?.input, { format: "tar", maxBytes: volume.capBytes - used + 11 });
 
           for (const name of ["world.rar", "world.tar.bz2"]) {
             const unsupported = yield* Effect.flip(
-              files.compressArchive(admin, unit, "/data/world", `/data/${name}`, true),
+              files.compressArchive(admin, unit, ["/data/world"], `/data/${name}`, true),
             );
             assert.deepInclude(unsupported, {
               _tag: "FilesPathRefused",
@@ -1139,7 +1165,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           });
           yield* Ref.set(behaviour, () => ({ exitCode: 2, logs: said }));
           const refused = yield* Effect.flip(
-            files.compressArchive(admin, unit, "/data/world", "/data/world.zip", true),
+            files.compressArchive(admin, unit, ["/data/world"], "/data/world.zip", true),
           );
           assert.deepInclude(refused, {
             _tag: "FilesPathRefused",
@@ -1148,7 +1174,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           });
           yield* Ref.set(behaviour, () => ({ exitCode: 137, logs: "killed\n" }));
           const killed = yield* Effect.flip(
-            files.compressArchive(admin, unit, "/data/world", "/data/world.zip", true),
+            files.compressArchive(admin, unit, ["/data/world"], "/data/world.zip", true),
           );
           assert.deepInclude(killed, { _tag: "FilesHelperFailed", exitCode: 137 });
 
@@ -1156,7 +1182,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           const before = (yield* archiveJobs).length;
           yield* host.addSymlink(`${directory}/link.tar`, "/etc/passwd");
           const symlinked = yield* Effect.flip(
-            files.compressArchive(admin, unit, "/data/world", "/data/link.tar", true),
+            files.compressArchive(admin, unit, ["/data/world"], "/data/link.tar", true),
           );
           assert.strictEqual(symlinked._tag, "FilesPathRefused");
           assert.include(symlinked.message, "/data/link.tar");

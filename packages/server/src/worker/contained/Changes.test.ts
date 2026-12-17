@@ -148,7 +148,7 @@ describe("Leftovers", () => {
             exclude: [],
             replace: true,
             volume: root,
-            source: "keep",
+            sources: ["keep"],
             archive: "k.tar",
             format: "tar",
             maxBytes: null,

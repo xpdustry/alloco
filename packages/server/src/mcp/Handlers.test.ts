@@ -1127,7 +1127,11 @@ describe("mcp/Handlers", () => {
           primary: true,
         } as const;
         const rename = { from: "/data/a", to: "/data/b" };
-        const compress = { source: "/data/world", archive: "/data/world.tar.gz", replace: false };
+        const compress = {
+          sources: ["/data/world"],
+          archive: "/data/world.tar.gz",
+          replace: false,
+        };
         const create = { name: "friends", budget: UNLIMITED };
         const budget = { ...UNLIMITED, memoryMiB: 2048, revision: 2 };
         const ranges = { ranges: [{ fromPort: 25565, toPort: 25570 }], revision: 2 };

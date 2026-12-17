@@ -27,7 +27,7 @@ describe("Managed paths in Files' archives", () => {
     await compress(
       {
         volume: root,
-        source: "srv",
+        sources: ["srv"],
         archive: "srv.tar",
         format: "tar",
         maxBytes: null,
@@ -66,7 +66,7 @@ describe("Managed paths in Files' archives", () => {
     await compress(
       {
         volume: root,
-        source: "srv",
+        sources: ["srv"],
         archive: "srv.tar",
         format: "tar",
         maxBytes: null,
@@ -84,7 +84,7 @@ describe("Managed paths in Files' archives", () => {
     const packing = compress(
       {
         volume: root,
-        source: MANAGED,
+        sources: [MANAGED],
         archive: "cfg.zip",
         format: "zip",
         maxBytes: null,

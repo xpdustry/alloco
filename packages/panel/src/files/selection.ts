@@ -34,6 +34,19 @@ export const undownloadable = (
     : null;
 };
 
+/** Why these cannot all be archived, or null when they can. */
+export const uncompressible = (
+  entries: ReadonlyArray<Pick<Entry, "type" | "managed">>,
+): string | null => {
+  if (entries.some((entry) => entry.type !== "file" && entry.type !== "directory")) {
+    return "Only files and folders can be compressed.";
+  }
+  // alloco rewrites them before each start, and they may contain secrets.
+  return entries.some((entry) => entry.managed !== undefined)
+    ? "The selection includes a managed file, which archives leave out."
+    : null;
+};
+
 /**
  * What was picked, as the folder lists it now. `changed` when a name now holds another type: the
  * file someone agreed to delete may have become a folder. Size and date are left out, as a running

@@ -7,7 +7,7 @@ import { queryOptions } from "@tanstack/react-query";
 import { api, read, readQuery, readBytes, send, useAction, type Schemas } from "./client.ts";
 import { keys } from "./keys.ts";
 import { failureOf, followed, operationEnd } from "./operations.ts";
-import { ProblemError } from "./problem.ts";
+import { isUnanswered, ProblemError } from "./problem.ts";
 
 const OCTETS = { "content-type": "application/octet-stream" };
 
@@ -500,7 +500,12 @@ export const useMoveFiles = (unit: string) =>
 
 const unfollowed = new WeakSet<object>();
 
-/** True for a failure to follow an upload the node had accepted: it may land all the same. */
+const lost = (error: unknown): never => {
+  if (typeof error === "object" && error !== null) unfollowed.add(error);
+  throw error;
+};
+
+/** True for a failure to follow what the node had, or may have, accepted: it may land all the same. */
 export const landingUnknown = (error: unknown) =>
   typeof error === "object" && error !== null && unfollowed.has(error);
 
@@ -560,10 +565,7 @@ export const uploadFile = async (
   }
   // Once accepted, the node owns the upload until its operation ends: a failed read of that
   // operation says nothing about the upload, and the node refuses to abort it meanwhile.
-  const operation = await operationEnd(accepted.operationId).catch((error: unknown) => {
-    if (typeof error === "object" && error !== null) unfollowed.add(error);
-    throw error;
-  });
+  const operation = await operationEnd(accepted.operationId).catch(lost);
   if (operation === undefined || operation.state === "done") return accepted;
   // A refused landing (changed file, full volume) would hold its whole size against the volume.
   if (operation.finishedAt !== null) await abort();
@@ -613,16 +615,28 @@ export const useExtractArchive = (unit: string, inline = false) =>
     },
   );
 
+/**
+ * Resolves with how it ended, or that it waits on a person. What `landingUnknown` knows may still
+ * have created the archive.
+ */
 export const useCompressArchive = (unit: string) =>
   useAction(
-    (compress: Schemas["ArchiveCompress"]) =>
-      followed(
-        read(
-          api.POST("/v1/units/{unitId}/files/compress", {
-            params: { path: { unitId: unit } },
-            body: compress,
-          }),
-        ),
-      ),
-    { inline: true, success: "Archive created", invalidates: () => touched(unit) },
+    async (compress: Schemas["ArchiveCompress"]) => {
+      const { operationId } = await read(
+        api.POST("/v1/units/{unitId}/files/compress", {
+          params: { path: { unitId: unit } },
+          body: compress,
+        }),
+      ).catch((error: unknown) => {
+        if (isUnanswered(error)) return lost(error);
+        throw error;
+      });
+      const operation = await operationEnd(operationId).catch(lost);
+      const state = operation?.state ?? "done";
+      if (state === "done" || state === "needs_attention") return state;
+      throw operation === undefined
+        ? new Error("The operation was not followed.")
+        : failureOf(operation);
+    },
+    { inline: true, invalidates: () => touched(unit) },
   );

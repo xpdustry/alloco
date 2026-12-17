@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { flipped, relisted, undownloadable } from "./selection.ts";
+import { flipped, relisted, uncompressible, undownloadable } from "./selection.ts";
 
 const ORDER = ["a", "b", "c", "d"];
 const flip = (names: ReadonlyArray<string>, name: string, anchor: string | null) =>
@@ -57,5 +57,13 @@ describe("undownloadable", () => {
     expect(undownloadable([{ type: "file" }, { type: "file", managed: "readable" }])).toBeNull();
     expect(undownloadable([{ type: "file" }, { type: "directory" }])).toContain("Compress");
     expect(undownloadable([{ type: "file", managed: "hidden" }])).toContain("cannot read");
+  });
+});
+
+describe("uncompressible", () => {
+  it("accepts plain files and folders only", () => {
+    expect(uncompressible([{ type: "file" }, { type: "directory" }])).toBeNull();
+    expect(uncompressible([{ type: "file" }, { type: "symlink" }])).toContain("Only files");
+    expect(uncompressible([{ type: "file", managed: "readable" }])).toContain("managed");
   });
 });
