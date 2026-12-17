@@ -2,6 +2,20 @@ import { assert, describe, it } from "@effect/vitest";
 
 import * as EnvFile from "./EnvFile.ts";
 
+const HASH =
+  "line 1: a value that starts with # is a comment to some tools and not to others; quote it";
+const ESCAPE =
+  'line 1: double quotes know only the escapes \\n \\r \\t \\" and \\\\; put the value in single quotes to keep a backslash';
+const TAIL = "line 1 has more than a comment after its closing quote";
+const NAME =
+  "line 1: a name takes up to 128 letters, digits and _, and does not start with a digit";
+const BLANK =
+  "line 1: only spaces and tabs count as blanks; remove the other one, or quote the value";
+const EXPANSION_ON_SECOND_LINE =
+  "line 2: Docker Compose expands $ here; put the value in single quotes to keep it as written";
+const EXPANSION =
+  "line 1: Docker Compose expands $ here; put the value in single quotes to keep it as written";
+
 /**
  * Lines Docker Compose (v5.3.1) and the `dotenv` package (17.4.2) were both run on: what alloco
  * sets, as `[key, value]` pairs, or the problem it refuses the file with. Where the two disagree
@@ -10,6 +24,10 @@ import * as EnvFile from "./EnvFile.ts";
 const CASES: ReadonlyArray<
   readonly [string, string, ReadonlyArray<readonly [string, string]> | string]
 > = [
+  ["quoted at EOF", 'A="a"', [["A", "a"]]],
+  ["text after quote at EOF", 'A="a"x', TAIL],
+  ["embedded BOM", "A=x\ufeffy", [["A", "x\ufeffy"]]],
+  ["export inside name", "xexport A=1", "line 1 is not KEY=VALUE"],
   ["plain", "A=1\n", [["A", "1"]]],
   ["spaces around =", "A = 1\n", [["A", "1"]]],
   ["tab around =", "A\t=\t1\n", [["A", "1"]]],
@@ -32,16 +50,8 @@ const CASES: ReadonlyArray<
   ["hash in value", "PASSWORD=hunter#2\n", [["PASSWORD", "hunter#2"]]],
   ["hash after space", "A=foo #c\n", [["A", "foo"]]],
   ["hash after tab", "A=foo\t#c\n", [["A", "foo"]]],
-  [
-    "hash at value start",
-    "A=#x\n",
-    "line 1: a value that starts with # is a comment to some tools and not to others; quote it",
-  ],
-  [
-    "hash after = space",
-    "A= #x\n",
-    "line 1: a value that starts with # is a comment to some tools and not to others; quote it",
-  ],
+  ["hash at value start", "A=#x\n", HASH],
+  ["hash after = space", "A= #x\n", HASH],
   ["comment line", "# c\nA=1\n", [["A", "1"]]],
   ["indented comment", "  # c\nA=1\n", [["A", "1"]]],
   ["blank lines", "\n\nA=1\n\n", [["A", "1"]]],
@@ -65,35 +75,15 @@ const CASES: ReadonlyArray<
   ["double escapes r", 'A="a\\rb"\n', [["A", "a\rb"]]],
   ["double escaped quote", 'A="he said \\"hi\\""\n', [["A", 'he said "hi"']]],
   ["double escaped backslash", 'A="c:\\\\dir"\n', [["A", "c:\\dir"]]],
-  [
-    "double unknown escape",
-    'A="a\\qb"\n',
-    'line 1: double quotes know only the escapes \\n \\r \\t \\" and \\\\; put the value in single quotes to keep a backslash',
-  ],
-  [
-    "double escaped dollar",
-    'A="a\\$b"\n',
-    'line 1: double quotes know only the escapes \\n \\r \\t \\" and \\\\; put the value in single quotes to keep a backslash',
-  ],
+  ["double unknown escape", 'A="a\\qb"\n', ESCAPE],
+  ["double escaped dollar", 'A="a\\$b"\n', ESCAPE],
   ["single backslash n", "A='a\\nb'\n", [["A", "a\\nb"]]],
-  [
-    "single escaped quote",
-    "A='it\\'s'\n",
-    "line 1 has more than a comment after its closing quote",
-  ],
+  ["single escaped quote", "A='it\\'s'\n", TAIL],
   ["unquoted backslash n", "A=a\\nb\n", [["A", "a\\nb"]]],
   ["unquoted quote inside", "A=it's\n", [["A", "it's"]]],
   ["unquoted double inside", 'A=say"hi"\n', [["A", 'say"hi"']]],
-  [
-    "text after closing double",
-    'A="x"y\n',
-    "line 1 has more than a comment after its closing quote",
-  ],
-  [
-    "text after closing single",
-    "A='x' y\n",
-    "line 1 has more than a comment after its closing quote",
-  ],
+  ["text after closing double", 'A="x"y\n', TAIL],
+  ["text after closing single", "A='x' y\n", TAIL],
   ["comment after closing double", 'A="x" # c\n', [["A", "x"]]],
   ["hash right after closing", 'A="x"#c\n', [["A", "x"]]],
   ["unclosed double", 'A="x\nB=2\n', "line 1 opens a quote that never closes"],
@@ -129,67 +119,23 @@ const CASES: ReadonlyArray<
   ],
   ["duplicate", "A=1\nA=2\n", "line 2 sets the same name as line 1"],
   ["lowercase key", "a=1\n", [["a", "1"]]],
-  [
-    "key with dash",
-    "my-key=1\n",
-    "line 1: a name takes up to 128 letters, digits and _, and does not start with a digit",
-  ],
-  [
-    "key with dot",
-    "my.key=1\n",
-    "line 1: a name takes up to 128 letters, digits and _, and does not start with a digit",
-  ],
-  [
-    "key starts digit",
-    "1A=1\n",
-    "line 1: a name takes up to 128 letters, digits and _, and does not start with a digit",
-  ],
+  ["key with dash", "my-key=1\n", NAME],
+  ["key with dot", "my.key=1\n", NAME],
+  ["key starts digit", "1A=1\n", NAME],
   ["key underscore", "_A=1\n", [["_A", "1"]]],
   ["no equals", "JUSTTEXT\n", "line 1 is not KEY=VALUE"],
   ["equals first", "=1\n", "line 1 is not KEY=VALUE"],
   ["colon form", "A: 1\n", "line 1 is not KEY=VALUE"],
   ["value with equals", "A=b=c\n", [["A", "b=c"]]],
-  [
-    "nbsp before key",
-    "\u00a0A=1\n",
-    "line 1: only spaces and tabs count as blanks; remove the other one, or quote the value",
-  ],
+  ["nbsp before key", "\u00a0A=1\n", BLANK],
   ["nbsp in value", "A=x\u00a0y\n", [["A", "x\u00a0y"]]],
-  [
-    "nbsp after value",
-    "A=x\u00a0\n",
-    "line 1: only spaces and tabs count as blanks; remove the other one, or quote the value",
-  ],
-  [
-    "vtab before key",
-    "\u000bA=1\n",
-    "line 1: only spaces and tabs count as blanks; remove the other one, or quote the value",
-  ],
-  [
-    "formfeed after =",
-    "A=\f1\n",
-    "line 1: only spaces and tabs count as blanks; remove the other one, or quote the value",
-  ],
-  [
-    "em space key",
-    "A\u2003=1\n",
-    "line 1: only spaces and tabs count as blanks; remove the other one, or quote the value",
-  ],
-  [
-    "dollar brace unquoted",
-    "B=2\nA=${B}\n",
-    "line 2: Docker Compose expands $ here; put the value in single quotes to keep it as written",
-  ],
-  [
-    "dollar name unquoted",
-    "B=2\nA=$B\n",
-    "line 2: Docker Compose expands $ here; put the value in single quotes to keep it as written",
-  ],
-  [
-    "dollar in double",
-    'B=2\nA="${B}"\n',
-    "line 2: Docker Compose expands $ here; put the value in single quotes to keep it as written",
-  ],
+  ["nbsp after value", "A=x\u00a0\n", BLANK],
+  ["vtab before key", "\u000bA=1\n", BLANK],
+  ["formfeed after =", "A=\f1\n", BLANK],
+  ["em space key", "A\u2003=1\n", BLANK],
+  ["dollar brace unquoted", "B=2\nA=${B}\n", EXPANSION_ON_SECOND_LINE],
+  ["dollar name unquoted", "B=2\nA=$B\n", EXPANSION_ON_SECOND_LINE],
+  ["dollar in double", 'B=2\nA="${B}"\n', EXPANSION_ON_SECOND_LINE],
   [
     "dollar in single",
     "B=2\nA='${B}'\n",
@@ -198,16 +144,8 @@ const CASES: ReadonlyArray<
       ["A", "${B}"],
     ],
   ],
-  [
-    "double dollar",
-    "A=pa$$word\n",
-    "line 1: Docker Compose expands $ here; put the value in single quotes to keep it as written",
-  ],
-  [
-    "lone dollar end",
-    "A=cost$\n",
-    "line 1: Docker Compose expands $ here; put the value in single quotes to keep it as written",
-  ],
+  ["double dollar", "A=pa$$word\n", EXPANSION],
+  ["lone dollar end", "A=cost$\n", EXPANSION],
   ["proto key", "__proto__=1\n", [["__proto__", "1"]]],
   ["export only", "export\n", "line 1 is not KEY=VALUE"],
   ["export no value", "export A\n", "line 1 is not KEY=VALUE"],
