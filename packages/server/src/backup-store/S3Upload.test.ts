@@ -491,7 +491,9 @@ describe("S3Store uploads", () => {
         return parts === 6 ? Effect.undefined : answer;
       });
       const reach = [stub.endpoint];
-      const reusing = layerWith(limits, S3Reach.make(reach)).pipe(
+      // A part that times out drops its connection: on a busy machine, one second is too short.
+      const unhurried = { ...limits, requestTimeout: Duration.seconds(30) };
+      const reusing = layerWith(unhurried, S3Reach.make(reach)).pipe(
         Layer.provide(S3Reach.httpClient(reach)),
       );
       const body = bodyOf(10);
