@@ -116,8 +116,8 @@ describe("app/DindPlan", () => {
     );
     // LPT: within a third of the best split, and here within one short file of it.
     assert.isAtMost(Math.max(...weights), Math.ceil(total / 4) + 12);
-    assert.include(bins[0]?.files ?? [], lab("Updater"), "the longest file goes first");
-    assert.include(bins[1]?.files ?? [], lab("BuildDisks"));
+    assert.include(bins[0]?.files ?? [], lab("InstallDrill"), "the longest file goes first");
+    assert.include(bins[1]?.files ?? [], lab("Updater"));
   });
 
   it("runs root and recipes in one container of their own, and single-job/single-file docker in pool", () => {

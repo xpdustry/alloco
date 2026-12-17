@@ -10,7 +10,8 @@ import {
   labImageTag,
   UPSTREAM_IMAGES,
 } from "../../packages/server/src/app/docker-labs/CheckoutImages.ts";
-import { dindShard, filtersFor } from "./run-selected.mjs";
+import { requiresGateway } from "../../packages/server/src/app/docker-labs/DindPlan.ts";
+import { filtersFor } from "./run-selected.mjs";
 
 const exec = NodeUtil.promisify(NodeChildProcess.execFile);
 const shard = NodeProcess.argv[2];
@@ -23,8 +24,9 @@ async function build({ name, dockerfile }) {
   await result;
 }
 
-const nested = shard === dindShard;
-const gateway = nested || files.some((file) => file.endsWith("/InstallDrill.docker.test.ts"));
+// The DinD harness prepares everything else these labs need.
+const nested = files.every(requiresGateway);
+const gateway = files.some(requiresGateway);
 const output = (line) => NodeFS.appendFileSync(NodeProcess.env.GITHUB_OUTPUT, line + "\n");
 output(`version=${VERSION}`);
 output(`gateway=${gateway}`);
