@@ -35,6 +35,11 @@ import { authenticate, queryOf, untilExpiry } from "./StreamAdmission.ts";
 import { strayKeys } from "./Undeclared.ts";
 
 const HEARTBEAT = Duration.seconds(15);
+/**
+ * A stream outlives any trace a collector accepts, so nothing done per batch may join its request's:
+ * rights checks start their own trace, and plain deliveries have no span.
+ */
+const OWN_TRACE = { root: true };
 const SSE_HEADERS = { "cache-control": "no-store", "x-accel-buffering": "no" };
 
 type StreamScope = { readonly kind: "node" } | { readonly kind: "me" } | Access.ScopeRef;
@@ -477,7 +482,10 @@ export const layer = HttpRouter.use(
       let standing = first;
 
       /** Rechecks standing once per batch before emitting frames. */
-      const settle = Effect.fn("EventsStream.settle")(function* (pending: ReadonlyArray<Signal>) {
+      const settle = Effect.fn(
+        "EventsStream.settle",
+        OWN_TRACE,
+      )(function* (pending: ReadonlyArray<Signal>) {
         const before = standing;
         const fresh = yield* Effect.option(
           standWith(principal, scope, Arr.flatMap(pending, rightsScopeOf)),
@@ -513,6 +521,7 @@ export const layer = HttpRouter.use(
             return fresh.scopes.has(child) ? send(event) : Effect.succeed(SILENT);
           }),
           Effect.orElseSucceed(() => CLOSED),
+          Effect.withSpan("EventsStream.adoptChild", OWN_TRACE),
         );
 
       const committed = (event: Events.CommittedEvent, commit: number, ended: Ended) => {
@@ -549,7 +558,7 @@ export const layer = HttpRouter.use(
           }
         };
 
-      const batch = Effect.fn("EventsStream.batch")(function* (pending: ReadonlyArray<Signal>) {
+      const batch = Effect.fnUntraced(function* (pending: ReadonlyArray<Signal>) {
         const ended = endedIn(pending, standing);
         const settled = pending.some(unsettles) ? yield* settle(pending) : Option.some(undefined);
         if (Option.isNone(settled)) return [CLOSED];
@@ -565,7 +574,7 @@ export const layer = HttpRouter.use(
        * queued signals. If those signals contain a rights change or overflow, discards the batch
        * and replays from the pull's starting standing (up to `REPLAYS` times before resetting).
        */
-      const deliver = Effect.fn("EventsStream.deliver")(function* (initial: ReadonlyArray<Signal>) {
+      const deliver = Effect.fnUntraced(function* (initial: ReadonlyArray<Signal>) {
         const start = standing;
         const pending = [...initial];
         for (let pass = 0; pass <= REPLAYS; pass++) {

@@ -8,7 +8,8 @@ const LATENCY_MS = Metric.boundariesFromIterable([
 ]);
 
 const LONG_MS = Metric.boundariesFromIterable([
-  10, 50, 100, 500, 1000, 5000, 10_000, 30_000, 60_000, 300_000, 900_000, 1_800_000, 3_600_000,
+  10, 50, 100, 500, 1000, 5000, 10_000, 30_000, 60_000, 90_000, 120_000, 180_000, 240_000, 300_000,
+  900_000, 1_800_000, 3_600_000,
 ]);
 
 const httpRequests = Metric.counter("alloco_http_requests_total", {
