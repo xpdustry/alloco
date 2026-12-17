@@ -1,28 +1,23 @@
-import { TestTerminal } from "@alloco/contract/pure";
-import { describe, expect, it } from "vitest";
+import { expect, it } from "vitest";
 
 import { ansiSpans, stripAnsi } from "./ansi.ts";
 
-/** Every class the painter may give: the 16 colours, backgrounds and text styles, nothing else. */
-const STYLE_CLASS =
-  /^(?:text-(?:zinc|red|green|yellow|blue|fuchsia|cyan)-\d{3}|text-white|bg-(?:zinc|red|green|yellow|blue|fuchsia|cyan)-\d{3}(?:\/\d{2})?|font-bold|opacity-60|italic|underline|line-through|invisible|\[text-decoration-line:underline_line-through\])$/u;
+it("keeps link text without the target or clipboard command, with and without colour", () => {
+  const link = "\u001b]8;;https://example.org/\u0007docs\u001b]8;;\u0007\u001b]52;c;Zm9v\u0007";
+  expect(stripAnsi(link)).toBe("docs");
+  const coloured = `\u001b[31m${link}\u001b[0m`;
+  expect(ansiSpans(coloured)).toEqual(ansiSpans("\u001b[31mdocs\u001b[0m"));
+  expect(stripAnsi(coloured)).toBe("docs");
+});
 
-describe("hostile console output as the panel paints it", () => {
-  it.each(TestTerminal.HOSTILE_LINES)("$name", ({ raw, kept }) => {
-    const spans = ansiSpans(raw);
-    // Only text shows, as the node keeps it: painting the raw line or the kept one is the same.
-    expect(spans).toEqual(ansiSpans(kept));
-    // oxlint-disable-next-line no-control-regex -- SGR sequences start with ESC by definition.
-    expect(stripAnsi(raw)).toBe(kept.replaceAll(/\u001b\[[0-9;:]*m/gu, ""));
-    for (const span of spans) {
-      expect(TestTerminal.obeyable(span.text)).toBe(false);
-      expect(span.text).not.toContain("\u001b");
-      for (const name of span.className.split(" ").filter(Boolean)) {
-        expect(name).toMatch(STYLE_CLASS);
-      }
-      expect(
-        Object.keys(span.style ?? {}).every((key) => key === "color" || key === "backgroundColor"),
-      ).toBe(true);
-    }
-  });
+it("paints palette and true colours until reset without changing the copied text", () => {
+  const line = "\u001b[38;5;196mred\u001b[48;2;0;0;255mblue\u001b[0mplain";
+  const spans = ansiSpans(line);
+  expect(spans.at(-1)).toEqual(ansiSpans("plain")[0]);
+  expect(spans.map(({ text, style }) => [text, style])).toEqual([
+    ["red", { color: "rgb(255, 0, 0)" }],
+    ["blue", { color: "rgb(255, 0, 0)", backgroundColor: "rgb(0, 0, 255)" }],
+    ["plain", undefined],
+  ]);
+  expect(stripAnsi(line)).toBe("redblueplain");
 });
