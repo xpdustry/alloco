@@ -161,6 +161,13 @@ const operationRecover = Command.make(
   ),
 );
 
+const operationCancel = Command.make("cancel", { operation: Args.operation }, ({ operation }) =>
+  Calls.sendFollowed(
+    (api) => api.operations.cancelOperation({ params: { operationId: operation } }),
+    { until: "stopped" },
+  ).pipe(Effect.flatMap(showRecovered)),
+).pipe(Command.withDescription("Stop a running compression. One already finished is kept"));
+
 export const operation = Command.make("operation").pipe(
   Command.withDescription("Inspect and recover durable operations"),
   Command.withSubcommands([
@@ -169,6 +176,7 @@ export const operation = Command.make("operation").pipe(
     operationWait,
     operationLog,
     operationRecover,
+    operationCancel,
   ]),
 );
 

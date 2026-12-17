@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 import * as VolumeStartLocks from "#locks/VolumeStartLocks.ts";
 
 import * as DiskRoom from "./DiskRoom.ts";
+import * as Compressions from "./files/Compressions.ts";
 import * as KeyPatches from "./KeyPatches.ts";
 import * as ManagedFiles from "./ManagedFiles.ts";
 import * as VolumeProvisioner from "./VolumeProvisioner.ts";
@@ -30,6 +31,7 @@ export const layer = (options: Options = {}) =>
         VolumeWrites.layer,
         VolumeStartLocks.layer,
         DiskRoom.layer(options),
+        Compressions.layer,
       ),
     ),
   );

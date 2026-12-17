@@ -3,7 +3,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
 import { RESULT_PREFIX } from "#worker/AllocoWorker.ts";
 
-import { archiveOutcomeOf, roomOf } from "./WorkerSteps.ts";
+import { archiveOutcomeOf, compressionOutcomeOf, roomOf } from "./WorkerSteps.ts";
 
 const walked = { bytesUsed: 900, inodesUsed: 10, capBytes: 1000, source: "walk" } as const;
 
@@ -24,6 +24,45 @@ describe("WorkerSteps", () => {
     assert.strictEqual(roomOf({ ...walked, bytesUsed: 1200 }, 0, 4096).bytes, 0);
     assert.strictEqual(roomOf({ ...walked, inodesUsed: inodeCap + 5 }, 0, 4096).inodes, 0);
   });
+
+  it.each([
+    ["ok", 0],
+    ["ok", 137],
+    ["ok", 124],
+    ["stopped", 1],
+    ["stopped", 137],
+  ] as const)(
+    "takes a compression's word that it is %s, whatever it exits with (%i)",
+    (status, exitCode) => {
+      assert.deepStrictEqual(
+        compressionOutcomeOf(
+          { exitCode, output: `${RESULT_PREFIX}{"status":"${status}"}\n` },
+          walked,
+          roomOf(walked, 0, 4096),
+        ),
+        { outcome: status },
+      );
+    },
+  );
+
+  it("tells a compression its deadline stopped from one a person did", () => {
+    const output = `it ran late\n${RESULT_PREFIX}{"status":"stopped"}\n`;
+    assert.deepStrictEqual(
+      compressionOutcomeOf({ exitCode: 124, output }, walked, roomOf(walked, 0, 4096)),
+      { outcome: "failed", exitCode: 124, output: "it ran late. Nothing was created." },
+    );
+  });
+
+  it.each([0, 124, 137, 143])(
+    "leaves open what became of a compression that ended wordless (%i)",
+    (exitCode) => {
+      const output = 'killed\nalloco-progress {"done":1,"total":2}\n';
+      assert.deepStrictEqual(
+        compressionOutcomeOf({ exitCode, output }, walked, roomOf(walked, 0, 4096)),
+        { outcome: "unconfirmed", output: "killed" },
+      );
+    },
+  );
 
   it("reads the worker's result line, never its exit code alone", () => {
     const room = roomOf(walked, 0, 4096);

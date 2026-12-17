@@ -15,6 +15,7 @@ import {
   EXIT_DISK_FULL,
   EXIT_REFUSED,
   JOURNAL_KEY_ENV,
+  PROGRESS_PREFIX,
   RESULT_PREFIX,
 } from "./contained/Protocol.ts";
 
@@ -27,7 +28,7 @@ export const isWorker = (entrypoint: ReadonlyArray<string> | null | undefined) =
   entrypoint?.length === WORKER_ENTRYPOINT.length &&
   WORKER_ENTRYPOINT.every((part, index) => entrypoint[index] === part);
 
-export { EXIT_DISK_FULL, EXIT_REFUSED, JOURNAL_KEY_ENV, RESULT_PREFIX };
+export { EXIT_DISK_FULL, EXIT_REFUSED, JOURNAL_KEY_ENV, PROGRESS_PREFIX, RESULT_PREFIX };
 
 const GiB = 1024 * 1024 * 1024;
 
@@ -55,7 +56,8 @@ const Footprint = Schema.Struct({
 const Skipped = Schema.Struct({ sockets: Schema.Int, devices: Schema.Int });
 
 export const Result = Schema.Struct({
-  status: Schema.Literals(["ok", "refused", "disk_full", "failed"]),
+  /** `stopped`: on request, with nothing left behind. Only a compress job says so. */
+  status: Schema.Literals(["ok", "refused", "disk_full", "failed", "stopped"]),
   detail: Schema.optional(Schema.String),
   footprint: Schema.optional(Footprint),
   skipped: Schema.optional(Skipped),
@@ -83,3 +85,23 @@ export const resultOf = (output: string): Option.Option<Result> =>
     Arr.findLast(Arr.map(Str.split(output, "\n"), Str.trim), Str.startsWith(RESULT_PREFIX)),
     (line) => decodeResult(line.slice(RESULT_PREFIX.length)),
   );
+
+/** How far a running worker says it is, in bytes read. */
+export const Progress = Schema.Struct({ done: Schema.Int, total: Schema.Int });
+export type Progress = typeof Progress.Type;
+
+const decodeProgress = Schema.decodeUnknownOption(Schema.fromJsonString(Progress));
+
+export const progressOf = (line: string): Option.Option<Progress> =>
+  Str.startsWith(PROGRESS_PREFIX)(line)
+    ? decodeProgress(line.slice(PROGRESS_PREFIX.length))
+    : Option.none();
+
+/** A worker's output without its progress, which only means something while it runs. */
+export const withoutProgress = (output: string) =>
+  output.includes(PROGRESS_PREFIX)
+    ? Arr.join(
+        Arr.filter(Str.split(output, "\n"), (line) => Option.isNone(progressOf(line))),
+        "\n",
+      )
+    : output;

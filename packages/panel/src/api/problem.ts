@@ -140,6 +140,9 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   managed_file_conflict: "A managed file already exists at that path.",
   name_taken: "That name is already in use.",
   node_disk_full: "Not enough disk space on the node. Free up space and try again.",
+  compression_stopped: "Stopped. Nothing was created.",
+  compression_unconfirmed: "It is unclear whether the archive was created.",
+  operation_not_stoppable: "This operation cannot be stopped now.",
   operation_not_recoverable: "This operation is not waiting for recovery.",
   organisation_not_empty:
     "Remove all projects, backup policies and integrations before deleting this organisation.",

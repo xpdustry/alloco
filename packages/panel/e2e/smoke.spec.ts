@@ -2914,7 +2914,10 @@ test("uploads files dropped on a folder in the list or the tree", async ({
   );
 });
 
-test("compresses a selection beside the running server @mobile", async ({ page, node }) => {
+test("compresses a selection beside the running server, and cancels one @mobile", async ({
+  page,
+  node,
+}) => {
   const path = `/data/pack-${Date.now()}`;
   for (const folder of [path, `${path}/logs`]) {
     await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: folder });
@@ -2925,24 +2928,49 @@ test("compresses a selection beside the running server @mobile", async ({ page, 
     if (request.url().endsWith("/files/compress")) sent.push(request.postDataJSON());
   });
   await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
+  const names = page.locator("tbody");
+  const compress = async (name: string) => {
+    await page.getByRole("button", { name: "Compress selected" }).click();
+    const dialog = page.getByRole("dialog", { name: "Compress 2 items" });
+    await dialog.getByRole("textbox", { name: "Archive name" }).fill(name);
+    await dialog.getByRole("button", { name: "Compress", exact: true }).click();
+    await expect(dialog).toBeHidden();
+  };
   await page.getByRole("checkbox", { name: "Select a.txt" }).click();
   await page.getByRole("checkbox", { name: "Select logs" }).click();
 
-  await page.getByRole("button", { name: "Compress selected" }).click();
-  const dialog = page.getByRole("dialog", { name: "Compress 2 items" });
   // The fake node takes a while over a name with `.slow.` in it.
-  await dialog.getByRole("textbox", { name: "Archive name" }).fill("both.slow");
-  await dialog.getByRole("button", { name: "Compress", exact: true }).click();
-  await expect(dialog).toBeHidden();
-  await expect(page.getByText("Compressing 2 items into both.slow.zip")).toBeVisible();
-  await expect(page.getByText("Created both.slow.zip")).toBeVisible();
+  await compress("first.slow");
+  await expect(page.getByText("Compressing 2 items into first.slow.zip")).toBeVisible();
+  const bar = page.getByRole("progressbar", { name: "Compressing 2 items into first.slow.zip" });
+  await expect(bar).toHaveAttribute("aria-valuenow", /^[1-9]\d?$/u);
+  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(page.getByText("Cancelled first.slow.zip")).toBeVisible();
+
+  // Cancelled, it holds nothing: the next one starts at once, and goes on while the tab is left.
+  await compress("second.slow");
+  await tab(page, "Console");
+  await expect(names).toBeHidden();
+  await page.goBack();
+  await expect(page.getByText("Compressing 2 items into second.slow.zip")).toBeVisible();
+  if (isCompactViewport(page)) await page.getByRole("button", { name: "Show file tree" }).click();
+  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
+  await expect(page.getByText("Created second.slow.zip")).toBeVisible({ timeout: 15_000 });
+  if (isCompactViewport(page)) {
+    await page.getByRole("button", { name: "Return to current file or folder" }).click();
+  }
+  // As slow as the second and started before it, the first would be here by now.
+  await expect(names).not.toContainText("first.slow");
   await expect(
     page
       .getByRole("row")
-      .filter({ has: page.getByRole("checkbox", { name: "Select both.slow.zip" }) }),
+      .filter({ has: page.getByRole("checkbox", { name: "Select second.slow.zip" }) }),
   ).toHaveAttribute("data-landed", "true");
   const sources = [`${path}/logs`, `${path}/a.txt`];
-  expect(sent).toEqual([{ sources, archive: `${path}/both.slow.zip`, replace: false }]);
+  expect(sent).toEqual([
+    { sources, archive: `${path}/first.slow.zip`, replace: false },
+    { sources, archive: `${path}/second.slow.zip`, replace: false },
+  ]);
   expect(await node.status("GET", `/v1/units/${node.paper}`)).toBe(200);
   await page.goto("about:blank");
   await node.remove(path);

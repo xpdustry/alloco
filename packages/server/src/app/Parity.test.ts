@@ -186,6 +186,7 @@ const PARITY: Readonly<Record<string, { readonly cli: Coverage; readonly mcp: Co
   "operations.listOperations": { cli: "operation list", mcp: "alloco_operations_list" },
   "operations.getOperation": { cli: "operation get", mcp: "alloco_operation_get" },
   "operations.readOperationLog": { cli: "operation log", mcp: "alloco_operation_get" },
+  "operations.cancelOperation": { cli: "operation cancel", mcp: "alloco_operation_cancel" },
   "operations.recoverOperation": { cli: "operation recover", mcp: "alloco_operation_recover" },
 
   "history.listHistory": { cli: "history list", mcp: "alloco_history_list" },

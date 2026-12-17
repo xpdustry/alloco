@@ -464,7 +464,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
               effect: Effect.Effect<
                 A,
                 | Effect.Error<ReturnType<Files.Files["Service"]["writeFile"]>>
-                | TestFiles.OperationEnded
+                | Effect.Error<ReturnType<typeof files.compressArchive>>
               >,
             ) =>
               Effect.map(Effect.flip(effect), (error) => {
@@ -1026,7 +1026,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const killed = yield* Effect.flip(
           files.compressArchive(admin, unit, ["/data/world"], "/data/world.zip", true),
         );
-        assert.deepInclude(killed, { _tag: "FilesHelperFailed", exitCode: 137 });
+        assert.deepInclude(killed, { _tag: "CompressionUnconfirmed", output: "killed" });
         const states = yield* Ref.get(seen);
         assert.deepStrictEqual(states, ["extract:running", "compress:running"]);
         const after = yield* engine.inspectContainer(server);
@@ -1176,7 +1176,7 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
           const killed = yield* Effect.flip(
             files.compressArchive(admin, unit, ["/data/world"], "/data/world.zip", true),
           );
-          assert.deepInclude(killed, { _tag: "FilesHelperFailed", exitCode: 137 });
+          assert.deepInclude(killed, { _tag: "CompressionUnconfirmed", output: "killed" });
 
           // A symlink at the archive's path is refused before any worker runs.
           const before = (yield* archiveJobs).length;

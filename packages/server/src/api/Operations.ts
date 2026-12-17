@@ -1,9 +1,12 @@
 import { Api } from "@alloco/contract";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
+import * as Option from "effect/Option";
 
 import { OperationQueries } from "#ops/OperationQueries.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
+import { Compressions, shownOutput } from "#storage/files/Compressions.ts";
 
 import { asCaller, call, snapshot } from "./Callers.ts";
 import { concealed, problems } from "./ProblemMap.ts";
@@ -16,6 +19,7 @@ export const layer = HttpApiBuilder.group(
   Effect.fn("Operations.handlers")(function* (handlers) {
     const operationRunner = yield* OperationRunner;
     const queries = yield* OperationQueries;
+    const compressions = yield* Compressions;
 
     return handlers
       .handle("listOperations", ({ query }) =>
@@ -33,11 +37,25 @@ export const layer = HttpApiBuilder.group(
         ),
       )
       .handle("getOperation", ({ params }) =>
-        snapshot("operation", queries.get, params.operationId).pipe(concealed(params.operationId)),
+        Effect.zipWith(
+          snapshot("operation", queries.get, params.operationId),
+          compressions.progressOf(params.operationId),
+          (read, progress) =>
+            Option.isNone(progress) || read.operation.state !== "running"
+              ? read
+              : { ...read, operation: { ...read.operation, progress: progress.value } },
+        ).pipe(concealed(params.operationId)),
       )
       .handle("readOperationLog", ({ params, query }) =>
         call(queries.log, params.operationId, query.after).pipe(
-          Effect.map(({ cursor, value }) => ({ cursor, ...value })),
+          Effect.map(({ cursor, value }) => ({
+            cursor,
+            ...value,
+            entries: Arr.map(value.entries, (entry) => ({
+              ...entry,
+              output: shownOutput(entry.output),
+            })),
+          })),
           concealed(params.operationId),
         ),
       )
@@ -51,6 +69,15 @@ export const layer = HttpApiBuilder.group(
             Effect.flatMap((recovered) =>
               Effect.map(problems(queries.get(principal, recovered.id)), (seen) => seen.value),
             ),
+            concealed(params.operationId),
+          ),
+        ),
+      )
+      .handle("cancelOperation", ({ params }) =>
+        asCaller((principal) =>
+          problems(queries.get(principal, params.operationId)).pipe(
+            Effect.tap(({ value }) => problems(compressions.stop(principal, value))),
+            Effect.map(({ value }) => value),
             concealed(params.operationId),
           ),
         ),

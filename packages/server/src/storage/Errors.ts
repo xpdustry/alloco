@@ -176,6 +176,37 @@ export class FilesHelperFailed extends Schema.TaggedError<FilesHelperFailed>()(
   }
 }
 
+/** A compression that stopped because a person asked it to. */
+export class CompressionStopped extends Schema.TaggedError<CompressionStopped>()(
+  "CompressionStopped",
+  {},
+) {
+  override get message() {
+    return "Stopped. Nothing was created.";
+  }
+}
+
+/** A compression whose worker ended without saying how: its archive may be there or not. */
+export class CompressionUnconfirmed extends Schema.TaggedError<CompressionUnconfirmed>()(
+  "CompressionUnconfirmed",
+  { archive: Schema.String, output: Schema.String },
+) {
+  override get message() {
+    return `Could not confirm whether ${this.archive} was created. Check the folder before trying again. ${this.output}`;
+  }
+}
+
+/** Asked to stop, an operation that is no compression, or is not at it now. */
+export class NotCompressing extends Schema.TaggedError<NotCompressing>()("NotCompressing", {
+  state: Schema.String,
+}) {
+  override get message() {
+    return this.state === "running"
+      ? "This operation cannot be stopped now."
+      : `This operation is ${this.state}. There is nothing left to stop.`;
+  }
+}
+
 export class UploadRejected extends Schema.TaggedError<UploadRejected>()("UploadRejected", {
   uploadId: Schema.String,
   offset: Schema.Int,

@@ -1,5 +1,5 @@
 /**
- * What the Files tab is dragging, uploading or moving. Kept outside React state so crossing a row or
+ * What the Files tab is dragging, uploading, moving or compressing. Kept outside React state so crossing a row or
  * a step of progress redraws what shows it, not a listing of thousands, and so a batch under way
  * reads what is open now rather than when it started.
  */
@@ -16,6 +16,10 @@ export interface TransferState {
   /** One batch at a time: a move could otherwise bring a file under an upload replacing that path. */
   readonly running: Batch | null;
   readonly progress: string | null;
+  /** How much of it is done, from 0 to 1; null when that is not known. */
+  readonly fraction: number | null;
+  /** Stops the batch, while it can be stopped. */
+  readonly stop: (() => void) | null;
   /** Paths that just arrived, each with the landing that brought it. */
   readonly landed: ReadonlyMap<string, symbol>;
 }
@@ -26,6 +30,8 @@ export const createTransferStore = (shown: string) => {
     over: null,
     running: null,
     progress: null,
+    fraction: null,
+    stop: null,
     landed: new Map(),
   };
   let open = shown;
@@ -37,6 +43,8 @@ export const createTransferStore = (shown: string) => {
       next.over === state.over &&
       next.running === state.running &&
       next.progress === state.progress &&
+      next.fraction === state.fraction &&
+      next.stop === state.stop &&
       next.landed === state.landed
     ) {
       return;
@@ -63,8 +71,11 @@ export const createTransferStore = (shown: string) => {
       set({ running });
       return true;
     },
-    report: (progress: string | null) => set({ progress }),
-    finish: () => set({ running: null, progress: null }),
+    /** Says what the batch is at, and how much is done when that is known. */
+    report: (progress: string | null, fraction: number | null = null) =>
+      set({ progress, fraction }),
+    allowStop: (stop: (() => void) | null) => set({ stop }),
+    finish: () => set({ running: null, progress: null, fraction: null, stop: null }),
     /**
      * Marks what arrived for a few seconds; a path landing again meanwhile starts over. What
      * `left` another place, as an Undo does, is no longer marked there.

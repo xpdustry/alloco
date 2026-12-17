@@ -615,13 +615,23 @@ export const useExtractArchive = (unit: string, inline = false) =>
     },
   );
 
+const codeOf = (operation: Schemas["Operation"] | undefined) =>
+  operation?.problem != null && "code" in operation.problem ? operation.problem.code : null;
+
 /**
- * Resolves with how it ended, or that it waits on a person. What `landingUnknown` knows may still
- * have created the archive.
+ * Resolves with how it ended, or what it waits on a person for; `onAccepted` names the operation as
+ * soon as it can be stopped. What `landingUnknown` knows may still have created the archive.
  */
 export const useCompressArchive = (unit: string) =>
   useAction(
-    async (compress: Schemas["ArchiveCompress"]) => {
+    async ({
+      onAccepted,
+      onProgress,
+      ...compress
+    }: Schemas["ArchiveCompress"] & {
+      readonly onAccepted: (operationId: string) => void;
+      readonly onProgress: (progress: Schemas["OperationProgress"]) => void;
+    }) => {
       const { operationId } = await read(
         api.POST("/v1/units/{unitId}/files/compress", {
           params: { path: { unitId: unit } },
@@ -631,12 +641,19 @@ export const useCompressArchive = (unit: string) =>
         if (isUnanswered(error)) return lost(error);
         throw error;
       });
-      const operation = await operationEnd(operationId).catch(lost);
+      onAccepted(operationId);
+      const operation = await operationEnd(operationId, undefined, ({ progress }) => {
+        if (progress !== undefined && progress !== null) onProgress(progress);
+      }).catch(lost);
       const state = operation?.state ?? "done";
       if (state === "done" || state === "needs_attention") return state;
-      throw operation === undefined
-        ? new Error("The operation was not followed.")
-        : failureOf(operation);
+      if (codeOf(operation) === "compression_stopped") return "stopped" as const;
+      const failure =
+        operation === undefined
+          ? new Error("The operation was not followed.")
+          : failureOf(operation);
+      if (codeOf(operation) === "compression_unconfirmed") return lost(failure);
+      throw failure;
     },
     { inline: true, invalidates: () => touched(unit) },
   );

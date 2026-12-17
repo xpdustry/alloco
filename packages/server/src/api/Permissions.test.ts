@@ -449,6 +449,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "operations.listOperations": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
   "operations.getOperation": SEEN,
   "operations.readOperationLog": {},
+  "operations.cancelOperation": WRITER,
   "operations.recoverOperation": { ...WRITER, request: body({ decision: "abandon" }) },
   "history.listHistory": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },
   "alerts.listAlerts": { ...FILTER, query: (ids) => `?scope=unit:${ids.unitId}` },

@@ -11,6 +11,7 @@ import {
   EXIT_FAILED,
   EXIT_REFUSED,
   JOURNAL_KEY_ENV,
+  PROGRESS_PREFIX,
   RESULT_PREFIX,
 } from "./Protocol.ts";
 import {
@@ -22,6 +23,7 @@ import {
   reasonOf,
   Refused,
   Stopped,
+  StoppedOnRequest,
 } from "./Refusals.ts";
 import { seed } from "./Seed.ts";
 import { resolveUser } from "./Users.ts";
@@ -70,6 +72,8 @@ export const verdictOf = (error: unknown): readonly [Fields, number] => {
   if (isNoSpace(cause)) {
     return [{ ...extra, status: "disk_full", detail: reasonOf(cause) }, EXIT_DISK_FULL];
   }
+  // Only the job that cleaned up after itself throws this: a signal alone is no sign it stopped.
+  if (cause instanceof StoppedOnRequest) return [{ status: "stopped" }, EXIT_FAILED];
   if (cause instanceof Refused) {
     const which =
       cause instanceof Missing
@@ -110,7 +114,13 @@ const keyOf = (env: Env) => {
 
 export type Env = Readonly<Record<string, string | undefined>>;
 
-const runJob = (job: JobName, json: string, env: Env): Promise<Fields> => {
+const runJob = (
+  job: JobName,
+  json: string,
+  env: Env,
+  output: Output,
+  stop: AbortSignal | undefined,
+): Promise<Fields> => {
   switch (job) {
     case "backup":
       return decoders.backup(json).pipe(unreadable, backup);
@@ -125,7 +135,13 @@ const runJob = (job: JobName, json: string, env: Env): Promise<Fields> => {
     case "extract":
       return decoders.extract(json).pipe(unreadable, (input) => extract(input, keyOf(env)));
     case "compress":
-      return decoders.compress(json).pipe(unreadable, (input) => compress(input, keyOf(env)));
+      return decoders
+        .compress(json)
+        .pipe(unreadable, (input) =>
+          compress(input, keyOf(env), stop, (progress) =>
+            output.stderr(`${PROGRESS_PREFIX}${JSON.stringify(progress)}\n`),
+          ),
+        );
     case "rename":
       return decoders
         .rename(json)
@@ -150,6 +166,7 @@ export const run = async (
   args: ReadonlyArray<string>,
   output: Output,
   env: Env,
+  stop?: AbortSignal,
 ): Promise<number> => {
   const [job, ...rest] = args;
   const finish = (fields: Fields) => {
@@ -167,7 +184,7 @@ export const run = async (
     const [json] = rest;
     if (json === undefined || rest.length !== 1)
       throw new Error("usage: alloco-worker <job> <json>");
-    return finish(await runJob(job, json, env));
+    return finish(await runJob(job, json, env, output, stop));
   } catch (error) {
     const [fields, code] = verdictOf(error);
     result(output, fields);

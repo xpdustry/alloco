@@ -180,7 +180,7 @@ export const mountReadOnly = (unit: Ids.UnitId) =>
   );
 
 /** A Files operation that ended other than done, with no refusal of its own to rebuild. */
-export class OperationEnded extends Schema.TaggedError<OperationEnded>()("OperationEnded", {
+class OperationEnded extends Schema.TaggedError<OperationEnded>()("OperationEnded", {
   state: Schema.String,
   error: Schema.NullOr(Schema.String),
   problem: Schema.NullOr(Runtime.OperationProblem),

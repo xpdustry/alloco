@@ -1137,6 +1137,11 @@ const handlers = (api: V1, origin: Effect.Effect<string>) =>
           stops: decision === "abandon",
         },
       ),
+    alloco_operation_cancel: ({ operationId, waitMs }) =>
+      awaited(api, waitMs, api.operations.cancelOperation({ params: { operationId } }), {
+        reread: (_asked, operation) => Effect.succeed(operation),
+        stops: true,
+      }),
     alloco_backups_list: ({ projectId }) =>
       call(api.backups.listBackups({ params: { projectId } })),
     alloco_backup_restore: ({ backupId, waitMs, ...payload }) =>

@@ -9,6 +9,8 @@ import * as Schema from "effect/Schema";
 import type { Conflict } from "#store/Errors.ts";
 
 import type {
+  CompressionStopped,
+  CompressionUnconfirmed,
   FilesExist,
   FilesHelperFailed,
   FilesNotFound,
@@ -24,6 +26,8 @@ export type FilesRefusal =
   | FilesOverDiskLimit
   | FilesHelperFailed
   | UploadRejected
+  | CompressionStopped
+  | CompressionUnconfirmed
   | Conflict;
 
 const isVolumeId = Schema.is(Ids.VolumeId);
@@ -71,6 +75,10 @@ export const problemOf = (refusal: FilesRefusal): Runtime.OperationProblem =>
       Errors.ValidationProblem.make({ code: "path_refused", detail: `${bad.path}: ${bad.reason}` }),
     FilesHelperFailed: (failed) =>
       Errors.ValidationProblem.make({ code: "files_command_failed", detail: failed.detail }),
+    CompressionStopped: (stopped) =>
+      Errors.Conflict.make({ code: "compression_stopped", detail: stopped.message }),
+    CompressionUnconfirmed: (unsure) =>
+      Errors.Conflict.make({ code: "compression_unconfirmed", detail: unsure.message }),
     UploadRejected: (refused) =>
       Errors.Conflict.make({ code: "upload_rejected", detail: refused.reason }),
     Conflict: (clash) => Errors.Conflict.make({ code: clash.code, detail: clash.detail }),

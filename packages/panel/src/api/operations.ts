@@ -89,9 +89,11 @@ const readOperation = async (operationId: string) => {
 export const operationEnd = async (
   operationId: string,
   wanted: () => boolean = () => true,
+  onRead?: (operation: Schemas["Operation"]) => void,
 ): Promise<Schemas["Operation"] | undefined> => {
   while (wanted()) {
     const operation = await readOperation(operationId);
+    onRead?.(operation);
     if (operation.finishedAt !== null || operation.state === "needs_attention") return operation;
     await sleep(POLL_MS);
   }
@@ -118,6 +120,24 @@ export const followed = async <A extends Schemas["OperationAccepted"]>(
   const accepted = await answer;
   await awaitOperation(accepted.operationId);
   return accepted;
+};
+
+/**
+ * Asks a compression to stop, again while the node answers it is not at it: it may be about to
+ * start. Accepted, it may still finish first, so follow it to its end. Gives up once not `wanted`.
+ */
+export const cancelOperation = async (operationId: string, wanted: () => boolean) => {
+  while (wanted()) {
+    try {
+      await read(
+        api.POST("/v1/operations/{operationId}/cancel", { params: { path: { operationId } } }),
+      );
+      return;
+    } catch (error) {
+      if (!(error instanceof ProblemError) || error.code !== "operation_not_stoppable") throw error;
+    }
+    await sleep(POLL_MS);
+  }
 };
 
 export const useRecoverOperation = (operation: string) =>

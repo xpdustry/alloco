@@ -45,6 +45,7 @@ export type Known =
   | StorageErrors.FilesOverDiskLimit
   | StorageErrors.FilesHelperFailed
   | StorageErrors.UploadRejected
+  | StorageErrors.NotCompressing
   | OpsErrors.OperationBusy
   | OpsErrors.OperationNotRecoverable
   | OpsErrors.BudgetExceeded
@@ -194,6 +195,7 @@ const problemOf = (error: Known): Problem | Outage | undefined =>
         "operation_not_recoverable",
         `This operation is ${settledAlready.state}. Recovery is only available when it needs attention.`,
       ),
+    NotCompressing: (not) => conflict("operation_not_stoppable", not.message),
     ConsoleNotAttached: () =>
       conflict(
         "console_not_attached",

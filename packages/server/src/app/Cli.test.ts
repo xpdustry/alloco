@@ -916,6 +916,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_overview",
             "alloco_unit_power",
             "alloco_unit_create",
+            "alloco_operation_cancel",
             "alloco_capabilities_check",
             "alloco_people_list",
             "alloco_roles_list",
@@ -924,7 +925,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             "alloco_managed_file_get",
             "alloco_managed_files_edit",
           ]);
-          assert.strictEqual(names.length, 83);
+          assert.strictEqual(names.length, 84);
           const changing = Arr.filter(listed.tools, (tool) => !tool.annotations.readOnlyHint);
           assert.isFalse(Arr.some(listed.tools, (tool) => /\bapproval/iu.test(tool.description)));
           assert.includeMembers(

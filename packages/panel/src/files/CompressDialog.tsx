@@ -59,7 +59,7 @@ export function CompressDialog({
       title={
         <span className="wrap-anywhere">Compress {single?.name ?? itemsOf(entries.length)}</span>
       }
-      description="Creates one archive in this folder. The server keeps running."
+      description="Creates one archive in this folder. The server keeps running, and you can cancel any time."
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>

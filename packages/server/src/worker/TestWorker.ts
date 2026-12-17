@@ -169,8 +169,17 @@ export interface Outcome {
   readonly logs: string;
 }
 
+/** What a scripted worker may do before it ends. */
+export interface Running {
+  readonly say: (text: string) => Effect.Effect<void>;
+  /** Waits until a compress worker is asked to stop, as the real one hears SIGTERM. */
+  readonly stopAsked: Effect.Effect<void>;
+}
+
 /** Auto-drives started worker containers side by side using `decide`, appending an ok result line for exit-0 contained workers without one. */
-export const scripted = <R>(decide: (body: CreateBody) => Effect.Effect<Outcome, never, R>) => {
+export const scripted = <R>(
+  decide: (body: CreateBody, running: Running) => Effect.Effect<Outcome, never, R>,
+) => {
   const run = Effect.fn("TestWorker.scriptedRun")(function* (id: ContainerId) {
     const control = yield* FakeEngine.FakeEngineControl;
     const created = yield* control.created;
@@ -178,7 +187,12 @@ export const scripted = <R>(decide: (body: CreateBody) => Effect.Effect<Outcome,
     if (Option.isNone(found)) return yield* Effect.die(`worker ${id} was never created`);
     const kind = found.value.body.Labels[Label.kind];
     if (kind !== "helper" && kind !== "installer" && kind !== "builder") return;
-    const outcome = yield* decide(found.value.body);
+    if (found.value.body.Cmd?.[0] === "compress") yield* control.ignoreStopSignal(id);
+    const outcome = yield* decide(found.value.body, {
+      say: (text) =>
+        control.writeOutput(id, { stream: "stderr", chunk: new TextEncoder().encode(text) }),
+      stopAsked: control.signalled(id),
+    });
     const said =
       outcome.exitCode === 0 && Option.isNone(AllocoWorker.resultOf(outcome.logs))
         ? yield* succeeded(found.value.body)

@@ -130,6 +130,7 @@ const TABLE: Readonly<Record<string, Precondition>> = {
   "runtime.runReinstall": ACTS,
   "runtime.cancelUnitWait": ACTS,
   "runtime.recheckNodeHealth": ACTS,
+  "operations.cancelOperation": { none: "refused unless the operation is compressing now" },
   "operations.recoverOperation": {
     none: "refused once the operation no longer waits on a decision",
   },
