@@ -39,6 +39,8 @@ export type Verb =
   | "access.role.created"
   | "access.role.updated"
   | "access.role.deleted"
+  | "access.share.created"
+  | "access.share.revoked"
   | "access.token.created"
   | "access.token.updated"
   | "access.token.revoked"
@@ -117,6 +119,8 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "access.role.created",
     "access.role.updated",
     "access.role.deleted",
+    "access.share.created",
+    "access.share.revoked",
     "access.token.created",
     "access.token.updated",
     "access.token.revoked",

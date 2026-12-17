@@ -1677,9 +1677,11 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [share.sourceOrganisationId, share.scope, share.name, share.receivingOrganisationId],
           [org, shared, "paper", beta],
         );
-        assert.deepStrictEqual(TestAccess.since(before, after), [
+        assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
           `rights.changed:${share.id}`,
           `rights.changed:${share.id}`,
+          "history.appended",
+          "history.appended",
         ]);
         assert.strictEqual(duplicate, "Conflict");
         assert.deepStrictEqual(
@@ -1693,9 +1695,11 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         assert.strictEqual(outsider, "NotFound", "mia sees nothing in beta");
         assert.strictEqual(strangerRevokes, "Forbidden");
-        assert.deepStrictEqual(TestAccess.since(after, afterReceiverRevoke), [
+        assert.deepStrictEqual(TestAccess.accessChanges(after, afterReceiverRevoke), [
           `rights.changed:${share.id}`,
           `rights.changed:${share.id}`,
+          "history.appended",
+          "history.appended",
         ]);
         assert.strictEqual(revokedTwice, "NotFound");
         assert.notStrictEqual(again.id, share.id, "the same scope is shared again after a revoke");

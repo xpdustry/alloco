@@ -93,6 +93,31 @@ describe("Access changes", () => {
   });
 });
 
+describe("Server shares", () => {
+  const share = { server: "paper", receivingOrganisationId: "org_receiver" };
+
+  it("name the other organisation from each side", () => {
+    const received = { ...share, sourceOrganisation: "acme" };
+    expect(readVerb("access.share.created", share).before).toBe("Shared paper with org_receiver");
+    expect(readVerb("access.share.revoked", share).before).toBe(
+      "Stopped sharing paper with org_receiver",
+    );
+    expect(readVerb("access.share.created", received).before).toBe(
+      "Shared paper from acme with this organisation",
+    );
+    expect(readVerb("access.share.revoked", received).before).toBe(
+      "Stopped sharing paper from acme with this organisation",
+    );
+  });
+
+  it("say when the other organisation ended it", () => {
+    expect(readVerb("access.share.revoked", share).note).toBeNull();
+    expect(readVerb("access.share.revoked", { ...share, byOtherOrganisation: true }).note).toBe(
+      "Ended by the other organisation",
+    );
+  });
+});
+
 describe("Unit-scoped local sentences", () => {
   it("never leaves a dangling preposition or double space for any known verb", () => {
     const sample = {

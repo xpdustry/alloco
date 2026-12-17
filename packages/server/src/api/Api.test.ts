@@ -2048,6 +2048,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           assert.strictEqual(expected === ": open" ? raw : typeOf(raw), expected);
         });
 
+        const expectShareChange = Effect.fn("Api.test.expectShareChange")(function* (stream: {
+          readonly next: Effect.Effect<string>;
+        }) {
+          yield* expectFrame(stream, "capabilities.invalidated");
+          yield* expectFrame(stream, "history.appended");
+        });
+
         yield* expectFrame(srcStream, ": open");
         yield* expectFrame(rcvStream, ": open");
 
@@ -2058,12 +2065,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             receivingOrgId: other.id,
           })
           .pipe(bodyAs(Access.Share));
-        yield* expectFrame(srcStream, "capabilities.invalidated");
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
+        yield* expectShareChange(rcvStream);
 
         yield* answers(send.delete(`/v1/shares/${created.id}`, adminCookie), 204);
-        yield* expectFrame(srcStream, "capabilities.invalidated");
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
+        yield* expectShareChange(rcvStream);
 
         // Deleting the shared server tells the receiver.
         yield* answers(
@@ -2073,8 +2080,8 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           }),
           201,
         );
-        yield* expectFrame(srcStream, "capabilities.invalidated");
-        yield* expectFrame(rcvStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
+        yield* expectShareChange(rcvStream);
 
         yield* TestCatalog.retire(shared.id);
         const retired = [yield* srcStream.next, yield* srcStream.next].map(typeOf).toSorted();
@@ -2089,7 +2096,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           }),
           201,
         );
-        yield* expectFrame(srcStream, "capabilities.invalidated");
+        yield* expectShareChange(srcStream);
 
         yield* answers(send.delete(`/v1/orgs/${third.id}`, adminCookie), 204);
         yield* expectFrame(srcStream, "capabilities.invalidated");

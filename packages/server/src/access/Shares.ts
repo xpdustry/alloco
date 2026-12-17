@@ -12,6 +12,7 @@ import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { NotFound, Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
+import { append } from "./AccessHistory.ts";
 import {
   Authorizer,
   type ReadFailure,
@@ -59,11 +60,6 @@ const ShareRow = Schema.Struct({
   created_at: Schema.Int,
   revoked_at: Schema.NullOr(Schema.Int),
 });
-const RevokedShareRow = Schema.Struct({
-  id: Ids.ShareId,
-  scope: Access.Scope,
-  receiving_organisation_id: Ids.OrgId,
-});
 
 const shareOf = (row: typeof ShareRow.Type): Access.Share => ({
   id: row.id,
@@ -87,6 +83,63 @@ const fetchShares = (where: Statement.Fragment) =>
       WHERE ${where} ORDER BY s.created_at, s.id
     `,
   ).pipe(Rows.all(ShareRow), Effect.map(Arr.map(shareOf)));
+
+const HeldScope = Schema.Struct({ scope: Access.Scope });
+
+/** Whether the actor's person belongs to `org` or the node, so its members may learn who acted. */
+const belongsTo = Effect.fn("Shares.belongsTo")(function* (
+  actor: PrincipalLoader.Actor,
+  org: Ids.OrgId,
+) {
+  if (actor.kind === "system") return true;
+  const sql = yield* SqlClient.SqlClient;
+  const held = yield* sql`SELECT scope FROM membership WHERE person_id = ${actor.personId}`.pipe(
+    Rows.all(HeldScope),
+  );
+  const places = yield* PrincipalLoader.resolvePlaces(Arr.map(held, (row) => row.scope));
+  return Arr.some([...places.values()], (place) => place.kind === "node" || place.org === org);
+});
+
+/**
+ * Both organisations see the change. Either side can revoke alone, so one the actor does not
+ * belong to learns that the other organisation did it, never the account or token.
+ */
+const changed = Effect.fn("Shares.changed")(function* (
+  id: Ids.ShareId,
+  actor: PrincipalLoader.Actor,
+  at: number,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const [share] = yield* fetchShares(sql`s.id = ${id}`);
+  if (share === undefined) return yield* Effect.die("a changed share returned no row");
+  const { scope, sourceOrganisationId, receivingOrganisationId } = share;
+  const events = [
+    yield* rightsChanged({ scope, resourceId: id }),
+    yield* rightsChanged({ scope: Access.orgScope(receivingOrganisationId), resourceId: id }),
+  ];
+  for (const home of [sourceOrganisationId, receivingOrganisationId]) {
+    const known = yield* belongsTo(actor, home);
+    const filed = yield* append({
+      home,
+      at,
+      actor: known ? PrincipalLoader.actorKey(actor) : "system",
+      verb: share.revokedAt === null ? "access.share.created" : "access.share.revoked",
+      detail: {
+        shareId: id,
+        scope,
+        server: share.name,
+        sourceOrganisationId,
+        receivingOrganisationId,
+        ...(home === receivingOrganisationId
+          ? { sourceOrganisation: share.sourceOrganisationName }
+          : {}),
+        ...(known ? {} : { byOtherOrganisation: true }),
+      },
+    });
+    events.push(filed);
+  }
+  return { result: share, events };
+});
 
 const make = Effect.gen(function* () {
   const authorizer = yield* Authorizer;
@@ -125,26 +178,7 @@ const make = Effect.gen(function* () {
             (id, source_organisation_id, scope, receiving_organisation_id, created_at)
           VALUES (${id}, ${place.org}, ${shared}, ${receiver}, ${now})
         `;
-        const [share] = yield* fetchShares(sql`s.id = ${id}`);
-        if (share === undefined) {
-          return yield* Effect.die("an inserted share returned no row");
-        }
-        const sourceRights = [
-          yield* rightsChanged({
-            scope: shared,
-            resourceId: id,
-          }),
-        ];
-        const receiverRights = [
-          yield* rightsChanged({
-            scope: Access.orgScope(receiver),
-            resourceId: id,
-          }),
-        ];
-        return {
-          result: share,
-          events: [...sourceRights, ...receiverRights],
-        };
+        return yield* changed(id, proof.actor, now);
       }),
       {
         additionalChecks: [
@@ -163,26 +197,15 @@ const make = Effect.gen(function* () {
         const { resource } = proof.targets;
         const now = yield* Clock.currentTimeMillis;
         // A server that started without the shared one stops waiting for it: its alert ends.
-        const [revoked, alerts] = yield* EndedAlerts.during(
+        const [, alerts] = yield* EndedAlerts.during(
           sql`
             UPDATE share SET revoked_at = ${now}
             WHERE id = ${resource} AND revoked_at IS NULL
-            RETURNING id, scope, receiving_organisation_id
-          `.pipe(Rows.oneOr(RevokedShareRow, () => NotFound.make({ resource }))),
+            RETURNING id
+          `.pipe(Rows.orNotFound(resource)),
         );
-        const sourceRights = [
-          yield* rightsChanged({
-            scope: revoked.scope,
-            resourceId: resource,
-          }),
-        ];
-        const receiverRights = [
-          yield* rightsChanged({
-            scope: Access.orgScope(revoked.receiving_organisation_id),
-            resourceId: resource,
-          }),
-        ];
-        return { result: undefined, events: [...sourceRights, ...receiverRights, ...alerts] };
+        const { events } = yield* changed(resource, proof.actor, now);
+        return { result: undefined, events: [...events, ...alerts] };
       }),
     );
 
