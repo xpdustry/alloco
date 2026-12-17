@@ -107,6 +107,9 @@ export const findKeyAction = (event: Keystroke, field: "find" | "replace"): Find
     return mod ? "replaceAll" : "replace";
   }
   if (event.key === "F3" || (mod && key === "g")) return stepOf(event);
+  // Ctrl only, unshifted: Cmd+R and the hard reload stay with the browser.
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && key === "r")
+    return "toggleReplace";
   if (mod && (key === "h" || (event.altKey && event.code === "KeyF"))) return "toggleReplace";
   if (mod && key === "f") return "select";
   if (!event.altKey || mod) return null;

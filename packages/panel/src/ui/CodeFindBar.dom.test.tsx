@@ -59,3 +59,47 @@ it("opens find for a toolbar outside the editor, without replace when read-only"
   expect(bar()).not.toBeNull();
   await act(async () => root.unmount());
 });
+
+const pressReplace = async (target: Element | null | undefined, init: KeyboardEventInit = {}) => {
+  const event = new KeyboardEvent("keydown", {
+    key: "r",
+    code: "KeyR",
+    ctrlKey: true,
+    bubbles: true,
+    cancelable: true,
+    ...init,
+  });
+  await act(async () => target?.dispatchEvent(event));
+  return event.defaultPrevented;
+};
+
+it.each([false, true])("takes Ctrl+R for replace unless read-only: %s", async (readOnly) => {
+  const { root } = await mount(
+    <CodeMirrorEditor
+      label="Contents"
+      text="one two one"
+      readOnly={readOnly}
+      templated={false}
+      wrap={false}
+      onChange={vi.fn()}
+      onWindow={vi.fn()}
+    />,
+  );
+  const content = document.querySelector(".cm-content");
+  const toggle = () => bar()?.querySelector('[aria-label="Hide replace"]') ?? null;
+  // Reloads the browser keeps: a hard one, and Cmd+R.
+  expect(await pressReplace(content, { key: "R", shiftKey: true })).toBe(false);
+  expect(await pressReplace(content, { ctrlKey: false, metaKey: true })).toBe(false);
+  expect(bar()).toBeNull();
+
+  expect(await pressReplace(content)).toBe(!readOnly);
+  expect(toggle() !== null).toBe(!readOnly);
+  if (!readOnly) {
+    expect(await pressReplace(bar()?.querySelector('[aria-label="Find"]'))).toBe(true);
+    expect(toggle()).toBeNull();
+    // From a button too, where focus lands after a click on Replace.
+    expect(await pressReplace(bar()?.querySelector('[aria-label="Show replace"]'))).toBe(true);
+    expect(toggle()).not.toBeNull();
+  }
+  await act(async () => root.unmount());
+});

@@ -231,6 +231,8 @@ const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
   keymap.of([
     { key: "Mod-f", run: () => hooks.command("find") },
     { key: "Mod-h", mac: "Mod-Alt-f", run: () => hooks.command("replace") },
+    // Read-only text has nothing to replace, so the browser keeps its reload.
+    { key: "Ctrl-r", run: ({ state }) => !state.readOnly && hooks.command("replace") },
     { key: "F3", run: () => hooks.command("next"), shift: () => hooks.command("previous") },
     { key: "Mod-g", run: () => hooks.command("next"), shift: () => hooks.command("previous") },
     ...defaultKeymap,

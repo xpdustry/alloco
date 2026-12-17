@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronUp, Search, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Search, X } from "lucide-react";
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type UIEvent } from "react";
 
 import { Button } from "../ui/Button.tsx";
@@ -235,7 +235,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => search.step(delta)}
                 >
-                  {delta < 0 ? <ChevronUp /> : <ChevronDown />}
+                  {delta < 0 ? <ArrowUp /> : <ArrowDown />}
                 </Button>
               </Tooltip>
             );
