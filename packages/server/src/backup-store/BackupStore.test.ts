@@ -385,13 +385,17 @@ describe("S3Store", () => {
       const body = Stream.fromIterable(Arr.makeBy(parts, () => chunk));
       const written = yield* backups.put(s3(stub), "big.tar", body);
       assert.strictEqual(written.bytes, parts * chunk.length);
+      // The parts go out side by side and arrive in any order.
+      const seen = Arr.map(stub.requests, (line) => line.replace(/uploadId=[^&]+/u, "uploadId=*"));
       assert.deepStrictEqual(
-        Arr.map(stub.requests, (line) => line.replace(/uploadId=[^&]+/u, "uploadId=*")),
+        [...seen.slice(0, 1), ...seen.slice(1, 3).toSorted(), ...seen.slice(3)],
         [
           "POST node-a/big.tar?uploads=",
           "PUT node-a/big.tar?partNumber=1&uploadId=*",
           "PUT node-a/big.tar?partNumber=2&uploadId=*",
           "POST node-a/big.tar?uploadId=*",
+          // Nothing else may be left staged for the same object.
+          "GET ?prefix=node-a%2Fbig.tar&uploads=",
         ],
       );
       yield* backups.verify(s3(stub), "big.tar", written);
@@ -603,19 +607,15 @@ const hostileServer = (
     Effect.map((server) => {
       const address = server.address();
       const port = typeof address === "object" && address !== null ? address.port : 0;
-      return s3({
-        endpoint: `http://127.0.0.1:${port}/`,
-        objects: new Map(),
-        uploads: new Map(),
-        requests: [],
-        completed: { tag: "named" },
-      });
+      return s3({ endpoint: `http://127.0.0.1:${port}/` });
     }),
   );
 
 const bounded = layerWith(
   {
     requestTimeout: Duration.millis(300),
+    attempts: 3,
+    retryDelay: Duration.millis(1),
     idleTimeout: Duration.millis(300),
     maxErrorBytes: 100,
     maxXmlBytes: 1000,
@@ -626,11 +626,15 @@ const bounded = layerWith(
 describe("S3Store bounds", () => {
   it.live("fails a request the bucket never answers", () =>
     Effect.gen(function* () {
-      const destination = yield* hostileServer(() => undefined);
+      let asked = 0;
+      const destination = yield* hostileServer(() => {
+        asked += 1;
+      });
       const backups = yield* BackupStore;
       const failure = yield* Effect.flip(backups.head(destination, "a.tar"));
       assert.strictEqual(failure._tag, "BackupStoreError");
       assert.include(failure.message, "did not answer");
+      assert.strictEqual(asked, 3);
     }).pipe(Effect.scoped, Effect.provide(bounded)),
   );
 
@@ -783,7 +787,7 @@ describe("S3Store error bodies", () => {
       assert.isTrue(
         failure._tag === "BackupStoreError" && failure.detail === "InternalError: retry",
       );
-    }).pipe(Effect.scoped, Effect.provide(store)),
+    }).pipe(Effect.scoped, Effect.provide(bounded)),
   );
 
   it("reads S3's code and message, and nothing from other bodies", () => {

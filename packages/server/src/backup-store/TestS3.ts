@@ -7,6 +7,7 @@ import * as NodeHttp from "node:http";
 import * as Arr from "effect/Array";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as FiberSet from "effect/FiberSet";
 import * as Redacted from "effect/Redacted";
 
 import { sha256Hex } from "#crypto/Crypto.ts";
@@ -31,7 +32,17 @@ export interface Stub {
   readonly uploads: Map<string, Upload>;
   readonly requests: Array<string>;
   readonly completed: { tag: CompletedTag };
+  readonly connections: { opened: number };
 }
+
+/**
+ * Stands between the bucket and its clients: gives the reply to send, or `undefined` to drop the
+ * connection instead. `answer` lets the bucket act on the request. One that never ends stalls.
+ */
+export type Tamper = (
+  call: Pick<Call, "method" | "key" | "params">,
+  answer: Effect.Effect<Reply>,
+) => Effect.Effect<Reply | undefined>;
 
 const QUOTES: Record<CompletedTag, string> = {
   named: "&quot;",
@@ -92,7 +103,7 @@ const xmlList = (objects: Map<string, Uint8Array>, prefix: string) =>
     "",
   )}</ListBucketResult>`;
 
-interface Reply {
+export interface Reply {
   readonly status: number;
   readonly body?: Uint8Array | string;
   readonly headers?: Record<string, string>;
@@ -106,7 +117,7 @@ interface Call {
   readonly at: number;
 }
 
-const s3Error = (status: number, code: string): Reply => ({
+export const s3Error = (status: number, code: string): Reply => ({
   status,
   body: `<Error><Code>${code}</Code><Message>${code}</Message></Error>`,
 });
@@ -239,58 +250,75 @@ const bucketOf = () => {
   };
 };
 
-export const stubServer = Effect.acquireRelease(
-  Effect.callback<{ readonly server: NodeHttp.Server; readonly stub: Stub }>((resume) => {
-    const bucket = bucketOf();
-    const requests: Array<string> = [];
-    const answer = (request: NodeHttp.IncomingMessage, body: Uint8Array): Reply => {
-      const url = new URL(request.url ?? "/", "http://stub");
-      const [, name = "", ...rest] = url.pathname.split("/");
-      const key = decodeURIComponent(rest.join("/"));
-      const params = url.searchParams;
-      requests.push(`${request.method} ${key}${params.size > 0 ? `?${params.toString()}` : ""}`);
-      if (name !== "backups") return { status: 404, body: "<Error>NoSuchBucket</Error>" };
-      if (!signedCorrectly(request, url, body)) {
-        return { status: 403, body: "<Error>SignatureDoesNotMatch</Error>" };
-      }
-      const at = parseAmzDate(String(request.headers["x-amz-date"] ?? ""));
-      return bucket.handle({ method: request.method ?? "", key, params, body, at });
-    };
-    const server = NodeHttp.createServer((request, response) => {
-      const chunks: Array<Buffer> = [];
-      request.on("data", (chunk: Buffer) => chunks.push(chunk));
-      request.on("end", () => {
-        const reply = answer(request, new Uint8Array(Buffer.concat(chunks)));
-        response.writeHead(reply.status, reply.headers ?? {});
-        response.end(reply.body);
+export const stubServerWith = Effect.fn("TestS3.stubServerWith")(function* (
+  tamper: Tamper = (_call, answer) => answer,
+) {
+  const bucket = bucketOf();
+  const requests: Array<string> = [];
+  const connections = { opened: 0 };
+  const run = yield* FiberSet.makeRuntime();
+  const answer = (request: NodeHttp.IncomingMessage, body: Uint8Array) => {
+    const url = new URL(request.url ?? "/", "http://stub");
+    const [, name = "", ...rest] = url.pathname.split("/");
+    const key = decodeURIComponent(rest.join("/"));
+    const params = url.searchParams;
+    requests.push(`${request.method} ${key}${params.size > 0 ? `?${params.toString()}` : ""}`);
+    if (name !== "backups") {
+      return Effect.succeed<Reply>({ status: 404, body: "<Error>NoSuchBucket</Error>" });
+    }
+    if (!signedCorrectly(request, url, body)) {
+      return Effect.succeed<Reply>({ status: 403, body: "<Error>SignatureDoesNotMatch</Error>" });
+    }
+    const at = parseAmzDate(String(request.headers["x-amz-date"] ?? ""));
+    const method = request.method ?? "";
+    return tamper(
+      { method, key, params },
+      Effect.sync(() => bucket.handle({ method, key, params, body, at })),
+    );
+  };
+  const server = yield* Effect.acquireRelease(
+    Effect.callback<NodeHttp.Server>((resume) => {
+      const listening = NodeHttp.createServer((request, response) => {
+        const chunks: Array<Buffer> = [];
+        request.on("data", (chunk: Buffer) => chunks.push(chunk));
+        request.on("end", () => {
+          run(
+            Effect.map(answer(request, new Uint8Array(Buffer.concat(chunks))), (reply) => {
+              if (reply === undefined) return request.socket.destroy();
+              response.writeHead(reply.status, reply.headers ?? {});
+              return response.end(reply.body);
+            }),
+          );
+        });
       });
-    });
-    server.listen({ host: "127.0.0.1", port: 0 }, () => {
-      const address = server.address();
-      const port = typeof address === "object" && address !== null ? address.port : 0;
-      resume(
-        Effect.succeed({
-          server,
-          stub: {
-            endpoint: `http://127.0.0.1:${port}/`,
-            objects: bucket.objects,
-            uploads: bucket.uploads,
-            requests,
-            completed: bucket.completed,
-          },
-        }),
-      );
-    });
-  }),
-  ({ server }) =>
-    Effect.callback<void>((resume) => {
-      server.closeAllConnections();
-      server.close(() => resume(Effect.void));
+      listening.on("connection", () => {
+        connections.opened += 1;
+      });
+      listening.listen({ host: "127.0.0.1", port: 0 }, () => resume(Effect.succeed(listening)));
     }),
-).pipe(Effect.map(({ stub }) => stub));
+    (listening) =>
+      Effect.callback<void>((resume) => {
+        listening.closeAllConnections();
+        listening.close(() => resume(Effect.void));
+      }),
+  );
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  const stub: Stub = {
+    endpoint: `http://127.0.0.1:${port}/`,
+    objects: bucket.objects,
+    uploads: bucket.uploads,
+    requests,
+    completed: bucket.completed,
+    connections,
+  };
+  return stub;
+});
+
+export const stubServer = stubServerWith();
 
 export const s3 = (
-  stub: Stub,
+  stub: Pick<Stub, "endpoint">,
   overrides: Partial<Extract<Destination, { kind: "s3" }>> = {},
 ): Destination => ({
   kind: "s3",

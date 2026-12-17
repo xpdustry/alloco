@@ -156,11 +156,21 @@ const lookup = (
   };
 };
 
+/**
+ * How long a connection waits for its next request. Buckets close idle ones after 5 to 20 seconds;
+ * a request that meets one just closed fails as dropped, and `S3Store` sends it again.
+ */
+const IDLE_CONNECTION_MS = 10_000;
+
 export const httpClient = (
   origins: ReadonlyArray<string>,
   projectNetworks: ReadonlyArray<string> = [],
   bridges: Bridges = NO_BRIDGES,
 ) =>
   Layer.fresh(
-    NodeHttpClient.layerNodeHttpOptions({ lookup: lookup(origins, projectNetworks, bridges) }),
+    NodeHttpClient.layerNodeHttpOptions({
+      lookup: lookup(origins, projectNetworks, bridges),
+      keepAlive: true,
+      timeout: IDLE_CONNECTION_MS,
+    }),
   );
