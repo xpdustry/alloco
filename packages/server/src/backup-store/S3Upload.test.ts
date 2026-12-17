@@ -417,6 +417,24 @@ describe("S3Store uploads", () => {
     }).pipe(Effect.scoped, Effect.provide(store)),
   );
 
+  it.live("sends to a bucket that never answers twice, then frees its slots for others", () =>
+    Effect.gen(function* () {
+      const { seen, tamper } = counting((call, answer) =>
+        call.key.endsWith("silent.tar") ? Effect.never : answer,
+      );
+      const stub = yield* stubServerWith(tamper);
+      const backups = yield* BackupStore;
+      const silent = yield* Effect.forkChild(
+        Effect.flip(backups.put(s3(stub), "vol_a/silent.tar", bodyOf(PARTS_IN_FLIGHT).stream)),
+      );
+      const failed = yield* Fiber.join(silent);
+      assert.include(failed.message, "did not answer within");
+      assert.deepStrictEqual([...new Set(seen.sent.values())], [2]);
+      yield* backups.put(s3(stub), KEY, bodyOf(1).stream);
+      assert.isTrue(stub.objects.has(OBJECT));
+    }).pipe(Effect.scoped, Effect.provide(store)),
+  );
+
   it.live("fails a removal that may leave uploads behind, unless the bucket refuses to say", () =>
     Effect.gen(function* () {
       let reply = s3Error(503, "SlowDown");

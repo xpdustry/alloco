@@ -59,6 +59,7 @@ import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import { type SqlError, SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 
@@ -148,6 +149,12 @@ const ARCHIVE = "archive.tar.zst";
 const SNAPSHOT = "snapshot";
 
 const EXPORT_KEPT_MS = Retention.EXPORT_KEPT_HOURS * 60 * 60 * 1000;
+
+/**
+ * Snapshots packed at once on the node. Their servers run meanwhile and want the same CPUs, and a
+ * schedule may make many volumes due together.
+ */
+export const PACKS_AT_ONCE = 2;
 
 /** Where a restore keeps the archive it fetched: either kind, the restore worker tells them apart. */
 const RESTORE_ARCHIVE = "restore.archive";
@@ -504,6 +511,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
   const offset = yield* remapOffsetOf(options.usernsRemapOffset);
   const backupsDir = options.backupsDir ?? DEFAULT_BACKUPS_DIR;
   const room = yield* DiskRoom.DiskRoom;
+  const packs = yield* Semaphore.make(PACKS_AT_ONCE);
   const volumes = yield* Volumes;
   const scratchRoot = scratchRootOf(options.volumesDir);
   const scratch: Destination = { kind: "local", root: scratchRoot };
@@ -927,7 +935,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
       .pipe(Effect.catchTags({ NoDiskRoom: noRoom }));
     const failed = (failure: WorkerOutcome) =>
       Effect.fail(archiveFailure(failure, "the volume's backup", "backup"));
-    yield* context
+    const packing = context
       .runWorker({
         kind: "backup-pack",
         image: snapshot.workerImage,
@@ -941,6 +949,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
         limits: AllocoWorker.COPY_LIMITS,
       })
       .pipe(Effect.catchTags({ WorkerFailed: failed, WorkerDiskCapReached: failed }));
+    yield* packs.withPermits(1)(packing);
     yield* checkpoint.write({ phase: "packed" });
     yield* host.removeTree(`${directory}/${SNAPSHOT}`);
   }, Effect.scoped);

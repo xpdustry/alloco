@@ -680,7 +680,8 @@ describe("S3Store bounds", () => {
       const failure = yield* Effect.flip(backups.head(destination, "a.tar"));
       assert.strictEqual(failure._tag, "BackupStoreError");
       assert.include(failure.message, "did not answer");
-      assert.strictEqual(asked, 3);
+      // However many attempts are allowed: a silent bucket gets two.
+      assert.strictEqual(asked, 2);
     }).pipe(Effect.scoped, Effect.provide(bounded)),
   );
 

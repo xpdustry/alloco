@@ -12,6 +12,7 @@ import { PART_BYTES } from "#backup-store/S3Store.ts";
 import * as TestS3 from "#backup-store/TestS3.ts";
 import { sha256Hex } from "#crypto/Crypto.ts";
 import { Host } from "#host/Host.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
 import * as TestStore from "#store/TestStore.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import * as TestWorker from "#worker/TestWorker.ts";
@@ -97,6 +98,42 @@ layer(TestStore.platform, { buildPerTest: true })("uploading while packing", (it
       const stored = stub.objects.get(`node-a/${yield* keyOf(record.id)}`) ?? "";
       assert.strictEqual(sha256Hex(stored), sha256Hex(ARCHIVE));
       assert.strictEqual(stub.uploads.size, 0);
+    }),
+  );
+
+  it.effect("packs a few snapshots at once, and the next once one is done", () =>
+    onNode(function* (scene, backups) {
+      const { pack } = yield* packing(scene);
+      const runner = yield* OperationRunner;
+      const most = BackupSteps.PACKS_AT_ONCE;
+      const copied = (count: number) =>
+        TestAccess.select`
+          SELECT count(*) FROM operation_step
+          WHERE tag = ${BackupSteps.STEPS.copy} AND state = 'done'
+        `.pipe(
+          Effect.tap(() => Effect.yieldNow),
+          Effect.repeat({ until: ([row]) => Number(row?.[0]) === count }),
+        );
+      // Each copy frees the volume for the next backup; the packs all come after.
+      const ids = yield* Effect.forEach(
+        Arr.range(1, most + 1),
+        (count) => Effect.tap(backups.scheduled(scene.volume.id), () => copied(count)),
+        { concurrency: 1 },
+      );
+      const packs = Ref.get(scene.script.packs);
+      yield* packs.pipe(
+        Effect.tap(() => Effect.yieldNow),
+        Effect.repeat({ until: (started) => started.length >= most }),
+      );
+      // Time for a pack past the cap to start: whole queries come and go meanwhile.
+      yield* Effect.forEach(Arr.range(1, 200), () => copied(most + 1), { concurrency: 1 });
+      assert.lengthOf(yield* packs, most);
+      yield* Deferred.succeed(pack, undefined);
+      for (const id of ids) {
+        const done = yield* runner.awaitOperation(id);
+        assert.strictEqual(done.state, "done", done.error ?? "");
+      }
+      assert.lengthOf(yield* packs, most + 1);
     }),
   );
 

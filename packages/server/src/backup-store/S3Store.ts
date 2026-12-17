@@ -6,7 +6,7 @@
  * second to accept a part whatever its size, so parts sent one by one leave the link idle.
  * `PARTS_IN_FLIGHT` caps the parts of every upload on the node together. A part takes its slot
  * before its first byte is buffered, so uploads never buffer more than
- * `PARTS_IN_FLIGHT * PART_BYTES` (64 MiB) however many run.
+ * `PARTS_IN_FLIGHT * PART_BYTES` (64 MiB) however many run. TLS may hold each part again, encrypted.
  *
  * Every request is sent again by itself after a failure that may pass. An upload that fails or is
  * interrupted aborts what it staged before it ends, and never deletes an object: the one under its
@@ -15,6 +15,7 @@
  */
 import { Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -62,7 +63,10 @@ export const PARTS_IN_FLIGHT = 4;
 const EMPTY_SHA256 = Crypto.sha256Hex(new Uint8Array(0));
 
 export interface Limits {
-  /** How long one attempt at a request may take, a part's upload included. */
+  /**
+   * How long one attempt at a request may take, a part's upload included. No attempt starts once a
+   * request has taken one and a half times that.
+   */
   readonly requestTimeout: Duration.Duration;
   /** How many times to send a request that fails in a way that may pass. */
   readonly attempts: number;
@@ -87,6 +91,9 @@ const DEFAULT_LIMITS: Limits = {
   // A full 160 GiB archive at 1 MB/s.
   uploadTimeout: Duration.days(2),
 };
+
+/** How long an attempt without a body to send may take, if `requestTimeout` is longer. */
+const BARE_TIMEOUT = Duration.seconds(30);
 
 // Grace margin for bucket clock skew when judging abandoned multipart uploads.
 const CLOCK_SKEW = Duration.hours(1);
@@ -377,27 +384,46 @@ export const make = Effect.fn("S3Store.make")(function* (
     return body === undefined ? base : HttpClientRequest.bodyUint8Array(base, body);
   });
 
-  const unanswered = (operation: string, key: string) =>
+  const timeoutOf = (call: Call) =>
+    call.body === undefined
+      ? Duration.min(limits.requestTimeout, BARE_TIMEOUT)
+      : limits.requestTimeout;
+
+  const unanswered = (operation: string, key: string, timeout: Duration.Duration) =>
     Effect.timeoutOrElse({
-      duration: limits.requestTimeout,
+      duration: timeout,
       orElse: () =>
         Effect.fail(
           BackupStoreError.make({
             operation,
             key,
-            detail: `the bucket did not answer within ${Duration.format(limits.requestTimeout)}`,
+            detail: `the bucket did not answer within ${Duration.format(timeout)}`,
             transient: true,
           }),
         ),
     });
 
-  const retried = <A, E extends { readonly _tag: string }, R>(request: Effect.Effect<A, E, R>) =>
-    Effect.retry(request, {
-      while: (error) =>
-        error._tag === "BackupStoreError" && "transient" in error && error.transient === true,
-      times: limits.attempts - 1,
-      schedule: Schedule.exponential(limits.retryDelay).pipe(Schedule.jittered),
-    });
+  /**
+   * Sends a request again after each failure that may pass. A quick failure gets every attempt; a
+   * silent bucket gets two, since a part keeps its slot from every other upload meanwhile.
+   */
+  const retried = <A, E extends { readonly _tag: string }, R>(
+    request: Effect.Effect<A, E, R>,
+    timeout: Duration.Duration,
+  ) =>
+    Effect.flatMap(Clock.currentTimeMillis, (began) =>
+      Effect.retry(request, {
+        while: (error) =>
+          error._tag === "BackupStoreError" && "transient" in error && error.transient === true
+            ? Effect.map(
+                Clock.currentTimeMillis,
+                (now) => now - began < Duration.toMillis(timeout) * 1.5,
+              )
+            : false,
+        times: limits.attempts - 1,
+        schedule: Schedule.exponential(limits.retryDelay).pipe(Schedule.jittered),
+      }),
+    );
 
   const errorBody = (response: HttpClientResponse.HttpClientResponse) =>
     boundedBody(response, limits.maxErrorBytes).pipe(
@@ -464,7 +490,7 @@ export const make = Effect.fn("S3Store.make")(function* (
       const response = yield* client.execute(built).pipe(Effect.mapError(failure(operation, key)));
       const answer = yield* accepted(operation, key, response);
       return yield* read(answer);
-    }).pipe(unanswered(operation, key));
+    }).pipe(unanswered(operation, key, timeoutOf(call)));
   });
 
   /** Sends a request, again after each failure that may pass. Each attempt is signed afresh. */
@@ -475,7 +501,7 @@ export const make = Effect.fn("S3Store.make")(function* (
     target: Target,
     call: Call,
     read: (response: HttpClientResponse.HttpClientResponse) => Effect.Effect<A, BackupStoreError>,
-  ) => retried(attempt(operation, key, destination, target, call, read));
+  ) => retried(attempt(operation, key, destination, target, call, read), timeoutOf(call));
 
   const bucketMissing = (missing: BackupNotFound) =>
     Effect.fail(
@@ -817,12 +843,13 @@ export const make = Effect.fn("S3Store.make")(function* (
       Effect.gen(function* () {
         const object = yield* fullKey(destination, key);
         const target = yield* targetOf(reach, destination, object);
-        const response = yield* request(destination, target, { method: "GET" }).pipe(
+        const call: Call = { method: "GET" };
+        const response = yield* request(destination, target, call).pipe(
           Effect.flatMap((built) => scopedClient.execute(built)),
           Effect.catchTags({ HttpClientError: (error) => Effect.fail(failure("get", key)(error)) }),
           Effect.flatMap((raw) => accepted("get", key, raw)),
-          unanswered("get", key),
-          (opening) => retried(opening),
+          unanswered("get", key, timeoutOf(call)),
+          (opening) => retried(opening, timeoutOf(call)),
         );
         return response.stream.pipe(
           Stream.mapError(failure("get", key)),
