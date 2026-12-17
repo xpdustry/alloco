@@ -8,9 +8,11 @@ import * as NodeURL from "node:url";
 
 import {
   changedFiles,
+  checkpoint,
   dockerShards,
   incremental,
   plan,
+  planMerge,
   planPush,
   pullRequest,
   sincePrevious,
@@ -258,7 +260,8 @@ await NodeTest.test(
     git("switch", "-q", "base");
     git("merge", "--no-ff", "-qm", "PR", head);
     git("clone", "-q", "--depth=2", NodeURL.pathToFileURL(dir).href, cwd);
-    NodeAssert.deepEqual(pullRequest(head, cwd), { base, checkpoint: head });
+    NodeAssert.deepEqual(pullRequest(head, cwd), { base });
+    NodeAssert.equal(checkpoint(cwd), git("rev-parse", "HEAD"));
     NodeAssert.deepEqual(pullRequest(base, cwd), {});
     NodeAssert.deepEqual(changedFiles(base, cwd), ["README.md"]);
     const passed = new Set(dockerShards.map((shard) => `Labs (${shard})`));
@@ -269,12 +272,113 @@ await NodeTest.test(
     git("add", "shared.ts");
     git("commit", "-qm", "new base");
     git("merge", "--no-ff", "-qm", "PR", head);
-    NodeAssert.equal(pullRequest(head, dir).checkpoint, "");
+    const merge = git("rev-parse", "HEAD");
     git("-C", cwd, "fetch", "-q", "--depth=2", "origin", "other");
     git("-C", cwd, "checkout", "-q", "--detach", "FETCH_HEAD");
     NodeAssert.deepEqual(sincePrevious(plan([]), { before: head, passed }, cwd), plan([]));
+    // The base moved under the PR. Its merge, not its head, is the tested tree.
+    NodeAssert.equal(checkpoint(cwd), merge);
+    NodeAssert.deepEqual(sincePrevious(plan([]), { before: merge, passed }, cwd).labs, []);
   },
 );
+
+await NodeTest.test("a squash merge reruns only what changed since the PR's tested merge", (t) => {
+  const { dir, cwd, git } = testRepo(t);
+  git("init", "-q", "-b", "master");
+  const commit = (file, contents) => {
+    NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, file)), { recursive: true });
+    NodeFS.writeFileSync(NodePath.join(dir, file), contents);
+    git("add", file);
+    git("commit", "-qm", file);
+    return git("rev-parse", "HEAD");
+  };
+  const base = commit("shared.ts", "export {}");
+  git("switch", "-qc", "feature");
+  const head = commit("shared.ts", "export const changed = true");
+  git("switch", "-q", "master");
+  git("merge", "--no-ff", "-qm", "Merge", head);
+  const tested = git("rev-parse", "HEAD");
+  const all = new Set([
+    "Unit tests (1/3)",
+    "Unit tests (2/3)",
+    "Unit tests (3/3)",
+    "Deep tests",
+    "Browser (1/2)",
+    "Browser (2/2)",
+    ...dockerShards.map((shard) => `Labs (${shard})`),
+  ]);
+  const previous = { before: tested, passed: all, green: true, url: "run", pr: 7 };
+  // Land the PR as a squash on a given master, then plan in a shallow checkout.
+  const squash = (parent, ...changes) => {
+    git("-c", "advice.detachedHead=false", "checkout", "-q", "--detach", parent);
+    git("checkout", "-q", head, "--", "shared.ts");
+    for (const [file, contents] of changes) {
+      NodeFS.mkdirSync(NodePath.dirname(NodePath.join(dir, file)), { recursive: true });
+      NodeFS.writeFileSync(NodePath.join(dir, file), contents);
+      git("add", file);
+    }
+    git("commit", "-qm", "Squash");
+    const sha = git("rev-parse", "HEAD");
+    NodeFS.rmSync(cwd, { recursive: true, force: true });
+    git(
+      "clone",
+      "-q",
+      "--no-checkout",
+      "--depth=1",
+      "--no-local",
+      NodeURL.pathToFileURL(dir).href,
+      cwd,
+    );
+    git("-C", cwd, "checkout", "-q", "--detach", sha);
+    return sha;
+  };
+  const merge = (lookup) => planMerge(lookup, cwd).selected;
+
+  // Master did not move: the exact green tree needs nothing but formatting.
+  squash(base);
+  const nothing = merge(() => previous);
+  NodeAssert.equal(nothing.check_mode, "format");
+  NodeAssert.ok(
+    Object.entries(nothing).every(([key, value]) =>
+      key === "check_mode" ? true : Array.isArray(value) ? !value.length : value === false,
+    ),
+    JSON.stringify(nothing),
+  );
+
+  // No evidence, a partial or failed run, or an unreachable merge: everything.
+  NodeAssert.deepEqual(
+    merge(() => undefined),
+    plan([]),
+  );
+  NodeAssert.deepEqual(
+    merge(() => ({ ...previous, before: "f".repeat(40) })),
+    plan([]),
+  );
+  const partial = merge(() => ({ ...previous, passed: new Set(["Deep tests"]) }));
+  NodeAssert.deepEqual(partial, plan([]));
+  const labsOnly = new Set(dockerShards.map((shard) => `Labs (${shard})`));
+  NodeAssert.deepEqual(
+    merge(() => ({ ...previous, passed: labsOnly })),
+    { ...plan([]), labs: [] },
+  );
+
+  // Master moved: test only what landed in between.
+  const panel = "packages/panel/src/App.tsx";
+  squash(base, [panel, "export {}"]);
+  NodeAssert.deepEqual(
+    merge(() => previous),
+    plan([panel]),
+  );
+  // A test that landed in between runs directly, and a workflow change runs everything.
+  const test = "packages/server/src/app/Example.test.ts";
+  squash(base, [test, "test()"]);
+  NodeAssert.deepEqual(merge(() => previous).tests, [test]);
+  squash(base, [".github/workflows/ci.yaml", "name: CI"]);
+  NodeAssert.deepEqual(
+    merge(() => previous),
+    plan([]),
+  );
+});
 
 await NodeTest.test(
   "CLI and panel filters cover every test Vitest finds through imports",

@@ -10,7 +10,7 @@ import {
   canShareEngine,
   requiresGateway,
 } from "../../packages/server/src/app/docker-labs/DindPlan.ts";
-import { incremental, matrices, plan } from "./plan-ci.mjs";
+import { incremental, matrices, outputs, plan } from "./plan-ci.mjs";
 import { planRecipeShards, RECIPE_SUFFIX, recipeShards } from "./recipes.mjs";
 import { dindShards, labArgs, labShards } from "./run-selected.mjs";
 
@@ -136,6 +136,47 @@ await NodeTest.test("Check blocks failures and unexpected skips including a fail
     NodeAssert.ok(!passes());
     plan[name] = saved;
   }
+});
+
+await NodeTest.test("an identical squash merge passes Check with only cheap jobs", () => {
+  const { jobs } = workflow("ci");
+  const full = plan([]);
+  const all = new Set([
+    ...matrices(full).unit_shards.map((shard) => "Unit tests (" + shard + ")"),
+    "Deep tests",
+    ...matrices(full).browser_shards.map((shard) => "Browser (" + shard + ")"),
+    ...matrices(full).lab_shards.map((shard) => "Labs (" + shard + ")"),
+  ]);
+  // The empty delta of an unchanged tree, as planMerge computes it.
+  const selected = incremental(full, plan(["README.md"]), all, true);
+  const planned = Object.fromEntries(
+    Object.entries(outputs(selected, "a".repeat(40))).map(([key, value]) => [
+      key,
+      Array.isArray(value) ? JSON.stringify(value) : String(value),
+    ]),
+  );
+  const ran = new Set(["plan", "static", "image"]);
+  const needs = Object.fromEntries(
+    jobs.check.needs.map((name) => [name, { result: ran.has(name) ? "success" : "skipped" }]),
+  );
+  needs.plan.outputs = planned;
+  const run = NodeChildProcess.spawnSync("bash", ["-ec", jobs.check.steps[0].run], {
+    env: { ...NodeProcess.env, RESULTS: JSON.stringify(needs) },
+  });
+  NodeAssert.equal(run.status, 0, run.stdout + run.stderr);
+  NodeAssert.equal(planned.cli, "false");
+
+  // Only master pushes look for a merged PR. Releases and PRs never do.
+  const env = jobs.plan.steps.find((step) => step.id === "plan").env;
+  for (const term of [
+    "github.event_name == 'push'",
+    "github.ref == 'refs/heads/master'",
+    "!inputs.ref",
+    "inputs.mode != 'release'",
+  ])
+    NodeAssert.ok(env.MERGED_SHA.includes(term), term);
+  NodeAssert.equal(jobs.plan.permissions["pull-requests"], "read");
+  NodeAssert.equal(workflow("release").jobs.verify.permissions["pull-requests"], "read");
 });
 
 await NodeTest.test("only complete suites report the merge-tree checkpoint", () => {

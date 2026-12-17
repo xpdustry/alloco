@@ -1,7 +1,7 @@
 import * as NodeAssert from "node:assert/strict";
 import * as NodeTest from "node:test";
 
-import { previousChecks } from "./previous-checks.mjs";
+import { mergedChecks, passedChecks, previousChecks } from "./previous-checks.mjs";
 
 const before = "a".repeat(40);
 const env = {
@@ -87,6 +87,101 @@ await NodeTest.test(
     NodeAssert.deepEqual([...previousChecks(env, request([])).passed], ["Deep tests"]);
     NodeAssert.equal(
       previousChecks(env, request([{ ...success, conclusion: "failure" }])),
+      undefined,
+    );
+  },
+);
+
+await NodeTest.test("a run's full suites must all name the same checked-out commit", () => {
+  const other = { ...step, name: "Full suite at " + "c".repeat(40) };
+  NodeAssert.equal(
+    passedChecks([success, { ...success, name: "Labs (1/5)", steps: [other] }]),
+    undefined,
+  );
+  NodeAssert.equal(
+    passedChecks([{ ...success, steps: [{ ...step, name: "Full suite at " }] }]),
+    undefined,
+  );
+  NodeAssert.deepEqual(passedChecks([success]), { before, passed: new Set(["Deep tests"]) });
+});
+
+const merged = "d".repeat(40);
+const head = "e".repeat(40);
+const mergeEnv = { MERGED_SHA: merged, GITHUB_REPOSITORY: "example/repo", GITHUB_RUN_ATTEMPT: "1" };
+const pr = {
+  number: 7,
+  merge_commit_sha: merged,
+  merged_at: new Date().toISOString(),
+  head: { sha: head, ref: "feature", repo: { full_name: "example/repo" } },
+};
+const prRun = { ...run, head_sha: head, head_branch: "feature", pull_requests: [] };
+const mergeApi =
+  ({ pulls = [pr], runs = [prRun], jobs = [success] } = {}) =>
+  (path) => {
+    if (path.endsWith("/commits/" + merged + "/pulls")) return pulls;
+    if (path.includes("/workflows/ci.yaml/runs?event=pull_request&head_sha=" + head))
+      return { workflow_runs: runs };
+    if (path.includes("/jobs?")) return { jobs };
+    throw new Error("unexpected " + path);
+  };
+
+await NodeTest.test("a squash merge finds the tested merge of its PR's final green run", () => {
+  NodeAssert.deepEqual(mergedChecks(mergeEnv, mergeApi()), {
+    before,
+    passed: new Set(["Deep tests"]),
+    url: undefined,
+    green: true,
+    pr: 7,
+  });
+});
+
+await NodeTest.test(
+  "anything but one recent green same-repo run on the merged head runs everything",
+  () => {
+    const cases = [
+      { pulls: [] },
+      { pulls: [pr, { ...pr, number: 8 }] },
+      { pulls: [{ ...pr, merge_commit_sha: head }] },
+      { pulls: [{ ...pr, merged_at: null }] },
+        { pulls: [{ ...pr, head: { ...pr.head, repo: { full_name: "fork/repo" } } }] },
+      { runs: [] },
+      { runs: [{ ...prRun, conclusion: "failure" }] },
+      { runs: [{ ...prRun, conclusion: "cancelled" }] },
+      { runs: [{ ...prRun, status: "in_progress", conclusion: null }] },
+      { runs: [{ ...prRun, created_at: "2001-01-01" }] },
+      { runs: [{ ...prRun, head_branch: "other" }] },
+      { runs: [{ ...prRun, head_repository: { full_name: "fork/repo" } }] },
+      // The newest run decides, even when an older one was green.
+      {
+        runs: [
+          prRun,
+          {
+            ...prRun,
+            id: 124,
+            conclusion: "failure",
+            created_at: new Date(Date.now() + 1000).toISOString(),
+          },
+        ],
+      },
+      { jobs: [] },
+      { jobs: [{ ...success, steps: [{ ...step, conclusion: "skipped" }] }] },
+    ];
+    for (const scenario of cases)
+      NodeAssert.equal(
+        mergedChecks(mergeEnv, mergeApi(scenario)),
+        undefined,
+        JSON.stringify(scenario),
+      );
+    for (const overrides of [
+      { MERGED_SHA: "" },
+      { MERGED_SHA: "HEAD" },
+      { GITHUB_RUN_ATTEMPT: "2" },
+    ])
+      NodeAssert.equal(mergedChecks({ ...mergeEnv, ...overrides }, mergeApi()), undefined);
+    NodeAssert.equal(
+      mergedChecks(mergeEnv, () => {
+        throw new Error("offline");
+      }),
       undefined,
     );
   },
