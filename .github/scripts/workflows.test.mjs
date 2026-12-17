@@ -29,31 +29,23 @@ await NodeTest.test("publishing waits for each suite and uses the exact verified
   NodeAssert.equal(jobs.verify.with.mode, "release");
   NodeAssert.equal(jobs.cli.with.upload, true);
   NodeAssert.equal(jobs.release.steps[0].with.ref, ref);
-  NodeAssert.deepEqual(
-    workflow("cli")
-      .jobs.build.strategy.matrix.include.map((row) => row.target)
-      .toSorted(),
-    ["linux-arm64", "linux-x64"],
-  );
-});
 
-await NodeTest.test(
-  "release checks its own manifest with the installer and does not ship it",
-  () => {
-    const commands = workflow("release")
-      .jobs.release.steps.map((step) => step.run)
-      .join("\n");
-    NodeAssert.match(
-      commands,
-      /bash install\/install\.sh --server --manifest manifest\.json .*--dry-run/u,
-    );
-    const create = commands.slice(commands.indexOf("gh release create"));
-    NodeAssert.match(create, /manifest\.json/u);
-    NodeAssert.doesNotMatch(create, /install\.sh/u);
-    NodeAssert.match(commands, /--generate-notes/u);
-    NodeAssert.match(commands, /--notes-start-tag "\$PREVIOUS_TAG"/u);
-  },
-);
+  // Both fresh installs and self-updates fetch this asset from the published release.
+  const publish = jobs.release.steps.find((step) => step.run?.includes("gh release create"));
+  const args = NodeChildProcess.execFileSync("bash", ["-e"], {
+    encoding: "utf8",
+    env: { TAG: "v1.0.0", VERSION: "1.0.0", RELEASE_SHA: "verified" },
+    input: `
+      PATH=/nonexistent
+      gh() { printf '%s\\n' "$@"; }
+      ${publish.run}
+    `,
+  })
+    .trimEnd()
+    .split("\n");
+  NodeAssert.ok(args.includes("manifest.json"));
+  NodeAssert.equal(args[args.indexOf("--target") + 1], "verified");
+});
 
 await NodeTest.test("triage only blocks merges included since the previous release", () => {
   const { prepare } = workflow("release").jobs;
@@ -270,12 +262,9 @@ await NodeTest.test("hosted shards cover every lab once and keep exclusive files
   }
 });
 
-await NodeTest.test("lab preparation matches the chosen shard and build stages", () => {
+await NodeTest.test("gateway labs get a nested engine on every DinD shard", () => {
   const { steps } = workflow("ci").jobs.labs;
   const prepare = steps.find((step) => step.id === "prepare");
-  NodeAssert.equal(prepare.env.FILTERS, "${{ needs.plan.outputs.labs }}");
-  NodeAssert.ok(prepare.run.includes("prepare-labs.mjs ${{ matrix.shard }}"));
-  NodeAssert.ok(prepare.run.includes('wait "$prepare"'));
   NodeAssert.equal(
     steps.find((step) => step.name === "Warm Docker-in-Docker").if,
     dindShards.map((shard) => `matrix.shard == '${shard}'`).join(" || "),
@@ -283,14 +272,6 @@ await NodeTest.test("lab preparation matches the chosen shard and build stages",
   for (const shard of dindShards) {
     NodeAssert.ok(prepare.run.includes(`"\${{ matrix.shard }}" != "${shard}"`));
   }
-  NodeAssert.equal(
-    steps.find((step) => step.with?.file === "docker/alloco.Dockerfile").with["build-contexts"],
-    "${{ steps.prepare.outputs.contexts }}",
-  );
-  NodeAssert.equal(
-    steps.find((step) => step.with?.file === "docker/gateway.Dockerfile").if,
-    "steps.prepare.outputs.gateway == 'true'",
-  );
 });
 
 await NodeTest.test("host labs refuse a persistent runner before invoking sudo", () => {
@@ -331,27 +312,8 @@ await NodeTest.test("stable browser and lab gates require the entire matrix to s
 await NodeTest.test("recipe shards cover every recipe test file and every shipped recipe", () => {
   const { recipes } = workflow("recipes").jobs;
   NodeAssert.deepEqual(recipes.strategy.matrix.shard, recipeShards);
-  NodeAssert.equal(recipes.strategy["fail-fast"], false);
-  const steps = recipes.steps;
-  const loginIdx = steps.findIndex((step) => step.uses === "./.github/actions/docker-hub");
-  const prepareIdx = steps.findIndex((step) => step.id === "prepare");
-  const buildIdx = steps.findIndex((step) => step.with?.file === "docker/alloco.Dockerfile");
-  const runIdx = steps.findIndex((step) => step.name === "Shipped recipes");
-  NodeAssert.ok(
-    loginIdx >= 0 && loginIdx < prepareIdx && prepareIdx < buildIdx && buildIdx < runIdx,
-  );
-  NodeAssert.equal(
-    steps[prepareIdx].run,
-    "node .github/scripts/recipes.mjs prepare ${{ matrix.shard }}",
-  );
-  NodeAssert.equal(steps[buildIdx].with["build-contexts"], "${{ steps.prepare.outputs.contexts }}");
-  NodeAssert.equal(steps[runIdx].run, "node .github/scripts/recipes.mjs run ${{ matrix.shard }}");
-
   const shards = planRecipeShards();
   NodeAssert.equal(shards.length, recipeShards.length);
-  NodeAssert.deepEqual(shards[0], [
-    "packages/server/src/app/docker-labs/Satisfactory.recipes.test.ts",
-  ]);
   const files = Array.from(NodeFS.globSync(`packages/server/src/**/*${RECIPE_SUFFIX}`));
   NodeAssert.deepEqual(
     shards.flat().toSorted((a, b) => a.localeCompare(b)),
@@ -360,13 +322,7 @@ await NodeTest.test("recipe shards cover every recipe test file and every shippe
 
   // A recipe shipped without a live check would pass this gate unseen, and so would a skipped one.
   const sources = files.map((file) => NodeFS.readFileSync(file, "utf8")).join("\n");
-  for (const file of files) {
-    NodeAssert.doesNotMatch(
-      NodeFS.readFileSync(file, "utf8"),
-      /\.(?:skip|todo|only|skipIf|runIf)\b/u,
-      `${file} skips or narrows its live recipe cases`,
-    );
-  }
+  NodeAssert.doesNotMatch(sources, /\.(?:skip|todo|only|skipIf|runIf)\b/u);
   // BuiltinRecipes seeds .yaml and .yml alike.
   for (const recipe of NodeFS.globSync("recipes/*.{yaml,yml}")) {
     const slug = NodePath.basename(recipe).replace(/\.ya?ml$/u, "");

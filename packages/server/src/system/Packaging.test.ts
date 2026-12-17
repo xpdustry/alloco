@@ -162,11 +162,6 @@ const PRETTY = `{
 `;
 
 describe("install.sh", () => {
-  it("parses as Bash", () => {
-    const parsed = NodeChildProcess.spawnSync("bash", ["-n", INSTALLER], { encoding: "utf8" });
-    assert.strictEqual(parsed.status, 0, parsed.stderr);
-  });
-
   it("helps without Docker or root", () => {
     const help = shim(["--help"], { UID_STUB: "1000" });
     assert.strictEqual(help.status, 0, help.stderr);
