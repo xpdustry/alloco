@@ -13,7 +13,7 @@ import * as Ws from "ws";
 
 import { freePort } from "#test/Ports.ts";
 
-import { Handshake, sendOn, Silence } from "./Forward.ts";
+import { Handshake, sendOn, Silence, Unreachable } from "./Forward.ts";
 import { type Answer, alloco, node, UNIT } from "./TestNode.ts";
 import { watched } from "./TestOutput.ts";
 
@@ -303,6 +303,85 @@ describe("cli/api unit forward", () => {
       assert.isUndefined(running.pollUnsafe());
       yield* Fiber.interrupt(running);
     }),
+  );
+
+  it.live.each([0, 502])("gives up once the node stays out of reach, answering %s", (status) =>
+    Effect.gen(function* () {
+      const local = yield* freePort;
+      let asked = 0;
+      const fake = node(() => (++asked === 1 ? ADMITTED : { status }));
+      const result = yield* within(
+        5000,
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake),
+      ).pipe(Effect.provideService(Unreachable, "300 millis"));
+      assert.strictEqual(result.code, 1);
+      assert.strictEqual(
+        result.err.at(-1),
+        "error: could not reach the node for 300ms; stopped forwarding",
+      );
+      const late = yield* program(local);
+      assert.strictEqual((yield* late.ended).end, "ECONNREFUSED");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps listening while the node comes back in time, again and again", () =>
+    Effect.gen(function* () {
+      const local = yield* freePort;
+      const enough = yield* Deferred.make<void>();
+      let asked = 0;
+      // Five misses, one short of giving up, then an answer.
+      const fake = node(() => {
+        asked += 1;
+        if (asked === 20) Deferred.doneUnsafe(enough, Exit.void);
+        return asked % 6 === 1 ? ADMITTED : { status: 0 };
+      });
+      const running = yield* Effect.forkChild(
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake).pipe(
+          Effect.provideService(Unreachable, "300 millis"),
+        ),
+      );
+      yield* within(10_000, Deferred.await(enough));
+      assert.isUndefined(running.pollUnsafe());
+      yield* Fiber.interrupt(running);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("never gives up on a node still sending on a connection", () =>
+    Effect.gen(function* () {
+      const nodePort = yield* scriptedNode((ws) =>
+        ws.on("message", (data: Buffer) => ws.send(data)),
+      );
+      const local = yield* freePort;
+      const connected = yield* Deferred.make<void>();
+      const enough = yield* Deferred.make<void>();
+      let missed = 0;
+      let down = false;
+      const fake = node(() => {
+        if (!down) return ADMITTED;
+        missed += 1;
+        if (missed === 15) Deferred.doneUnsafe(enough, Exit.void);
+        return { status: 0 };
+      });
+      const printed = watched();
+      const running = yield* Effect.forkChild(
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake, {
+          printed,
+          env: { ALLOCO_URL: `http://${HOST}:${nodePort}` },
+        }).pipe(Effect.provideService(Unreachable, "600 millis")),
+      );
+      yield* printed.until((line) => line === "press Ctrl-C to stop");
+      // One byte goes round and round between the program and the node.
+      const client = yield* program(local, { send: "x" });
+      client.socket.on("data", (chunk: Buffer) => {
+        Deferred.doneUnsafe(connected, Exit.void);
+        client.socket.write(chunk);
+      });
+      yield* within(5000, Deferred.await(connected));
+      down = true;
+      yield* within(10_000, Deferred.await(enough));
+      assert.isUndefined(running.pollUnsafe());
+      yield* Fiber.interrupt(running);
+    }).pipe(Effect.scoped),
   );
 
   it.live("says why the node refused a connection, line by line, and keeps listening", () =>
