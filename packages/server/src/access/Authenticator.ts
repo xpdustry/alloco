@@ -9,6 +9,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as LockOrder from "#locks/LockOrder.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { type StoreFailure, NotFound, type Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -116,6 +117,8 @@ const IdRow = Schema.Struct({ id: Schema.String });
 export const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Lifetime of a bootstrap token; a running node rotates it before expiry. */
 export const BOOTSTRAP_TTL_MS = 24 * 60 * 60 * 1000;
+/** How stale a credential's last use may get, so a busy one costs one commit a minute, not one a request. */
+const LAST_USED_EVERY_MS = 60 * 1000;
 
 const isSessionId = Schema.is(Ids.SessionId);
 const isTokenId = Schema.is(Ids.TokenId);
@@ -177,6 +180,35 @@ const make = Effect.gen(function* () {
   const unguessable = yield* Ids.unprefixed();
   const decoy = yield* credentials.hashPassword(Redacted.make(unguessable));
 
+  const scope = yield* Effect.scope;
+  const notedAt = new Map<string, number>();
+
+  const recordUse = (principal: PrincipalLoader.Principal, now: number) =>
+    authorizer.runSystem("authenticated", "credential.used", { resource: principal.id }, () =>
+      SqlClient.SqlClient.use((sql) =>
+        principal.kind === "session"
+          ? sql`UPDATE session SET last_seen_at = ${now} WHERE id = ${principal.id}`
+          : sql`UPDATE token SET last_used_at = ${now} WHERE id = ${principal.id}`,
+      ).pipe(Effect.as({ result: undefined })),
+    );
+
+  /** Runs in the background: the request neither waits for the write nor fails with it. */
+  const noteUse = (principal: PrincipalLoader.Principal, now: number) =>
+    Effect.suspend(() => {
+      const last = notedAt.get(principal.id);
+      // Either way: a clock set back must not hold the next write until it catches up.
+      if (last !== undefined && Math.abs(now - last) < LAST_USED_EVERY_MS) return Effect.void;
+      notedAt.set(principal.id, now);
+      return recordUse(principal, now).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("recording a credential's last use failed", cause),
+        ),
+        LockOrder.detached,
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      );
+    });
+
   const authenticate = Effect.fn("Authenticator.authenticate")(function* (
     principal: PrincipalLoader.Principal,
     secret: Redacted.Redacted<string>,
@@ -188,6 +220,7 @@ const make = Effect.gen(function* () {
     if (!genuine) {
       return yield* Unauthenticated.make({});
     }
+    yield* noteUse(principal, now);
     return principal;
   });
 
