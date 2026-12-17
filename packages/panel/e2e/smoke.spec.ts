@@ -874,6 +874,76 @@ test("shares short panel links and keeps old file bookmarks working", async ({ p
   ]);
 });
 
+test("previews an unsaved managed file and saves only its template @mobile", async ({
+  page,
+  node,
+  refusals,
+}) => {
+  const files = `/v1/units/${node.paper}/managed-files`;
+  const target = "/data/welcome.properties";
+  const read = async () =>
+    (await node.call<components["schemas"]["ManagedFileList"]>("GET", files)).files.find(
+      (file) => file.target === target,
+    );
+  await node.write(target, "previous");
+  try {
+    await page.goto(node.paperPath + "/files");
+    await page.getByRole("button", { name: "New", exact: true }).click();
+    await page.getByRole("menuitem", { name: /New managed file/u }).click();
+    const dialog = page.getByRole("dialog", { name: /managed file/u });
+    await dialog.getByLabel("File path").fill(target);
+    const editor = dialog.getByRole("textbox", { name: "Contents" });
+    const preview = dialog.getByRole("button", { name: "Preview", exact: true });
+    const rendered = dialog.getByRole("textbox", { name: "Preview" });
+    const draft = String.raw`server={{ALLOCO_SERVER}}
+org={{ALLOCO_ORG}}
+motd={{MOTD}}
+literal=\{{NAME}}`;
+    await editor.focus();
+    await page.keyboard.insertText(draft);
+    await preview.click();
+    await expect(rendered).toHaveAttribute("aria-readonly", "true");
+    await expect(rendered.locator(".cm-line")).toHaveText([
+      "server=paper",
+      `org=${node.orgName}`,
+      "motd=Welcome to the fake node",
+      "literal={{NAME}}",
+    ]);
+    expect(await read()).toBeUndefined();
+    await dialog.getByRole("button", { name: "Edit", exact: true }).click();
+    await editor.press("ControlOrMeta+z");
+    await expect(editor).toHaveText("");
+    await page.keyboard.insertText(draft);
+    await preview.click();
+    await expect(rendered).toBeVisible();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    expect(await read()).toMatchObject({ content: draft });
+    await page.getByRole("button", { name: "welcome.properties", exact: true }).click();
+    const inspector = page.getByRole("region", { name: target });
+    await inspector.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(inspector.getByRole("textbox")).toContainText("server=paper");
+    await inspector.getByRole("button", { name: "Template", exact: true }).click();
+    await expect(inspector.getByRole("textbox")).toContainText("{{ALLOCO_SERVER}}");
+    await page.getByRole("button", { name: "Edit", exact: true }).click();
+    await editor.press("ControlOrMeta+End");
+    await page.keyboard.insertText("\nextra={{UNKNOWN}}");
+    refusals.push({ method: "POST", path: files + "/preview", status: 422 });
+    await preview.click();
+    await expect(dialog.getByRole("alert")).toContainText("UNKNOWN");
+    await expect(editor).toBeVisible();
+    await editor.press("ControlOrMeta+z");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await preview.click();
+    await expect(rendered).toContainText("server=paper");
+  } finally {
+    await page.goto("about:blank");
+    const file = await read();
+    if (file) await node.call("DELETE", `${files}/${file.id}?revision=${file.revision}`);
+    await node.remove(target);
+  }
+});
+
 test("inserts built-in and custom variables at the managed file selection @mobile", async ({
   page,
   node,

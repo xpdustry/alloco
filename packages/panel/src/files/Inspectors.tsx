@@ -3,8 +3,9 @@ import { useRef, useState, type ReactNode } from "react";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { usePinned } from "../api/seen.ts";
-import { useDeleteKeyPatch } from "../api/storage.ts";
+import { useDeleteKeyPatch, usePreviewManagedFile } from "../api/storage.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { Button } from "../ui/Button.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -12,6 +13,7 @@ import { DataSize } from "../ui/DataSize.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
+import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
@@ -24,9 +26,11 @@ import { EditFile, RemoveFile } from "./ManagedFiles.tsx";
 type Inspecting = "edit" | "remove" | null;
 
 function ManagedFacts({
+  children,
   file,
   volume,
 }: {
+  readonly children: ReactNode;
   readonly file: Schemas["ManagedFile"];
   readonly volume: Schemas["Volume"] | null | undefined;
 }) {
@@ -65,6 +69,7 @@ function ManagedFacts({
             )}
           </PopoverContent>
         </Popover>
+        {children}
         {file.executable ? (
           <Badge tone="outline" className="@max-xs:text-2xs">
             Executable
@@ -84,20 +89,55 @@ function ManagedFacts({
 }
 
 function ManagedContent({
+  unit,
+  volume,
   file,
   view,
 }: {
   readonly file: Schemas["ManagedFile"];
   readonly view: CodeView;
+  readonly unit: string;
+  readonly volume: Schemas["Volume"] | null | undefined;
 }) {
-  if (file.large) {
-    return (
-      <p className="px-4 py-6 text-sm text-muted-foreground">
-        This file is too large to preview. Use Edit to replace its contents.
-      </p>
-    );
-  }
-  return <FileCode path={file.target} text={file.content} templated view={view} />;
+  const preview = usePreviewManagedFile(unit);
+  const output = preview.data;
+  return (
+    <>
+      <ManagedFacts file={file} volume={volume}>
+        {file.large ? null : (
+          <Button
+            size="toolbar"
+            variant="ghost"
+            className="text-xs"
+            loading={preview.isPending}
+            onClick={() => (output ? preview.reset() : preview.mutate(file.content))}
+          >
+            <Icon name={output ? "code" : "eye"} />
+            {output ? "Template" : "Preview"}
+          </Button>
+        )}
+      </ManagedFacts>
+      {output ? (
+        <p role="status" className="border-b px-3 py-2 text-xs text-muted-foreground">
+          Preview uses values from when you opened it.
+          {output.containsSecret ? " Secrets are hidden." : null}
+        </p>
+      ) : null}
+      <ProblemBanner error={preview.error} />
+      {file.large ? (
+        <p className="px-4 py-6 text-sm text-muted-foreground">
+          This file is too large to preview. Use Edit to replace its contents.
+        </p>
+      ) : (
+        <FileCode
+          path={file.target}
+          text={output?.content ?? file.content}
+          templated={!output}
+          view={view}
+        />
+      )}
+    </>
+  );
 }
 
 function InspectorDialog({
@@ -204,8 +244,7 @@ export function ManagedInspector({
           </GatedButton>
         )}
       </FileHeader>
-      <ManagedFacts file={file} volume={volume} />
-      <ManagedContent file={file} view={view} />
+      <ManagedContent key={file.revision} unit={unit} file={file} volume={volume} view={view} />
       <InspectorDialog
         unit={unit}
         file={file}

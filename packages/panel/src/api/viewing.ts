@@ -40,7 +40,10 @@ export const REFUSAL = {
 /** The answer to a change this tab must not send, or `null` to send it. */
 export const heldBack = (request: Pick<Request, "method" | "url">): Response | null => {
   if (!viewing || request.method === "GET" || request.method === "HEAD") return null;
-  if (ALLOWED.has(new URL(request.url).pathname)) return null;
+  const path = new URL(request.url).pathname;
+  if (ALLOWED.has(path)) return null;
+  if (request.method === "POST" && /^\/v1\/units\/[^/]+\/managed-files\/preview$/u.test(path))
+    return null;
   return Response.json(REFUSAL, {
     status: REFUSAL.status,
     headers: { "content-type": "application/problem+json" },

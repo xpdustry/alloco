@@ -1,4 +1,4 @@
-import { queryOptions, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
 
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
@@ -242,6 +242,19 @@ export const managedFilesQuery = (unit: string) =>
   readQuery(keys.managedFiles(unit), (signal) =>
     api.GET("/v1/units/{unitId}/managed-files", { params: { path: { unitId: unit } }, signal }),
   );
+
+export const usePreviewManagedFile = (unit: string) =>
+  useMutation({
+    gcTime: 0,
+    meta: { inline: true },
+    mutationFn: (content: string) =>
+      read(
+        api.POST("/v1/units/{unitId}/managed-files/preview", {
+          params: { path: { unitId: unit } },
+          body: { content },
+        }),
+      ),
+  });
 
 export const useCreateManagedFile = (unit: string) =>
   useAction(

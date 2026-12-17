@@ -5,6 +5,7 @@ import { same, useEdit, usePinned } from "../api/seen.ts";
 import {
   useCreateManagedFile,
   useDeleteManagedFile,
+  usePreviewManagedFile,
   useUpdateManagedFile,
 } from "../api/storage.ts";
 import { Button } from "../ui/Button.tsx";
@@ -15,12 +16,15 @@ import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, FormLabel, Input } from "../ui/Field.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { isShellScript } from "../ui/shellScript.ts";
 import { VariablePicker } from "../variables/VariablePicker.tsx";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 
 type ManagedFile = Schemas["ManagedFile"];
+
+const EDITOR_STYLE = "h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!";
 
 interface Draft {
   readonly target: string;
@@ -33,6 +37,94 @@ const draftOf = ({ target, content, executable }: ManagedFile): Draft => ({
   content,
   executable,
 });
+
+function FileContents({
+  unit,
+  draft,
+  setDraft,
+}: {
+  readonly unit: string;
+  readonly draft: Draft;
+  readonly setDraft: (draft: Draft) => void;
+}) {
+  const editor = useRef<CodeHandle>(null);
+  const contents = useId();
+  const preview = usePreviewManagedFile(unit);
+  const current = preview.variables === draft.content;
+  const output = current ? preview.data : undefined;
+  const showing = output !== undefined;
+  const [ready, setReady] = useState(false);
+  return (
+    <div className="grid min-w-0 gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <FormLabel htmlFor={showing ? contents + "-preview" : contents}>
+          {showing ? "Preview" : "Contents"}
+        </FormLabel>
+        <div className="flex items-center gap-1">
+          {showing ? null : (
+            <VariablePicker ready={ready} unit={unit} editor={editor} contents={contents} />
+          )}
+          <Button
+            size="sm"
+            className="text-xs pointer-coarse:min-h-10"
+            loading={preview.isPending}
+            onClick={() => (showing ? preview.reset() : preview.mutate(draft.content))}
+          >
+            <Icon name={showing ? "edit" : "eye"} />
+            {showing ? "Edit" : "Preview"}
+          </Button>
+        </div>
+      </div>
+      {/* Keep the draft mounted so previewing preserves selection and undo history. */}
+      <div hidden={showing} className="min-w-0">
+        <CodeArea
+          ref={editor}
+          onWindow={(window) => setReady(window !== null)}
+          id={contents}
+          describedBy={`${contents}-hint`}
+          label="Contents"
+          filename={draft.target}
+          templated
+          className={EDITOR_STYLE}
+          text={draft.content}
+          readOnly={false}
+          onChange={(content) => {
+            if (!preview.isIdle) preview.reset();
+            setDraft({ ...draft, content });
+          }}
+        />
+      </div>
+      {showing ? (
+        <CodeArea
+          id={contents + "-preview"}
+          describedBy={`${contents}-hint`}
+          label="Preview"
+          filename={draft.target}
+          className={EDITOR_STYLE}
+          text={output.content}
+          readOnly
+          onChange={() => undefined}
+        />
+      ) : null}
+      <p role="status" id={`${contents}-hint`} className="text-xs text-muted-foreground">
+        {showing ? (
+          <>
+            Values can change before startup.{" "}
+            {output.containsSecret ? "Secrets are hidden. " : null}Save keeps the template.
+          </>
+        ) : (
+          <>
+            {TEMPLATE_HINT}
+            {isShellScript(draft.target, draft.content)
+              ? " Shell scripts can also use $NAME without file management."
+              : null}
+          </>
+        )}
+      </p>
+      <ProblemBanner error={current ? preview.error : null} />
+    </div>
+  );
+}
 
 function FileDialog({
   unit,
@@ -59,9 +151,6 @@ function FileDialog({
   readonly onSave: (draft: Draft) => void;
   readonly onClose: () => void;
 }) {
-  const editor = useRef<CodeHandle>(null);
-  const contents = useId();
-  const [ready, setReady] = useState(false);
   const [discarding, setDiscarding] = useState(false);
   const close = () => {
     if (pending) return;
@@ -108,31 +197,7 @@ function FileDialog({
             />
           )}
         </Field>
-        <div className="grid min-w-0 gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <FormLabel htmlFor={contents}>Contents</FormLabel>
-            <VariablePicker ready={ready} unit={unit} editor={editor} contents={contents} />
-          </div>
-          <CodeArea
-            ref={editor}
-            onWindow={(window) => setReady(window !== null)}
-            id={contents}
-            describedBy={`${contents}-hint`}
-            label="Contents"
-            filename={draft.target}
-            templated
-            className="h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!"
-            text={draft.content}
-            readOnly={false}
-            onChange={(content) => setDraft({ ...draft, content })}
-          />
-          <p id={`${contents}-hint`} className="text-xs text-muted-foreground">
-            {TEMPLATE_HINT}
-            {isShellScript(draft.target, draft.content)
-              ? " Shell scripts can also use $NAME without file management."
-              : null}
-          </p>
-        </div>
+        <FileContents unit={unit} draft={draft} setDraft={setDraft} />
         <Checkbox
           label="Executable"
           checked={draft.executable}
