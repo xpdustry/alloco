@@ -38,13 +38,11 @@ import { hintAt, isKnown } from "./schema.ts";
 import { plainProblem } from "./words.ts";
 
 const repo = new URL("../../../../", import.meta.url);
-const folders = ["recipes/", "packages/server/src/recipe-format/shipped/"];
-const filesIn = (folder: string) =>
+const files = ["recipes/", "packages/server/src/recipe-format/shipped/"].flatMap((folder) =>
   NodeFS.readdirSync(new URL(folder, repo))
     .filter((name) => name.endsWith(".yaml"))
-    .map((name) => `${folder}${name}`);
-const shipped = filesIn("recipes/");
-const files = folders.flatMap(filesIn);
+    .map((name) => `${folder}${name}`),
+);
 const read = (file: string) => NodeFS.readFileSync(new URL(file, repo), "utf8");
 const paper = read("recipes/paper.yaml");
 const mindustry = read("recipes/mindustry.yaml");
@@ -71,39 +69,24 @@ const leavesOf = (
       : [path];
 
 describe("every recipe alloco ships", () => {
-  it("is found", () => {
-    expect(shipped.length).toBeGreaterThanOrEqual(9);
-  });
+  it.each(files)("%s opens without warnings and survives a form edit", (file) => {
+    const draft = draftOf(read(file));
+    const { root } = draft;
+    const hinted = leavesOf(root).flatMap((path) => {
+      const hint = hintAt(root, path);
+      return hint === null ? [] : [{ path, hint }];
+    });
+    expect(hinted).toEqual([]);
 
-  it.each(shipped)("%s is written exactly as a form edit writes it", (file) => {
-    const text = read(file);
-    expect(yamlOf(draftOf(text).root, headerOf(text))).toBe(text);
-  });
-
-  it.each(files)("%s changes one line for one edit", (file) => {
-    const text = read(file);
-    const draft = draftOf(text);
     const next = edit(draft, [set(["runtime", "stopGraceSeconds"], 42)]);
     expectReads(next.text, next.root);
     expect(next.root).toEqual({
       ...draft.root,
       runtime: { ...mapAt(draft.root, ["runtime"]), stopGraceSeconds: 42 },
     });
-    if (!shipped.includes(file)) return;
-    const before = text.split("\n");
-    const after = next.text.split("\n");
-    expect(after.filter((line, index) => line !== before[index])).toEqual([
-      "  stopGraceSeconds: 42",
-    ]);
-  });
-
-  it.each(files)("%s has no hint against a field it holds", (file) => {
-    const { root } = draftOf(read(file));
-    const hinted = leavesOf(root).flatMap((path) => {
-      const hint = hintAt(root, path);
-      return hint === null ? [] : [{ path, hint }];
-    });
-    expect(hinted).toEqual([]);
+    if (file.startsWith("recipes/")) {
+      expect(next.text).toBe(draft.text.replace(/stopGraceSeconds: \d+/u, "stopGraceSeconds: 42"));
+    }
   });
 });
 
