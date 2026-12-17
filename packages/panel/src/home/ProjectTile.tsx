@@ -95,7 +95,7 @@ function HealthBar({
                   <Link
                     to={paths.server(org, unit.id)}
                     aria-label={`${unit.name}, ${view.label}`}
-                    className="group/server flex h-6 items-center rounded-sm focus-ring"
+                    className="group/server relative z-10 flex h-6 items-center rounded-sm focus-ring"
                   >
                     <span
                       data-health={view.tone}
@@ -135,6 +135,7 @@ function TileBody({
         title="Could not load servers"
         error={summary.failure.error}
         onRetry={summary.failure.retry}
+        className="relative z-10"
       />
     );
   }
@@ -235,7 +236,7 @@ export function ProjectTile({
   return (
     <Card
       className={cn(
-        "min-w-0 px-4 py-3.5 transition-colors",
+        "relative min-w-0 px-4 py-3.5 transition-colors",
         tone === "danger"
           ? "ring-destructive/35 hover:ring-destructive/50"
           : tone === "warn"
@@ -243,21 +244,20 @@ export function ProjectTile({
             : "hover:ring-foreground/20",
       )}
     >
-      <div className="relative flex items-center gap-2.5">
+      <div className="flex items-center gap-2.5">
         <ProjectIcon look={look} className={PROJECT_TILE_ICON} />
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Link
-                to={paths.project(org, project.id)}
-                className="min-w-0 flex-1 truncate text-base font-semibold tracking-heading outline-none after:absolute after:inset-x-0 after:-inset-y-1.5 after:rounded-md focus-visible:after:ring-2 focus-visible:after:ring-ring"
-              />
-            }
-          >
-            <Highlight text={project.name} needle={needle} />
-          </TooltipTrigger>
-          <TooltipContent>{project.name}</TooltipContent>
-        </Tooltip>
+        <Link
+          to={paths.project(org, project.id)}
+          className="flex min-w-0 flex-1 text-base font-semibold tracking-heading outline-none after:absolute after:inset-0 after:z-1 after:rounded-lg focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
+        >
+          {/* The name sits above the card-wide link so only it shows the full-name tooltip. */}
+          <Tooltip>
+            <TooltipTrigger render={<span className="relative z-2 min-w-0 truncate" />}>
+              <Highlight text={project.name} needle={needle} />
+            </TooltipTrigger>
+            <TooltipContent>{project.name}</TooltipContent>
+          </Tooltip>
+        </Link>
         {pinned ? (
           <Pin aria-label="Pinned" role="img" className="size-3.5 shrink-0 text-muted-foreground" />
         ) : null}
