@@ -38,6 +38,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      pull-requests: read
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -69,6 +70,9 @@ jobs:
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BEFORE: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.event.before || '' }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # A squash merge on master. Callers share the caller's context, so
+          # require CI's own push run. Releases always run everything.
+          MERGED_SHA: ${{ github.workflow == 'CI' && github.event_name == 'push' && github.ref == 'refs/heads/master' && !inputs.ref && inputs.mode != 'release' && github.sha || '' }}
           GH_TOKEN: ${{ github.token }}
         run: node .github/scripts/plan-ci.mjs
 

@@ -4,7 +4,7 @@ import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 import * as NodeURL from "node:url";
 
-import { previousChecks } from "./previous-checks.mjs";
+import { mergedChecks, previousChecks } from "./previous-checks.mjs";
 
 const full = {
   check_mode: "full",
@@ -118,11 +118,19 @@ export function pullRequest(head, cwd) {
   if (!head) return {};
   try {
     const [base, second, extra] = git(["show", "-s", "--format=%P", "HEAD"], cwd).trim().split(" ");
-    if (second !== head || extra) return {};
-    const tree = (ref) => git(["rev-parse", ref + "^{tree}"], cwd);
-    return { base, checkpoint: tree(head) === tree("HEAD") ? head : "" };
+    return second === head && !extra ? { base } : {};
   } catch {
     return {};
+  }
+}
+
+// Full suites name the commit they checked out. Later runs fetch it and test
+// only the difference, whatever the PR head was.
+export function checkpoint(cwd) {
+  try {
+    return git(["rev-parse", "HEAD"], cwd).trim();
+  } catch {
+    return "";
   }
 }
 
@@ -161,19 +169,22 @@ export function incremental(jobs, delta, passed, green = false) {
 }
 
 export function sincePrevious(jobs, previous, cwd = NodeProcess.cwd()) {
-  const { before, passed } = previous;
+  const { before, passed, merged = false } = previous;
   try {
     git(["fetch", "--quiet", "--no-tags", "--depth=1", "origin", before], cwd);
     // Unlike the PR diff, identical trees are meaningful here. A failed
     // comparison is never equivalent to zero changes.
     const delta = diff(before, cwd);
+    if (merged && !delta.length) console.log("Master has the tree tested in " + previous.url);
     // Compare CI inputs to the tested tree, including deletions and base changes.
     if (delta.some((file) => file.startsWith(".github/"))) return jobs;
     return incremental(
       jobs,
       affected(delta, (file) => NodeFS.existsSync(NodePath.join(cwd, file))),
       passed,
-      previous.green && delta.length > 0,
+      // A PR keeps static checks and builds tied to its own run. Master builds
+      // nothing it publishes, so the exact green tree needs nothing more.
+      previous.green && (merged || delta.length > 0),
     );
   } catch {
     console.log("Previous tree unavailable. Using the whole PR.");
@@ -190,19 +201,31 @@ export function planPush(files, lookup = previousChecks, cwd = NodeProcess.cwd()
   return { selected: previous ? sincePrevious(jobs, previous, cwd) : jobs, previous };
 }
 
-if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
-  const { PR_HEAD_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = NodeProcess.env;
-  const { base, checkpoint = "" } = pullRequest(PR_HEAD_SHA);
-  const files = changedFiles(base);
-  const { selected, previous } = planPush(files);
-  const outputs = {
+// A squash merge reuses the merged PR's complete suites on the tree it tested.
+export function planMerge(lookup = mergedChecks, cwd = NodeProcess.cwd()) {
+  const previous = lookup();
+  return {
+    selected: previous ? sincePrevious(full, { ...previous, merged: true }, cwd) : full,
+    previous,
+  };
+}
+
+export function outputs(selected, tested) {
+  return {
     ...selected,
     ...matrices(selected),
-    checkpoint,
+    checkpoint: tested,
     unit: selected.tests.length > 0,
     docker: selected.labs.length > 0,
   };
-  const lines = Object.entries(outputs).map(
+}
+
+if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess.argv[1]).href) {
+  const { PR_HEAD_SHA, MERGED_SHA, GITHUB_OUTPUT, GITHUB_STEP_SUMMARY } = NodeProcess.env;
+  const { base } = pullRequest(PR_HEAD_SHA);
+  const files = changedFiles(base);
+  const { selected, previous } = MERGED_SHA ? planMerge() : planPush(files);
+  const lines = Object.entries(outputs(selected, checkpoint())).map(
     ([key, value]) => key + "=" + (Array.isArray(value) ? JSON.stringify(value) : value),
   );
   const result = lines.join("\n") + "\n";
@@ -211,12 +234,13 @@ if (NodeProcess.argv[1] && import.meta.url === NodeURL.pathToFileURL(NodeProcess
     [
       "### Test plan",
       "",
-      files.length
-        ? "Compared " + files.length + " paths against " + base
-        : "No usable PR diff. Running everything.",
-      base && !checkpoint
-        ? "The PR head and the tested merge have different trees. Subsequent pushes cannot reuse this run."
-        : "",
+      MERGED_SHA
+        ? previous
+          ? "Merged from #" + previous.pr + ". Compared against its tested merge " + previous.before
+          : "No complete green run of the merged PR. Running everything."
+        : files.length
+          ? "Compared " + files.length + " paths against " + base
+          : "No usable PR diff. Running everything.",
       previous
         ? "Full results available from " + previous.url + " for " + [...previous.passed].join(", ")
         : "",
