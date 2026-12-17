@@ -269,19 +269,6 @@ describe("engine/Hardening", () => {
     assert.deepStrictEqual(gateway.HostConfig.RestartPolicy, { Name: "always" });
   });
 
-  it("disables the image's healthcheck on every worker kind, never on a server or gateway", () => {
-    for (const spec of [
-      { ...server, kind: "installer" as const },
-      { ...server, kind: "helper" as const },
-      { ...server, kind: "builder" as const },
-    ]) {
-      assert.deepStrictEqual(Hardening.createBody(spec, node).Healthcheck, { Test: ["NONE"] });
-    }
-    for (const spec of [server, { ...server, kind: "gateway" as const }]) {
-      assert.isUndefined(Hardening.createBody(spec, node).Healthcheck, spec.kind);
-    }
-  });
-
   it("names every declared VOLUME no mount or tmpfs lands on exactly", () => {
     const declared = ["/data/", "/run/mysqld", "/tmp", "/var/log", "/data/plugins", "/srv/data/x"];
     assert.deepStrictEqual(Hardening.uncoveredVolumes(server, declared), [
@@ -380,39 +367,35 @@ describe("engine/Hardening", () => {
     );
   });
 
-  it("recreates servers once for their init, and no other kind", () => {
-    // Hashes from before `Init` joined the hash.
-    const before: ReadonlyArray<readonly [ContainerCreateSpec, string]> = [
-      [server, "2e8cf09559519a299cc0c4b1470b2ad9519d396db26284365e8253320b1ae43b"],
-      [
-        { ...server, kind: "helper" },
-        "a667e7ffc2708469fa108286239f50b0f0d66aa1887d99701d792b64c008e7ce",
-      ],
-      [
-        { ...server, kind: "gateway" },
-        "d8b0d95897d4af778025faabfa7303bac87f8012192c7db38ed75db4b578e228",
-      ],
-      [
-        { ...server, kind: "installer" },
-        "cb0f3ccf336f43fd60384d2ad0c492cb21fdf1c8fddda525bc204fb25a0215dd",
-      ],
-      [
-        { ...server, kind: "builder" },
-        "179ed6178c1cb1da89291352b25d7d9968e9c615b7571836ff5c27dc16305024",
-      ],
-    ];
-    for (const [spec, hash] of before) {
-      const init = Hardening.createBody(spec, node).HostConfig.Init;
-      assert.strictEqual(Hardening.specHash(spec) === hash, init !== true, spec.kind);
+  it("applies init, healthchecks and host networking to the right container kinds", () => {
+    // Pre-init hashes for workers and gateway. For servers, omit the display name too
+    // (#74), so a change to the name policy cannot hide a missing init in the hash.
+    const withoutInit = {
+      server: "9dc4c777a54bbd68cdfc47219128547e20fe333e80b7545bd20f56cf5e37f9de",
+      helper: "a667e7ffc2708469fa108286239f50b0f0d66aa1887d99701d792b64c008e7ce",
+      gateway: "d8b0d95897d4af778025faabfa7303bac87f8012192c7db38ed75db4b578e228",
+      installer: "cb0f3ccf336f43fd60384d2ad0c492cb21fdf1c8fddda525bc204fb25a0215dd",
+      builder: "179ed6178c1cb1da89291352b25d7d9968e9c615b7571836ff5c27dc16305024",
+    };
+    for (const spec of [
+      { ...server, kind: "server" },
+      { ...server, kind: "helper" },
+      { ...server, kind: "gateway" },
+      { ...server, kind: "installer" },
+      { ...server, kind: "builder" },
+    ] as const) {
+      const { kind } = spec;
+      const body = Hardening.createBody(spec, node);
+      assert.strictEqual(body.HostConfig.Init === true, kind === "server", kind);
+      assert.strictEqual(Hardening.specHash(spec) === withoutInit[kind], kind !== "server", kind);
+      assert.deepStrictEqual(
+        body.Healthcheck,
+        kind === "server" || kind === "gateway" ? undefined : { Test: ["NONE"] },
+        kind,
+      );
+      const refusal = Hardening.hostNetworkRefusal({ kind, network: { mode: "host" } });
+      assert.strictEqual(refusal === undefined, kind === "gateway", kind);
     }
-  });
-
-  it("refuses host networking for every container kind except gateway", () => {
-    assert.isDefined(Hardening.hostNetworkRefusal({ kind: "server", network: { mode: "host" } }));
-    assert.isDefined(Hardening.hostNetworkRefusal({ kind: "helper", network: { mode: "host" } }));
-    assert.isUndefined(
-      Hardening.hostNetworkRefusal({ kind: "gateway", network: { mode: "host" } }),
-    );
     assert.isUndefined(Hardening.hostNetworkRefusal({ kind: "server", network: { mode: "none" } }));
   });
 });
