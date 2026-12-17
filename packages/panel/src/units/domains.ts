@@ -209,19 +209,20 @@ export const domainNotice = (domain: Domain, facts: DomainFacts) => {
  * The name a published port is reached by: a synced direct domain on any port sharing its host
  * port, so both halves of a TCP+UDP pair read the same.
  */
-export const directNameOf = (
+export const directDomainOf = (
   port: UnitPort,
   ports: ReadonlyArray<UnitPort>,
   domains: ReadonlyArray<Domain>,
-): string | undefined => {
+) => {
   if (port.hostPort === null) return undefined;
   const hostPortOf = new Map(ports.map((each) => [each.id, each.hostPort]));
-  return domains.find(
+  const matching = domains.filter(
     (domain) =>
       domain.kind === "direct" &&
       domain.dns.state === "synced" &&
       hostPortOf.get(domain.portId) === port.hostPort,
-  )?.hostname;
+  );
+  return matching.find((domain) => domain.primary) ?? matching[0];
 };
 
 export interface PortDomainNotes {

@@ -590,7 +590,10 @@ export function DomainsCard({
       />
       <Loaded query={domains} className="m-4">
         {({ domains: claimed }) => {
-          const choosable = claimed.filter((domain) => domain.kind === "http").length > 1;
+          const choosable = claimed.length > 1;
+          const hasUrl = claimed.some(
+            (entry) => entry.primary && entry.kind === "http" && !entry.hostname.startsWith("*."),
+          );
           return claimed.length === 0 ? null : (
             <Table
               className="table-fixed text-xs @max-4xl:block @max-4xl:[&>tbody]:block @max-4xl:[&>thead]:hidden"
@@ -618,6 +621,7 @@ export function DomainsCard({
                   write={write}
                   editable={editable(domain)}
                   choosable={choosable}
+                  losesUrl={hasUrl && domain.kind === "direct"}
                   onEdit={() => setEditing(domain.id)}
                   onReleased={() => document.getElementById(claimId)?.focus()}
                 />
