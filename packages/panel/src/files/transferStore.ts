@@ -3,7 +3,7 @@
  * a step of progress redraws what shows it, not a listing of thousands, and so a batch under way
  * reads what is open now rather than when it started.
  */
-type Batch = "upload" | "move";
+type Batch = "upload" | "move" | "compression";
 
 /** As long as the `landed` animation runs. */
 const LANDED_MS = 4_000;

@@ -81,6 +81,10 @@ export const resolve = Effect.fn("Files.resolve")(function* (unit: Ids.UnitId, p
   if (Str.includes("\0")(path)) {
     return yield* refused(path.replaceAll("\0", "\\0"), "paths cannot contain a NUL byte");
   }
+  // Half a surrogate pair is written as U+FFFD, so two paths that differ here would be one file there.
+  if (!path.isWellFormed()) {
+    return yield* refused(path.toWellFormed(), "not valid Unicode");
+  }
   if (!isNormalizedTarget(path)) return yield* refused(path, "not a plain absolute path");
   const sql = yield* SqlClient.SqlClient;
   const mounts = yield* sql`

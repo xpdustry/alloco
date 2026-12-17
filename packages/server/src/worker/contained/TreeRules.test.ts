@@ -88,6 +88,19 @@ describe("Tree rules", () => {
     });
   });
 
+  it("takes a file for a link only while it has another name, not for its inode alone", async () => {
+    await withRoot({ new: "new" }, async (root, path) => {
+      const { dev, ino } = NodeFS.statSync(NodePath.join(path, "new"), { bigint: true });
+      // As if a linked file packed earlier was deleted since, and its inode given to this one.
+      const links = { names: new Map([[`${dev}:${ino}`, "old"]]), as: "" };
+      const kinds = new Map<string, string>();
+      await walk(root, { dir: "", links }, ({ entry }) => {
+        kinds.set(entry.name, entry.kind);
+      });
+      assert.strictEqual(kinds.get("new"), "regular file");
+    });
+  });
+
   it("refuses to walk into a directory swapped after it was seen", async () => {
     await withRoot({ "d/seen": "seen", "elsewhere/new": "new" }, async (root, path) => {
       const walked: Array<string> = [];

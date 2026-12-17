@@ -16,6 +16,7 @@ import { UPLOAD_CHUNK_BYTES } from "#storage/files/UploadChunks.ts";
 import * as TestFiles from "#storage/TestFiles.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import * as TestStore from "#store/TestStore.ts";
+import * as AllocoWorker from "#worker/AllocoWorker.ts";
 
 import * as Lab from "./Lab.ts";
 
@@ -120,7 +121,7 @@ layer(TestStore.platform, { excludeTestServices: true })(
             yield* files.compressArchive(
               admin,
               unit.id,
-              "/data/renamed.txt",
+              ["/data/renamed.txt"],
               "/data/packed.tar.gz",
               true,
             );
@@ -141,11 +142,30 @@ layer(TestStore.platform, { excludeTestServices: true })(
             );
             assert.deepInclude(unasked, { _tag: "FilesExist", entries: 1 });
             const repacked = yield* Effect.flip(
-              files.compressArchive(admin, unit.id, "/data/unpacked", "/data/packed.tar.gz", false),
+              files.compressArchive(
+                admin,
+                unit.id,
+                ["/data/unpacked"],
+                "/data/packed.tar.gz",
+                false,
+              ),
             );
             assert.deepInclude(repacked, { _tag: "Conflict", code: "already_exists" });
             const kept = yield* files.readFile(admin, unit.id, "/data/unpacked/renamed.txt");
             assert.strictEqual(decode(kept.content), "theirs");
+
+            yield* files.writeFile(admin, unit.id, "/data/unpacked/other.txt", encode("other"));
+            yield* files.compressArchive(
+              admin,
+              unit.id,
+              ["/data/unpacked", "/data/renamed.txt"],
+              "/data/both.zip",
+              false,
+            );
+            yield* files.mkdir(admin, unit.id, "/data/both");
+            yield* files.extractArchive(admin, unit.id, "/data/both.zip", "/data/both", false);
+            const both = yield* files.readFile(admin, unit.id, "/data/both/unpacked/other.txt");
+            assert.strictEqual(decode(both.content), "other");
 
             const usage = yield* Effect.flatMap(Volumes, (volumes) =>
               volumes.measureUsage(scene.volume.id),
@@ -154,6 +174,53 @@ layer(TestStore.platform, { excludeTestServices: true })(
             yield* Lab.noLockOrderViolations;
           }),
         ),
+    );
+
+    it.effect("zips a hundred thousand files within the limits its worker runs under", () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const volume = yield* Lab.scratch("zip-");
+        const { cpuMillis, memoryBytes, pidsLimit } = AllocoWorker.ARCHIVE_LIMITS;
+        const [node, main] = AllocoWorker.WORKER_ENTRYPOINT;
+        const image = yield* Lab.workerImage;
+        const worker = [
+          "run",
+          "--rm",
+          "--network=none",
+          `--memory=${memoryBytes}`,
+          `--memory-swap=${memoryBytes}`,
+          `--cpus=${cpuMillis / 1000}`,
+          `--pids-limit=${pidsLimit}`,
+          `--env=${AllocoWorker.JOURNAL_KEY_ENV}=${"ab".repeat(32)}`,
+          `--volume=${volume}:/v`,
+          `--entrypoint=${node}`,
+          image,
+        ];
+        const fill = `
+          const fs = require("node:fs");
+          for (let folder = 0; folder < 500; folder += 1) {
+            fs.mkdirSync("/v/a/" + folder, { recursive: true });
+            for (let file = 0; file < 200; file += 1) {
+              fs.writeFileSync("/v/a/" + folder + "/" + file, "x".repeat(1500));
+            }
+          }`;
+        yield* Lab.docker([...worker, "-e", fill]);
+        // Killed for its memory, the worker would fail this.
+        yield* Lab.docker([
+          ...worker,
+          main,
+          ...AllocoWorker.commandOf("compress", {
+            volume: "/v",
+            sources: ["a"],
+            archive: "a.zip",
+            format: "zip",
+            maxBytes: null,
+            exclude: [],
+            replace: false,
+          }),
+        ]);
+        assert.isAbove(Number((yield* fs.stat(`${volume}/a.zip`)).size), 100_000 * 100);
+      }),
     );
   },
 );

@@ -91,7 +91,8 @@ export const COMPRESS_FORMATS = ["zip", "tar", "tar.gz", "tar.xz", "tar.zst"] as
 
 const CompressJob = Schema.Struct({
   volume: Schema.String,
-  source: Schema.String,
+  /** Files and folders of one folder, each packed under its own name. */
+  sources: Schema.Array(Schema.String),
   archive: Schema.String,
   format: Schema.String,
   maxBytes: Schema.NullOr(Schema.Int),

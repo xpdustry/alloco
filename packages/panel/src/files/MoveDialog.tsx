@@ -10,7 +10,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import { itemsOf, sorted } from "./listing.ts";
-import { useTransfers, useTransferState } from "./Transfers.tsx";
+import { useTransfers, useTransferState, waitFor } from "./Transfers.tsx";
 import { joinPath } from "./tree.ts";
 import { parentOf } from "./workspace.ts";
 
@@ -58,7 +58,7 @@ export function MoveDialog({
           <GatedButton
             gate={{
               allowed: running === null,
-              reason: `Wait for the current ${running ?? "move"} to finish.`,
+              reason: `${waitFor(running)}.`,
             }}
             variant="default"
             disabled={moves === null || !listed}

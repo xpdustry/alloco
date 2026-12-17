@@ -48,6 +48,11 @@ const mountOf = (located: Located) =>
     ? located.path
     : located.path.slice(0, located.path.length - located.relPath.length - 1);
 
+/** The kernel caps one argument at 128 KiB, and the job names the volume's managed files too. */
+const MAX_SOURCE_BYTES = 64 * 1024;
+
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
+
 export const make = Effect.fn("Files.makeWorkerChanges")(function* (
   access: PathAccess,
   images: { readonly workerImage: string },
@@ -223,20 +228,45 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
   const compressArchive = Effect.fn("Files.compressArchive")(function* (
     principal: Principal,
     unit: Ids.UnitId,
-    from: string,
+    from: ReadonlyArray<string>,
     archivePath: string,
     replace: boolean,
   ) {
-    const [source, target] = yield* pair(principal, unit, from, archivePath, [
-      "contents",
-      "change",
-    ]);
-    yield* notRoot(source);
-    yield* notRoot(target);
+    const paths = Arr.dedupe(from);
+    const located = yield* locate(
+      principal,
+      unit,
+      [...paths, archivePath],
+      [...Arr.map(paths, () => "contents" as const), "change"],
+    );
+    const sources = located.slice(0, -1);
+    const [source] = sources;
+    const target = located.at(-1);
+    if (source === undefined || target === undefined) return yield* Effect.die("paths resolve");
+    const folder = parentOf(source.path);
     const managed = yield* readDb.read(Managed.managedIn(source.volume.id));
-    if (Arr.some(managed, (path) => path.relPath === source.relPath)) {
-      return yield* refused(from, "managed files are excluded from archives");
+    if (source.volume.id !== target.volume.id) {
+      return yield* refused(archivePath, "not in the same volume as the source");
     }
+    for (const each of sources) {
+      yield* notRoot(each);
+      if (each.volume.id !== source.volume.id || parentOf(each.path) !== folder) {
+        return yield* refused(each.path, "not in the same folder as the others");
+      }
+      if (Arr.some(managed, (path) => path.relPath === each.relPath)) {
+        return yield* refused(each.path, "managed files are excluded from archives");
+      }
+      if (each.relPath === target.relPath) {
+        return yield* refused(archivePath, "the archive would replace a file it contains");
+      }
+    }
+    const names = Arr.map(sources, (each) => each.relPath);
+    if (Buffer.byteLength(canonicalJson(names)) > MAX_SOURCE_BYTES) {
+      return yield* refused(folder, "too many items to name in one job. Compress their folder");
+    }
+    yield* checkParent(source).pipe(inPlace(source.path));
+    yield* checkParent(target).pipe(inPlace(target.path));
+    yield* notRoot(target);
     if (!replace) yield* checkBase(target, { createOnly: true });
     const format = Archives.formatOf(target.path);
     if (format === undefined) {
@@ -248,9 +278,13 @@ export const make = Effect.fn("Files.makeWorkerChanges")(function* (
     return yield* archive(
       principal,
       source,
-      { job: "compress", source: source.relPath, archive: target.relPath, format, replace },
-      { refusedPath: source.path, archivePath: target.path, landsIn: archivePath },
-      { op: "compress", source: from, archive: archivePath, replace },
+      { job: "compress", sources: names, archive: target.relPath, format, replace },
+      {
+        refusedPath: sources.length === 1 ? source.path : folder,
+        archivePath: target.path,
+        landsIn: archivePath,
+      },
+      { op: "compress", sources: paths, archive: archivePath, replace },
     );
   });
 

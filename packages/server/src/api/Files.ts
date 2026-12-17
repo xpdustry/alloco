@@ -290,11 +290,11 @@ export const layer = HttpApiBuilder.group(
             files.compressArchive(
               principal,
               params.unitId,
-              payload.source,
+              payload.sources,
               payload.archive,
               payload.replace,
             ),
-          ).pipe(onUnit(params.unitId, payload.source, payload.archive)),
+          ).pipe(onUnit(params.unitId, ...payload.sources, payload.archive)),
         ),
       )
       .handle("createUpload", ({ params, payload }) =>

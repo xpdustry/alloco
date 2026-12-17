@@ -3,7 +3,9 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
+import { MeContext } from "../navigation/me.ts";
 import { rooted, unmountRoots } from "../test/dom.ts";
+import { ADA } from "../test/fixtures.ts";
 import { Transfers } from "./Transfers.tsx";
 import type { Child } from "./tree.ts";
 import { Tree } from "./Tree.tsx";
@@ -53,26 +55,28 @@ const render = async (open: ReadonlyArray<string>) => {
   await act(async () =>
     rooted(host).render(
       <QueryClientProvider client={client}>
-        <Transfers
-          unit="unt_1"
-          mounts={[{ target: "/data", volumeId: "vol_1", readOnly: false }]}
-          write={{ state: "allowed", allowed: true, reason: null }}
-          shown="/data"
-        >
-          <Tree
+        <MeContext value={ADA}>
+          <Transfers
             unit="unt_1"
-            mounts={[{ volumeId: "vol_1", volumeName: "data", target: "/data", readOnly: false }]}
-            usage={false}
-            open={new Set(open)}
-            view={{ extra: [], keep: null, dotted: false }}
-            notables={new Map()}
-            selected={null}
-            needle=""
-            onToggle={() => {}}
-            onSelect={onSelect}
-            onShowDotted={onShowDotted}
-          />
-        </Transfers>
+            mounts={[{ target: "/data", volumeId: "vol_1", readOnly: false }]}
+            write={{ state: "allowed", allowed: true, reason: null }}
+            shown="/data"
+          >
+            <Tree
+              unit="unt_1"
+              mounts={[{ volumeId: "vol_1", volumeName: "data", target: "/data", readOnly: false }]}
+              usage={false}
+              open={new Set(open)}
+              view={{ extra: [], keep: null, dotted: false }}
+              notables={new Map()}
+              selected={null}
+              needle=""
+              onToggle={() => {}}
+              onSelect={onSelect}
+              onShowDotted={onShowDotted}
+            />
+          </Transfers>
+        </MeContext>
       </QueryClientProvider>,
     ),
   );

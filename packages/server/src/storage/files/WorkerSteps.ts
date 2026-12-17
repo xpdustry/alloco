@@ -73,7 +73,7 @@ const ArchiveJob = Schema.Union([
   }),
   Schema.Struct({
     job: Schema.Literal("compress"),
-    source: Schema.String,
+    sources: Schema.Array(Schema.String),
     archive: Schema.String,
     format: Schema.Literals(["tar.gz", "tar.xz", "tar.zst", "zip", "tar"]),
     replace: Schema.Boolean,
@@ -187,6 +187,9 @@ type Contained = Omit<HelperInput, "helper" | "shown"> & {
   readonly deadlineMs?: number;
 };
 
+/** The longest argument the kernel hands a process: 128 KiB, its closing NUL among them. */
+const MAX_ARGUMENT_BYTES = 128 * 1024 - 1;
+
 /** Standard `timeout(1)` exit status when a worker exceeds its deadline. */
 const TIMED_OUT_EXIT = 124;
 
@@ -242,7 +245,7 @@ const workerJobOf = (
       })
     : AllocoWorker.commandOf("compress", {
         volume: "/v",
-        source: input.archive.source,
+        sources: input.archive.sources,
         archive: input.archive.archive,
         format: input.archive.format,
         maxBytes: room.bytes,
@@ -376,10 +379,18 @@ export const steps = Effect.gen(function* () {
                 Effect.catchTags({ SymlinkRefused: () => Effect.succeed({ bytes: 0 }) }),
               )).bytes;
         const { managed, key } = yield* sweepOf(input.volumeId);
+        const staging = `.alloco-extract-${context.operationId}`;
+        const command = workerJobOf(input, staging, room, managed);
+        if (Arr.some(command, (part) => Buffer.byteLength(part) > MAX_ARGUMENT_BYTES)) {
+          return {
+            outcome: "refused",
+            detail: "the job names too many items and managed files to start",
+          } as const;
+        }
         const exited = yield* runContained(context, {
           ...input,
           key,
-          command: workerJobOf(input, `.alloco-extract-${context.operationId}`, room, managed),
+          command,
           limits: AllocoWorker.ARCHIVE_LIMITS,
           deadlineMs: archiveDeadlineMs(handles),
         });

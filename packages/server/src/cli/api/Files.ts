@@ -347,23 +347,29 @@ const fileCompress = Command.make(
   "compress",
   {
     unit: Args.unit,
-    source: pathArgument("source", "File or directory to compress"),
-    archive: pathArgument(
-      "archive",
-      "Archive to write; its extension picks the format: .tar.gz, .tar.xz, .tar.zst, .zip, or .tar",
-    ),
+    paths: pathArgument(
+      "source... archive",
+      "Files or directories of one directory, then the archive to write; its extension picks the format: .tar.gz, .tar.xz, .tar.zst, .zip, or .tar",
+    ).pipe(Argument.atLeast(2)),
     replace: replace("an existing archive"),
   },
-  ({ unit, source, archive, replace: replaced }) =>
-    settled(
+  ({ unit, paths, replace: replaced }) => {
+    const sources = paths.slice(0, -1);
+    const archive = paths.at(-1) ?? "";
+    return settled(
       (api) =>
         api.files.compressArchive({
           params: { unitId: unit },
-          payload: { source, archive, replace: replaced },
+          payload: { sources, archive, replace: replaced },
         }),
-      `compressed ${source} into ${archive}`,
-    ),
-).pipe(Command.withDescription("Create an archive from a file or directory in a server's volumes"));
+      `compressed ${Arr.join(sources, ", ")} into ${archive}`,
+    );
+  },
+).pipe(
+  Command.withDescription(
+    "Create an archive from files or directories in a server's volumes, without pausing the server",
+  ),
+);
 
 /** Exactly `length` bytes of `local` from `offset`, read without holding the rest of the file. */
 const chunkOf = Effect.fn("Files.chunkOf")(function* (

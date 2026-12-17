@@ -166,7 +166,7 @@ describe("Run", () => {
     const compress = (format: string, maxBytes: number | null) =>
       runJob("compress", {
         volume,
-        source: "world",
+        sources: ["world"],
         archive: `w.${format}`,
         format,
         maxBytes,

@@ -201,7 +201,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
           send,
           cookie,
           post("compress", {
-            source: "/data/world",
+            sources: ["/data/world"],
             archive: "/data/b.tar.gz",
             replace: false,
           }),
@@ -803,7 +803,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         yield* TestLifecycle.writeFile(`${directory}/world.tar.gz`, "theirs");
         const pack = (over: Readonly<Record<string, unknown>>) =>
           send.post(`${base}/files/compress`, cookie, {
-            source: "/data/server.properties",
+            sources: ["/data/server.properties"],
             archive: "/data/world.tar.gz",
             replace: false,
             ...over,

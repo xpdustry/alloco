@@ -60,7 +60,7 @@ const compressIn = (
       exclude: [],
       replace: true,
       volume: root,
-      source,
+      sources: [source],
       archive,
       format,
       maxBytes,

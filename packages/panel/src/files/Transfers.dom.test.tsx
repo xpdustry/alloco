@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { meQuery } from "../api/auth.ts";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
@@ -11,7 +12,7 @@ import { ADA } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Toaster } from "../ui/Toaster.tsx";
 import { Browser } from "./Browser.tsx";
-import { Transfers, useDragSource } from "./Transfers.tsx";
+import { Transfers, TransferStatus, useDragSource } from "./Transfers.tsx";
 import { parentOf } from "./workspace.ts";
 
 const UNIT = "unt_01kbx6z1yq8wqz3y3m2v9n4t5a";
@@ -27,6 +28,8 @@ const node = () => {
     uploads: new Array<string>(),
     held: false,
     release: () => {},
+    ends: (_answer: Response) => {},
+    accepts: () => json({ operationId: "zip" }, 202),
   };
   const entry = (name: string, type: Schemas["FileEntryType"]) => ({
     name,
@@ -60,6 +63,12 @@ const node = () => {
       state.uploads.push(upload.path);
       return new Promise<Response>(() => {});
     }
+    if (pathname === `/v1/units/${UNIT}/files/compress`) return state.accepts();
+    if (pathname === "/v1/operations/zip") {
+      return new Promise<Response>((resolve) => {
+        state.ends = (answer) => resolve(answer);
+      });
+    }
     return json(pathname.startsWith("/v1/operations/") ? DONE : {});
   });
   return state;
@@ -76,11 +85,16 @@ const mount = async () => {
   setMobile(false);
   const root = rooted(document.body.appendChild(document.createElement("div")));
   const client = createQueryClient({ retryDelay: 0 });
-  const show = (shown: string, folder = shown, source: string | null = "/data/old/a") =>
+  const show = (
+    shown: string,
+    folder = shown,
+    source: string | null = "/data/old/a",
+    me: Schemas["Me"] = ADA,
+  ) =>
     act(async () =>
       root.render(
         <QueryClientProvider client={client}>
-          <MeContext value={ADA}>
+          <MeContext value={me}>
             <TooltipProvider>
               <Transfers
                 unit={UNIT}
@@ -89,6 +103,7 @@ const mount = async () => {
                 shown={shown}
               >
                 {source === null ? null : <Source path={source} />}
+                <TransferStatus />
                 <Browser
                   unit={UNIT}
                   root="/data"
@@ -110,7 +125,7 @@ const mount = async () => {
     );
   await show("/data");
   await until(() => expect(named("Select a")).not.toBeNull());
-  return { show };
+  return { show, client };
 };
 
 const named = (label: string) => document.body.querySelector(`[aria-label="${label}"]`);
@@ -252,5 +267,60 @@ describe("moving", () => {
     await tab.show("/data", "/data", null);
     await fire(rowOf("a"), "drop", data);
     expect(wire.moves).toEqual([]);
+  });
+
+  const compress = async () => {
+    for (const row of ["a", "b"]) await press(named(`Select ${row}`));
+    await press(named("Compress selected"));
+    await act(async () => document.body.querySelector("form")?.requestSubmit());
+    await until(() => expect(text()).toContain("Compressing"));
+  };
+  const text = () => document.body.textContent;
+  const ended = (state: string, finishedAt: string | null = "2026-12-15T10:00:00.000Z") =>
+    json({ operation: { id: "zip", state, finishedAt, error: "why", problem: null, steps: [] } });
+
+  it("says nothing of a compression to who signs in next", async () => {
+    const state = node();
+    const { show, client } = await mount();
+    client.setQueryData(meQuery.queryKey, ADA);
+    await compress();
+    const next = { ...ADA, person: { ...ADA.person, id: "usr_next" } };
+    client.setQueryData(meQuery.queryKey, next);
+    await show("/data", "/data", null, next);
+    await act(async () => state.ends(ended("done")));
+    await until(() => expect(text()).not.toContain("Compressing"));
+    expect(text()).not.toContain("Created");
+  });
+
+  it("claims neither success nor failure of a compression it cannot follow, or that waits on a person", async () => {
+    const state = node();
+    await mount();
+    await compress();
+    await act(async () => state.ends(json({ title: "Broken", status: 500 }, 500)));
+    await until(() => expect(text()).toContain("Could not confirm data.zip was created"));
+    for (const row of ["a", "b"]) await press(named(`Select ${row}`));
+    await compress();
+    await act(async () => state.ends(ended("needs_attention", null)));
+    await until(() => expect(text()).toContain("data.zip needs attention"));
+    expect(text()).not.toContain("Could not create");
+  });
+
+  it("knows a compression the node refused from one whose answer was lost", async () => {
+    const state = node();
+    await mount();
+    const start = async () => {
+      await press(named("Compress selected"));
+      await act(async () => document.body.querySelector("form")?.requestSubmit());
+    };
+    // Both stay selected for the second attempt.
+    for (const row of ["a", "b"]) await press(named(`Select ${row}`));
+    state.accepts = () => new Response("Bad gateway", { status: 502 });
+    await start();
+    await until(() => expect(text()).toContain("Could not confirm data.zip was created"));
+    expect(text()).not.toContain("Could not create");
+    const type = "https://alloco.dev/problems/unavailable";
+    state.accepts = () => json({ type, title: "Unavailable", status: 503, service: "engine" }, 503);
+    await start();
+    await until(() => expect(text()).toContain("Could not create data.zip"));
   });
 });

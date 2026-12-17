@@ -509,7 +509,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   },
   "files.compressArchive": {
     ...WRITER,
-    request: body({ source: "/data", archive: "/data/x.zip", replace: false }),
+    request: body({ sources: ["/data"], archive: "/data/x.zip", replace: false }),
   },
   "files.createUpload": {
     ...WRITER,
