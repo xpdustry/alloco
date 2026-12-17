@@ -30175,7 +30175,7 @@
             ]
           },
           "actor": {
-            "$ref": "#/components/schemas/Actor"
+            "$ref": "#/components/schemas/HistoryActor"
           },
           "actorName": {
             "anyOf": [
@@ -30186,7 +30186,7 @@
                 "type": "null"
               }
             ],
-            "description": "`null` for `system`, and for an account no longer on the node: its username may belong to someone else by now."
+            "description": "`null` for `system` and `other-organisation`, and for an account no longer on the node: its username may belong to someone else by now."
           },
           "verb": {
             "type": "string"
@@ -30259,6 +30259,31 @@
         ],
         "additionalProperties": false,
         "description": "Who `actor` names, as people read it: a person's username, or a token's name with its owner's username in `ownerName`."
+      },
+      "HistoryActor": {
+        "anyOf": [
+          {
+            "type": "string",
+            "pattern": "^person:[\\s\\S]*?$"
+          },
+          {
+            "type": "string",
+            "pattern": "^token:[\\s\\S]*?$"
+          },
+          {
+            "type": "string",
+            "enum": [
+              "system"
+            ]
+          },
+          {
+            "type": "string",
+            "enum": [
+              "other-organisation"
+            ]
+          }
+        ],
+        "description": "Who acted: `person:<id>`, `token:<id>`, `system` for alloco itself, or `other-organisation` for someone in the organisation on the other side of a share, whom this one may not know."
       },
       "HistorySearch": {
         "type": "string",

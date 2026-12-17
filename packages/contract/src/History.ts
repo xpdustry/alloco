@@ -38,16 +38,26 @@ export const ActorName = Schema.Struct({
 });
 export type ActorName = typeof ActorName.Type;
 
+export const HistoryActor = Schema.Union([
+  ...Actor.members,
+  Schema.Literal("other-organisation"),
+]).annotate({
+  identifier: "HistoryActor",
+  description:
+    "Who acted: `person:<id>`, `token:<id>`, `system` for alloco itself, or `other-organisation` for someone in the organisation on the other side of a share, whom this one may not know.",
+});
+export type HistoryActor = typeof HistoryActor.Type;
+
 export const HistoryEntry = Schema.Struct({
   id: Ids.HistoryEntryId,
   at: Schema.DateTimeUtcFromString,
   organisationId: Schema.NullOr(Ids.OrgId),
   projectId: Schema.NullOr(Ids.ProjectId),
   unitId: Schema.NullOr(Ids.UnitId),
-  actor: Actor,
+  actor: HistoryActor,
   actorName: Schema.NullOr(ActorName).annotate({
     description:
-      "`null` for `system`, and for an account no longer on the node: its username may belong to someone else by now.",
+      "`null` for `system` and `other-organisation`, and for an account no longer on the node: its username may belong to someone else by now.",
   }),
   verb: Schema.String,
   detail: Detail,

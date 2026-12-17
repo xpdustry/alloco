@@ -21,6 +21,7 @@ import {
   rightsChanged,
 } from "./Authorizer.ts";
 import { type Forbidden } from "./Errors.ts";
+import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 
 interface Shared {
@@ -84,29 +85,14 @@ const fetchShares = (where: Statement.Fragment) =>
     `,
   ).pipe(Rows.all(ShareRow), Effect.map(Arr.map(shareOf)));
 
-const HeldScope = Schema.Struct({ scope: Access.Scope });
-
-/** Whether the actor's person belongs to `org` or the node, so its members may learn who acted. */
-const belongsTo = Effect.fn("Shares.belongsTo")(function* (
-  actor: PrincipalLoader.Actor,
-  org: Ids.OrgId,
-) {
-  if (actor.kind === "system") return true;
-  const sql = yield* SqlClient.SqlClient;
-  const held = yield* sql`SELECT scope FROM membership WHERE person_id = ${actor.personId}`.pipe(
-    Rows.all(HeldScope),
-  );
-  const places = yield* PrincipalLoader.resolvePlaces(Arr.map(held, (row) => row.scope));
-  return Arr.some([...places.values()], (place) => place.kind === "node" || place.org === org);
-});
-
 /**
- * Both organisations see the change. Either side can revoke alone, so one the actor does not
- * belong to learns that the other organisation did it, never the account or token.
+ * Both organisations see the change. Either side can revoke alone, so one the caller is not a
+ * member of learns that the other organisation did it, never the account or token. A token is a
+ * member only where both its grants and its owner are.
  */
 const changed = Effect.fn("Shares.changed")(function* (
   id: Ids.ShareId,
-  actor: PrincipalLoader.Actor,
+  principal: PrincipalLoader.Principal,
   at: number,
 ) {
   const sql = yield* SqlClient.SqlClient;
@@ -117,12 +103,14 @@ const changed = Effect.fn("Shares.changed")(function* (
     yield* rightsChanged({ scope, resourceId: id }),
     yield* rightsChanged({ scope: Access.orgScope(receivingOrganisationId), resourceId: id }),
   ];
+  const { actor, subject } = yield* PrincipalLoader.loadSubject(principal, at);
+  const seen = PermissionMatrix.organisationsSeen(subject);
   for (const home of [sourceOrganisationId, receivingOrganisationId]) {
-    const known = yield* belongsTo(actor, home);
+    const known = seen === "all" || seen.has(home);
     const filed = yield* append({
       home,
       at,
-      actor: known ? PrincipalLoader.actorKey(actor) : "system",
+      actor: known ? PrincipalLoader.actorKey(actor) : "other-organisation",
       verb: share.revokedAt === null ? "access.share.created" : "access.share.revoked",
       detail: {
         shareId: id,
@@ -133,7 +121,6 @@ const changed = Effect.fn("Shares.changed")(function* (
         ...(home === receivingOrganisationId
           ? { sourceOrganisation: share.sourceOrganisationName }
           : {}),
-        ...(known ? {} : { byOtherOrganisation: true }),
       },
     });
     events.push(filed);
@@ -178,7 +165,7 @@ const make = Effect.gen(function* () {
             (id, source_organisation_id, scope, receiving_organisation_id, created_at)
           VALUES (${id}, ${place.org}, ${shared}, ${receiver}, ${now})
         `;
-        return yield* changed(id, proof.actor, now);
+        return yield* changed(id, principal, now);
       }),
       {
         additionalChecks: [
@@ -204,7 +191,7 @@ const make = Effect.gen(function* () {
             RETURNING id
           `.pipe(Rows.orNotFound(resource)),
         );
-        const { events } = yield* changed(resource, proof.actor, now);
+        const { events } = yield* changed(resource, principal, now);
         return { result: undefined, events: [...events, ...alerts] };
       }),
     );

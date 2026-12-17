@@ -1,6 +1,6 @@
 import type { Schemas } from "../api/client.ts";
 
-export type ActorKind = "system" | "agent" | "person";
+export type ActorKind = "system" | "agent" | "person" | "organisation";
 
 export interface ActorView {
   readonly kind: ActorKind;
@@ -14,6 +14,9 @@ export const actorDisplay = (
 ): ActorView => {
   if (entry.actor === "system") {
     return { kind: "system", name: "alloco", owner: null, removed: false };
+  }
+  if (entry.actor === "other-organisation") {
+    return { kind: "organisation", name: "The other organisation", owner: null, removed: false };
   }
   const kind: ActorKind = entry.actor.startsWith("token:") ? "agent" : "person";
   if (entry.actorName === null) {

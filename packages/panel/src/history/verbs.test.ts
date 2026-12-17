@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { actorDisplay } from "./actor.ts";
 import { KNOWN_VERBS, localSentence, pluralOf, readVerb, runSearchOf } from "./verbs.ts";
 
 describe("History lines about projects", () => {
@@ -110,11 +111,13 @@ describe("Server shares", () => {
     );
   });
 
-  it("say when the other organisation ended it", () => {
-    expect(readVerb("access.share.revoked", share).note).toBeNull();
-    expect(readVerb("access.share.revoked", { ...share, byOtherOrganisation: true }).note).toBe(
-      "Ended by the other organisation",
-    );
+  it("say the other organisation acted, not alloco or a removed account", () => {
+    expect(actorDisplay({ actor: "other-organisation", actorName: null })).toEqual({
+      kind: "organisation",
+      name: "The other organisation",
+      owner: null,
+      removed: false,
+    });
   });
 });
 

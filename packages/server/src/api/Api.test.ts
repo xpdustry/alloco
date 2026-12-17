@@ -2052,7 +2052,11 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           readonly next: Effect.Effect<string>;
         }) {
           yield* expectFrame(stream, "capabilities.invalidated");
-          yield* expectFrame(stream, "history.appended");
+          const appended = yield* stream.next;
+          assert.strictEqual(typeOf(appended), "history.appended");
+          // The entry is read with the reader's own rights; the frame names nobody.
+          assert.notMatch(appended, /person:|token:|actor/u);
+          assert.notInclude(appended, ADMIN.username);
         });
 
         yield* expectFrame(srcStream, ": open");

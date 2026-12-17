@@ -252,11 +252,16 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
     }),
   );
 
-  it.effect.each(["source", "receiving"] as const)(
-    "keeps a revoker who belongs only to the %s organisation unnamed in the other",
-    (side) =>
-      withSeed(function* ({ send, cookie, first }, { org }) {
-        const { org: receiver } = yield* elsewhere(send, cookie);
+  it.effect.each([
+    { side: "source", scoped: false },
+    { side: "receiving", scoped: false },
+    { side: "source", scoped: true },
+    { side: "receiving", scoped: true },
+  ] as const)(
+    "keeps a revoker from the $side organisation unnamed in the other, only its token kept out: $scoped",
+    ({ side, scoped }) =>
+      withSeed(function* ({ send, cookie, first, second }, { org }) {
+        const { org: receiver, unit: abroad } = yield* elsewhere(send, cookie);
         const [own, other] = side === "source" ? [org, receiver.id] : [receiver.id, org];
         const bob = yield* inviteBob(send, cookie, Access.orgScope(own), Access.OWNER_ROLE_ID);
         const bobCookie = yield* signIn(send, "bob");
@@ -266,6 +271,14 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
         const administrator = yield* mintToken(cookie, "admin", adminGrants);
         const admin = yield* mcpFor(administrator.secret);
         const asBob = yield* mcpFor(secret);
+        // Bob may be known over there; a token that cannot reach it is still none of its business.
+        if (scoped) {
+          yield* admin("alloco_member_grant", {
+            personId: bob.person.id,
+            scope: Access.unitScope(side === "source" ? abroad.id : second.id),
+            roleId: Access.VIEWER_ROLE_ID,
+          });
+        }
         const [{ result }] = yield* admin("alloco_share_create", {
           scope: Access.unitScope(first.id),
           receivingOrgId: receiver.id,
@@ -281,15 +294,25 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
         });
         const named = yield* revocation(own);
         assert.strictEqual(named.actor, `token:${token.id}`);
-        assert.isUndefined(named.detail["byOtherOrganisation"]);
         const unnamed = yield* revocation(other);
-        assert.strictEqual(unnamed.actor, "system");
+        assert.strictEqual(unnamed.actor, "other-organisation");
         assert.isNull(unnamed.actorName);
-        assert.isTrue(unnamed.detail["byOtherOrganisation"]);
         const shown = yield* jsonText(unnamed);
         for (const secretName of [token.id, bob.person.id, "bob", "private-migration"]) {
           assert.notInclude(shown, secretName);
         }
+        const found = Effect.fn("McpAccess.test.found")(function* (search: string) {
+          const [{ entries }] = yield* admin("alloco_history_list", { orgId: other, search }).pipe(
+            answer(History.HistoryPage),
+          );
+          return entries.map((row) => row.id);
+        });
+        const byToken = yield* found("private-migration");
+        assert.deepStrictEqual(byToken, []);
+        const byAlloco = yield* found("alloco system");
+        assert.notInclude(byAlloco, unnamed.id);
+        const byOther = yield* found("the other organisation");
+        assert.include(byOther, unnamed.id);
       })(),
   );
 });
