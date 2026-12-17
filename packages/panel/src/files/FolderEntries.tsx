@@ -35,6 +35,7 @@ import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import { entryActions, sorted, visibleOf } from "./listing.ts";
 import { undownloadable, useSelection, type Selection } from "./selection.ts";
+import { useDragSource, useDropZone } from "./Transfers.tsx";
 import { joinPath } from "./tree.ts";
 
 type Entry = Schemas["FileEntry"];
@@ -122,10 +123,18 @@ function Row({
   const path = joinPath(directory, entry.name);
   const extract = useExtractArchive(unit);
   const selected = selection.has(entry.name);
+  const zone = useDropZone(entry.type === "directory" ? path : null);
+  const drag = useDragSource(path, () =>
+    selected ? selection.entries.map((each) => joinPath(directory, each.name)) : [path],
+  );
   return (
     <Tr
+      {...zone.target}
+      {...drag.source}
       data-selected={selected || undefined}
-      className="relative @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-19 data-selected:bg-primary/8 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0"
+      data-over={zone.over || undefined}
+      data-dragged={drag.dragged || undefined}
+      className="relative data-dragged:opacity-50 data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-19 data-selected:not-data-over:bg-primary/8 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0"
     >
       {/* Above the name's hit area, which covers the whole row. */}
       <Td className="relative z-10 pr-0 @max-lg:absolute @max-lg:top-1/2 @max-lg:left-4 @max-lg:-translate-y-1/2">
@@ -219,6 +228,7 @@ function Row({
               },
               compress: () => onAct({ kind: "compress", entry }),
               rename: () => onAct({ kind: "rename", entry }),
+              move: () => onAct({ kind: "move", entries: [entry] }),
               remove: () => onAct({ kind: "delete", entry }),
             },
             extract.isPending,
@@ -270,6 +280,7 @@ function SelectionBar({
   total,
   write,
   onDownload,
+  onMove,
   onDelete,
   onClear,
 }: {
@@ -277,6 +288,7 @@ function SelectionBar({
   readonly total: number;
   readonly write: Capability;
   readonly onDownload: () => void;
+  readonly onMove: () => void;
   readonly onDelete: () => void;
   readonly onClear: () => void;
 }) {
@@ -294,7 +306,8 @@ function SelectionBar({
         </Button>
       </Tooltip>
       <span role="status" className="px-1 whitespace-nowrap tabular-nums">
-        {count} selected
+        {count}
+        <span className="@max-sm:sr-only"> selected</span>
       </span>
       {count === total ? null : (
         <Button
@@ -317,6 +330,17 @@ function SelectionBar({
       >
         <Icon name="download" />
         <span className="@max-md:hidden">Download</span>
+      </GatedButton>
+      <GatedButton
+        gate={write}
+        size="toolbar"
+        variant="ghost"
+        aria-label="Move selected"
+        className="@max-md:w-8 @max-md:px-0"
+        onClick={onMove}
+      >
+        <Icon name="move" />
+        <span className="@max-md:hidden">Move to…</span>
       </GatedButton>
       <GatedButton
         gate={write}
@@ -479,6 +503,7 @@ export function FolderEntries({
               picked.map(({ name }) => ({ path: joinPath(directory, name), name })),
             );
           }}
+          onMove={() => onAct({ kind: "move", entries: picked })}
           onDelete={() => onAct({ kind: "deleteMany", entries: picked })}
         />
       ) : (

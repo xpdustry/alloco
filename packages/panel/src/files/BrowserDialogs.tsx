@@ -14,7 +14,7 @@ import {
   useRenameFile,
   useWriteFile,
   alreadyExists,
-  type DeleteFailure,
+  type PathFailure,
 } from "../api/files.ts";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -29,7 +29,8 @@ import {
   submitLabel,
   type ArchiveFormat,
 } from "./archive.ts";
-import { newNameProblem } from "./listing.ts";
+import { itemsOf, newNameProblem } from "./listing.ts";
+import { MoveDialog } from "./MoveDialog.tsx";
 import { relisted } from "./selection.ts";
 import { joinPath } from "./tree.ts";
 
@@ -38,12 +39,14 @@ type Entry = Schemas["FileEntry"];
 export type Pending =
   | { readonly kind: "rename" | "delete" | "compress"; readonly entry: Entry }
   | { readonly kind: "extract"; readonly entry: Entry; readonly entries: number }
-  | { readonly kind: "deleteMany"; readonly entries: ReadonlyArray<Entry> }
+  | { readonly kind: "deleteMany" | "move"; readonly entries: ReadonlyArray<Entry> }
   | { readonly kind: "mkdir" | "touch" }
   | null;
 
 interface DialogProps {
   readonly unit: string;
+  /** The volume's mount point. */
+  readonly root: string;
   readonly directory: string;
   readonly onClose: () => void;
   readonly onCreated: (path: string) => void;
@@ -60,7 +63,7 @@ function EntryNameDialog({
   error,
   onSubmit,
   onClose,
-}: Omit<DialogProps, "onCreated"> & {
+}: Omit<DialogProps, "onCreated" | "root"> & {
   readonly title: ReactNode;
   readonly initial?: string;
   readonly placeholder?: string;
@@ -284,8 +287,6 @@ function DeleteDialog({
   );
 }
 
-const itemsOf = (count: number) => `${count} ${count === 1 ? "item" : "items"}`;
-
 const useDeleteMany = (
   unit: string,
   directory: string,
@@ -296,7 +297,7 @@ const useDeleteMany = (
   const remove = useDeleteFiles(unit);
   const [done, setDone] = useState(0);
   const [entries, setEntries] = useState(picked);
-  const [failures, setFailures] = useState<ReadonlyArray<DeleteFailure>>([]);
+  const [failures, setFailures] = useState<ReadonlyArray<PathFailure>>([]);
   const [changed, setChanged] = useState(false);
   const [checking, setChecking] = useState(false);
   const [unlisted, setUnlisted] = useState<unknown>(null);
@@ -573,6 +574,15 @@ const DIALOGS: {
   rename: (pending, props) => <RenameDialog {...props} entry={pending.entry} />,
   delete: (pending, props) => <DeleteDialog {...props} entry={pending.entry} />,
   deleteMany: (pending, props) => <DeleteManyDialog {...props} entries={pending.entries} />,
+  move: (pending, { unit, root, directory, onClose }) => (
+    <MoveDialog
+      unit={unit}
+      root={root}
+      directory={directory}
+      entries={pending.entries}
+      onClose={onClose}
+    />
+  ),
   compress: (pending, props) => <CompressDialog {...props} entry={pending.entry} />,
   extract: (pending, props) => (
     <ExtractDialog {...props} entry={pending.entry} entries={pending.entries} />

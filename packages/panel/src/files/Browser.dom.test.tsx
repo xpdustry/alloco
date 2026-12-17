@@ -10,7 +10,9 @@ import { MeContext } from "../navigation/me.ts";
 import { json, press, setMobile, until } from "../test/dom.ts";
 import { ADA } from "../test/fixtures.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
+import { Toaster } from "../ui/Toaster.tsx";
 import { Browser } from "./Browser.tsx";
+import { Transfers } from "./Transfers.tsx";
 
 const UNIT = "unt_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const WRITE: Capability = { state: "allowed", allowed: true, reason: null };
@@ -51,18 +53,26 @@ const mount = async () => {
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <MeContext value={ADA}>
           <TooltipProvider>
-            <Browser
+            <Transfers
               unit={UNIT}
-              root="/data"
-              path="/data"
+              mounts={[{ target: "/data", volumeId: "vol_1", readOnly: false }]}
               write={WRITE}
-              dotted={false}
-              kept={[]}
-              managed={[]}
-              onDotted={() => undefined}
-              onNavigate={() => undefined}
-              onOpenFile={() => undefined}
-            />
+              shown="/data"
+            >
+              <Browser
+                unit={UNIT}
+                root="/data"
+                path="/data"
+                write={WRITE}
+                dotted={false}
+                kept={[]}
+                managed={[]}
+                onDotted={() => undefined}
+                onNavigate={() => undefined}
+                onOpenFile={() => undefined}
+              />
+            </Transfers>
+            <Toaster />
           </TooltipProvider>
         </MeContext>
       </QueryClientProvider>,
@@ -78,7 +88,8 @@ const pick = async (file: File) => {
   await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
 };
 
-const dialog = () => document.body.querySelector("[role=alertdialog], [role=dialog]");
+const dialog = () =>
+  document.body.querySelector("[role=alertdialog], [role=dialog]:not(.toast-root)");
 
 const replace = async () => {
   const button = [...(dialog()?.querySelectorAll("button") ?? [])].find(
@@ -252,6 +263,85 @@ describe("deleting a selection", () => {
     await deleteAll();
     await until(() => expect(dialog()?.textContent).toContain("3 items could not be deleted"));
     expect(asked).toEqual(["/data/a"]);
+    await browser.unmount();
+  });
+});
+
+describe("moving a selection", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    document.body.innerHTML = "";
+  });
+
+  /** `/data` holds `old/` and `names`; a name in `taken` is refused, as the node never replaces. */
+  const holding = (names: ReadonlyArray<string>, taken: ReadonlyArray<string>) => {
+    const asked: Array<{ readonly from: string; readonly to: string }> = [];
+    const entry = (name: string, type: Schemas["FileEntryType"]) => ({
+      ...world(1, "2026-12-15T10:00:00.000Z"),
+      name,
+      type,
+    });
+    vi.stubGlobal("fetch", async (request: Request) => {
+      const { pathname, searchParams } = new URL(request.url);
+      if (pathname === `/v1/units/${UNIT}/files`) {
+        const path = searchParams.get("path") ?? "";
+        const entries =
+          path === "/data"
+            ? [entry("old", "directory"), ...names.map((name) => entry(name, "file"))]
+            : [];
+        return json({ path, entries, truncated: false });
+      }
+      if (pathname === `/v1/units/${UNIT}/files/rename`) {
+        const rename: { readonly from: string; readonly to: string } = await request.json();
+        asked.push(rename);
+        return taken.some((name) => rename.to === `/data/old/${name}`)
+          ? json(
+              {
+                type: "https://alloco.dev/problems/conflict",
+                title: "Conflict",
+                status: 409,
+                code: "already_exists",
+              },
+              409,
+            )
+          : json({ operationId: "op" }, 202);
+      }
+      if (pathname.startsWith("/v1/operations/")) {
+        return json({ operation: { state: "done", finishedAt: "2026-12-15T10:00:00.000Z" } });
+      }
+      return json({});
+    });
+    return asked;
+  };
+
+  const named = (name: string) => document.body.querySelector(`[aria-label="${name}"]`);
+  const button = (text: string) =>
+    [...document.body.querySelectorAll("button")].find((each) => each.textContent?.trim() === text);
+
+  it("moves past a name already taken, and undoes only what moved", async () => {
+    const asked = holding(["a", "b", "c"], ["b"]);
+    const browser = await mount();
+    await until(() => expect(named("Select a")).not.toBeNull());
+    for (const name of ["a", "b", "c"]) await press(named(`Select ${name}`));
+    await press(named("Move selected"));
+    expect(button("Move here")?.disabled).toBe(true);
+    await until(() => expect(dialog()?.textContent).toContain("old"));
+    await press(
+      [...(dialog()?.querySelectorAll("button") ?? [])].find((b) => b.textContent === "old"),
+    );
+    await until(() => expect(button("Move here")?.disabled).toBe(false));
+    await press(button("Move here"));
+
+    await until(() => expect(document.body.textContent).toContain("Moved 2 items to /data/old"));
+    expect(document.body.textContent).toContain("b: the destination already has an item");
+    expect(asked.map((move) => move.from)).toEqual(["/data/a", "/data/b", "/data/c"]);
+
+    await press(button("Undo"));
+    await until(() => expect(document.body.textContent).toContain("Moved 2 items back"));
+    expect(asked.slice(3)).toEqual([
+      { from: "/data/old/a", to: "/data/a" },
+      { from: "/data/old/c", to: "/data/c" },
+    ]);
     await browser.unmount();
   });
 });

@@ -9,6 +9,7 @@ import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { nameOf } from "./download.ts";
 import { crumbsOf } from "./listing.ts";
+import { useDropZone } from "./Transfers.tsx";
 
 /** Long names should still identify the file type, especially on phones. */
 export function EntryName({ name, file }: { readonly name: string; readonly file: boolean }) {
@@ -101,6 +102,7 @@ export function FolderPath({
   const rootLink = { part: root, to: root };
   const parent = steps.at(-2) ?? rootLink;
   const parents = [rootLink, ...steps.slice(0, -1)];
+  const zone = useDropZone(parent.to);
   if (mobile && current) {
     return (
       <nav aria-label="Folder path" className="flex min-w-0 flex-1 items-center">
@@ -157,7 +159,9 @@ export function FolderPath({
           >
             <button
               type="button"
-              className="truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground"
+              {...zone.target}
+              data-over={zone.over || undefined}
+              className="truncate rounded px-1 text-muted-foreground focus-ring hover:bg-muted hover:text-foreground data-over:bg-primary/15 data-over:text-foreground data-over:outline-2 data-over:outline-primary"
               onClick={() => onOpen(parent.to)}
             >
               <span className="@max-md:sr-only">{parent.part}</span>
