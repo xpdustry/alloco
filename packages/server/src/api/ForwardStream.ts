@@ -65,12 +65,16 @@ export interface Dialed {
 const cutShort = (cause: unknown) =>
   Socket.SocketError.make({ reason: Socket.SocketWriteError.make({ cause }) });
 
-export const dialNet = Effect.fn("ForwardStream.dialNet")(function* (host: string, port: number) {
+export const dialNet = Effect.fn("ForwardStream.dialNet")(function* (
+  host: string,
+  port: number,
+  connect: (options: NodeNet.NetConnectOpts) => NodeNet.Socket = NodeNet.createConnection,
+) {
   let opened: NodeNet.Socket | undefined;
   const socket = yield* NodeSocket.fromDuplex(
     Effect.acquireRelease(
       Effect.callback<NodeNet.Socket, Socket.SocketError>((resume) => {
-        const conn = NodeNet.createConnection({
+        const conn = connect({
           host,
           port,
           allowHalfOpen: true,
@@ -93,6 +97,8 @@ export const dialNet = Effect.fn("ForwardStream.dialNet")(function* (host: strin
       }),
       // Both ends sent all they had by now (`flushed`), or the connection was reset.
       (conn) => Effect.sync(() => conn.destroy()),
+      // Let openTimeout cancel a pending connect, releasing the socket and its admission slot.
+      { interruptible: true },
     ),
     { openTimeout: CONNECT_TIMEOUT_MS, disableReconnects: true },
   );

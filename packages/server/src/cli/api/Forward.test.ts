@@ -13,9 +13,9 @@ import * as Ws from "ws";
 
 import { freePort } from "#test/Ports.ts";
 
-import { Handshake, sendOn, Silence } from "./Forward.ts";
+import { Handshake, sendOn, Silence, Unreachable } from "./Forward.ts";
 import { type Answer, alloco, node, UNIT } from "./TestNode.ts";
-import { capturing } from "./TestOutput.ts";
+import { watched } from "./TestOutput.ts";
 
 const HOST = "127.0.0.1";
 
@@ -184,30 +184,16 @@ const problem = (status: number, title: string, extra: Readonly<Record<string, u
   json: { type: "https://alloco.dev/problems/x", title, status, ...extra },
 });
 
-/** `capturing`, and a way to wait for a line on stderr. */
-const watched = () => {
-  const printed = capturing();
-  const waiting: Array<{ readonly seen: (line: string) => boolean; readonly go: () => void }> = [];
-  const error = (...args: ReadonlyArray<unknown>) => {
-    printed.console.error(...args);
-    const line = printed.err.at(-1) ?? "";
-    for (const waiter of waiting.filter((one) => one.seen(line))) {
-      waiting.splice(waiting.indexOf(waiter), 1);
-      waiter.go();
-    }
-  };
-  const console = new Proxy(printed.console, {
-    get: (target, key) => (key === "error" ? error : Reflect.get(target, key, target)),
-  });
-  const until = (seen: (line: string) => boolean): Effect.Effect<void> =>
-    Effect.callback<void>((resume) => {
-      if (printed.err.some(seen)) return resume(Effect.void);
-      waiting.push({ seen, go: () => resume(Effect.void) });
-    });
-  return { out: printed.out, err: printed.err, console, until };
-};
-
 const ADMITTED: Answer = { status: 426, json: problem(426, "Upgrade to a WebSocket.").json };
+
+const HEALTHZ = "/v1/healthz";
+const HEALTHY: Answer = { status: 200, json: { status: "ok", version: "0.0.0", buildId: "test" } };
+
+/** A node that admits every forward and answers its health checks, counted from 1, as `health` says. */
+const checked = (health: (asked: number) => Answer) => {
+  let asked = 0;
+  return node(({ path }) => (path === HEALTHZ ? health(++asked) : ADMITTED));
+};
 
 const forward = (argv: ReadonlyArray<string>, answer: Answer) => {
   const fake = node(({ method, path }) =>
@@ -326,6 +312,114 @@ describe("cli/api unit forward", () => {
       assert.isUndefined(running.pollUnsafe());
       yield* Fiber.interrupt(running);
     }),
+  );
+
+  it.live.each<readonly [string, Answer]>([
+    ["is gone", { status: 0 }],
+    ["never answers", { ...HEALTHY, delay: "1 hour" }],
+    ["is down behind its gateway", { status: 502 }],
+    ["is hidden by a redirect", { status: 302 }],
+    ["is hidden by a captive portal", { status: 200, json: { login: "required" } }],
+  ])("gives up once the node %s", ([, health]) =>
+    Effect.gen(function* () {
+      const local = yield* freePort;
+      const fake = checked(() => health);
+      const result = yield* within(
+        10_000,
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake),
+      ).pipe(Effect.provideService(Unreachable, "300 millis"));
+      assert.strictEqual(result.code, 1);
+      assert.deepStrictEqual(
+        result.err.filter((line) => line.startsWith("error:")),
+        ["error: could not reach the node for 300ms; stopped forwarding"],
+      );
+      // Six misses, and the fresh check that decides.
+      assert.strictEqual(result.sent.filter(({ path }) => path === HEALTHZ).length, 7);
+      const late = yield* program(local);
+      assert.strictEqual((yield* late.ended).end, "ECONNREFUSED");
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps listening when the node is back by the last check, again and again", () =>
+    Effect.gen(function* () {
+      const local = yield* freePort;
+      const enough = yield* Deferred.make<void>();
+      const fake = checked((asked) => {
+        if (asked === 22) Deferred.doneUnsafe(enough, Exit.void);
+        return asked % 7 === 0 ? HEALTHY : { status: 0 };
+      });
+      const running = yield* Effect.forkChild(
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake).pipe(
+          Effect.provideService(Unreachable, "300 millis"),
+        ),
+      );
+      yield* within(10_000, Deferred.await(enough));
+      assert.isUndefined(running.pollUnsafe());
+      yield* Fiber.interrupt(running);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("counts a connection the node just opened, though it sends nothing on it", () =>
+    Effect.gen(function* () {
+      const nodePort = yield* scriptedNode(() => undefined);
+      const local = yield* freePort;
+      const nearly = yield* Deferred.make<void>();
+      const past = yield* Deferred.make<void>();
+      const fake = checked((asked) => {
+        if (asked === 3) Deferred.doneUnsafe(nearly, Exit.void);
+        // Without the connection, the seventh check is the last.
+        if (asked === 9) Deferred.doneUnsafe(past, Exit.void);
+        return { status: 0 };
+      });
+      const running = yield* Effect.forkChild(
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake, {
+          env: { ALLOCO_URL: `http://${HOST}:${nodePort}` },
+        }).pipe(Effect.provideService(Unreachable, "1800 millis")),
+      );
+      yield* within(10_000, Deferred.await(nearly));
+      yield* program(local, { send: "upload" });
+      yield* within(10_000, Deferred.await(past));
+      assert.isUndefined(running.pollUnsafe());
+      yield* Fiber.interrupt(running);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("never gives up on a node still sending on a connection", () =>
+    Effect.gen(function* () {
+      const nodePort = yield* scriptedNode((ws) =>
+        ws.on("message", (data: Buffer) => ws.send(data)),
+      );
+      const local = yield* freePort;
+      const connected = yield* Deferred.make<void>();
+      const enough = yield* Deferred.make<void>();
+      let missed = 0;
+      let down = false;
+      const fake = checked(() => {
+        if (!down) return HEALTHY;
+        missed += 1;
+        if (missed === 15) Deferred.doneUnsafe(enough, Exit.void);
+        return { status: 0 };
+      });
+      const printed = watched();
+      const running = yield* Effect.forkChild(
+        alloco(["unit", "forward", UNIT, `${local}:5432`], fake, {
+          printed,
+          env: { ALLOCO_URL: `http://${HOST}:${nodePort}` },
+        }).pipe(Effect.provideService(Unreachable, "600 millis")),
+      );
+      yield* printed.until((line) => line === "press Ctrl-C to stop");
+      // One byte goes round and round between the program and the node.
+      const client = yield* program(local, { send: "x" });
+      client.socket.on("data", (chunk: Buffer) => {
+        Deferred.doneUnsafe(connected, Exit.void);
+        client.socket.write(chunk);
+      });
+      yield* within(5000, Deferred.await(connected));
+      down = true;
+      yield* within(10_000, Deferred.await(enough));
+      assert.isUndefined(running.pollUnsafe());
+      yield* Fiber.interrupt(running);
+    }).pipe(Effect.scoped),
   );
 
   it.live("says why the node refused a connection, line by line, and keeps listening", () =>
@@ -557,6 +651,38 @@ describe("cli/api unit forward", () => {
       const { printed, local, running } = yield* forwarding(nodePort);
       yield* connectAndWaitClose(local);
       yield* printed.until((line) => line.startsWith("lost the connection to the node"));
+      assert.isUndefined(running.pollUnsafe());
+      yield* Fiber.interrupt(running);
+    }).pipe(Effect.scoped),
+  );
+
+  it.live("keeps the other connections when the node drops one", () =>
+    Effect.gen(function* () {
+      const nodePort = yield* scriptedNode((ws) =>
+        ws.on("message", (data: Buffer) => {
+          if (data.toString() === "drop") ws.terminate();
+          else ws.send(data);
+        }),
+      );
+      const { printed, local, running } = yield* forwarding(nodePort);
+      const healthy = yield* program(local);
+      const echoed = (text: string) =>
+        within(
+          5000,
+          Effect.callback<string>((resume) => {
+            healthy.socket.once("data", (chunk: Buffer) =>
+              resume(Effect.succeed(chunk.toString())),
+            );
+            healthy.socket.write(text);
+          }),
+        );
+      const before = yield* echoed("before");
+      assert.strictEqual(before, "before");
+      const dropped = yield* program(local, { send: "drop" });
+      assert.strictEqual((yield* within(5000, dropped.ended)).end, "ECONNRESET");
+      yield* printed.until((line) => line.startsWith("lost the connection to the node"));
+      const after = yield* echoed("after");
+      assert.strictEqual(after, "after");
       assert.isUndefined(running.pollUnsafe());
       yield* Fiber.interrupt(running);
     }).pipe(Effect.scoped),

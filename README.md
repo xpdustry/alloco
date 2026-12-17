@@ -111,7 +111,9 @@ To reach a web app listening on port 80, run the following command and open [127
 alloco unit forward unt_t9wsab 8080:80
 ```
 
-The first port is local. The second must be a TCP port declared by the running server. You need Network write on that server. Some apps redirect to their configured URL. Press Ctrl-C to stop forwarding.
+The first port is local. The second must be a TCP port declared by the running server. You need Network write on that server. Press Ctrl-C to stop forwarding. The command keeps listening through a short node restart and exits after 30 seconds without reaching the node.
+
+Alloco forwards TCP bytes unchanged, including the HTTP `Host` and `Origin` headers. Some browser apps redirect or reject requests unless the local URL matches their configured origin (scheme, hostname and port).
 
 ### Import variables
 

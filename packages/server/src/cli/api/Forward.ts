@@ -1,7 +1,7 @@
 /**
  * Forward each loopback connection over a separate WebSocket through the node. Check access
  * before listening. A server restart closes existing connections but leaves the listener open
- * until Ctrl-C.
+ * until Ctrl-C, or until the node stays out of reach for `Unreachable`.
  */
 import { Forward, Ids, SESSION_COOKIE } from "@alloco/contract";
 import * as NodeSocket from "@effect/platform-node/NodeSocket";
@@ -56,6 +56,14 @@ const UNBOUNDED_PONGS = { maxPendingAutoPongs: 0 };
 export const Silence = Context.Reference<Duration.Input>("alloco/cli/api/Forward/Silence", {
   defaultValue: () => "90 seconds",
 });
+
+/** How long the node may stay out of reach before the command gives up. */
+export const Unreachable = Context.Reference<Duration.Input>("alloco/cli/api/Forward/Unreachable", {
+  defaultValue: () => "30 seconds",
+});
+
+/** How many checks in a row must miss the node before a last one decides. */
+const REACH_CHECKS = 6;
 
 /** How long a failed send waits for the close that explains it. */
 const CLOSE_GRACE = "1 second";
@@ -137,6 +145,45 @@ const preflight = Effect.fn("Forward.preflight")(function* (target: Target, remo
     EXIT.failed,
     `error: the node answered ${response.status} where it should ask to upgrade; is ${target.connection.server.origin} an alloco node?`,
   );
+});
+
+/** Set when a connection opens and by whatever the node sends on one: signs that it is there. */
+interface Contact {
+  heard: boolean;
+}
+
+/**
+ * Fails once the node stayed out of reach for `Unreachable`. Asks `healthz`, which a node answers
+ * while a restart settles, and takes only its own answer: a gateway or a captive portal may reply.
+ */
+const reach = Effect.fn("Forward.reach")(function* (contact: Contact) {
+  const api = yield* Client.connect;
+  const limit = yield* Unreachable;
+  const window = Duration.fromInputUnsafe(limit);
+  const tick = Duration.divideUnsafe(window, REACH_CHECKS);
+  const answers = api.health.healthz().pipe(
+    Effect.as(true),
+    Effect.timeout(tick),
+    Effect.orElseSucceed(() => false),
+  );
+  let missed = 0;
+  for (;;) {
+    const [answered] = yield* Effect.all([answers, Effect.sleep(tick)], {
+      concurrency: "unbounded",
+    });
+    missed = answered || contact.heard ? 0 : missed + 1;
+    contact.heard = false;
+    if (missed < REACH_CHECKS) continue;
+    // The last miss may be a whole tick old, or a laptop's sleep.
+    const back = yield* answers;
+    if (!back && !contact.heard) {
+      return yield* stop(
+        EXIT.failed,
+        `error: could not reach the node for ${Duration.format(window)}; stopped forwarding`,
+      );
+    }
+    missed = 0;
+  }
 });
 
 /** Why the node would not open a connection. */
@@ -335,6 +382,10 @@ const run = Effect.fn("Forward.run")(function* (unit: Ids.UnitId, given: Readonl
   const target: Target = { connection, unit, session: yield* Ids.unprefixed() };
   for (const pair of given) yield* Calls.call(preflight(target, pair.remote));
 
+  const contact: Contact = { heard: false };
+  const hear = () => {
+    contact.heard = true;
+  };
   const fatal = yield* Deferred.make<never, CliExit>();
   const lastSaid = yield* Ref.make<string | undefined>(undefined);
   /** Says `lines` unless they were the last thing said, so a page's many connections say it once. */
@@ -379,6 +430,8 @@ const run = Effect.fn("Forward.run")(function* (unit: Ids.UnitId, given: Readonl
     yield* Effect.addFinalizer(() =>
       Effect.sync(() => (finished.clean ? ws.close(1000) : ws.terminate())),
     );
+    hear();
+    ws.on("message", hear).on("ping", hear).on("pong", hear);
     const closed = yield* Deferred.make<Forward.PipeEnded>();
     ws.once("close", (code, reason) =>
       Deferred.doneUnsafe(
@@ -454,7 +507,10 @@ const run = Effect.fn("Forward.run")(function* (unit: Ids.UnitId, given: Readonl
         server.run((local) => Effect.scoped(carry(pair, local)).pipe(Effect.ignore)),
       { concurrency: "unbounded", discard: true },
     ),
-    Effect.raceFirst(Deferred.await(fatal), Deferred.await(hungUp)),
+    Effect.raceFirst(
+      Effect.raceFirst(Deferred.await(fatal), reach(contact)),
+      Deferred.await(hungUp),
+    ),
   );
   // Only a hang-up ends the race without failing.
   return yield* Effect.interrupt;
@@ -481,6 +537,6 @@ export const unitForward = Command.make(
   ({ unit, ports }) => Effect.scoped(run(unit, ports)),
 ).pipe(
   Command.withDescription(
-    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires Network write on the server. Web apps may redirect to their configured URL. Press Ctrl-C to stop",
+    "Forward a local TCP port on 127.0.0.1 to a running server through the node. Requires Network write on the server. HTTP headers pass through unchanged. Browser apps may require the local URL to match their configured origin. Press Ctrl-C to stop. Exits if the node stays unreachable for 30 seconds",
   ),
 );

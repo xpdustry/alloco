@@ -42,6 +42,7 @@ import {
   Created,
   elsewhere,
   expectRefused,
+  forbidden,
   harnessOf,
   inviteBob,
   PASSWORD,
@@ -494,6 +495,62 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
             .pipe(Effect.flatMap(({ sent }) => as(Problem)(sent?.json)));
           assert.strictEqual(refused.detail, `Port ${PORT} refused the connection.`);
           yield* yields(filed, []);
+        }),
+      ),
+    );
+
+    it.effect("only dials the selected unit and declared TCP port", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const other = yield* another(at, "other");
+          const path = pathOf(at.running.id);
+          const request = { cookie: at.cookie };
+          for (const extra of [
+            "host=127.0.0.1",
+            `address=${at.stopped.bridgeIp}`,
+            "port=80",
+            `unitId=${other}`,
+          ]) {
+            yield* refusedAt(at, 400, `${path}&${extra}`, request);
+          }
+          yield* refusedAt(at, 404, pathOf(at.running.id, 27015), request);
+          yield* refusedAt(at, 404, pathOf(at.running.id, 80), request);
+          yield* yields(Queue.size(at.dialed), 0);
+          yield* open(at, request, path);
+          yield* yields(Queue.take(at.dialed), `${at.running.bridgeIp}:${PORT}`);
+        }),
+      ),
+    );
+
+    it.effect("ends the token's forward when its owner loses Network write", () =>
+      TestLifecycle.world((world) =>
+        Effect.gen(function* () {
+          const at = yield* scene(world);
+          const membership = yield* inviteBob(
+            at.send,
+            at.cookie,
+            Access.orgScope(world.org),
+            Access.OWNER_ROLE_ID,
+          );
+          const bob = yield* signIn(at.send, "bob");
+          const mint = yield* mintFor(at, world.org, bob, "forward");
+          const request = { bearer: mint.secret };
+          const client = yield* open(at, request);
+          yield* Queue.take(at.dialed);
+          yield* answers(
+            at.send.patch(`/v1/memberships/${membership.id}`, at.cookie, {
+              roleId: Access.OPERATOR_ROLE_ID,
+            }),
+            200,
+          );
+          yield* yields(closed(client), Forward.ENDINGS.forbidden);
+          yield* yields(Queue.take(at.heard), "RST");
+          const path = pathOf(at.running.id);
+          const refusal = yield* forbidden(at.send(path, request));
+          assert.isUndefined(refusal.extendUrl);
+          yield* refusedAt(at, 403, path, request);
+          yield* yields(Queue.size(at.dialed), 0);
         }),
       ),
     );
@@ -1003,6 +1060,23 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
   });
 
   describe("over a real socket", () => {
+    it.effect("cancels a pending connection when the unit does not answer", () =>
+      Effect.gen(function* () {
+        const pending = new NodeNet.Socket();
+        const dialed = yield* ForwardStream.dialNet(HOST, PORT, () => pending);
+        const opening = yield* Effect.forkChild(Effect.flip(dialed.socket.reader), {
+          startImmediately: true,
+        });
+        yield* TestClock.adjust("5 seconds");
+        // Let a broken timeout fail the assertion without leaving the test waiting on connect.
+        const cancelled = pending.destroyed;
+        if (!cancelled) pending.destroy(new Error("still connecting"));
+        const failure = yield* Fiber.join(opening);
+        assert.include(failure.reason, { _tag: "SocketOpenError", kind: "Timeout" });
+        assert.isTrue(cancelled);
+      }),
+    );
+
     it.effect("holds a finished upload until the unit took all of it", () =>
       Effect.gen(function* () {
         const unit = yield* realUnit("upload");
