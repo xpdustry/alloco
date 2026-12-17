@@ -30,7 +30,7 @@ limits: { cpuMillis: 2000, memoryMiB: 8192 }
 ports:
   - { name: game, containerPort: 7777, protocol: udp }
   - { name: api, containerPort: 7777 }
-  - { name: reliable, containerPort: 8888, requirePublished: true }
+  - { name: reliable, containerPort: 8888 }
 volumes:
   - { name: data, target: /data, sizeGiB: 20 }
 managedFiles:
@@ -39,7 +39,7 @@ managedFiles:
     content: |
       #!/bin/sh
       exec /data/server/Engine/Binaries/Linux/FactoryServer-Linux-Shipping FactoryGame \
-        -Port=7777 -ReliablePort=8888 -ExternalReliablePort="${ALLOCO_PORT_RELIABLE:?Publish the reliable port}"
+        -Port=7777 -ReliablePort=8888 -ExternalReliablePort={{ALLOCO_PORT_RELIABLE}}
 readiness: { type: tcp, port: 7777, timeoutSeconds: 600 }
 wipe:
   - { volume: data, path: server }

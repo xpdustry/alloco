@@ -1,6 +1,7 @@
 /** What a managed file's text means to the node: see `storage/Templates.ts`. */
 
-export const TEMPLATE_HINT = "Alloco replaces {{NAME}}. Write \\{{ for a literal {{.";
+export const TEMPLATE_HINT =
+  "Alloco replaces {{NAME}} with its value before each start. Write \\{{NAME}} to keep it literal.";
 
 /**
  * Backslashes only count right before `{{`: a pair is one literal backslash, an odd one left over

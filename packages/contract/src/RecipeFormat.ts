@@ -172,13 +172,6 @@ const Port = Schema.Struct({
   protocol: Schema.Literals(["tcp", "udp"])
     .annotate({ title: "Protocol", default: "tcp" })
     .pipe(Schema.withDecodingDefaultKey(Effect.succeed("tcp"))),
-  requirePublished: Schema.optionalKey(
-    Schema.Boolean.annotate({
-      title: "Require a published port",
-      description:
-        "Require a host port when creating this server so its startup script can use ALLOCO_PORT_<NAME>.",
-    }),
-  ),
   http: Schema.Boolean.annotate({
     title: "HTTP",
     description: "The port speaks HTTP, so a domain can route to it.",

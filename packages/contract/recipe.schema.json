@@ -424,11 +424,6 @@
                 "title": "Protocol",
                 "default": "tcp"
               },
-              "requirePublished": {
-                "type": "boolean",
-                "title": "Require a published port",
-                "description": "Require a host port when creating this server so its startup script can use ALLOCO_PORT_<NAME>."
-              },
               "http": {
                 "type": "boolean",
                 "title": "HTTP",

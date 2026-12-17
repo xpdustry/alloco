@@ -79,14 +79,14 @@ export const refuseUnpublishedPorts = Effect.fn("UnitSpecs.refuseUnpublishedPort
   const named = templateNames(recipe);
   for (const port of recipe.ports) {
     const builtin = Templates.portBuiltin(port.name);
-    if (!named.has(builtin) && port.requirePublished !== true) continue;
+    if (!named.has(builtin)) continue;
     const asked = Arr.findFirst(
       ports,
       (each) => each.containerPort === port.containerPort && each.protocol === port.protocol,
     );
     if (Option.isSome(asked) && (asked.value.hostPort ?? null) !== null) continue;
     return yield* invalid(
-      `${recipe.name} needs its ${port.name} port (${port.containerPort}/${port.protocol}) published: ${port.requirePublished === true ? "its recipe requires a host port" : `it writes {{${builtin}}} into its files`}. Publish that port.`,
+      `${recipe.name} needs its ${port.name} port (${port.containerPort}/${port.protocol}) published: it writes {{${builtin}}} into its files. Publish that port.`,
     );
   }
 });

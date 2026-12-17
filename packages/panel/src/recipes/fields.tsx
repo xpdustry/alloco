@@ -1039,10 +1039,6 @@ export function PortFields({
         path={[...path, "http"]}
         label="It serves a website, so a domain can point to it"
       />
-      <CheckField
-        path={[...path, "requirePublished"]}
-        label="Require a published port when creating the server"
-      />
       <Remove label="Remove this port" onRemove={onRemoved} />
     </Fields>
   );

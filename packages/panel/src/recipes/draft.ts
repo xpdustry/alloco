@@ -512,7 +512,7 @@ const FORM: Cover = {
   },
   limits: { cpuMillis: true, memoryMiB: true, pidsLimit: true },
   ports: {
-    "#": { name: true, containerPort: true, protocol: true, http: true, requirePublished: true },
+    "#": { name: true, containerPort: true, protocol: true, http: true },
   },
   volumes: { "#": { name: true, target: true, sizeGiB: true } },
   variables: {
