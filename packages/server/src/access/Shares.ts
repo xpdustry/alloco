@@ -100,7 +100,11 @@ const changed = Effect.fn("Shares.changed")(function* (
       resourceId: id,
     }),
   ];
-  const filed = yield* ShareHistory.file({ share: id, actor: PrincipalLoader.actorKey(actor), at });
+  const filed = yield* ShareHistory.file({
+    shares: [id],
+    actor: PrincipalLoader.actorKey(actor),
+    at,
+  });
   return { result: share, events: [...rights, ...filed] };
 });
 

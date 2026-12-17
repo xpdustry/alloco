@@ -596,26 +596,15 @@ const make = Effect.gen(function* () {
           revision: null,
           data: {},
         }));
-        const filed = yield* Effect.forEach(
-          revokedShares,
-          ({ id }) =>
-            ShareHistory.file({
-              share: id,
-              actor: actorKey(proof.actor),
-              at: now,
-              because: "organisation_deleted",
-            }),
-          { concurrency: 1 },
-        );
+        const filed = yield* ShareHistory.file({
+          shares: revokedShares.map((row) => row.id),
+          actor: actorKey(proof.actor),
+          at: now,
+          because: "organisation_deleted",
+        });
         return {
           result: undefined,
-          events: [
-            ...rights,
-            ...counterpartRights,
-            ...Arr.flatten(filed),
-            ...alerts,
-            deleted(target, now),
-          ],
+          events: [...rights, ...counterpartRights, ...filed, ...alerts, deleted(target, now)],
         };
       }),
     );

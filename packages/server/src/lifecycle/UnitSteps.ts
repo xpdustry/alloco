@@ -205,8 +205,9 @@ const make = Effect.gen(function* () {
     operationId: Ids.OperationId,
     unitId: Ids.UnitId,
     made: ReadonlyArray<Ids.VolumeId>,
-    now: number,
   ) {
+    // Read on every attempt: a full disk can hold the commit back for long.
+    const now = yield* Clock.currentTimeMillis;
     const sql = yield* SqlClient.SqlClient;
     const located = yield* fetchUnit(unitId);
     const actor = yield* askedBy(operationId);
@@ -235,10 +236,9 @@ const make = Effect.gen(function* () {
     made: ReadonlyArray<Ids.VolumeId>,
     failure: Steps.StepError,
   ) {
-    const now = yield* Clock.currentTimeMillis;
     // On a re-run after the undo committed, the unit is already gone.
     yield* context
-      .commitStepData(undoBody(context.operationId, input.unitId, made, now))
+      .commitStepData(undoBody(context.operationId, input.unitId, made))
       .pipe(Effect.catchTags({ NotFound: () => Effect.void }));
     yield* managedFiles.removeSources(input.unitId).pipe(Effect.ignore);
     // The volumes never reached the disk; free their allocations now instead of on the next sweep.
@@ -585,8 +585,9 @@ const make = Effect.gen(function* () {
   const retireBody = Effect.fn("UnitSteps.retireBody")(function* (
     operationId: Ids.OperationId,
     unitId: Ids.UnitId,
-    now: number,
   ) {
+    // Read on every attempt: a full disk can hold the commit back for long.
+    const now = yield* Clock.currentTimeMillis;
     const located = yield* fetchUnit(unitId);
     yield* refuseDependants(located);
     const before = yield* placesOf(unitId);
@@ -628,9 +629,8 @@ const make = Effect.gen(function* () {
         wanted: "stopped",
       });
       yield* containers.discard(input.unitId);
-      const now = yield* Clock.currentTimeMillis;
       const retired = yield* context
-        .commitStepData(retireBody(context.operationId, input.unitId, now))
+        .commitStepData(retireBody(context.operationId, input.unitId))
         .pipe(Effect.catchTags({ Invalid: refuse }));
       yield* reconciler.retired(input.unitId);
       if (retired.routed > 0) yield* routeSignal.wake;

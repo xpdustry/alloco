@@ -46,17 +46,12 @@ export const endScope = Effect.fn("Scopes.endScope")(function* (
     revision: null,
     data: {},
   }));
-  const filed = yield* Effect.forEach(
-    revoked,
-    ({ id }) =>
-      ShareHistory.file({
-        share: id,
-        actor: by.actor,
-        at: now,
-        acting: by.org,
-        because: "server_deleted",
-      }),
-    { concurrency: 1 },
-  );
-  return [sourceRights, ...receiverRights, ...filed.flat()];
+  const filed = yield* ShareHistory.file({
+    shares: revoked.map((row) => row.id),
+    actor: by.actor,
+    at: now,
+    acting: by.org,
+    because: "server_deleted",
+  });
+  return [sourceRights, ...receiverRights, ...filed];
 });

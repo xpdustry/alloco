@@ -39,7 +39,7 @@ interface CommitOutcome<A> {
 
 export type CommitFailure = StoreFailure | FailpointTriggered;
 
-type CommitBody<A, E> = Effect.Effect<CommitOutcome<A>, E, SqlClient.SqlClient>;
+export type CommitBody<A, E> = Effect.Effect<CommitOutcome<A>, E, SqlClient.SqlClient>;
 
 interface Shape {
   /**

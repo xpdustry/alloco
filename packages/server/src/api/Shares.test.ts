@@ -1,13 +1,19 @@
-import { Access, Catalog, History, type Ids, Runtime } from "@alloco/contract";
+import { Access, Catalog, History, Ids, Runtime } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
+import * as Clock from "effect/Clock";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import { SqlClient } from "effect/sql";
+import * as TestClock from "effect/testing/TestClock";
 
-import { ADMIN } from "#access/TestAccess.ts";
+import { ADMIN, select } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import { CommitCoordinator } from "#store/Commit.ts";
+import { type CommitBody, CommitCoordinator } from "#store/Commit.ts";
+import { StoreFull } from "#store/Errors.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
@@ -174,7 +180,11 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         .post("/v1/me/tokens", admin, {
           name: "cleanup",
           expiresAt: null,
-          grants: [{ scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID }],
+          // It reached both sides, so only its revocation hides it from the other.
+          grants: [org, other.org.id].map((each) => ({
+            scope: Access.orgScope(each),
+            roleId: Access.OWNER_ROLE_ID,
+          })),
         })
         .pipe(bodyAs(Created));
       yield* answers(send.delete(`/v1/me/tokens/${token.id}`, admin), 204);
@@ -208,5 +218,105 @@ layer(TestStore.platform, { buildPerTest: true })("api shares", (it) => {
         [[ADMIN.username, "organisation_deleted"]],
       );
     }),
+  );
+
+  it.effect(
+    "end as of the attempt that deletes the server, not one a full disk refused",
+    withApi(function* ({ send }, { org }) {
+      const { admin, bob, first, other } = yield* shared(send, org);
+      const now = yield* Clock.currentTimeMillis;
+      const { secret } = yield* send
+        .post("/v1/me/tokens", admin, {
+          name: "cleanup",
+          expiresAt: DateTime.formatIso(DateTime.makeUnsafe(now + 100)),
+          grants: [],
+          followsOwner: true,
+        })
+        .pipe(bodyAs(Created));
+      const commits = yield* CommitCoordinator;
+      const { commit } = commits;
+      const refused = yield* Deferred.make<void>();
+      let full = true;
+      Object.assign(commits, {
+        commit: <A, E>(body: CommitBody<A, E>) =>
+          commit(
+            Effect.tap(body, ({ events = [] }) => {
+              const deletes = events.some(
+                (event) => event.type === "resource.deleted" && event.resourceId === first.id,
+              );
+              if (!full || !deletes) return Effect.void;
+              full = false;
+              return Effect.andThen(
+                Deferred.succeed(refused, undefined),
+                StoreFull.make({ operation: "commit" }),
+              );
+            }),
+          ),
+      });
+      const deleting = yield* Effect.forkChild(
+        done(send, admin, send(`/v1/units/${first.id}`, { method: "DELETE", bearer: secret })),
+      );
+      yield* Deferred.await(refused);
+      yield* TestClock.adjust("50 millis");
+      const late = yield* send
+        .post("/v1/orgs", admin, { name: "late", budget: ADMIN.budget })
+        .pipe(bodyAs(Access.Organisation));
+      yield* answers(
+        send.post("/v1/shares", admin, {
+          scope: Access.unitScope(first.id),
+          receivingOrgId: late.id,
+        }),
+        201,
+      );
+      yield* TestClock.adjust("1 second");
+      yield* Fiber.join(deleting);
+
+      const receiver = yield* endsIn(send, bob, other.org.id);
+      assert.deepStrictEqual(receiver, [["other-organisation", undefined, "server_deleted"]]);
+      const { entries } = yield* send
+        .get(`/v1/history?scope=org:${late.id}&category=access&search=share`, admin)
+        .pipe(bodyAs(History.HistoryPage));
+      assert.deepStrictEqual(
+        entries.map((entry) => entry.verb),
+        ["access.share.revoked", "access.share.created"],
+      );
+    }),
+  );
+
+  it.effect.each(["organisation", "project", "missing server"] as const)(
+    "never keep a place from being deleted when one names a %s",
+    (named) =>
+      withApi(function* ({ send }, { org }) {
+        const admin = yield* signIn(send);
+        const doomed = yield* send
+          .post("/v1/orgs", admin, { name: "doomed", budget: ADMIN.budget })
+          .pipe(bodyAs(Access.Organisation));
+        const project = yield* send
+          .post(`/v1/orgs/${org}/projects`, admin, { name: "empty" })
+          .pipe(bodyAs(Catalog.Project));
+        const gone = yield* Ids.make("unt");
+        const scope = {
+          organisation: Access.orgScope(org),
+          project: Access.projectScope(project.id),
+          "missing server": Access.unitScope(gone),
+        }[named];
+        const share = yield* Ids.make("shr");
+        // The API makes no such share, but the store accepts one.
+        yield* TestStore.write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`
+              INSERT INTO share
+                (id, source_organisation_id, scope, receiving_organisation_id, created_at)
+              VALUES (${share}, ${org}, ${scope}, ${doomed.id}, 0)
+            `,
+          ),
+        );
+        const place = named === "project" ? `projects/${project.id}` : `orgs/${doomed.id}`;
+        yield* answers(send.delete(`/v1/${place}`, admin), 204);
+        const ended = yield* select`SELECT revoked_at IS NOT NULL FROM share WHERE id = ${share}`;
+        assert.deepStrictEqual(ended, [[1]]);
+        const filed = yield* endsIn(send, admin, org);
+        assert.deepStrictEqual(filed, []);
+      })(),
   );
 });
