@@ -35,6 +35,8 @@ if [[ $build -eq 1 ]]; then
   jq -e '.unit.config.process != null' <<<"$server" >/dev/null ||
     die "the token cannot read $unit's process: building needs config:full:$project and power:write:$unit"
   previous=$(jq -r '.unit.config.process.buildId // empty' <<<"$server")
+  # The edit after the build is refused if someone changed the server meanwhile.
+  revision=$(jq -er '.unit.revision' <<<"$server")
   [[ -n $previous ]] ||
     die "$unit runs no Git build: deploy it from the panel once, or set image instead of build"
   source=$(alloco build get "$previous" --json)
@@ -53,9 +55,9 @@ if [[ $build -eq 1 ]]; then
   output build-id "$build_id"
   echo "::group::Build $build_id at $INPUT_REF"
   # Streams the log, and fails unless the build succeeded.
-  alloco build log "$build_id" --follow
+  alloco build log "$build_id" --follow --timeout "$timeout"
   echo "::endgroup::"
-  alloco unit edit "$unit" --build "$build_id" --timeout "$timeout" >/dev/null
+  alloco unit edit "$unit" --build "$build_id" --revision "$revision" --timeout "$timeout" >/dev/null
   restart
   summary "Deployed build \`$build_id\` ($INPUT_REF) to \`$unit\`."
 elif [[ -n $image ]]; then

@@ -2,6 +2,7 @@ import { Backups, Catalog, Console, Exec, Ids, RecipeFormat, Runtime } from "@al
 import { Bytes } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
+import * as Clock from "effect/Clock";
 import type * as DateTime from "effect/DateTime";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -476,23 +477,29 @@ const unitRedeploy = Command.make(
     Effect.gen(function* () {
       const api = yield* Client.connect;
       const waiting = yield* Calls.waiting;
-      // The run to see replaced: a stopped server only takes the digest at its next start.
-      const previous = waiting ? yield* Calls.call(Power.currentRun(api, unit)) : null;
+      // One deadline for the read, the redeploy and the wait for readiness after it.
       const limit = yield* Settings.Timeout;
-      const [took, outcome] = yield* Effect.timed(
-        Calls.sendFollowed((client) =>
-          client.runtime.redeployUnit({
-            params: { unitId: unit },
-            payload: force ? { force: true } : {},
-          }),
+      const started = yield* Clock.currentTimeMillis;
+      const left = Effect.map(Clock.currentTimeMillis, (now) =>
+        Option.map(limit, (duration) =>
+          Duration.subtract(duration, Duration.millis(now - started)),
         ),
       );
+      // The run to see replaced. A server wanted stopped only takes the digest at its next start.
+      const before = waiting
+        ? yield* Calls.call(Power.restartable(api, unit))
+        : Option.none<Ids.RunId | null>();
+      const outcome = yield* Calls.sendFollowed((client) =>
+        client.runtime.redeployUnit({
+          params: { unitId: unit },
+          payload: force ? { force: true } : {},
+        }),
+      ).pipe(Effect.provideServiceEffect(Settings.Timeout, left));
       const restarted =
-        previous !== null && outcome.answer.operationId !== null && outcome.operation !== null;
+        Option.isSome(before) && outcome.answer.operationId !== null && outcome.operation !== null;
       if (restarted) {
-        const left = Option.map(limit, (duration) => Duration.subtract(duration, took));
-        yield* Power.readyAfter(api, unit, previous).pipe(
-          Effect.provideService(Settings.Timeout, left),
+        yield* Power.readyAfter(api, unit, before.value).pipe(
+          Effect.provideServiceEffect(Settings.Timeout, left),
         );
       }
       yield* showRedeploy(restarted)(outcome);

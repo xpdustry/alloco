@@ -194,22 +194,27 @@ const didNot = (action: Waited, unit: Catalog.Unit) => {
 };
 
 /**
- * Where a server restarted by an operation stands: a later run than `previous` passed its check,
- * or it halted or was stopped meanwhile. Between runs a restarting server reads `stopped`, so only
- * `--timeout` ends a run that never comes.
+ * Where a server restarted by an operation stands: a later run than `previous` (any run, when it
+ * was not running) passed its check, or it halted or was stopped meanwhile. Between runs a
+ * restarting server reads `stopped`, so only `--timeout` ends a run that never comes.
  */
 const standingAfter = (
   unit: Catalog.Unit,
-  previous: Ids.RunId,
+  previous: Ids.RunId | null,
 ): "landed" | "pending" | "missed" => {
   const run = runOf(unit);
   if (run !== null && run !== previous && unit.runtime.ready) return "landed";
   return unit.wantedState === "stopped" || unit.observedState === "halted" ? "missed" : "pending";
 };
 
-/** The run `unitId` is on now; `null` when it is not running. */
-export const currentRun = (api: Client.V1, unitId: Ids.UnitId) =>
-  Effect.map(readUnit(api, unitId), runOf);
+/**
+ * Whether an operation such as a redeploy may restart `unitId`, and the run it would replace:
+ * `null` when it is not running yet, as when it is starting.
+ */
+export const restartable = (api: Client.V1, unitId: Ids.UnitId) =>
+  Effect.map(readUnit(api, unitId), (unit) =>
+    unit.wantedState === "running" ? Option.some(runOf(unit)) : Option.none(),
+  );
 
 /**
  * Waits for a run after `previous` to be ready, once an operation such as a redeploy asked for the
@@ -218,7 +223,7 @@ export const currentRun = (api: Client.V1, unitId: Ids.UnitId) =>
 export const readyAfter = Effect.fn("Power.readyAfter")(function* (
   api: Client.V1,
   unitId: Ids.UnitId,
-  previous: Ids.RunId,
+  previous: Ids.RunId | null,
 ) {
   const unit = yield* Calls.watched(readUnit(api, unitId), {
     settled: (read) => standingAfter(read, previous) !== "pending",

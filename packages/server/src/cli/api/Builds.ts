@@ -347,11 +347,23 @@ const follow = Effect.fn("Builds.follow")(function* (
       })}`,
     ),
   );
-  return yield* Effect.gen(function* () {
+  const limit = yield* Settings.Timeout;
+  const pages = Effect.gen(function* () {
     for (;;) {
       const log = yield* page;
-      if (log.done) break;
+      if (log.done) return true;
       if (log.entries.length === 0) yield* Effect.sleep(interval);
+    }
+  });
+  return yield* Effect.gen(function* () {
+    // `--timeout` stops following, as Ctrl-C does; the build keeps going.
+    const done = yield* Option.match(limit, {
+      onNone: () => pages,
+      onSome: (duration) => Effect.map(Effect.timeoutOption(pages, duration), Option.isSome),
+    });
+    if (!done) {
+      yield* stopped;
+      return yield* CliExit.make({ code: EXIT.waitTimedOut });
     }
     const { build: ended } = yield* Calls.call(api.builds.getBuild({ params: { buildId: id } }));
     if (!json) {
@@ -375,7 +387,9 @@ const buildLog = Command.make(
     ),
     follow: Flag.Boolean("follow").pipe(
       Flag.withAlias("f"),
-      Flag.withDescription("Stream log output until the build finishes"),
+      Flag.withDescription(
+        "Stream log output until the build finishes; exit 1 unless it succeeded, 8 after --timeout",
+      ),
       Flag.withDefault(false),
     ),
   },

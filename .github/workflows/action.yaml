@@ -154,6 +154,15 @@ jobs:
           image: ghcr.io/example/xpdustry-website:latest
           timeout: 2m
 
+      - name: Note the run before switching images
+        id: before
+        env:
+          ALLOCO_URL: ${{ steps.node.outputs.url }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/admin
+          UNIT: ${{ steps.node.outputs.unit }}
+        run: echo "run=$(alloco unit get "$UNIT" --json | jq -er .unit.runtime.runId)" >>"$GITHUB_OUTPUT"
+
+      # Another image the showcase's fake registry holds, so the switch changes what runs.
       - name: Switch images
         id: image
         uses: ./
@@ -162,8 +171,21 @@ jobs:
           url: ${{ steps.node.outputs.url }}
           token: ${{ steps.node.outputs.deploy }}
           unit: ${{ steps.node.outputs.unit }}
-          image: ghcr.io/example/xpdustry-website:latest
+          image: ghcr.io/example/discord-mad:latest
           timeout: 2m
+
+      - name: Check the switch restarted on the new image
+        env:
+          ALLOCO_URL: ${{ steps.node.outputs.url }}
+          XDG_CONFIG_HOME: ${{ runner.temp }}/admin
+          UNIT: ${{ steps.node.outputs.unit }}
+          BEFORE: ${{ steps.before.outputs.run }}
+          IMAGE: ${{ steps.image.outputs.image }}
+        run: |
+          [[ $IMAGE == ghcr.io/example/discord-mad@sha256:* ]]
+          alloco unit get "$UNIT" --json | jq -e --arg before "$BEFORE" '
+            .unit.runtime.runId != $before and .unit.runtime.ready
+            and .unit.config.process.image == "ghcr.io/example/discord-mad:latest"'
 
       # A server deployed from Git once, from the panel, as the build input expects.
       - name: Deploy a first Git build as the admin
@@ -194,11 +216,9 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/admin
           UNIT: ${{ steps.node.outputs.unit }}
           REFUSED: ${{ steps.refused.outcome }}
-          IMAGE: ${{ steps.image.outputs.image }}
           BUILD: ${{ steps.build.outputs.build-id }}
         run: |
           test "$REFUSED" = failure
-          [[ $IMAGE == ghcr.io/example/xpdustry-website@sha256:* ]]
           built=$(alloco build get "$BUILD" --json)
           jq -e --arg sha "$GITHUB_SHA" '.build.state == "succeeded" and .build.ref == $sha
             and .build.dockerfile == "docker/alloco.Dockerfile" and (.build.args | has("FIRST"))' <<<"$built"

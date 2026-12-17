@@ -389,6 +389,18 @@ describe("cli/api unit redeploy waits", () => {
     }),
   );
 
+  it.live("waits for a starting server too, which the redeploy may restart", () =>
+    Effect.gen(function* () {
+      const ran = yield* redeploy(
+        ["unit", "redeploy", UNIT, "--timeout", "5s"],
+        [STARTING, UNREADY, READY],
+      );
+      assert.strictEqual(ran.code, EXIT.ok);
+      assert.strictEqual(Arr.filter(ran.requests, (one) => one === READ).length, 3);
+      assert.isTrue(ran.out[0]?.endsWith(", ready"));
+    }),
+  );
+
   it.live("exits 7 when the redeployed server halts", () =>
     Effect.gen(function* () {
       const cause = "The process exited with code 1.";

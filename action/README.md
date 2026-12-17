@@ -10,7 +10,7 @@ The action installs the CLI release that matches the action's own version, then 
 | A tag per commit, such as `ghcr.io/me/app:<sha>`       | `unit`, `image`       | `unit edit --image`, then `unit restart`                          | `power:write:unt_…` and `config:full:prj_…` |
 | A Git build on the node                                | `unit`, `build: true` | `build create` at `ref`, `unit edit --build`, then `unit restart` | `power:write:unt_…` and `config:full:prj_…` |
 
-A moving tag needs the least privilege. With that token, someone who steals it can only restart the server. Switching images or building from Git needs Configuration full on the project, because a custom image can run any code. Such a token can also change the project's other custom servers. Give it its own project if that matters.
+A moving tag needs the least privilege. Whoever steals that token can start, stop, restart and redeploy that one server, but cannot change what it runs. Switching images or building from Git needs Configuration full on the project, because a custom image can run any code. Such a token can also change the project's other custom servers. Give it its own project if that matters.
 
 ## Set up
 
