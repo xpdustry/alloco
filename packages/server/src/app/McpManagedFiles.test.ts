@@ -1,37 +1,17 @@
-import { Access, Api, Ids } from "@alloco/contract";
+import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
-import type { AiError, Tool } from "effect/ai";
-import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import { HttpClient, HttpClientResponse, HttpServerResponse } from "effect/http";
-import { HttpApiClient } from "effect/http-api";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 
-import { Authenticator } from "#access/Authenticator.ts";
-import {
-  answers,
-  as,
-  asAdmin,
-  Created,
-  harness,
-  jsonText,
-  makeVolume,
-  ORIGIN,
-  seed,
-} from "#api/TestHttp.ts";
+import { answers, asAdmin, jsonText, makeVolume, seed } from "#api/TestHttp.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
-import * as McpHandlers from "#mcp/Handlers.ts";
-import { MAX_TEXT_CHARS, type Refused, tools } from "#mcp/Tools.ts";
+import { MAX_TEXT_CHARS } from "#mcp/Tools.ts";
 import { ManagedFiles } from "#storage/ManagedFiles.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-type Tools = typeof tools.tools;
+import { mcpFor, mintToken, refusal } from "./TestMcp.ts";
 
 const SECRET_MARKER = "alloco-managed-secret-9e3c1b2a";
-
-const refusal = (failure: Refused | AiError.AiError) =>
-  "hint" in failure ? Effect.succeed(failure) : Effect.die(failure);
 
 const decodeSummary = Schema.decodeUnknownEffect(
   Schema.Struct({
@@ -58,70 +38,6 @@ const decodeManaged = Schema.decodeUnknownEffect(
     revision: Schema.Int,
   }),
 );
-
-const methodOf = (
-  method: string,
-): "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | undefined => {
-  switch (method) {
-    case "GET":
-    case "HEAD":
-    case "POST":
-    case "PUT":
-    case "PATCH":
-    case "DELETE":
-      return method;
-    default:
-      return undefined;
-  }
-};
-
-const mcpFor = Effect.fn("ManagedFiles.mcpFor")(function* (bearer: string) {
-  const { send } = yield* harness;
-  const authenticator = yield* Authenticator;
-  const http = HttpClient.make((request, url) => {
-    const bytes = request.body._tag === "Uint8Array" ? request.body.body : undefined;
-    const headers: Record<string, string> = {};
-    for (const [key, value] of Object.entries(request.headers)) {
-      headers[key] = value;
-    }
-    const method = methodOf(request.method);
-    return send(`${url.pathname}${url.search}`, {
-      ...(method === undefined ? {} : { method }),
-      bearer,
-      headers,
-      ...(bytes === undefined ? {} : { bytes }),
-    }).pipe(
-      Effect.provideService(Authenticator, authenticator),
-      Effect.map(({ response }) =>
-        HttpClientResponse.fromWeb(request, HttpServerResponse.toWeb(response)),
-      ),
-    );
-  });
-  const api = yield* HttpApiClient.make(Api, { baseUrl: ORIGIN }).pipe(
-    Effect.provideService(HttpClient.HttpClient, http),
-  );
-  const kit = yield* tools.pipe(Effect.provide(McpHandlers.layer(api, ORIGIN)));
-  return <N extends keyof Tools>(name: N, params: Tool.ParametersEncoded<Tools[N]>) =>
-    kit
-      .handle(name, params)
-      .pipe(Effect.flatMap(Stream.runCollect), Effect.map(Arr.map((one) => one.encodedResult)));
-});
-
-const mintToken = Effect.fn("ManagedFiles.mintToken")(function* (
-  cookie: string,
-  name: string,
-  grants: ReadonlyArray<unknown>,
-) {
-  const { send } = yield* harness;
-  return yield* send("/v1/me/tokens", {
-    method: "POST",
-    cookie,
-    json: { expiresAt: null, name, grants },
-  }).pipe(
-    Effect.tap((sent) => Effect.sync(() => assert.strictEqual(sent.status, 201))),
-    Effect.flatMap((sent) => as(Created)(sent.json)),
-  );
-});
 
 layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration", (it) => {
   it.effect(
