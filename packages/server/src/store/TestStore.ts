@@ -47,15 +47,22 @@ export const keyFile = (directory: string) => `${directory}/master.key`;
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
+/** What `builtThrough` left, by `id`: each is built once per worker, in one run of the migrator. */
+const built = new Map<number, Uint8Array>();
+
 /** A database file in `directory` that the migrations up to `id` built, as that build left it. */
 export const builtThrough = Effect.fn("TestStore.builtThrough")(function* (
   directory: string,
   id: number,
 ) {
   const fs = yield* FileSystem.FileSystem;
+  const before = built.get(id);
   // As the store makes it: private, whatever the umask.
-  yield* fs.writeFile(databaseFile(directory), new Uint8Array(), { mode: PRIVATE_FILE });
+  yield* fs.writeFile(databaseFile(directory), before ?? new Uint8Array(), {
+    mode: PRIVATE_FILE,
+  });
   yield* fs.chmod(databaseFile(directory), PRIVATE_FILE);
+  if (before !== undefined) return;
   yield* Effect.scoped(
     Effect.gen(function* () {
       const sql = yield* SqliteClient.make({ filename: databaseFile(directory) });
@@ -64,6 +71,9 @@ export const builtThrough = Effect.fn("TestStore.builtThrough")(function* (
       );
     }),
   ).pipe(Effect.orDie);
+  // Closing its last connection moved the WAL into the file, which is whole on its own.
+  const bytes = yield* fs.readFile(databaseFile(directory));
+  built.set(id, bytes);
 });
 
 let migrated: Uint8Array | undefined;
