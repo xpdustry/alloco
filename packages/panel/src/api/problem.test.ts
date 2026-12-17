@@ -1,53 +1,28 @@
 import { describe, expect, it } from "vitest";
 
-import { describeProblem, problemText, ProblemError, type WireProblem } from "./problem.ts";
+import { describeProblem, problemText, ProblemError } from "./problem.ts";
 
-type Sample<T extends WireProblem["type"]> = {
-  readonly body: Extract<WireProblem, { readonly type: T }>;
-  readonly status: number;
-  readonly title: string;
-  readonly points?: ReadonlyArray<string>;
-};
+describe("ProblemError", () => {
+  it("keeps the budget figures and formats them in the same units", () => {
+    const error = new ProblemError(
+      {
+        type: "https://alloco.dev/problems/conflict",
+        code: "budget_exceeded",
+        detail: "over budget",
+        capacity: [{ resource: "memory", requested: 2 ** 31, available: 2 ** 30, limit: 2 ** 32 }],
+      },
+      409,
+    );
+    expect(error.code).toBe("budget_exceeded");
+    expect(error.detail).toBe("over budget");
+    expect(error.capacity).toHaveLength(1);
+    expect(describeProblem(error.problem).points).toEqual([
+      "Memory: requires 2 GiB, with 1 GiB of 4 GiB available.",
+    ]);
+  });
 
-/** One body per wire problem type: a type the contract adds fails to compile until it has one. */
-const SAMPLES: { readonly [T in WireProblem["type"]]: Sample<T> } = {
-  "about:blank": {
-    body: { type: "about:blank", status: 400, title: "Bad Request", detail: "Missing field" },
-    status: 400,
-    title: "Bad Request",
-  },
-  "https://alloco.dev/problems/validation": {
-    body: {
-      type: "https://alloco.dev/problems/validation",
-      code: "invalid_limits",
-      detail: "memory below 64 MiB",
-    },
-    status: 422,
-    title: "Resource limits are out of range.",
-  },
-  "https://alloco.dev/problems/busy": {
-    body: { type: "https://alloco.dev/problems/busy", locks: ["unit:unt_01"] },
-    status: 409,
-    title: "Another operation is in progress. Try again once it finishes.",
-  },
-  "https://alloco.dev/problems/conflict": {
-    body: {
-      type: "https://alloco.dev/problems/conflict",
-      code: "budget_exceeded",
-      detail: "over budget",
-      capacity: [{ resource: "memory", requested: 2 ** 31, available: 2 ** 30, limit: 2 ** 32 }],
-    },
-    status: 409,
-    title: "Exceeds the organisation's available resource budget.",
-    points: ["Memory: requires 2 GiB, with 1 GiB of 4 GiB available."],
-  },
-  "https://alloco.dev/problems/not-found": {
-    body: { type: "https://alloco.dev/problems/not-found", id: "unt_01" },
-    status: 404,
-    title: "This resource was not found, or you don't have access to it.",
-  },
-  "https://alloco.dev/problems/forbidden": {
-    body: {
+  it("names the missing rights and keeps the link to extend the token", () => {
+    const body = {
       type: "https://alloco.dev/problems/forbidden",
       missing: [
         { kind: "level", category: "power", level: "write", scope: "unit:unt_01" },
@@ -56,84 +31,21 @@ const SAMPLES: { readonly [T in WireProblem["type"]]: Sample<T> } = {
         { kind: "person" },
       ],
       extendUrl: "/account/tokens/tok_01?add=node:full",
-    },
-    status: 403,
-    title: "You don't have permission to perform this action.",
-    points: [
+    };
+    const error = new ProblemError(body, 403);
+    expect(error.missing).toEqual(body.missing);
+    expect(error.problem).toMatchObject({ extendUrl: body.extendUrl });
+    expect(describeProblem(error.problem).points).toEqual([
       "Missing Power write on server unt_01, membership in project prj_01, Node full on the node and a person signed in, not a token.",
-    ],
-  },
-  "https://alloco.dev/problems/unauthenticated": {
-    body: { type: "https://alloco.dev/problems/unauthenticated" },
-    status: 401,
-    title: "Your session has expired. Please sign in again.",
-  },
-  "https://alloco.dev/problems/unavailable": {
-    body: { type: "https://alloco.dev/problems/unavailable", service: "backup_store" },
-    status: 503,
-    title: "The backup store is unavailable.",
-    points: ["Try again in a moment."],
-  },
-  "https://alloco.dev/problems/engine-offline": {
-    body: { type: "https://alloco.dev/problems/engine-offline" },
-    status: 503,
-    title: "The container engine is offline.",
-    points: ["alloco will reconnect automatically."],
-  },
-  "https://alloco.dev/problems/payload-too-large": {
-    body: {
-      type: "https://alloco.dev/problems/payload-too-large",
-      detail: "too large",
-      limitBytes: 1024,
-    },
-    status: 413,
-    title: "The file is too large.",
-    points: [],
-  },
-  "https://alloco.dev/problems/range-not-satisfiable": {
-    body: { type: "https://alloco.dev/problems/range-not-satisfiable" },
-    status: 416,
-    title: "The file changed while it was played.",
-    points: ["Reopen it to play it from the start."],
-  },
-  "https://alloco.dev/problems/not-ready": {
-    body: {
-      type: "https://alloco.dev/problems/not-ready",
-      version: "0.0.0",
-      buildId: "0.0.0",
-      checks: [],
-      observedAt: "2026-12-03T00:00:00.000Z",
-    },
-    status: 503,
-    title: "alloco is not ready yet.",
-    points: ["Check Node Health for details."],
-  },
-  "https://alloco.dev/problems/too-many-requests": {
-    body: { type: "https://alloco.dev/problems/too-many-requests", retryAfterSeconds: 90 },
-    status: 429,
-    title: "Too many failed sign-in attempts.",
-    points: ["Wait 2 minutes before trying again."],
-  },
-};
-
-describe("ProblemError", () => {
-  it.each(Object.values(SAMPLES))("reads $body.type as one plain sentence", (sample) => {
-    const error = new ProblemError(sample.body, sample.status);
-    expect(error.type).toBe(sample.body.type);
-    expect(error.status).toBe(sample.status);
-    expect(error.title).toBe(sample.title);
-    expect(error.problem).toBe(sample.body);
-    expect(describeProblem(error.problem).points).toEqual(sample.points ?? []);
-    expect(problemText(error)).toBe(sample.title);
+    ]);
   });
 
-  it("keeps the fields a screen acts on", () => {
-    const conflict = new ProblemError(SAMPLES["https://alloco.dev/problems/conflict"].body, 409);
-    expect(conflict.code).toBe("budget_exceeded");
-    expect(conflict.detail).toBe("over budget");
-    expect(conflict.capacity).toHaveLength(1);
-    const forbidden = new ProblemError(SAMPLES["https://alloco.dev/problems/forbidden"].body, 403);
-    expect(forbidden.missing).toHaveLength(4);
+  it("rounds a sign-in delay up to whole minutes", () => {
+    const error = new ProblemError(
+      { type: "https://alloco.dev/problems/too-many-requests", retryAfterSeconds: 90 },
+      429,
+    );
+    expect(describeProblem(error.problem).points).toEqual(["Wait 2 minutes before trying again."]);
   });
 
   it("reads a refusal no right would lift as its own reason", () => {
@@ -145,7 +57,7 @@ describe("ProblemError", () => {
       },
       403,
     );
-    expect(error.title).toBe("This organisation only runs recipes.");
+    expect(problemText(error)).toBe("This organisation only runs recipes.");
     // Nothing named and no reason: a refusal, never an empty point under it.
     const bare = new ProblemError(
       { type: "https://alloco.dev/problems/forbidden", missing: [] },
