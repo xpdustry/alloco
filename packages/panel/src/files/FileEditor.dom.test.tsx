@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createQueryClient } from "../api/queryClient.ts";
-import { json } from "../test/dom.ts";
+import { json, setMobile } from "../test/dom.ts";
 import { FileEditor } from "./FileEditor.tsx";
 
 const PATH = "/data/server.properties";
@@ -67,7 +67,7 @@ const keepDraft = async (text: string) => {
   });
 };
 
-const render = async () => {
+const render = async (pin: { pinned: boolean; onToggle: () => void } | null = null) => {
   const onOpen = vi.fn();
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   const client = createQueryClient({ retryDelay: 0 });
@@ -76,7 +76,14 @@ const render = async () => {
   await act(async () =>
     root.render(
       <QueryClientProvider client={client}>
-        <FileEditor unit="unt_1" path={PATH} size={21} onClose={() => {}} onOpen={onOpen} />
+        <FileEditor
+          unit="unt_1"
+          path={PATH}
+          size={21}
+          pin={pin}
+          onClose={() => {}}
+          onOpen={onOpen}
+        />
       </QueryClientProvider>,
     ),
   );
@@ -106,7 +113,7 @@ describe("an open file", () => {
   it("offers its actions from one menu, unsaved or not", async () => {
     serve();
     const { unmount } = await render();
-    expect(await entries()).toEqual(["Find in file", "Wrap long lines", "Download", "Save as…"]);
+    expect(await entries()).toEqual(["Find in file", "Download", "Save as…"]);
     expect([...document.querySelectorAll("button")].map((each) => each.textContent)).not.toContain(
       "Discard",
     );
@@ -195,23 +202,54 @@ describe("an open file", () => {
     await unmount();
   });
 
-  it("wraps long lines in place and remembers it", async () => {
+  it("keeps long lines unwrapped by default, toggled in place from beside the menu", async () => {
     serve();
     await keepDraft("motd=Changed\n");
     const { unmount } = await render();
     const editor = document.querySelector(".cm-content");
     expect(editor?.classList.contains("cm-lineWrapping")).toBe(false);
-    const wrap = await entry("Wrap long lines");
-    expect(wrap.getAttribute("role")).toBe("menuitemcheckbox");
-    expect(wrap.getAttribute("aria-checked")).toBe("false");
+    const wrap = button("Wrap long lines");
+    expect(wrap.getAttribute("aria-pressed")).toBe("false");
+    // The toggle sits immediately before the file's menu.
+    expect(wrap.nextElementSibling).toBe(button("More file actions"));
     await press(wrap);
     expect(document.querySelector(".cm-content")).toBe(editor);
     expect(editor?.classList.contains("cm-lineWrapping")).toBe(true);
     expect(text()[0]).toBe("motd=Changed");
     expect(localStorage.getItem("alloco_files_wrap")).toBe("on");
-    expect((await entry("Wrap long lines")).getAttribute("aria-checked")).toBe("true");
-    await press(named("[role^=menuitem]", "Wrap long lines"));
+    expect(wrap.getAttribute("aria-pressed")).toBe("true");
+    await press(wrap);
     expect(localStorage.getItem("alloco_files_wrap")).toBe("off");
+    expect(editor?.classList.contains("cm-lineWrapping")).toBe(false);
     await unmount();
+  });
+
+  it("keeps wrapping long lines when this browser turned wrapping on", async () => {
+    serve();
+    localStorage.setItem("alloco_files_wrap", "on");
+    const { unmount } = await render();
+    expect(document.querySelector(".cm-content")?.classList.contains("cm-lineWrapping")).toBe(true);
+    expect(button("Wrap long lines").getAttribute("aria-pressed")).toBe("true");
+    await unmount();
+  });
+
+  it("pins beside the wrap toggle, or from the menu on a phone where the name needs the room", async () => {
+    serve();
+    const onToggle = vi.fn();
+    const desktop = await render({ pinned: false, onToggle });
+    expect(button("Pin file").nextElementSibling).toBe(button("Wrap long lines"));
+    expect(await entries()).not.toContain("Pin file");
+    await desktop.unmount();
+    document.body.innerHTML = "";
+
+    setMobile(true);
+    const phone = await render({ pinned: true, onToggle });
+    expect(() => button("Unpin file")).toThrow();
+    // The wrap toggle stays in sight on a phone.
+    expect(button("Wrap long lines").nextElementSibling).toBe(button("More file actions"));
+    expect((await entries())[0]).toBe("Unpin file");
+    await press(named("[role^=menuitem]", "Unpin file"));
+    expect(onToggle).toHaveBeenCalledOnce();
+    await phone.unmount();
   });
 });

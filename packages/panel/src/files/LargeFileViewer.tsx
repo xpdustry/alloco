@@ -41,7 +41,7 @@ import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { downloadAs, nameOf } from "./download.ts";
-import { FileMenu, type CodeView } from "./FileMenu.tsx";
+import { FileMenu, type CodeView, type Pin } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
 import { LargeFile, type WindowState } from "./largeFile.ts";
 import { DownloadState } from "./MediaPreview.tsx";
@@ -633,7 +633,7 @@ export function LargeFileViewer({
   /** The largest file the editor opens. */
   readonly limit: number;
   readonly code: CodeView;
-  readonly pin?: ReactNode;
+  readonly pin?: Pin | null | undefined;
   readonly entries: ReadonlyArray<MenuEntry>;
   readonly back?: ReactNode;
   readonly onClose: () => void;
@@ -653,12 +653,11 @@ export function LargeFileViewer({
   }, [state.phase, state.size]);
   const download = () => downloadAs(unit, path, nameOf(path));
   const replace = () => picker.current?.click();
-  const [find, wrap] = code.entries;
+  const [find, ...view] = code.entries;
   const menu: ReadonlyArray<MenuEntry> = [
     ...(state.phase === "text" && find !== undefined
-      ? [{ ...find, label: "Find in loaded text" }]
+      ? [{ ...find, label: "Find in loaded text" }, ...view]
       : []),
-    ...(state.phase === "text" && wrap !== undefined ? [wrap] : []),
     { key: "download", label: "Download", icon: "download", group: "file", onSelect: download },
     {
       key: "replace",
@@ -678,8 +677,7 @@ export function LargeFileViewer({
           <DataSize bytes={state.size} className="hidden md:@sm:inline" />
           <ReadOnlyBadge limit={limit} />
         </span>
-        {pin}
-        <FileMenu entries={menu} />
+        <FileMenu pin={pin} text={state.phase === "text" ? code : null} entries={menu} />
       </FileHeader>
       <input
         ref={picker}

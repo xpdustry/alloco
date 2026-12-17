@@ -481,7 +481,7 @@ export const AgentToken = Schema.Struct({
   grants: Schema.Array(TokenGrant),
   followsOwner: Schema.Boolean.annotate({
     description:
-      "If true, the token inherits its owner's current permissions until it expires. It has no separate grants. Actions that require a signed-in person remain unavailable.",
+      "If true, the token inherits its owner's current permissions until it expires or is revoked. It has no separate grants. Actions that require a signed-in person remain unavailable.",
   }),
   createdAt: Schema.DateTimeUtcFromString,
   lastUsedAt: Schema.NullOr(Schema.DateTimeUtcFromString),
@@ -729,11 +729,11 @@ export const TokenMint = Schema.Struct({
   grants: Schema.Array(TokenGrant),
   followsOwner: Schema.optionalKey(Schema.Boolean).annotate({
     description:
-      "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list and a future `expiresAt`. Actions that require a signed-in person remain unavailable.",
+      "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list. Actions that require a signed-in person remain unavailable.",
   }),
   expiresAt: Schema.NullOr(Schema.DateTimeUtcFromString).annotate({
     description:
-      "Required. Use a future date, or `null` for no expiry if the token has explicit grants.",
+      "Required. Use a future date, or `null` for a token that works until it is revoked.",
   }),
 })
   .check(

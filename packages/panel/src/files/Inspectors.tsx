@@ -13,44 +13,13 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
-import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
-import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { FileCode } from "./FileCode.tsx";
-import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
+import { FileMenu, useCodeView, type CodeView, type Pin } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
 import { PatchDialog, PatchEntries } from "./KeyPatches.tsx";
 import { EditFile, RemoveFile } from "./ManagedFiles.tsx";
-
-export function PinButton({
-  pinned,
-  onToggle,
-}: {
-  readonly pinned: boolean;
-  readonly onToggle: () => void;
-}) {
-  const label = pinned ? "Unpin file" : "Pin file";
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <Button
-            size="toolbar-icon"
-            variant="ghost"
-            aria-label={label}
-            aria-pressed={pinned}
-            className={pinned ? "text-foreground" : "text-muted-foreground"}
-            onClick={onToggle}
-          />
-        }
-      >
-        <Icon name={pinned ? "pinOff" : "pin"} />
-      </TooltipTrigger>
-      <TooltipContent>{label}. Saved in this browser.</TooltipContent>
-    </Tooltip>
-  );
-}
 
 type Inspecting = "edit" | "remove" | null;
 
@@ -171,7 +140,7 @@ export function ManagedInspector({
   readonly file: Schemas["ManagedFile"];
   readonly volume: Schemas["Volume"] | null | undefined;
   readonly write: Capability;
-  readonly pin: ReactNode;
+  readonly pin: Pin;
   readonly back: ReactNode;
   readonly onClose: () => void;
 }) {
@@ -201,8 +170,11 @@ export function ManagedInspector({
       className="@container flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <FileHeader path={file.target} back={back} onClose={onClose}>
-        {pin}
-        <FileMenu entries={[...(file.large ? [] : view.entries), ...remove]} />
+        <FileMenu
+          pin={pin}
+          text={file.large ? null : view}
+          entries={[...(file.large ? [] : view.entries), ...remove]}
+        />
         <GatedButton
           gate={write}
           size={mobile ? "toolbar-icon" : "toolbar"}

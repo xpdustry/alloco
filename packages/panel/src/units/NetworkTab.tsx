@@ -33,6 +33,7 @@ import { useNodeAddresses } from "./DnsRecordList.tsx";
 import { certificateState, endpointsForPort, portAccess, portsForDomain } from "./domains.ts";
 import { DomainsCard } from "./DomainsCard.tsx";
 import { NetworkHeader } from "./NetworkHeader.tsx";
+import { ADDRESS_COLUMN } from "./networkTable.ts";
 import { LIVE_PORT, PortEditDialog } from "./PortEditDialog.tsx";
 import { isActive } from "./UnitState.tsx";
 
@@ -474,7 +475,7 @@ function Ports({
             <SortedTable
               className="table-fixed text-xs @max-xl:block @max-xl:[&_tbody]:block @max-xl:[&_thead]:hidden"
               columns={[
-                { label: "Access", className: "w-2/5 @2xl:w-80 @4xl:w-1/3" },
+                { label: "Access", className: ADDRESS_COLUMN },
                 "Internal address",
                 { label: "Protocol", className: "w-28" },
                 { label: "Actions", hidden: true, className: "w-14" },

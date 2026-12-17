@@ -49,6 +49,7 @@ import {
   targetsOf,
 } from "./domains.ts";
 import { NetworkHeader } from "./NetworkHeader.tsx";
+import { ADDRESS_COLUMN } from "./networkTable.ts";
 import { routingDraftOf, routingProblem, routingUpdateOf } from "./routing.ts";
 
 type Unit = Schemas["Unit"];
@@ -594,7 +595,7 @@ export function DomainsCard({
             <Table
               className="table-fixed text-xs @max-4xl:block @max-4xl:[&>tbody]:block @max-4xl:[&>thead]:hidden"
               columns={[
-                { label: "Hostname", className: "w-1/4" },
+                { label: "Hostname", className: ADDRESS_COLUMN },
                 "Destination",
                 {
                   label: claimed.some((domain) => domain.kind === "direct")

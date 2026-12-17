@@ -46,6 +46,7 @@ const exerciseEditor = async (
   const editor = page.getByRole("textbox", { name: `Contents of ${FILE}` });
   const scroller = page.locator(".cm-scroller");
   const sideways = () => scroller.evaluate((el) => el.scrollWidth - el.clientWidth);
+  const phone = width < 768;
 
   await pick(page, "Find in file");
   const bar = page.getByRole("search", { name: "Find in text" });
@@ -59,30 +60,42 @@ const exerciseEditor = async (
   expect(box.x + box.width).toBeLessThanOrEqual(width);
   expect(await bar.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
   await checkCompactControls(page);
-  // The bar always sits above the editor so it never obscures the first lines or selected matches.
-  expect((await boxOf(scroller)).y).toBeGreaterThanOrEqual(box.y + box.height);
+  // The bar sits above the editor's first lines, or sticks above the text where the page scrolls
+  // it, and never covers the selected match.
+  const above = await boxOf(bar);
+  expect(above.y).toBeGreaterThanOrEqual(0);
+  if (!phone) expect((await boxOf(scroller)).y).toBeGreaterThanOrEqual(above.y + above.height);
+  expect((await boxOf(page.locator(".cm-searchMatch-selected"))).y).toBeGreaterThanOrEqual(
+    above.y + above.height,
+  );
   if (options.checkKeyboard) {
     await setSimulatedKeyboardHeight(page, 360);
     await waitUntilSettled(page);
     expect((await boxOf(scroller)).height).toBeGreaterThanOrEqual(80);
+    const sticky = await boxOf(bar);
+    const match = await boxOf(page.locator(".cm-searchMatch-selected"));
+    expect(match.y).toBeGreaterThanOrEqual(sticky.y + sticky.height);
+    expect(match.y + match.height).toBeLessThanOrEqual(360);
     await setSimulatedKeyboardHeight(page, null);
   }
   await bar.getByRole("button", { name: "Close", exact: true }).click();
   await expect(bar).toHaveCount(0);
 
-  expect(await sideways()).toBeGreaterThan(0);
-  await pick(page, "Wrap long lines");
+  // Long lines stay unwrapped until this browser turns wrapping on, from beside the file's menu
+  // even on a phone, where Pin moves into the menu to leave the name its room.
+  const wrap = page.getByRole("button", { name: "Wrap long lines" });
+  const wrapped = (on: boolean) => expect(wrap).toHaveAttribute("aria-pressed", String(on));
+  await wrapped(false);
+  await expect.poll(sideways).toBeGreaterThan(0);
+  await wrap.click();
+  await wrapped(true);
   await expect.poll(sideways).toBe(0);
   if (options.checkReload) {
     await page.reload();
     await expect(editor).toBeVisible();
+    await wrapped(true);
     await expect.poll(sideways).toBe(0);
   }
-  await page.getByRole("button", { name: "More file actions" }).click();
-  const wrap = page.getByRole("menuitemcheckbox", { name: "Wrap long lines" });
-  await expect(wrap).toHaveAttribute("aria-checked", "true");
-  await wrap.click();
-  await expect.poll(sideways).toBeGreaterThan(0);
 
   await editor.focus();
   await page.keyboard.press("ControlOrMeta+End");
@@ -135,9 +148,27 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
   await expect(page.getByRole("textbox", { name: `Contents of ${FILE}` })).toBeVisible();
   await waitUntilSettled(page);
 
+  // The explorer hides from its own header, and the file's header brings it back.
+  const finder = page.getByRole("textbox", { name: "Find a file in open folders" });
+  const hide = page.getByRole("button", { name: "Hide explorer" });
+  const reopen = page.getByRole("button", { name: "Show explorer" });
+  await expect(reopen).toHaveCount(0);
+  await hide.click();
+  await expect(finder).toBeHidden();
+  await expect(reopen).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(finder).toBeVisible();
+  await expect(hide).toBeFocused();
+  await expect(reopen).toHaveCount(0);
+
   await expect
     .poll(() => measurePath(page), { message: "930" })
     .toMatchObject({ directory: true, name: false, stacked: false });
+  // Unwrapped, the gutter must cover text scrolled underneath it.
+  await expect(page.getByRole("button", { name: "Wrap long lines" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
   await page.locator(".cm-scroller").evaluate((scroller) => scroller.scrollTo({ left: 300 }));
   const html = page.locator("html");
   await expect(html).not.toHaveAttribute("data-imprime");
@@ -186,5 +217,37 @@ test("stacks the file path, clears the keyboard for Find, wraps, and discards @p
   await expect
     .poll(() => measurePath(page), { message: "320" })
     .toMatchObject({ name: false, stacked: true });
+  // One pane at a time: the file's header leads back to the tree, which has nothing to hide.
+  await expect(page.getByRole("button", { name: "Hide explorer" })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pin file" })).toHaveCount(0);
+  await page.getByRole("button", { name: "More file actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Pin file" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await exerciseEditor(page, 320, { checkReload: false, checkKeyboard: true });
+});
+
+test("keeps Hide explorer reachable with all three filters in a narrow split view", async ({
+  page,
+  node,
+}) => {
+  await page.setViewportSize({ width: 680, height: 840 });
+  await page.route("**/managed-files", (route) =>
+    route.fulfill({ json: { files: [{ target: "/data/managed.yaml" }] } }),
+  );
+  await page.route("**/key-patches", (route) =>
+    route.fulfill({
+      json: {
+        patches: [{ target: "/data/patched.yaml", entries: [{ key: "port", value: "80" }] }],
+      },
+    }),
+  );
+  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
+  // Below 768 px the file's header leaves Pin in its menu.
+  await pick(page, "Pin file");
+  await expect(page.getByRole("button", { name: /^Show only /u })).toHaveCount(3);
+  await waitUntilSettled(page);
+  await page.getByRole("button", { name: "Hide explorer" }).click();
+  await expect(page.getByRole("button", { name: "Show explorer" })).toBeVisible();
 });

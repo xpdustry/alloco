@@ -50,8 +50,8 @@ function ValueCell({ row }: { readonly row: VariableRow }) {
     <CopyableValue
       className="max-md:min-h-9 max-md:text-muted-foreground"
       text={variable.value}
-      what={`${variable.key} value`}
       truncate
+      what={`${variable.key} value`}
     />
   );
 }
@@ -118,7 +118,14 @@ function RowActions({
           onSelect: () => onAct({ kind: "remove", variable, override }),
         },
       ];
-  return <Menu label={`Actions for ${variable.key}`} align="end" entries={entries} />;
+  return (
+    <Menu
+      className="max-md:size-10"
+      label={`Actions for ${variable.key}`}
+      align="end"
+      entries={entries}
+    />
+  );
 }
 
 const SORTS = {
@@ -154,11 +161,11 @@ export function VariableTable({
           key={`${row.owner.id}:${row.variable.key}`}
           className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:px-4 max-md:@max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
-          <Td className="@max-xl:col-span-2 @max-xl:min-w-0">
+          <Td className={cn("@max-xl:min-w-0", !showSource && "@max-xl:col-span-2")}>
             <div
               className={cn(
                 "flex min-w-0 items-center gap-2",
-                canEdit && "@max-xl:me-8 max-md:@max-xl:me-10",
+                canEdit && !showSource && "@max-xl:me-8 max-md:@max-xl:me-10",
               )}
             >
               <CopyableValue
@@ -170,21 +177,21 @@ export function VariableTable({
               {row.hidden === true ? <HiddenMark name={row.variable.key} /> : null}
             </div>
           </Td>
-          <Td
-            className={cn(
-              "@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:min-w-0",
-              !showSource && "@max-xl:col-span-2",
-            )}
-          >
+          <Td className="@max-xl:col-span-2 @max-xl:row-start-2 @max-xl:min-w-0 @xl:py-2">
             <ValueCell row={row} />
           </Td>
           {showSource ? (
-            <Td className="@max-xl:col-start-2 @max-xl:row-start-2">
+            <Td
+              className={cn(
+                "@max-xl:col-start-2 @max-xl:row-start-1",
+                canEdit && "@max-xl:me-8 max-md:@max-xl:me-10",
+              )}
+            >
               <Source source={row.source} />
             </Td>
           ) : null}
           {canEdit ? (
-            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2 max-md:@max-xl:top-1">
+            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2.5 max-md:@max-xl:top-1 max-md:@max-xl:right-4 md:@max-xl:pointer-coarse:right-1">
               <RowActions
                 row={row}
                 inherited={showSource && row.source === "Project"}

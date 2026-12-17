@@ -34,7 +34,7 @@ import { SaveAsDialog } from "./BrowserDialogs.tsx";
 import { DiscardDialog } from "./DiscardDialog.tsx";
 import { downloadAs, nameOf } from "./download.ts";
 import { FileCode } from "./FileCode.tsx";
-import { FileMenu, useCodeView, type CodeView } from "./FileMenu.tsx";
+import { FileMenu, useCodeView, type CodeView, type Pin } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
 import { LargeFileViewer } from "./LargeFileViewer.tsx";
 import { DownloadState, MediaPreview } from "./MediaPreview.tsx";
@@ -800,7 +800,7 @@ export function FileEditor({
   readonly unit: string;
   readonly path: string;
   readonly size: number;
-  readonly pin?: ReactNode;
+  readonly pin?: Pin | null;
   /** What the pane around the editor adds to the file's menu. */
   readonly entries?: ReadonlyArray<MenuEntry>;
   readonly back?: ReactNode;
@@ -846,8 +846,9 @@ export function FileEditor({
             <DataSize bytes={bytes} />
           </span>
         )}
-        {pin}
         <FileMenu
+          pin={pin}
+          text={kept === null ? null : code}
           entries={[
             ...fileEntries({
               text: kept === null ? null : code,

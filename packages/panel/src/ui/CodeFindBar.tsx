@@ -100,8 +100,9 @@ export function CodeFindBar({
       }}
       role="search"
       aria-label="Find in text"
-      // Always sits above the editor's first lines so it never hides a selected match.
-      className="order-first flex shrink-0 flex-col border-b bg-popover p-1.5 font-sans text-popover-foreground"
+      // Always sits above the editor's first lines so it never hides a selected match. Where the
+      // page scrolls a tall editor (phones), it sticks to the top and matches scroll in below it.
+      className="order-first flex shrink-0 flex-col border-b bg-popover p-1.5 font-sans text-popover-foreground max-md:sticky max-md:top-0 max-md:z-10"
     >
       <div className="flex flex-wrap items-center gap-1 max-md:gap-x-0">
         <div className="relative min-w-0 flex-1 @max-md:basis-full">

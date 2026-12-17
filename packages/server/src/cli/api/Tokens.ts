@@ -36,7 +36,7 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
     : `expires ${Render.when(created.token.expiresAt)}`,
   ...(created.token.followsOwner
     ? [
-        "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
+        `Anyone with this token can do nearly everything you can. ${created.token.expiresAt === null ? "Revocation" : "Expiry"} leaves invitations and permissions granted with it in place.`,
       ]
     : []),
   ...(created.token.followsOwner ||
@@ -148,7 +148,7 @@ const tokensMint = Command.make(
     ),
     asMe: Flag.Boolean("as-me").pipe(
       Flag.withDescription(
-        "Follow your current permissions until --expires-at. Actions requiring a signed-in person are excluded",
+        "Follow your current permissions until the token expires or is revoked. Actions requiring a signed-in person are excluded",
       ),
       Flag.withDefault(false),
     ),
@@ -161,7 +161,7 @@ const tokensMint = Command.make(
       Flag.optional,
     ),
     never: Flag.Boolean("never").pipe(
-      Flag.withDescription("Keep the token valid until revoked. Unavailable with --as-me"),
+      Flag.withDescription("Keep the token valid until revoked"),
       Flag.withDefault(false),
     ),
     store: Flag.Boolean("store").pipe(
@@ -172,11 +172,6 @@ const tokensMint = Command.make(
   ({ name, grants, asMe, expiresAt, never, store }) =>
     Effect.gen(function* () {
       if (asMe && grants.length > 0) return yield* usage("choose either --as-me or --grant");
-      if (asMe && Option.isNone(expiresAt)) {
-        return yield* usage(
-          "--as-me needs --expires-at (e.g. 30d). You cannot combine it with --never",
-        );
-      }
       if (!asMe && grants.length === 0) {
         return yield* usage("say what the token may do: --grant (repeatable), or --as-me");
       }

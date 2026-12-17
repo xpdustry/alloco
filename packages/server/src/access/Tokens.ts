@@ -198,14 +198,6 @@ const make = Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
         const expiresAt = input.expiresAt === null ? null : input.expiresAt.epochMilliseconds;
         const followsOwner = input.followsOwner === true;
-        if (followsOwner && expiresAt === null) {
-          return yield* Invalid.make({
-            code: "invalid_expiry",
-            detail:
-              "A token that follows your account needs an expiry date: it can do nearly everything you can until then.",
-            pointer: "/expiresAt",
-          });
-        }
         if (expiresAt !== null && expiresAt <= now) {
           return yield* Invalid.make({
             code: "invalid_expiry",

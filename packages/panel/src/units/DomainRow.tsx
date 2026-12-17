@@ -53,7 +53,7 @@ function PrimaryBadge() {
         className="relative z-10 shrink-0 gap-1"
         aria-description={PRIMARY_HINT}
       >
-        <Icon name="star" className="size-3" />
+        <Icon name="star" className="size-3 fill-current" />
         Primary
       </Badge>
     </Tooltip>
@@ -111,12 +111,9 @@ function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" |
       <div className="flex items-center gap-2">
         <CornerUpRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <Badge tone="outline">{domain.redirect.status}</Badge>
-        <CopyableValue
-          className="relative z-10"
-          what="Redirect URL"
-          text={domain.redirect.to}
-          truncate
-        />
+        <span className="relative z-10 min-w-0">
+          <CopyableValue what="Redirect URL" text={domain.redirect.to} truncate />
+        </span>
       </div>
     );
   }

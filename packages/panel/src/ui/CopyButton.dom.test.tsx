@@ -141,3 +141,37 @@ it("selects a copied value only when the clipboard is unavailable", async () => 
     await act(async () => root.unmount());
   }
 });
+
+it("wraps a value like prose without ending a line on a flag's dash", async () => {
+  const writeText = vi.fn(async (_text: string) => undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  const host = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(host);
+  const flags =
+    "-Xmx2g --add-opens=java.base/java.lang=ALL-UNNAMED -XX:+UseG1GC a - b\n" +
+    "-".repeat(90) +
+    "x";
+  try {
+    await act(async () =>
+      root.render(
+        <TooltipProvider>
+          <CopyableValue text={flags} what="JAVA_OPTS value" truncate />
+        </TooltipProvider>,
+      ),
+    );
+    const toggle = host.querySelector("button");
+    await act(async () => toggle?.click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    const text = document.getElementById(toggle?.getAttribute("aria-describedby") ?? "");
+    expect(text?.textContent).toBe(flags);
+    expect(
+      [...(text?.querySelectorAll(".inline-block") ?? [])].map((each) => each.textContent),
+    ).toEqual(["-Xmx2g", "--add-opens=java.base/java.lang=ALL-UNNAMED", "-XX:+UseG1GC"]);
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>('button[aria-label="Copy JAVA_OPTS value"]')?.click(),
+    );
+    expect(writeText).toHaveBeenCalledWith(flags);
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

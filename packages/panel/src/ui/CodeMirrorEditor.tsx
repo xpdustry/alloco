@@ -145,7 +145,9 @@ const queryOf = (find: Find) =>
   });
 
 const reveal = (from: number, to = from) =>
-  EditorView.scrollIntoView(EditorSelection.range(from, to), { yMargin: 64 });
+  EditorView.scrollIntoView(EditorSelection.range(from, to), {
+    yMargin: (window.visualViewport?.height ?? window.innerHeight) < 480 ? 4 : 64,
+  });
 
 /** The search a find bar opens on: the selected text, read as literal text, never a pattern. */
 const openedFind = (
@@ -202,6 +204,16 @@ const recounts = (update: ViewUpdate) =>
     update.selectionSet ||
     getSearchQuery(update.state) !== getSearchQuery(update.startState));
 
+/**
+ * Where the page scrolls the editor (phones), the find bar sticks to the top of the scroll area:
+ * reveal matches below it, not under it.
+ */
+const belowStuckBar = EditorView.scrollMargins.of((view) => {
+  const bar =
+    view.dom.parentElement?.parentElement?.querySelector<HTMLElement>(":scope > [role=search]");
+  return bar && getComputedStyle(bar).position === "sticky" ? { top: bar.offsetHeight } : null;
+});
+
 const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
   numberedLines,
   highlightSpecialChars(),
@@ -234,6 +246,7 @@ const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
     },
   }),
   codeTheme,
+  belowStuckBar,
   EditorView.updateListener.of(hooks.updated),
 ];
 
@@ -386,11 +399,10 @@ export function CodeMirrorEditor(props: Props) {
     if (open && recounts(update)) recount(find);
   });
 
-  const hooks = useEffectEvent((): Hooks => ({ command, updated }));
   /** Mounts the view; an owner paging a larger file through it takes it until it is destroyed. */
   const mount = useEffectEvent((parent: HTMLDivElement) => {
     adoptEditorStyles();
-    const editor = new EditorView({ parent, state: stateOf(props, hooks(), parent) });
+    const editor = new EditorView({ parent, state: stateOf(props, { command, updated }, parent) });
     view.current = editor;
     onWindow(windowOf(editor));
     return () => {
@@ -407,6 +419,27 @@ export function CodeMirrorEditor(props: Props) {
     if (parent === null) return;
     return mount(parent);
   }, []);
+
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the current match in view when the phone keyboard resizes the viewport.
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!open || !viewport) return;
+    let frame = 0;
+    const resize = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const editor = view.current;
+        const range = editor?.state.selection.main;
+        if (editor && range && !range.empty)
+          editor.dispatch({ effects: reveal(range.from, range.to) });
+      });
+    };
+    viewport.addEventListener("resize", resize);
+    return () => {
+      cancelAnimationFrame(frame);
+      viewport.removeEventListener("resize", resize);
+    };
+  }, [open]);
 
   const grammar = languageOf(filename);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- switch the grammar of a renamed draft without resetting its undo history. Ignore late loads for old names.
@@ -431,7 +464,7 @@ export function CodeMirrorEditor(props: Props) {
   const reload = useEffectEvent((editor: EditorView) => {
     emitted.current = [];
     anchor.current = 0;
-    editor.setState(stateOf(props, hooks(), editor.dom));
+    editor.setState(stateOf(props, { command, updated }, editor.dom));
     editor.scrollDOM.scrollTo({ top: 0, left: 0 });
     if (!open) return;
     openSearchPanel(editor);

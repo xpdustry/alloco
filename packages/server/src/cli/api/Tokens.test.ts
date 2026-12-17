@@ -277,48 +277,63 @@ describe("cli/api token grants", () => {
     }),
   );
 
-  it.effect("mints a token --as-me with a date, and says what it is wherever it is listed", () =>
-    Effect.gen(function* () {
-      const now = yield* DateTime.now;
-      const expiresAt = DateTime.formatIso(DateTime.add(now, { days: 7 }));
-      const token = { ...tokenWire([]), followsOwner: true, expiresAt };
-      const fake = node(({ method }) =>
-        method === "POST"
-          ? { status: 201, json: { token, secret: "example" } }
-          : { status: 200, json: { cursor: CURSOR, tokens: [token] } },
-      );
-      const asMe = ["token", "mint", "--name", "agent", "--as-me"];
-      for (const [flags, said] of [
-        [[], "needs --expires-at"],
-        [["--never"], "cannot combine it with --never"],
-        [["--expires-at", "7d", "--grant", "node:read"], "either --as-me or --grant"],
-      ] as const) {
-        const refused = yield* alloco([...asMe, ...flags], fake);
-        assert.strictEqual(refused.code, EXIT.invalid, said);
-        assert.include(refused.err.join("\n"), said);
-      }
-      const none = yield* alloco(["token", "mint", "--name", "agent", "--never"], fake);
-      assert.strictEqual(none.code, EXIT.invalid);
-      assert.include(none.err.join("\n"), "--grant (repeatable), or --as-me");
-      assert.lengthOf(fake.sent, 0);
+  it.effect(
+    "mints a token --as-me with a date or --never, and says what it is wherever it is listed",
+    () =>
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const expiresAt = DateTime.formatIso(DateTime.add(now, { days: 7 }));
+        const token = { ...tokenWire([]), followsOwner: true, expiresAt };
+        const fake = node(({ method }) =>
+          method === "POST"
+            ? { status: 201, json: { token, secret: "example" } }
+            : { status: 200, json: { cursor: CURSOR, tokens: [token] } },
+        );
+        const asMe = ["token", "mint", "--name", "agent", "--as-me"];
+        for (const [flags, said] of [
+          [[], "say when the token stops working"],
+          [["--expires-at", "7d", "--grant", "node:read"], "either --as-me or --grant"],
+        ] as const) {
+          const refused = yield* alloco([...asMe, ...flags], fake);
+          assert.strictEqual(refused.code, EXIT.invalid, said);
+          assert.include(refused.err.join("\n"), said);
+        }
+        const none = yield* alloco(["token", "mint", "--name", "agent", "--never"], fake);
+        assert.strictEqual(none.code, EXIT.invalid);
+        assert.include(none.err.join("\n"), "--grant (repeatable), or --as-me");
+        assert.lengthOf(fake.sent, 0);
 
-      const minted = yield* alloco([...asMe, "--expires-at", "7d"], fake);
-      assert.strictEqual(minted.code, EXIT.ok);
-      assert.deepStrictEqual(fake.sent[0]?.body, {
-        name: "agent",
-        grants: [],
-        expiresAt,
-        followsOwner: true,
-      });
-      assert.deepStrictEqual(minted.out.slice(0, 3), [
-        `minted ${TOKEN} (agent): same as your account`,
-        `expires ${minted.out[1]?.slice("expires ".length) ?? ""}`,
-        "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
-      ]);
-      assert.notInclude(minted.out.join("\n"), "node:read");
-      const listed = yield* alloco(["token", "list"], fake);
-      assert.include(listed.out[1] ?? "", "same as your account");
-    }),
+        const minted = yield* alloco([...asMe, "--expires-at", "7d"], fake);
+        assert.strictEqual(minted.code, EXIT.ok);
+        assert.deepStrictEqual(fake.sent[0]?.body, {
+          name: "agent",
+          grants: [],
+          expiresAt,
+          followsOwner: true,
+        });
+        assert.deepStrictEqual(minted.out.slice(0, 3), [
+          `minted ${TOKEN} (agent): same as your account`,
+          `expires ${minted.out[1]?.slice("expires ".length) ?? ""}`,
+          "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
+        ]);
+        assert.notInclude(minted.out.join("\n"), "node:read");
+        const permanent = node(() => ({
+          status: 201,
+          json: { token: { ...token, expiresAt: null }, secret: "example" },
+        }));
+        const forever = yield* alloco([...asMe, "--never"], permanent);
+        assert.strictEqual(forever.code, EXIT.ok);
+        assert.include(forever.out[1] ?? "", "Never expires");
+        assert.include(forever.out[2] ?? "", "Revocation leaves invitations");
+        assert.deepStrictEqual(permanent.sent[0]?.body, {
+          name: "agent",
+          grants: [],
+          expiresAt: null,
+          followsOwner: true,
+        });
+        const listed = yield* alloco(["token", "list"], fake);
+        assert.include(listed.out[1] ?? "", "same as your account");
+      }),
   );
 
   it.effect("names a grant it cannot read, and sends nothing", () =>

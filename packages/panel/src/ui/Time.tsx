@@ -1,6 +1,7 @@
 import { useSyncExternalStore } from "react";
 
 import { cn } from "./cn.ts";
+import { Popover, PopoverContent, PopoverTrigger } from "./shadcn/popover.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const TICK_MS = 15_000;
@@ -144,14 +145,35 @@ export function Duration({
   );
 }
 
-export function Time({ at, className }: { readonly at: string; readonly className?: string }) {
+export function Time({
+  at,
+  exact = false,
+  className,
+}: {
+  readonly at: string;
+  /** Also show the instant as written, to the millisecond, below the date. */
+  readonly exact?: boolean;
+  readonly className?: string;
+}) {
   const reference = useNow();
+  const date = formatAbsolute(at);
+  const relative = formatRelative(at, reference);
+  const time = (
+    <time dateTime={at} className={cn(HOVERABLE, className)}>
+      {relative}
+    </time>
+  );
+  if (!exact) return <Tooltip content={date}>{time}</Tooltip>;
   return (
-    <Tooltip content={formatAbsolute(at)}>
-      <time dateTime={at} className={cn(HOVERABLE, className)}>
-        {formatRelative(at, reference)}
-      </time>
-    </Tooltip>
+    <Popover>
+      <PopoverTrigger openOnHover aria-label={`Show exact time: ${relative}`}>
+        {time}
+      </PopoverTrigger>
+      <PopoverContent side="top" className="w-auto gap-1 px-3 py-2 text-xs" aria-label="Exact time">
+        {date}
+        {date !== at ? <span className="font-mono text-2xs opacity-80">{at}</span> : null}
+      </PopoverContent>
+    </Popover>
   );
 }
 

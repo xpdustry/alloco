@@ -225,16 +225,17 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
   );
 
   it.effect(
-    "refuses a token that follows its owner without an expiry, or with grants, at mint and by an edit",
+    "mints a token that follows its owner and never expires, and refuses one with grants, at mint and by an edit",
     withAdmin(function* ({ send, cookie }, { org }) {
-      const never = yield* send.post("/v1/me/tokens", cookie, {
-        expiresAt: null,
-        name: "forever",
-        grants: [],
-        followsOwner: true,
-      });
-      assert.strictEqual(never.status, 422);
-      assert.deepInclude(never.json, { code: "invalid_expiry", pointer: "/expiresAt" });
+      yield* answers(
+        send.post("/v1/me/tokens", cookie, {
+          expiresAt: null,
+          name: "forever",
+          grants: [],
+          followsOwner: true,
+        }),
+        201,
+      );
       yield* answers(
         send.post("/v1/me/tokens", cookie, {
           expiresAt: LATER,
@@ -265,6 +266,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         [
           ["agent", false, true],
           ["desk", true, false],
+          ["forever", true, true],
         ],
       );
     }),

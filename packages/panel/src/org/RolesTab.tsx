@@ -219,13 +219,9 @@ function RoleRow({
         }),
   );
   return (
-    <Disclosure.Root
-      render={<li />}
-      open={open}
-      onOpenChange={setOpen}
-      className="col-span-full grid grid-cols-subgrid"
-    >
-      <div className="relative col-span-full grid grid-cols-subgrid items-center px-4 py-2.5">
+    <Disclosure.Root render={<li />} open={open} onOpenChange={setOpen}>
+      {/* Every row lays out the same columns, so holders line up whatever actions a role has. */}
+      <div className="relative grid grid-cols-label-value items-center gap-x-3 px-4 py-2.5 @xl:grid-cols-roles">
         <Disclosure.Trigger
           aria-label={`Permissions for ${role.name}`}
           className="group flex min-h-11 min-w-0 items-center gap-3 rounded-sm text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
@@ -242,7 +238,7 @@ function RoleRow({
           <CardActions home={home} role={role} onAsk={onAsk} />
         </div>
       </div>
-      <Disclosure.Panel className="col-span-full min-w-0">
+      <Disclosure.Panel className="min-w-0">
         <div className="border-t border-border/60 px-4 py-2 @xl:pl-16">
           {role.holders > 0 && (
             <div className="mb-1 flex flex-wrap items-center gap-3 text-xs @xl:hidden">
@@ -461,7 +457,7 @@ function RoleRows({
     return <p className="p-4 text-sm text-muted-foreground">No roles match your search.</p>;
   }
   return (
-    <ul className="grid grid-cols-label-value gap-x-3 divide-y divide-border/60 @xl:grid-cols-roles">
+    <ul className="divide-y divide-border/60">
       {shownRoles.map((role) => (
         <RoleRow
           key={role.id}

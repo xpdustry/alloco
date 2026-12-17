@@ -6,6 +6,7 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { countsOf, FILTERS, type Filter, type Notable } from "./notable.ts";
+import { HideExplorer } from "./TreeToggle.tsx";
 
 const FILTER_LOOKS: Readonly<
   Record<Exclude<Filter, "all">, { readonly icon: ReactNode; readonly label: string }>
@@ -26,7 +27,7 @@ export function Filters({
 }) {
   const counts = countsOf(notables);
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-0.5">
+    <span className="ml-auto flex flex-wrap items-center gap-0.5">
       {FILTERS.filter((each) => counts[each] > 0 || filter === each).map((each) => (
         <Tooltip key={each}>
           <TooltipTrigger
@@ -61,6 +62,7 @@ export function TreeHead({
   onNeedle,
   onDotted,
   onFold,
+  onHide,
   onReturn,
 }: {
   readonly needle: string;
@@ -70,6 +72,7 @@ export function TreeHead({
   readonly onNeedle: (needle: string) => void;
   readonly onDotted: (dotted: boolean) => void;
   readonly onFold: () => void;
+  readonly onHide: () => void;
   readonly onReturn: () => void;
 }) {
   return (
@@ -93,40 +96,43 @@ export function TreeHead({
         />
         {actions}
       </HeaderBar>
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b pr-2 pl-3 text-xs text-muted-foreground max-md:h-11 max-md:pr-1 max-md:pl-4 max-md:[&>button]:size-10">
-        <span className="truncate font-medium">Explorer</span>
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-end gap-x-1 border-b pr-2 pl-3 text-xs text-muted-foreground max-md:min-h-11 max-md:pr-1 max-md:pl-4">
+        <span className="font-medium">Explorer</span>
         {filters}
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant={dotted ? "secondary" : "ghost"}
-                size="icon-sm"
-                aria-label="Show hidden files"
-                aria-pressed={dotted}
-                onClick={() => onDotted(!dotted)}
-              />
-            }
-          >
-            {dotted ? <Eye /> : <EyeOff />}
-          </TooltipTrigger>
-          <TooltipContent>{dotted ? "Hide hidden files" : "Show hidden files"}</TooltipContent>
-        </Tooltip>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="Collapse all folders"
-                onClick={onFold}
-              />
-            }
-          >
-            <ListChevronsDownUp />
-          </TooltipTrigger>
-          <TooltipContent>Collapse all folders</TooltipContent>
-        </Tooltip>
+        <div className="flex items-center gap-1 max-md:[&>button]:size-10">
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant={dotted ? "secondary" : "ghost"}
+                  size="icon-sm"
+                  aria-label="Show hidden files"
+                  aria-pressed={dotted}
+                  onClick={() => onDotted(!dotted)}
+                />
+              }
+            >
+              {dotted ? <Eye /> : <EyeOff />}
+            </TooltipTrigger>
+            <TooltipContent>{dotted ? "Hide hidden files" : "Show hidden files"}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <Button
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="Collapse all folders"
+                  onClick={onFold}
+                />
+              }
+            >
+              <ListChevronsDownUp />
+            </TooltipTrigger>
+            <TooltipContent>Collapse all folders</TooltipContent>
+          </Tooltip>
+          <HideExplorer onHide={onHide} />
+        </div>
       </div>
     </>
   );

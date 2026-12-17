@@ -873,4 +873,39 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         });
       }),
   );
+
+  it.effect("keeps which tokens follow their owner, and lets one of them never expire", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* builtThrough(directory, 20);
+      const ada = "per_00000000000000000000000001";
+      const token = (id: number, expiresAt: string, follows: number) =>
+        `INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at,
+             follows_owner)
+           VALUES ('tok_0000000000000000000000000${id}', '${ada}', 't${id}', 'h${id}', 1,
+             ${expiresAt}, ${follows})`;
+      withFile(file, (db) => {
+        for (const statement of SEED) db.exec(statement);
+        db.exec(token(1, "9", 1));
+        db.exec(token(2, "NULL", 0));
+        assert.throws(() => db.exec(token(3, "NULL", 1)), /CHECK/u);
+      });
+
+      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+
+      withFile(file, (db) => {
+        db.exec(token(3, "NULL", 1));
+        assert.throws(() => db.exec(token(4, "9", 2)), /CHECK/u, "following is yes or no");
+      });
+      assert.deepStrictEqual(
+        rowsOf(file, "SELECT name, expires_at, follows_owner FROM token ORDER BY id"),
+        [
+          { name: "t1", expires_at: 9, follows_owner: 1 },
+          { name: "t2", expires_at: null, follows_owner: 0 },
+          { name: "t3", expires_at: null, follows_owner: 1 },
+        ],
+      );
+    }),
+  );
 });

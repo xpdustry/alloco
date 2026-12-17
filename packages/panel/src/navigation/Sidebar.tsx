@@ -514,8 +514,6 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
     navigate(to);
   };
   const name = me.person.username;
-  const node = holdsOnNode(me, "node", "read");
-  const people = holdsOnNode(me, "access", "read");
   return (
     <SidebarDropdown
       position="bottom"
@@ -537,12 +535,6 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
         <KeyRound />
         Account & tokens
       </DropdownMenuItem>
-      {node || people ? (
-        <DropdownMenuItem onClick={() => go(node ? paths.node() : paths.node("people"))}>
-          <Server />
-          Node
-        </DropdownMenuItem>
-      ) : null}
       <DropdownMenuSeparator />
       <DropdownMenuItem
         closeOnClick={false}
@@ -567,6 +559,22 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
     <SidebarContent ref={list.watch} onScroll={list.onScroll} className={list.fade}>
       <div className="flex min-h-full flex-col">{children}</div>
     </SidebarContent>
+  );
+}
+
+/** The node's own pages, beside the account: its health, or its people for who reads only those. */
+function NodeLink({ me, route }: { readonly me: Schemas["Me"]; readonly route: Route }) {
+  const health = holdsOnNode(me, "node", "read");
+  if (!health && !holdsOnNode(me, "access", "read")) return null;
+  return (
+    <SidebarMenu>
+      <NavItem
+        to={health ? paths.node() : paths.node("people")}
+        icon={Server}
+        label="Node"
+        active={route.page === "node"}
+      />
+    </SidebarMenu>
   );
 }
 
@@ -666,6 +674,7 @@ export function Sidebar({
       </NavScroll>
       <SidebarFooter>
         {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}
+        <NodeLink me={me} route={route} />
         <AccountMenu me={me} />
       </SidebarFooter>
     </Frame>

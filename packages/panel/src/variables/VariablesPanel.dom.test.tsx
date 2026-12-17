@@ -189,3 +189,34 @@ it("marks the variables its recipe's fixed values hide, and warns as one is adde
     await act(async () => root.unmount());
   }
 });
+
+it("unfolds a clipped value on press and copies independently in either state", async () => {
+  const width = vi.spyOn(HTMLElement.prototype, "scrollWidth", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return (this.textContent ?? "").length > 100 ? 300 : 0;
+  });
+  const { host, root, value, writeText } = await mount();
+  try {
+    const button = (label: string) =>
+      host.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(button("Expand REGION value")).toBeNull();
+    expect(button("Copy REGION value")?.textContent).toBeTruthy();
+    const toggle = button("Expand WEB_URL value");
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => toggle?.click());
+    expect(button("Collapse WEB_URL value")).toBe(toggle);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    expect(writeText).not.toHaveBeenCalled();
+    await act(async () => button("Copy WEB_URL value")?.click());
+    expect(writeText).toHaveBeenCalledWith(value);
+    expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => toggle?.click());
+    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => button("Copy WEB_URL value")?.click());
+    expect(writeText).toHaveBeenCalledTimes(2);
+  } finally {
+    width.mockRestore();
+    await act(async () => root.unmount());
+  }
+});

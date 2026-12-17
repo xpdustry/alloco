@@ -265,7 +265,8 @@ describe("a file too large to edit", () => {
     await press(named("button", "More file actions"));
     expect(
       [...document.querySelectorAll("[role^=menuitem]")].map((each) => each.textContent),
-    ).toEqual(["Find in loaded text", "Wrap long lines", "Download", "Replace with upload…"]);
+    ).toEqual(["Find in loaded text", "Download", "Replace with upload…"]);
+    expect(named("button", "Wrap long lines").getAttribute("aria-pressed")).toBe("false");
     await unmount();
   });
 

@@ -110,39 +110,26 @@ function Pairs({
   ));
 }
 
-function Fields({
-  pairs,
-  muted = false,
-}: {
-  readonly pairs: ReadonlyArray<readonly [string, string]>;
-  readonly muted?: boolean;
-}) {
+function Fields({ pairs }: { readonly pairs: ReadonlyArray<readonly [string, string]> }) {
   return pairs.map(([key, value]) => (
     <div key={key} className="flex flex-col wrap-anywhere sm:flex-row sm:gap-4">
       <dt className="shrink-0 text-muted-foreground sm:w-32 sm:truncate">{key}</dt>
-      <dd
-        className={cn(
-          "min-w-0 wrap-anywhere",
-          muted ? "text-muted-foreground" : "text-foreground/85",
-        )}
-      >
-        {value}
-      </dd>
+      <dd className="min-w-0 wrap-anywhere text-foreground/85">{value}</dd>
     </div>
   ));
 }
 
 /**
- * Every field once: the annotations that say something, the names of those left unset, the
- * context only the raw line carries, the whole cause, and a copy of the raw line itself.
+ * Every field once: the annotations that say something, the context only the raw line carries, the
+ * whole cause, and a copy of the raw line itself. Annotations left unset are only in the copy.
  */
 function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean }) {
-  const { set, unset } = splitAnnotations(entry);
+  const { set } = splitAnnotations(entry);
   const context = contextOf(entry.raw);
   return (
     <div className="grid grid-cols-1 gap-2.5 border-t border-border/60 py-2 pr-2 pl-3 sm:pr-3 sm:pl-19">
-      <div className="flex min-h-6 items-center gap-2">
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">
+      <div className="flex min-h-6 items-center gap-1">
+        <p className="min-w-0 text-xs text-muted-foreground">
           {entry.level === null ? null : (
             <span className="mr-2 font-mono font-medium text-foreground">{entry.level}</span>
           )}
@@ -150,17 +137,15 @@ function Detail({ entry, wrap }: { readonly entry: Entry; readonly wrap: boolean
             "Logged without a time"
           ) : (
             <>
-              Logged <Time at={entry.timestamp} />,{" "}
-              <span className="font-mono text-2xs wrap-anywhere">{entry.timestamp}</span>
+              Logged <Time at={entry.timestamp} exact />
             </>
           )}
         </p>
         <CopyButton text={entry.raw} what="Log line as JSON" />
       </div>
-      {set.length + unset.length === 0 ? null : (
+      {set.length === 0 ? null : (
         <dl className="grid grid-cols-1 gap-y-1 font-mono text-xs">
           <Fields pairs={set} />
-          {unset.length === 0 ? null : <Fields pairs={[["Unset", unset.join(", ")]]} muted />}
         </dl>
       )}
       {context.length === 0 ? null : (

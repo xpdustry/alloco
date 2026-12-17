@@ -34692,7 +34692,7 @@
           },
           "followsOwner": {
             "type": "boolean",
-            "description": "If true, the token inherits its owner's current permissions until it expires. It has no separate grants. Actions that require a signed-in person remain unavailable."
+            "description": "If true, the token inherits its owner's current permissions until it expires or is revoked. It has no separate grants. Actions that require a signed-in person remain unavailable."
           },
           "createdAt": {
             "type": "string"
@@ -34787,7 +34787,7 @@
           },
           "followsOwner": {
             "type": "boolean",
-            "description": "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list and a future `expiresAt`. Actions that require a signed-in person remain unavailable."
+            "description": "Set at creation only. If true, the token inherits its owner's permissions on each request. Send an empty `grants` list. Actions that require a signed-in person remain unavailable."
           },
           "expiresAt": {
             "anyOf": [
@@ -34798,7 +34798,7 @@
                 "type": "null"
               }
             ],
-            "description": "Required. Use a future date, or `null` for no expiry if the token has explicit grants."
+            "description": "Required. Use a future date, or `null` for a token that works until it is revoked."
           }
         },
         "required": [
@@ -35842,7 +35842,7 @@
                 "type": "null"
               }
             ],
-            "description": "Required. Use a future date, or `null` for no expiry if the token has explicit grants."
+            "description": "Required. Use a future date, or `null` for a token that works until it is revoked."
           }
         },
         "required": [
