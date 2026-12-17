@@ -1,4 +1,4 @@
-import { CaseSensitive, ChevronDown, ChevronRight, ChevronUp, Regex, X } from "lucide-react";
+import { ArrowDown, ArrowUp, CaseSensitive, ChevronRight, Regex, X } from "lucide-react";
 import type { KeyboardEvent, ReactElement, ReactNode } from "react";
 
 import { Button } from "./Button.tsx";
@@ -86,11 +86,18 @@ export function CodeFindBar({
   const replacing = find.replacing && !readOnly;
   const keyDown = (field: "find" | "replace") => (event: KeyboardEvent<HTMLInputElement>) => {
     const action = findKeyAction(event, field);
-    if (action === null) return;
+    if (action === null || (readOnly && action === "toggleReplace")) return;
     event.preventDefault();
     event.stopPropagation();
     if (action === "select") event.currentTarget.select();
     else onAction(action);
+  };
+  // The fields handle their own keys. From a button, Ctrl+R must not reload the page either.
+  const barKeyDown = (event: KeyboardEvent) => {
+    if (readOnly || findKeyAction(event, "find") !== "toggleReplace") return;
+    event.preventDefault();
+    event.stopPropagation();
+    onAction("toggleReplace");
   };
   return (
     <Disclosure.Root
@@ -98,6 +105,7 @@ export function CodeFindBar({
       onOpenChange={(next) => {
         if (next !== replacing) onAction("toggleReplace");
       }}
+      onKeyDown={barKeyDown}
       role="search"
       aria-label="Find in text"
       // Always sits above the editor's first lines so it never hides a selected match. Where the
@@ -135,7 +143,7 @@ export function CodeFindBar({
           {readOnly ? null : (
             <BarButton
               label={replacing ? "Hide replace" : "Show replace"}
-              hint="Ctrl+H"
+              hint="Ctrl+R"
               render={<Disclosure.Trigger />}
             >
               <ChevronRight
@@ -165,10 +173,10 @@ export function CodeFindBar({
             className="@max-md:ml-auto"
             onClick={() => onAction("previous")}
           >
-            <ChevronUp />
+            <ArrowUp />
           </BarButton>
           <BarButton label="Next match" hint="Enter" onClick={() => onAction("next")}>
-            <ChevronDown />
+            <ArrowDown />
           </BarButton>
           <BarButton label="Close" hint="Esc" onClick={() => onAction("close")}>
             <X />

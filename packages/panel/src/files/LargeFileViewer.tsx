@@ -4,7 +4,7 @@
  */
 import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
-import { CaseSensitive, ChevronDown, ChevronUp, ChevronsDown, ChevronsUp } from "lucide-react";
+import { ArrowDown, ArrowUp, CaseSensitive, ChevronsDown, ChevronsUp } from "lucide-react";
 import {
   useEffect,
   useEffectEvent,
@@ -287,7 +287,7 @@ function SearchBar({
               disabled={matches.length === 0}
               onClick={() => step(-1)}
             >
-              <ChevronUp aria-hidden className="size-4" />
+              <ArrowUp aria-hidden className="size-4" />
             </Button>
             <Button
               variant="ghost"
@@ -296,7 +296,7 @@ function SearchBar({
               disabled={matches.length === 0}
               onClick={() => step(1)}
             >
-              <ChevronDown aria-hidden className="size-4" />
+              <ArrowDown aria-hidden className="size-4" />
             </Button>
             <Disclosure.Trigger
               disabled={matches.length === 0}

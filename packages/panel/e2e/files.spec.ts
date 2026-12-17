@@ -206,6 +206,24 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
   await expect(html).toHaveAttribute("data-imprime", "lagune");
 });
 
+test("opens replace with Ctrl+R instead of reloading the page", async ({ page, node }) => {
+  await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
+  const editor = page.getByRole("textbox", { name: `Contents of ${FILE}` });
+  await editor.click();
+  await page.evaluate(() => document.documentElement.setAttribute("data-same-page", ""));
+  await page.keyboard.press("Control+r");
+  const bar = page.getByRole("search", { name: "Find in text" });
+  const replace = bar.getByRole("textbox", { name: "Replace" });
+  await expect(replace).toBeVisible();
+  await bar.getByRole("textbox", { name: "Find" }).fill("survival");
+  await replace.fill("creative");
+  await bar.getByRole("button", { name: "All", exact: true }).click();
+  await expect(editor).toContainText("server-name: creative");
+  await page.keyboard.press("Control+r");
+  await expect(replace).toBeHidden();
+  await expect(page.locator("html")).toHaveAttribute("data-same-page", "");
+});
+
 test("stacks the file path, clears the keyboard for Find, wraps, and discards @phone", async ({
   page,
   node,
