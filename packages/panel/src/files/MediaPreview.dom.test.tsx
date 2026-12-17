@@ -186,7 +186,7 @@ describe("a media file", () => {
     expect(document.querySelector("img")).toBeNull();
     expect(read).toEqual(["content"]);
     expect(document.querySelector(".cm-line")?.textContent).toContain("<svg");
-    expect(named("button", "Wrap long lines").getAttribute("aria-pressed")).toBe("true");
+    expect(named("button", "Wrap long lines").getAttribute("aria-pressed")).toBe("false");
     expect(await entries()).toEqual(["Find in file", "Download", "Save as…", "Show preview"]);
     await press(named("[role^=menuitem]", "Show preview"));
     expect(document.querySelector("img")).not.toBeNull();

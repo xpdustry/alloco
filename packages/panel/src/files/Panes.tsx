@@ -7,9 +7,9 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { Browser } from "./Browser.tsx";
 import { FileEditor } from "./FileEditor.tsx";
-import { FileMenu } from "./FileMenu.tsx";
+import { FileMenu, type Pin } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
-import { KeysAside, ManagedInspector, PinButton } from "./Inspectors.tsx";
+import { KeysAside, ManagedInspector } from "./Inspectors.tsx";
 import { managedEntries, OffVolume } from "./Manage.tsx";
 import type { Notable } from "./notable.ts";
 import { rootOf, untouched, type ManagePrompt, type SelectedEntry } from "./workspace.ts";
@@ -24,7 +24,7 @@ function Unreadable({
 }: {
   readonly path: string;
   readonly managed: boolean;
-  readonly pin: ReactNode;
+  readonly pin: Pin;
   readonly entries: ReadonlyArray<MenuEntry>;
   readonly back: ReactNode;
   readonly onClose: () => void;
@@ -32,8 +32,7 @@ function Unreadable({
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-col">
       <FileHeader path={path} back={back} onClose={onClose}>
-        {pin}
-        <FileMenu entries={entries} />
+        <FileMenu pin={pin} entries={entries} />
       </FileHeader>
       {managed ? (
         <EmptyState icon="lock" title="Managed by alloco">
@@ -65,7 +64,7 @@ function EditorWithKeys({
   readonly browsable: boolean;
   readonly patch: Schemas["KeyPatch"] | null;
   readonly config: Capability;
-  readonly pin: ReactNode;
+  readonly pin: Pin;
   readonly entries: ReadonlyArray<MenuEntry>;
   readonly back: ReactNode;
   readonly onClose: () => void;
@@ -199,7 +198,7 @@ export function FilePane({
   readonly onOpen: (path: string, size: number) => void;
 }) {
   const managed = notable?.managed ?? null;
-  const pin = <PinButton pinned={notable?.pinned === true} onToggle={onPin} />;
+  const pin: Pin = { pinned: notable?.pinned === true, onToggle: onPin };
   return managed === null ? (
     <EditorWithKeys
       unit={unit}

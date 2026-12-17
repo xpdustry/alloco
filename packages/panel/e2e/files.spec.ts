@@ -81,34 +81,20 @@ const exerciseEditor = async (
   await bar.getByRole("button", { name: "Close", exact: true }).click();
   await expect(bar).toHaveCount(0);
 
-  // Long lines wrap until this browser turns it off: beside the file's menu, or in it on a phone.
-  const wrapped = async (on: boolean) => {
-    if (!phone) {
-      await expect(page.getByRole("button", { name: "Wrap long lines" })).toHaveAttribute(
-        "aria-pressed",
-        String(on),
-      );
-      return;
-    }
-    await page.getByRole("button", { name: "More file actions" }).click();
-    await expect(page.getByRole("menuitemcheckbox", { name: "Wrap long lines" })).toHaveAttribute(
-      "aria-checked",
-      String(on),
-    );
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("menu")).toHaveCount(0);
-  };
-  await wrapped(true);
-  await expect.poll(sideways).toBe(0);
-  if (phone) await pick(page, "Wrap long lines");
-  else await page.getByRole("button", { name: "Wrap long lines" }).click();
+  // Long lines stay unwrapped until this browser turns wrapping on, from beside the file's menu
+  // even on a phone, where Pin moves into the menu to leave the name its room.
+  const wrap = page.getByRole("button", { name: "Wrap long lines" });
+  const wrapped = (on: boolean) => expect(wrap).toHaveAttribute("aria-pressed", String(on));
   await wrapped(false);
   await expect.poll(sideways).toBeGreaterThan(0);
+  await wrap.click();
+  await wrapped(true);
+  await expect.poll(sideways).toBe(0);
   if (options.checkReload) {
     await page.reload();
     await expect(editor).toBeVisible();
-    await wrapped(false);
-    await expect.poll(sideways).toBeGreaterThan(0);
+    await wrapped(true);
+    await expect.poll(sideways).toBe(0);
   }
 
   await editor.focus();
@@ -179,9 +165,10 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
     .poll(() => measurePath(page), { message: "930" })
     .toMatchObject({ directory: true, name: false, stacked: false });
   // Unwrapped, the gutter must cover text scrolled underneath it.
-  const wrap = page.getByRole("button", { name: "Wrap long lines" });
-  await wrap.click();
-  await expect(wrap).toHaveAttribute("aria-pressed", "false");
+  await expect(page.getByRole("button", { name: "Wrap long lines" })).toHaveAttribute(
+    "aria-pressed",
+    "false",
+  );
   await page.locator(".cm-scroller").evaluate((scroller) => scroller.scrollTo({ left: 300 }));
   const html = page.locator("html");
   await expect(html).not.toHaveAttribute("data-imprime");
@@ -207,8 +194,6 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
     for (const color of gutter.colors) expect(color, label).not.toMatch(/rgba|\/|transparent/u);
   }
   await page.locator(".cm-scroller").evaluate((scroller) => scroller.scrollTo({ left: 0 }));
-  await wrap.click();
-  await expect(wrap).toHaveAttribute("aria-pressed", "true");
 
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect
@@ -235,6 +220,11 @@ test("stacks the file path, clears the keyboard for Find, wraps, and discards @p
   // One pane at a time: the file's header leads back to the tree, which has nothing to hide.
   await expect(page.getByRole("button", { name: "Hide explorer" })).toBeHidden();
   await expect(page.getByRole("button", { name: "Show file tree" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pin file" })).toHaveCount(0);
+  await page.getByRole("button", { name: "More file actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Pin file" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
   await exerciseEditor(page, 320, { checkReload: false, checkKeyboard: true });
 });
 
@@ -254,7 +244,8 @@ test("keeps Hide explorer reachable with all three filters in a narrow split vie
     }),
   );
   await page.goto(`${node.paperPath}/files?file=${encodeURIComponent(FILE)}`);
-  await page.getByRole("button", { name: "Pin file", exact: true }).click();
+  // Below 768 px the file's header leaves Pin in its menu.
+  await pick(page, "Pin file");
   await expect(page.getByRole("button", { name: /^Show only /u })).toHaveCount(3);
   await waitUntilSettled(page);
   await page.getByRole("button", { name: "Hide explorer" }).click();
