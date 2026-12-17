@@ -1180,6 +1180,22 @@ test("clipped values unfold inline and return to direct copy when they fit", asy
   await expect(collapse).toBeFocused();
   await waitUntilSettled(page);
   expect((await boxOf(collapse)).height).toBeGreaterThan(closed.height);
+  for (const width of [390, 1080]) {
+    await page.setViewportSize({ width, height: 844 });
+    await waitUntilSettled(page);
+    const text = await boxOf(collapse.locator(".value-disclosure"));
+    const cell = await boxOf(collapse.locator("xpath=ancestor::td"));
+    const top = text.y - cell.y;
+    const bottom = cell.y + cell.height - text.y - text.height;
+    expect(top).toBeGreaterThanOrEqual(11);
+    expect(Math.abs(top - bottom)).toBeLessThanOrEqual(1);
+    for (const icon of [collapse.locator("svg"), copy.locator("svg")]) {
+      const box = await boxOf(icon);
+      expect(box.y + box.height / 2).toBeCloseTo(text.y + text.height / 2, 0);
+    }
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await waitUntilSettled(page);
   await copy.click();
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
   await expect(collapse).toBeVisible();

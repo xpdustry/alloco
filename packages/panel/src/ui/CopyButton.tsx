@@ -206,7 +206,7 @@ function MeasuredValue(props: ValueProps) {
     },
   );
   return (
-    <span ref={ref} className="inline-flex max-w-full min-w-0 items-start gap-1 align-middle">
+    <span ref={ref} className="inline-flex max-w-full min-w-0 items-center gap-1 align-middle">
       {clipped ? <ExpandableValue {...props} /> : <CopyLabel {...props} />}
     </span>
   );
@@ -231,7 +231,7 @@ function ExpandableValue({ text, what, className }: ValueProps) {
         aria-describedby={id}
         onClick={() => setOpen(!open)}
         className={cn(
-          "flex min-h-6 min-w-0 flex-1 items-start gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted max-md:min-h-10 max-md:py-3",
+          "flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted max-md:min-h-10 max-md:py-3",
           className,
         )}
       >

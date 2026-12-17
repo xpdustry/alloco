@@ -177,7 +177,7 @@ export function VariableTable({
               {row.hidden === true ? <HiddenMark name={row.variable.key} /> : null}
             </div>
           </Td>
-          <Td className="@max-xl:col-span-2 @max-xl:row-start-2 @max-xl:min-w-0">
+          <Td className="@max-xl:col-span-2 @max-xl:row-start-2 @max-xl:min-w-0 @xl:py-2">
             <ValueCell row={row} />
           </Td>
           {showSource ? (
