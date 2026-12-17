@@ -1,5 +1,5 @@
 import { Archives } from "@alloco/contract/pure";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useId, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
@@ -9,16 +9,19 @@ import {
   useExtractArchive,
   blockedByModes,
   useDeleteFile,
+  useDeleteFiles,
   useMakeDirectory,
   useRenameFile,
   useWriteFile,
   alreadyExists,
+  type DeleteFailure,
 } from "../api/files.ts";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { toast } from "../ui/Toaster.tsx";
 import {
   archiveCheck,
   formatOf,
@@ -27,6 +30,7 @@ import {
   type ArchiveFormat,
 } from "./archive.ts";
 import { newNameProblem } from "./listing.ts";
+import { relisted } from "./selection.ts";
 import { joinPath } from "./tree.ts";
 
 type Entry = Schemas["FileEntry"];
@@ -34,6 +38,7 @@ type Entry = Schemas["FileEntry"];
 export type Pending =
   | { readonly kind: "rename" | "delete" | "compress"; readonly entry: Entry }
   | { readonly kind: "extract"; readonly entry: Entry; readonly entries: number }
+  | { readonly kind: "deleteMany"; readonly entries: ReadonlyArray<Entry> }
   | { readonly kind: "mkdir" | "touch" }
   | null;
 
@@ -279,6 +284,142 @@ function DeleteDialog({
   );
 }
 
+const itemsOf = (count: number) => `${count} ${count === 1 ? "item" : "items"}`;
+
+const useDeleteMany = (
+  unit: string,
+  directory: string,
+  picked: ReadonlyArray<Entry>,
+  onClose: () => void,
+) => {
+  const client = useQueryClient();
+  const remove = useDeleteFiles(unit);
+  const [done, setDone] = useState(0);
+  const [entries, setEntries] = useState(picked);
+  const [failures, setFailures] = useState<ReadonlyArray<DeleteFailure>>([]);
+  const [changed, setChanged] = useState(false);
+  const [checking, setChecking] = useState(false);
+  const [unlisted, setUnlisted] = useState<unknown>(null);
+  const pending = checking || remove.isPending;
+  const failed = !pending && failures.length > 0;
+  const removeAll = (now: ReadonlyArray<Entry>) => {
+    setDone(0);
+    remove.mutate(
+      { paths: now.map((entry) => joinPath(directory, entry.name)), onProgress: setDone },
+      {
+        onSuccess: (left) => {
+          setFailures(left);
+          if (left.length > 0) {
+            const paths = new Set(left.map((failure) => failure.path));
+            setEntries(now.filter((entry) => paths.has(joinPath(directory, entry.name))));
+            return;
+          }
+          toast("success", `Deleted ${itemsOf(now.length)}`);
+          onClose();
+        },
+      },
+    );
+  };
+  /** Lists the folder again first, so only what the dialog shows is deleted. */
+  const submit = async () => {
+    setChecking(true);
+    setUnlisted(null);
+    try {
+      const listing = await client.fetchQuery({
+        ...filesQuery(unit, directory),
+        staleTime: 0,
+        networkMode: "always",
+      });
+      const now = relisted(entries, listing);
+      setEntries(now.entries);
+      setChanged(now.changed);
+      setFailures([]);
+      if (now.entries.length === 0) {
+        toast("info", "These items were already deleted");
+        onClose();
+      } else if (!now.changed) {
+        removeAll(now.entries);
+      }
+    } catch (cause) {
+      setUnlisted(cause);
+    } finally {
+      setChecking(false);
+    }
+  };
+  const refusal = failed ? failures.find((failure) => failure.error !== null)?.error : null;
+  const blocked = blockedByModes(refusal);
+  return {
+    entries,
+    changed,
+    pending,
+    failed,
+    submit,
+    /** Which item is being deleted, from 1, or null while none is. */
+    current: remove.isPending ? Math.min(done + 1, entries.length) : null,
+    blocked: blocked ? refusal : null,
+    error: unlisted ?? (blocked ? null : refusal) ?? remove.error,
+  };
+};
+
+function DeleteManyDialog({
+  unit,
+  directory,
+  entries: picked,
+  onClose,
+}: DialogProps & { readonly entries: ReadonlyArray<Entry> }) {
+  const { entries, changed, pending, failed, submit, current, blocked, error } = useDeleteMany(
+    unit,
+    directory,
+    picked,
+    onClose,
+  );
+  const count = itemsOf(entries.length);
+  const folders = entries.some((entry) => entry.type === "directory");
+  return (
+    <ConfirmDialog
+      title={failed ? `${count} could not be deleted` : `Delete ${count}?`}
+      confirmLabel={failed ? "Try again" : "Delete"}
+      cancelLabel={failed ? "Close" : "Cancel"}
+      pending={pending}
+      error={error}
+      onClose={onClose}
+      onConfirm={() => void submit()}
+    >
+      <ul
+        aria-label="Items to delete"
+        // A long list scrolls, which the keyboard must reach.
+        tabIndex={0}
+        className="max-h-40 overflow-y-auto rounded-md border px-3 py-2 font-mono text-xs text-foreground focus-ring"
+      >
+        {entries.map((entry) => (
+          <li key={entry.name} className="py-0.5 wrap-anywhere">
+            {entry.type === "directory" ? `${entry.name}/` : entry.name}
+          </li>
+        ))}
+      </ul>
+      {changed ? (
+        <p role="alert" className="text-foreground">
+          Some of these changed type since you selected them. Check the list, then confirm again.
+        </p>
+      ) : null}
+      {current !== null ? (
+        <p role="status" className="tabular-nums">
+          Deleting {current} of {entries.length}…
+        </p>
+      ) : (
+        <p>
+          {folders ? "Folders are deleted with their contents. " : ""}Recovery requires a backup.
+        </p>
+      )}
+      <ProblemBanner
+        title="Permissions blocked some deletions"
+        hint="Folders need owner write and execute permissions. Run chmod -R u+rwX on them in the server's shell, then retry."
+        error={blocked}
+      />
+    </ConfirmDialog>
+  );
+}
+
 function ExtractDialog({
   unit,
   directory,
@@ -431,6 +572,7 @@ const DIALOGS: {
   touch: (_pending, props) => <TouchDialog {...props} />,
   rename: (pending, props) => <RenameDialog {...props} entry={pending.entry} />,
   delete: (pending, props) => <DeleteDialog {...props} entry={pending.entry} />,
+  deleteMany: (pending, props) => <DeleteManyDialog {...props} entries={pending.entries} />,
   compress: (pending, props) => <CompressDialog {...props} entry={pending.entry} />,
   extract: (pending, props) => (
     <ExtractDialog {...props} entry={pending.entry} entries={pending.entries} />

@@ -8,9 +8,10 @@ import { IdSuffix } from "@alloco/contract/pure";
 import { expect, type Page, type Route } from "@playwright/test";
 
 import type { components } from "../src/api/schema.d.ts";
-import { expectCompactTarget } from "./compact.ts";
+import { checkCompactControls, expectCompactTarget } from "./compact.ts";
 import {
   ADMIN,
+  boxOf,
   holdRoute,
   isCompactViewport,
   patchJson,
@@ -2668,4 +2669,57 @@ test("deploys an older build from its log, however many builds came since", asyn
       await main.getByRole("button", { name: "Load older builds" }).click();
     await expect(choice).toHaveCount(1, { timeout: 1_000 });
   }).toPass();
+});
+
+test("selects a range of files, downloads it and deletes it @mobile", async ({ page, node }) => {
+  const path = `/data/select-${Date.now()}`;
+  const names = Array.from({ length: 12 }, (_, index) => `log-${10 + index}.txt`);
+  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path });
+  await node.call("POST", `/v1/units/${node.paper}/files/mkdir`, { path: `${path}/plugins` });
+  for (const name of [...names, "keep.txt"]) await node.write(`${path}/${name}`, name);
+  try {
+    await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(path)}`);
+    const pickOf = (name: string) => page.getByRole("checkbox", { name: `Select ${name}` });
+    const bar = page.getByRole("group", { name: "Selected items" });
+    await pickOf("log-10.txt").click();
+    await pickOf("log-21.txt").click({ modifiers: ["Shift"] });
+    await expect(bar).toContainText("12 selected");
+    await expect(pickOf("keep.txt")).not.toBeChecked();
+
+    const downloaded: Array<string> = [];
+    page.on("download", (download) => downloaded.push(download.suggestedFilename()));
+    // Twice in a row: the second batch must wait for the first one's burst.
+    await bar.getByRole("button", { name: "Download selected" }).click();
+    await bar.getByRole("button", { name: "Download selected" }).click();
+    await expect
+      .poll(() => downloaded.toSorted(), { timeout: 20_000 })
+      .toEqual(names.flatMap((name) => [name, name]));
+
+    await pickOf("plugins").click();
+    await expect(bar.getByRole("button", { name: "Download selected" })).toBeDisabled();
+    await checkCompactControls(page);
+    await bar.getByRole("button", { name: "Delete selected" }).click();
+    const deleted: Array<string> = [];
+    page.on("request", (request) => {
+      if (request.url().endsWith("/files/delete")) deleted.push(request.postDataJSON().path);
+    });
+    const dialog = page.getByRole("alertdialog", { name: "Delete 13 items?" });
+    await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+    await expect(page.getByText("Deleted 13 items")).toBeVisible({ timeout: 20_000 });
+    // The fake node answers a delete without doing it, so what was asked is what can be checked.
+    expect(deleted.toSorted()).toEqual([...names, "plugins"].map((name) => `${path}/${name}`));
+    // The files stay on the fake node, so the bar does too, under the notice.
+    await page.getByLabel("Dismiss", { exact: true }).click();
+    await expect(page.getByText("Deleted 13 items")).toBeHidden();
+
+    await page.setViewportSize({ width: 320, height: 640 });
+    const remove = await boxOf(bar.getByRole("button", { name: "Delete selected" }));
+    expect(remove.x + remove.width).toBeLessThanOrEqual(320);
+    await pickOf("log-21.txt").scrollIntoViewIfNeeded();
+    await bar.getByRole("button", { name: "Clear selection" }).click();
+    await expect(bar).toBeHidden();
+    await expect(page.locator("tbody [role=checkbox]:focus")).toBeInViewport();
+  } finally {
+    await node.remove(path);
+  }
 });

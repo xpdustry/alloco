@@ -370,6 +370,64 @@ export const useDeleteFile = (unit: string) =>
     { inline: true, success: "Deleted", invalidates: () => touched(unit) },
   );
 
+export interface DeleteFailure {
+  readonly path: string;
+  /** null when it was never tried, after a failure that would have met every path alike. */
+  readonly error: unknown;
+}
+
+/** A refusal about one path; anything else (volume busy, node away) would meet the next one too. */
+const aboutPath = (error: unknown) =>
+  error instanceof ProblemError &&
+  (error.status === 409 || error.status === 422) &&
+  !error.type.endsWith("/busy");
+
+/** `path` itself is not there, rather than the server or the operation deleting it. */
+const alreadyGone = (error: unknown, path: string) =>
+  error instanceof ProblemError &&
+  error.status === 404 &&
+  "id" in error.problem &&
+  error.problem.id === path;
+
+/**
+ * Deletes one path at a time, as the node holds the volume's lock for each. Resolves with what
+ * remains, so the folder is listed again even when only some went.
+ */
+export const useDeleteFiles = (unit: string) =>
+  useAction(
+    async ({
+      paths,
+      onProgress,
+    }: {
+      readonly paths: ReadonlyArray<string>;
+      readonly onProgress: (done: number) => void;
+    }): Promise<ReadonlyArray<DeleteFailure>> => {
+      const failures: Array<DeleteFailure> = [];
+      for (const [index, path] of paths.entries()) {
+        onProgress(index);
+        try {
+          await followed(
+            read(
+              api.POST("/v1/units/{unitId}/files/delete", {
+                params: { path: { unitId: unit } },
+                body: { path },
+              }),
+            ),
+          );
+        } catch (error) {
+          if (alreadyGone(error, path)) continue;
+          failures.push({ path, error });
+          if (!aboutPath(error)) {
+            const untried = paths.slice(index + 1);
+            return [...failures, ...untried.map((each) => ({ path: each, error: null }))];
+          }
+        }
+      }
+      return failures;
+    },
+    { inline: true, invalidates: () => touched(unit) },
+  );
+
 /** Returns true when volume permissions blocked deletion (the worker runs as the volume owner, never root). */
 export const blockedByModes = (error: unknown) =>
   error instanceof ProblemError &&
