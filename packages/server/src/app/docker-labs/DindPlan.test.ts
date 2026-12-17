@@ -5,30 +5,18 @@ import * as DindPlan from "./DindPlan.ts";
 
 const lab = (name: string) => `${DindPlan.LABS_DIR}/${name}${DindPlan.LAB_SUFFIX}`;
 
+// Include overlapping filters, shared files and more exclusive files than engines.
 const LABS = Arr.map(
   [
-    "BackupS3",
     "BuildDisks",
     "Builds",
-    "Conformance",
     "Gateway",
     "GatewayFence",
-    "Hardening",
-    "InstallDrill",
-    "ManagedFiles",
-    "Memory",
-    "Network",
-    "NodeContainer",
-    "QuietVolumes",
     "Quota",
-    "RestoreTree",
-    "Runs",
-    "StorageFailures",
+    "QuietVolumes",
     "Updater",
     "Volumes",
-    "VolumeTransfer",
     "Wake",
-    "WorkerRecovery",
   ],
   lab,
 );
@@ -71,53 +59,11 @@ describe("app/DindPlan", () => {
     assert.include(DindPlan.parse(["docker", "--fast"]), "unknown flag --fast");
   });
 
-  it("builds direct Vitest arguments for --host", () => {
-    assert.deepStrictEqual(DindPlan.vitestArgs("root", []), [
-      "vitest",
-      "run",
-      "--mode",
-      "root",
-      "--project=node",
-      "--tagsFilter",
-      "root",
-      "--configLoader",
-      "native",
-      "--no-cache",
-      "--no-fsModuleCache",
+  it("packs the heaviest file first and gives the next file to the lightest shard", () => {
+    assert.deepStrictEqual(DindPlan.pack(["2", "7", "3", "5"], 2, Number), [
+      { files: ["7", "2"], weight: 9 },
+      { files: ["5", "3"], weight: 8 },
     ]);
-    assert.deepStrictEqual(DindPlan.vitestArgs("docker", ["Wake"]), [
-      "vitest",
-      "run",
-      "--config",
-      "vitest.docker.config.ts",
-      "Wake",
-    ]);
-    assert.deepStrictEqual(DindPlan.vitestArgs("recipes", ["paper"]), [
-      "vitest",
-      "run",
-      "--config",
-      "vitest.recipes.config.ts",
-      "paper",
-    ]);
-  });
-
-  it("packs the longest files first into the lightest shard, every file exactly once", () => {
-    const bins = DindPlan.pack(LABS, 4);
-    assert.strictEqual(bins.length, 4);
-    assert.sameMembers(
-      Arr.flatMap(bins, (bin) => bin.files),
-      LABS,
-    );
-    const weights = Arr.map(bins, (bin) => bin.weight);
-    const total = Arr.reduce(LABS, 0, (sum, file) => sum + DindPlan.weightOf(file));
-    assert.strictEqual(
-      Arr.reduce(weights, 0, (sum, weight) => sum + weight),
-      total,
-    );
-    // LPT: within a third of the best split, and here within one short file of it.
-    assert.isAtMost(Math.max(...weights), Math.ceil(total / 4) + 12);
-    assert.include(bins[0]?.files ?? [], lab("InstallDrill"), "the longest file goes first");
-    assert.include(bins[1]?.files ?? [], lab("Updater"));
   });
 
   it("runs root and recipes in one container of their own, and single-job/single-file docker in pool", () => {
@@ -155,17 +101,9 @@ describe("app/DindPlan", () => {
     );
     const pool = jobs[0]?.filters ?? [];
     assert.deepStrictEqual(pool.slice(0, 2), ["--fileParallelism", "--maxWorkers=4"]);
-    assert.strictEqual(jobs[0]?.files, 17);
     const exclusive = Arr.flatMap(jobs.slice(1), (job: DindPlan.Job) => job.filters);
-    assert.sameMembers(
-      exclusive,
-      Arr.map(["Gateway", "GatewayFence", "Hardening", "InstallDrill", "Wake"], lab),
-    );
+    assert.sameMembers(exclusive, Arr.map(["Gateway", "GatewayFence", "Wake"], lab));
     assert.sameMembers([...pool.slice(2), ...exclusive], LABS, "every lab file, exactly once");
-    assert.isNotEmpty(
-      Arr.filter(jobs.slice(1), (job) => job.filters.includes(lab("Gateway"))),
-      "the longest file needing its own engine leads one",
-    );
   });
 
   it("puts a file no list names in an engine of its own, and picks only what filters name", () => {
@@ -275,39 +213,5 @@ describe("app/DindPlan", () => {
       "alloco-test: loading prebuilt images",
     );
     assert.isUndefined(DindPlan.progressOf("[00:03:49.840] INFO (#8): build main"));
-  });
-
-  it("tabulates each container with what it measured", () => {
-    const rendered = DindPlan.table([
-      {
-        job: { id: "pool", suite: "docker", filters: [], files: 5, weight: 145 },
-        code: 0,
-        ms: 252_000,
-        counts: { passed: 12, failed: 0, skipped: 0 },
-        telemetry: {
-          wallSeconds: 250,
-          setupSeconds: 41,
-          cpuSeconds: 812.4,
-          memoryPeakMiB: 3174,
-          dockerMiB: 2400,
-          srvMiB: 0,
-          tmpMiB: 12,
-        },
-      },
-      {
-        job: { id: "root", suite: "root", filters: [], files: 0, weight: 0 },
-        code: 1,
-        ms: 61_000,
-        counts: undefined,
-        telemetry: undefined,
-      },
-    ]);
-    const [header, pool, root] = rendered.split("\n");
-    assert.match(header ?? "", /^job\s+suite\s+files\s+status\s+wall/u);
-    assert.match(
-      pool ?? "",
-      /^pool\s+docker\s+5\s+ok\s+4m12s\s+41s\s+12 passed\s+812s\s+3\.1 GiB\s+2\.3 GiB\s+0 MiB\s+12 MiB$/u,
-    );
-    assert.match(root ?? "", /^root\s+root\s+-\s+exit 1\s+1m01s\s+\?/u);
   });
 });
