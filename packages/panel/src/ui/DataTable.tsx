@@ -14,6 +14,8 @@ export type Column =
   | string
   | {
       readonly label: string;
+      /** Shown in place of the label, such as a checkbox for every row. */
+      readonly content?: ReactNode;
       readonly hidden?: boolean;
       readonly end?: boolean;
       readonly wide?: boolean;
@@ -67,7 +69,7 @@ function Th({
   readonly column: Column;
   readonly sorting: Sorting | undefined;
 }) {
-  const { label, hidden = false, end = false, wide = false, className } = headOf(column);
+  const { label, content, hidden = false, end = false, wide = false, className } = headOf(column);
   const direction = directionOf(sorting, label);
   return (
     <th
@@ -82,7 +84,7 @@ function Th({
       )}
     >
       {direction === null || sorting === undefined ? (
-        <span className={hidden ? "sr-only" : undefined}>{label}</span>
+        (content ?? <span className={hidden ? "sr-only" : undefined}>{label}</span>)
       ) : (
         <SortButton
           label={label}

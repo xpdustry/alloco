@@ -40,6 +40,8 @@ export const crumbsOf = (root: string, path: string) => {
   }));
 };
 
+export const itemsOf = (count: number) => `${count} ${count === 1 ? "item" : "items"}`;
+
 export const newNameProblem = (
   name: string,
   taken: ReadonlyArray<Pick<Entry, "name">> | undefined,
@@ -64,6 +66,7 @@ interface EntryHandlers {
   readonly extract: () => void;
   readonly compress: () => void;
   readonly rename: () => void;
+  readonly move: () => void;
   readonly remove: () => void;
 }
 
@@ -102,6 +105,7 @@ export const entryActions = (
       onSelect: on.compress,
     }),
     { key: "rename", label: "Rename…", icon: "edit", disabled, onSelect: on.rename },
+    { key: "move", label: "Move to…", icon: "move", disabled, onSelect: on.move },
     { key: "delete", label: "Delete…", icon: "trash", danger: true, disabled, onSelect: on.remove },
   ];
 };

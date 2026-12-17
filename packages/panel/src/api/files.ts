@@ -356,18 +356,99 @@ export const useMakeDirectory = (unit: string) =>
     },
   );
 
+const deleted = (unit: string, path: string) =>
+  followed(
+    read(
+      api.POST("/v1/units/{unitId}/files/delete", {
+        params: { path: { unitId: unit } },
+        body: { path },
+      }),
+    ),
+  );
+
 export const useDeleteFile = (unit: string) =>
+  useAction((path: string) => deleted(unit, path), {
+    inline: true,
+    success: "Deleted",
+    invalidates: () => touched(unit),
+  });
+
+export interface PathFailure {
+  readonly path: string;
+  /** null when it was never tried, after a failure that would have met every path alike. */
+  readonly error: unknown;
+}
+
+/** The person has this path open: moving it would strand the editor, unsaved text and all. */
+class PathOpen extends Error {
+  constructor() {
+    super("it is open here. Close it first.");
+    this.name = "PathOpen";
+  }
+}
+
+/**
+ * A refusal about one path (403: a managed file); anything else (volume busy, node away) would meet
+ * the next one too.
+ */
+const aboutPath = (error: unknown, path: string) =>
+  error instanceof PathOpen ||
+  (error instanceof ProblemError &&
+    ([403, 409, 422].includes(error.status) || isGone(error, path)) &&
+    !error.type.endsWith("/busy"));
+
+/** `path` itself is not there, rather than the server or the operation changing it. */
+const isGone = (error: unknown, path: string) =>
+  error instanceof ProblemError &&
+  error.status === 404 &&
+  "id" in error.problem &&
+  error.problem.id === path;
+
+/**
+ * Changes one path at a time, as the node holds the volume's lock for each. Resolves with what was
+ * not done, so the folders are listed again even when only some were.
+ */
+const oneByOne = async <A>(
+  items: ReadonlyArray<A>,
+  pathOf: (item: A) => string,
+  change: (item: A) => Promise<unknown>,
+  onProgress: (done: number) => void,
+): Promise<ReadonlyArray<PathFailure>> => {
+  const failures: Array<PathFailure> = [];
+  for (const [index, item] of items.entries()) {
+    const path = pathOf(item);
+    onProgress(index);
+    try {
+      await change(item);
+    } catch (error) {
+      failures.push({ path, error });
+      if (!aboutPath(error, path)) {
+        const untried = items.slice(index + 1);
+        return [...failures, ...untried.map((each) => ({ path: pathOf(each), error: null }))];
+      }
+    }
+  }
+  return failures;
+};
+
+export const useDeleteFiles = (unit: string) =>
   useAction(
-    (path: string) =>
-      followed(
-        read(
-          api.POST("/v1/units/{unitId}/files/delete", {
-            params: { path: { unitId: unit } },
-            body: { path },
-          }),
-        ),
-      ),
-    { inline: true, success: "Deleted", invalidates: () => touched(unit) },
+    async ({
+      paths,
+      onProgress,
+    }: {
+      readonly paths: ReadonlyArray<string>;
+      readonly onProgress: (done: number) => void;
+    }) => {
+      const failures = await oneByOne(
+        paths,
+        (path) => path,
+        (path) => deleted(unit, path),
+        onProgress,
+      );
+      return failures.filter(({ path, error }) => !isGone(error, path));
+    },
+    { inline: true, invalidates: () => touched(unit) },
   );
 
 /** Returns true when volume permissions blocked deletion (the worker runs as the volume owner, never root). */
@@ -376,22 +457,45 @@ export const blockedByModes = (error: unknown) =>
   error.code === "files_command_failed" &&
   /Permission denied|Operation not permitted/u.test(error.detail ?? "");
 
+const renamed = (unit: string, rename: Schemas["FileRename"]) =>
+  followed(
+    read(
+      api.POST("/v1/units/{unitId}/files/rename", {
+        params: { path: { unitId: unit } },
+        body: rename,
+      }),
+    ),
+  );
+
 export const useRenameFile = (unit: string) =>
+  useAction((rename: Schemas["FileRename"]) => renamed(unit, rename), {
+    inline: true,
+    success: "Renamed",
+    invalidates: () => touched(unit),
+  });
+
+/** Failures name the path each was to move from. `isOpen` is asked just before each one moves. */
+export const useMoveFiles = (unit: string) =>
   useAction(
-    ({ from, to }: { readonly from: string; readonly to: string }) =>
-      followed(
-        read(
-          api.POST("/v1/units/{unitId}/files/rename", {
-            params: { path: { unitId: unit } },
-            body: { from, to },
-          }),
-        ),
+    ({
+      moves,
+      isOpen,
+      onProgress,
+    }: {
+      readonly moves: ReadonlyArray<Schemas["FileRename"]>;
+      readonly isOpen: (path: string) => boolean;
+      readonly onProgress: (done: number) => void;
+    }) =>
+      oneByOne(
+        moves,
+        (move) => move.from,
+        async (move) => {
+          if (isOpen(move.from)) throw new PathOpen();
+          await renamed(unit, move);
+        },
+        onProgress,
       ),
-    {
-      inline: true,
-      success: "Renamed",
-      invalidates: () => touched(unit),
-    },
+    { inline: true, invalidates: () => touched(unit) },
   );
 
 const unfollowed = new WeakSet<object>();

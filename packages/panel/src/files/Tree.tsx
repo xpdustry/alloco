@@ -10,7 +10,15 @@ import {
   Pin,
   RotateCw,
 } from "lucide-react";
-import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+  type KeyboardEvent,
+} from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { filesQuery } from "../api/files.ts";
@@ -23,6 +31,7 @@ import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import type { Notable } from "./notable.ts";
+import { useDragSource, useDropZone, useLanded } from "./Transfers.tsx";
 import {
   foldersIn,
   isBelowRow,
@@ -233,8 +242,38 @@ const useIntent = (fire: (() => void) | null) => {
   return { start, cancel };
 };
 
+const UNFOLD_MS = 700;
+
+/** Opens a closed folder something is held over, so a drop can reach what is inside it. */
+const useUnfoldUnder = (held: boolean, unfold: () => void) => {
+  const onHeld = useEffectEvent(unfold);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- times how long the pointer stays over a folder while dragging
+  useEffect(() => {
+    if (!held) return;
+    const timer = setTimeout(() => onHeld(), UNFOLD_MS);
+    return () => clearTimeout(timer);
+  }, [held]);
+};
+
 // Leave space for the name and the hidden-file count even in deeply nested folders.
 const indentOf = (level: number) => `min(${(level - 1) * 0.875 + 0.5}rem, 33%)`;
+
+/** Drags the row, unless it is a volume, and takes drops for its folder. */
+const useRowTransfer = (row: Row, open: boolean, onToggle: () => void) => {
+  // A file stands for the folder holding it, which is the row that lights up.
+  const zone = useDropZone(row.folder ? row.path : row.parent);
+  const over = zone.over && row.folder;
+  const drag = useDragSource(row.parent === null ? null : row.path, () => [row.path]);
+  const landed = useLanded(row.path, row.folder && !open);
+  useUnfoldUnder(over && !open, onToggle);
+  return {
+    ...zone.target,
+    ...drag.source,
+    "data-over": over || undefined,
+    "data-dragged": drag.dragged || undefined,
+    "data-landed": landed || undefined,
+  };
+};
 
 function TreeRow({
   row,
@@ -262,8 +301,10 @@ function TreeRow({
   readonly onShowDotted: () => void;
 }) {
   const intent = useIntent(onPrefetch);
+  const transfer = useRowTransfer(row, open, onToggle);
   return (
     <div
+      {...transfer}
       role="treeitem"
       data-path={row.path}
       aria-level={row.level}
@@ -283,7 +324,7 @@ function TreeRow({
       onBlur={intent.cancel}
       style={{ paddingLeft: indentOf(row.level) }}
       className={cn(
-        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 max-md:h-11",
+        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary max-md:h-11",
         selected &&
           "bg-muted font-medium before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-brand hover:bg-muted",
       )}

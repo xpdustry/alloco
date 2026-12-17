@@ -27,6 +27,7 @@ import {
   type ManagedConfigState,
 } from "./notable.ts";
 import { FilePane, FolderPane } from "./Panes.tsx";
+import { Transfers, TransferStatus } from "./Transfers.tsx";
 import { dottedView, keepOf, type Row, type View } from "./tree.ts";
 import { Tree } from "./Tree.tsx";
 import { Filters, TreeHead } from "./TreeHead.tsx";
@@ -94,6 +95,7 @@ interface PaneProps {
   readonly notable: ReturnType<typeof useNotables>;
   readonly config: Capability;
   readonly start: Capability;
+  readonly write: Capability;
   readonly shown: SelectedEntry;
   readonly dotted: boolean;
   readonly kept: ReadonlyArray<string>;
@@ -110,6 +112,7 @@ function VolumePane({
   notable,
   config,
   start,
+  write,
   shown,
   dotted,
   kept,
@@ -118,7 +121,6 @@ function VolumePane({
   onAsk,
   onShow,
 }: PaneProps) {
-  const write = useCapability({ action: "files.write", targets: { unit: unit.id } });
   const volumes = useQuery(volumesQuery(unit.projectId)).data?.volumes;
   const root = rootOf(mounts, shown.path);
   const volumeId = mounts.find((mount) => mount.target === root)?.volumeId;
@@ -284,6 +286,7 @@ function Workspace({
   readonly onAsk: (asking: ManagePrompt) => void;
 }) {
   const roots = mounts.map((mount) => mount.target);
+  const write = useCapability({ action: "files.write", targets: { unit: unit.id } });
   const readsUsage = useCapability({
     action: "config.read",
     targets: { scope: `project:${unit.projectId}` },
@@ -317,6 +320,7 @@ function Workspace({
     notable,
     config,
     start,
+    write,
     shown: nav.shown,
     dotted,
     kept: [...roots, ...notable.view.extra],
@@ -326,63 +330,66 @@ function Workspace({
     onShow: nav.show,
   };
   return (
-    <Card
-      ref={card}
-      className={cn(
-        "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
-        treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
-      )}
-    >
-      <div
+    <Transfers unit={unit.id} mounts={mounts} write={write} shown={nav.shown.path}>
+      <Card
+        ref={card}
         className={cn(
-          "flex min-h-0 min-w-0 flex-col @xl/files:border-r",
-          nav.paned && "@max-xl/files:hidden",
-          !treeShown && "@xl/files:hidden",
+          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
+          treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
         )}
       >
-        <TreeHead
-          onReturn={() => nav.setPaned(true)}
-          needle={needle}
-          filters={
-            <Filters
-              notables={notable.notables}
-              filter={notable.filter}
-              onFilter={notable.setFilter}
-            />
-          }
-          actions={<ManageMenu folder={null} config={start} onAsk={onAsk} />}
-          dotted={dotted}
-          onNeedle={setNeedle}
-          onDotted={setDotted}
-          onFold={() => nav.setOpen(new Set())}
-          onHide={flipTree}
-        />
-        <Tree
-          unit={unit.id}
-          mounts={mounts}
-          open={nav.open}
-          view={dottedView(notable.view, dotted, needle)}
-          notables={notable.notables}
-          selected={nav.shown.path}
-          needle={needle.trim().toLowerCase()}
-          usage={readsUsage.allowed}
-          onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
-          onSelect={nav.pick}
-          onShowDotted={() => setDotted(true)}
-        />
-      </div>
-      <div
-        ref={nav.paneRef}
-        className={cn(
-          "flex min-h-0 min-w-0 flex-col overflow-y-auto",
-          !nav.paned && "@max-xl/files:hidden",
-        )}
-      >
-        <FolderViews>
-          <VolumePane {...pane} />
-        </FolderViews>
-      </div>
-    </Card>
+        <div
+          className={cn(
+            "flex min-h-0 min-w-0 flex-col @xl/files:border-r",
+            nav.paned && "@max-xl/files:hidden",
+            !treeShown && "@xl/files:hidden",
+          )}
+        >
+          <TreeHead
+            onReturn={() => nav.setPaned(true)}
+            needle={needle}
+            filters={
+              <Filters
+                notables={notable.notables}
+                filter={notable.filter}
+                onFilter={notable.setFilter}
+              />
+            }
+            actions={<ManageMenu folder={null} config={start} onAsk={onAsk} />}
+            dotted={dotted}
+            onNeedle={setNeedle}
+            onDotted={setDotted}
+            onFold={() => nav.setOpen(new Set())}
+            onHide={flipTree}
+          />
+          <Tree
+            unit={unit.id}
+            mounts={mounts}
+            open={nav.open}
+            view={dottedView(notable.view, dotted, needle)}
+            notables={notable.notables}
+            selected={nav.shown.path}
+            needle={needle.trim().toLowerCase()}
+            usage={readsUsage.allowed}
+            onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
+            onSelect={nav.pick}
+            onShowDotted={() => setDotted(true)}
+          />
+        </div>
+        <div
+          ref={nav.paneRef}
+          className={cn(
+            "flex min-h-0 min-w-0 flex-col overflow-y-auto",
+            !nav.paned && "@max-xl/files:hidden",
+          )}
+        >
+          <FolderViews>
+            <VolumePane {...pane} />
+          </FolderViews>
+          <TransferStatus />
+        </div>
+      </Card>
+    </Transfers>
   );
 }
 

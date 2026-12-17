@@ -1,5 +1,13 @@
 import { Eye, EyeOff, ShieldCheck } from "lucide-react";
-import { createContext, use, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  createContext,
+  use,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -8,21 +16,26 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { copy } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
-import { Table, Td, Tr } from "../ui/DataTable.tsx";
+import { Table, Td, Tr, type Column } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
+import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { nextSort, sortedBy, type Sort, type SortValues } from "../ui/tableSort.ts";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import type { Pending } from "./BrowserDialogs.tsx";
-import { downloadAs } from "./download.ts";
+import { downloadAll, downloadAs } from "./download.ts";
 import { EntryPermissions } from "./EntryPermissions.tsx";
 import { EntryName } from "./FilePath.tsx";
 import { EntryGlyph } from "./Glyph.tsx";
 import type { Shape } from "./glyphs.ts";
 import { entryActions, sorted, visibleOf } from "./listing.ts";
+import { undownloadable, useSelection, type Selection } from "./selection.ts";
+import { useDragSource, useDropZone, useLanded } from "./Transfers.tsx";
 import { joinPath } from "./tree.ts";
 
 type Entry = Schemas["FileEntry"];
@@ -83,18 +96,25 @@ const useFolderView = (directory: string) => {
   };
 };
 
+/** Shift-clicking a range would otherwise select the text in between. */
+const keepText = (event: MouseEvent) => {
+  if (event.shiftKey) event.preventDefault();
+};
+
 function Row({
   unit,
   directory,
   entry,
   write,
   modes,
+  selection,
   onOpen,
   onAct,
 }: {
   readonly unit: string;
   readonly directory: string;
   readonly entry: Entry;
+  readonly selection: Selection;
   readonly write: Capability;
   readonly modes: boolean;
   readonly onOpen: (entry: Entry) => void;
@@ -102,8 +122,34 @@ function Row({
 }) {
   const path = joinPath(directory, entry.name);
   const extract = useExtractArchive(unit);
+  const selected = selection.has(entry.name);
+  const zone = useDropZone(entry.type === "directory" ? path : null);
+  const landed = useLanded(path, entry.type === "directory");
+  const drag = useDragSource(path, () =>
+    selected ? selection.entries.map((each) => joinPath(directory, each.name)) : [path],
+  );
   return (
-    <Tr className="relative @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-12 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0">
+    <Tr
+      {...zone.target}
+      {...drag.source}
+      data-selected={selected || undefined}
+      data-over={zone.over || undefined}
+      data-dragged={drag.dragged || undefined}
+      data-landed={landed || undefined}
+      className="relative data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary @max-lg:flex @max-lg:flex-wrap @max-lg:items-center @max-lg:gap-x-3 @max-lg:gap-y-1.5 @max-lg:py-2 @max-lg:pr-14 @max-lg:pl-19 data-selected:not-data-over:bg-primary/8 @max-lg:[&>td]:h-auto @max-lg:[&>td]:px-0"
+    >
+      {/* Above the name's hit area, which covers the whole row. */}
+      <Td className="relative z-10 pr-0 @max-lg:absolute @max-lg:top-1/2 @max-lg:left-4 @max-lg:-translate-y-1/2">
+        <Checkbox
+          aria-label={`Select ${entry.name}`}
+          className="border-foreground/25 pointer-coarse:after:-inset-3.5"
+          checked={selected}
+          onMouseDown={keepText}
+          onCheckedChange={(_checked, { event }) =>
+            selection.flip(entry.name, "shiftKey" in event && event.shiftKey === true)
+          }
+        />
+      </Td>
       <Td className="min-w-0 @max-lg:basis-full">
         <div className="flex min-w-0 items-center gap-3">
           <Tooltip className="min-w-0" content={entry.name.length > 16 ? entry.name : null}>
@@ -111,12 +157,19 @@ function Row({
               type="button"
               className="flex min-w-0 items-center gap-2 rounded-sm text-left font-mono text-xs focus-ring after:absolute after:inset-0 hover:underline @max-lg:font-sans @max-lg:text-sm @max-lg:font-medium"
               aria-label={entry.managed === undefined ? entry.name : undefined}
-              onClick={() => onOpen(entry)}
+              onMouseDown={keepText}
+              onClick={(event) => {
+                if (event.shiftKey || event.ctrlKey || event.metaKey) {
+                  selection.flip(entry.name, event.shiftKey);
+                } else {
+                  onOpen(entry);
+                }
+              }}
             >
               <EntryGlyph
                 shape={SHAPES[entry.type]}
                 name={entry.name}
-                className="@max-lg:absolute @max-lg:top-1/2 @max-lg:left-4 @max-lg:size-5 @max-lg:-translate-y-1/2"
+                className="@max-lg:absolute @max-lg:top-1/2 @max-lg:left-11 @max-lg:size-5 @max-lg:-translate-y-1/2"
               />
               <EntryName name={entry.name} file={entry.type === "file"} />
               {entry.managed === undefined ? null : (
@@ -177,6 +230,7 @@ function Row({
               },
               compress: () => onAct({ kind: "compress", entry }),
               rename: () => onAct({ kind: "rename", entry }),
+              move: () => onAct({ kind: "move", entries: [entry] }),
               remove: () => onAct({ kind: "delete", entry }),
             },
             extract.isPending,
@@ -223,6 +277,141 @@ function DotToggle({
   );
 }
 
+/**
+ * Lies over the column headings, beside the box that selects everything. At the bottom, the notices
+ * would cover it.
+ */
+function SelectionBar({
+  selection,
+  total,
+  write,
+  onDownload,
+  onMove,
+  onDelete,
+  onClear,
+}: {
+  readonly selection: Selection;
+  readonly total: number;
+  readonly write: Capability;
+  readonly onDownload: () => void;
+  readonly onMove: () => void;
+  readonly onDelete: () => void;
+  readonly onClear: () => void;
+}) {
+  const count = selection.entries.length;
+  const unread = undownloadable(selection.entries);
+  return (
+    <div
+      role="group"
+      aria-label="Selected items"
+      className="absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs max-md:h-11.25 max-md:in-[[data-panel-page]]:bg-background @lg:left-10"
+    >
+      <span role="status" className="px-1 whitespace-nowrap tabular-nums">
+        {count}
+        <span className="@max-sm:sr-only"> selected</span>
+      </span>
+      {count === total ? null : (
+        <Button
+          size="toolbar"
+          variant="ghost"
+          className="font-normal @lg:hidden"
+          onClick={selection.all}
+        >
+          Select all
+        </Button>
+      )}
+      <span className="flex-1 @lg:hidden" />
+      <GatedButton
+        gate={{ allowed: unread === null, reason: unread }}
+        size="toolbar"
+        variant="ghost"
+        aria-label="Download selected"
+        className="@max-md:w-8 @max-md:px-0"
+        onClick={onDownload}
+      >
+        <Icon name="download" />
+        <span className="@max-md:hidden">Download</span>
+      </GatedButton>
+      <GatedButton
+        gate={write}
+        size="toolbar"
+        variant="ghost"
+        aria-label="Move selected"
+        className="@max-md:w-8 @max-md:px-0"
+        onClick={onMove}
+      >
+        <Icon name="move" />
+        <span className="@max-md:hidden">Move to…</span>
+      </GatedButton>
+      <GatedButton
+        gate={write}
+        size="toolbar"
+        variant="destructive"
+        aria-label="Delete selected"
+        className="@max-sm:w-8 @max-sm:px-0"
+        onClick={onDelete}
+      >
+        <Icon name="trash" />
+        <span className="@max-sm:hidden">Delete</span>
+      </GatedButton>
+      <span className="flex-1 @max-lg:hidden" />
+      <Tooltip content="Clear selection">
+        <Button size="toolbar-icon" variant="ghost" aria-label="Clear selection" onClick={onClear}>
+          <Icon name="close" />
+        </Button>
+      </Tooltip>
+    </div>
+  );
+}
+
+const selectColumn = (selection: Selection, total: number): Column => {
+  const count = selection.entries.length;
+  return {
+    label: "Select",
+    className: "w-10 pr-0 @max-lg:hidden!",
+    content: (
+      <Checkbox
+        aria-label="Select all"
+        className="border-foreground/25"
+        checked={count === total}
+        indeterminate={count > 0 && count < total}
+        onCheckedChange={(checked) => (checked ? selection.all() : selection.clear())}
+      />
+    ),
+  };
+};
+
+function FolderFooter({
+  count,
+  modes,
+  onModes,
+  toggle,
+}: {
+  readonly count: number;
+  readonly modes: boolean;
+  readonly onModes: () => void;
+  readonly toggle: ReactNode;
+}) {
+  return (
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-t px-2 text-xs text-muted-foreground max-md:pl-3">
+      <span className="px-1 tabular-nums">
+        {count} {count === 1 ? "item" : "items"}
+      </span>
+      {toggle}
+      <Button
+        size="toolbar"
+        variant={modes ? "secondary" : "ghost"}
+        aria-label="Show permissions"
+        aria-pressed={modes}
+        className="ml-auto font-normal"
+        onClick={onModes}
+      >
+        <ShieldCheck /> Permissions
+      </Button>
+    </div>
+  );
+}
+
 export function FolderEntries({
   unit,
   directory,
@@ -251,67 +440,85 @@ export function FolderEntries({
   const by = sort === null ? undefined : SORTS[sort.by];
   const rows = sort === null || by === undefined ? initial : sortedBy(initial, by, sort.descending);
 
+  const selection = useSelection(rows);
+  const picked = selection.entries;
+  const clear = () => {
+    selection.clear();
+    // The bar leaves with the selection: keep the keyboard in the list.
+    const top = viewport.current?.querySelector("thead")?.getBoundingClientRect().bottom ?? 0;
+    const boxes = viewport.current?.querySelectorAll<HTMLElement>("tbody [role=checkbox]") ?? [];
+    [...boxes]
+      .find((box) => box.getBoundingClientRect().top >= top)
+      ?.focus({ preventScroll: true });
+  };
+
   const toggle =
     dotCount === 0 ? null : <DotToggle dotted={dotted} dotCount={dotCount} onDotted={onDotted} />;
   return (
     <>
-      <ScrollArea viewportRef={viewport} className="flex-1" viewportClassName="*:flow-root">
-        {entries.length === 0 ? (
-          <EmptyState
-            icon="folder"
-            title={hidden === 0 ? "This folder is empty" : "Only hidden items"}
-            action={toggle}
-            className="py-8"
+      <div className="relative flex min-h-0 flex-1 flex-col">
+        {picked.length === 0 ? null : (
+          <SelectionBar
+            selection={selection}
+            total={rows.length}
+            write={write}
+            onClear={clear}
+            onDownload={() => {
+              downloadAll(
+                unit,
+                picked.map(({ name }) => ({ path: joinPath(directory, name), name })),
+              );
+            }}
+            onMove={() => onAct({ kind: "move", entries: picked })}
+            onDelete={() => onAct({ kind: "deleteMany", entries: picked })}
           />
-        ) : (
-          <Table
-            className="table-fixed @max-lg:compact-sort"
-            columns={[
-              "Name",
-              { label: "Size", className: "w-24" },
-              { label: "Modified", className: "w-25" },
-              ...(modes ? [{ label: "Permissions", className: "w-36 @max-lg:sr-only" }] : []),
-              {
-                label: "Actions",
-                hidden: true,
-                className: "w-14 @max-lg:sr-only pointer-coarse:w-16",
-              },
-            ]}
-            sorting={sorting}
-          >
-            {rows.map((entry) => (
-              <Row
-                key={entry.name}
-                unit={unit}
-                directory={directory}
-                entry={entry}
-                write={write}
-                modes={modes}
-                onOpen={onOpen}
-                onAct={onAct}
-              />
-            ))}
-          </Table>
         )}
-        <Truncated listing={listing} />
-      </ScrollArea>
+        <ScrollArea viewportRef={viewport} className="flex-1" viewportClassName="*:flow-root">
+          {entries.length === 0 ? (
+            <EmptyState
+              icon="folder"
+              title={hidden === 0 ? "This folder is empty" : "Only hidden items"}
+              action={toggle}
+              className="py-8"
+            />
+          ) : (
+            <Table
+              className="table-fixed @max-lg:compact-sort"
+              columns={[
+                selectColumn(selection, rows.length),
+                "Name",
+                { label: "Size", className: "w-24" },
+                { label: "Modified", className: "w-25" },
+                ...(modes ? [{ label: "Permissions", className: "w-36 @max-lg:sr-only" }] : []),
+                {
+                  label: "Actions",
+                  hidden: true,
+                  className: "w-14 @max-lg:sr-only pointer-coarse:w-16",
+                },
+              ]}
+              // Covered by the selection bar, the headings leave the keyboard nothing to land on.
+              sorting={picked.length === 0 ? sorting : undefined}
+            >
+              {rows.map((entry) => (
+                <Row
+                  key={entry.name}
+                  unit={unit}
+                  directory={directory}
+                  entry={entry}
+                  write={write}
+                  modes={modes}
+                  selection={selection}
+                  onOpen={onOpen}
+                  onAct={onAct}
+                />
+              ))}
+            </Table>
+          )}
+          <Truncated listing={listing} />
+        </ScrollArea>
+      </div>
       {entries.length === 0 ? null : (
-        <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-t px-2 text-xs text-muted-foreground max-md:pl-3">
-          <span className="px-1 tabular-nums">
-            {entries.length} {entries.length === 1 ? "item" : "items"}
-          </span>
-          {toggle}
-          <Button
-            size="toolbar"
-            variant={modes ? "secondary" : "ghost"}
-            aria-label="Show permissions"
-            aria-pressed={modes}
-            className="ml-auto font-normal"
-            onClick={toggleModes}
-          >
-            <ShieldCheck /> Permissions
-          </Button>
-        </div>
+        <FolderFooter count={entries.length} modes={modes} onModes={toggleModes} toggle={toggle} />
       )}
     </>
   );

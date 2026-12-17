@@ -129,6 +129,13 @@ interface Shape {
   readonly addSymlink: (path: string, target: string) => Effect.Effect<void>;
   readonly setModifiedAt: (path: string, modifiedAt: number) => Effect.Effect<void>;
   readonly removeEntry: (path: string) => Effect.Effect<void>;
+  /** Removes `path` and everything below it; false when it is not there. */
+  readonly removeTree: (path: string) => Effect.Effect<boolean>;
+  /** Moves `from` and everything below it, replacing nothing, as the worker's rename does. */
+  readonly moveTree: (
+    from: string,
+    to: string,
+  ) => Effect.Effect<"moved" | "missing" | "exists" | "inside">;
   readonly setCgroup: (path: string, metrics: CgroupMetrics) => Effect.Effect<void>;
   readonly updateCgroup: (
     path: string,
@@ -805,6 +812,24 @@ const make = Effect.gen(function* () {
     removeEntry: (path) =>
       Effect.sync(() => {
         entries.delete(path);
+      }),
+    removeTree: (path) =>
+      Effect.sync(() => {
+        const found = entries.delete(path);
+        for (const each of entries.keys()) if (each.startsWith(`${path}/`)) entries.delete(each);
+        return found;
+      }),
+    moveTree: (from, to) =>
+      Effect.sync(() => {
+        if (!entries.has(from) || entries.get(parentOf(to))?.type !== "directory") return "missing";
+        if (to.startsWith(`${from}/`)) return "inside";
+        if (entries.has(to)) return "exists";
+        for (const [path, entry] of entries) {
+          if (path !== from && !path.startsWith(`${from}/`)) continue;
+          entries.delete(path);
+          entries.set(`${to}${path.slice(from.length)}`, entry);
+        }
+        return "moved";
       }),
     setCgroup: (path, metrics) =>
       Effect.sync(() => {
