@@ -16,7 +16,7 @@ export const services = <R>(): Effect.Effect<
 > => Effect.map(Effect.context<R>(), Context.omit(Tracer.ParentSpan));
 
 /** Marks the link from a span that starts its own trace back to the span it was started under. */
-export const STARTED_BY = "alloco.trace.started_by";
+const STARTED_BY = "alloco.trace.started_by";
 
 /**
  * Runs `self` in a span named `name` that starts its own trace, linked to the span it was started

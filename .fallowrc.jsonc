@@ -228,6 +228,7 @@
         "allow": [
           "contract",
           "contract-pure",
+          "observability",
           "locks",
           "crypto",
           "store",

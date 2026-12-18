@@ -14,6 +14,7 @@ import * as Result from "effect/Result";
 import * as Str from "effect/String";
 
 import * as LiveLevel from "./LiveLevel.ts";
+import * as TraceBudget from "./TraceBudget.ts";
 
 export type Headers = Readonly<Record<string, string>>;
 
@@ -108,6 +109,9 @@ export const layer = (
           }),
     }).pipe(Layer.provide(OtlpSerialization.layerJson)),
     Layer.succeed(UrlParams.CurrentRedactedNames, SECRET_QUERY_PARAMS),
+  ).pipe(
+    // A trace past what the collector accepts would be dropped whole: split it before it gets there.
+    (exported) => TraceBudget.layer().pipe(Layer.provideMerge(exported)),
   );
   return options.level === undefined
     ? exporter
