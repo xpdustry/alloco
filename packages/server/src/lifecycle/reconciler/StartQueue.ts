@@ -16,7 +16,8 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import { edges } from "#catalog/UnitRows.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Logger } from "#observability/Logger.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 import * as Rows from "#store/Rows.ts";
@@ -122,23 +123,20 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
 
   /** Sleeps to each held slot's deadline in turn, until no slot is held. */
   const expiring = Effect.gen(function* () {
-    while (true) {
-      const deadlines = Arr.filterMap(slotted("held"), (unitId) =>
-        Result.fromNullishOr(hooks.memories.get(unitId)?.readyBy, () => undefined),
-      );
-      if (deadlines.length === 0) return;
-      const left = Math.min(...deadlines) - (yield* hooks.mono);
-      if (left > 0) yield* Effect.sleep(Duration.millis(left));
-      yield* takeBack;
-      yield* grantFree;
-    }
-  });
+    const deadlines = Arr.filterMap(slotted("held"), (unitId) =>
+      Result.fromNullishOr(hooks.memories.get(unitId)?.readyBy, () => undefined),
+    );
+    if (deadlines.length === 0) return true;
+    const left = Math.min(...deadlines) - (yield* hooks.mono);
+    if (left > 0) yield* Effect.sleep(Duration.millis(left));
+    yield* takeBack;
+    yield* grantFree;
+    return false;
+  }).pipe(Loops.repeat({ until: (none) => none }));
 
   /** Grants the free slots; a slot granted has its deadline watched from here on. */
   const grant: Effect.Effect<void> = Effect.flatMap(grantFree, (granted) =>
-    granted.length === 0
-      ? Effect.void
-      : Effect.asVoid(FiberHandle.run(expiry, LockOrder.detached(expiring))),
+    granted.length === 0 ? Effect.void : Effect.asVoid(Background.runOnly(expiry)(expiring)),
   );
 
   const gathered = Effect.suspend(() => {
@@ -157,10 +155,10 @@ export const make = Effect.fn("StartQueue.make")(function* (hooks: Hooks) {
       for (const unitId of units) awaited.add(unitId);
       if (awaited.size === 0) return Effect.andThen(FiberHandle.clear(timer), gathered);
       gathering = true;
-      const latest = Effect.sleep(GATHER).pipe(Effect.andThen(gathered), LockOrder.detached);
+      const latest = Effect.andThen(Effect.sleep(GATHER), gathered);
       // A gathering under way keeps its own end: the stream opening again and again adds units
       // to wait for, never time.
-      return Effect.asVoid(FiberHandle.run(timer, latest, { onlyIfMissing: true }));
+      return Effect.asVoid(Background.runOnly(timer, { onlyIfMissing: true })(latest));
     });
 
   /** A pass over the unit ended, however it went, or the unit is gone. */

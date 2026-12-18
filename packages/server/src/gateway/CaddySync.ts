@@ -23,6 +23,8 @@ import * as Str from "effect/String";
 
 import { Authorizer } from "#access/Authorizer.ts";
 import * as Crypto from "#crypto/Crypto.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { CommitCoordinator, type CommitFailure } from "#store/Commit.ts";
 import { KeyRing } from "#store/KeyRing.ts";
@@ -1023,15 +1025,15 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
 
   const status = Ref.get(state);
 
-  yield* Effect.forever(loopOnce).pipe(Effect.forkScoped);
+  yield* Loops.forever(loopOnce).pipe(Background.forkScoped);
   if (options.cloudflareEvery !== null) {
     const every = options.cloudflareEvery ?? Duration.hours(12);
     yield* refreshCloudflare.pipe(
       Effect.catch((error) => recordError(error, [], false)),
       Effect.withSpan("CaddySync.refreshCloudflare", { root: true }),
       Effect.andThen(Effect.sleep(every)),
-      Effect.forever,
-      Effect.forkScoped,
+      Loops.forever,
+      Background.forkScoped,
     );
   }
   // Trigger an initial boot pass to reconcile committed state.

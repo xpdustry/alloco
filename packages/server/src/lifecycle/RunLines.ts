@@ -1,9 +1,10 @@
 /** Records console line sequence bounds on unit run rows as attaches open and drain. */
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Stream from "effect/Stream";
 
 import { ConsoleBroker, type RunLines } from "#console/ConsoleBroker.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Logger } from "#observability/Logger.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 
@@ -39,7 +40,7 @@ const follow = Effect.gen(function* () {
         ),
       );
 
-  yield* changes.pipe(Stream.runForEach(place), Effect.forkScoped);
+  yield* changes.pipe(Loops.each(place), Background.forkScoped);
 });
 
 export const layer = Layer.effectDiscard(follow);

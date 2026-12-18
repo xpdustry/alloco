@@ -30,7 +30,7 @@ const isInstalled = (value: unknown): value is Installed =>
 
 /** Test files, harnesses, fakes and labs: their spans may outlive what they start. */
 const TEST_SOURCE = /(\.test\.ts|\/Test[A-Z][^/]*\.ts|\/Fake[A-Z][^/]*\.ts|\/docker-labs\/.*)$/;
-const SPAN_NAME = /(?:Effect\.fn|withSpan)\(\s*"([^"]+)"/g;
+const SPAN_NAME = /(?:(?:Effect\.fn|withSpan|ownTrace)\(\s*|\btrace: )"([^"]+)"/g;
 /** Spans Effect's HTTP server and client make, named by method. */
 const HTTP_SPAN = /^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS)$/;
 
@@ -90,7 +90,7 @@ const check = () => {
     [
       "Spans that grow one endless trace, which Tempo drops once it is too large:",
       ...[...found.values()].map((finding) => `- ${TestTraceShape.describeFinding(finding)}`),
-      "Give each iteration its own trace ({ root: true }), no span (Effect.fnUntraced) or no tracing (Effect.withTracerEnabled(false)). See observability/TestTraceShape.ts.",
+      "Run the work that repeats apart from the span (Spans.apart), give each item its own trace (Spans.ownTrace), or no tracing (Effect.withTracerEnabled(false)). See observability/TestTraceShape.ts.",
     ].join("\n"),
   );
 };

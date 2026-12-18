@@ -8,7 +8,6 @@ import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
@@ -22,7 +21,15 @@ import * as Lines from "#console/Lines.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
 import { Label, objectName } from "#engine/Labels.ts";
-import type { ContainerCreateSpec, EngineShape, EnvValue, TmpfsMount } from "#engine/Objects.ts";
+import type {
+  ContainerCreateSpec,
+  ContainerId,
+  EngineShape,
+  EnvValue,
+  TmpfsMount,
+} from "#engine/Objects.ts";
+import * as Attached from "#fibers/Attached.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Host } from "#host/Host.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as Steps from "#ops/Steps.ts";
@@ -336,18 +343,21 @@ const logsOf = (ran: Ran) => {
   return "logs" in ran.failure ? ran.failure.logs : "";
 };
 
-const stepWorker = Effect.fn("BuildKit.stepWorker")(function* (
-  engine: EngineShape,
-  context: Steps.StepContext,
-) {
-  const labels = { ...stepLabels(context.operationId, context.stepIdx), [Label.kind]: "builder" };
-  for (;;) {
-    const containers = yield* engine.listContainers(labels);
-    const found = containers[0]?.id;
-    if (found !== undefined) return found;
-    yield* Effect.sleep(FOLLOW_EVERY);
-  }
-});
+/** Looks for the step's builder until there is one: untraced, as the looks only add noise. */
+const stepWorker = (engine: EngineShape, context: Steps.StepContext) =>
+  engine
+    .listContainers({
+      ...stepLabels(context.operationId, context.stepIdx),
+      [Label.kind]: "builder",
+    })
+    .pipe(
+      Effect.map((containers) => containers[0]?.id),
+      Effect.tap((found) => (found === undefined ? Effect.sleep(FOLLOW_EVERY) : Effect.void)),
+      Effect.withTracerEnabled(false),
+      Loops.repeat({
+        until: (found: ContainerId | undefined): found is ContainerId => found !== undefined,
+      }),
+    );
 
 /** Streams the builder's output to `onLines`, masked before it is cut into lines. */
 const follow = Effect.fn("BuildKit.follow")(function* (
@@ -364,11 +374,7 @@ const follow = Effect.fn("BuildKit.follow")(function* (
   const pushed = (text: string) => framer.push(encoder.encode(masker.push(text)));
   yield* engine
     .logs(found, { follow: true })
-    .pipe(
-      Stream.runForEach((output) =>
-        onLines(pushed(decoder.decode(output.chunk, { stream: true }))),
-      ),
-    );
+    .pipe(Loops.each((output) => onLines(pushed(decoder.decode(output.chunk, { stream: true })))));
   yield* onLines([
     ...pushed(decoder.decode()),
     ...framer.push(encoder.encode(masker.flush())),
@@ -402,12 +408,15 @@ export const runOn =
         });
       const onLines = (lines: ReadonlyArray<string>) =>
         lines.length === 0 ? Effect.void : Effect.andThen(remember(lines), told(lines));
-      const follower = yield* Effect.forkChild(
-        follow(engine, context, redactionsOf(job), onLines).pipe(Effect.ignore),
-      );
       // The runner masks the harvested log (`redact`) before cutting its tail.
-      const ran = yield* context.runWorker(buildRequest(job, image)).pipe(Effect.result);
-      yield* Fiber.interrupt(follower);
+      const ran = yield* context
+        .runWorker(buildRequest(job, image))
+        .pipe(
+          Effect.result,
+          Attached.alongside(
+            follow(engine, context, redactionsOf(job), onLines).pipe(Effect.ignore),
+          ),
+        );
       const logs = logsOf(ran);
       yield* told(missed(framed(logs), delivered));
       return yield* outcomeOf(ran, sawOutOfSpace, readResult(job, logs));

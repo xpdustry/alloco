@@ -15,6 +15,8 @@
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
+import * as Bounded from "#fibers/Bounded.ts";
+
 export interface Match {
   /** 1-based line of the match's first byte. */
   readonly line: number;
@@ -380,7 +382,7 @@ export const search = <E, R>(content: Stream.Stream<Uint8Array, E, R>, options: 
   Effect.suspend(() => {
     const scanner = new Scanner(options);
     return Effect.map(
-      Stream.runForEachWhile(content, (chunk) => Effect.sync(() => scanner.push(chunk))),
+      Bounded.eachWhile(content, (chunk) => Effect.sync(() => scanner.push(chunk))),
       () => scanner.finish(),
     );
   });

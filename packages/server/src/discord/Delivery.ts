@@ -34,6 +34,8 @@ import { parse } from "#catalog/DiscordUrls.ts";
 import { fetchIntegration, StoredPings } from "#catalog/Integrations.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import { EventBus } from "#events/EventBus.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as GatewaySettings from "#gateway/Settings.ts";
 import * as KeyedLock from "#locks/KeyedLock.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
@@ -583,7 +585,7 @@ const make = Effect.gen(function* () {
   });
 
   const start: Shape["start"] = Effect.gen(function* () {
-    yield* pass.pipe(Effect.andThen(untilNext), Effect.forever, Effect.forkScoped);
+    yield* pass.pipe(Effect.andThen(untilNext), Loops.forever, Background.forkScoped);
     // An overflowing subscription ends; waking covers what it dropped, and it subscribes again.
     const listen = Effect.scoped(
       Effect.flatMap(bus.subscribe({}), (signals) =>
@@ -595,11 +597,11 @@ const make = Effect.gen(function* () {
               ? wake
               : Effect.void,
           ),
-          Effect.forever,
+          Loops.forever,
         ),
       ),
     ).pipe(Effect.ignoreCause);
-    yield* listen.pipe(Effect.forever, Effect.forkScoped);
+    yield* listen.pipe(Loops.forever, Background.forkScoped);
   });
 
   const test: Shape["test"] = Effect.fn("DiscordDelivery.test")(function* (principal, org, id) {

@@ -21,6 +21,8 @@ import type * as Policy from "#access/Policy.ts";
 import { type Principal, actorKey } from "#access/PrincipalLoader.ts";
 import * as Crypto from "#crypto/Crypto.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { GatewayCertificates, type Observed } from "#gateway/Certificates.ts";
 import { CloudflareDns } from "#gateway/CloudflareDns.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
@@ -2133,8 +2135,8 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     Effect.withSpan("Domains.checkServed", { root: true }),
     Effect.catchCause((cause) => Effect.logWarning("active domain DNS check failed", cause)),
     Effect.delay(SERVED_CHECK_EVERY),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
   );
 
   const checkQueued = Effect.fn("Domains.checkQueued", { root: true })(function* (
@@ -2145,8 +2147,8 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
 
   yield* Queue.take(due).pipe(
     Effect.flatMap((id) => Effect.ignore(checkQueued(id))),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
   );
 
   const stored = yield* Effect.orDie(readDb.read(GatewaySettings.read));

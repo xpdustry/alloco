@@ -12,6 +12,8 @@ import * as Random from "effect/Random";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
+import * as Bounded from "#fibers/Bounded.ts";
+
 import * as DiskUsageCache from "./DiskUsageCache.ts";
 import {
   describe,
@@ -604,7 +606,7 @@ export const make = Effect.fn("Host.make")(function* (options: Options = {}) {
       withParent("write", rootDir, relPath, noParent, (fd, name, target, rootFd) =>
         writeInto(libc, rootFd, fd, name, target, write, replaceWith, (file) => {
           let total = 0;
-          return Stream.runForEach(content, (chunk) => {
+          return Bounded.each(content, (chunk) => {
             total += chunk.length;
             return total > write.maxBytes
               ? Effect.fail(

@@ -7,8 +7,8 @@ import { HttpApiBuilder } from "effect/http-api";
 import * as Option from "effect/Option";
 
 import { NodeHealth } from "#catalog/NodeHealth.ts";
+import * as Spans from "#fibers/Spans.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
-import * as Spans from "#observability/Spans.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 

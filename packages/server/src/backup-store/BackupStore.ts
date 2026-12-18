@@ -6,6 +6,7 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
+import * as Bounded from "#fibers/Bounded.ts";
 import * as TxScope from "#locks/TxScope.ts";
 
 import {
@@ -187,9 +188,7 @@ const make = Effect.fn("BackupStore.make")(function* (
     written: Written,
   ) {
     const digest = digester();
-    yield* Stream.runForEach(get(destination, key), (chunk) =>
-      Effect.sync(() => digest.update(chunk)),
-    );
+    yield* Bounded.each(get(destination, key), (chunk) => Effect.sync(() => digest.update(chunk)));
     const read = digest.finish();
     if (read.bytes !== written.bytes || read.sha256 !== written.sha256) {
       return yield* BackupCorrupt.make({

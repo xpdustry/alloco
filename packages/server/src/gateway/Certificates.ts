@@ -17,6 +17,8 @@ import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as Alerts from "#ops/Alerts.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -206,8 +208,8 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
     yield* sweep(due).pipe(
       Effect.withSpan("GatewayCertificates.scheduledSweep", { root: true }),
       Effect.andThen(Effect.sleep(every)),
-      Effect.forever,
-      Effect.forkScoped,
+      Loops.forever,
+      Background.forkScoped,
     );
   }
 

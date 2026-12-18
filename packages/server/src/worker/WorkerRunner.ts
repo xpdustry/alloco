@@ -18,6 +18,7 @@ import { type EngineConflict, type EngineFailure, EngineOffline } from "#engine/
 import { isStepWorker } from "#engine/Labels.ts";
 import { ContainerId } from "#engine/Objects.ts";
 import { requirePresent } from "#engine/VolumePresence.ts";
+import * as Attached from "#fibers/Attached.ts";
 
 import {
   WorkerInvalidSpec,
@@ -440,21 +441,18 @@ const make = Effect.gen(function* () {
     if (hooks.onStarted === undefined) return yield* fromStarted(containerId, deadlineAt, hooks);
     const notify = hooks.onStarted;
     let expired = false;
-    yield* Effect.scoped(
-      Effect.gen(function* () {
-        yield* Effect.forkScoped(
-          Effect.gen(function* () {
-            const now = yield* Clock.currentTimeMillis;
-            yield* Effect.sleep(Duration.millis(Math.max(0, deadlineAt - now)));
-            const phase = yield* Effect.option(inspectPhase(containerId));
-            if (Option.isSome(phase) && phase.value === "running") {
-              expired = true;
-              yield* Effect.ignore(stopAndKill(containerId));
-            }
-          }),
-        );
-        yield* notify(containerId, deadlineAt);
-      }),
+    yield* notify(containerId, deadlineAt).pipe(
+      Attached.alongside(
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          yield* Effect.sleep(Duration.millis(Math.max(0, deadlineAt - now)));
+          const phase = yield* Effect.option(inspectPhase(containerId));
+          if (Option.isSome(phase) && phase.value === "running") {
+            expired = true;
+            yield* Effect.ignore(stopAndKill(containerId));
+          }
+        }),
+      ),
     );
     return expired
       ? yield* finishTimeout(containerId, deadlineAt, startedAt, hooks)
@@ -494,12 +492,9 @@ const make = Effect.gen(function* () {
     if (from.phase === "started") {
       // Arm the recorded worker's deadline immediately while clearing strays concurrently;
       // wait for stray cleanup before returning so the step stays locked until duplicates exit.
-      return yield* Effect.scoped(
-        Effect.gen(function* () {
-          const strays = yield* removeStrays(request, from.containerId).pipe(
-            Effect.result,
-            Effect.forkScoped,
-          );
+      return yield* Attached.during(
+        Effect.result(removeStrays(request, from.containerId)),
+        Effect.fnUntraced(function* (strays) {
           const result = yield* Effect.gen(function* () {
             const found = yield* seen(from.containerId);
             if (found.phase === "exited") return yield* afterExit(from.containerId, hooks);

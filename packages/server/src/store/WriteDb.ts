@@ -15,6 +15,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
+import * as Bounded from "#fibers/Bounded.ts";
+
 import {
   fromSqlError,
   StoreBusy,
@@ -74,7 +76,7 @@ export class WriteDb extends Context.Service<WriteDb, Shape>()("alloco/store/Wri
 const isBusy = Schema.is(StoreBusy);
 
 const retryBusy = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-  Effect.retry(effect, { while: isBusy, schedule: busyBackoff, times: BUSY_RETRIES });
+  Bounded.retry(effect, { while: isBusy, schedule: busyBackoff, times: BUSY_RETRIES });
 
 // `SqliteClient` enables WAL before our pragmas run, locking in the DB header's `auto_vacuum` mode; run `VACUUM` once on an empty DB to switch to `INCREMENTAL`.
 const incrementalVacuum = Effect.fn("WriteDb.incrementalVacuum")(function* (

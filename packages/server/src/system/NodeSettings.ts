@@ -21,6 +21,8 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import * as GatewayLimits from "#gateway/Limits.ts";
 import * as LiveLevel from "#observability/LiveLevel.ts";
@@ -547,11 +549,11 @@ export const recordApplied = Effect.gen(function* () {
   const caddyContainer = yield* CaddyContainer;
   const settings = yield* NodeSettings;
   yield* caddyContainer.serving.pipe(
-    Effect.repeat({
+    Loops.repeat({
       until: (serving) => serving,
       schedule: Schedule.spaced(APPLIED_LOOK_EVERY),
     }),
     Effect.andThen(settings.markApplied),
-    Effect.forkScoped,
+    Background.forkScoped,
   );
 });

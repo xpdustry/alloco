@@ -15,7 +15,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { EventBus } from "#events/EventBus.ts";
-import * as Spans from "#observability/Spans.ts";
+import * as Spans from "#fibers/Spans.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
 import { concealed, problems } from "./ProblemMap.ts";

@@ -30,6 +30,8 @@ import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { Engine } from "#engine/Engine.ts";
 import { ContainerId, type ContainerStats } from "#engine/Objects.ts";
 import { EventBus } from "#events/EventBus.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Host } from "#host/Host.ts";
 import type { CgroupMetrics } from "#host/Results.ts";
 import { Logger } from "#observability/Logger.ts";
@@ -638,18 +640,16 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const start: Shape["start"] = Effect.asVoid(
     Effect.all(
       [
-        Effect.forkScoped(
-          Effect.repeat(tickOnce, Schedule.spaced(Duration.millis(sampleIntervalMs))),
+        tickOnce.pipe(
+          Loops.repeat({ schedule: Schedule.spaced(Duration.millis(sampleIntervalMs)) }),
+          Background.forkScoped,
         ),
-        Effect.forkScoped(
-          Effect.repeat(
-            flushRollups.pipe(
-              Effect.catch((error) =>
-                logger.emit("unit.metrics.flushFailed", { reason: error._tag }, "warn"),
-              ),
-            ),
-            Schedule.spaced(Duration.millis(rollupIntervalMs)),
+        flushRollups.pipe(
+          Effect.catch((error) =>
+            logger.emit("unit.metrics.flushFailed", { reason: error._tag }, "warn"),
           ),
+          Loops.repeat({ schedule: Schedule.spaced(Duration.millis(rollupIntervalMs)) }),
+          Background.forkScoped,
         ),
       ],
       { concurrency: 1 },

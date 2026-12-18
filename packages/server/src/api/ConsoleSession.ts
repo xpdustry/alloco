@@ -19,8 +19,9 @@ import * as Stream from "effect/Stream";
 import type { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type * as Ring from "#console/Ring.ts";
 import type { Signal } from "#events/EventBus.ts";
+import * as Loops from "#fibers/Loops.ts";
+import * as Spans from "#fibers/Spans.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
-import * as Spans from "#observability/Spans.ts";
 
 import { lineOf, readPage } from "./Console.ts";
 import { untilExpiry } from "./StreamAdmission.ts";
@@ -86,7 +87,11 @@ const refusal = (code: Refusal): Console.ConsoleServerFrame => ({
   message: MESSAGES[code],
 });
 
-export const serve = Effect.fn("ConsoleSession.serve")(function* (
+/**
+ * Runs apart from the request's span, and in none of its own: a session stays open for hours, and
+ * under one span everything it ever does would join one trace. What it does starts its own.
+ */
+export const serve = Effect.fnUntraced(function* (
   broker: ConsoleBroker["Service"],
   session: Session,
 ) {
@@ -164,12 +169,12 @@ export const serve = Effect.fn("ConsoleSession.serve")(function* (
     yield* Deferred.succeed(readied, undefined);
   });
 
-  const output = replay.pipe(Effect.andThen(Stream.runForEach(session.lines, onLine)));
+  const output = replay.pipe(Effect.andThen(Loops.each(session.lines, onLine)));
 
   const watch = Queue.take(session.signals).pipe(
     Effect.flatMap((signal) => lock.withPermit(Effect.andThen(onSignal(signal), settle))),
     Effect.andThen(Ref.get(ended)),
-    Effect.repeat({ until: (ending) => ending !== undefined }),
+    Loops.repeat({ until: (ending) => ending !== undefined }),
     Effect.catchTags({ Done: () => Effect.never }),
   );
 
@@ -252,4 +257,4 @@ export const serve = Effect.fn("ConsoleSession.serve")(function* (
   );
   const ending = (yield* Ref.get(ended)) ?? "left";
   if (ending !== "left") yield* writer.write(CLOSES[ending]).pipe(Effect.ignore);
-});
+}, Spans.apart);

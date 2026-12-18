@@ -13,6 +13,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
+import * as Bounded from "#fibers/Bounded.ts";
+
 import { EngineError, type EngineFailure, EngineOffline } from "./Errors.ts";
 import { LOG_CONFIG } from "./Hardening.ts";
 import type { Labels } from "./Labels.ts";
@@ -336,7 +338,7 @@ const make = Effect.gen(function* () {
         yield* response.stream.pipe(
           Stream.mapError((cause) => EngineOffline.make({ operation: "self.pullImage", cause })),
           lines("self.pullImage", Progress),
-          Stream.runForEach((progress) => {
+          Bounded.each((progress) => {
             const detail = progress.errorDetail?.message ?? progress.error;
             return detail === undefined
               ? Effect.void

@@ -33,9 +33,9 @@ import * as Policy from "#access/Policy.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { EventBus, type Signal } from "#events/EventBus.ts";
+import * as Spans from "#fibers/Spans.ts";
 import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as UnitProbes from "#lifecycle/UnitProbes.ts";
-import * as Spans from "#observability/Spans.ts";
 import { Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -278,7 +278,11 @@ interface Session {
   readonly drained: Effect.Effect<void>;
 }
 
-const serve = Effect.fn("ForwardStream.serve")(function* (session: Session) {
+/**
+ * Runs apart from the request's span, and in none of its own: a forward stays open for hours, and
+ * under one span everything it ever does would join one trace. What it does starts its own.
+ */
+const serve = Effect.fnUntraced(function* (session: Session) {
   const reader = yield* session.socket.reader;
   const writer = yield* session.socket.writer;
   const standing = yield* Ref.make(session.first);
@@ -358,7 +362,7 @@ const serve = Effect.fn("ForwardStream.serve")(function* (session: Session) {
         : new Socket.CloseEvent(Forward.ENDINGS[ending].code, Forward.ENDINGS[ending].reason);
   yield* writer.write(close).pipe(Effect.ignore);
   return ending;
-});
+}, Spans.apart);
 
 export const layer = HttpRouter.use(
   Effect.fn("ForwardStream.route")(function* (router) {

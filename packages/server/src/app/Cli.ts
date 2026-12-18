@@ -26,6 +26,7 @@ import { recoverCommand } from "#cli/system/RecoverCommand.ts";
 import { selfUpdateCommand } from "#cli/system/SelfUpdateCommand.ts";
 import { updateCommand } from "#cli/system/UpdateCommand.ts";
 import * as UpdateNotice from "#cli/system/UpdateNotice.ts";
+import * as Attached from "#fibers/Attached.ts";
 import * as McpServer from "#mcp/Server.ts";
 
 const SESSION_FLAG = "unsafe-person-session";
@@ -80,13 +81,13 @@ const OPT_IN = `To serve on your session anyway, pass --${SESSION_FLAG}.`;
 const refuse = Effect.fn("Cli.refuse")(function* (why: ReadonlyArray<string>) {
   if (yield* Render.InteractiveIn) return yield* Exit.stop(Exit.EXIT.denied, why);
   yield* Effect.forEach(why, Render.err, { concurrency: 1, discard: true });
-  const serving = yield* McpServer.notConnected(
+  const serving = McpServer.notConnected(
     Arr.map(
       Arr.filter(why, (line) => line !== OPT_IN),
       (line) => line.replace(/^error: /u, ""),
     ),
-  ).pipe(Layer.launch, Effect.forkChild);
-  yield* Fiber.await(serving);
+  ).pipe(Layer.launch);
+  yield* Attached.during(serving, Fiber.await);
   return yield* Exit.CliExit.make({ code: Exit.EXIT.denied });
 });
 
@@ -99,9 +100,7 @@ const refuse = Effect.fn("Cli.refuse")(function* (why: ReadonlyArray<string>) {
  * 1 with its cause on stderr, reported here so nothing but protocol ever reaches stdout.
  */
 export const served = <E, R>(server: Layer.Layer<never, E, R>) =>
-  Layer.launch(server).pipe(
-    Effect.forkChild,
-    Effect.flatMap(Fiber.await),
+  Attached.during(Layer.launch(server), Fiber.await).pipe(
     Effect.flatMap((exit) =>
       EffectExit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
         ? Effect.andThen(

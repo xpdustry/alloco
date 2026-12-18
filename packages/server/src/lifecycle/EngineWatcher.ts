@@ -22,6 +22,8 @@ import { BuildDisks } from "#builds/BuildDisks.ts";
 import * as BuildObjects from "#builds/BuildObjects.ts";
 import { Engine } from "#engine/Engine.ts";
 import { EngineOffline } from "#engine/Errors.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -209,9 +211,7 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
       return;
     }
     if ((yield* Ref.get(status)) === "offline") {
-      yield* FiberHandle.run(recovering, onEngineBack.pipe(LockOrder.detached), {
-        onlyIfMissing: true,
-      });
+      yield* Background.runOnly(recovering, { onlyIfMissing: true })(onEngineBack);
     }
   });
 
@@ -234,24 +234,24 @@ const make = Effect.fn("EngineWatcher.make")(function* (options: Options = {}) {
       yield* Effect.flatMap(Clock.currentTimeMillis, (at) => Ref.set(subscribedAt, at));
     });
     // Wake units immediately when operations acquire or release their locks.
-    yield* operationRunner.holdChanges.pipe(Stream.runForEach(reconciler.wake), Effect.forkScoped);
+    yield* operationRunner.holdChanges.pipe(Loops.each(reconciler.wake), Background.forkScoped);
     yield* Stream.fromSubscription(activity).pipe(
-      Stream.runForEach((entry) => {
+      Loops.each((entry) => {
         if (entry._tag === "eventsEnded") return onEnded;
         return entry._tag === "observed" ? Ref.set(ends, 0) : Effect.void;
       }),
-      Effect.forkScoped,
+      Background.forkScoped,
     );
     yield* tick.pipe(
-      Effect.repeat(Schedule.spaced(Duration.millis(pollIntervalMs))),
-      Effect.forkScoped,
+      Loops.repeat({ schedule: Schedule.spaced(Duration.millis(pollIntervalMs)) }),
+      Background.forkScoped,
     );
     yield* Effect.sleep(Duration.millis(reconcileEveryMs)).pipe(
       Effect.andThen(
         Effect.flatMap(Ref.get(status), (now) => (now === "ready" ? reconcile : Effect.void)),
       ),
-      Effect.forever,
-      Effect.forkScoped,
+      Loops.forever,
+      Background.forkScoped,
     );
   });
 

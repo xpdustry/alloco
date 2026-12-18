@@ -19,6 +19,8 @@ import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { Engine } from "#engine/Engine.ts";
 import type { ContainerId } from "#engine/Objects.ts";
+import * as Attached from "#fibers/Attached.ts";
+import * as Loops from "#fibers/Loops.ts";
 import type * as Steps from "#ops/Steps.ts";
 import * as AllocoWorker from "#worker/AllocoWorker.ts";
 import { WorkerRunner } from "#worker/WorkerRunner.ts";
@@ -66,12 +68,12 @@ const make = Effect.gen(function* () {
   /** Does `act` to the step's worker, whenever there is one, over and over. */
   const toWorker = <E>(step: Step, act: (id: ContainerId) => Effect.Effect<void, E>) =>
     workers.findContainer(step.operationId, step.stepIdx).pipe(
+      // Looked for once a second for as long as the compression runs, up to hours: untraced, as
+      // the looks only add noise. What is done to the worker is traced, each round on its own.
+      Effect.withTracerEnabled(false),
       Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: act })),
       Effect.ignore,
-      // Once a second for as long as the compression runs, up to hours: untraced, or each round
-      // would add spans to the step's trace.
-      Effect.withTracerEnabled(false),
-      Effect.repeat(AGAIN),
+      Loops.repeat({ schedule: AGAIN }),
     );
 
   const following = (step: Step, compression: Compression) =>
@@ -80,7 +82,7 @@ const make = Effect.gen(function* () {
         Stream.map((output) => output.chunk),
         Stream.decodeText,
         Stream.splitLines,
-        Stream.runForEach((line) =>
+        Loops.each((line) =>
           Effect.sync(() => {
             const told = AllocoWorker.progressOf(line);
             if (Option.isSome(told)) compression.progress = told;
@@ -103,12 +105,7 @@ const make = Effect.gen(function* () {
         return compression;
       }),
       (compression) =>
-        Effect.scoped(
-          Effect.forkScoped(following(step, compression)).pipe(
-            Effect.andThen(Effect.forkScoped(stopping(step, compression))),
-            Effect.andThen(work),
-          ),
-        ),
+        work.pipe(Attached.alongside(following(step, compression), stopping(step, compression))),
       () => Effect.sync(() => running.delete(step.operationId)),
     );
 

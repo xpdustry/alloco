@@ -28,10 +28,11 @@ import { type Authorized, type Check, Authorizer, type RunFailure } from "#acces
 import type { Forbidden } from "#access/Errors.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import type { ActionTargets, SystemAction } from "#access/Targets.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
+import * as Spans from "#fibers/Spans.ts";
 import { VolumeStartLocks } from "#locks/VolumeStartLocks.ts";
 import * as Metrics from "#observability/Metrics.ts";
-import * as Spans from "#observability/Spans.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { StoreFull, type StoreFailure, NotFound } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -394,7 +395,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
   const commit: Steps.StepCommit = <A, E>(body: Steps.StepBody<A, never, E>) =>
     commits
       .commit<A, E | SqlError.SqlError>(body)
-      .pipe(Effect.retry({ while: isStoreFull, schedule: storageBackoff }));
+      .pipe(Loops.retry({ while: isStoreFull, schedule: storageBackoff }));
 
   const readOrDie = (operationId: Ids.OperationId) =>
     Effect.flatMap(Journal.readOperation(operationId), (found) =>
@@ -789,6 +790,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     // Re-verify done steps once per drive. A fresh submit has none; every retry, resume and
     // re-drive starts a new drive.
     let verified = false;
+    // oxlint-disable-next-line alloco/no-span-around-loop -- a pass per step of one operation, which ends: this span is that operation's trace.
     while (true) {
       if ((yield* Ref.get(abandons)).has(operationId)) {
         return yield* Effect.flatMap(
@@ -923,16 +925,11 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     Effect.flatMap(claimDrive(operationId), (token) =>
       token === undefined
         ? Effect.void
-        : FiberMap.run(
-            fibers,
-            operationId,
-          )(
-            driveLoop(operationId, token).pipe(
-              Spans.ownTrace("OperationRunner.driveLoop"),
-              Effect.onInterrupt(() => clearDrive(operationId, token)),
-              within(operationId),
-              LockOrder.detached,
-            ),
+        : driveLoop(operationId, token).pipe(
+            Effect.onInterrupt(() => clearDrive(operationId, token)),
+            within(operationId),
+            // Its own trace, linked to the request, boot or resume pass that started it.
+            Background.run(fibers, operationId, { trace: "OperationRunner.driveLoop" }),
           ),
     );
 
@@ -1035,7 +1032,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
     const token = yield* claimDrive(operationId);
     if (token === undefined) return false;
     const cleaned = yield* Deferred.make<void>();
-    yield* FiberMap.run(
+    yield* Background.run(
       fibers,
       operationId,
     )(
@@ -1056,7 +1053,6 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       }).pipe(
         Effect.onInterrupt(() => clearDrive(operationId, token)),
         within(operationId),
-        LockOrder.detached,
       ),
     );
     yield* Deferred.await(cleaned);

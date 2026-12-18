@@ -16,6 +16,7 @@ import {
   SelfContainers,
   type SelfSpec,
 } from "#engine/SelfContainers.ts";
+import * as Bounded from "#fibers/Bounded.ts";
 import { Host } from "#host/Host.ts";
 
 import { layoutOf } from "./InstallSettings.ts";
@@ -133,7 +134,7 @@ export const copyDurably = Effect.fn("UpdateParts.copyDurably")(function* (
 export const sha256Of = Effect.fn("UpdateParts.sha256Of")(function* (file: string) {
   const fs = yield* FileSystem.FileSystem;
   const hash = Crypto.sha256Stream();
-  yield* Stream.runForEach(fs.stream(file), (chunk) =>
+  yield* Bounded.each(fs.stream(file), (chunk) =>
     Effect.sync(() => {
       hash.update(chunk);
     }),

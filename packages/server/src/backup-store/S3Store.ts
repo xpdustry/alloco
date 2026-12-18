@@ -32,6 +32,7 @@ import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
 import * as Crypto from "#crypto/Crypto.ts";
+import * as Bounded from "#fibers/Bounded.ts";
 
 import {
   type Body,
@@ -313,7 +314,7 @@ const boundedBody = (response: HttpClientResponse.HttpClientResponse, cap: numbe
   Effect.suspend(() => {
     const chunks: Array<Uint8Array> = [];
     let size = 0;
-    return Stream.runForEachWhile(response.stream, (chunk) =>
+    return Bounded.eachWhile(response.stream, (chunk) =>
       Effect.sync(() => {
         chunks.push(chunk);
         size += chunk.length;
@@ -409,7 +410,7 @@ export const make = Effect.fn("S3Store.make")(function* (
     timeout: Duration.Duration,
   ) =>
     Effect.flatMap(Clock.currentTimeMillis, (began) =>
-      Effect.retry(request, {
+      Bounded.retry(request, {
         while: (error) =>
           error._tag === "BackupStoreError" && "transient" in error && error.transient === true
             ? Effect.map(
@@ -765,6 +766,7 @@ export const make = Effect.fn("S3Store.make")(function* (
           uploadPart(id, full.finish()),
           Scope.close(slot, Exit.void),
         );
+        // oxlint-disable-next-line alloco/no-raw-fork -- each part is joined before the upload returns, in the scope and span that start it.
         const part = yield* FiberSet.run(uploads, sending);
         parts.push(part);
       });
@@ -783,7 +785,7 @@ export const make = Effect.fn("S3Store.make")(function* (
         }
       });
       const sendAll = Effect.gen(function* () {
-        yield* Stream.runForEach(streamOf(body), fill);
+        yield* Bounded.each(streamOf(body), fill);
         const written = digest.finish();
         // Checked while the bucket still has no object to show for it.
         if (expectedSha256 !== undefined && written.sha256 !== expectedSha256) {

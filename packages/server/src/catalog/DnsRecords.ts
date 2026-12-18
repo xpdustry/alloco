@@ -29,6 +29,8 @@ import { SqlClient } from "effect/sql";
 import { Authorizer } from "#access/Authorizer.ts";
 import { resourceChanged } from "#events/Drafts.ts";
 import { EventBus } from "#events/EventBus.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import {
   CloudflareDns,
   type FoundRecord,
@@ -693,8 +695,8 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     Effect.andThen(Queue.clear(wakes)),
     Effect.andThen(Ref.getAndSet(verifyNext, false)),
     Effect.flatMap(guarded),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
   );
 
   // An overflowing subscription ends; waking covers what it dropped, and the loop subscribes again.
@@ -706,18 +708,18 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
             ? wake
             : Effect.void,
         ),
-        Effect.forever,
+        Loops.forever,
       ),
     ),
   ).pipe(Effect.ignoreCause, Effect.withSpan("DnsRecords.listen", { root: true }));
-  yield* listen.pipe(Effect.forever, Effect.forkScoped);
+  yield* listen.pipe(Loops.forever, Background.forkScoped);
 
   const every = options.dnsEvery === undefined ? Duration.minutes(10) : options.dnsEvery;
   if (every !== null) {
     yield* guarded(true).pipe(
       Effect.andThen(Effect.sleep(every)),
-      Effect.forever,
-      Effect.forkScoped,
+      Loops.forever,
+      Background.forkScoped,
     );
   } else {
     yield* wake;

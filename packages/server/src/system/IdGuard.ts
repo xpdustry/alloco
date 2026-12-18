@@ -18,6 +18,9 @@ import { IMAGE_REPOSITORY } from "#builds/BuildKit.ts";
 import { Engine } from "#engine/Engine.ts";
 import { Label } from "#engine/Labels.ts";
 import type { EngineShape } from "#engine/Objects.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Bounded from "#fibers/Bounded.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as IdCounter from "#store/IdCounter.ts";
 import * as ReadDb from "#store/ReadDb.ts";
 
@@ -157,8 +160,11 @@ const labelledIds = (labels: Readonly<Record<string, string>>) =>
  */
 const LOOK_AGAIN = Duration.seconds(30);
 
-/** A daemon that restarts may refuse for a moment: tried again until `SCAN_DEADLINE`. */
-const ENGINE_RETRY = { schedule: Schedule.spaced(Duration.millis(500)) };
+/**
+ * A daemon that restarts may refuse for a moment: tried again until `SCAN_DEADLINE`, which comes
+ * well before the tries run out.
+ */
+const ENGINE_RETRY = { schedule: Schedule.spaced(Duration.millis(500)), times: 20 };
 
 /**
  * Counter values in Docker: containers, networks and volumes the engine lists as this
@@ -176,7 +182,7 @@ const readEngine = Effect.fn("IdGuard.readEngine")(function* (
       engine.listImageTags(IMAGE_REPOSITORY),
     ],
     { concurrency: "unbounded" },
-  ).pipe(Effect.retry(ENGINE_RETRY), Effect.timeoutOption(SCAN_DEADLINE));
+  ).pipe(Bounded.retry(ENGINE_RETRY), Effect.timeoutOption(SCAN_DEADLINE));
   if (Option.isNone(listed)) return Option.none();
   // The engine lists only this installation's objects. A container's labels hold its image's too,
   // which a tenant writes: only its name, which alloco gives it, counts. Networks and volumes have
@@ -239,9 +245,9 @@ export const layer = (options: Folders & { readonly dataDir: string }) =>
       // Docker only, and not while a folder is unread: each look into a dead network mount would
       // keep one of Node's four file threads for good. Such a mark stays until a boot reads all.
       if (!docker.unchecked || folders.unchecked) return;
-      yield* Effect.forkScoped(
+      yield* Background.forkScoped(
         Effect.delay(readEngine(engine, salt), LOOK_AGAIN).pipe(
-          Effect.repeat({ until: Option.isSome }),
+          Loops.repeat({ until: Option.isSome }),
           Effect.flatMap((again) => counter.seenWhole(Option.getOrElse(again, () => []))),
           Effect.flatMap(({ start }) =>
             start === undefined

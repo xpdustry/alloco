@@ -8,7 +8,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Stream from "effect/Stream";
 
 import { Authorizer, type RunFailure } from "#access/Authorizer.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
@@ -17,6 +16,7 @@ import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
 import { Label } from "#engine/Labels.ts";
 import { ContainerId, type ExecState, type OutputChunk } from "#engine/Objects.ts";
+import * as Bounded from "#fibers/Bounded.ts";
 import { Conflict, Invalid } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
 
@@ -214,7 +214,7 @@ const make = Effect.gen(function* () {
         const killer = yield* engine.exec(containerId, {
           cmd: ["/bin/sh", "-c", KILL_SCRIPT, "sh", marker],
         });
-        yield* Stream.runDrain(killer.output);
+        yield* Bounded.drain(killer.output);
         const state = yield* ended(killer.inspect);
         return Option.isSome(state) && state.value.exitCode === 0;
       }),
@@ -271,7 +271,7 @@ const make = Effect.gen(function* () {
     return yield* Effect.acquireUseRelease(
       start,
       Effect.fnUntraced(function* (session) {
-        const drained = yield* Stream.runForEach(session.output, (chunk: OutputChunk) =>
+        const drained = yield* Bounded.each(session.output, (chunk: OutputChunk) =>
           Effect.sync(() => keep(streams[chunk.stream], chunk.chunk, max)),
         ).pipe(Effect.timeoutOption(Duration.millis(timeout)));
         const timedOut = Option.isNone(drained);

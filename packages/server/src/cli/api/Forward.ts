@@ -156,7 +156,7 @@ interface Contact {
  * Fails once the node stayed out of reach for `Unreachable`. Asks `healthz`, which a node answers
  * while a restart settles, and takes only its own answer: a gateway or a captive portal may reply.
  */
-const reach = Effect.fn("Forward.reach")(function* (contact: Contact) {
+const reach = Effect.fnUntraced(function* (contact: Contact) {
   const api = yield* Client.connect;
   const limit = yield* Unreachable;
   const window = Duration.fromInputUnsafe(limit);
@@ -354,7 +354,7 @@ const endingOf = (end: Forward.PipeEnded, listen: string, remote: number) => {
  * word, as behind a dropped NAT entry, does not hold its connection open forever. Pings the node on
  * each tick, which the node counts as a sign of life: they go out even while reading is paused.
  */
-const silence = Effect.fn("Forward.silence")(function* (ws: Ws.WebSocket) {
+const silence = Effect.fnUntraced(function* (ws: Ws.WebSocket) {
   const window = yield* Silence;
   const tick = Duration.divideUnsafe(Duration.fromInputUnsafe(window), QUIET_TICKS);
   const heard = { now: false };

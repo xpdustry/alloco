@@ -38,7 +38,7 @@ import { actorKey, type Principal } from "#access/PrincipalLoader.ts";
 import { BackupStore } from "#backup-store/BackupStore.ts";
 import { type Destination, digester } from "#backup-store/Destination.ts";
 import { BackupCorrupt } from "#backup-store/Errors.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
+import * as Background from "#fibers/Background.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner, type Submission } from "#ops/OperationRunner.ts";
 import type * as Steps from "#ops/Steps.ts";
@@ -885,8 +885,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
             looking = false;
           }),
       ).pipe(
-        LockOrder.detached,
-        Effect.forkDetach({ startImmediately: true }),
+        Background.forkDetach({ startImmediately: true, trace: "Backups.lookInto" }),
         Effect.flatMap(Fiber.join),
         Effect.asSome,
       );

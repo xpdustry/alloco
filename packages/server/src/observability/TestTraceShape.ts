@@ -10,9 +10,11 @@
  * - endless: one child runs again and again under a span that is then interrupted. A consumer, loop
  *   or session that runs until shutdown or disconnect has this shape while its span is still open.
  *
- * Give the per-iteration work its own trace (`{ root: true }`), no span (`Effect.fnUntraced`), or
- * no tracing at all (`Effect.withTracerEnabled(false)`). A context captured inside a span carries
- * it along: capture it with `Spans.services` instead.
+ * Lint keeps the usual ways into these shapes shut: fibers start through `Background` or
+ * `Attached`, loops run through `Loops`, a context is captured with `Spans.services`, and no span
+ * is written around a loop that has no end of its own. This catches what is left, such as a span
+ * around a stream that never ends: run that work `Spans.apart`, give each item its own trace
+ * (`Spans.ownTrace`), or no tracing at all (`Effect.withTracerEnabled(false)`).
  */
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
