@@ -414,10 +414,13 @@ const Exporter = Layer.unwrap(
       baseUrl: new URL(endpoint).href,
       headers: Option.getOrUndefined(headers),
       serviceVersion: VERSION,
+      instanceId: yield* ReadDb.installationId,
+      // The exporter's resource is fixed once built, so a rename shows from the next boot.
+      nodeName: yield* settings.nodeName,
       level: level.get,
     }).pipe(Layer.provide(PublicHttp));
   }),
-).pipe(Layer.provide(SettingsLive));
+).pipe(Layer.provide(SettingsLive), Layer.provide(Store));
 
 // Mount HTTP routes only after Setup finishes writing (or clearing) bootstrap.code so readiness implies the setup link is available.
 const Main = Layer.mergeAll(Routes.pipe(Layer.provide(Setup)), Announce, Builtins).pipe(

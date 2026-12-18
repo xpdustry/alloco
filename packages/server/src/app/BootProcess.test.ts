@@ -208,18 +208,38 @@ const boot = Effect.fn("boot")(function* (
   };
 });
 
+interface Refused {
+  readonly url: string;
+  readonly authorization: string | undefined;
+  readonly body: string;
+}
+
+/** The resource attribute `key` of every batch, once each. */
+const resourceValues = (batches: ReadonlyArray<Refused>, key: string) => [
+  ...new Set(
+    batches.map(
+      ({ body }) => body.split(`{"key":"${key}","value":{"stringValue":"`)[1]?.split('"')[0],
+    ),
+  ),
+];
+
 /** An OTLP collector on a free loopback port that refuses every export, keeping what it was sent. */
 const failingCollector = Effect.acquireRelease(
   Effect.callback<{
     readonly port: number;
-    readonly seen: Array<{ readonly url: string; readonly authorization: string | undefined }>;
+    readonly seen: Array<Refused>;
     readonly server: NodeHttp.Server;
   }>((resume) => {
-    const seen: Array<{ readonly url: string; readonly authorization: string | undefined }> = [];
+    const seen: Array<Refused> = [];
     const server = NodeHttp.createServer((request, response) => {
-      seen.push({ url: request.url ?? "", authorization: request.headers.authorization });
-      request.resume();
+      const chunks: Array<Buffer> = [];
+      request.on("data", (chunk: Buffer) => chunks.push(chunk));
       request.on("end", () => {
+        seen.push({
+          url: request.url ?? "",
+          authorization: request.headers.authorization,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
         response.statusCode = 500;
         response.end("collector down");
       });
@@ -372,6 +392,7 @@ describe("the bundled node, run as the image runs it", () => {
             ALLOCO_OTLP_ENDPOINT: `http://127.0.0.1:${collector.port}/collector`,
             ALLOCO_OTLP_HEADERS: `Authorization=Bearer ${secret}`,
             ALLOCO_SYSTEM_BACKUPS_KEEP: "400",
+            ALLOCO_NODE_NAME: "edge-1",
           };
           const first = yield* boot(undefined, env);
           assert.isTrue(first.up, first.output());
@@ -402,6 +423,11 @@ describe("the bundled node, run as the image runs it", () => {
             assert.match(url, /^\/collector\/v1\/(?:traces|metrics|logs)$/u);
             assert.strictEqual(authorization, `Bearer ${secret}`);
           }
+          // One identity across both boots: the second continues the first's series.
+          const instances = resourceValues(collector.seen, "service.instance.id");
+          assert.lengthOf(instances, 1);
+          assert.match(instances[0] ?? "", /^ins_/u);
+          assert.deepStrictEqual(resourceValues(collector.seen, "host.name"), ["edge-1"]);
           const said = again.output();
           assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
           assert.notInclude(said, '"node.settings.imported"');
