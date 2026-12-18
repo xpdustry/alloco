@@ -30,6 +30,10 @@ await NodeTest.test("docs, panel, CLI and mixed PRs select the union of affected
   NodeAssert.deepEqual(mixed.labs, install);
   NodeAssert.deepEqual(plan(["packages/server/src/cli/recipe/Offline.ts"]).labs, install);
   NodeAssert.equal(plan(["docker/gateway.Dockerfile"]).labs[0], "*");
+  const action = plan(["action.yml", "action/deploy.sh"]);
+  NodeAssert.equal(action.check_mode, "full");
+  NodeAssert.deepEqual(action.tests, []);
+  NodeAssert.ok(!action.cli && !action.smoke && !action.image_alloco);
 });
 
 await NodeTest.test("unknown, shared, empty and unreadable diffs run the full suite", () => {

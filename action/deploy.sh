@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Deploys one server and waits until its new run is ready; any failure fails the step.
+#   image set   switch to that image, then restart
+#   build true  build the server's Git build again at INPUT_REF, switch to it, then restart
+#   neither     check the server's image tag again; restart when its digest moved (redeploy)
+set -euo pipefail
+export LC_ALL=C
+die() { printf '::error title=alloco::%s\n' "$*"; exit 1; }
+
+unit=${INPUT_UNIT:?}
+image=${INPUT_IMAGE:-}
+timeout=${INPUT_TIMEOUT:-15m}
+[[ -n ${ALLOCO_TOKEN:-} ]] || die "token is empty: pass an agent token from your secrets"
+[[ -n ${ALLOCO_URL:-} ]] || die "url is empty"
+case ${INPUT_BUILD:-false} in
+  true) build=1 ;;
+  false | '') build=0 ;;
+  *) die "build: expected true or false, not '$INPUT_BUILD'" ;;
+esac
+[[ -z $image || $build -eq 0 ]] || die "set image or build, not both"
+
+summary() { [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || printf '%s\n' "$*" >>"$GITHUB_STEP_SUMMARY"; }
+output() { printf '%s=%s\n' "$1" "$2" >>"$GITHUB_OUTPUT"; }
+
+restart() {
+  echo "::group::Restart $unit"
+  alloco unit restart "$unit" --timeout "$timeout"
+  echo "::endgroup::"
+}
+
+if [[ $build -eq 1 ]]; then
+  server=$(alloco unit get "$unit" --json)
+  project=$(jq -er '.unit.projectId' <<<"$server")
+  # A token without Configuration on the server reads it without its process.
+  jq -e '.unit.config.process != null' <<<"$server" >/dev/null ||
+    die "the token cannot read $unit's process: building needs config:full:$project and power:write:$unit"
+  previous=$(jq -r '.unit.config.process.buildId // empty' <<<"$server")
+  # The edit after the build is refused if someone changed the server meanwhile.
+  revision=$(jq -er '.unit.revision' <<<"$server")
+  [[ -n $previous ]] ||
+    die "$unit runs no Git build: deploy it from the panel once, or set image instead of build"
+  source=$(alloco build get "$previous" --json)
+  args=(
+    --project "$project"
+    --repository "$(jq -er '.build.repository' <<<"$source")"
+    --ref "${INPUT_REF:?}"
+    --context "$(jq -er '.build.context' <<<"$source")"
+    --dockerfile "$(jq -er '.build.dockerfile' <<<"$source")"
+    # Its build arguments, secret ones included, stay on the node.
+    --args-from "$previous"
+  )
+  integration=$(jq -r '.build.integrationId // empty' <<<"$source")
+  [[ -z $integration ]] || args+=(--integration "$integration")
+  build_id=$(alloco build create "${args[@]}" --no-wait --json | jq -er '.buildId')
+  output build-id "$build_id"
+  echo "::group::Build $build_id at $INPUT_REF"
+  # Streams the log, and fails unless the build succeeded.
+  alloco build log "$build_id" --follow --timeout "$timeout"
+  echo "::endgroup::"
+  alloco unit edit "$unit" --build "$build_id" --revision "$revision" --timeout "$timeout" >/dev/null
+  restart
+  summary "Deployed build \`$build_id\` ($INPUT_REF) to \`$unit\`."
+elif [[ -n $image ]]; then
+  alloco unit edit "$unit" --image "$image" --timeout "$timeout" >/dev/null
+  restart
+  summary "Deployed \`$image\` to \`$unit\`."
+else
+  alloco unit redeploy "$unit" --timeout "$timeout"
+  summary "Redeployed \`$unit\`."
+fi
+
+# The server as it runs now; a token that may not read its process gets no image to show.
+now=$(alloco unit get "$unit" --json | jq -r '.unit.config.process.imageDigest // .unit.config.process.image // empty')
+[[ -z $now ]] || output image "$now"

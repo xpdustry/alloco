@@ -30,6 +30,8 @@ export function plan(files, exists = NodeFS.existsSync) {
 
 function selection(file, exists) {
   if (file.endsWith(".md")) return {};
+  // The GitHub Action has a workflow of its own (action.yaml); here it only needs static checks.
+  if (file === "action.yml" || file.startsWith("action/")) return {};
   if (/^packages\/server\/src\/app\/docker-labs\/[\w-]+\.docker\.test\.ts$/u.test(file)) {
     return exists(file) ? { labs: [file] } : full;
   }

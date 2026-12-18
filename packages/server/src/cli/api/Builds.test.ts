@@ -453,6 +453,24 @@ describe("cli/api/Builds", () => {
       }),
     );
 
+    it.live("stops following after --timeout, saying where to read on, and ends 8", () =>
+      Effect.gen(function* () {
+        const fake = node(({ path }) => {
+          if (!path.startsWith(`/v1/builds/${BUILD}/log`)) return undefined;
+          return { status: 200, json: path.includes("after=") ? IDLE : FIRST };
+        });
+        const ran = yield* alloco(
+          ["build", "log", BUILD, "--follow", "--timeout", "1s"],
+          fake,
+        ).pipe(Effect.provideService(PollInterval, "50 millis"));
+        assert.strictEqual(ran.code, EXIT.waitTimedOut);
+        assert.deepStrictEqual(ran.out, [LINES[0], LINES[1]]);
+        assert.deepStrictEqual(ran.err, [
+          `stopped following ${BUILD}; resume with: alloco build log ${BUILD} --after 2`,
+        ]);
+      }),
+    );
+
     it.live("reads the log again from its start once alloco renumbered it", () =>
       Effect.gen(function* () {
         const fake = node(({ method, path }) => {
