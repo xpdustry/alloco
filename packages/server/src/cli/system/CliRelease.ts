@@ -17,6 +17,7 @@ import { HttpClient, HttpClientRequest, HttpIncomingMessage } from "effect/http"
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import * as Bounded from "#fibers/Bounded.ts";
 import * as Releases from "#system/Releases.ts";
 
 import { OfflineFailed } from "./Failure.ts";
@@ -127,7 +128,7 @@ export const download = Effect.fn("CliRelease.download")(function* (
   let size = 0;
   yield* response.stream.pipe(
     Stream.mapError(() => failed(`the download of ${asset} was cut short`)),
-    Stream.runForEach(
+    Bounded.each(
       Effect.fnUntraced(function* (chunk: Uint8Array) {
         size += chunk.length;
         if (size > MAX_BINARY_MIB * 1024 * 1024) {

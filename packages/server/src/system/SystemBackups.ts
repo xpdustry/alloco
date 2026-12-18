@@ -22,6 +22,8 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { appendNodeHistory } from "#access/Users.ts";
 import { BackupStore } from "#backup-store/BackupStore.ts";
 import type { Destination } from "#backup-store/Destination.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
@@ -385,8 +387,8 @@ const make = Effect.fn("SystemBackups.make")(function* (options: Options) {
     Effect.catchCause((cause) =>
       Effect.andThen(Effect.logError("system backup failed", cause), Effect.sleep(retryAfter)),
     ),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
     Effect.asVoid,
   );
 

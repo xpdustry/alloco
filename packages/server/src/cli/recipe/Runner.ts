@@ -8,13 +8,14 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
 import { isStepWorker, Label, objectName } from "#engine/Labels.ts";
 import type { EngineInfo, NetworkAttachment } from "#engine/Objects.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Host } from "#host/Host.ts";
 import * as RecipeRunner from "#recipe-core/RecipeRunner.ts";
 import * as Steps from "#recipe-core/Steps.ts";
@@ -192,8 +193,8 @@ const make = Effect.fn("RecipeTest.make")(function* (reporter: Reporter) {
 
   const echo = (unitId: string) =>
     Effect.flatMap(broker.subscribe(unitId), (live) =>
-      Effect.forkScoped(
-        Stream.runForEach(live, (line) =>
+      Background.forkScoped(
+        Loops.each(live, (line) =>
           say(
             `  ${line.stream === "stdin" ? ">" : line.stream === "stderr" ? "!" : "|"} ${line.text}`,
           ),

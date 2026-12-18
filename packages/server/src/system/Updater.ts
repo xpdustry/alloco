@@ -344,6 +344,7 @@ const awaitReady = Effect.fn("Updater.awaitReady")(function* (
     readySince === undefined ? deadline : Math.max(deadline, readySince + settle);
   let seen = "it never answered";
   let readySince: number | undefined;
+  // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
   for (;;) {
     const within = Math.max(endOf(readySince) - (yield* monotonicMillis), 1000);
     const answer = yield* probeReady(run.base, Duration.millis(within));

@@ -11,6 +11,8 @@ import * as Path from "effect/Path";
 import * as Redacted from "effect/Redacted";
 
 import { Authenticator, BOOTSTRAP_TTL_MS } from "#access/Authenticator.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Logger } from "#observability/Logger.ts";
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
@@ -52,9 +54,9 @@ export const layer = (options: { readonly dataDir: string }) =>
       if (!pending) return;
       yield* Effect.sleep(REFRESH_EVERY).pipe(
         Effect.andThen(refresh(codeFile)),
-        Effect.repeat({ while: (again) => again }),
+        Loops.repeat({ while: (again) => again }),
         Effect.catchCause((cause) => Effect.logWarning("bootstrap code refresh stopped", cause)),
-        Effect.forkScoped,
+        Background.forkScoped,
       );
     }),
   );

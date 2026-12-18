@@ -28,6 +28,8 @@ import type * as Scope from "effect/Scope";
 import { SqlClient } from "effect/sql";
 
 import { resourceChanged } from "#events/Drafts.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import type { StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -346,8 +348,8 @@ const make = Effect.fn("BackupScheduler.make")(function* (options: Options) {
   const start: Shape["start"] = part("scheduling pass", tickOnce).pipe(
     Effect.andThen(housekeeping),
     Effect.andThen(Effect.sleep(TICK)),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
     Effect.asVoid,
   );
 

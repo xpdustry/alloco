@@ -252,6 +252,21 @@
       }
     },
     {
+      "files": ["packages/server/src/**/*.ts"],
+      "excludeFiles": [
+        "packages/server/src/**/*.test.ts",
+        "packages/server/src/**/Test*.ts",
+        "packages/server/src/**/Fake*.ts",
+        "packages/server/src/app/docker-labs/**"
+      ],
+      "rules": {
+        "alloco/no-raw-fork": "error",
+        "alloco/no-raw-loop": "error",
+        "alloco/no-raw-context-capture": "error",
+        "alloco/no-span-around-loop": "error"
+      }
+    },
+    {
       "files": ["packages/server/src/engine/Live.ts"],
       "rules": {
         "alloco/no-raw-engine-url": "error"

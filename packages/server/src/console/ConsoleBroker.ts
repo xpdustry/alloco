@@ -15,6 +15,8 @@ import * as Str from "effect/String";
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
 import type { AttachSession, ContainerId, OutputChunk } from "#engine/Objects.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import * as TxScope from "#locks/TxScope.ts";
 
@@ -293,7 +295,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
       ),
     );
     return run.session.output.pipe(
-      Stream.runForEach((output) => emit(output.stream, framers[output.stream].push(output.chunk))),
+      Loops.each((output) => emit(output.stream, framers[output.stream].push(output.chunk))),
       Effect.catchTags({
         EngineOffline: (error) =>
           Effect.logWarning("console attach lost", { unitId, operation: error.operation }),
@@ -308,9 +310,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
             }),
           ),
           Effect.andThen(drain(unitId, run)),
-          Effect.andThen(
-            Effect.forkIn(LockOrder.detached(release(unitId, state, run)), layerScope),
-          ),
+          Effect.andThen(Background.forkIn(layerScope)(release(unitId, state, run))),
         ),
       ),
     );
@@ -356,7 +356,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     yield* PubSub.publish(spanChanges, linesOf(unitId, span));
     // Register drain finalizer before forking pump so scope close awaits the pump first (LIFO).
     yield* Scope.addFinalizer(scope, drain(unitId, run));
-    yield* Effect.forkIn(LockOrder.detached(pump(unitId, state, run)), scope);
+    yield* Background.forkIn(scope)(pump(unitId, state, run));
     state.run = run;
     yield* PubSub.publish(attached, unitId);
   });
@@ -396,7 +396,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
         const next = yield* PubSub.subscribe(attached);
         if (yield* isAttached(unitId)) return true;
         const waited = yield* PubSub.take(next).pipe(
-          Effect.repeat({ until: (id) => id === unitId }),
+          Loops.repeat({ until: (id) => id === unitId }),
           Effect.andThen(isAttached(unitId)),
           Effect.timeoutOption(Duration.millis(timeoutMs)),
         );

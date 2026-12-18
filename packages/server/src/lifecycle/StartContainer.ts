@@ -371,6 +371,7 @@ export const make = Effect.fn("StartContainer.make")(function* (usernsRemapOffse
     yield* requirePrepared(inputs);
     yield* requirePresent(engine, inputs);
     const desired = yield* Effect.cached(buildDesired(unitId, inputs));
+    // oxlint-disable-next-line alloco/no-span-around-loop -- ends by RECONCILE_ATTEMPTS: the last attempt always settles.
     for (let attempt = 1; ; attempt += 1) {
       const done = yield* reconcileOnce(inputs, config, desired, attempt < RECONCILE_ATTEMPTS);
       if (Option.isSome(done)) return done.value;

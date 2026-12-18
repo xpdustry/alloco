@@ -630,6 +630,7 @@ const awaitReady = Effect.fn("Installer.awaitReady")(function* (run: Run, placed
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(within);
   let seen = "it never answered";
   yield* say("waiting for the node to answer ready");
+  // oxlint-disable-next-line alloco/no-span-around-loop -- ends at its deadline, a few minutes at most.
   for (;;) {
     yield* checkPlaced(run, placed);
     const left = deadline - (yield* Clock.currentTimeMillis);

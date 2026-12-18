@@ -11,6 +11,9 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 
+import * as Bounded from "#fibers/Bounded.ts";
+import * as Loops from "#fibers/Loops.ts";
+
 import * as Client from "./Client.ts";
 import * as Credentials from "./Credentials.ts";
 import { CliExit, EXIT, type ExitCode, ofStatus, pathOf } from "./Exit.ts";
@@ -307,7 +310,7 @@ export const watched = Effect.fn("Calls.watched")(function* <A, E, R>(
     });
   });
   const poll = read.pipe(
-    Effect.retry({
+    Loops.retry({
       while: transient,
       schedule: Schedule.exponential(interval).pipe(
         Schedule.modifyDelay(({ duration }) =>
@@ -617,7 +620,7 @@ export const followed = Effect.fn("Calls.followed")(function* <A, E = never, R =
     follow.reread === undefined
       ? answer
       : yield* follow.reread(api, answer, operation).pipe(
-          Effect.retry({ times: REREADS, schedule: Schedule.spaced(interval) }),
+          Bounded.retry({ times: REREADS, schedule: Schedule.spaced(interval) }),
           Effect.catch((error) =>
             Effect.flatMap(refusalOf(error, {}), (refusal) =>
               Effect.as(

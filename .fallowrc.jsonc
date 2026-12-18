@@ -79,6 +79,7 @@
       { "name": "ci", "patterns": [".github/scripts/**"] },
       { "name": "observability", "patterns": ["packages/server/src/observability/**"] },
       { "name": "locks", "patterns": ["packages/server/src/locks/**"] },
+      { "name": "fibers", "patterns": ["packages/server/src/fibers/**"] },
       { "name": "crypto", "patterns": ["packages/server/src/crypto/**"] },
       { "name": "store", "patterns": ["packages/server/src/store/**"] },
       { "name": "engine", "patterns": ["packages/server/src/engine/**"] },
@@ -112,20 +113,29 @@
     ],
     "rules": [
       { "from": "test-support", "allow": [] },
-      { "from": "observability", "allow": [] },
+      { "from": "observability", "allow": ["fibers"] },
       { "from": "locks", "allow": [] },
+      // How every fiber and loop starts (lint refuses a raw fork), so every zone that runs one
+      // reads it.
+      { "from": "fibers", "allow": ["locks"] },
       { "from": "crypto", "allow": [] },
-      { "from": "store", "allow": ["contract", "contract-pure", "observability", "locks"] },
-      { "from": "engine", "allow": ["contract", "contract-pure", "locks", "crypto"] },
-      { "from": "host", "allow": ["contract", "contract-pure", "locks"] },
-      { "from": "backup-store", "allow": ["contract", "contract-pure", "locks", "crypto"] },
+      {
+        "from": "store",
+        "allow": ["contract", "contract-pure", "observability", "locks", "fibers"],
+      },
+      { "from": "engine", "allow": ["contract", "contract-pure", "locks", "fibers", "crypto"] },
+      { "from": "host", "allow": ["contract", "contract-pure", "locks", "fibers"] },
+      {
+        "from": "backup-store",
+        "allow": ["contract", "contract-pure", "locks", "fibers", "crypto"],
+      },
       {
         "from": "worker",
-        "allow": ["contract", "contract-pure", "engine", "host"],
+        "allow": ["contract", "contract-pure", "fibers", "engine", "host"],
       },
       {
         "from": "console",
-        "allow": ["contract", "contract-pure", "locks", "engine", "host"],
+        "allow": ["contract", "contract-pure", "locks", "fibers", "engine", "host"],
       },
       // The recipe file format, pure: what writing a recipe and making a server from one both check.
       {
@@ -145,7 +155,10 @@
         ],
       },
       { "from": "events", "allow": ["contract"] },
-      { "from": "access", "allow": ["contract", "contract-pure", "locks", "store", "events"] },
+      {
+        "from": "access",
+        "allow": ["contract", "contract-pure", "locks", "fibers", "store", "events"],
+      },
       {
         "from": "ops",
         "allow": [
@@ -153,6 +166,7 @@
           "contract-pure",
           "observability",
           "locks",
+          "fibers",
           "store",
           "worker",
           "events",
@@ -166,6 +180,7 @@
           "contract-pure",
           "observability",
           "locks",
+          "fibers",
           "crypto",
           "store",
           "engine",
@@ -179,6 +194,7 @@
         "allow": [
           "contract",
           "contract-pure",
+          "fibers",
           "crypto",
           "recipe-format",
           "store",
@@ -195,6 +211,7 @@
           "contract-pure",
           "observability",
           "locks",
+          "fibers",
           "store",
           "events",
           "access",
@@ -209,6 +226,7 @@
           "contract",
           "contract-pure",
           "locks",
+          "fibers",
           "crypto",
           "store",
           "engine",
@@ -228,8 +246,8 @@
         "allow": [
           "contract",
           "contract-pure",
-          "observability",
           "locks",
+          "fibers",
           "crypto",
           "store",
           "engine",
@@ -250,6 +268,7 @@
           "contract-pure",
           "observability",
           "locks",
+          "fibers",
           "crypto",
           "store",
           "engine",
@@ -276,6 +295,7 @@
           "contract-pure",
           "observability",
           "locks",
+          "fibers",
           "crypto",
           "store",
           "engine",
@@ -306,6 +326,7 @@
           "crypto",
           "observability",
           "locks",
+          "fibers",
           "store",
           "console",
           "access",
@@ -320,13 +341,17 @@
           "system",
         ],
       },
-      { "from": "cli-api", "allow": ["test-support", "contract", "contract-pure", "crypto"] },
+      {
+        "from": "cli-api",
+        "allow": ["test-support", "contract", "contract-pure", "fibers", "crypto"],
+      },
       // Offline `alloco recipe test`: the node's recipe path without SQLite.
       {
         "from": "cli-recipe",
         "allow": [
           "contract",
           "contract-pure",
+          "fibers",
           "engine",
           "host",
           "worker",
@@ -342,6 +367,7 @@
           "contract",
           "contract-pure",
           "observability",
+          "fibers",
           "store",
           "engine",
           "host",
@@ -358,6 +384,7 @@
           "contract-pure",
           "observability",
           "locks",
+          "fibers",
           "crypto",
           "store",
           "engine",

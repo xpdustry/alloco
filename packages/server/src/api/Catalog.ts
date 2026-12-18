@@ -13,13 +13,13 @@ import { Projects } from "#catalog/Projects.ts";
 import { checked, Recipes } from "#catalog/Recipes.ts";
 import { Units } from "#catalog/Units.ts";
 import { type Owner, Variables } from "#catalog/Variables.ts";
+import * as Spans from "#fibers/Spans.ts";
 import { CaddySync } from "#gateway/CaddySync.ts";
 import { gatewayOverlay } from "#lifecycle/NodeProbe.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
 import * as RecipeDrafts from "#lifecycle/RecipeDrafts.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { checkProjectEdits, checkRecipeEdits } from "#lifecycle/UnitSpecs.ts";
-import * as Spans from "#observability/Spans.ts";
 
 import { asCaller, call, snapshot } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";

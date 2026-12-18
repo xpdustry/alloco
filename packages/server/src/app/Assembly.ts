@@ -27,6 +27,8 @@ import * as DiscordDelivery from "#discord/Delivery.ts";
 import type { Discord } from "#discord/Webhook.ts";
 import type { Engine } from "#engine/Engine.ts";
 import type { SelfContainers } from "#engine/SelfContainers.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import type * as CaddyContainerOptions from "#gateway/CaddyContainer.ts";
 import type { CloudflareDns } from "#gateway/CloudflareDns.ts";
@@ -291,8 +293,8 @@ const dnsChecks = Effect.gen(function* () {
   yield* domains.checkWaiting.pipe(
     Effect.catchCause((cause) => Effect.logWarning("domain DNS check failed", cause)),
     Effect.andThen(Effect.sleep(DNS_CHECK_EVERY)),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
   );
 });
 
@@ -306,7 +308,11 @@ const resumeOperations = Effect.gen(function* () {
     if ((yield* watcher.status) !== "ready") return;
     yield* operationRunner.resumeAll;
   }).pipe(Effect.catchCause((cause) => Effect.logWarning("operation resume pass failed", cause)));
-  yield* Effect.sleep(RESUME_EVERY).pipe(Effect.andThen(pass), Effect.forever, Effect.forkScoped);
+  yield* Effect.sleep(RESUME_EVERY).pipe(
+    Effect.andThen(pass),
+    Loops.forever,
+    Background.forkScoped,
+  );
 });
 
 const gatewayContainer = Effect.flatMap(

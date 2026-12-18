@@ -303,7 +303,7 @@ const showPage = Render.answer(Wire.BuildLog, (log) => [
   ...(log.done ? [] : [`(continue with --after ${log.next})`]),
 ]);
 
-const follow = Effect.fn("Builds.follow")(function* (
+const follow = Effect.fnUntraced(function* (
   api: Client.V1,
   id: Ids.BuildId,
   after: Option.Option<number>,

@@ -49,6 +49,8 @@ import {
   type EngineEvent,
 } from "#engine/Objects.ts";
 import { inspectUnitContainer, straysOf } from "#engine/UnitContainer.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import type { HostFsError, SymlinkRefused } from "#host/Errors.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
 import * as KeyedLock from "#locks/KeyedLock.ts";
@@ -1163,10 +1165,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     Effect.asVoid(
       // Register before running, so a pass that wakes its own unit finds this loop instead of
       // forking another.
-      FiberMap.run(loops, unitId, LockOrder.detached(loop(unitId)), {
-        onlyIfMissing: true,
-        startImmediately: false,
-      }),
+      Background.run(loops, unitId, { onlyIfMissing: true, startImmediately: false })(loop(unitId)),
     );
 
   /** Schedules a pass soon; repeated wakes before it runs coalesce into one. */
@@ -1720,7 +1719,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       const current = yield* SubscriptionRef.get(views);
       yield* queue.gather(current.keys());
       yield* Effect.forEach(current.keys(), wake, { concurrency: 1, discard: true });
-      yield* events.pipe(Stream.runForEach(handle));
+      yield* events.pipe(Loops.each(handle));
     },
     Effect.scoped,
     Effect.matchEffect({
@@ -1736,9 +1735,7 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
     const dying = yield* Ref.getAndSet(consumerEnded, false);
     const opened = yield* Deferred.make<void>();
     // If a consumer is already running, `run` skips this one and returns a completed fiber.
-    const fiber = yield* FiberHandle.run(consumer, consume(opened).pipe(LockOrder.detached), {
-      onlyIfMissing: !dying,
-    });
+    const fiber = yield* Background.runOnly(consumer, { onlyIfMissing: !dying })(consume(opened));
     yield* opened.pipe(
       Deferred.await,
       Effect.raceFirst(fiber.pipe(Fiber.await, Effect.asVoid)),

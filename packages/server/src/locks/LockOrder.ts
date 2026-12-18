@@ -3,7 +3,7 @@
  * acquire locks of strictly higher rank, preventing deadlocks. A keyed lock may hold multiple
  * keys only in strictly ascending key order (`KeyedLock.withKeys`).
  *
- * Forked fibers inherit their parent's held locks. Use `detached` for background fibers that
+ * Forked fibers inherit their parent's held locks. `Background` forks clear them for fibers that
  * outlive the parent's lock scope.
  */
 import * as Context from "effect/Context";
@@ -74,9 +74,16 @@ export const holding =
       return Effect.andThen(Effect.logError(violation), Effect.die(violation));
     });
 
-/** Clears inherited held locks for a background fiber that outlives its spawning scope. */
+/**
+ * Clears inherited held locks for a background fiber that outlives its spawning scope. Fork such a
+ * fiber with `Background` (fibers/Background.ts), which applies this.
+ */
 export const detached = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provideService(effect, HeldLocks, []);
+
+/** Drops the held locks from a captured context, so replaying it later holds none. */
+export const forget = <R>(context: Context.Context<R>): Context.Context<R> =>
+  Context.omit(HeldLocks)(context);
 
 export interface Mutex {
   readonly withPermit: <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;

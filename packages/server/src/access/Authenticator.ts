@@ -9,7 +9,7 @@ import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
-import * as LockOrder from "#locks/LockOrder.ts";
+import * as Background from "#fibers/Background.ts";
 import type { CommitFailure } from "#store/Commit.ts";
 import { type StoreFailure, NotFound, type Conflict } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -203,8 +203,7 @@ const make = Effect.gen(function* () {
         Effect.catchCause((cause) =>
           Effect.logWarning("recording a credential's last use failed", cause),
         ),
-        LockOrder.detached,
-        Effect.forkIn(scope),
+        Background.forkIn(scope),
         Effect.asVoid,
       );
     });

@@ -19,7 +19,6 @@ import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
-import * as Stream from "effect/Stream";
 
 import { Engine } from "#engine/Engine.ts";
 import type { EngineFailure } from "#engine/Errors.ts";
@@ -31,6 +30,8 @@ import type {
   ContainerInspect,
   ContainerSummary,
 } from "#engine/Objects.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
 
@@ -492,7 +493,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
 
   const heal = converge(true).pipe(
     Effect.tapError((error) => Effect.logWarning("gateway container not running; retrying", error)),
-    Effect.retry(HEAL_RETRY),
+    Loops.retry({ schedule: HEAL_RETRY }),
   );
 
   /**
@@ -514,7 +515,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
           yield* caddySync.resync;
           reconnecting = false;
         }
-        yield* Stream.runForEach(stream, (event) =>
+        yield* Loops.each(stream, (event) =>
           event.action === "start"
             ? Effect.andThen(caddySync.resync, logger.emit("gateway.container.started", {}))
             : healSoon,
@@ -526,7 +527,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
         reconnecting = true;
         return logger.emit("gateway.watch.failed", { reason: error._tag }, "warn");
       }),
-      Effect.repeat(Schedule.spaced("5 seconds")),
+      Loops.repeat({ schedule: Schedule.spaced("5 seconds") }),
     );
   });
 
@@ -582,18 +583,18 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
         ),
       );
     }
-  }).pipe(Effect.delay(RECHECK_EVERY), Effect.forever);
+  }).pipe(Effect.delay(RECHECK_EVERY), Loops.forever);
 
   const keepRunning: Shape["keepRunning"] = Effect.gen(function* () {
     yield* Ref.set(wanted, true);
     yield* Queue.take(heals).pipe(
       Effect.andThen(heal),
       Effect.catchCause((cause) => Effect.logWarning("gateway container heal stopped", cause)),
-      Effect.forever,
-      Effect.forkScoped,
+      Loops.forever,
+      Background.forkScoped,
     );
-    yield* Effect.forkScoped(watch);
-    yield* Effect.forkScoped(recheck);
+    yield* Background.forkScoped(watch);
+    yield* Background.forkScoped(recheck);
   });
 
   // Docker's `restarting` is not running here, though `stateOf` leaves it to Docker's restart.

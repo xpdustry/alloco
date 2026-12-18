@@ -14,6 +14,8 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
+import * as Bounded from "#fibers/Bounded.ts";
+
 import {
   type Body,
   digester,
@@ -160,7 +162,7 @@ export const put = <E>(
           NodeFSP.open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, PRIVATE_FILE),
         ),
         (handle) =>
-          Stream.runForEach(streamOf(body), (chunk) => {
+          Bounded.each(streamOf(body), (chunk) => {
             digest.update(chunk);
             return writeAll(handle, key, chunk);
           }).pipe(

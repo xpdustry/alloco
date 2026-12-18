@@ -11,11 +11,11 @@ import * as Effect from "effect/Effect";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
-import * as Stream from "effect/Stream";
 
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { ContainerId } from "#engine/Objects.ts";
-import * as LockOrder from "#locks/LockOrder.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Logger } from "#observability/Logger.ts";
 
 import { UnitReconciler, type UnitRun, type UnitView } from "./UnitReconciler.ts";
@@ -66,11 +66,12 @@ const follow = Effect.fnUntraced(function* (options: Options) {
       const count = previous?.run === key ? previous.count + 1 : 1;
       failures.set(unitId, { run: key, count });
       const delay = Duration.millis(Math.min(RETRY_BASE_MS * 2 ** (count - 1), RETRY_MAX_MS));
-      return FiberMap.run(
-        retries,
-        unitId,
-        LockOrder.detached(delay.pipe(Effect.sleep, Effect.andThen(kick(unitId)))),
-      ).pipe(Effect.asVoid);
+      return delay.pipe(
+        Effect.sleep,
+        Effect.andThen(kick(unitId)),
+        Background.run(retries, unitId),
+        Effect.asVoid,
+      );
     });
 
   const attach = (unitId: Ids.UnitId, run: UnitRun) =>
@@ -156,9 +157,8 @@ const follow = Effect.fnUntraced(function* (options: Options) {
             running.delete(unitId);
           }),
         ),
-        LockOrder.detached,
       );
-      return Effect.asVoid(Effect.forkIn(guarded, scope));
+      return Effect.asVoid(Background.forkIn(scope)(guarded));
     });
 
   const reconcile = Effect.fn(
@@ -176,13 +176,13 @@ const follow = Effect.fnUntraced(function* (options: Options) {
     }
   });
 
-  yield* reconciler.changes.pipe(Stream.runForEach(reconcile), Effect.forkScoped);
+  yield* reconciler.changes.pipe(Loops.each(reconcile), Background.forkScoped);
   if (options.recheckEvery !== null) {
     const every = options.recheckEvery ?? RECHECK_EVERY;
     yield* Effect.sleep(every).pipe(
       Effect.andThen(Effect.flatMap(reconciler.views, reconcile)),
-      Effect.forever,
-      Effect.forkScoped,
+      Loops.forever,
+      Background.forkScoped,
     );
   }
 });

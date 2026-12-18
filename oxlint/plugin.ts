@@ -23,12 +23,14 @@ import { noPollingLoopInTests } from "./noPollingLoopInTests.ts";
 import { noPrivilegeCheckInTests } from "./noPrivilegeCheckInTests.ts";
 import { noRawBytesUnits } from "./noRawBytesUnits.ts";
 import { noRawEngineUrl } from "./noRawEngineUrl.ts";
+import { noRawContextCapture, noRawFork, noRawLoop } from "./noRawFibers.ts";
 import { noRawFileMode } from "./noRawFileMode.ts";
 import { noRawResizeObserver } from "./noRawResizeObserver.ts";
 import { noRawResourceEvent } from "./noRawResourceEvent.ts";
 import { noRawWriteTx } from "./noRawWriteTx.ts";
 import { noRealTimeWaitInTests } from "./noRealTimeWaitInTests.ts";
 import { noSharedTestClock } from "./noSharedTestClock.ts";
+import { noSpanAroundLoop } from "./noSpanAroundLoop.ts";
 import { noTestInLoop } from "./noTestInLoop.ts";
 import { noTestTimeoutOrUnreasonedSkip } from "./noTestTimeoutOrUnreasonedSkip.ts";
 import { noUnreasonedStateSync } from "./noUnreasonedStateSync.ts";
@@ -73,13 +75,17 @@ export default definePlugin({
     "no-privilege-check-in-tests": noPrivilegeCheckInTests,
     "no-polling-loop-in-tests": noPollingLoopInTests,
     "no-raw-bytes-units": noRawBytesUnits,
+    "no-raw-context-capture": noRawContextCapture,
     "no-raw-engine-url": noRawEngineUrl,
     "no-raw-file-mode": noRawFileMode,
+    "no-raw-fork": noRawFork,
+    "no-raw-loop": noRawLoop,
     "no-raw-resize-observer": noRawResizeObserver,
     "no-raw-resource-event": noRawResourceEvent,
     "no-raw-write-tx": noRawWriteTx,
     "no-real-time-wait-in-tests": noRealTimeWaitInTests,
     "no-shared-test-clock": noSharedTestClock,
+    "no-span-around-loop": noSpanAroundLoop,
     "no-test-in-loop": noTestInLoop,
     "no-test-timeout-or-unreasoned-skip": noTestTimeoutOrUnreasonedSkip,
     "no-unreasoned-state-sync": noUnreasonedStateSync,

@@ -16,6 +16,8 @@ import type * as Scope from "effect/Scope";
 import { SqlClient, type SqlError, type Statement } from "effect/sql";
 
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
+import * as Background from "#fibers/Background.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Host } from "#host/Host.ts";
 import { Backups } from "#lifecycle/Backups.ts";
 import { ImageCollector } from "#lifecycle/ImageCollector.ts";
@@ -366,6 +368,7 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
   const pruneRows = Effect.fn("Retention.pruneRows")(function* (rule: RowRule, now: number) {
     const cutoff = now - rule.days * DAY_MS;
     let total = 0;
+    // oxlint-disable-next-line alloco/no-span-around-loop -- ends once a batch comes back short: one or two in a daily pass, and a backlog is cut by the trace budget.
     for (;;) {
       const removed = yield* commits.commit(
         SqlClient.SqlClient.use((sql) =>
@@ -534,8 +537,8 @@ const make = Effect.fn("Retention.make")(function* (options: Options) {
 
   const start: Shape["start"] = pass.pipe(
     Effect.andThen(Effect.sleep(EVERY)),
-    Effect.forever,
-    Effect.forkScoped,
+    Loops.forever,
+    Background.forkScoped,
     Effect.asVoid,
   );
 

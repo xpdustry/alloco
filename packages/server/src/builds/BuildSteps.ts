@@ -20,6 +20,8 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
 import { Engine } from "#engine/Engine.ts";
+import * as Attached from "#fibers/Attached.ts";
+import * as Loops from "#fibers/Loops.ts";
 import { Host } from "#host/Host.ts";
 import { inodeCapOf } from "#host/ProjectQuota.ts";
 import * as BudgetUsage from "#ops/BudgetUsage.ts";
@@ -195,11 +197,11 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
     row: BuildRows.Row,
     effect: Effect.Effect<A, E, R>,
   ) =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        // Polled for as long as the step runs, up to hours: an untraced read, or each poll would
-        // add a span to the step's trace.
-        yield* readDb.read(BuildRows.rowOf(row.id)).pipe(
+    effect.pipe(
+      Attached.alongside(
+        // Polled for as long as the step runs, up to hours: an untraced read, so the polls add
+        // nothing but noise.
+        readDb.read(BuildRows.rowOf(row.id)).pipe(
           Effect.withTracerEnabled(false),
           Effect.flatMap((current) =>
             current.cancel_requested_at === null
@@ -208,11 +210,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
           ),
           Effect.ignore,
           Effect.andThen(Effect.sleep(cancelPoll)),
-          Effect.forever,
-          Effect.forkScoped,
-        );
-        return yield* effect;
-      }),
+          Loops.forever,
+        ),
+      ),
     );
 
   const settle = (context: Steps.StepContext, row: BuildRows.Row, ended: BuildRows.Outcome) =>

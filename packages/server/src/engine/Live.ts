@@ -14,6 +14,7 @@ import * as Socket from "effect/socket/Socket";
 import * as Stream from "effect/Stream";
 import * as Str from "effect/String";
 
+import * as Bounded from "#fibers/Bounded.ts";
 import * as TxScope from "#locks/TxScope.ts";
 
 import { canonicalJson } from "./CanonicalJson.ts";
@@ -763,7 +764,7 @@ export const make = Effect.fn("Engine.make")(function* (options: Options) {
   const failOnErrorLine = (operation: string, response: HttpClientResponse.HttpClientResponse) =>
     bodyStream(operation, response).pipe(
       lines(operation, Wire.Progress),
-      Stream.runForEach((progress) => {
+      Bounded.each((progress) => {
         const unpacked =
           progress.stream?.startsWith(UNPACK_FAILED) === true
             ? Str.trim(progress.stream)
