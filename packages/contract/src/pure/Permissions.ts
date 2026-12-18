@@ -1,0 +1,262 @@
+/**
+ * The permission catalog: every named thing a role or a token grant can hold, in the groups the
+ * panel, the CLI and refusals show them in. A role is a set of these; nothing is ranked.
+ */
+
+export type Reach = "unit" | "project" | "org" | "node";
+
+export const GROUPS = [
+  { id: "console", label: "Console" },
+  { id: "power", label: "Power" },
+  { id: "files", label: "Files" },
+  { id: "backups", label: "Backups and volumes" },
+  { id: "settings", label: "Settings" },
+  { id: "servers", label: "Servers and projects" },
+  { id: "network", label: "Network" },
+  { id: "access", label: "Access" },
+  { id: "node", label: "Node" },
+] as const;
+
+export type GroupId = (typeof GROUPS)[number]["id"];
+
+interface Spec {
+  readonly id: string;
+  readonly group: GroupId;
+  readonly label: string;
+  /** Permissions that come with this one: holding it without them would do nothing. */
+  readonly includes?: ReadonlyArray<string>;
+  /** What holding it exposes, said before it is ticked or approved. */
+  readonly warns?: string;
+  /** Held by everyone with any access to a place, and never granted or taken. */
+  readonly floor?: true;
+  /**
+   * The smallest place a grant of it does anything on: a grant on one server cannot create a
+   * server. `node` permissions are held on the node only, by a node role.
+   */
+  readonly reach?: Reach;
+}
+
+const CATALOG = [
+  { id: "console.read", group: "console", label: "View console and logs" },
+  {
+    id: "console.send",
+    group: "console",
+    label: "Send console commands",
+    includes: ["console.read"],
+  },
+  { id: "power.read", group: "power", label: "View status and usage", floor: true },
+  { id: "power.control", group: "power", label: "Start, stop and restart" },
+  { id: "power.update", group: "power", label: "Redeploy and update" },
+  // A backup holds the files, so whoever reads or writes them reads or makes it. Undoing or
+  // deleting backups is apart: they are what is left when files are lost.
+  { id: "files.read", group: "files", label: "View files and backups" },
+  {
+    id: "files.write",
+    group: "files",
+    label: "Edit files, create and download backups",
+    includes: ["files.read"],
+    warns: "Can expose secrets.",
+  },
+  {
+    id: "backups.manage",
+    group: "backups",
+    label: "Restore and delete backups, set their schedule",
+    includes: ["files.read"],
+    warns: "Restoring stops the servers using the volume.",
+    reach: "project",
+  },
+  {
+    id: "volumes.manage",
+    group: "backups",
+    label: "Create, resize and mount volumes",
+    reach: "project",
+  },
+  { id: "volumes.delete", group: "backups", label: "Delete volumes", reach: "project" },
+  { id: "settings.read", group: "settings", label: "View settings and builds" },
+  {
+    id: "settings.write",
+    group: "settings",
+    label: "Edit settings and secrets",
+    includes: ["settings.read"],
+    warns: "Reveals secret values.",
+  },
+  {
+    id: "servers.create",
+    group: "servers",
+    label: "Create servers from recipes",
+    reach: "project",
+  },
+  {
+    id: "servers.custom",
+    group: "servers",
+    label: "Run custom images and Git builds",
+    reach: "project",
+  },
+  { id: "servers.delete", group: "servers", label: "Delete servers", reach: "project" },
+  { id: "projects.manage", group: "servers", label: "Create and delete projects", reach: "org" },
+  {
+    id: "org.manage",
+    group: "servers",
+    label: "Rename the organisation, set backup policies",
+    reach: "org",
+  },
+  { id: "network.read", group: "network", label: "View addresses", floor: true },
+  { id: "network.manage", group: "network", label: "Manage ports, domains and integrations" },
+  {
+    id: "network.forward",
+    group: "network",
+    label: "Connect to private ports",
+    warns: "Reaches whatever answers there, databases included.",
+  },
+  { id: "members.read", group: "access", label: "View members, roles and invites" },
+  {
+    id: "members.manage",
+    group: "access",
+    label: "Invite, change and remove members",
+    includes: ["members.read"],
+    warns: "Only up to what you hold yourself.",
+  },
+  {
+    id: "roles.manage",
+    group: "access",
+    label: "Create and edit roles",
+    includes: ["members.read"],
+    reach: "org",
+  },
+  { id: "shares.manage", group: "access", label: "Share a server with another organisation" },
+  { id: "node.read", group: "node", label: "View node health, logs and activity", reach: "node" },
+  {
+    id: "node.orgs",
+    group: "node",
+    label: "Create organisations, set budgets and ports",
+    includes: ["node.read"],
+    reach: "node",
+  },
+  {
+    id: "node.orgs.delete",
+    group: "node",
+    label: "Delete organisations",
+    includes: ["node.read"],
+    reach: "node",
+  },
+  {
+    id: "node.recipes",
+    group: "node",
+    label: "Edit recipes and build settings",
+    includes: ["node.read"],
+    reach: "node",
+  },
+  {
+    id: "node.operate",
+    group: "node",
+    label: "Handle node alerts and repair routing",
+    includes: ["node.read"],
+    reach: "node",
+  },
+  {
+    id: "node.settings",
+    group: "node",
+    label: "Change settings, update and back up the node",
+    includes: ["node.read"],
+    reach: "node",
+  },
+  { id: "people.read", group: "node", label: "View accounts", reach: "node" },
+  {
+    id: "people.manage",
+    group: "node",
+    label: "Create and disable accounts",
+    includes: ["people.read"],
+    reach: "node",
+  },
+  {
+    id: "people.impersonate",
+    group: "node",
+    label: "Reset passwords and view as someone",
+    includes: ["people.read"],
+    warns: "A way in as that person.",
+    reach: "node",
+  },
+  {
+    id: "node.access",
+    group: "node",
+    label: "Give and change access to the node",
+    includes: ["members.read"],
+    warns: "Reaches every organisation.",
+    reach: "node",
+  },
+] as const satisfies ReadonlyArray<Spec>;
+
+export type PermissionId = (typeof CATALOG)[number]["id"];
+
+export interface Permission {
+  readonly id: PermissionId;
+  readonly group: GroupId;
+  readonly label: string;
+  readonly includes: ReadonlyArray<PermissionId>;
+  readonly warns: string | null;
+  readonly floor: boolean;
+  readonly reach: Reach;
+}
+
+/** Checked as it is assigned: a permission includes only permissions the catalog names. */
+const ENTRIES: ReadonlyArray<
+  Spec & { readonly id: PermissionId; readonly includes?: ReadonlyArray<PermissionId> }
+> = CATALOG;
+
+export const PERMISSIONS: ReadonlyArray<Permission> = ENTRIES.map((spec) => ({
+  id: spec.id,
+  group: spec.group,
+  label: spec.label,
+  includes: spec.includes ?? [],
+  warns: spec.warns ?? null,
+  floor: spec.floor === true,
+  reach: spec.reach ?? "unit",
+}));
+
+export const PERMISSION_IDS: ReadonlyArray<PermissionId> = PERMISSIONS.map((each) => each.id);
+
+const BY_ID: ReadonlyMap<string, Permission> = new Map(PERMISSIONS.map((each) => [each.id, each]));
+
+export const isPermissionId = (value: string): value is PermissionId => BY_ID.has(value);
+
+export const permissionOf = (id: PermissionId): Permission => {
+  const found = BY_ID.get(id);
+  if (found === undefined) throw new Error(`Unknown permission ${id}`);
+  return found;
+};
+
+/** Everyone with any access to a place holds these there. */
+export const FLOOR: ReadonlyArray<PermissionId> = PERMISSIONS.filter((each) => each.floor).map(
+  (each) => each.id,
+);
+
+/** A role inside an organisation holds none of these: they act on the node itself. */
+export const NODE_ONLY: ReadonlySet<PermissionId> = new Set(
+  PERMISSIONS.filter((each) => each.reach === "node").map((each) => each.id),
+);
+
+/**
+ * What holding `ids` comes to: each with all it includes, and never a floor permission, which no
+ * set needs to name. This is the form a role is stored and compared in.
+ */
+export const closed = (ids: Iterable<PermissionId>): ReadonlySet<PermissionId> => {
+  const held = new Set<PermissionId>();
+  const add = (id: PermissionId) => {
+    const permission = permissionOf(id);
+    if (permission.floor || held.has(id)) return;
+    held.add(id);
+    for (const included of permission.includes) add(included);
+  };
+  for (const id of ids) add(id);
+  return held;
+};
+
+/** `closed`, without what only the node holds: the most a role inside an organisation can be. */
+export const closedInTenant = (ids: Iterable<PermissionId>): ReadonlySet<PermissionId> =>
+  new Set([...closed(ids)].filter((id) => !NODE_ONLY.has(id)));
+
+/** In catalog order, so two equal sets print and store alike. */
+export const sorted = (ids: Iterable<PermissionId>): ReadonlyArray<PermissionId> => {
+  const held = new Set(ids);
+  return PERMISSION_IDS.filter((id) => held.has(id));
+};

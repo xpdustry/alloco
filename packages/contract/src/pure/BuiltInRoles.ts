@@ -2,6 +2,7 @@
  * Built-in role IDs, names, and permission levels shared by the contract, server, and panel.
  * Fixed IDs let grants reference built-in roles on every node without a lookup.
  */
+import { closed, PERMISSION_IDS, type PermissionId, sorted } from "./Permissions.ts";
 
 export type BuiltInLevel = "none" | "read" | "write" | "full";
 
@@ -36,7 +37,50 @@ export interface BuiltInRoleSpec {
   readonly id: BuiltInRoleId;
   readonly name: string;
   readonly levels: BuiltInLevels;
+  /** What the role holds, each with all it includes: the same rights as `levels`, by name. */
+  readonly permissions: ReadonlyArray<PermissionId>;
 }
+
+/** All a role holds, spelled out in catalog order: what is listed, with everything that includes. */
+const held = (listed: ReadonlyArray<PermissionId>): ReadonlyArray<PermissionId> =>
+  sorted(closed(listed));
+
+const VIEWER: ReadonlyArray<PermissionId> = [
+  "console.read",
+  "files.read",
+  "settings.read",
+  "members.read",
+];
+
+const OPERATOR: ReadonlyArray<PermissionId> = [
+  ...VIEWER,
+  "console.send",
+  "power.control",
+  "power.update",
+  "files.write",
+];
+
+const HOST: ReadonlyArray<PermissionId> = [
+  ...OPERATOR,
+  "backups.manage",
+  "volumes.manage",
+  "volumes.delete",
+  "settings.write",
+  "servers.create",
+  "servers.delete",
+  "network.manage",
+  "network.forward",
+];
+
+const OWNER: ReadonlyArray<PermissionId> = [
+  ...HOST,
+  "servers.custom",
+  "projects.manage",
+  "org.manage",
+  "members.manage",
+  "roles.manage",
+  "shares.manage",
+];
 
 export const TENANT_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
   {
@@ -51,6 +95,7 @@ export const TENANT_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "write",
       node: "none",
     },
+    permissions: held(OWNER),
   },
   {
     id: HOST_ROLE_ID,
@@ -64,6 +109,7 @@ export const TENANT_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "read",
       node: "none",
     },
+    permissions: held(HOST),
   },
   {
     id: OPERATOR_ROLE_ID,
@@ -77,6 +123,7 @@ export const TENANT_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "read",
       node: "none",
     },
+    permissions: held(OPERATOR),
   },
   {
     id: VIEWER_ROLE_ID,
@@ -90,6 +137,7 @@ export const TENANT_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "read",
       node: "none",
     },
+    permissions: held(VIEWER),
   },
 ];
 
@@ -106,6 +154,7 @@ export const NODE_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "full",
       node: "full",
     },
+    permissions: held(PERMISSION_IDS),
   },
   {
     id: NODE_OPERATOR_ROLE_ID,
@@ -119,6 +168,7 @@ export const NODE_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "none",
       node: "write",
     },
+    permissions: held(["node.orgs", "node.recipes", "node.operate"]),
   },
   {
     id: NODE_VIEWER_ROLE_ID,
@@ -132,6 +182,7 @@ export const NODE_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
       access: "none",
       node: "read",
     },
+    permissions: held(["node.read"]),
   },
 ];
 
