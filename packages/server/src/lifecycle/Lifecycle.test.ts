@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Metric from "effect/Metric";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Record from "effect/Record";
@@ -21,6 +22,7 @@ import * as Tracer from "effect/Tracer";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Projects } from "#catalog/Projects.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
+import { Units } from "#catalog/Units.ts";
 import { Variables } from "#catalog/Variables.ts";
 import * as ConsoleBrokerLayer from "#console/ConsoleBroker.ts";
 import { Engine } from "#engine/Engine.ts";
@@ -2017,6 +2019,117 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           assert.strictEqual(read.value.rollups.length, 1);
         }),
       ),
+  );
+
+  it.effect(
+    "exports what each running server uses under its names, and drops it once stopped or renamed",
+    () =>
+      onNode(function* (scene) {
+        const paper = yield* runningServer(scene, "paper");
+        const container = yield* containerOf(paper.id);
+        const host = yield* FakeHostControl;
+        const control = yield* FakeEngineControl;
+        const path = ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", container);
+        const at = (usageUsec: number, readBytes: number, rxBytes: number) =>
+          Effect.andThen(
+            host.setCgroup(path, {
+              ...FakeHost.freshCgroup,
+              cpu: {
+                usageUsec,
+                userUsec: 0,
+                systemUsec: 0,
+                nrPeriods: 0,
+                nrThrottled: 0,
+                throttledUsec: 0,
+              },
+              memory: { ...FakeHost.freshCgroup.memory, current: 300 * MiB },
+              io: { readBytes, writeBytes: 0 },
+            }),
+            control.setStats(container, {
+              networks: { rxBytes, txBytes: 0 },
+              cpuUsageNanos: 0,
+              memoryBytes: 0,
+              pids: 1,
+            }),
+          );
+        const registry: Metric.MetricRegistry = new Map();
+        const metrics = yield* MetricsLoop;
+        const tick = metrics.tickOnce.pipe(Effect.provideService(Metric.MetricRegistry, registry));
+        const exported = Effect.map(
+          Metric.snapshot.pipe(Effect.provideService(Metric.MetricRegistry, registry)),
+          (snapshots) =>
+            Arr.flatMap(snapshots, (snapshot) =>
+              snapshot.id.startsWith("alloco_server_")
+                ? [
+                    {
+                      id: snapshot.id,
+                      attributes: snapshot.attributes,
+                      value:
+                        snapshot.type === "Counter"
+                          ? snapshot.state.count
+                          : snapshot.type === "Gauge"
+                            ? snapshot.state.value
+                            : null,
+                    },
+                  ]
+                : [],
+            ),
+        );
+        const valueOf = (
+          found: ReadonlyArray<{ readonly id: string; readonly value: unknown }>,
+          id: string,
+        ) => found.find((entry) => entry.id === id)?.value;
+
+        // Before the node probe knows the cgroup driver, only the engine answers: no disk counters.
+        yield* at(5_000_000, 1_000_000, 100);
+        yield* tick;
+        const first = yield* exported;
+        assert.strictEqual(valueOf(first, "alloco_server_cpu_seconds_total"), 0);
+        assert.strictEqual(valueOf(first, "alloco_server_disk_read_bytes_total"), 0);
+        assert.deepStrictEqual(first[0]?.attributes, {
+          organisation: "xpdustry",
+          project: "games",
+          server: "paper",
+        });
+
+        // The cgroup's first answer only sets where disk and CPU count from: what the run read
+        // before is no burst in this interval, and a change of CPU source is no time spent.
+        yield* (yield* NodeProbe).runSystem;
+        yield* TestClock.adjust(2000);
+        yield* at(5_000_000, 1000, 150);
+        yield* tick;
+        const probed = yield* exported;
+        assert.strictEqual(valueOf(probed, "alloco_server_cpu_seconds_total"), 0);
+        assert.strictEqual(valueOf(probed, "alloco_server_disk_read_bytes_total"), 0);
+        assert.strictEqual(valueOf(probed, "alloco_server_network_receive_bytes_total"), 50);
+        assert.strictEqual(valueOf(probed, "alloco_server_memory_bytes"), 300 * MiB);
+
+        yield* TestClock.adjust(2000);
+        yield* at(6_500_000, 5096, 150);
+        yield* tick;
+        const second = yield* exported;
+        assert.strictEqual(valueOf(second, "alloco_server_cpu_seconds_total"), 1.5);
+        assert.strictEqual(valueOf(second, "alloco_server_disk_read_bytes_total"), 4096);
+        assert.strictEqual(valueOf(second, "alloco_server_network_receive_bytes_total"), 50);
+        assert.strictEqual(valueOf(second, "alloco_server_cpu_limit_cores"), 1);
+        assert.strictEqual(valueOf(second, "alloco_server_memory_limit_bytes"), 512 * MiB);
+
+        // A renamed server's series go by its new name only, counting afresh.
+        yield* (yield* Units).update(scene.admin, paper.id, {
+          name: "parchment",
+          revision: paper.revision,
+        });
+        yield* TestClock.adjust(2000);
+        yield* tick;
+        const renamed = yield* exported;
+        assert.isNotEmpty(renamed);
+        assert.isTrue(Arr.every(renamed, (entry) => entry.attributes?.["server"] === "parchment"));
+        assert.strictEqual(valueOf(renamed, "alloco_server_cpu_seconds_total"), 0);
+
+        yield* stopNow(paper.id);
+        yield* tick;
+        assert.deepStrictEqual(yield* exported, []);
+      }),
   );
 
   it.effect(

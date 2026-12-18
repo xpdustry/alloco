@@ -1,14 +1,15 @@
 /**
  * 2-second metrics sampler for running units.
  *
- * Collects cgroup v2 and Docker counters into a 1-hour ring buffer, publishes `unit.metrics`, and
- * flushes 1-minute rollups to SQLite (7-day retention). Also feeds OOM samples to the reconciler,
+ * Collects cgroup v2 and Docker counters into a 1-hour ring buffer, publishes `unit.metrics`,
+ * exports each running server's use as OTLP metrics named after it, and flushes 1-minute rollups
+ * to SQLite (7-day retention). Also feeds OOM samples to the reconciler,
  * re-zeros swap if `systemd` re-enables it, and stops units exceeding soft disk limits.
  *
  * Sampling leaves no spans: several per unit every 2 seconds were most of an idle node's traces,
  * and repeated what the metrics say. What a sample makes the node do is traced, on its own.
  */
-import { Access, type Ids } from "@alloco/contract";
+import { Access, Catalog, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -32,6 +33,7 @@ import { EventBus } from "#events/EventBus.ts";
 import { Host } from "#host/Host.ts";
 import type { CgroupMetrics } from "#host/Results.ts";
 import { Logger } from "#observability/Logger.ts";
+import * as Metrics from "#observability/Metrics.ts";
 import { Volumes } from "#storage/Volumes.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import type { NotFound } from "#store/Errors.ts";
@@ -99,6 +101,94 @@ const RollupRow = Schema.Struct({
   read_bytes: Schema.Int,
   written_bytes: Schema.Int,
 });
+
+const ServerRow = Schema.Struct({
+  id: Ids.UnitId,
+  name: Schema.String,
+  project_name: Schema.String,
+  organisation_name: Schema.String,
+  limits: Schema.fromJsonString(Catalog.UnitLimits),
+});
+
+interface Named {
+  readonly server: Metrics.Server;
+  readonly limits: Catalog.UnitLimits;
+}
+
+/**
+ * Every live server's names and the limits its container runs under, read once a tick so a rename
+ * shows on the next sample.
+ */
+const readNamed = SqlClient.SqlClient.use((sql) =>
+  sql`
+    SELECT u.id, u.name, p.name AS project_name, o.name AS organisation_name,
+      coalesce(u.applied_limits_json, u.limits_json) AS limits
+    FROM unit u JOIN project p ON p.id = u.project_id AND p.deleted_at IS NULL
+      JOIN organisation o ON o.id = p.organisation_id AND o.deleted_at IS NULL
+    WHERE u.deleted_at IS NULL
+  `.pipe(
+    Rows.all(ServerRow),
+    Effect.map(
+      (rows) =>
+        new Map(
+          Arr.map(rows, (row): [Ids.UnitId, Named] => [
+            row.id,
+            {
+              server: {
+                organisation: row.organisation_name,
+                project: row.project_name,
+                server: row.name,
+              },
+              limits: row.limits,
+            },
+          ]),
+        ),
+    ),
+  ),
+);
+
+const sameServer = (a: Metrics.Server, b: Metrics.Server) =>
+  a.organisation === b.organisation && a.project === b.project && a.server === b.server;
+
+/**
+ * A run's totals as each source read them. A source that did not answer is absent, never 0: a 0
+ * would make its next answer look like everything the run ever used, in one sample.
+ */
+interface Totals {
+  readonly cpu: { readonly source: "cgroup" | "engine"; readonly nanos: number } | undefined;
+  readonly network: { readonly rx: number; readonly tx: number } | undefined;
+  readonly io: { readonly read: number; readonly written: number } | undefined;
+}
+
+const totalsOf = (cgroup: CgroupMetrics | undefined, stats: ContainerStats | undefined): Totals => {
+  const cpu = cgroup?.cpu ?? null;
+  const io = cgroup?.io ?? null;
+  return {
+    cpu:
+      cpu !== null
+        ? { source: "cgroup", nanos: cpu.usageUsec * NANOS_PER_MICRO }
+        : stats === undefined
+          ? undefined
+          : { source: "engine", nanos: stats.cpuUsageNanos },
+    network:
+      stats === undefined ? undefined : { rx: stats.networks.rxBytes, tx: stats.networks.txBytes },
+    io: io === null ? undefined : { read: io.readBytes, written: io.writeBytes },
+  };
+};
+
+/** What a server's exported counters stood at, so each sample adds only what it used since. */
+interface Exported {
+  readonly server: Metrics.Server;
+  readonly runId: Ids.RunId;
+  readonly totals: Totals;
+}
+
+/**
+ * How far a total grew since the last reading of it. Without one, or if it fell (the engine reset
+ * it), this reading only becomes the one to count from.
+ */
+const grown = (now: number | undefined, before: number | undefined) =>
+  now === undefined || before === undefined || now < before ? 0 : now - before;
 
 const cpuNanosOf = (cgroup: Option.Option<CgroupMetrics>, stats: Option.Option<ContainerStats>) =>
   Option.match(
@@ -172,6 +262,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     { readonly runId: Ids.RunId; readonly nanos: number; readonly at: number }
   >();
   const flushedThrough = new Map<Ids.UnitId, number>();
+  const exported = new Map<Ids.UnitId, Exported>();
 
   const append = (unitId: Ids.UnitId, sample: Sample) => {
     const found = ring.get(unitId);
@@ -283,10 +374,82 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     }
   };
 
+  /**
+   * Adds what the server used since its last sample to its exported counters. A run's first
+   * reading of each source only sets where it starts: its totals so far may span an alloco restart,
+   * not one interval. A source that did not answer keeps its last reading to count from.
+   */
+  const exportSample = Effect.fn("MetricsLoop.exportSample")(function* (
+    unitId: Ids.UnitId,
+    named: Named,
+    run: UnitRun,
+    now: Totals,
+    memoryBytes: number,
+    memoryMax: number | "max" | null | undefined,
+  ) {
+    const found = exported.get(unitId);
+    const before = found?.runId === run.runId ? found.totals : undefined;
+    // The CPU time cgroup and the engine report can differ: switching sources starts over.
+    const cpuBefore = before?.cpu?.source === now.cpu?.source ? before?.cpu : undefined;
+    yield* Effect.uninterruptible(
+      Effect.andThen(
+        Metrics.serverSampled(named.server, {
+          cpuSeconds: grown(now.cpu?.nanos, cpuBefore?.nanos) / 1e9,
+          cpuLimitCores: named.limits.cpuMillis / 1000,
+          memoryBytes,
+          memoryLimitBytes:
+            typeof memoryMax === "number" ? memoryMax : named.limits.memoryMiB * 1024 * 1024,
+          receivedBytes: grown(now.network?.rx, before?.network?.rx),
+          transmittedBytes: grown(now.network?.tx, before?.network?.tx),
+          readBytes: grown(now.io?.read, before?.io?.read),
+          writtenBytes: grown(now.io?.written, before?.io?.written),
+        }),
+        Effect.sync(() =>
+          exported.set(unitId, {
+            server: named.server,
+            runId: run.runId,
+            totals: {
+              cpu: now.cpu ?? before?.cpu,
+              network: now.network ?? before?.network,
+              io: now.io ?? before?.io,
+            },
+          }),
+        ),
+      ),
+    );
+  });
+
+  /**
+   * Drops the series of servers that stopped, were deleted or renamed, before any sample this tick:
+   * a name one server gave up may already belong to another.
+   */
+  const unexportGone = (
+    running: ReadonlySet<Ids.UnitId>,
+    /** `undefined` when they could not be read: then only stopping drops a server's series. */
+    names: ReadonlyMap<Ids.UnitId, Named> | undefined,
+  ) =>
+    Effect.forEach(
+      Array.from(exported),
+      ([unitId, found]) => {
+        const named = names?.get(unitId);
+        const kept =
+          running.has(unitId) &&
+          (names === undefined || (named !== undefined && sameServer(found.server, named.server)));
+        return kept
+          ? Effect.void
+          : Effect.andThen(
+              Effect.sync(() => exported.delete(unitId)),
+              Metrics.serverGone(found.server),
+            );
+      },
+      { concurrency: 1, discard: true },
+    );
+
   const sampleMetrics = Effect.fn("MetricsLoop.sampleMetrics")(function* (
     unit: UnitView,
     run: UnitRun,
     driver: string | null,
+    named: Named | undefined,
   ) {
     const at = yield* Clock.currentTimeMillis;
     const cgroup =
@@ -308,6 +471,16 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     });
     append(unit.unitId, sample);
     yield* publish(unit.unitId, sample);
+    if (named !== undefined) {
+      yield* exportSample(
+        unit.unitId,
+        named,
+        run,
+        totalsOf(fromCgroup, Option.getOrUndefined(stats)),
+        sample.memoryBytes,
+        fromCgroup?.memory.max,
+      );
+    }
     const oomKill = fromCgroup?.memory.events?.oomKill;
     if (oomKill !== undefined) {
       yield* reconciler.oomSample({
@@ -327,8 +500,13 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     }
   });
 
-  const sampleUnit = (unit: UnitView, run: UnitRun, driver: string | null) =>
-    sampleMetrics(unit, run, driver).pipe(
+  const sampleUnit = (
+    unit: UnitView,
+    run: UnitRun,
+    driver: string | null,
+    named: Named | undefined,
+  ) =>
+    sampleMetrics(unit, run, driver, named).pipe(
       Effect.timeoutOption(SAMPLE_TIMEOUT),
       Effect.flatMap((sampled) =>
         Option.isSome(sampled)
@@ -361,10 +539,26 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
       unit.run !== null && unit.state === "running" ? [[unit, unit.run] as const] : [],
     );
     forgetGone(Arr.map(running, ([, run]) => run));
-    yield* Effect.forEach(running, ([unit, run]) => sampleUnit(unit, run, driver), {
-      concurrency: SAMPLE_CONCURRENCY,
-      discard: true,
-    });
+    // Without names, a sample still feeds the ring and the stream; only its export waits a tick.
+    const names =
+      running.length === 0
+        ? new Map<Ids.UnitId, Named>()
+        : yield* readDb
+            .read(readNamed)
+            .pipe(
+              Effect.catch((error) =>
+                Effect.as(
+                  logger.emit("unit.metrics.namesFailed", { reason: error._tag }, "warn"),
+                  undefined,
+                ),
+              ),
+            );
+    yield* unexportGone(new Set(Arr.map(running, ([unit]) => unit.unitId)), names);
+    yield* Effect.forEach(
+      running,
+      ([unit, run]) => sampleUnit(unit, run, driver, names?.get(unit.unitId)),
+      { concurrency: SAMPLE_CONCURRENCY, discard: true },
+    );
   }).pipe(Effect.withTracerEnabled(false));
 
   const pendingRollups = (now: number) =>
