@@ -14,6 +14,7 @@ import {
   type StoreFailure,
   type WithoutSqlError,
 } from "./Errors.ts";
+import { SPAN_ATTRIBUTES } from "./Preflight.ts";
 import * as Rows from "./Rows.ts";
 import * as StoreSchema from "./Schema.ts";
 import { BUSY_TIMEOUT_MILLIS, WriteDb } from "./WriteDb.ts";
@@ -48,6 +49,7 @@ const make = Effect.gen(function* () {
     filename: writeDb.filename,
     readonly: true,
     busyTimeout: BUSY_TIMEOUT_MILLIS,
+    spanAttributes: SPAN_ATTRIBUTES,
   }).pipe(
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     Effect.mapError(fromSqlError("open")),

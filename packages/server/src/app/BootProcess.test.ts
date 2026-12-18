@@ -223,6 +223,43 @@ const resourceValues = (batches: ReadonlyArray<Refused>, key: string) => [
   ),
 ];
 
+const decodeTraces = Schema.decodeUnknownEffect(
+  Schema.fromJsonString(
+    Schema.Struct({
+      resourceSpans: Schema.Array(
+        Schema.Struct({
+          scopeSpans: Schema.Array(
+            Schema.Struct({
+              spans: Schema.Array(
+                Schema.Struct({
+                  attributes: Schema.Array(
+                    Schema.Struct({
+                      key: Schema.String,
+                      value: Schema.Struct({ stringValue: Schema.optional(Schema.String) }),
+                    }),
+                  ),
+                }),
+              ),
+            }),
+          ),
+        }),
+      ),
+    }),
+  ),
+);
+
+/** Each span a traces export holds, as its string attributes. */
+const spansOf = (body: string) =>
+  Effect.map(decodeTraces(body), ({ resourceSpans }) =>
+    resourceSpans.flatMap(({ scopeSpans }) =>
+      scopeSpans.flatMap(({ spans }) =>
+        spans.map(({ attributes }) =>
+          Object.fromEntries(attributes.map(({ key, value }) => [key, value.stringValue])),
+        ),
+      ),
+    ),
+  );
+
 /** An OTLP collector on a free loopback port that refuses every export, keeping what it was sent. */
 const failingCollector = Effect.acquireRelease(
   Effect.callback<{
@@ -397,6 +434,8 @@ describe("the bundled node, run as the image runs it", () => {
           const first = yield* boot(undefined, env);
           assert.isTrue(first.up, first.output());
           yield* first.says('"node.settings.imported"');
+          // The first scheduled backup vets its copy through a SQLite client of its own.
+          yield* first.says('"system.backup"');
           const firstStopped = yield* first.stop;
           assert.strictEqual(firstStopped, STOPPED, first.output());
           // Stopping flushes what was batched: the collector refused it.
@@ -428,6 +467,18 @@ describe("the bundled node, run as the image runs it", () => {
           assert.lengthOf(instances, 1);
           assert.match(instances[0] ?? "", /^ins_/u);
           assert.deepStrictEqual(resourceValues(collector.seen, "host.name"), ["edge-1"]);
+          // Every query names its database, or Tempo files it under a "sqlite" node other apps share.
+          const exported = yield* Effect.forEach(
+            collector.seen.filter(({ url }) => url.endsWith("/v1/traces")),
+            ({ body }) => spansOf(body),
+            { concurrency: 1 },
+          );
+          const queries = exported
+            .flat()
+            .filter((attributes) => attributes["db.system.name"] === "sqlite");
+          assert.isNotEmpty(queries, "the boots ran queries under a span");
+          for (const attributes of queries)
+            assert.strictEqual(attributes["db.namespace"], "alloco.db");
           const said = again.output();
           assert.strictEqual(said.split('"node.settings.env_ignored"').length - 1, 1, said);
           assert.notInclude(said, '"node.settings.imported"');

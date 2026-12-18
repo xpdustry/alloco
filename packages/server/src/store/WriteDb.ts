@@ -133,6 +133,7 @@ const make = Effect.fn("WriteDb.make")(function* (options: { readonly filename: 
   const sql = yield* SqliteClient.make({
     filename: options.filename,
     busyTimeout: BUSY_TIMEOUT_MILLIS,
+    spanAttributes: Preflight.SPAN_ATTRIBUTES,
   }).pipe(
     Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
     Effect.mapError(fromSqlError("open")),
@@ -213,6 +214,7 @@ const make = Effect.fn("WriteDb.make")(function* (options: { readonly filename: 
             filename: options.filename,
             readonly: true,
             busyTimeout: BUSY_TIMEOUT_MILLIS,
+            spanAttributes: Preflight.SPAN_ATTRIBUTES,
           }).pipe(
             Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
             Effect.mapError(fromSqlError("backup")),
