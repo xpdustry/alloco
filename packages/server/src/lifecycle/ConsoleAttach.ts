@@ -31,10 +31,16 @@ interface Options {
 }
 
 /**
+ * Follows the units for as long as the node runs, so it has no span: what it does each time starts
+ * its own trace, or every settle and recheck would join one endless trace.
+ */
+const OWN_TRACE = { root: true };
+
+/**
  * Runs one isolated settle worker per unit so a wedged attach never blocks other units. Concurrent
  * view updates mark the unit dirty so the worker re-settles before exiting.
  */
-const follow = Effect.fn("ConsoleAttach.follow")(function* (options: Options) {
+const follow = Effect.fnUntraced(function* (options: Options) {
   const reconciler = yield* UnitReconciler;
   const broker = yield* ConsoleBroker;
   const logger = yield* Logger;
@@ -92,7 +98,10 @@ const follow = Effect.fn("ConsoleAttach.follow")(function* (options: Options) {
   // While starting, `StartUnit` owns the pre-start console attach.
   const starting = (unit: UnitView | undefined) => unit?.starting === true;
 
-  const settleUnit = Effect.fn("ConsoleAttach.settleUnit")(function* (unitId: Ids.UnitId) {
+  const settleUnit = Effect.fn(
+    "ConsoleAttach.settleUnit",
+    OWN_TRACE,
+  )(function* (unitId: Ids.UnitId) {
     const views = yield* reconciler.views;
     const unit = views.get(unitId);
     const run = unit?.run ?? null;
@@ -115,7 +124,10 @@ const follow = Effect.fn("ConsoleAttach.follow")(function* (options: Options) {
       return false;
     });
 
-  const onTimeout = Effect.fn("ConsoleAttach.onTimeout")(function* (unitId: Ids.UnitId) {
+  const onTimeout = Effect.fn(
+    "ConsoleAttach.onTimeout",
+    OWN_TRACE,
+  )(function* (unitId: Ids.UnitId) {
     yield* logger.emit("console.attach.failed", { unitId, reason: "timeout" }, "warn");
     const views = yield* reconciler.views;
     const run = views.get(unitId)?.run ?? null;
@@ -149,9 +161,10 @@ const follow = Effect.fn("ConsoleAttach.follow")(function* (options: Options) {
       return Effect.asVoid(Effect.forkIn(guarded, scope));
     });
 
-  const reconcile = Effect.fn("ConsoleAttach.reconcile")(function* (
-    views: ReadonlyMap<Ids.UnitId, UnitView>,
-  ) {
+  const reconcile = Effect.fn(
+    "ConsoleAttach.reconcile",
+    OWN_TRACE,
+  )(function* (views: ReadonlyMap<Ids.UnitId, UnitView>) {
     for (const [unitId, unit] of views) {
       if (starting(unit)) continue;
       const run = unit.run;

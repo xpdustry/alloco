@@ -30,6 +30,7 @@ import { SelfContainers } from "#engine/SelfContainers.ts";
 import { Host } from "#host/Host.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { Logger } from "#observability/Logger.ts";
+import * as Spans from "#observability/Spans.ts";
 import { OperationBusy } from "#ops/Errors.ts";
 import { Conflict, type NotFound, type StoreFailure } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -184,7 +185,7 @@ const make = Effect.fn("SelfUpdate.make")(function* (options: Options) {
   const host = yield* Host;
   const readDb = yield* ReadDb;
   const logger = yield* Logger;
-  const context = yield* Effect.context<HttpClient.HttpClient>();
+  const context = yield* Spans.services<HttpClient.HttpClient>();
   const checked = yield* Ref.make(Option.none<Checked>());
   const starting = yield* LockOrder.mutex(LockOrder.Locks.selfUpdate);
   const { dataDir } = options;

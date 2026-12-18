@@ -197,7 +197,10 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   ) =>
     Effect.scoped(
       Effect.gen(function* () {
+        // Polled for as long as the step runs, up to hours: an untraced read, or each poll would
+        // add a span to the step's trace.
         yield* readDb.read(BuildRows.rowOf(row.id)).pipe(
+          Effect.withTracerEnabled(false),
           Effect.flatMap((current) =>
             current.cancel_requested_at === null
               ? Effect.void
@@ -586,7 +589,9 @@ const make = Effect.fn("BuildSteps.make")(function* (options: Options) {
   });
 
   const cancelRequested = Effect.fn("BuildSteps.cancelRequested")(function* (build: Ids.BuildId) {
-    while ((yield* readDb.read(BuildRows.rowOf(build))).cancel_requested_at === null) {
+    // Polled for as long as the load runs: untraced, like the build's own cancel poll.
+    const read = readDb.read(BuildRows.rowOf(build)).pipe(Effect.withTracerEnabled(false));
+    while ((yield* read).cancel_requested_at === null) {
       yield* Effect.sleep(cancelPoll);
     }
   });

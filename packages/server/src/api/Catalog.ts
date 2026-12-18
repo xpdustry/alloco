@@ -19,6 +19,7 @@ import * as Readiness from "#lifecycle/Readiness.ts";
 import * as RecipeDrafts from "#lifecycle/RecipeDrafts.ts";
 import { UnitChanges } from "#lifecycle/UnitChanges.ts";
 import { checkProjectEdits, checkRecipeEdits } from "#lifecycle/UnitSpecs.ts";
+import * as Spans from "#observability/Spans.ts";
 
 import { asCaller, call, snapshot } from "./Callers.ts";
 import * as EngineGate from "./EngineGate.ts";
@@ -39,7 +40,7 @@ export const layer = HttpApiBuilder.group(
     const recipes = yield* Recipes;
     const variables = yield* Variables;
     const health = yield* NodeHealth;
-    const readiness = yield* Effect.context<Effect.Services<typeof Readiness.check>>();
+    const readiness = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
     const caddySync = yield* CaddySync;
     /** Checks evaluated on every read: what an operator changed shows at once, not at the next probe. */
     const live = Effect.gen(function* () {

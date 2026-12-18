@@ -35,6 +35,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { EventBus, type Signal } from "#events/EventBus.ts";
 import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as UnitProbes from "#lifecycle/UnitProbes.ts";
+import * as Spans from "#observability/Spans.ts";
 import { Conflict } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -513,7 +514,11 @@ export const layer = HttpRouter.use(
         unitId: unit,
         port: port.value,
         first: now,
-        restand: Effect.option(stand(principal, unit)),
+        // A forward can stay open for days and rechecks on every rights change on the node: each
+        // recheck starts its own trace rather than grow the request's.
+        restand: Effect.option(stand(principal, unit)).pipe(
+          Spans.ownTrace("ForwardStream.restand"),
+        ),
         signals,
         socket,
         tcp: {

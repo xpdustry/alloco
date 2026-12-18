@@ -356,11 +356,8 @@ export const make = Effect.fn("S3Store.make")(function* (
   const scopedClient = HttpClient.withScope(client);
   const slots = yield* Semaphore.make(PARTS_IN_FLIGHT);
 
-  const request = Effect.fn("S3Store.request")(function* (
-    destination: S3,
-    target: Target,
-    call: Call,
-  ) {
+  // Only signs a request, several times per 16 MiB part of an upload: no span of its own.
+  const request = Effect.fnUntraced(function* (destination: S3, target: Target, call: Call) {
     const now = yield* Effect.clockWith((clock) => clock.currentTimeMillis);
     const body = call.body;
     const query = call.query ?? [];

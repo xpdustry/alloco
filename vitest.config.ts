@@ -137,7 +137,11 @@ export default defineConfig(({ mode }) => {
       env: mode === "fuzz" ? FUZZ_ENV : {},
       // Tests mint short IDs from a counter in memory; `ALLOCO_TEST_IDS=long pnpm test` mints the long
       // IDs older rows carry.
-      setupFiles: ["packages/contract/src/TestIdsSetup.ts"],
+      // Fails a test whose code shows a span shaped to grow one endless trace.
+      setupFiles: [
+        "packages/contract/src/TestIdsSetup.ts",
+        "packages/server/src/observability/TestTraceShapeSetup.ts",
+      ],
       // A tag not defined below fails the run, so these two decide which rows need root and which
       // need a refusal root would override.
       strictTags: true,

@@ -2,6 +2,7 @@ import * as NodeHttp from "node:http";
 
 import * as NodeHttpClient from "@effect/platform-node/NodeHttpClient";
 import { assert, describe, it } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as UrlParams from "effect/http/UrlParams";
 import * as Layer from "effect/Layer";
@@ -13,6 +14,7 @@ import * as Result from "effect/Result";
 
 import * as Metrics from "./Metrics.ts";
 import * as Telemetry from "./Telemetry.ts";
+import * as TraceBudget from "./TraceBudget.ts";
 
 const SECRET = "s3cr3t-collector-token";
 
@@ -132,6 +134,12 @@ describe("Telemetry", () => {
             durationMs: 12,
           });
           yield* Effect.void.pipe(Effect.withSpan("Telemetry.probe"));
+          // One past the budget: the exported tracer splits it rather than send a trace too big.
+          yield* Effect.forEach(
+            Arr.range(1, TraceBudget.MAX_SPANS),
+            () => Effect.void.pipe(Effect.withSpan("Telemetry.tick")),
+            { concurrency: 1, discard: true },
+          ).pipe(Effect.withSpan("Telemetry.loop"));
           const redactedNames = yield* UrlParams.CurrentRedactedNames;
           assert.notInclude(
             UrlParams.redactUrl(
@@ -146,6 +154,7 @@ describe("Telemetry", () => {
         const traces = got.filter((sent) => sent.path === "/v1/traces");
         const metrics = got.filter((sent) => sent.path === "/v1/metrics");
         assert.isTrue(traces.some((sent) => sent.body.includes('"Telemetry.probe"')));
+        assert.isTrue(traces.some((sent) => sent.body.includes(`"${TraceBudget.SPLIT_LINK}"`)));
         const metricBody = metrics.map((sent) => sent.body).join("\n");
         assert.include(metricBody, '"alloco_http_requests_total"');
         assert.include(metricBody, '"alloco_http_request_duration_ms"');

@@ -31,6 +31,7 @@ import type { ActionTargets, SystemAction } from "#access/Targets.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
 import { VolumeStartLocks } from "#locks/VolumeStartLocks.ts";
 import * as Metrics from "#observability/Metrics.ts";
+import * as Spans from "#observability/Spans.ts";
 import { type CommitFailure, CommitCoordinator } from "#store/Commit.ts";
 import { StoreFull, type StoreFailure, NotFound } from "#store/Errors.ts";
 import { ReadDb } from "#store/ReadDb.ts";
@@ -857,10 +858,9 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
       return next;
     });
 
-  const driveLoop = Effect.fn("OperationRunner.driveLoop")(function* (
-    operationId: Ids.OperationId,
-    token: symbol,
-  ) {
+  // An operation can run for hours, polling as it goes: it starts its own trace, linked to the
+  // request, boot or resume pass that launched it, rather than grow that one.
+  const driveLoop = Effect.fnUntraced(function* (operationId: Ids.OperationId, token: symbol) {
     let keepGoing = true;
     while (keepGoing) {
       yield* drive(operationId).pipe(
@@ -928,6 +928,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
             operationId,
           )(
             driveLoop(operationId, token).pipe(
+              Spans.ownTrace("OperationRunner.driveLoop"),
               Effect.onInterrupt(() => clearDrive(operationId, token)),
               within(operationId),
               LockOrder.detached,
@@ -1050,7 +1051,7 @@ const make = Effect.fn("OperationRunner.make")(function* (registry: Steps.StepRe
           Effect.ensuring(Deferred.succeed(cleaned, undefined)),
         );
         if ((yield* settleDrive(operationId, token)) === "loop") {
-          yield* driveLoop(operationId, token);
+          yield* driveLoop(operationId, token).pipe(Spans.ownTrace("OperationRunner.driveLoop"));
         }
       }).pipe(
         Effect.onInterrupt(() => clearDrive(operationId, token)),

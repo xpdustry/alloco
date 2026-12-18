@@ -422,7 +422,8 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
     };
   };
 
-  const pass = Effect.fn("DnsRecords.pass")(function* (verify: boolean) {
+  // Runs from loops that outlive the span this layer is built under: each pass starts its own trace.
+  const pass = Effect.fn("DnsRecords.pass", { root: true })(function* (verify: boolean) {
     const snapshot = yield* readDb.read(load(addresses));
     const session = sessions();
     const tracked = new Map(Arr.map(snapshot.tracked, (row) => [trackedKey(row), row] as const));
@@ -708,7 +709,7 @@ const make = Effect.fn("DnsRecords.make")(function* (options: Options) {
         Effect.forever,
       ),
     ),
-  ).pipe(Effect.ignoreCause);
+  ).pipe(Effect.ignoreCause, Effect.withSpan("DnsRecords.listen", { root: true }));
   yield* listen.pipe(Effect.forever, Effect.forkScoped);
 
   const every = options.dnsEvery === undefined ? Duration.minutes(10) : options.dnsEvery;
