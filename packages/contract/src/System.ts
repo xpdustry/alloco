@@ -439,7 +439,7 @@ export const NodeSettings = Schema.Struct({
   keepSystemBackups: KeepSystemBackups,
   nodeName: Schema.NullOr(Schema.String).annotate({
     description:
-      "The name the node shows itself by; `null` shows `hostName`, the host's own name. Applies live.",
+      "The name the node shows itself by; `null` shows `hostName`, the host's own name. Applies live, except to exported telemetry, whose `host.name` takes it on restart.",
   }),
   hostName: Schema.String.annotate({ description: "The host's name: the default `nodeName`." }),
   otlpEndpoint: Schema.NullOr(Schema.String).annotate({

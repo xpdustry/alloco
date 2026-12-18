@@ -85,7 +85,7 @@ const settingsSet = Command.make(
     nodeName: Flag.String("node-name").pipe(
       Flag.withMetavar("NAME"),
       Flag.withDescription(
-        `The name the node shows itself by, up to ${BOUNDS.nodeName.maxLength} characters; applies live`,
+        `The name the node shows itself by, up to ${BOUNDS.nodeName.maxLength} characters; applies live, and to exported telemetry on restart`,
       ),
       Flag.optional,
     ),

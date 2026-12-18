@@ -124,6 +124,8 @@ describe("Telemetry", () => {
           baseUrl: url,
           headers: Redacted.make({ "x-collector-token": SECRET }),
           serviceVersion: "9.9.9",
+          instanceId: "ins_probe",
+          nodeName: "node-probe",
         }).pipe(Layer.provide(NodeHttpClient.layerNodeHttp));
         yield* Effect.gen(function* () {
           yield* Effect.logInfo("telemetry.test", { headers: "none here" });
@@ -155,6 +157,18 @@ describe("Telemetry", () => {
         const metrics = got.filter((sent) => sent.path === "/v1/metrics");
         assert.isTrue(traces.some((sent) => sent.body.includes('"Telemetry.probe"')));
         assert.isTrue(traces.some((sent) => sent.body.includes(`"${TraceBudget.SPLIT_LINK}"`)));
+        // Every signal names its node, or two nodes would write the same series.
+        for (const path of ["/v1/traces", "/v1/metrics", "/v1/logs"]) {
+          const sent = got.filter((each) => each.path === path);
+          assert.isNotEmpty(sent, path);
+          for (const { body } of sent) {
+            assert.include(
+              body,
+              '{"key":"service.instance.id","value":{"stringValue":"ins_probe"}}',
+            );
+            assert.include(body, '{"key":"host.name","value":{"stringValue":"node-probe"}}');
+          }
+        }
         const metricBody = metrics.map((sent) => sent.body).join("\n");
         assert.include(metricBody, '"alloco_http_requests_total"');
         assert.include(metricBody, '"alloco_http_request_duration_ms"');

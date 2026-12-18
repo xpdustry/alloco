@@ -24,6 +24,13 @@ export interface Options {
   /** Headers sent with every export (may contain credentials; never logged). */
   readonly headers?: Redacted.Redacted<Headers> | undefined;
   readonly serviceVersion: string;
+  /**
+   * Exported as `service.instance.id`, which Prometheus stores as `instance`: without it, two nodes
+   * write the same series. It must outlive restarts, so that they continue the node's series.
+   */
+  readonly instanceId: string;
+  /** Exported as `host.name`, for people to tell nodes apart. */
+  readonly nodeName: string;
   readonly exportInterval?: Duration.Input | undefined;
   /** The node's minimum log level as it changes: exported log lines are gated by it too. */
   readonly level?: (() => LogLevel.LogLevel) | undefined;
@@ -98,7 +105,14 @@ export const layer = (
     Otlp.layer({
       baseUrl: options.baseUrl,
       ...(options.headers === undefined ? {} : { headers: Redacted.value(options.headers) }),
-      resource: { serviceName: "alloco", serviceVersion: options.serviceVersion },
+      resource: {
+        serviceName: "alloco",
+        serviceVersion: options.serviceVersion,
+        attributes: {
+          "service.instance.id": options.instanceId,
+          "host.name": options.nodeName,
+        },
+      },
       loggerMergeWithExisting: true,
       ...(options.exportInterval === undefined
         ? {}
