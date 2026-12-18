@@ -1,4 +1,4 @@
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,6 +13,7 @@ import { ADA as ME } from "../test/fixtures.ts";
 import { TokenPage } from "./TokenPage.tsx";
 
 const TOKEN = "tok_01kbx6z1yq8wqz3y3m2v9n4t5e";
+const ORG_ID = "org_01kbx6z1yq8wqz3y3m2v9n4t5g";
 const UNIT = "unt_01kbx6z1yq8wqz3y3m2v9n4t5d";
 
 const DEPLOY: Schemas["AgentToken"] = {
@@ -20,8 +21,8 @@ const DEPLOY: Schemas["AgentToken"] = {
   name: "Deploy bot",
   ownerId: ME.person.id,
   grants: [
-    { scope: `unit:${UNIT}`, category: "data", level: "read" },
-    { scope: `unit:${UNIT}`, category: "config", level: "write" },
+    { scope: `unit:${UNIT}`, permission: "files.read" },
+    { scope: `unit:${UNIT}`, permission: "settings.write" },
   ],
   followsOwner: false,
   createdAt: "2026-12-01T00:00:00.000Z",
@@ -31,12 +32,13 @@ const DEPLOY: Schemas["AgentToken"] = {
 };
 
 interface Check {
-  readonly targets: { readonly grants?: ReadonlyArray<{ readonly category: string }> };
+  readonly targets: { readonly grants?: ReadonlyArray<{ readonly permission: string }> };
 }
 
 /**
- * Opens `url` on a node holding the person's one token. The owner holds nothing of the Node
- * category, so a check that would hand one out is denied; the PATCH is answered with `patched`.
+ * Opens `url` on a node holding the person's one token. The owner holds nothing of the node
+ * itself, so a check that would hand out one of its permissions is denied; the PATCH is answered
+ * with `patched`.
  */
 const open = async (
   url: string,
@@ -59,7 +61,7 @@ const open = async (
       return json({
         cursor: "c1",
         decisions: body.checks.map((check) =>
-          check.targets.grants?.some((grant) => grant.category === "node") === true
+          check.targets.grants?.some((grant) => grant.permission.startsWith("node.")) === true
             ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
             : { status: "allow", reason: null, missing: [], extendUrl: null },
         ),
@@ -110,7 +112,7 @@ describe("TokenPage", () => {
 
   it("offers nothing to add to a token that follows its owner, and says what it holds", async () => {
     const mine = { ...DEPLOY, grants: [], followsOwner: true };
-    const asked = await open(link([`data:write:${UNIT}`]), undefined, mine);
+    const asked = await open(link([`files.write:${UNIT}`]), undefined, mine);
     await until(() => expect(asked.host.textContent).toContain("already has your access"));
     expect(asked.button(/^Add/u)).toBeUndefined();
     await asked.unmount();
@@ -121,7 +123,7 @@ describe("TokenPage", () => {
     await card.unmount();
     // Revoked, it holds nothing at all: it no longer has the account's access either.
     const revoked = { ...mine, revokedAt: "2026-01-01T00:00:00.000Z" };
-    const ended = await open(link([`data:write:${UNIT}`]), undefined, revoked);
+    const ended = await open(link([`files.write:${UNIT}`]), undefined, revoked);
     await until(() => expect(ended.host.textContent).toContain("is no longer active"));
     expect(ended.host.textContent).not.toContain("already has your access");
     await ended.unmount();
@@ -129,7 +131,7 @@ describe("TokenPage", () => {
 
   it("sets the link's note apart as plain text and adds only the ticked permissions", async () => {
     const page = await open(
-      link([`data:write:${UNIT}`, `power:write:${UNIT}`], "<b>Deploy</b> the fix"),
+      link([`files.write:${UNIT}`, `power.control:${UNIT}`], "<b>Deploy</b> the fix"),
     );
     await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
     expect(page.host.textContent).toContain("Add permissions to Deploy bot?");
@@ -139,16 +141,20 @@ describe("TokenPage", () => {
     expect(note?.textContent).toContain("Not written by alloco");
     expect(note?.querySelector("blockquote")?.textContent).toBe("“<b>Deploy</b> the fix”");
     expect(note?.querySelector("b")).toBeNull();
-    expect(page.host.textContent).toContain("Read→Write");
-    expect(page.host.textContent).toContain("None→Write");
+    expect(page.host.textContent).toContain("Edit files, create and download backups");
+    expect(page.host.textContent).toContain("Start, stop and restart");
     expect(page.host.textContent).toContain("2 selected");
 
-    await act(async () => page.box("Power write on Unknown server")?.click());
+    await act(async () => page.box("Start, stop and restart on Unknown server")?.click());
     expect(page.button("Add 1 permission")).toBeDefined();
     expect(page.host.textContent).toContain("1 selected");
-    await act(async () => page.box("Data write on Unknown server")?.click());
+    await act(async () =>
+      page.box("Edit files, create and download backups on Unknown server")?.click(),
+    );
     expect(page.button("Add permissions")?.disabled).toBe(true);
-    await act(async () => page.box("Data write on Unknown server")?.click());
+    await act(async () =>
+      page.box("Edit files, create and download backups on Unknown server")?.click(),
+    );
 
     await act(async () => page.button("Add 1 permission")?.click());
     await until(() => expect(globalThis.location.search).toBe(""));
@@ -156,45 +162,121 @@ describe("TokenPage", () => {
     expect(page.sent).toEqual([
       {
         grants: [
-          { scope: `unit:${UNIT}`, category: "config", level: "write" },
-          { scope: `unit:${UNIT}`, category: "data", level: "write" },
+          { scope: `unit:${UNIT}`, permission: "files.read" },
+          { scope: `unit:${UNIT}`, permission: "settings.write" },
+          { scope: `unit:${UNIT}`, permission: "files.write" },
         ],
       },
     ]);
     await page.unmount();
   });
 
+  it("unticks what needs a permission with it, and ticks what one includes", async () => {
+    const page = await open(link([`console.read:${UNIT}`, `console.send:${UNIT}`]));
+    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
+    const read = () => page.box("View console and logs on Unknown server");
+    const send = () => page.box("Send console commands on Unknown server");
+    await act(async () => read()?.click());
+    // Sending commands without reading them would bring reading back: both go.
+    expect(send()?.getAttribute("aria-checked")).toBe("false");
+    expect(page.button("Add permissions")?.disabled).toBe(true);
+    await act(async () => send()?.click());
+    expect(read()?.getAttribute("aria-checked")).toBe("true");
+    expect(page.button("Add 2 permissions")).toBeDefined();
+    await act(async () => send()?.click());
+    expect(read()?.getAttribute("aria-checked")).toBe("true");
+    await act(async () => page.button("Add 1 permission")?.click());
+    await until(() => expect(page.sent).toHaveLength(1));
+    expect(page.sent).toEqual([
+      { grants: [...DEPLOY.grants, { scope: `unit:${UNIT}`, permission: "console.read" }] },
+    ]);
+    await page.unmount();
+  });
+
+  it("shows what comes with the one asked, and counts it", async () => {
+    const page = await open(link([`console.send:${UNIT}`]));
+    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
+    const read = page.box("View console and logs on Unknown server");
+    expect(read?.getAttribute("aria-checked")).toBe("true");
+    expect(page.host.textContent).toContain("Comes with “Send console commands”");
+    await act(async () => page.button("Add 2 permissions")?.click());
+    await until(() => expect(page.sent).toHaveLength(1));
+    expect(page.sent).toEqual([
+      {
+        grants: [
+          ...DEPLOY.grants,
+          { scope: `unit:${UNIT}`, permission: "console.send" },
+          { scope: `unit:${UNIT}`, permission: "console.read" },
+        ],
+      },
+    ]);
+    await page.unmount();
+  });
+
+  it("lays a role's worth out by place, then by group", async () => {
+    const asked = Permissions.PERMISSION_IDS.filter((id) => !Permissions.permissionOf(id).floor);
+    const page = await open(
+      link([
+        ...asked.map((id) => (Permissions.NODE_ONLY.has(id) ? id : `${id}:${UNIT}`)),
+        `power.control:${ORG_ID}`,
+      ]),
+      undefined,
+      { ...DEPLOY, grants: [] },
+    );
+    // This node refuses its own permissions named `node.`, and what comes only with them.
+    const added = asked.filter((id) => !id.startsWith("node.")).length + 1;
+    await until(() => expect(page.button(`Add ${added} permissions`)).toBeDefined());
+    expect(page.host.textContent).not.toContain("Comes with “Give and change access to the node”");
+    const places = [...page.host.querySelectorAll("[data-place]")];
+    expect(
+      places
+        .map((each) => each.getAttribute("data-place") ?? "")
+        .toSorted((a, b) => a.localeCompare(b)),
+    ).toEqual(["Node (all orgs)", "Unknown organisation", "Unknown server"]);
+    const server = places.find((each) => each.getAttribute("data-place") === "Unknown server");
+    expect(
+      [...(server?.querySelectorAll("ul[aria-label]") ?? [])].map((each) =>
+        each.getAttribute("aria-label"),
+      ),
+    ).toEqual(
+      Permissions.GROUPS.filter((group) => group.id !== "node").map((group) => group.label),
+    );
+    await page.unmount();
+  });
+
   it("marks what the token already holds and locks what the owner cannot give", async () => {
-    const page = await open(link([`config:read:${UNIT}`, "node:read", `data:write:${UNIT}`]));
+    const page = await open(link([`settings.read:${UNIT}`, "node.read", `files.write:${UNIT}`]));
     await until(() => expect(page.host.textContent).toContain("Above your access"));
     expect(page.host.textContent).toContain("Already granted");
     expect(page.host.textContent).toContain("Your account doesn't have this permission.");
-    expect(page.box("Node read on Node (all orgs)")?.getAttribute("aria-disabled")).toBe("true");
-    expect(page.box("Config read on Unknown server")?.getAttribute("aria-disabled")).toBe("true");
+    expect(
+      page
+        .box("View node health, logs and activity on Node (all orgs)")
+        ?.getAttribute("aria-disabled"),
+    ).toBe("true");
+    expect(
+      page.box("View settings and builds on Unknown server")?.getAttribute("aria-disabled"),
+    ).toBe("true");
     expect(page.button("Add 1 permission")).toBeDefined();
     expect(page.host.textContent).toContain("Current permissions");
     await page.unmount();
   });
 
   it("warns what a permission gives beyond its plain meaning", async () => {
-    const page = await open(link([`network:write:${UNIT}`, `power:write:${UNIT}`]));
+    const page = await open(link([`network.forward:${UNIT}`, `power.control:${UNIT}`]));
     await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
-    expect(page.host.textContent).toContain(
-      "Manage ports and domains, and connect to private ports",
-    );
-    expect(page.host.textContent).toContain(
-      "Connecting to a private port reaches whatever answers there, databases included.",
-    );
+    expect(page.host.textContent).toContain("Connect to private ports");
+    expect(page.host.textContent).toContain("Reaches whatever answers there, databases included.");
     expect(page.host.querySelectorAll(".text-warning-foreground")).toHaveLength(1);
     await page.unmount();
   });
 
   it("says plainly when the node refuses what was picked", async () => {
-    const page = await open(link([`data:write:${UNIT}`]), () =>
+    const page = await open(link([`files.write:${UNIT}`]), () =>
       json(
         {
           type: "https://alloco.dev/problems/forbidden",
-          missing: [{ kind: "level", category: "data", level: "write", scope: `unit:${UNIT}` }],
+          missing: [{ kind: "permission", permission: "files.write", scope: `unit:${UNIT}` }],
         },
         403,
       ),
@@ -202,7 +284,9 @@ describe("TokenPage", () => {
     await until(() => expect(page.button("Add 1 permission")).toBeDefined());
     await act(async () => page.button("Add 1 permission")?.click());
     await until(() =>
-      expect(page.host.textContent).toContain(`Missing Data write on server ${UNIT}.`),
+      expect(page.host.textContent).toContain(
+        `Missing “Edit files, create and download backups” on server ${UNIT}.`,
+      ),
     );
     expect(globalThis.location.search).not.toBe("");
     await page.unmount();
@@ -212,7 +296,7 @@ describe("TokenPage", () => {
     const bad = await open(`/account/tokens/${TOKEN}?add=nonsense`);
     await until(() => expect(bad.host.textContent).toContain("This permission link isn't valid"));
     await bad.unmount();
-    const theirs = await open("/account/tokens/tok_01kbx6z1yq8wqz3y3m2v9n4t5z?add=node:read");
+    const theirs = await open("/account/tokens/tok_01kbx6z1yq8wqz3y3m2v9n4t5z?add=node.read");
     await until(() => expect(theirs.host.textContent).toContain("Token not found"));
     expect(theirs.button(/^Add/u)).toBeUndefined();
     await theirs.unmount();
@@ -221,6 +305,16 @@ describe("TokenPage", () => {
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const ROLE = "rol_01kbx6z1yq8wqz3y3m2v9n4t5r";
+const MAY_HOLD = "The token's role here may already give this.";
+const NO_LEVELS: Schemas["Role"]["levels"] = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
+};
 
 /** A token following `role` on the organisation, whose roles are listed once `listed` settles. */
 const openOnRole = async (
@@ -241,11 +335,12 @@ const openOnRole = async (
     builtIn: false,
     revision: 1,
     holders: 1,
-    levels: { ...ME.node, data: "write" },
+    levels: { ...NO_LEVELS, data: "write" },
+    permissions: ["files.read", "files.write"],
   };
   const sent: Array<unknown> = [];
   const asked = Promise.withResolvers<void>();
-  navigate(`/account/tokens/${TOKEN}?add=data:read:${ORG}&add=config:write:${ORG}`, {
+  navigate(`/account/tokens/${TOKEN}?add=files.read:${ORG}&add=settings.write:${ORG}`, {
     replace: true,
   });
   vi.stubGlobal("fetch", async (request: Request) => {
@@ -281,12 +376,13 @@ const openOnRole = async (
   );
   const add = () =>
     [...host.querySelectorAll("button")].find((each) => each.textContent?.startsWith("Add"));
-  const change = (from: string) => host.querySelector(`[aria-label^="${from} to "]`);
+  const row = (label: string) =>
+    host.querySelector(`[role=checkbox][aria-label="${label} on xpdustry"]`);
   return {
     host,
     sent,
     add,
-    change,
+    row,
     /** Settles once the page asked for the role list. */
     rolesAsked: asked.promise,
     unmount: () => act(async () => root.unmount()),
@@ -302,15 +398,16 @@ describe("TokenPage on a token that follows a role", () => {
   it("counts what the role gives on that scope", async () => {
     const page = await openOnRole(BuiltInRoles.VIEWER_ROLE_ID);
     await until(() => expect(page.host.textContent).toContain("Already granted"));
-    expect(page.change("Read")?.getAttribute("aria-label")).toBe("Read to Write");
-    expect(page.change("None")).toBeNull();
+    expect(page.row("View files and backups")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.add()?.textContent).toBe("Add 1 permission");
+    expect(page.host.textContent).not.toContain(MAY_HOLD);
     await page.unmount();
   });
 
-  it("says Unknown, never None, under a role this person cannot read", async () => {
+  it("says the role may already give it, never that it does not, under a role this person cannot read", async () => {
     const page = await openOnRole(ROLE, { listable: false });
-    await until(() => expect(page.change("Unknown")).not.toBeNull());
-    expect(page.change("None")).toBeNull();
+    await until(() => expect(page.host.textContent).toContain(MAY_HOLD));
+    expect(page.host.textContent).not.toContain("Already granted");
     await page.unmount();
   });
 
@@ -319,13 +416,14 @@ describe("TokenPage on a token that follows a role", () => {
     const page = await openOnRole(ROLE, { listed: listed.promise });
     await act(async () => page.rolesAsked);
     await delivered();
-    expect(page.change("Unknown")).toBeNull();
+    expect(page.host.textContent).not.toContain(MAY_HOLD);
     expect(page.add()?.disabled).toBe(true);
     await act(async () => listed.resolve());
     await until(() => expect(page.host.textContent).toContain("Already granted"));
-    // Deployer gives Data write and no Config: once read, the role answers both rows.
-    expect(page.change("None")?.getAttribute("aria-label")).toBe("None to Write");
-    expect(page.change("Unknown")).toBeNull();
+    // Deployer gives files and no settings: once read, the role answers every row, and editing
+    // settings comes with reading them.
+    expect(page.add()?.textContent).toBe("Add 2 permissions");
+    expect(page.host.textContent).not.toContain(MAY_HOLD);
     await page.unmount();
   });
 });
@@ -336,14 +434,14 @@ describe("TokenPage over the places that hold the one asked", () => {
     document.body.innerHTML = "";
   });
 
-  it("counts a level on the organisation as held on a server in it", async () => {
+  it("counts a permission on the organisation as held on a server in it", async () => {
     const org = "org_01kbx6z1yq8wqz3y3m2v9n4t5c";
     const project = "prj_01kbx6z1yq8wqz3y3m2v9n4t5f";
     const token = {
       ...DEPLOY,
-      grants: [{ scope: `org:${org}`, category: "data", level: "write" }],
+      grants: [{ scope: `org:${org}`, permission: "files.write" }],
     };
-    navigate(`/account/tokens/${TOKEN}?add=data:write:${UNIT}&add=power:write:${UNIT}`, {
+    navigate(`/account/tokens/${TOKEN}?add=files.read:${UNIT}&add=power.control:${UNIT}`, {
       replace: true,
     });
     vi.stubGlobal("fetch", async (request: Request) => {
@@ -377,7 +475,6 @@ describe("TokenPage over the places that hold the one asked", () => {
     );
     await until(() => expect(host.textContent).toContain("xpdustry › games › lobby"));
     await until(() => expect(host.textContent).toContain("Already granted"));
-    expect(host.querySelectorAll('[aria-label^="None to "]')).toHaveLength(1);
     expect(host.textContent).toContain("Add 1 permission");
     await act(async () => root.unmount());
   });

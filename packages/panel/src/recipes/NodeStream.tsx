@@ -9,6 +9,6 @@ export function NodeStream({
   readonly me: Schemas["Me"];
   readonly cursor: string | undefined;
 }) {
-  if (!holdsOnNode(me, "node", "read") || cursor === undefined) return null;
+  if (!holdsOnNode(me, "node.read") || cursor === undefined) return null;
   return <Stream key="node" scope="node" cursor={cursor} />;
 }

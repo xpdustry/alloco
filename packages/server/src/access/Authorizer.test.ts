@@ -1,5 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
-import { TokenExtension } from "@alloco/contract/pure";
+import { Permissions, TokenExtension } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -15,7 +15,6 @@ import { Authenticator } from "./Authenticator.ts";
 import { type Authorized, Authorizer, type Check, rightsChanged } from "./Authorizer.ts";
 import { Memberships } from "./Memberships.ts";
 import { Organisations } from "./Organisations.ts";
-import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import type { ActionTargets } from "./Targets.ts";
 import * as TestAccess from "./TestAccess.ts";
@@ -96,16 +95,6 @@ const scene = Effect.fn("scene")(function* ({ admin, org }: TestAccess.World) {
   return { games, paper, lobby, lena: lena.principal, lenaMembership: lena.membership, agent };
 });
 
-const NODE_ADMIN_LEVELS: Access.Levels = {
-  console: "write",
-  power: "write",
-  data: "full",
-  config: "full",
-  network: "write",
-  access: "full",
-  node: "full",
-};
-
 layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
   it.effect("refuses the whole call when an additional check is denied", () =>
     TestAccess.world((world) =>
@@ -131,7 +120,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
         );
         assert.strictEqual(refused._tag, "Forbidden");
         assert.deepStrictEqual(refused._tag === "Forbidden" ? refused.missing : [], [
-          { kind: "level", category: "power", level: "write", scope: Access.unitScope(lobby) },
+          { kind: "permission", permission: "power.control", scope: Access.unitScope(lobby) },
         ]);
       }),
     ),
@@ -190,7 +179,8 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           { scope: Access.projectScope(games), roleId: Access.OPERATOR_ROLE_ID },
         ]);
         const leveled = yield* TestAccess.agent(lena, [
-          { scope: Access.unitScope(paper), category: "power", level: "write" },
+          { scope: Access.unitScope(paper), permission: "power.control" },
+          { scope: Access.unitScope(paper), permission: "power.update" },
         ]);
         const ran = yield* restart(operator, paper);
         const alsoRan = yield* restart(leveled, paper);
@@ -198,7 +188,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
         assert.deepStrictEqual(
           [ran, alsoRan],
           [`token:${operator.id}`, `token:${leveled.id}`],
-          "a role grant and a level grant alike",
+          "a role grant and a permission grant alike",
         );
         assert.deepStrictEqual(history, [`token:${operator.id}`, `token:${leveled.id}`]);
       }),
@@ -228,18 +218,18 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           "The token lacks the rights for this. Its owner can add them.",
         );
         assert.deepStrictEqual(refused.missing, [
-          { kind: "level", category: "power", level: "write", scope: Access.unitScope(paper) },
+          { kind: "permission", permission: "power.control", scope: Access.unitScope(paper) },
         ]);
         assert.deepStrictEqual(extension(refused.extendUrl), {
           tokenId: agent.id,
-          add: [{ category: "power", level: "write", scope: Access.unitScope(paper) }],
+          add: [{ permission: "power.control", scope: Access.unitScope(paper) }],
           reason: null,
         });
         assert.deepStrictEqual(
           restoring._tag === "Forbidden" ? extension(restoring.extendUrl)?.add : restoring._tag,
           [
-            { category: "data", level: "full", scope: Access.projectScope(games) },
-            { category: "power", level: "write", scope: Access.unitScope(paper) },
+            { permission: "backups.manage", scope: Access.projectScope(games) },
+            { permission: "power.control", scope: Access.unitScope(paper) },
           ],
         );
         assert.deepStrictEqual(history, [], "nothing ran");
@@ -275,13 +265,13 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
         if (refused._tag !== "Forbidden") return;
         assert.strictEqual(refused.action, "power.restart");
         const lacking: ReadonlyArray<TokenExtension.Addition> = [
-          { category: "power", level: "write", scope: Access.unitScope(paper) },
-          { category: "console", level: "write", scope: Access.unitScope(paper) },
-          { category: "power", level: "write", scope: Access.unitScope(lobby) },
+          { permission: "power.control", scope: Access.unitScope(paper) },
+          { permission: "console.send", scope: Access.unitScope(paper) },
+          { permission: "power.control", scope: Access.unitScope(lobby) },
         ];
         assert.deepStrictEqual(
           refused.missing,
-          Arr.map(lacking, (right) => ({ kind: "level" as const, ...right })),
+          Arr.map(lacking, (right) => ({ kind: "permission" as const, ...right })),
         );
         assert.deepStrictEqual(extension(refused.extendUrl)?.add, lacking);
         assert.strictEqual(beyondOwner._tag, "Forbidden");
@@ -331,7 +321,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
             : budget._tag,
           [
             "The token's owner lacks the rights for this.",
-            [{ kind: "level", category: "node", level: "write", scope: Access.NODE_SCOPE }],
+            [{ kind: "permission", permission: "node.orgs", scope: Access.NODE_SCOPE }],
             undefined,
           ],
         );
@@ -340,7 +330,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
             ? [nodeGrant.missing, nodeGrant.extendUrl]
             : nodeGrant._tag,
           [
-            [{ kind: "level", category: "node", level: "full", scope: Access.NODE_SCOPE }],
+            [{ kind: "permission", permission: "node.settings", scope: Access.NODE_SCOPE }],
             undefined,
           ],
           "a Node grant is worth no more than its owner holds",
@@ -354,7 +344,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           nodeForAdmin._tag === "Forbidden" ? extension(nodeForAdmin.extendUrl) : nodeForAdmin._tag,
           {
             tokenId: adminAgent.id,
-            add: [{ category: "node", level: "full", scope: Access.NODE_SCOPE }],
+            add: [{ permission: "node.settings", scope: Access.NODE_SCOPE }],
             reason: null,
           },
           "the node is never hidden: the token is told what to add",
@@ -363,9 +353,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           {
             status: "deny",
             reason: "The token's owner lacks the rights for this.",
-            missing: [
-              { kind: "level", category: "node", level: "write", scope: Access.NODE_SCOPE },
-            ],
+            missing: [{ kind: "permission", permission: "node.orgs", scope: Access.NODE_SCOPE }],
             extendUrl: null,
           },
           {
@@ -393,7 +381,10 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           });
           const inviter = yield* TestAccess.agent(lena, [
             ...VIEWER_ON(world.org),
-            { scope: Access.orgScope(world.org), category: "access", level: "write" },
+            ...Arr.map(
+              ["members.read", "members.manage", "roles.manage", "shares.manage"] as const,
+              (permission) => ({ scope: Access.orgScope(world.org), permission }),
+            ),
           ]);
           const grant = (role: Ids.RoleId) =>
             memberships.grant(inviter, {
@@ -407,16 +398,15 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           assert.strictEqual(ceiling._tag, "GrantCeilingExceeded");
           if (ceiling._tag !== "GrantCeilingExceeded") return;
           const scope = Access.orgScope(world.org);
-          assert.deepStrictEqual(ceiling.missing, [
-            { kind: "level", category: "console", level: "write", scope },
-            { kind: "level", category: "power", level: "write", scope },
-            { kind: "level", category: "data", level: "write", scope },
-          ]);
-          assert.deepStrictEqual(extension(ceiling.extendUrl)?.add, [
-            { category: "console", level: "write", scope },
-            { category: "power", level: "write", scope },
-            { category: "data", level: "write", scope },
-          ]);
+          const lacking = ["console.send", "power.control", "power.update", "files.write"] as const;
+          assert.deepStrictEqual(
+            ceiling.missing,
+            Arr.map(lacking, (permission) => ({ kind: "permission", permission, scope })),
+          );
+          assert.deepStrictEqual(
+            extension(ceiling.extendUrl)?.add,
+            Arr.map(lacking, (permission) => ({ permission, scope })),
+          );
           assert.strictEqual(granted.roleId, Access.VIEWER_ROLE_ID);
         }),
       ),
@@ -431,7 +421,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           { scope: Access.NODE_SCOPE, roleId: Access.NODE_ADMIN_ROLE_ID },
         ]);
         const leveled = yield* TestAccess.agent(nora.principal, [
-          { scope: Access.NODE_SCOPE, category: "node", level: "full" },
+          { scope: Access.NODE_SCOPE, permission: "node.settings" },
         ]);
         const before = yield* Effect.all([updateNode(delegate), updateNode(leveled)], {
           concurrency: 1,
@@ -554,14 +544,14 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           "a link only where its owner may do it",
         );
         assert.deepStrictEqual(asAgent.decisions[2]?.missing, [
-          { kind: "level", category: "data", level: "full", scope: Access.projectScope(games) },
-          { kind: "level", category: "power", level: "write", scope: Access.unitScope(paper) },
+          { kind: "permission", permission: "backups.manage", scope: Access.projectScope(games) },
+          { kind: "permission", permission: "power.control", scope: Access.unitScope(paper) },
         ]);
         assert.deepStrictEqual(
           extension(asAgent.decisions[2]?.extendUrl)?.add,
           [
-            { category: "data", level: "full", scope: Access.projectScope(games) },
-            { category: "power", level: "write", scope: Access.unitScope(paper) },
+            { permission: "backups.manage", scope: Access.projectScope(games) },
+            { permission: "power.control", scope: Access.unitScope(paper) },
           ],
           "the same link a refused call carries",
         );
@@ -607,23 +597,15 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           const [watcherNode, watcherSees] = yield* viewed(watcher);
           const [overreachNode, overreachSees] = yield* viewed(overreach);
 
-          assert.deepStrictEqual(adminNode, NODE_ADMIN_LEVELS);
+          assert.deepStrictEqual(adminNode, Permissions.PERMISSION_IDS);
           assert.strictEqual(adminSees, "all");
-          assert.deepStrictEqual(
-            [lenaNode, lenaSees],
-            [PermissionMatrix.NO_LEVELS, new Set([world.org])],
-          );
-          assert.deepStrictEqual(agentNode, PermissionMatrix.NO_LEVELS);
-          assert.deepStrictEqual(watcherNode, {
-            ...PermissionMatrix.NO_LEVELS,
-            power: "read",
-            network: "read",
-            node: "read",
-          });
+          assert.deepStrictEqual([lenaNode, lenaSees], [[], new Set([world.org])]);
+          assert.deepStrictEqual(agentNode, []);
+          assert.deepStrictEqual(watcherNode, ["power.read", "network.read", "node.read"]);
           assert.strictEqual(watcherSees, "all");
           assert.deepStrictEqual(
             [overreachNode, overreachSees],
-            [PermissionMatrix.NO_LEVELS, new Set([world.org])],
+            [[], new Set([world.org])],
             "a Node Admin grant whose owner holds nothing on the node",
           );
         }),

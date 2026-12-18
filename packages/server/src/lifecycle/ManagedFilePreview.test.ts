@@ -163,7 +163,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/ManagedFilePreview"
         assert.deepStrictEqual(wide, { content: `eu-west ${SECRET_MASK}`, containsSecret: true });
 
         const blind = yield* TestAccess.agent(world.admin, [
-          { scope: Access.unitScope(unit), category: "console", level: "read" },
+          { scope: Access.unitScope(unit), permission: "console.read" },
         ]);
         const closed = yield* TestAccess.refusal(previewAs(blind, unit, "{{"));
         assert.strictEqual(closed, "Forbidden", "said before anything about the draft");

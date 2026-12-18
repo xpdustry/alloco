@@ -1,4 +1,4 @@
-import { TokenExtension } from "@alloco/contract/pure";
+import { Permissions, TokenExtension } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -8,7 +8,6 @@ import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
-import { LEVEL_LABELS, permissionDetail, permissionWarning } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
@@ -22,9 +21,9 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import { type Change, planExtension } from "./extension.ts";
-import { categoryLabel, GrantChips } from "./GrantChips.tsx";
-import { coveringOf as coveringOfPlace, placeLabel } from "./grants.ts";
+import { type Change, planExtension, repicked, slotOf } from "./extension.ts";
+import { GrantChips, permissionLabel } from "./GrantChips.tsx";
+import { coveringOf as coveringOfPlace, placeLabel, sortGrants } from "./grants.ts";
 import { EditTokenDialog } from "./TokenDialog.tsx";
 import { isLive, RevokeDialog, TokenState } from "./Tokens.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
@@ -56,8 +55,6 @@ function Gone({
   );
 }
 
-const slotOf = (addition: TokenExtension.Addition) => `${addition.category}@${addition.scope}`;
-
 /** The link's `?reason=`: whoever made the link wrote it, so it is set apart and never styled as ours. */
 function NoteFromLink({ reason }: { readonly reason: string }) {
   return (
@@ -78,9 +75,9 @@ type Row =
   | { readonly kind: "add"; readonly change: Change; readonly picked: boolean }
   | { readonly kind: "checking" | "held" | "above"; readonly change: Change };
 
-/** What the token holds now: under a role this person cannot read, that is not known. */
-const fromText = (from: Change["from"]) =>
-  from === null ? "None" : from === "unknown" ? "Unknown" : LEVEL_LABELS[from];
+/** "Comes with “Send console commands”": why a row the link did not name is there. */
+const comesWith = (asked: ReadonlyArray<Permissions.PermissionId>) =>
+  `Comes with ${asked.map((id) => `“${permissionLabel(id)}”`).join(" and ")}`;
 
 function ChangeRow({
   row,
@@ -91,11 +88,9 @@ function ChangeRow({
   readonly place: string;
   readonly onPick: (picked: boolean) => void;
 }) {
-  const { addition, from } = row.change;
-  const warning = permissionWarning(addition.scope, addition.category, addition.level);
-  const category = categoryLabel(addition.category);
-  const level = LEVEL_LABELS[addition.level];
-  const what = `${category} ${level.toLowerCase()} on ${place}`;
+  const { addition } = row.change;
+  const permission = Permissions.permissionOf(addition.permission);
+  const what = `${permission.label} on ${place}`;
   const muted = row.kind === "held" || row.kind === "above";
   return (
     <li
@@ -123,11 +118,7 @@ function ChangeRow({
               muted && "opacity-60",
             )}
           >
-            <span className="text-sm font-medium">{category}</span>
-            <span className="text-sm">{level}</span>
-            <Badge tone="outline" className="max-w-full">
-              <span className="truncate">{place}</span>
-            </Badge>
+            <span className="text-sm font-medium">{permission.label}</span>
           </span>
           {row.kind === "held" ? (
             <Badge tone="success">
@@ -141,23 +132,16 @@ function ChangeRow({
               Above your access
             </Badge>
           ) : null}
-          {row.kind === "add" || (row.kind === "checking" && from !== "unknown") ? (
-            <span
-              aria-label={`${fromText(from)} to ${level}`}
-              className="inline-flex items-center gap-1 font-mono text-xs text-muted-foreground"
-            >
-              {fromText(from)}
-              <span aria-hidden>→</span>
-              <b className="font-medium text-foreground">{level}</b>
-            </span>
-          ) : null}
         </div>
-        {row.kind === "add" ? (
+        {row.change.with.length > 0 ? (
+          <span className="text-xs text-muted-foreground">{comesWith(row.change.with)}</span>
+        ) : null}
+        {row.kind === "add" && permission.warns !== null ? (
+          <span className="text-xs text-warning-foreground">{permission.warns}</span>
+        ) : null}
+        {row.kind === "add" && row.change.state === "unknown" ? (
           <span className="text-xs text-muted-foreground">
-            {permissionDetail(addition.scope, addition.category, addition.level)}
-            {warning === undefined ? null : (
-              <span className="block text-warning-foreground">{warning}</span>
-            )}
+            The token's role here may already give this.
           </span>
         ) : null}
         {row.kind === "above" ? (
@@ -172,6 +156,67 @@ function ChangeRow({
 
 const plural = (count: number) => `${count} permission${count === 1 ? "" : "s"}`;
 
+const rank = (row: Row) => Permissions.PERMISSION_IDS.indexOf(row.change.addition.permission);
+
+/**
+ * The rows by place, then by the catalog's groups in its order, so a role's worth reads as the
+ * outline does rather than as one long list. Places in the directory's order.
+ */
+const laidOut = (directory: GrantDirectory, rows: ReadonlyArray<Row>) => {
+  const byPlace = Map.groupBy(
+    sortGrants(
+      directory.places,
+      rows.map((row) => ({ scope: row.change.addition.scope, row })),
+    ),
+    (entry) => entry.scope,
+  );
+  return [...byPlace].map(([scope, entries]) => ({
+    scope,
+    label: placeLabel(directory.places, scope),
+    groups: Permissions.GROUPS.flatMap((group) => {
+      const inGroup = entries
+        .map((entry) => entry.row)
+        .filter(
+          (row) => Permissions.permissionOf(row.change.addition.permission).group === group.id,
+        )
+        .toSorted((a, b) => rank(a) - rank(b));
+      return inGroup.length === 0 ? [] : [{ id: group.id, label: group.label, rows: inGroup }];
+    }),
+  }));
+};
+
+/** One place's requested changes, under its catalog groups. */
+function PlaceChanges({
+  label,
+  groups,
+  onPick,
+}: {
+  readonly label: string;
+  readonly groups: ReturnType<typeof laidOut>[number]["groups"];
+  readonly onPick: (row: Row, picked: boolean) => void;
+}) {
+  return (
+    <div data-place={label} className="flex flex-col gap-2">
+      <h4 className="text-sm font-medium wrap-anywhere">{label}</h4>
+      {groups.map((group) => (
+        <div key={group.id} className="flex flex-col">
+          <span className="text-xs text-muted-foreground">{group.label}</span>
+          <ul aria-label={group.label} className="divide-y">
+            {group.rows.map((row) => (
+              <ChangeRow
+                key={slotOf(row.change.addition)}
+                row={row}
+                place={label}
+                onPick={(next) => onPick(row, next)}
+              />
+            ))}
+          </ul>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ExtensionCard({
   token,
   extension,
@@ -185,7 +230,7 @@ function ExtensionCard({
   const update = useUpdateToken();
   const [unpicked, setUnpicked] = useState<ReadonlySet<string>>(() => new Set());
   const coveringOf = (scope: string) => coveringOfPlace(directory.places, scope);
-  const plan = planExtension(token.grants, extension.add, directory.levelsOfRole, coveringOf);
+  const plan = planExtension(token.grants, extension.add, directory.permissionsOfRole, coveringOf);
   const asked = plan.changes.filter((change) => change.state !== "held");
   const gates = useCapabilities(
     asked.map(({ addition }) => ({
@@ -193,16 +238,27 @@ function ExtensionCard({
       targets: { resource: token.id, grants: [{ ...addition }] },
     })),
   );
-  const rows = plan.changes.map((change): Row => {
+  const all = plan.changes.map((change): Row => {
     if (change.state === "held") return { kind: "held", change };
     // Until the roles are read, what the token holds through one is not known yet.
-    if (change.from === "unknown" && directory.rolesLoading) return { kind: "checking", change };
+    if (change.state === "unknown" && directory.rolesLoading) return { kind: "checking", change };
     const gate = gates[asked.indexOf(change)];
     if (gate?.allowed === true) {
       return { kind: "add", change, picked: !unpicked.has(slotOf(change.addition)) };
     }
     return { kind: gate?.state === "denied" ? "above" : "checking", change };
   });
+  // What comes with an asked permission is shown only while that one may still be added.
+  const open = new Set(
+    all.flatMap((row) => (row.kind === "above" ? [] : [slotOf(row.change.addition)])),
+  );
+  const rows = all.filter(
+    ({ change }) =>
+      change.with.length === 0 ||
+      change.with.some((permission) =>
+        open.has(slotOf({ permission, scope: change.addition.scope })),
+      ),
+  );
   const picked = rows.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
   const done = () => navigate(paths.token(token.id), { replace: true });
   return (
@@ -236,24 +292,18 @@ function ExtensionCard({
               {picked.length} selected
             </span>
           </div>
-          <ul className="divide-y border-y">
-            {rows.map((row) => (
-              <ChangeRow
-                key={slotOf(row.change.addition)}
-                row={row}
-                place={placeLabel(directory.places, row.change.addition.scope)}
-                onPick={(next) =>
-                  setUnpicked((was) => {
-                    const slot = slotOf(row.change.addition);
-                    const kept = new Set(was);
-                    if (next) kept.delete(slot);
-                    else kept.add(slot);
-                    return kept;
-                  })
+          <div className="flex flex-col gap-4 border-y py-3">
+            {laidOut(directory, rows).map((place) => (
+              <PlaceChanges
+                key={place.scope}
+                label={place.label}
+                groups={place.groups}
+                onPick={(row, next) =>
+                  setUnpicked((was) => repicked(plan.changes, was, row.change, next))
                 }
               />
             ))}
-          </ul>
+          </div>
         </section>
         <section aria-labelledby="current" className="flex flex-col gap-1.5">
           <h3 id="current" className="text-xs font-medium text-muted-foreground">
@@ -284,7 +334,7 @@ function ExtensionCard({
                         ...planExtension(
                           token.grants,
                           picked.map((change) => change.addition),
-                          directory.levelsOfRole,
+                          directory.permissionsOfRole,
                           coveringOf,
                         ).grants,
                       ],

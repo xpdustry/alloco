@@ -1,29 +1,15 @@
 /**
  * What a refusal names as missing, in the one wording the CLI, MCP and panel share. Each keeps
  * only its own advice: what to do about it, and where a token's owner adds it.
- * Zero imports so the panel can bundle this without the Effect runtime.
+ * Imports only the catalog, so the panel can bundle this without the Effect runtime.
  */
+import { type PermissionId, permissionOf } from "./Permissions.ts";
 
 /** `Access.MissingRight`, as the wire carries it. */
 export type MissingRight =
-  | {
-      readonly kind: "level";
-      readonly category: keyof typeof CATEGORIES;
-      readonly level: "none" | "read" | "write" | "full";
-      readonly scope: string;
-    }
+  | { readonly kind: "permission"; readonly permission: PermissionId; readonly scope: string }
   | { readonly kind: "membership"; readonly scope: string }
   | { readonly kind: "person" };
-
-const CATEGORIES = {
-  console: "Console",
-  power: "Power",
-  data: "Data",
-  config: "Config",
-  network: "Network",
-  access: "Access",
-  node: "Node",
-} as const;
 
 const PLACES: Readonly<Record<string, string>> = {
   org: "organisation",
@@ -39,11 +25,14 @@ const placeOf = (scope: string): string => {
   return at === -1 || kind === undefined ? scope : `${kind} ${scope.slice(at + 1)}`;
 };
 
-/** One right: `Power write on server unt_k7m4t9`, `membership in project prj_x`. */
+/**
+ * One right: `“Start, stop and restart” on server unt_k7m4t9`, `membership in project prj_x`. A
+ * label is quoted: many hold a list of their own, which a sentence of them would run together.
+ */
 export const describe = (right: MissingRight): string => {
   switch (right.kind) {
-    case "level":
-      return `${CATEGORIES[right.category]} ${right.level} on ${placeOf(right.scope)}`;
+    case "permission":
+      return `“${permissionOf(right.permission).label}” on ${placeOf(right.scope)}`;
     case "membership":
       return `membership in ${placeOf(right.scope)}`;
     case "person":

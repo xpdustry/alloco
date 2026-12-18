@@ -1,6 +1,5 @@
 import type { Schemas } from "../api/client.ts";
-import { NODE_HOME } from "../org/grid.ts";
-import { RoleDetails } from "../org/RoleAccess.tsx";
+import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -11,7 +10,8 @@ import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/sha
 import { Sessions } from "./Sessions.tsx";
 import { Tokens } from "./Tokens.tsx";
 
-function NodeAccess({ levels }: { readonly levels: Schemas["Levels"] }) {
+function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
+  const permissions = new Set(held);
   return (
     <Popover>
       <PopoverTrigger
@@ -24,7 +24,16 @@ function NodeAccess({ levels }: { readonly levels: Schemas["Levels"] }) {
       </PopoverTrigger>
       <PopoverContent align="end" className="overflow-y-auto px-3 py-1">
         <PopoverTitle className="border-b py-2">Node-wide permissions</PopoverTitle>
-        <RoleDetails scope={NODE_HOME} levels={levels} />
+        {held.length === 0 ? (
+          <p className="py-3 text-sm text-muted-foreground">Nothing on the node itself.</p>
+        ) : (
+          <PermissionOutline
+            label="Node-wide permissions"
+            held={permissions}
+            listed={(permission) => permissions.has(permission)}
+            className="my-2 border-0"
+          />
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -43,7 +52,7 @@ export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org:
         </Avatar>
       }
       description={<CopyableId id={me.person.id} what="Person ID" />}
-      actions={<NodeAccess levels={me.node} />}
+      actions={<NodeAccess held={me.node} />}
     >
       {me.viewing ? (
         <EmptyState icon="lock" title="Only for them">

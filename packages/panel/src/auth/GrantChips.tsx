@@ -1,55 +1,86 @@
+import { Permissions } from "@alloco/contract/pure";
 import { Fragment } from "react";
 
 import type { Schemas } from "../api/client.ts";
-import {
-  type Category,
-  categoriesOf,
-  LEVELS,
-  LEVEL_LABELS,
-  type Level,
-  NODE_HOME,
-} from "../org/grid.ts";
+import { NODE_HOME } from "../org/grid.ts";
 import { Badge } from "../ui/Badge.tsx";
-import { isLevelGrant, placeLabel, sortGrants } from "./grants.ts";
+import { isPermissionGrant, placeLabel, sortGrants } from "./grants.ts";
 import type { GrantDirectory } from "./useGrantDirectory.ts";
 
-const CATEGORY_LABELS = new Map(categoriesOf(NODE_HOME).map((each) => [each.id, each.label]));
+/** A permission as the catalog labels it: `Start, stop and restart`. */
+export const permissionLabel = (permission: Permissions.PermissionId) =>
+  Permissions.permissionOf(permission).label;
 
-export const categoryLabel = (category: Category) => CATEGORY_LABELS.get(category) ?? category;
+/**
+ * What a place held by its floor alone gives: the token sees it, its status and addresses, and no
+ * more. Said so rather than by one floor permission's label, which tells only half of it.
+ */
+export const SEES_PLACE = "Sees this place";
 
-/** `Data write`: one level grant's category and level. */
-export const levelText = (grant: { readonly category: Category; readonly level: Level }) =>
-  `${categoryLabel(grant.category)} ${LEVEL_LABELS[grant.level].toLowerCase()}`;
+/** Whether `granted` holds a place by its floor alone. */
+export const seesOnly = (granted: ReadonlyArray<Permissions.PermissionId>) =>
+  granted.length > 0 && granted.every((id) => Permissions.permissionOf(id).floor);
 
-const counted = (count: number, one: string, many: string) =>
-  `${count} more ${count === 1 ? one : many}`;
+/**
+ * The permission grants of one place as they read: a floor permission beside anything else comes
+ * with it and is left out, and alone it is the place seen.
+ */
+const readGrants = (entries: ReadonlyArray<Schemas["TokenGrant"]>) => {
+  const granted = Permissions.sorted(
+    entries.filter(isPermissionGrant).map((grant) => grant.permission),
+  );
+  if (seesOnly(granted) && entries.length === granted.length) return { sees: true, granted: [] };
+  return {
+    sees: false,
+    granted: granted.filter((id) => !Permissions.permissionOf(id).floor),
+  };
+};
 
-// A category at Full does not imply Full access to the whole scope.
+/** The first in catalog order names the rest, so two tokens with as many grants on one place still read apart. */
+const named = (granted: ReadonlyArray<Permissions.PermissionId>, first: Permissions.PermissionId) =>
+  granted.length === 1
+    ? permissionLabel(first)
+    : `${permissionLabel(first)} and ${granted.length - 1} more`;
+
+/** `Viewer + Start, stop and restart`, or `Viewer + Read files and 2 more`: a place's role and what is beside it. */
 const summaryOf = (
   directory: GrantDirectory,
   scope: string,
   entries: ReadonlyArray<Schemas["TokenGrant"]>,
 ) => {
   const role = entries.find((grant) => "roleId" in grant);
-  const levels = entries
-    .filter(isLevelGrant)
-    .sort((a, b) => LEVELS.indexOf(b.level) - LEVELS.indexOf(a.level));
-  const top = levels[0];
-  const labels = [];
-  if (role) labels.push(directory.roleName(scope, role.roleId));
-  if (top)
-    labels.push(
-      scope === NODE_HOME && top.category === "node" ? LEVEL_LABELS[top.level] : levelText(top),
-    );
-  const more = entries.length - labels.length;
-  const summary = labels.join(" + ");
-  return more > 0 ? `${summary} and ${counted(more, "area", "areas")}` : summary;
+  const { sees, granted } = readGrants(entries);
+  if (sees) return SEES_PLACE;
+  const [only] = granted;
+  const labels = [
+    ...(role === undefined ? [] : [directory.roleName(scope, role.roleId)]),
+    ...(only === undefined ? [] : [named(granted, only)]),
+  ];
+  return labels.join(" + ");
+};
+
+/** One chip per role and per permission granted on a place, as `readGrants` reads them. */
+const chipsOf = (
+  directory: GrantDirectory,
+  scope: string,
+  entries: ReadonlyArray<Schemas["TokenGrant"]>,
+) => {
+  const { sees, granted } = readGrants(entries);
+  if (sees) return [{ key: "sees", label: SEES_PLACE }];
+  return [
+    ...entries.flatMap((grant) =>
+      "roleId" in grant
+        ? [{ key: grant.roleId, label: directory.roleName(scope, grant.roleId) }]
+        : [],
+    ),
+    ...granted.map((permission) => ({ key: permission, label: permissionLabel(permission) })),
+  ];
 };
 
 /** What a token that follows its owner may do, wherever its grants would show. */
 const FOLLOWS_OWNER = "Same as your account";
 
-/** Keep levels grouped by scope. A token can have both a role and individual grants there. */
+/** Keep permissions grouped by scope. A token can have both a role and individual grants there. */
 export function GrantChips({
   directory,
   grants,
@@ -82,10 +113,7 @@ export function GrantChips({
     scope,
     summary: summaryOf(directory, scope, entries),
     place: placeLabel(directory.places, scope),
-    grants: entries.map((grant) => ({
-      key: "roleId" in grant ? grant.roleId : grant.category,
-      label: "roleId" in grant ? directory.roleName(scope, grant.roleId) : levelText(grant),
-    })),
+    grants: chipsOf(directory, scope, entries),
   }));
   if (!all) {
     // Two lines at most, so a row keeps its height; the token's page lists every grant.

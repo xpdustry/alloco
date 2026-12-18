@@ -28,6 +28,8 @@ import * as Credentials from "./Credentials.ts";
 import { type Forbidden, InviteInvalid } from "./Errors.ts";
 import * as NodeAdmins from "./NodeAdmins.ts";
 import * as PermissionMatrix from "./PermissionMatrix.ts";
+import * as PermissionRules from "./PermissionRules.ts";
+import { type Place, touches } from "./Places.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import * as Roles from "./Roles.ts";
 import type { ActionTargets } from "./Targets.ts";
@@ -240,7 +242,7 @@ const inviteOf = (row: typeof InviteRow.Type, now: number): Access.Invite => ({
 });
 
 /** The organisation `place` is in; `null` for the node, and for a place that is gone. */
-const orgOf = (place: PermissionMatrix.Place | undefined) =>
+const orgOf = (place: Place | undefined) =>
   place === undefined || place.kind === "node" ? null : place.org;
 
 const INVITE_COLUMNS = `id, organisation_id, role_id, scope, additional_scopes_json,
@@ -394,9 +396,7 @@ const make = Effect.gen(function* () {
         return Arr.filter(all, (membership) => {
           const held = places.get(membership.scope);
           if (target === undefined || held === undefined) return false;
-          return held.kind === "node"
-            ? target.kind === "node"
-            : PermissionMatrix.touches(held, target);
+          return held.kind === "node" ? target.kind === "node" : touches(held, target);
         });
       }),
     );
@@ -647,13 +647,13 @@ const make = Effect.gen(function* () {
     if (inviter === undefined) {
       return yield* InviteInvalid.make({});
     }
-    const levels = PrincipalLoader.levelsOf(row);
+    const permissions = PermissionMatrix.permissionsOf(PrincipalLoader.levelsOf(row));
     const grantable = Arr.every(scopes, (scope) => {
       const place = places.get(scope);
       return (
         place !== undefined &&
         orgOf(place) === row.organisation_id &&
-        PermissionMatrix.canGrantRoleOnScope(inviter, levels, place)
+        PermissionRules.canGrantRoleOnScope(inviter, permissions, place)
       );
     });
     if (!grantable) {

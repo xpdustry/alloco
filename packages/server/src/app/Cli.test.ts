@@ -469,14 +469,14 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
 
           const forward = yield* expect(3, ["unit", "forward", paper, "25565"], asToken);
           assert.deepStrictEqual(extensionOf(linkIn(forward.err), token.id), [
-            `network:write:${paper}`,
+            `network.forward:${paper}`,
           ]);
 
           const refused = yield* expect(3, ["unit", "restart", paper], asToken);
-          assert.include(refused.err, `  missing: Power write on server ${paper}`);
+          assert.include(refused.err, `  missing: “Start, stop and restart” on server ${paper}`);
           assert.include(refused.err, "  the token's owner can add it at:");
           assert.deepStrictEqual(extensionOf(linkIn(refused.err), token.id), [
-            `power:write:${paper}`,
+            `power.control:${paper}`,
           ]);
           const wire = yield* expect(3, ["unit", "restart", paper, "--json"], asToken);
           const problem = yield* decodeJson(wire.out);
@@ -484,16 +484,16 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             error: {
               status: 403,
               missing: [
-                { kind: "level", category: "power", level: "write", scope: `unit:${paper}` },
+                { kind: "permission", permission: "power.control", scope: `unit:${paper}` },
               ],
             },
           });
           const asked = yield* expect(
             0,
-            ["token", "extend-url", "--add", `power:write:${paper}`, "--reason", "restart it"],
+            ["token", "extend-url", "--add", `power.control:${paper}`, "--reason", "restart it"],
             asToken,
           );
-          assert.deepStrictEqual(extensionOf(asked.out, token.id), [`power:write:${paper}`]);
+          assert.deepStrictEqual(extensionOf(asked.out, token.id), [`power.control:${paper}`]);
           assert.include(asked.out, "reason=restart+it");
 
           const widened = yield* expect(
@@ -505,16 +505,16 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
               "--grant",
               `project:${project}=viewer`,
               "--grant",
-              `power:write:${paper}`,
+              `power.control:${paper}`,
             ],
             env,
           );
-          assert.include(widened.out, `project:${project}=viewer, power:write:${paper}`);
+          assert.include(widened.out, `project:${project}=viewer, power.control:${paper}`);
           const restarted = yield* expect(0, ["unit", "restart", paper], asToken);
           assert.match(restarted.out, /^restart: /u);
 
           const shown = yield* expect(0, ["token", "show", token.id], env);
-          assert.include(shown.out, `power:write:${paper}`);
+          assert.include(shown.out, `power.control:${paper}`);
           const mints = yield* expect(
             3,
             [
@@ -537,7 +537,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
       );
 
       it.effect(
-        "reads the full node report on a node:read grant, and points others at status",
+        "reads the full node report on a node.read grant, and points others at status",
         () =>
           Effect.gen(function* () {
             const env = yield* environment();
@@ -545,20 +545,23 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             const tenant = yield* viewerToken(env, project);
             const asTenant = { ...env, ALLOCO_TOKEN: tenant.secret };
             const refused = yield* expect(3, ["health", "node"], asTenant);
-            assert.include(refused.err, "missing: Node read on the node");
+            assert.include(
+              refused.err,
+              "missing: “View node health, logs and activity” on the node",
+            );
             assert.include(refused.err, "alloco health status");
             assert.deepStrictEqual(extensionOf(linkIn(refused.err), tenant.token.id), [
-              "node:read",
+              "node.read",
             ]);
             const status = yield* expect(0, ["health", "status"], asTenant);
             assert.include(status.out, "engine:      up");
 
             const reader = yield* minted(
-              ["token", "mint", "--name", "ops", "--grant", "node:read", "--expires-at", "30d"],
+              ["token", "mint", "--name", "ops", "--grant", "node.read", "--expires-at", "30d"],
               env,
             );
             assert.deepStrictEqual(reader.token.grants, [
-              { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+              { scope: Access.NODE_SCOPE, permission: "node.read" },
             ]);
             const asReader = { ...env, ALLOCO_TOKEN: reader.secret };
             const report = yield* expect(0, ["health", "node"], asReader);
@@ -579,7 +582,10 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
               ],
               asReader,
             );
-            assert.include(org.err, "missing: Node write on the node");
+            assert.include(
+              org.err,
+              "missing: “Create organisations, set budgets and ports” on the node",
+            );
           }).pipe(Effect.scoped),
       );
 
@@ -686,7 +692,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* expect(3, ["auth", "whoami"], asBob);
           yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
           const notAdmin = yield* expect(3, ["people", "list"], asBob);
-          assert.include(notAdmin.err, "missing: Access read on the node");
+          assert.include(notAdmin.err, "missing: “View accounts” on the node");
         }).pipe(Effect.scoped),
       );
 

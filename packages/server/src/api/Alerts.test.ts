@@ -260,9 +260,8 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
           : null;
         assert.deepStrictEqual(missing, [
           {
-            kind: "level",
-            category: "power",
-            level: "write",
+            kind: "permission",
+            permission: "power.control",
             scope: Access.unitScope(second.id),
           },
         ]);

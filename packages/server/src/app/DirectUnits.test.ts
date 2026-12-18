@@ -633,9 +633,8 @@ layer(TestStore.platform, { buildPerTest: true })("direct unit changes", (it) =>
               denial.missing,
               [
                 {
-                  kind: "level",
-                  category: "power",
-                  level: "write",
+                  kind: "permission",
+                  permission: "power.control",
                   scope: Access.unitScope(powered.id),
                 },
               ],

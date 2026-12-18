@@ -129,7 +129,7 @@ function MembersActions({
   const grant = useCapability({ action: "member.grant", targets: { scope } });
   return (
     <>
-      {holdsOnNode(me, "access", "read") ? (
+      {holdsOnNode(me, "people.read") ? (
         <GatedButton gate={grant} size="toolbar" onClick={() => onOpen("add")}>
           <UserPlus aria-hidden />
           <span className="sr-only @[340px]:not-sr-only">Add member</span>

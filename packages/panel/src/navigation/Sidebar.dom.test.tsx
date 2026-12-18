@@ -14,10 +14,21 @@ import { Sidebar } from "./Sidebar.tsx";
 const ORG = "org_01m83gn9e8ef7bz15dxksj99sv";
 const OTHER = "org_01m83gn9e8ef7bz15dxksj99sw";
 
-const meWith = (node: Partial<Schemas["Levels"]>): Schemas["Me"] => ({
-  ...PHINNER,
-  node: { ...PHINNER.node, ...node },
-});
+const meWith = (node: Schemas["Me"]["node"]): Schemas["Me"] => ({ ...PHINNER, node });
+
+/** What Node Admin holds on the node itself. */
+const NODE_ADMIN: Schemas["Me"]["node"] = [
+  "node.read",
+  "node.orgs",
+  "node.orgs.delete",
+  "node.recipes",
+  "node.operate",
+  "node.settings",
+  "people.read",
+  "people.manage",
+  "people.impersonate",
+  "node.access",
+];
 
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 
@@ -129,7 +140,7 @@ describe("Sidebar", () => {
   });
 
   it("shows Fleet, Activity and Recipes to everyone, and Node only to whoever reads it", async () => {
-    const sidebar = await mount(meWith({}));
+    const sidebar = await mount(meWith([]));
     const header = sidebar.host.querySelector('[data-slot="sidebar-header"]');
     expect(header?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
     expect(header?.querySelector('[data-slot="alloco-logo"]')?.textContent).toBe("alloco");
@@ -143,14 +154,14 @@ describe("Sidebar", () => {
   });
 
   it("remembers a collapsed rail and tucks the wordmark into its A", async () => {
-    const first = await mount(meWith({}));
+    const first = await mount(meWith([]));
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "b", ctrlKey: true }));
     });
     expect(localStorage.getItem("alloco_sidebar")).toBe("off");
     await first.unmount();
 
-    const sidebar = await mount(meWith({}));
+    const sidebar = await mount(meWith([]));
     const logo = sidebar.host.querySelector('[data-slot="alloco-logo"]');
     expect(logo?.getAttribute("data-open")).toBe("false");
     expect(logo?.textContent?.trim()).toBe("alloco");
@@ -158,7 +169,7 @@ describe("Sidebar", () => {
   });
 
   it("keeps switching at the top and account actions in the footer", async () => {
-    const sidebar = await mount(meWith({}));
+    const sidebar = await mount(meWith([]));
     expect(sidebar.trigger("header")?.getAttribute("aria-label")).toBe(
       "Switch organisation, xpdustry",
     );
@@ -171,7 +182,7 @@ describe("Sidebar", () => {
   });
 
   it("switches organisation from the menu", async () => {
-    const sidebar = await mount(meWith({}));
+    const sidebar = await mount(meWith([]));
     await sidebar.open("header");
     expect(sidebar.items()).toEqual(["xpdustry", "fish", "All organisations"]);
     expect(sidebar.item("xpdustry")?.getAttribute("aria-checked")).toBe("true");
@@ -183,25 +194,25 @@ describe("Sidebar", () => {
   });
 
   it("offers a new organisation to whoever may create one", async () => {
-    const sidebar = await mount(meWith({}), ["org.create"]);
+    const sidebar = await mount(meWith([]), ["org.create"]);
     await sidebar.open("header");
     await until(() => expect(sidebar.items()).toContain("New organisation"));
     await sidebar.unmount();
   });
 
   it("links node admins to a checked release without offering it to viewers", async () => {
-    const admin = await mount(meWith({ node: "full" }));
+    const admin = await mount(meWith(NODE_ADMIN));
     await until(() =>
       expect(admin.host.querySelector('a[href="/node/system"]')?.textContent).toContain("1.2.3"),
     );
     await admin.unmount();
-    const viewer = await mount(meWith({ node: "read" }));
+    const viewer = await mount(meWith(["node.read"]));
     expect(viewer.host.querySelector('a[href="/node/system"]')).toBeNull();
     await viewer.unmount();
   });
 
   it("links the node's health just above the account for whoever reads the node", async () => {
-    const sidebar = await mount(meWith({ node: "read" }));
+    const sidebar = await mount(meWith(["node.read"]));
     const footer = sidebar.host.querySelector('[data-slot="sidebar-footer"]');
     const node = footer?.querySelector<HTMLAnchorElement>('a[href="/node"]');
     expect(node?.textContent?.trim()).toBe("Node");
@@ -215,8 +226,8 @@ describe("Sidebar", () => {
     await sidebar.unmount();
   });
 
-  it("links the node's people for whoever reads only access on the node", async () => {
-    const sidebar = await mount(meWith({ access: "read" }));
+  it("links the node's people for whoever only reads its accounts", async () => {
+    const sidebar = await mount(meWith(["people.read"]));
     const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/people"]');
     expect(node?.textContent?.trim()).toBe("Node");
     await sidebar.unmount();
@@ -231,7 +242,7 @@ describe("Sidebar", () => {
       revision: 1,
       createdAt: "2026-11-23T00:00:00Z",
     };
-    const sidebar = await mount(meWith({}), ["unit.create", "project.update"], true, [project]);
+    const sidebar = await mount(meWith([]), ["unit.create", "project.update"], true, [project]);
     await until(() =>
       expect(sidebar.host.querySelector('[aria-label="Actions for survival"]')).not.toBeNull(),
     );
@@ -263,7 +274,7 @@ describe("Sidebar", () => {
       revision: 1,
       createdAt: "2026-11-23T00:00:00Z",
     };
-    const sidebar = await mount(meWith({ node: "full" }), ["share.list"], false, [project]);
+    const sidebar = await mount(meWith(NODE_ADMIN), ["share.list"], false, [project]);
     await until(() => expect(sidebar.host.querySelector('a[href="/node/system"]')).not.toBeNull());
     await until(() =>
       expect(sidebar.host.querySelector("[data-sidebar-project] a")).not.toBeNull(),

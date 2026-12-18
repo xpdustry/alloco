@@ -1,4 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -23,6 +24,7 @@ import {
 import { type Forbidden } from "./Errors.ts";
 import * as NodeAdmins from "./NodeAdmins.ts";
 import * as PermissionMatrix from "./PermissionMatrix.ts";
+import type { Place } from "./Places.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import type { RoleHome } from "./Targets.ts";
 
@@ -139,7 +141,7 @@ const heldRoles = (now: number) =>
     `,
   ).pipe(Rows.all(HeldRow));
 
-const heldIn = (place: PermissionMatrix.Place | undefined, home: Home) => {
+const heldIn = (place: Place | undefined, home: Home) => {
   if (place === undefined) return false;
   return place.kind === "node" ? home === Access.NODE_SCOPE : place.org === home;
 };
@@ -155,18 +157,22 @@ const fetch = Effect.fn("Roles.fetch")(function* (home: Home) {
   const now = yield* Clock.currentTimeMillis;
   const held = yield* heldRoles(now);
   const places = yield* PrincipalLoader.resolvePlaces(Arr.map(held, (holder) => holder.scope));
-  return Arr.map(Arr.sort(rows, BUILT_IN_FIRST), (row): Access.Role => ({
-    id: row.id,
-    organisationId: row.organisation_id,
-    name: row.name,
-    levels: PrincipalLoader.levelsOf(row),
-    builtIn: PrincipalLoader.isBuiltIn(row.id),
-    revision: row.revision,
-    holders: Arr.filter(
-      held,
-      (holder) => holder.role_id === row.id && heldIn(places.get(holder.scope), home),
-    ).length,
-  }));
+  return Arr.map(Arr.sort(rows, BUILT_IN_FIRST), (row): Access.Role => {
+    const levels = PrincipalLoader.levelsOf(row);
+    return {
+      id: row.id,
+      organisationId: row.organisation_id,
+      name: row.name,
+      levels,
+      permissions: Permissions.sorted(PermissionMatrix.permissionsOf(levels)),
+      builtIn: PrincipalLoader.isBuiltIn(row.id),
+      revision: row.revision,
+      holders: Arr.filter(
+        held,
+        (holder) => holder.role_id === row.id && heldIn(places.get(holder.scope), home),
+      ).length,
+    };
+  });
 });
 
 const fetchOne = (home: Home, role: Ids.RoleId) =>

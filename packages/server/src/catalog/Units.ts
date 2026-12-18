@@ -16,7 +16,7 @@ import {
 } from "#access/Authorizer.ts";
 import type { Forbidden, Unauthenticated } from "#access/Errors.ts";
 import { NodePorts } from "#access/Organisations.ts";
-import * as PermissionMatrix from "#access/PermissionMatrix.ts";
+import * as PermissionRules from "#access/PermissionRules.ts";
 import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import * as EndedAlerts from "#events/EndedAlerts.ts";
@@ -227,7 +227,7 @@ export const callerSees = (principal: PrincipalLoader.Principal): Sees =>
     const loaded = yield* PrincipalLoader.loadSubject(principal, now);
     const scope = Access.unitScope(unit);
     const place = (yield* PrincipalLoader.resolvePlaces([scope])).get(scope);
-    return place !== undefined && PermissionMatrix.reach(loaded.subject, place) !== "none";
+    return place !== undefined && PermissionRules.reach(loaded.subject, place) !== "none";
   });
 
 const UNREACHABLE =

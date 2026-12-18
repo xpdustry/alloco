@@ -23,6 +23,7 @@ import {
 } from "../org/grid.ts";
 import { useUnitReads } from "../projects/orgUnits.ts";
 import { NODE_SCOPE, type Place, placesOf } from "./grants.ts";
+import type { PermissionsOfRole } from "./tokenDraft.ts";
 
 export interface GrantDirectory {
   readonly orgs: ReadonlyArray<Schemas["Organisation"]>;
@@ -34,7 +35,7 @@ export interface GrantDirectory {
   readonly rolesLoading: boolean;
   readonly roleName: (scope: string, role: string) => string;
   /** What a role held on `scope` gives; `undefined` for a custom role this person cannot list. */
-  readonly levelsOfRole: (scope: string, role: string) => Schemas["Levels"] | undefined;
+  readonly permissionsOfRole: PermissionsOfRole;
   /** The roles `scope` lives under, in role order: the node's, or its organisation's built-ins and the custom ones this person can list. */
   readonly rolesOn: (scope: string) => ReadonlyArray<ScopeRole>;
   /** Whether what `scope` holds has answered: an organisation's projects, a project's servers. */
@@ -51,7 +52,9 @@ export const useLoadedOnce = (loading: boolean) => {
   return loaded;
 };
 
-export type ScopeRole = Pick<Schemas["Role"], "id" | "name" | "levels">;
+export interface ScopeRole extends Pick<Schemas["Role"], "id" | "name"> {
+  readonly permissions: ReadonlyArray<Schemas["Permission"]>;
+}
 
 const LOADING: RemoteData<never> = { state: "loading" };
 
@@ -65,7 +68,7 @@ export const useGrantDirectory = (): GrantDirectory => {
   const projects = projectReads.flatMap((read) => (answered(read) ? read.data : []));
   const unitReads = useUnitReads(projects);
   // A token can only be given what its owner holds, so the node is offered to who holds some of it.
-  const onNode = Object.values(useMe().node).some((level) => level !== "none");
+  const onNode = useMe().node.length > 0;
   const [nodeGate, ...roleGates] = useCapabilities([
     { action: "role.list", targets: { scope: NODE_SCOPE } },
     ...orgs.map((org) => ({ action: "role.list", targets: { org: org.id } }) as const),
@@ -133,10 +136,12 @@ export const useGrantDirectory = (): GrantDirectory => {
     orgsLoading: orgsRead.state === "loading",
     rolesLoading,
     roleName: (scope, role) => roleNameOf(orgRoles(scope), role),
-    levelsOfRole: (scope, role) =>
-      [...(orgRoles(scope) ?? []), ...BUILT_IN_ROLES, ...NODE_BUILT_IN_ROLES].find(
+    permissionsOfRole: (scope, role) => {
+      const found = [...(orgRoles(scope) ?? []), ...BUILT_IN_ROLES, ...NODE_BUILT_IN_ROLES].find(
         (each) => each.id === role,
-      )?.levels,
+      );
+      return found === undefined ? undefined : new Set(found.permissions);
+    },
     rolesOn,
     settledUnder,
   };

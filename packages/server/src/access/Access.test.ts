@@ -751,7 +751,22 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         ]);
         assert.deepStrictEqual(
           beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
-          [{ kind: "level", category: "config", level: "full", scope: Access.unitScope(lobby) }],
+          Arr.map(
+            [
+              "volumes.manage",
+              "settings.write",
+              "servers.create",
+              "servers.custom",
+              "servers.delete",
+              "projects.manage",
+              "org.manage",
+            ] as const,
+            (permission) => ({
+              kind: "permission" as const,
+              permission,
+              scope: Access.unitScope(lobby),
+            }),
+          ),
           "she covers the member on paper, not the token on the lobby",
         );
         assert.strictEqual(stale, "Conflict");
@@ -857,10 +872,22 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual<unknown>(
           aboveCeiling._tag === "GrantCeilingExceeded"
             ? Arr.map(aboveCeiling.missing, (right) =>
-                right.kind === "level" ? `${right.category}:${right.level}` : right.kind,
+                right.kind === "permission" ? right.permission : right.kind,
               )
             : aboveCeiling._tag,
-          ["data:full", "config:full", "network:write"],
+          [
+            "backups.manage",
+            "volumes.manage",
+            "volumes.delete",
+            "settings.write",
+            "servers.create",
+            "servers.custom",
+            "servers.delete",
+            "projects.manage",
+            "org.manage",
+            "network.manage",
+            "network.forward",
+          ],
           "a manager hands out no more than a manager holds",
         );
         assert.strictEqual(nobody, "NotFound");
@@ -1244,7 +1271,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.strictEqual(byToken._tag, "Forbidden");
         if (byToken._tag === "Forbidden") {
           assert.deepStrictEqual(byToken.missing, [
-            { kind: "level", category: "access", level: "write", scope: Access.unitScope(site) },
+            { kind: "permission", permission: "members.manage", scope: Access.unitScope(site) },
           ]);
         }
         assert.strictEqual(aboveCeiling, "GrantCeilingExceeded");
@@ -1405,7 +1432,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         const child = yield* tokens.mint(lena, {
           expiresAt: null,
           name: "watcher",
-          grants: [{ scope: Access.unitScope(paper), category: "console", level: "read" }],
+          grants: [{ scope: Access.unitScope(paper), permission: "console.read" }],
         });
         const { value: listed } = yield* tokens.list(lena);
         const listedByToken = yield* refusal(tokens.list(bearer));
@@ -1444,8 +1471,8 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         assert.deepStrictEqual(
           [child.token.ownerId, child.token.grants],
-          [lenaId, [{ scope: Access.unitScope(paper), category: "console", level: "read" }]],
-          "a level grant, kept as granted",
+          [lenaId, [{ scope: Access.unitScope(paper), permission: "console.read" }]],
+          "a permission grant, kept as granted",
         );
         assert.sameMembers(
           Arr.map(listed, ({ name, revokedAt }) => `${name} ${revokedAt === null}`),

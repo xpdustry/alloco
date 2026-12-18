@@ -1,5 +1,5 @@
 import { Access, Ids } from "@alloco/contract";
-import { TokenExtension } from "@alloco/contract/pure";
+import { Permissions, TokenExtension } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Argument, CliError, Command, Flag } from "effect/cli";
 import * as DateTime from "effect/DateTime";
@@ -16,10 +16,10 @@ import * as Render from "./Render.ts";
 import * as Settings from "./Settings.ts";
 
 const isRoleGrant = Schema.is(Access.TokenRoleGrant);
-const isLevelGrant = Schema.is(Access.TokenLevelGrant);
+const isPermissionGrant = Schema.is(Access.TokenPermissionGrant);
 const isScope = Schema.is(Access.Scope);
 
-/** A grant as `--grant` spells it: `SCOPE=ROLE`, or `CATEGORY:LEVEL[:ID]`. */
+/** A grant as `--grant` spells it: `SCOPE=ROLE`, or `PERMISSION[:ID]`. */
 const grantText = (grant: Access.TokenGrant) =>
   "roleId" in grant
     ? `${grant.scope}=${Args.roleName(grant.roleId)}`
@@ -47,10 +47,10 @@ const showMinted = Render.answer(Access.AgentTokenCreated, (created) => [
         ? Access.BUILT_IN_ROLES.some(
             (role) => role.id === grant.roleId && role.levels.node !== "none",
           )
-        : grant.category === "node"),
+        : grant.permission === "node.read"),
   )
     ? []
-    : ["Node health requires node:read, directly or through a role."]),
+    : ["Node health requires node.read, directly or through a role."]),
   `secret (shown once): ${created.secret}`,
 ]);
 
@@ -72,8 +72,8 @@ const showTokens = Render.answer(Access.TokenList, (list) =>
   ),
 );
 
-const ADDITION = "CATEGORY:LEVEL[:ID]";
-const ADDITION_HELP = `categories: ${Arr.join(TokenExtension.CATEGORIES, ", ")}; levels: ${Arr.join(TokenExtension.LEVELS, ", ")}; ID: org_..., prj_... or unt_..., left out for the whole node`;
+const ADDITION = "PERMISSION[:ID]";
+const ADDITION_HELP = `permissions: ${Arr.join(Permissions.PERMISSION_IDS, ", ")}; ID: org_..., prj_... or unt_..., left out for the whole node; node.*, people.* and node.access on the whole node only`;
 
 const roleGrantOf = (pair: string): Access.TokenGrant | undefined => {
   const at = pair.lastIndexOf("=");
@@ -84,16 +84,16 @@ const roleGrantOf = (pair: string): Access.TokenGrant | undefined => {
   return isRoleGrant(grant) ? grant : undefined;
 };
 
-const levelGrantOf = (text: string): Access.TokenGrant | undefined => {
+const permissionGrantOf = (text: string): Access.TokenGrant | undefined => {
   const addition = TokenExtension.parseAddition(text);
-  return isLevelGrant(addition) ? addition : undefined;
+  return isPermissionGrant(addition) ? addition : undefined;
 };
 
 const grantOf = (given: string) => {
-  const grant = given.includes("=") ? roleGrantOf(given) : levelGrantOf(given);
+  const grant = given.includes("=") ? roleGrantOf(given) : permissionGrantOf(given);
   return grant === undefined
     ? Effect.fail(
-        `invalid --grant "${given}": expected SCOPE=ROLE (project:prj_...=viewer) or ${ADDITION} (power:write:unt_..., node:read)`,
+        `invalid --grant "${given}": expected SCOPE=ROLE (project:prj_...=viewer) or ${ADDITION} (power.control:unt_..., node.read)`,
       )
     : Effect.succeed(grant);
 };
@@ -298,7 +298,7 @@ const tokensExtendUrl = Command.make(
     ),
     add: Flag.String("add").pipe(
       Flag.withMetavar(ADDITION),
-      Flag.withDescription(`A level to ask for: ${ADDITION_HELP} (repeatable)`),
+      Flag.withDescription(`A permission to ask for: ${ADDITION_HELP} (repeatable)`),
       Flag.atLeast(1),
     ),
     reason: Flag.String("reason").pipe(
@@ -321,7 +321,7 @@ const tokensExtendUrl = Command.make(
       );
       if (url === undefined) {
         return yield* usage(
-          `ask for at most ${TokenExtension.MAX_ADDITIONS} levels at once (${additions.length} given)`,
+          `ask for at most ${TokenExtension.MAX_ADDITIONS} permissions at once (${additions.length} given)`,
         );
       }
       if (yield* Settings.Json) return yield* Render.json({ url });
@@ -329,7 +329,7 @@ const tokensExtendUrl = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Print the link a token's owner opens to add levels to it; nothing is granted until they confirm",
+    "Print the link a token's owner opens to add permissions to it; nothing is granted until they confirm",
   ),
 );
 

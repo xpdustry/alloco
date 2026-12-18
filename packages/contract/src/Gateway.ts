@@ -525,7 +525,7 @@ export const GatewayStatus = Schema.Struct({
 }).annotate({
   identifier: "GatewayStatus",
   description:
-    "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding Node write but not Node full) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+    "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
 });
 export type GatewayStatus = typeof GatewayStatus.Type;
 
@@ -602,6 +602,6 @@ export const OrgDomainVerificationUpdate = Schema.Struct({
 }).annotate({
   identifier: "OrgDomainVerificationUpdate",
   description:
-    "Takes Node full on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it.",
+    "Takes `node.settings` on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it.",
 });
 export type OrgDomainVerificationUpdate = typeof OrgDomainVerificationUpdate.Type;

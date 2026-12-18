@@ -63,11 +63,9 @@ const viewerOn = (org: Ids.OrgId): ReadonlyArray<Access.TokenGrant> => [
 const createProject = (send: Send, bearer: string, org: Ids.OrgId) =>
   send(`/v1/orgs/${org}/projects`, { method: "POST", bearer, json: PROJECT });
 
-const levelsOf = (missing: ReadonlyArray<Access.MissingRight>) =>
+const grantsOf = (missing: ReadonlyArray<Access.MissingRight>) =>
   Arr.flatMap(missing, (right) =>
-    right.kind === "level" && right.level !== "none"
-      ? [{ category: right.category, level: right.level, scope: right.scope }]
-      : [],
+    right.kind === "permission" ? [{ permission: right.permission, scope: right.scope }] : [],
   );
 
 /** Reads `link` back as the panel will, and checks it adds exactly what `missing` names. */
@@ -79,7 +77,7 @@ const assertExtends = (
   if (link === undefined || link === null) return assert.fail("no extendUrl");
   const url = new URL(link, "http://relative.invalid");
   const parsed = TokenExtension.parse(url.pathname, url.search);
-  assert.deepStrictEqual(parsed, { tokenId: token, add: levelsOf(missing), reason: null });
+  assert.deepStrictEqual(parsed, { tokenId: token, add: grantsOf(missing), reason: null });
   return url;
 };
 
@@ -90,7 +88,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       const viewer = yield* mint(send, cookie, viewerOn(org));
 
       const before = yield* forbidden(createProject(send, viewer.secret, org));
-      assert.isNotEmpty(levelsOf(before.missing));
+      assert.isNotEmpty(grantsOf(before.missing));
       const relative = assertExtends(before.extendUrl, viewer.token.id, before.missing);
       assert.isTrue(before.extendUrl?.startsWith("/account/tokens/"), before.extendUrl);
       assert.strictEqual(relative.host, "relative.invalid");
@@ -105,7 +103,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       // Once granted what the link asks, the same call runs.
       yield* answers(
         send.patch(`/v1/me/tokens/${viewer.token.id}`, cookie, {
-          grants: [...viewerOn(org), ...levelsOf(after.missing)],
+          grants: [...viewerOn(org), ...grantsOf(after.missing)],
         }),
         200,
       );
@@ -424,10 +422,10 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
   );
 
   it.effect(
-    "lets a token granted Node levels act on the node as a person would",
+    "lets a token granted node permissions act on the node as a person would",
     withAdmin(function* ({ send, cookie }) {
       const reader = yield* mint(send, cookie, [
-        { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+        { scope: Access.NODE_SCOPE, permission: "node.read" },
       ]);
       yield* answers(send("/v1/node/health", { bearer: reader.secret }), 200);
       const createOrg = (bearer: string) =>
@@ -438,12 +436,14 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         });
       const refusal = yield* forbidden(createOrg(reader.secret));
       assert.deepStrictEqual(refusal.missing, [
-        { kind: "level", category: "node", level: "write", scope: Access.NODE_SCOPE },
+        { kind: "permission", permission: "node.orgs", scope: Access.NODE_SCOPE },
       ]);
       assertExtends(refusal.extendUrl, reader.token.id, refusal.missing);
 
       const writer = yield* mint(send, cookie, [
-        { scope: Access.NODE_SCOPE, category: "node", level: "write" },
+        { scope: Access.NODE_SCOPE, permission: "node.orgs" },
+        { scope: Access.NODE_SCOPE, permission: "node.recipes" },
+        { scope: Access.NODE_SCOPE, permission: "node.operate" },
       ]);
       yield* answers(createOrg(writer.secret), 201);
       const people = yield* mint(send, cookie, [
@@ -451,9 +451,9 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       ]);
       yield* answers(send("/v1/people", { bearer: people.secret }), 200);
 
-      // Node full is the node's settings, its updates and its own backups, to a token as well.
+      // The node's settings, its updates and its own backups, to a token as well.
       const full = yield* mint(send, cookie, [
-        { scope: Access.NODE_SCOPE, category: "node", level: "full" },
+        { scope: Access.NODE_SCOPE, permission: "node.settings" },
       ]);
       const settings = { maxConcurrentStarts: 2, readyTimeoutSeconds: 90, revision: 1 };
       const adminOnly = (bearer: string) => [
@@ -464,7 +464,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       for (const call of adminOnly(writer.secret)) {
         const lacking = yield* forbidden(call);
         assert.deepStrictEqual(lacking.missing, [
-          { kind: "level", category: "node", level: "full", scope: Access.NODE_SCOPE },
+          { kind: "permission", permission: "node.settings", scope: Access.NODE_SCOPE },
         ]);
         assertExtends(lacking.extendUrl, writer.token.id, lacking.missing);
       }

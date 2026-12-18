@@ -393,9 +393,7 @@ layer(nodeWith(Layer.empty), { excludeTestServices: true })("app/McpHttp", (it) 
         const writer = yield* mint("as-me");
         const writing = yield* open(writer.secret);
         const { project, paper } = yield* seeded(writer.secret, writing);
-        const reader = yield* mint([
-          { scope: `project:${project}`, category: "data", level: "read" },
-        ]);
+        const reader = yield* mint([{ scope: `project:${project}`, permission: "files.read" }]);
         const reading = yield* open(reader.secret);
         const write = (token: string, session: string, path: string) =>
           call(token, session, "alloco_files_write", {
@@ -678,7 +676,7 @@ layer(nodeWith(Layer.empty, ORIGINS), { excludeTestServices: true })("app/McpHtt
             jsonrpc: "2.0",
             id: 5,
             method: "tools/call",
-            params: { name: "alloco_token_extend_url", arguments: { add: ["node:write"] } },
+            params: { name: "alloco_token_extend_url", arguments: { add: ["node.operate"] } },
           },
           { ...bearer(token.secret, session), ...at },
         );

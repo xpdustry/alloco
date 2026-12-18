@@ -1,81 +1,127 @@
-import type { TokenExtension } from "@alloco/contract/pure";
+import { Permissions, type TokenExtension } from "@alloco/contract/pure";
 
-import type { Schemas } from "../api/client.ts";
-import { atLeast } from "../navigation/me.ts";
-import type { Level } from "../org/grid.ts";
-import { isLevelGrant, type LevelGrant, type TokenGrant } from "./grants.ts";
+import { isPermissionGrant, type TokenGrant } from "./grants.ts";
+import type { PermissionsOfRole } from "./tokenDraft.ts";
 
 type Addition = TokenExtension.Addition;
+type Permission = Permissions.PermissionId;
 
 /**
- * What one asked level does to the token: `new` where it holds nothing of that category there,
- * `raised` over a lower level it holds, `held` where it already holds as much or more. What it
- * holds counts every grant on that place or one holding it, roles included; `from` is
- * `"unknown"` under a role this person cannot read.
+ * What one asked permission does to the token: `new` where it does not hold it there, `held`
+ * where it already does, through any grant on that place or one holding it, roles included.
+ * `unknown` under a role this person cannot read, which may hold it or not.
  */
 export interface Change {
   readonly addition: Addition;
-  readonly state: "new" | "raised" | "held";
-  readonly from: LevelGrant["level"] | "unknown" | null;
+  readonly state: "new" | "held" | "unknown";
+  /** The asked permissions on its place it comes with; empty when it was asked itself. */
+  readonly with: ReadonlyArray<Permission>;
 }
-
-/** What a role gives on a scope; `undefined` for one this person cannot list. */
-type LevelsOfRole = (scope: string, role: string) => Schemas["Levels"] | undefined;
 
 /** `scope` and the places that hold it. */
 type CoveringOf = (scope: string) => ReadonlyArray<string>;
 
 export interface Plan {
   readonly changes: ReadonlyArray<Change>;
-  /** The token's grants once confirmed: the ones it has, with each new or raised level in place. */
+  /** The token's grants once confirmed: the ones it has, with each new permission beside them. */
   readonly grants: ReadonlyArray<TokenGrant>;
   readonly adds: boolean;
 }
 
-const sameSlot = (grant: TokenGrant, addition: Addition) =>
-  isLevelGrant(grant) && grant.scope === addition.scope && grant.category === addition.category;
-
-const higher = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
-
 const changeOf = (
   grants: ReadonlyArray<TokenGrant>,
   addition: Addition,
-  levelsOfRole: LevelsOfRole,
+  permissionsOfRole: PermissionsOfRole,
   coveringOf: CoveringOf,
-): Change => {
+): Change["state"] => {
   const covering = coveringOf(addition.scope);
-  let held: Level = "none";
+  const over = grants.filter((each) => covering.includes(each.scope));
+  // Whoever holds anything on a place holds its floor there.
+  if (Permissions.permissionOf(addition.permission).floor && over.length > 0) return "held";
   let unread = false;
-  for (const grant of grants.filter((each) => covering.includes(each.scope))) {
-    if (isLevelGrant(grant)) {
-      if (grant.category === addition.category) held = higher(held, grant.level);
-      continue;
-    }
-    const levels = levelsOfRole(grant.scope, grant.roleId);
-    if (levels === undefined) unread = true;
-    else held = higher(held, levels[addition.category]);
+  for (const grant of over) {
+    const held = isPermissionGrant(grant)
+      ? Permissions.closed([grant.permission])
+      : permissionsOfRole(grant.scope, grant.roleId);
+    if (held === undefined) unread = true;
+    else if (held.has(addition.permission)) return "held";
   }
-  const from = held === "none" ? null : held;
-  if (atLeast(held, addition.level)) return { addition, state: "held", from };
-  if (unread) return { addition, state: "raised", from: "unknown" };
-  return { addition, state: from === null ? "new" : "raised", from };
+  return unread ? "unknown" : "new";
 };
 
-/** Lays an extension link's additions over a token's grants; an addition replaces a lower level of its slot. */
+/** `permission` and all it includes: what granting it really adds. */
+const reachOf = (permission: Permission): ReadonlySet<Permission> =>
+  new Set([permission, ...Permissions.closed([permission])]);
+
+/** One addition's key: a permission on a place. */
+export const slotOf = (addition: Addition) => `${addition.permission}@${addition.scope}`;
+
+/**
+ * The link's additions with what each includes on its place: asking for a permission adds all it
+ * includes, so the page shows and counts them too. Each asked one first, in the link's order.
+ */
+const withIncluded = (additions: ReadonlyArray<Addition>) => {
+  const asked = new Set(additions.map(slotOf));
+  const found = new Map<string, { addition: Addition; with: Array<Permission> }>();
+  for (const addition of additions) found.set(slotOf(addition), { addition, with: [] });
+  for (const addition of additions) {
+    for (const permission of reachOf(addition.permission)) {
+      const included = { permission, scope: addition.scope };
+      if (asked.has(slotOf(included))) continue;
+      const entry = found.get(slotOf(included)) ?? { addition: included, with: [] };
+      entry.with.push(addition.permission);
+      found.set(slotOf(included), entry);
+    }
+  }
+  return [...found.values()];
+};
+
+const sameGrant = (grant: TokenGrant, addition: Addition) =>
+  isPermissionGrant(grant) &&
+  grant.scope === addition.scope &&
+  grant.permission === addition.permission;
+
+/** Lays an extension link's additions over a token's grants: each not held yet is granted beside them. */
 export const planExtension = (
   grants: ReadonlyArray<TokenGrant>,
   additions: ReadonlyArray<Addition>,
-  levelsOfRole: LevelsOfRole,
+  permissionsOfRole: PermissionsOfRole,
   coveringOf: CoveringOf = (scope) => [scope],
 ): Plan => {
-  const changes = additions.map((addition) => changeOf(grants, addition, levelsOfRole, coveringOf));
-  const taken = changes.filter((change) => change.state !== "held").map((each) => each.addition);
+  const changes = withIncluded(additions).flatMap((entry): ReadonlyArray<Change> => {
+    const state = changeOf(grants, entry.addition, permissionsOfRole, coveringOf);
+    // What comes with an asked permission and is held already says nothing worth a row.
+    if (state === "held" && entry.with.length > 0) return [];
+    return [{ addition: entry.addition, state, with: entry.with }];
+  });
+  const taken = changes
+    .filter((change) => change.state !== "held")
+    .map((each) => each.addition)
+    .filter((addition) => !grants.some((grant) => sameGrant(grant, addition)));
   return {
     changes,
-    grants: [
-      ...grants.filter((grant) => !taken.some((addition) => sameSlot(grant, addition))),
-      ...taken.map(({ scope, category, level }) => ({ scope, category, level })),
-    ],
+    grants: [...grants, ...taken.map(({ permission, scope }) => ({ scope, permission }))],
     adds: taken.length > 0,
   };
+};
+
+/**
+ * What is left unpicked once `change` is ticked or not, by the rule the outline follows: ticking
+ * one ticks what it includes, and unticking one unticks every asked permission on its place that
+ * includes it, so what is picked is what will be added.
+ */
+export const repicked = (
+  changes: ReadonlyArray<Change>,
+  unpicked: ReadonlySet<string>,
+  change: Change,
+  on: boolean,
+): ReadonlySet<string> => {
+  const { permission, scope } = change.addition;
+  const next = new Set(unpicked);
+  for (const each of changes) {
+    if (each.addition.scope !== scope) continue;
+    if (on && reachOf(permission).has(each.addition.permission)) next.delete(slotOf(each.addition));
+    if (!on && reachOf(each.addition.permission).has(permission)) next.add(slotOf(each.addition));
+  }
+  return next;
 };

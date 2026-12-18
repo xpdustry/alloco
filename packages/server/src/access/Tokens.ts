@@ -1,10 +1,12 @@
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Order from "effect/Order";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
@@ -76,20 +78,28 @@ const GrantRow = Schema.Struct({
   token_id: Ids.TokenId,
   scope: Access.Scope,
   role_id: Schema.NullOr(Ids.RoleId),
-  category: Schema.NullOr(Access.Category),
-  level: Schema.NullOr(Access.GrantedLevel),
+  permission: Schema.NullOr(Access.Permission),
 });
 
 const grantOf = (row: typeof GrantRow.Type): ReadonlyArray<Access.TokenGrant> => {
   if (row.role_id !== null) return [{ scope: row.scope, roleId: row.role_id }];
-  return row.category === null || row.level === null
-    ? []
-    : [{ scope: row.scope, category: row.category, level: row.level }];
+  return row.permission === null ? [] : [{ scope: row.scope, permission: row.permission }];
 };
+
+const CATALOG_ORDER = new Map(Arr.map(Permissions.PERMISSION_IDS, (id, index) => [id, index]));
+
+/** Roles first, then permissions; each kind by place, permissions in catalog order there. */
+const grantOrder = Order.combineAll([
+  Order.mapInput(Order.Boolean, (row: typeof GrantRow.Type) => row.role_id === null),
+  Order.mapInput(Order.String, (row: typeof GrantRow.Type) => row.scope),
+  Order.mapInput(Order.Number, (row: typeof GrantRow.Type) =>
+    row.permission === null ? -1 : (CATALOG_ORDER.get(row.permission) ?? -1),
+  ),
+]);
 
 const moment = (millis: number | null) => (millis === null ? null : DateTime.makeUnsafe(millis));
 
-/** Tokens matching `where` (over `token t`), each with its grants: roles first, then levels. */
+/** Tokens matching `where` (over `token t`), each with its grants: roles first, then permissions. */
 const fetchTokens = Effect.fn("Tokens.fetchTokens")(function* (where: Statement.Fragment) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
@@ -98,10 +108,9 @@ const fetchTokens = Effect.fn("Tokens.fetchTokens")(function* (where: Statement.
     FROM token t WHERE ${where} ORDER BY t.created_at DESC, t.id DESC
   `.pipe(Rows.all(TokenRow));
   const grants = yield* sql`
-    SELECT g.token_id, g.scope, g.role_id, g.category, g.level FROM token_grant g
+    SELECT g.token_id, g.scope, g.role_id, g.permission FROM token_grant g
     WHERE g.token_id IN (SELECT t.id FROM token t WHERE ${where})
-    ORDER BY g.role_id IS NULL, g.scope, g.category
-  `.pipe(Rows.all(GrantRow));
+  `.pipe(Rows.all(GrantRow), Effect.map(Arr.sort(grantOrder)));
   return Arr.map(rows, (row): Access.AgentToken => ({
     id: row.id,
     name: row.name,
@@ -120,7 +129,7 @@ const fetchTokens = Effect.fn("Tokens.fetchTokens")(function* (where: Statement.
 
 const TokenIdRow = Schema.Struct({ id: Ids.TokenId });
 
-/** A token holds one role per place, and one level per category and place: a later grant replaces an earlier. */
+/** A token holds one role per place, a later one replacing an earlier, and each permission once there. */
 const insertGrants = (token: Ids.TokenId, grants: ReadonlyArray<Access.TokenGrant>, now: number) =>
   SqlClient.SqlClient.use((sql) =>
     Effect.forEach(
@@ -134,10 +143,9 @@ const insertGrants = (token: Ids.TokenId, grants: ReadonlyArray<Access.TokenGran
               DO UPDATE SET role_id = excluded.role_id
             `
           : sql`
-              INSERT INTO token_grant (token_id, scope, category, level, created_at)
-              VALUES (${token}, ${grant.scope}, ${grant.category}, ${grant.level}, ${now})
-              ON CONFLICT (token_id, scope, category) WHERE category IS NOT NULL
-              DO UPDATE SET level = excluded.level
+              INSERT INTO token_grant (token_id, scope, permission, created_at)
+              VALUES (${token}, ${grant.scope}, ${grant.permission}, ${now})
+              ON CONFLICT (token_id, scope, permission) WHERE permission IS NOT NULL DO NOTHING
             `,
       { concurrency: 1, discard: true },
     ),

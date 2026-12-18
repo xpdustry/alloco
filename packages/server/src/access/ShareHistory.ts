@@ -7,7 +7,7 @@ import { SqlClient } from "effect/sql";
 import * as Rows from "#store/Rows.ts";
 
 import { append } from "./AccessHistory.ts";
-import * as PermissionMatrix from "./PermissionMatrix.ts";
+import * as PermissionRules from "./PermissionRules.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 
 const FiledShareRow = Schema.Struct({
@@ -33,11 +33,11 @@ const seenBy = Effect.fn("ShareHistory.seenBy")(function* (actor: Access.Actor, 
     const holder = yield* PrincipalLoader.loadPerson(id);
     return holder === undefined
       ? nowhere
-      : PermissionMatrix.organisationsSeen({ kind: "person", holder });
+      : PermissionRules.organisationsSeen({ kind: "person", holder });
   }
   if (!isTokenId(id)) return nowhere;
   return yield* PrincipalLoader.loadSubject({ kind: "token", id }, at).pipe(
-    Effect.map(({ subject }) => PermissionMatrix.organisationsSeen(subject)),
+    Effect.map(({ subject }) => PermissionRules.organisationsSeen(subject)),
     Effect.catchTags({ Unauthenticated: () => Effect.succeed(nowhere) }),
   );
 });

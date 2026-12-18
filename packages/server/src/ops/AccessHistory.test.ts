@@ -67,9 +67,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
         const leaked =
           yield* TestAccess.select`SELECT id FROM history_entry WHERE instr(detail_json, ${code}) > 0`;
         assert.isEmpty(leaked);
-        const limited = yield* TestAccess.agent(admin, [
-          { scope, category: "config", level: "read" },
-        ]);
+        const limited = yield* TestAccess.agent(admin, [{ scope, permission: "settings.read" }]);
         const hidden = yield* changes(limited, scope, "invite");
         assert.isEmpty(hidden);
       }),
@@ -107,9 +105,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AccessHistory", (it) => {
             support.map((row) => row.verb),
             ["access.role.created", "access.role.deleted", "access.member.granted"],
           );
-          const limited = yield* TestAccess.agent(admin, [
-            { scope, category: "config", level: "read" },
-          ]);
+          const limited = yield* TestAccess.agent(admin, [{ scope, permission: "settings.read" }]);
           const hidden = yield* changes(limited, scope);
           assert.isEmpty(hidden);
         }),

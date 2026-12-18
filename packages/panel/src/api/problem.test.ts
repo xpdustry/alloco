@@ -25,18 +25,18 @@ describe("ProblemError", () => {
     const body = {
       type: "https://alloco.dev/problems/forbidden",
       missing: [
-        { kind: "level", category: "power", level: "write", scope: "unit:unt_01" },
+        { kind: "permission", permission: "power.control", scope: "unit:unt_01" },
         { kind: "membership", scope: "project:prj_01" },
-        { kind: "level", category: "node", level: "full", scope: "node" },
+        { kind: "permission", permission: "node.settings", scope: "node" },
         { kind: "person" },
       ],
-      extendUrl: "/account/tokens/tok_01?add=node:full",
+      extendUrl: "/account/tokens/tok_01?add=node.settings",
     };
     const error = new ProblemError(body, 403);
     expect(error.missing).toEqual(body.missing);
     expect(error.problem).toMatchObject({ extendUrl: body.extendUrl });
     expect(describeProblem(error.problem).points).toEqual([
-      "Missing Power write on server unt_01, membership in project prj_01, Node full on the node and a person signed in, not a token.",
+      "Missing “Start, stop and restart” on server unt_01, membership in project prj_01, “Change settings, update and back up the node” on the node and a person signed in, not a token.",
     ]);
   });
 

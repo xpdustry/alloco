@@ -30,14 +30,14 @@ interface Shared {
 
 interface Shape {
   /**
-   * Shares a unit with another organisation so its units can depend on it. Requires `access:write`
+   * Shares a unit with another organisation so its units can depend on it. Requires `shares.manage`
    * on both the unit and the receiving organisation.
    */
   readonly create: (
     principal: PrincipalLoader.Principal,
     input: Access.ShareCreate,
   ) => Effect.Effect<Access.Share, RunFailure<Invalid | Conflict>>;
-  /** Revokes a share; requires `access:write` on either the shared unit or the receiving organisation. */
+  /** Revokes a share; requires `shares.manage` on either the shared unit or the receiving organisation. */
   readonly revoke: (
     principal: PrincipalLoader.Principal,
     share: Ids.ShareId,

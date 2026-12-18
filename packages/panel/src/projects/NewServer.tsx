@@ -516,7 +516,7 @@ function StepBody({
 }) {
   const { draft, change, set, recipe, facts, build } = wizard;
   const recipesOnly = useQuery(orgQuery(org)).data?.organisation.recipePolicy.recipesOnly ?? false;
-  const admin = useHoldsOnNode("node", "write");
+  const admin = useHoldsOnNode("node.orgs");
   // A pick, even of the source already chosen, moves straight on to Basics. Should a gate still
   // hold the source back, the step stays clamped here and the footer says why.
   const select = (next: (previous: Draft) => Draft) => {

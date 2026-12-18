@@ -303,7 +303,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle/TemplateBuiltins", 
 
         // Console and network reads alone do not open the list.
         const blind = yield* TestAccess.agent(world.admin, [
-          { scope: Access.unitScope(unit.id), category: "console", level: "read" },
+          { scope: Access.unitScope(unit.id), permission: "console.read" },
         ]);
         const refused = yield* TestAccess.refusal(listed(blind));
         assert.strictEqual(refused, "Forbidden");

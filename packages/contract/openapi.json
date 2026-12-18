@@ -11327,7 +11327,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
+            "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without `settings.read` on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17112,7 +17112,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding Node write but not Node full) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17218,7 +17218,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding Node write but not Node full) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17334,7 +17334,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding Node write but not Node full) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
             "content": {
               "application/json": {
                 "schema": {
@@ -24509,7 +24509,7 @@
         ],
         "operationId": "console.connect",
         "summary": "A unit's console over a WebSocket: JSON text frames each way.",
-        "description": "The server sends `ConsoleServerFrame`s: lines after `after` replayed (or a `gap` to read over REST), then `ready`, then live lines. A caller with Console write sends `ConsoleClientFrame`s, each answered by `sent`. The socket closes when the caller's Console read lapses.",
+        "description": "The server sends `ConsoleServerFrame`s: lines after `after` replayed (or a `gap` to read over REST), then `ready`, then live lines. A caller holding `console.send` sends `ConsoleClientFrame`s, each answered by `sent`. The socket closes when the caller's `console.read` lapses.",
         "parameters": [
           {
             "name": "unitId",
@@ -26329,14 +26329,11 @@
               "kind": {
                 "type": "string",
                 "enum": [
-                  "level"
+                  "permission"
                 ]
               },
-              "category": {
-                "$ref": "#/components/schemas/Category"
-              },
-              "level": {
-                "$ref": "#/components/schemas/Level"
+              "permission": {
+                "$ref": "#/components/schemas/Permission"
               },
               "scope": {
                 "$ref": "#/components/schemas/Scope"
@@ -26344,8 +26341,7 @@
             },
             "required": [
               "kind",
-              "category",
-              "level",
+              "permission",
               "scope"
             ],
             "additionalProperties": false
@@ -26385,7 +26381,7 @@
             "additionalProperties": false
           }
         ],
-        "description": "A level on a place, a membership there, or being a person rather than a token."
+        "description": "A permission on a place, a membership there, or being a person rather than a token."
       },
       "Scope": {
         "anyOf": [
@@ -26418,28 +26414,45 @@
         "type": "string",
         "pattern": "^org_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
-      "Level": {
+      "Permission": {
         "type": "string",
         "enum": [
-          "none",
-          "read",
-          "write",
-          "full"
+          "console.read",
+          "console.send",
+          "power.read",
+          "power.control",
+          "power.update",
+          "files.read",
+          "files.write",
+          "backups.manage",
+          "volumes.manage",
+          "volumes.delete",
+          "settings.read",
+          "settings.write",
+          "servers.create",
+          "servers.custom",
+          "servers.delete",
+          "projects.manage",
+          "org.manage",
+          "network.read",
+          "network.manage",
+          "network.forward",
+          "members.read",
+          "members.manage",
+          "roles.manage",
+          "shares.manage",
+          "node.read",
+          "node.orgs",
+          "node.orgs.delete",
+          "node.recipes",
+          "node.operate",
+          "node.settings",
+          "people.read",
+          "people.manage",
+          "people.impersonate",
+          "node.access"
         ],
-        "description": "Each level includes the ones below it."
-      },
-      "Category": {
-        "type": "string",
-        "enum": [
-          "console",
-          "power",
-          "data",
-          "config",
-          "network",
-          "access",
-          "node"
-        ],
-        "description": "`node` is the node itself (its health, settings, updates, organisations and recipes) and is only ever held on the `node` scope."
+        "description": "One named thing a role or a token can be allowed, from the permission catalog. A permission whose reach is the node is held on the `node` scope only."
       },
       "UnauthenticatedEncoded": {
         "type": "object",
@@ -27425,7 +27438,7 @@
           "panelOriginLock"
         ],
         "additionalProperties": false,
-        "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding Node write but not Node full) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are."
+        "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are."
       },
       "IntegrationId": {
         "type": "string",
@@ -27646,7 +27659,7 @@
           "disabled"
         ],
         "additionalProperties": false,
-        "description": "Disables or re-enables the account. The last active person holding both Node full and Access full on `node` cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does."
+        "description": "Disables or re-enables the account. The last active person holding both `node.settings` and `node.access` on `node` cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does."
       },
       "PersonCreate": {
         "type": "object",
@@ -28277,7 +28290,7 @@
           },
           "includesManagedFiles": {
             "type": "boolean",
-            "description": "Includes managed files, which may contain secret values. Restoring requires Config write permission on the project. Downloading requires permission to reveal project secrets."
+            "description": "Includes managed files, which may contain secret values. Restoring requires `settings.write` on the project. Downloading requires permission to reveal project secrets."
           },
           "format": {
             "anyOf": [
@@ -29220,7 +29233,7 @@
           "approvedDomains"
         ],
         "additionalProperties": false,
-        "description": "Takes Node full on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it."
+        "description": "Takes `node.settings` on the node. Replaces the organisation's approved domains with `approvedDomains` (at most 64, duplicates merged). Removing a domain unverifies no claim already verified through it."
       },
       "Domain": {
         "anyOf": [
@@ -31651,7 +31664,7 @@
           "diskMiB"
         ],
         "additionalProperties": false,
-        "description": "What an organisation's servers may hold together; set with Node write. `null` leaves that resource unlimited: only each server's and volume's own limits apply."
+        "description": "What an organisation's servers may hold together; set with `node.orgs`. `null` leaves that resource unlimited: only each server's and volume's own limits apply."
       },
       "RunLogs": {
         "type": "object",
@@ -32266,7 +32279,7 @@
           "containsSecret"
         ],
         "additionalProperties": false,
-        "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without Config read on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines."
+        "description": "The draft as the server's next start would fill it in, with a fixed mask in place of every secret. Nothing is saved. A project's variable is refused as unknown to a caller without `settings.read` on the project. Secret values are never read, so the preview cannot report a secret the start would refuse, such as one spanning lines."
       },
       "ManagedFilePreviewRequest": {
         "type": "object",
@@ -32590,7 +32603,7 @@
           },
           "includeManagedFiles": {
             "type": "boolean",
-            "description": "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups. `true` requires Config write permission on the project. Omit to leave the setting unchanged."
+            "description": "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups. `true` requires `settings.write` on the project. Omit to leave the setting unchanged."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
@@ -35207,7 +35220,7 @@
             "$ref": "#/components/schemas/RoleId"
           },
           "levels": {
-            "$ref": "#/components/schemas/Levels_1"
+            "$ref": "#/components/schemas/Levels"
           },
           "grants": {
             "type": "array",
@@ -35227,38 +35240,26 @@
             "$ref": "#/components/schemas/TokenRoleGrant"
           },
           {
-            "$ref": "#/components/schemas/TokenLevelGrant"
+            "$ref": "#/components/schemas/TokenPermissionGrant"
           }
         ],
-        "description": "A token holds one role per place, and one level per category and place beside it. Whatever it is granted, it is allowed only what its owner holds too."
+        "description": "A token holds one role per place, and any permissions on that place beside it. Whatever it is granted, it is allowed only what its owner holds too."
       },
-      "TokenLevelGrant": {
+      "TokenPermissionGrant": {
         "type": "object",
         "properties": {
           "scope": {
             "$ref": "#/components/schemas/Scope"
           },
-          "category": {
-            "$ref": "#/components/schemas/Category"
-          },
-          "level": {
-            "$ref": "#/components/schemas/GrantedLevel"
+          "permission": {
+            "$ref": "#/components/schemas/Permission"
           }
         },
         "required": [
           "scope",
-          "category",
-          "level"
+          "permission"
         ],
         "additionalProperties": false
-      },
-      "GrantedLevel": {
-        "type": "string",
-        "enum": [
-          "read",
-          "write",
-          "full"
-        ]
       },
       "TokenRoleGrant": {
         "type": "object",
@@ -35277,7 +35278,7 @@
         "additionalProperties": false,
         "description": "A role on a place."
       },
-      "Levels_1": {
+      "Levels": {
         "type": "object",
         "properties": {
           "console": {
@@ -35313,6 +35314,16 @@
         ],
         "additionalProperties": false,
         "description": "One level per category: what a role gives."
+      },
+      "Level": {
+        "type": "string",
+        "enum": [
+          "none",
+          "read",
+          "write",
+          "full"
+        ],
+        "description": "Each level includes the ones below it."
       },
       "Action": {
         "type": "string",
@@ -35484,7 +35495,7 @@
           "receivingOrgId"
         ],
         "additionalProperties": false,
-        "description": "Needs Access write on the server shared and on the receiving organisation."
+        "description": "Needs `shares.manage` on the server shared and on the receiving organisation."
       },
       "SharesOverview": {
         "type": "object",
@@ -35909,7 +35920,14 @@
             "$ref": "#/components/schemas/Name"
           },
           "levels": {
-            "$ref": "#/components/schemas/Levels_1"
+            "$ref": "#/components/schemas/Levels"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "What `levels` come to: every permission the role holds, each with all it includes, in catalog order. Read-only: a role is edited by its levels."
           },
           "builtIn": {
             "type": "boolean"
@@ -35928,6 +35946,7 @@
           "organisationId",
           "name",
           "levels",
+          "permissions",
           "builtIn",
           "revision",
           "holders"
@@ -35942,7 +35961,7 @@
             "$ref": "#/components/schemas/Name"
           },
           "levels": {
-            "$ref": "#/components/schemas/Levels_1"
+            "$ref": "#/components/schemas/Levels"
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
@@ -35974,7 +35993,7 @@
             "$ref": "#/components/schemas/Name"
           },
           "levels": {
-            "$ref": "#/components/schemas/Levels_1"
+            "$ref": "#/components/schemas/Levels"
           }
         },
         "required": [
@@ -36093,7 +36112,7 @@
           "allowedRecipeIds"
         ],
         "additionalProperties": false,
-        "description": "Controls which workloads an organisation may run; set with Node write."
+        "description": "Controls which workloads an organisation may run; set with `node.orgs`."
       },
       "PortRangesSet": {
         "type": "object",
@@ -36922,7 +36941,11 @@
             "description": "True if the token inherits its owner's current permissions. False for a session or a token with explicit grants."
           },
           "node": {
-            "$ref": "#/components/schemas/Levels"
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "The permissions the credential holds on the `node` scope, and so everywhere, in catalog order: a token's within its owner's."
           },
           "viewing": {
             "anyOf": [
@@ -36980,43 +37003,6 @@
         "additionalProperties": false,
         "description": "Whose session it is."
       },
-      "Levels": {
-        "type": "object",
-        "properties": {
-          "console": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "power": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "data": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "config": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "network": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "access": {
-            "$ref": "#/components/schemas/Level"
-          },
-          "node": {
-            "$ref": "#/components/schemas/Level"
-          }
-        },
-        "required": [
-          "console",
-          "power",
-          "data",
-          "config",
-          "network",
-          "access",
-          "node"
-        ],
-        "additionalProperties": false,
-        "description": "What the credential holds on the `node` scope, and so everywhere: a token's within its owner's."
-      },
       "NodeStatusSnapshot": {
         "type": "object",
         "properties": {
@@ -37044,7 +37030,7 @@
           },
           "degraded": {
             "type": "boolean",
-            "description": "The engine or gateway is down, or a node check found a fault. What it found is Node Health's to say, to whoever holds Node read."
+            "description": "The engine or gateway is down, or a node check found a fault. What it found is Node Health's to say, to whoever holds `node.read`."
           },
           "headroom": {
             "type": "object",
@@ -37188,7 +37174,7 @@
           },
           "detail": {
             "type": "string",
-            "description": "The state the dependency is in. It carries no version, revision, count or error text: those are Node Health's, for whoever holds Node read."
+            "description": "The state the dependency is in. It carries no version, revision, count or error text: those are Node Health's, for whoever holds `node.read`."
           }
         },
         "required": [

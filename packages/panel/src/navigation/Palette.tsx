@@ -157,8 +157,8 @@ function Unloaded({ failure }: { readonly failure: Failure | null }) {
 }
 
 export function Palette({ org }: { readonly org: string | null }) {
-  const node = useHoldsOnNode("node", "read");
-  const access = useHoldsOnNode("access", "read");
+  const node = useHoldsOnNode("node.read");
+  const access = useHoldsOnNode("people.read");
   const open = usePaletteOpen();
   useShortcut();
   const { found, failure, loading } = useFindables(open);

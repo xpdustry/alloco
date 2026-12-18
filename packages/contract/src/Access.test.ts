@@ -4,7 +4,7 @@ import * as Schema from "effect/Schema";
 
 import * as Access from "./Access.ts";
 import * as Ids from "./Ids.ts";
-import * as TokenExtension from "./pure/TokenExtension.ts";
+import * as Permissions from "./pure/Permissions.ts";
 
 const org = Ids.OrgId.make("org_01h455vb4pex5vsknk084sn02q");
 const project = Ids.ProjectId.make("prj_01h455vb4pex5vsknk084sn02q");
@@ -46,19 +46,35 @@ describe("Access", () => {
         [Access.NODE_VIEWER_ROLE_ID]: ["none", "read"],
       },
     );
-    assert.deepStrictEqual(TokenExtension.CATEGORIES, Access.Category.literals);
-    assert.deepStrictEqual(TokenExtension.LEVELS, Access.GrantedLevel.literals);
   });
 
   it("edits a token's name, its grants, or both, never nothing", () => {
     const isTokenUpdate = Schema.is(Access.TokenUpdate);
     const grants = [
       { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-      { scope: Access.NODE_SCOPE, category: "node", level: "write" },
+      { scope: Access.NODE_SCOPE, permission: "node.operate" },
     ];
     assert.deepStrictEqual(
       Arr.map([{ name: "agent" }, { grants }, { name: "agent", grants: [] }, {}], isTokenUpdate),
       [true, true, true, false],
+    );
+  });
+
+  it("grants a permission by its catalog ID, and one of the node's on the node only", () => {
+    assert.deepStrictEqual(Access.Permission.literals, Permissions.PERMISSION_IDS);
+    const isGrant = Schema.is(Access.TokenPermissionGrant);
+    assert.deepStrictEqual(
+      Arr.map(
+        [
+          { scope: Access.NODE_SCOPE, permission: "people.read" },
+          { scope: Access.orgScope(org), permission: "people.read" },
+          { scope: Access.unitScope(unit), permission: "power.control" },
+          { scope: Access.NODE_SCOPE, permission: "power.control" },
+          { scope: Access.unitScope(unit), permission: "power" },
+        ],
+        isGrant,
+      ),
+      [true, false, true, true, false],
     );
   });
 

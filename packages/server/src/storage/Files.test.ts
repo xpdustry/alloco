@@ -1491,9 +1491,13 @@ layer(TestStore.platform, { buildPerTest: true })("Files", (it) => {
         const files = yield* TestFiles.settling;
         const tokens = yield* Tokens;
         const host = yield* FakeHostControl;
-        const agent = yield* TestAccess.agent(admin, [
-          { scope: Access.orgScope(org), category: "data", level: "write" },
-        ]);
+        const agent = yield* TestAccess.agent(
+          admin,
+          Arr.map(["files.read", "files.write"] as const, (permission) => ({
+            scope: Access.orgScope(org),
+            permission,
+          })),
+        );
 
         const entered = yield* Deferred.make<void>();
         const release = yield* Deferred.make<void>();

@@ -92,7 +92,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
           const refused = yield* Effect.flip(queries[verb](viewer.principal, alert));
           assert.deepStrictEqual(
             [refused._tag, "missing" in refused ? refused.missing : null, yield* marksOf(alert)],
-            ["Forbidden", [{ kind: "level", category: "power", level: "write", scope }], UNTOUCHED],
+            ["Forbidden", [{ kind: "permission", permission: "power.control", scope }], UNTOUCHED],
             verb,
           );
           const changed = yield* queries[verb](operator.principal, alert);
@@ -210,7 +210,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
         const refused = yield* Effect.flip(queries.acknowledge(viewer.principal, alert));
         assert.deepStrictEqual(
           [refused._tag, "missing" in refused ? refused.missing : null],
-          ["Forbidden", [{ kind: "level", category: "power", level: "write", scope: inGames }]],
+          ["Forbidden", [{ kind: "permission", permission: "power.control", scope: inGames }]],
         );
         const seen = yield* queries.acknowledge(operator.principal, alert);
         assert.deepStrictEqual(
@@ -229,11 +229,15 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
           { scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID },
         ]);
         const reader = yield* TestAccess.agent(admin, [
-          { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+          { scope: Access.NODE_SCOPE, permission: "node.read" },
         ]);
-        const writer = yield* TestAccess.agent(admin, [
-          { scope: Access.NODE_SCOPE, category: "node", level: "write" },
-        ]);
+        const writer = yield* TestAccess.agent(
+          admin,
+          Arr.map(
+            ["node.read", "node.orgs", "node.recipes", "node.operate"] as const,
+            (permission): Access.TokenGrant => ({ scope: Access.NODE_SCOPE, permission }),
+          ),
+        );
         const certificate = yield* TestOps.alerted(
           "node",
           "domain:play.example",

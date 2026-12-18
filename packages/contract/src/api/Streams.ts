@@ -80,7 +80,7 @@ const CONSOLE = {
     operationId: "console.connect",
     summary: "A unit's console over a WebSocket: JSON text frames each way.",
     description:
-      "The server sends `ConsoleServerFrame`s: lines after `after` replayed (or a `gap` to read over REST), then `ready`, then live lines. A caller with Console write sends `ConsoleClientFrame`s, each answered by `sent`. The socket closes when the caller's Console read lapses.",
+      "The server sends `ConsoleServerFrame`s: lines after `after` replayed (or a `gap` to read over REST), then `ready`, then live lines. A caller holding `console.send` sends `ConsoleClientFrame`s, each answered by `sent`. The socket closes when the caller's `console.read` lapses.",
     parameters: [
       { name: "unitId", in: "path", required: true, schema: ref("UnitId") },
       {

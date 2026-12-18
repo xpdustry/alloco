@@ -556,8 +556,8 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
 
 /** The node's own pages, beside the account: its health, or its people for who reads only those. */
 function NodeLink({ me, route }: { readonly me: Schemas["Me"]; readonly route: Route }) {
-  const health = holdsOnNode(me, "node", "read");
-  if (!health && !holdsOnNode(me, "access", "read")) return null;
+  const health = holdsOnNode(me, "node.read");
+  if (!health && !holdsOnNode(me, "people.read")) return null;
   return (
     <SidebarMenu>
       <NavItem
@@ -665,7 +665,7 @@ export function Sidebar({
         {org === null ? null : <OrganisationNav org={org} route={route} />}
       </NavScroll>
       <SidebarFooter>
-        {holdsOnNode(me, "node", "full") ? <UpdateLink /> : null}
+        {holdsOnNode(me, "node.settings") ? <UpdateLink /> : null}
         <NodeLink me={me} route={route} />
         <AccountMenu me={me} />
       </SidebarFooter>

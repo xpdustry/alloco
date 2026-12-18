@@ -4,51 +4,45 @@ import { describe, expect, it } from "vitest";
 import { placesOf, type TokenGrant } from "./grants.ts";
 import {
   draftsOfGrants,
+  grantedOn,
   grantsOfDrafts,
   shownOf,
   startDrafts,
-  withScopeLevel,
+  withPermissions,
 } from "./tokenDraft.ts";
 
 const ORG = "org:org_01kbx6z1yq8wqz3y3m2v9n4t5a";
 const OTHER = "org:org_01kbx6z1yq8wqz3y3m2v9n4t5b";
 const UNKNOWN = "rol_01kbx6z1yq8wqz3y3m2v9n4t5r";
 
-const NONE = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-} as const;
+const permissionsOfRole = (_scope: string, role: string) => {
+  const found = BuiltInRoles.ALL_ROLES.find((each) => each.id === role);
+  return found === undefined ? undefined : new Set(found.permissions);
+};
 
-const levelsOfRole = (_scope: string, role: string) =>
-  BuiltInRoles.ALL_ROLES.find((each) => each.id === role)?.levels;
+const VIEWER = permissionsOfRole(ORG, BuiltInRoles.VIEWER_ROLE_ID) ?? new Set();
 
 describe("token drafts", () => {
-  it("gives back exactly the grants it was made from, even a level its role already gives", () => {
+  it("gives back exactly the grants it was made from, even a permission its role already gives", () => {
     const grants: ReadonlyArray<TokenGrant> = [
       { scope: ORG, roleId: BuiltInRoles.OPERATOR_ROLE_ID },
-      { scope: ORG, category: "config", level: "read" },
-      { scope: ORG, category: "network", level: "write" },
+      { scope: ORG, permission: "settings.read" },
+      { scope: ORG, permission: "network.manage" },
       { scope: "node", roleId: BuiltInRoles.NODE_VIEWER_ROLE_ID },
     ];
     const drafts = draftsOfGrants(grants);
     expect(grantsOfDrafts(drafts)).toEqual(grants);
     const [first] = drafts;
     if (first === undefined) throw new Error("no draft");
-    expect(shownOf(first, levelsOfRole).levels).toMatchObject({
-      data: "write",
-      config: "read",
-      network: "write",
-    });
+    const shown = shownOf(first, permissionsOfRole);
+    expect([...shown.permissions]).toEqual(
+      expect.arrayContaining(["files.write", "settings.read", "network.manage"]),
+    );
   });
 
   it("keeps a role it cannot read as its scope's role, and the last of two roles on one scope", () => {
     const unknown = { scope: OTHER, roleId: UNKNOWN };
-    const beside = { scope: OTHER, category: "data", level: "read" } as const;
+    const beside = { scope: OTHER, permission: "files.read" } as const;
     const drafts = draftsOfGrants([
       { scope: ORG, roleId: BuiltInRoles.OPERATOR_ROLE_ID },
       unknown,
@@ -63,30 +57,35 @@ describe("token drafts", () => {
     ]);
     const [, other] = drafts;
     if (other === undefined) throw new Error("no draft");
-    expect(shownOf(other, levelsOfRole)).toMatchObject({ role: UNKNOWN, roleLevels: undefined });
+    expect(shownOf(other, permissionsOfRole)).toMatchObject({
+      role: UNKNOWN,
+      rolePermissions: undefined,
+    });
   });
 
-  it("raises a level beside the role, and sets the scope by hand below it", () => {
+  it("adds a permission beside the role, and sets the scope by hand below it", () => {
     const [draft] = draftsOfGrants([{ scope: ORG, roleId: BuiltInRoles.VIEWER_ROLE_ID }]);
     if (draft === undefined) throw new Error("no draft");
-    const show = (each: typeof draft) => shownOf(each, levelsOfRole);
-    const raised = withScopeLevel(show(draft), "data", "write");
+    const show = (each: typeof draft) => shownOf(each, permissionsOfRole);
+    const raised = withPermissions(show(draft), new Set([...VIEWER, "files.write"]));
     expect(grantsOfDrafts([raised])).toEqual([
       { scope: ORG, roleId: BuiltInRoles.VIEWER_ROLE_ID },
-      { scope: ORG, category: "data", level: "write" },
+      { scope: ORG, permission: "files.write" },
     ]);
-    expect(grantsOfDrafts([withScopeLevel(show(raised), "data", "read")])).toEqual([
+    expect(grantsOfDrafts([withPermissions(show(raised), VIEWER)])).toEqual([
       { scope: ORG, roleId: BuiltInRoles.VIEWER_ROLE_ID },
     ]);
-    const lowered = withScopeLevel(show(raised), "console", "none");
+    const lowered = withPermissions(
+      show(raised),
+      new Set([...show(raised).permissions].filter((id) => id !== "console.read")),
+    );
     expect(lowered.role).toBeNull();
-    expect(grantsOfDrafts([lowered])).toEqual([
-      { scope: ORG, category: "access", level: "read" },
-      { scope: ORG, category: "config", level: "read" },
-      { scope: ORG, category: "power", level: "read" },
-      { scope: ORG, category: "data", level: "write" },
-      { scope: ORG, category: "network", level: "read" },
-    ]);
+    expect(grantsOfDrafts([lowered])).toEqual(
+      ["files.read", "files.write", "settings.read", "members.read"].map((permission) => ({
+        scope: ORG,
+        permission,
+      })),
+    );
   });
 
   it("shows what a role gives now, not what it gave when the form opened", () => {
@@ -94,40 +93,78 @@ describe("token drafts", () => {
     const drafts = draftsOfGrants([custom]);
     const [draft] = drafts;
     if (draft === undefined) throw new Error("no draft");
-    const now = { ...NONE, config: "write", power: "write" } as const;
-    expect(shownOf(draft, () => now).levels).toMatchObject({ config: "write", power: "write" });
+    const now = new Set(["settings.write", "power.control"] as const);
+    expect(grantedOn(shownOf(draft, () => now))).toEqual([
+      "power.control",
+      "settings.read",
+      "settings.write",
+    ]);
     expect(grantsOfDrafts(drafts)).toEqual([custom]);
   });
 
-  it("keeps a role that stops being listed, and holds levels set there beside it", () => {
+  it("keeps a role that stops being listed, and holds what is set there beside it", () => {
     const custom = { scope: ORG, roleId: UNKNOWN };
     const [draft] = draftsOfGrants([custom]);
     if (draft === undefined) throw new Error("no draft");
     const gone = shownOf(draft, () => undefined);
-    expect(gone.roleLevels).toBeUndefined();
-    expect(grantsOfDrafts([withScopeLevel(gone, "data", "read")])).toEqual([
+    expect(gone.rolePermissions).toBeUndefined();
+    expect(grantsOfDrafts([withPermissions(gone, new Set(["files.read"]))])).toEqual([
       custom,
-      { scope: ORG, category: "data", level: "read" },
+      { scope: ORG, permission: "files.read" },
     ]);
   });
 
-  it("counts every level held beside a role as extra, even one the role gives now", () => {
+  it("names as extra only what is held beside a role and not through it", () => {
     const [draft] = draftsOfGrants([
       { scope: ORG, roleId: BuiltInRoles.OPERATOR_ROLE_ID },
-      { scope: ORG, category: "config", level: "read" },
-      { scope: ORG, category: "network", level: "write" },
+      { scope: ORG, permission: "settings.read" },
+      { scope: ORG, permission: "network.manage" },
     ]);
     if (draft === undefined) throw new Error("no draft");
-    expect(shownOf(draft, levelsOfRole).extras).toEqual(["config", "network"]);
+    expect(shownOf(draft, permissionsOfRole).extras).toEqual(["network.manage"]);
   });
 
-  it("drops the Node category a role gives anywhere but the node", () => {
+  it("keeps an explicit grant the role also gives while something else changes", () => {
+    const custom = { scope: ORG, roleId: UNKNOWN };
+    const forward = { scope: ORG, permission: "network.forward" } as const;
+    const [draft] = draftsOfGrants([custom, forward]);
+    if (draft === undefined) throw new Error("no draft");
+    const role = () => new Set(["network.forward", "console.read"] as const);
+    const shown = shownOf(draft, role);
+    const next = withPermissions(shown, new Set([...shown.permissions, "power.control"]));
+    // Should the role later stop forwarding, the token still does.
+    expect(grantsOfDrafts([next])).toEqual([
+      custom,
+      { scope: ORG, permission: "power.control" },
+      forward,
+    ]);
+  });
+
+  it("holds a place by its floor alone, and drops the floor once anything else brings it", () => {
+    const sees = { scope: ORG, permission: "power.read" } as const;
+    const [draft] = draftsOfGrants([sees]);
+    if (draft === undefined) throw new Error("no draft");
+    const shown = shownOf(draft, permissionsOfRole);
+    expect(grantedOn(shown)).toEqual(["power.read"]);
+    expect(grantsOfDrafts([withPermissions(shown, new Set(["console.read"]))])).toEqual([
+      { scope: ORG, permission: "console.read" },
+    ]);
+    // Beside a role, the floor comes with the role.
+    const [following] = draftsOfGrants([{ scope: ORG, roleId: BuiltInRoles.VIEWER_ROLE_ID }, sees]);
+    if (following === undefined) throw new Error("no draft");
+    expect(grantedOn(shownOf(following, permissionsOfRole))).not.toContain("power.read");
+  });
+
+  it("drops a permission of the node a role gives anywhere but the node", () => {
     const custom = { scope: ORG, roleId: UNKNOWN };
     const [draft] = draftsOfGrants([custom]);
     if (draft === undefined) throw new Error("no draft");
-    const shown = shownOf(draft, () => ({ ...NONE, node: "read", data: "read" }));
-    expect(shown.levels).toMatchObject({ node: "none", data: "read" });
-    expect(shown.roleLevels?.node).toBe("none");
+    const shown = shownOf(
+      draft,
+      () => new Set(["node.read", "files.read", "people.read"] as const),
+    );
+    expect(grantedOn(shown)).toEqual(["files.read"]);
+    expect(shown.rolePermissions?.has("node.read")).toBe(false);
   });
 });
 

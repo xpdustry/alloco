@@ -799,23 +799,21 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         assert.deepStrictEqual(
           rowsOf(
             file,
-            "SELECT token_id, scope, role_id, category, level, created_at FROM token_grant ORDER BY scope",
+            "SELECT token_id, scope, role_id, permission, created_at FROM token_grant ORDER BY scope",
           ),
           [
             {
               token_id: "tok_00000000000000000000000001",
               scope: acme,
               role_id: "rol_00000000000000000000000009",
-              category: null,
-              level: null,
+              permission: null,
               created_at: 4,
             },
             {
               token_id: "tok_00000000000000000000000001",
               scope: "project:prj_00000000000000000000000001",
               role_id: "rol_00000000000000000000000003",
-              category: null,
-              level: null,
+              permission: null,
               created_at: 4,
             },
           ],
@@ -873,9 +871,9 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
 
         withFile(file, (db) => {
           db.exec(
-            `INSERT INTO token_grant (token_id, scope, category, level, created_at)
-             VALUES ('tok_00000000000000000000000001', 'node', 'node', 'write', 7),
-               ('tok_00000000000000000000000001', '${acme}', 'power', 'full', 7)`,
+            `INSERT INTO token_grant (token_id, scope, permission, created_at)
+             VALUES ('tok_00000000000000000000000001', 'node', 'node.operate', 7),
+               ('tok_00000000000000000000000001', '${acme}', 'power.control', 7)`,
           );
           db.exec(
             `INSERT INTO membership (id, person_id, role_id, scope, created_at)
@@ -908,8 +906,8 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           assert.throws(
             () =>
               db.exec(
-                `INSERT INTO token_grant (token_id, scope, category, level, created_at)
-                 VALUES ('tok_00000000000000000000000001', '${acme}', 'node', 'read', 7)`,
+                `INSERT INTO token_grant (token_id, scope, permission, created_at)
+                 VALUES ('tok_00000000000000000000000001', '${acme}', 'node.read', 7)`,
               ),
             /CHECK/u,
             "the node's own rights are held on the node alone",

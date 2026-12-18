@@ -16,16 +16,6 @@ const UNIT = "unt_01m83gn9e8ef7bz15dxksj99sv";
 const PROJECT = "prj_01m83gn9e8ef7bz15dxksj99sv";
 const AT = "2026-11-23T10:00:00.000Z";
 
-const NONE = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
 /** `GET /v1/me` for a credential that is `tokenId`, or a session when `null`. */
 const me = (tokenId: string | null) => ({
   status: 200,
@@ -35,7 +25,7 @@ const me = (tokenId: string | null) => ({
     sessionId: tokenId === null ? "ses_01m83gn9e8ef7bz15dxksj99sv" : null,
     tokenId,
     followsOwner: false,
-    node: NONE,
+    node: [],
   },
 });
 
@@ -60,9 +50,9 @@ describe("cli/api token extend-url", () => {
       const ran = yield* extendUrl([
         TOKEN,
         "--add",
-        `power:write:${UNIT}`,
+        `power.control:${UNIT}`,
         "--add",
-        "node:read",
+        "node.read",
         "--reason",
         "restart the lobby",
       ]);
@@ -75,33 +65,33 @@ describe("cli/api token extend-url", () => {
       assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), {
         tokenId: TOKEN,
         add: [
-          { category: "power", level: "write", scope: `unit:${UNIT}` },
-          { category: "node", level: "read", scope: "node" },
+          { permission: "power.control", scope: `unit:${UNIT}` },
+          { permission: "node.read", scope: "node" },
         ],
         reason: "restart the lobby",
       });
-      const json = yield* extendUrl([TOKEN, "--add", "node:read", "--json"]);
+      const json = yield* extendUrl([TOKEN, "--add", "node.read", "--json"]);
       const printed = yield* parsed(json.out[0]);
       assert.deepStrictEqual(printed, {
-        url: `${ORIGIN}/account/tokens/${TOKEN}?add=node%3Aread`,
+        url: `${ORIGIN}/account/tokens/${TOKEN}?add=node.read`,
       });
     }),
   );
 
   it.effect("extends the token the CLI signs in with when none is named", () =>
     Effect.gen(function* () {
-      const ran = yield* extendUrl(["--add", `data:read:${PROJECT}`]);
+      const ran = yield* extendUrl(["--add", `files.read:${PROJECT}`]);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.deepStrictEqual(ran.sent, ["GET /v1/me"]);
       assert.deepStrictEqual(ran.out, [
-        `${ORIGIN}/account/tokens/${OWN_TOKEN}?add=data%3Aread%3A${PROJECT}`,
+        `${ORIGIN}/account/tokens/${OWN_TOKEN}?add=files.read%3A${PROJECT}`,
       ]);
     }),
   );
 
   it.effect("is a usage error for a person who names no token", () =>
     Effect.gen(function* () {
-      const ran = yield* extendUrl(["--add", "node:read"], null);
+      const ran = yield* extendUrl(["--add", "node.read"], null);
       assert.strictEqual(ran.code, EXIT.invalid);
       assert.deepStrictEqual(ran.out, []);
       assert.include(ran.err.join("\n"), "signed in as a person");
@@ -110,8 +100,9 @@ describe("cli/api token extend-url", () => {
 
   it.effect("names each --add it cannot read, before asking the node anything", () =>
     Effect.gen(function* () {
-      for (const bad of ["power", "power:admin", "root:read", `node:read:${UNIT}`, "data:read:x"]) {
-        const ran = yield* extendUrl(["--add", "power:read", "--add", bad]);
+      const refused = ["power", "power:write", "root.read", `node.read:${UNIT}`, "files.read:x"];
+      for (const bad of refused) {
+        const ran = yield* extendUrl(["--add", "power.read", "--add", bad]);
         assert.strictEqual(ran.code, EXIT.invalid, bad);
         assert.deepStrictEqual(ran.sent, [], bad);
         assert.deepStrictEqual(ran.out, [], bad);
@@ -123,7 +114,7 @@ describe("cli/api token extend-url", () => {
         TOKEN,
         ...Arr.flatMap(Arr.range(1, TokenExtension.MAX_ADDITIONS + 1), (index) => [
           "--add",
-          `power:read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
+          `power.read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
         ]),
       ]);
       assert.strictEqual(many.code, EXIT.invalid);
@@ -136,7 +127,7 @@ describe("cli/api token extend-url", () => {
       const cleaned = yield* extendUrl([
         TOKEN,
         "--add",
-        "node:read",
+        "node.read",
         "--reason",
         "line one\n\u001b[31mline\ttwo\u0007",
       ]);
@@ -144,19 +135,19 @@ describe("cli/api token extend-url", () => {
       const url = new URL(cleaned.out[0] ?? "");
       assert.strictEqual(url.searchParams.get("reason"), "line one [31mline two");
 
-      const blank = yield* extendUrl([TOKEN, "--add", "node:read", "--reason", " \u0007\n "]);
+      const blank = yield* extendUrl([TOKEN, "--add", "node.read", "--reason", " \u0007\n "]);
       assert.strictEqual(blank.code, EXIT.invalid);
       assert.include(blank.err.join("\n"), "invalid --reason");
 
       const long = "x".repeat(TokenExtension.MAX_REASON_LENGTH + 1);
-      const tooLong = yield* extendUrl([TOKEN, "--add", "node:read", "--reason", long]);
+      const tooLong = yield* extendUrl([TOKEN, "--add", "node.read", "--reason", long]);
       assert.strictEqual(tooLong.code, EXIT.invalid);
       assert.include(
         tooLong.err.join("\n"),
         `--reason is ${TokenExtension.MAX_REASON_LENGTH + 1} characters long`,
       );
       const longest = "x".repeat(TokenExtension.MAX_REASON_LENGTH);
-      const fits = yield* extendUrl([TOKEN, "--add", "node:read", "--reason", longest]);
+      const fits = yield* extendUrl([TOKEN, "--add", "node.read", "--reason", longest]);
       assert.strictEqual(fits.code, EXIT.ok);
     }),
   );
@@ -176,12 +167,12 @@ const tokenWire = (grants: ReadonlyArray<Access.TokenGrant>) => ({
 
 const GRANTS: ReadonlyArray<Access.TokenGrant> = [
   { scope: Access.projectScope(Ids.ProjectId.make(PROJECT)), roleId: Access.VIEWER_ROLE_ID },
-  { scope: Access.NODE_SCOPE, category: "node", level: "read" },
-  { scope: Access.unitScope(Ids.UnitId.make(UNIT)), category: "power", level: "write" },
+  { scope: Access.NODE_SCOPE, permission: "node.read" },
+  { scope: Access.unitScope(Ids.UnitId.make(UNIT)), permission: "power.control" },
 ];
 
 describe("cli/api token grants", () => {
-  it.effect("mints and updates with role and level grants, and lists both", () =>
+  it.effect("mints and updates with role and permission grants, and lists both", () =>
     Effect.gen(function* () {
       const fake = node(({ method, path }) => {
         if (method === "POST" && path === "/v1/me/tokens") {
@@ -199,9 +190,9 @@ describe("cli/api token grants", () => {
         "--grant",
         `project:${PROJECT}=viewer`,
         "--grant",
-        "node:read",
+        "node.read",
         "--grant",
-        `power:write:${UNIT}`,
+        `power.control:${UNIT}`,
       ];
       const minted = yield* alloco(["token", "mint", "--name", "agent", "--never", ...flags], fake);
       assert.strictEqual(minted.code, EXIT.ok);
@@ -210,7 +201,7 @@ describe("cli/api token grants", () => {
         grants: GRANTS,
         expiresAt: null,
       });
-      const shown = `project:${PROJECT}=viewer, node:read, power:write:${UNIT}`;
+      const shown = `project:${PROJECT}=viewer, node.read, power.control:${UNIT}`;
       assert.deepStrictEqual(minted.out, [
         `minted ${TOKEN} (agent): ${shown}`,
         "Never expires. Revoke this token when you stop using it.",
@@ -245,7 +236,7 @@ describe("cli/api token grants", () => {
         const ran = yield* alloco([...flags, "--expires-at", "30d"], fake);
         assert.strictEqual(ran.code, EXIT.ok);
         assert.deepStrictEqual(fake.sent[0]?.body, { name: "agent", grants, expiresAt });
-        assert.include(ran.out.join("\n"), "node:read");
+        assert.include(ran.out.join("\n"), "node.read");
         const json = yield* alloco([...flags, "--expires-at", AT, "--json"], fake);
         assert.deepStrictEqual(fake.sent[1]?.body, { name: "agent", grants, expiresAt: AT });
         const printed = yield* parsed(json.out[0]);
@@ -268,7 +259,7 @@ describe("cli/api token grants", () => {
     Effect.gen(function* () {
       const fake = node(() => me(TOKEN));
       const ran = yield* alloco(["auth", "whoami"], fake);
-      assert.include(ran.out.join("\n"), "alloco token extend-url --add node:read");
+      assert.include(ran.out.join("\n"), "alloco token extend-url --add node.read");
       const plain = yield* alloco(
         ["auth", "whoami"],
         node(() => me(null)),
@@ -292,7 +283,7 @@ describe("cli/api token grants", () => {
         const asMe = ["token", "mint", "--name", "agent", "--as-me"];
         for (const [flags, said] of [
           [[], "say when the token stops working"],
-          [["--expires-at", "7d", "--grant", "node:read"], "either --as-me or --grant"],
+          [["--expires-at", "7d", "--grant", "node.read"], "either --as-me or --grant"],
         ] as const) {
           const refused = yield* alloco([...asMe, ...flags], fake);
           assert.strictEqual(refused.code, EXIT.invalid, said);
@@ -316,7 +307,7 @@ describe("cli/api token grants", () => {
           `expires ${minted.out[1]?.slice("expires ".length) ?? ""}`,
           "Anyone with this token can do nearly everything you can. Expiry leaves invitations and permissions granted with it in place.",
         ]);
-        assert.notInclude(minted.out.join("\n"), "node:read");
+        assert.notInclude(minted.out.join("\n"), "node.read");
         const permanent = node(() => ({
           status: 201,
           json: { token: { ...token, expiresAt: null }, secret: "example" },
@@ -339,7 +330,7 @@ describe("cli/api token grants", () => {
   it.effect("names a grant it cannot read, and sends nothing", () =>
     Effect.gen(function* () {
       const fake = node(() => undefined);
-      for (const bad of ["project:prj_x=viewer", "node:admin", `node:read:${UNIT}`, "org:x=boss"]) {
+      for (const bad of ["project:prj_x=viewer", "node:read", `node.read:${UNIT}`, "org:x=boss"]) {
         const ran = yield* alloco(["token", "mint", "--name", "agent", "--grant", bad], fake);
         assert.strictEqual(ran.code, EXIT.invalid, bad);
       }

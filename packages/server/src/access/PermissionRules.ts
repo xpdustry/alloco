@@ -1,11 +1,12 @@
 /**
  * Pure evaluator on permission sets: what each action takes, where, and whether a person or a
- * token holds it. Roles are still stored as levels: `PermissionMatrix` turns them into sets and
- * asks here.
+ * token holds it. Roles are still stored as levels: the loader turns each into its set once, with
+ * `PermissionMatrix.permissionsOf`, before anything is asked here.
  */
 import type { Access, Ids } from "@alloco/contract";
 import { Permissions } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
+import * as Result from "effect/Result";
 
 import { covers, NODE, orgOf, type Place, projectOf, scopeOf, touches } from "./Places.ts";
 
@@ -52,15 +53,15 @@ export type Need =
       readonly kind: "permission";
       readonly permission: Permission;
       readonly place: Place;
-      /** Which of the grants the call hands out this is for, in their order: `null` for the call itself. */
-      readonly handed: number | null;
+      /** Set for what a grant the call hands out holds, rather than what the call itself takes. */
+      readonly ceiling: boolean;
     }
   | { readonly kind: "membership"; readonly place: Place }
   | { readonly kind: "person" };
 
 type PermissionNeed = Extract<Need, { readonly kind: "permission" }>;
 
-const isHanded = (need: Need): boolean => need.kind === "permission" && need.handed !== null;
+const isHanded = (need: Need): boolean => need.kind === "permission" && need.ceiling;
 
 const meets = (holder: Holder, need: Need): boolean => {
   switch (need.kind) {
@@ -73,15 +74,20 @@ const meets = (holder: Holder, need: Need): boolean => {
   }
 };
 
-/** A grant brings its floor with it, so handing one out takes the floor where it lands too. */
+/**
+ * A grant brings its floor with it, so handing one out takes the floor where it lands too. Inside
+ * an organisation a permission of the node does nothing, so handing it out there takes nothing:
+ * a role's levels still come to some, and no token is granted them there.
+ */
 const ceilingNeeds = (handed: ReadonlyArray<Grant>): ReadonlyArray<Need> =>
-  Arr.flatMap(handed, ({ permissions, place }, index) =>
-    Arr.map([...Permissions.FLOOR, ...Permissions.sorted(permissions)], (permission): Need => ({
-      kind: "permission",
-      permission,
-      place,
-      handed: index,
-    })),
+  Arr.flatMap(handed, ({ permissions, place }) =>
+    Arr.filterMap(
+      [...Permissions.FLOOR, ...Permissions.sorted(permissions)],
+      (permission): Result.Result<Need, void> =>
+        place.kind !== "node" && Permissions.NODE_ONLY.has(permission)
+          ? Result.failVoid
+          : Result.succeed({ kind: "permission", permission, place, ceiling: true }),
+    ),
   );
 
 export const coversRole = (
@@ -270,11 +276,8 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "systemBackup.delete": node("node.settings"),
 };
 
-/**
- * What a call is about. `Handed` is how it spells a grant: by its permissions here, by its levels
- * where roles are still stored so.
- */
-export interface FactsOf<Handed> {
+/** What a call is about. */
+export interface Facts {
   readonly place?: Place | undefined;
   /** Further targets of the same call: each needs what `place` does. */
   readonly alsoPlaces?: ReadonlyArray<Place> | undefined;
@@ -283,19 +286,17 @@ export interface FactsOf<Handed> {
   readonly origin?: Place | undefined;
   readonly mounters?: ReadonlyArray<Place> | undefined;
   /** Grants the action hands out: checked against the actor's ceiling, on places the actor must see. */
-  readonly handed?: ReadonlyArray<Handed> | undefined;
+  readonly handed?: ReadonlyArray<Grant> | undefined;
   /**
    * What the person the action lets in as holds: checked against the actor's ceiling. The call
    * never named these places, so not seeing them is no reason to call its target missing.
    */
-  readonly letIn?: ReadonlyArray<Handed> | undefined;
+  readonly letIn?: ReadonlyArray<Grant> | undefined;
   /** The target's organisation only runs recipes; resolved only for `custom` rules. */
   readonly recipesOnly?: boolean | undefined;
   /** The target server runs no recipe; resolved only for rules with `customUnitNeeds`. */
   readonly customUnit?: boolean | undefined;
 }
-
-export type Facts = FactsOf<Grant>;
 
 /** Returns true if deciding `action` needs `Facts.recipesOnly`. */
 export const bindsRecipePolicy = (action: Action): boolean => ACTION_RULES[action].custom === true;
@@ -334,7 +335,7 @@ const permissionNeeds = (
         kind: "permission",
         permission: grants ? granting(permission, place) : permission,
         place,
-        handed: null,
+        ceiling: false,
       })),
     );
   }
@@ -365,24 +366,13 @@ type TokenSubject = {
 export type Subject = { readonly kind: "person"; readonly holder: Holder } | TokenSubject;
 
 /** One permission on one place: what a token is granted beside its roles, and asks for. */
-export interface PermissionOn {
-  readonly permission: Permission;
-  readonly scope: Access.Scope;
-}
-
-export type Missing =
-  | ({
-      readonly kind: "permission";
-      /** Which of the grants handed out lacks it, in their order: `null` when the call itself does. */
-      readonly handed: number | null;
-    } & PermissionOn)
-  | { readonly kind: "membership"; readonly scope: Access.Scope }
-  | { readonly kind: "person" };
+export type PermissionOn = Access.TokenPermissionGrant;
 
 export interface Decision {
   readonly status: "allow" | "deny";
   readonly reason: string | null;
-  readonly missing: ReadonlyArray<Missing>;
+  /** Each lacked permission once on its place, in the order the call first takes it. */
+  readonly missing: ReadonlyArray<Access.MissingRight>;
   /** Denial reason: `target` (missing/unseen), `ceiling` (grant ceiling exceeded), or `rights` (missing permission). */
   readonly cause: "target" | "ceiling" | "rights" | null;
   /**
@@ -392,21 +382,31 @@ export interface Decision {
   readonly extend?: ReadonlyArray<PermissionOn> | undefined;
 }
 
-const missingOf = (need: Need): Missing => {
+const missingOf = (need: Need): Access.MissingRight => {
   switch (need.kind) {
     case "permission":
-      return {
-        kind: "permission",
-        permission: need.permission,
-        scope: scopeOf(need.place),
-        handed: need.handed,
-      };
+      return { kind: "permission", permission: need.permission, scope: scopeOf(need.place) };
     case "membership":
       return { kind: "membership", scope: scopeOf(need.place) };
     case "person":
       return { kind: "person" };
   }
 };
+
+/** What a need asks, wherever in the call it comes from: two alike are named once. */
+const keyOf = (need: Need): string => {
+  switch (need.kind) {
+    case "permission":
+      return `${need.permission}@${scopeOf(need.place)}`;
+    case "membership":
+      return `member@${scopeOf(need.place)}`;
+    case "person":
+      return "person";
+  }
+};
+
+const once = (needs: ReadonlyArray<Need>): ReadonlyArray<Need> =>
+  Arr.dedupeWith(needs, (left, right) => keyOf(left) === keyOf(right));
 
 const ALLOW: Decision = { status: "allow", reason: null, missing: [], cause: null };
 
@@ -417,7 +417,7 @@ const RECIPES_ONLY: Decision = {
   cause: "rights",
 };
 
-const NO_TARGET: Decision = {
+export const NO_TARGET: Decision = {
   status: "deny",
   reason: "The target does not exist.",
   missing: [],
@@ -442,7 +442,7 @@ const refusal = (
   unmet: ReadonlyArray<Need>,
   hidden: ReadonlyArray<Hidden> = NOTHING_HIDDEN,
 ): Decision => {
-  const shown = Arr.filter(unmet, (need) => !Arr.some(hidden, (place) => hides(place, need)));
+  const shown = Arr.filter(once(unmet), (need) => !Arr.some(hidden, (place) => hides(place, need)));
   const says = Arr.filter(hidden, (place) => Arr.some(unmet, (need) => hides(place, need)));
   return {
     status: "deny",
@@ -469,8 +469,8 @@ const named = (unmet: ReadonlyArray<Need>): ReadonlyArray<Need> => {
 
 /** What granting `unmet` to a token would take, or nothing when a grant cannot bring all of it. */
 const extensionOf = (unmet: ReadonlyArray<Need>): ReadonlyArray<PermissionOn> | undefined => {
-  const permissions = Arr.filter(unmet, isPermission);
-  if (permissions.length !== unmet.length) return undefined;
+  const permissions = Arr.filter(once(unmet), isPermission);
+  if (permissions.length !== once(unmet).length) return undefined;
   return Arr.map(permissions, ({ permission, place }) => ({ permission, scope: scopeOf(place) }));
 };
 
@@ -495,7 +495,7 @@ const decideToken = (
   // An extension names every place it grants on, so none is offered past a hidden one.
   return {
     ...refused,
-    extend: refused.missing.length < beyondOwn.length ? undefined : extensionOf(beyondOwn),
+    extend: refused.missing.length < once(beyondOwn).length ? undefined : extensionOf(beyondOwn),
   };
 };
 
@@ -608,3 +608,13 @@ export const organisationsAffecting = (subject: Subject): "all" | ReadonlySet<Id
   const owner = organisationsHeld(subject.owner);
   return own === "all" || owner === "all" ? "all" : new Set([...own, ...owner]);
 };
+
+/** What `holder` holds on all of `place`, in catalog order, the floor included where it comes. */
+export const heldOn = (holder: Holder, place: Place): ReadonlyArray<Permission> =>
+  Arr.filter(Permissions.PERMISSION_IDS, (permission) => holds(holder, permission, place));
+
+/** What `subject` holds on the node itself, and so everywhere: a token's within its owner's. */
+export const nodePermissions = (subject: Subject): ReadonlyArray<Permission> =>
+  subject.kind === "person"
+    ? heldOn(subject.holder, NODE)
+    : Arr.filter(heldOn(subject.own, NODE), (permission) => holds(subject.owner, permission, NODE));

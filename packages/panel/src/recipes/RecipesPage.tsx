@@ -180,7 +180,7 @@ export function RecipesPage({
   const mobile = useIsMobile();
   const recipes = useQuery(recipesQuery);
   const write = useCapability(RECIPE_WRITE);
-  const gate = holdsOnNode(me, "node", "write") ? write : null;
+  const gate = holdsOnNode(me, "node.recipes") ? write : null;
   const deploy = useDeploy(org);
   const [asking, setAsking] = useState<Asking | null>(null);
   const create =

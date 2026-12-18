@@ -29,6 +29,7 @@ const DEFAULT_ROLES: ReadonlyArray<Schemas["Role"]> = BuiltInRoles.TENANT_ROLES.
   revision: 1,
   holders: 0,
   levels: role.levels,
+  permissions: [...role.permissions],
 }));
 
 const isDisabled = (button: HTMLButtonElement | undefined) =>

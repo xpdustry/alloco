@@ -413,7 +413,7 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
         const bob = yield* createBob(send, cookie);
         const bobCookie = yield* signIn(send, "bob");
         const me = yield* meAs(send, { cookie: bobCookie }).pipe(bodyAs(Access.Me));
-        assert.strictEqual(me.node.node, "none");
+        assert.deepStrictEqual(me.node, []);
         yield* answersProblem(send.get("/v1/node/health", bobCookie), 403);
         yield* answersProblem(send.get("/v1/system/status", bobCookie), 403);
 
@@ -615,7 +615,9 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
           title: "Permission denied",
           status: 403,
           detail: "Missing rights.",
-          missing: [{ kind: "level", category: "access", level: "full", scope: Access.NODE_SCOPE }],
+          missing: [
+            { kind: "permission", permission: "people.impersonate", scope: Access.NODE_SCOPE },
+          ],
         };
         assert.deepStrictEqual<unknown>(
           refusals,

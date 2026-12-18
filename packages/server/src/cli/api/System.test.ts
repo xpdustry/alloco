@@ -88,14 +88,14 @@ describe("cli/api people", () => {
           sessionId: null,
           tokenId: "tok_01m83gn9e8ef7bz15dxksj99sv",
           followsOwner: false,
-          node: { ...Access.BUILT_IN_ROLES[0]?.levels, node: "read", access: "none" },
+          node: ["console.read", "power.read", "network.read", "node.read"],
         },
       }));
       const ran = yield* alloco(["auth", "whoami"], fake);
       assert.strictEqual(ran.code, EXIT.ok);
       assert.include(
         ran.out.join("\n"),
-        "node:   console write, power write, data full, config full, network write, node read",
+        "node:   console.read, power.read, network.read, node.read",
       );
     }),
   );
@@ -112,7 +112,7 @@ describe("cli/api people", () => {
             sessionId: null,
             tokenId: TOKEN,
             followsOwner,
-            node: { ...Access.BUILT_IN_ROLES[0]?.levels, node: "none" },
+            node: ["console.read", "power.read", "network.read"],
           },
         }));
       const account = yield* alloco(["auth", "whoami"], asking(true));

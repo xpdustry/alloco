@@ -24,7 +24,7 @@ export const ReadinessCheck = Schema.Struct({
   ready: Schema.Boolean,
   detail: Schema.String.annotate({
     description:
-      "The state the dependency is in. It carries no version, revision, count or error text: those are Node Health's, for whoever holds Node read.",
+      "The state the dependency is in. It carries no version, revision, count or error text: those are Node Health's, for whoever holds `node.read`.",
   }),
 }).annotate({ identifier: "ReadinessCheck" });
 export type ReadinessCheck = typeof ReadinessCheck.Type;
@@ -62,7 +62,7 @@ const NodeStatus = Schema.Struct({
   gatewayUp: Schema.Boolean,
   degraded: Schema.Boolean.annotate({
     description:
-      "The engine or gateway is down, or a node check found a fault. What it found is Node Health's to say, to whoever holds Node read.",
+      "The engine or gateway is down, or a node check found a fault. What it found is Node Health's to say, to whoever holds `node.read`.",
   }),
   headroom: Schema.Struct({
     cpuMillis: Headroom,

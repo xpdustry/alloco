@@ -195,9 +195,8 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
         const started = yield* forbidden(app("lobby", true));
         assert.deepStrictEqual(started.missing, [
           {
-            kind: "level",
-            category: "power",
-            level: "write",
+            kind: "permission",
+            permission: "power.control",
             scope: Access.projectScope(node.project.id),
           },
         ]);
@@ -266,7 +265,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
         assert.strictEqual(demoted.status, 200, demotedBody);
         const denial = yield* forbidden(restart());
         assert.deepStrictEqual(denial.missing, [
-          { kind: "level", category: "power", level: "write", scope },
+          { kind: "permission", permission: "power.control", scope },
         ]);
         assert.isUndefined(denial.extendUrl, "no link gives a token what its owner lacks");
         const read = yield* node.send(`/v1/units/${unit.id}`, { bearer: secret });
@@ -388,7 +387,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
           assert.deepStrictEqual(
             Arr.map(refusals, (refusal) => refusal.missing),
             Arr.map(refusals, () => [
-              { kind: "level", category: "config", level: "full", scope } as const,
+              { kind: "permission", permission: "servers.custom", scope } as const,
             ]),
           );
           const removed = yield* send(`/v1/units/${paper.id}`, "DELETE");
