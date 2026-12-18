@@ -8,6 +8,7 @@ import * as Option from "effect/Option";
 
 import { NodeHealth } from "#catalog/NodeHealth.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
+import * as Spans from "#observability/Spans.ts";
 import { DiskRoom } from "#storage/DiskRoom.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 
@@ -36,7 +37,7 @@ const FIRST_STEP = { cpuMillis: 250, memoryMiB: 256, diskMiB: 1024 };
 export const layer = HttpApiBuilder.group(Api, "health", (handlers) =>
   Effect.gen(function* () {
     const { buildId } = yield* NodeBuild;
-    const context = yield* Effect.context<Effect.Services<typeof Readiness.check>>();
+    const context = yield* Spans.services<Effect.Services<typeof Readiness.check>>();
     const health = yield* NodeHealth;
     const diskRoom = yield* DiskRoom;
     const readiness = Readiness.check.pipe(Effect.provideContext(context));

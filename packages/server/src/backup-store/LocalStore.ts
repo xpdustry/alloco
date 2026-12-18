@@ -126,11 +126,8 @@ const parentOf = Effect.fn("LocalStore.parentOf")(function* (
 
 const leafOf = (segments: ReadonlyArray<string>) => segments.at(-1) ?? "";
 
-const writeAll = Effect.fn("LocalStore.writeAll")(function* (
-  handle: Handle,
-  key: string,
-  chunk: Uint8Array,
-) {
+// Runs once per chunk of an archive, thousands of times a GiB: no span of its own.
+const writeAll = Effect.fnUntraced(function* (handle: Handle, key: string, chunk: Uint8Array) {
   let offset = 0;
   while (offset < chunk.length) {
     const from = offset;

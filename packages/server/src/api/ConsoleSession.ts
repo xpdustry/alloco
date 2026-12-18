@@ -20,6 +20,7 @@ import type { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type * as Ring from "#console/Ring.ts";
 import type { Signal } from "#events/EventBus.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
+import * as Spans from "#observability/Spans.ts";
 
 import { lineOf, readPage } from "./Console.ts";
 import { untilExpiry } from "./StreamAdmission.ts";
@@ -201,7 +202,8 @@ export const serve = Effect.fn("ConsoleSession.serve")(function* (
    */
   const admit = lock.withPermit(Effect.andThen(guard, mayWrite));
 
-  const onCommand = Effect.fn("ConsoleSession.onCommand")(function* (text: string) {
+  // Each command a session sends starts its own trace: the session's lasts as long as it is open.
+  const onCommand = Effect.fnUntraced(function* (text: string) {
     if (textEncoder.encode(text).byteLength > MAX_INBOUND_BYTES) {
       return yield* send(refusal("frame_too_large"));
     }
@@ -230,7 +232,7 @@ export const serve = Effect.fn("ConsoleSession.serve")(function* (
       }),
     );
     yield* send(sent);
-  });
+  }, Spans.ownTrace("ConsoleSession.onCommand"));
 
   const commands = Effect.gen(function* () {
     yield* Deferred.await(readied);

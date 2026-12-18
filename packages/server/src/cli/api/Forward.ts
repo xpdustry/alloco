@@ -161,10 +161,13 @@ const reach = Effect.fn("Forward.reach")(function* (contact: Contact) {
   const limit = yield* Unreachable;
   const window = Duration.fromInputUnsafe(limit);
   const tick = Duration.divideUnsafe(window, REACH_CHECKS);
+  // Asked every tick for as long as the forward runs: untraced, so it sends the node no trace
+  // context, or every check would join one endless trace there.
   const answers = api.health.healthz().pipe(
     Effect.as(true),
     Effect.timeout(tick),
     Effect.orElseSucceed(() => false),
+    Effect.withTracerEnabled(false),
   );
   let missed = 0;
   for (;;) {

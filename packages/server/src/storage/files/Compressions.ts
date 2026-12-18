@@ -65,13 +65,14 @@ const make = Effect.gen(function* () {
 
   /** Does `act` to the step's worker, whenever there is one, over and over. */
   const toWorker = <E>(step: Step, act: (id: ContainerId) => Effect.Effect<void, E>) =>
-    workers
-      .findContainer(step.operationId, step.stepIdx)
-      .pipe(
-        Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: act })),
-        Effect.ignore,
-        Effect.repeat(AGAIN),
-      );
+    workers.findContainer(step.operationId, step.stepIdx).pipe(
+      Effect.flatMap(Option.match({ onNone: () => Effect.void, onSome: act })),
+      Effect.ignore,
+      // Once a second for as long as the compression runs, up to hours: untraced, or each round
+      // would add spans to the step's trace.
+      Effect.withTracerEnabled(false),
+      Effect.repeat(AGAIN),
+    );
 
   const following = (step: Step, compression: Compression) =>
     toWorker(step, (id) =>

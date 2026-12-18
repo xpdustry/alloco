@@ -2127,14 +2127,19 @@ const make = Effect.fn("Domains.make")(function* (options: Options) {
     return Arr.filter(states, (state) => state === "active").length;
   });
 
+  // These loops outlive the span this layer is built under: each round starts its own trace, or
+  // every check the node ever runs would join one endless trace.
   yield* checkServed.pipe(
+    Effect.withSpan("Domains.checkServed", { root: true }),
     Effect.catchCause((cause) => Effect.logWarning("active domain DNS check failed", cause)),
     Effect.delay(SERVED_CHECK_EVERY),
     Effect.forever,
     Effect.forkScoped,
   );
 
-  const checkQueued = Effect.fn("Domains.checkQueued")(function* (id: Ids.DomainClaimId) {
+  const checkQueued = Effect.fn("Domains.checkQueued", { root: true })(function* (
+    id: Ids.DomainClaimId,
+  ) {
     if ((yield* checkDirect(id)) === null) yield* checkDns(id);
   });
 

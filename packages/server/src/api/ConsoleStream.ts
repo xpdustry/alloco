@@ -15,6 +15,7 @@ import { Authorizer } from "#access/Authorizer.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { EventBus } from "#events/EventBus.ts";
+import * as Spans from "#observability/Spans.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
 import { concealed, problems } from "./ProblemMap.ts";
@@ -94,7 +95,11 @@ export const layer = HttpRouter.use(
         unitId: unit,
         after: Option.getOrUndefined(after),
         first,
-        restand: Effect.option(stand(principal, unit)),
+        // A session can stay open for days and rechecks on every rights change on the node: each
+        // recheck starts its own trace rather than grow the request's.
+        restand: Effect.option(stand(principal, unit)).pipe(
+          Spans.ownTrace("ConsoleStream.restand"),
+        ),
         sending: Effect.option(sending(principal, unit)),
         signals,
         lines,

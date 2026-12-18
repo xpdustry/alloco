@@ -17,6 +17,7 @@ import * as GatewaySettings from "#gateway/Settings.ts";
 import * as Readiness from "#lifecycle/Readiness.ts";
 import * as StartSettings from "#lifecycle/StartSettings.ts";
 import { UnitReconciler } from "#lifecycle/UnitReconciler.ts";
+import * as Spans from "#observability/Spans.ts";
 import { NodeBuild } from "#system/NodeBuild.ts";
 import { NodeSettings } from "#system/NodeSettings.ts";
 import { SelfUpdate } from "#system/SelfUpdate.ts";
@@ -42,7 +43,7 @@ export const layer = HttpApiBuilder.group(
     const reconciler = yield* UnitReconciler;
     const registries = yield* Registries.Registries;
     const nodeSettings = yield* NodeSettings;
-    const capacityContext = yield* Effect.context<Effect.Services<typeof Readiness.capacity>>();
+    const capacityContext = yield* Spans.services<Effect.Services<typeof Readiness.capacity>>();
     const hostCapacity = Readiness.capacity.pipe(Effect.provideContext(capacityContext));
 
     const statusFor = Effect.fn("System.status")(function* (principal: Principal) {

@@ -24,6 +24,7 @@ import { Host } from "#host/Host.ts";
 import { HOST_ROOT_GID, HOST_ROOT_UID } from "#host/Ownership.ts";
 import * as KeyedLock from "#locks/KeyedLock.ts";
 import * as LockOrder from "#locks/LockOrder.ts";
+import * as Spans from "#observability/Spans.ts";
 import { OperationBusy, StepRefused } from "#ops/Errors.ts";
 import * as Locks from "#ops/Locks.ts";
 import { OperationRunner } from "#ops/OperationRunner.ts";
@@ -312,7 +313,7 @@ const landingOf = (readDb: ReadDb["Service"], row: UploadRow) =>
  */
 export const steps = Effect.gen(function* () {
   const readDb = yield* ReadDb;
-  const services = yield* Effect.context<
+  const services = yield* Spans.services<
     Authorizer | Host | Volumes | ReadDb | CommitCoordinator | VolumeWrites
   >();
   const handlers: Readonly<Record<string, Steps.StepHandler>> = {

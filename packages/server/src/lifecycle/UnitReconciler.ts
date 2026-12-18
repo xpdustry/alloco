@@ -1139,7 +1139,11 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       ),
     );
 
-  const loop = Effect.fn("UnitReconciler.loop")(function* (unitId: Ids.UnitId) {
+  /**
+   * Lives as long as its unit, so it has no span, and each woken pass starts its own trace: under
+   * one span, every pass the unit ever runs would join the trace of whoever first woke it.
+   */
+  const loop = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
     const queue = yield* wakeQueue(unitId);
     while (true) {
       const due = timers.get(unitId);
@@ -1148,7 +1152,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
       else if (due > mono) {
         yield* Effect.raceFirst(Queue.take(queue), Effect.sleep(Duration.millis(due - mono)));
       }
-      if (!(yield* runPass(unitId))) return;
+      const ran = yield* runPass(unitId).pipe(
+        Effect.withSpan("UnitReconciler.wakePass", { root: true }),
+      );
+      if (!ran) return;
     }
   });
 
@@ -1632,9 +1639,10 @@ const make = Effect.fn("UnitReconciler.make")(function* (options: Options = {}) 
 
   /**
    * Records a container event as evidence and wakes the unit's pass; the event is reported after it
-   * runs.
+   * runs. Each event starts its own trace: under the event stream's span, which lives as long as the
+   * stream does, every event would join one trace until the tracing backend rejects it as too large.
    */
-  const handle = Effect.fn("UnitReconciler.handle")(function* (event: EngineEvent) {
+  const handle = Effect.fn("UnitReconciler.handle", { root: true })(function* (event: EngineEvent) {
     const told: Activity = {
       _tag: "observed",
       action: event.action,

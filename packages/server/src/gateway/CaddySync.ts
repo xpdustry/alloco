@@ -999,7 +999,8 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
       : routeSignal.next.pipe(
           Effect.timeoutOrElse({ duration: wait, orElse: () => Ref.set(pending, true) }),
         );
-    yield* reconcile;
+    // This loop outlives the span the layer is built under: each pass starts its own trace.
+    yield* reconcile.pipe(Effect.withSpan("CaddySync.loopPass", { root: true }));
   });
 
   const refreshCloudflare: Shape["refreshCloudflare"] = Effect.gen(function* () {
@@ -1027,6 +1028,7 @@ const make = Effect.fn("CaddySync.make")(function* (options: CaddySyncOptions) {
     const every = options.cloudflareEvery ?? Duration.hours(12);
     yield* refreshCloudflare.pipe(
       Effect.catch((error) => recordError(error, [], false)),
+      Effect.withSpan("CaddySync.refreshCloudflare", { root: true }),
       Effect.andThen(Effect.sleep(every)),
       Effect.forever,
       Effect.forkScoped,

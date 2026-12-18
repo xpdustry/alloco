@@ -202,7 +202,13 @@ const make = Effect.fn("GatewayCertificates.make")(function* (options: Options) 
 
   if (options.lookEvery !== null) {
     const every = options.lookEvery ?? LOOK_EVERY;
-    yield* sweep(due).pipe(Effect.andThen(Effect.sleep(every)), Effect.forever, Effect.forkScoped);
+    // This loop outlives the span the layer is built under: each sweep starts its own trace.
+    yield* sweep(due).pipe(
+      Effect.withSpan("GatewayCertificates.scheduledSweep", { root: true }),
+      Effect.andThen(Effect.sleep(every)),
+      Effect.forever,
+      Effect.forkScoped,
+    );
   }
 
   return GatewayCertificates.of({
