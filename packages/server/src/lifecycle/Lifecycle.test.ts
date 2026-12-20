@@ -48,6 +48,7 @@ import * as TestStore from "#store/TestStore.ts";
 import * as ContainerSpec from "./ContainerSpec.ts";
 import { EngineWatcher } from "./EngineWatcher.ts";
 import { MetricsLoop } from "./MetricsLoop.ts";
+import { NodeSelf } from "./NodeContainer.ts";
 import { NodeProbe } from "./NodeProbe.ts";
 import { DISK_LIMIT_CAUSE, HALTED_CAUSE } from "./reconciler/Causes.ts";
 import { expectValue } from "./TestLifecycle.ts";
@@ -2019,6 +2020,48 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
           assert.strictEqual(read.value.rollups.length, 1);
         }),
       ),
+  );
+
+  it.effect("keeps sampling the installed node across a failed inspect until it is gone", () =>
+    onNode(function* () {
+      const probe = yield* NodeProbe;
+      yield* probe.runSystem.pipe(
+        Effect.provideService(NodeSelf, {
+          container: Effect.succeedSome({ id: "node", name: "alloco", restartPolicy: "always" }),
+          lastUpdate: Effect.succeedNone,
+        }),
+      );
+      const host = yield* FakeHostControl;
+      const path = ContainerSpec.cgroupPathOf(CGROUP, "cgroupfs", "node");
+      const sample = (usageUsec: number) =>
+        host.setCgroup(path, {
+          ...FakeHost.freshCgroup,
+          cpu: { ...Option.getOrThrow(Option.fromNullishOr(FakeHost.freshCgroup.cpu)), usageUsec },
+          memory: { ...FakeHost.freshCgroup.memory, current: 60 * MiB },
+        });
+      const registry: Metric.MetricRegistry = new Map();
+      const metrics = yield* MetricsLoop;
+      const tick = metrics.tickOnce.pipe(
+        Effect.andThen(Metric.snapshot),
+        Effect.map(Arr.filter((m) => m.id.startsWith("alloco_component_"))),
+        Effect.provideService(Metric.MetricRegistry, registry),
+      );
+      yield* sample(5_000_000);
+      yield* tick;
+      yield* probe.runSystem.pipe(
+        Effect.provideService(NodeSelf, {
+          container: Effect.fail("Docker timed out"),
+          lastUpdate: Effect.succeedNone,
+        }),
+      );
+      yield* sample(5_250_000);
+      const points = yield* tick;
+      const cpu = points.find((m) => m.id === "alloco_component_cpu_seconds_total");
+      assert.deepStrictEqual(cpu?.attributes, { component: "alloco" });
+      assert.strictEqual(cpu?.type === "Counter" && cpu.state.count, 0.25);
+      yield* probe.runSystem;
+      assert.deepStrictEqual(yield* tick, []);
+    }),
   );
 
   it.effect(

@@ -25,6 +25,7 @@ export const layer = (options: {
             containers.inspect(name).pipe(
               Effect.mapBoth({
                 onSuccess: Option.map((found) => ({
+                  id: found.id,
                   name: found.name,
                   restartPolicy: found.restartPolicy,
                 })),

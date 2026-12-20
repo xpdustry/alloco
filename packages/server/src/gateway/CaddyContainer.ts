@@ -47,7 +47,14 @@ interface Observation {
   readonly sync: Effect.Success<CaddySync["Service"]["status"]>;
 }
 
+interface Instance {
+  readonly id: ContainerId;
+  readonly key: string;
+}
+
 interface Shape {
+  /** Last observed running instance, so metrics can read its cgroup without polling Docker. */
+  readonly instance: Effect.Effect<Instance | null>;
   readonly status: Effect.Effect<System.GatewayContainer>;
   /**
    * Whether the gateway running is the one this node's spec describes, its limits included: false
@@ -259,12 +266,12 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    * The running container Caddy's config was last read under, as `id@startedAt`; `null` before
    * alloco has observed one or once it starts one. Any unseen instance voids earlier reads.
    */
-  const instance = yield* Ref.make<string | null>(null);
+  const instance = yield* Ref.make<Instance | null>(null);
   const forgetGateway = Ref.set(instance, null).pipe(Effect.andThen(caddySync.forget));
   const noteInstance = (id: ContainerId, startedAt: string | null) => {
     const seen = `${id}@${startedAt ?? ""}`;
-    return Ref.getAndSet(instance, seen).pipe(
-      Effect.flatMap((before) => (before !== seen ? caddySync.forget : Effect.void)),
+    return Ref.getAndSet(instance, { id, key: seen }).pipe(
+      Effect.flatMap((before) => (before?.key !== seen ? caddySync.forget : Effect.void)),
       Effect.as(seen),
     );
   };
@@ -628,7 +635,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
       ),
     );
     const sync = yield* caddySync.status;
-    if (looked.seen !== null && (yield* Ref.get(instance)) !== looked.seen) {
+    if (looked.seen !== null && (yield* Ref.get(instance))?.key !== looked.seen) {
       return {
         container: looked.container,
         current: false,
@@ -645,6 +652,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   );
 
   return CaddyContainer.of({
+    instance: Ref.get(instance),
     status,
     current: runsToSpec,
     observe,
@@ -662,6 +670,7 @@ export const layer = (options: Options | undefined) =>
         CaddyContainer,
         Effect.map(CaddySync, (caddySync) =>
           CaddyContainer.of({
+            instance: Effect.succeed(null),
             status: Effect.succeed(unmanaged),
             current: Effect.succeed(true),
             observe: Effect.map(caddySync.status, (sync) => ({
