@@ -199,7 +199,7 @@ function Output({
       onLatest={
         searching || follow || lines.length + holes.length === 0 ? null : () => onFollow(true)
       }
-      className={compact ? "h-44 bg-background/50 sm:h-60" : "flex-1 bg-background"}
+      className={compact ? "h-44 bg-background/50 sm:h-96" : "flex-1 bg-background"}
     >
       {connecting && lines.length + holes.length === 0 ? (
         <p
