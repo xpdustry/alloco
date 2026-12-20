@@ -216,7 +216,7 @@ test("aligns server metrics as the table collapses and switches views without lo
       Math.max(...centers) - Math.min(...centers),
       `Header alignment at ${width}px`,
     ).toBeLessThanOrEqual(1);
-    const labels = headings.getByRole("button");
+    const labels = headings.getByRole("button", { name: /^(CPU|Memory|Network)$/u });
     const values = paperRow.getByText(/^\d+%$/u).or(traffic);
     const leftEdges = (elements: Element[]) =>
       elements.map((el) => Math.round(el.getBoundingClientRect().left));
