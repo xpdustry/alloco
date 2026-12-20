@@ -435,7 +435,9 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           const revoked = yield* direct(scene, { pending: [rights] });
           yield* Ref.set(revoked.standing, Option.none());
           yield* expectClosed(revoked.client, 1008, "forbidden");
-          const overflowed = yield* direct(scene, { pending: [{ _tag: "overflow" }] });
+          const overflowed = yield* direct(scene, {
+            pending: [{ _tag: "overflow", resumeSeq: 0 }],
+          });
           yield* expectClosed(overflowed.client, 1013, "overflow");
           const kept = yield* direct(scene, {
             pending: [rights],
@@ -484,7 +486,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           const scene = yield* attached(world, PRINTED);
           const session = yield* direct(scene, { after: 0, capacity: 1 });
           yield* expectNext(session.client, { type: "line", seq: 1 });
-          yield* Queue.offer(session.signals, { _tag: "overflow" });
+          yield* Queue.offer(session.signals, { _tag: "overflow", resumeSeq: 0 });
           const seen = yield* untilClosed(session.client);
           expectCutShort(seen, 1013, "overflow");
         }),
