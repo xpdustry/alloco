@@ -111,29 +111,31 @@ const SERVER_METRICS: ReadonlyArray<Metric.Metric<number, unknown>> = [
   serverWritten,
 ];
 
-/** The names a server's series go by, as people know it: the same as its logs'. */
+/** Server identity in OTLP. The virtual alloco project uses the reserved @system organisation. */
 export interface Server {
   readonly organisation: string;
   readonly project: string;
   readonly server: string;
 }
 
-/** What a server used since its previous sample, and where it stands now. */
+/** What a server used since its previous sample, and where it stands now. Null drops unavailable readings. */
 export interface ServerSample {
-  readonly cpuSeconds: number;
-  readonly cpuLimitCores: number;
-  readonly memoryBytes: number;
-  readonly memoryLimitBytes: number;
-  readonly receivedBytes: number;
-  readonly transmittedBytes: number;
-  readonly readBytes: number;
-  readonly writtenBytes: number;
+  readonly cpuSeconds: number | null;
+  readonly cpuLimitCores: number | null;
+  readonly memoryBytes: number | null;
+  readonly memoryLimitBytes: number | null;
+  readonly receivedBytes: number | null;
+  readonly transmittedBytes: number | null;
+  readonly readBytes: number | null;
+  readonly writtenBytes: number | null;
 }
 
 export const serverSampled = (server: Server, sample: ServerSample) => {
   const attributes = { ...server };
-  const at = <S>(metric: Metric.Metric<number, S>, value: number) =>
-    Metric.update(Metric.withAttributes(metric, attributes), value);
+  const at = <S>(metric: Metric.Metric<number, S>, value: number | null) => {
+    const series = Metric.withAttributes(metric, attributes);
+    return value === null ? Metric.remove(series) : Metric.update(series, value);
+  };
   return Effect.all(
     [
       at(serverCpu, sample.cpuSeconds),

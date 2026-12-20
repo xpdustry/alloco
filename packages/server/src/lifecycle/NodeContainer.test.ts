@@ -38,7 +38,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
       () =>
         Effect.gen(function* () {
           const { restart, update } = yield* checked({
-            container: Effect.succeedSome({ name: "edge", restartPolicy: "no" }),
+            container: Effect.succeedSome({ id: "node", name: "edge", restartPolicy: "no" }),
             lastUpdate: Effect.succeedSome({
               stage: "rolled_back",
               version: "0.0.90",
@@ -62,7 +62,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
     it.effect("passes a node Docker restarts always, and a done update", () =>
       Effect.gen(function* () {
         const { restart, update } = yield* checked({
-          container: Effect.succeedSome({ name: "alloco", restartPolicy: "always" }),
+          container: Effect.succeedSome({ id: "node", name: "alloco", restartPolicy: "always" }),
           lastUpdate: Effect.succeedSome({ stage: "done", version: "0.0.1", failure: null, at }),
         });
         assert.deepInclude(restart, { status: "pass", fix: null });
@@ -73,7 +73,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
     it.effect("says a restart is a restart, the release unchanged", () =>
       Effect.gen(function* () {
         const rolled = yield* checked({
-          container: Effect.succeedSome({ name: "alloco", restartPolicy: "always" }),
+          container: Effect.succeedSome({ id: "node", name: "alloco", restartPolicy: "always" }),
           lastUpdate: Effect.succeedSome({
             kind: "restart",
             stage: "rolled_back",
@@ -91,7 +91,7 @@ layer(TestStore.platform, { buildPerTest: true })("the node's own container", (i
         assert.notInclude(rolled.update?.found, "0.0.1");
         assert.notInclude(rolled.update?.effect, "release");
         const running = yield* checked({
-          container: Effect.succeedSome({ name: "alloco", restartPolicy: "always" }),
+          container: Effect.succeedSome({ id: "node", name: "alloco", restartPolicy: "always" }),
           lastUpdate: Effect.succeedSome({
             kind: "restart",
             stage: "running",

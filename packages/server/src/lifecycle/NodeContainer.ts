@@ -18,6 +18,7 @@ export interface Problem {
 }
 
 export interface Container {
+  readonly id: string;
   readonly name: string;
   readonly restartPolicy: string;
 }
@@ -47,7 +48,9 @@ export const NodeSelf = Context.Reference<Shape>("alloco/lifecycle/NodeSelf", {
 });
 
 /** Requires `restartPolicy === "always"` so Docker restarts the node after crashes, daemon restarts, or reboots. */
-export const restartPolicyProblem = (container: Container): Option.Option<Problem> =>
+export const restartPolicyProblem = (
+  container: Pick<Container, "name" | "restartPolicy">,
+): Option.Option<Problem> =>
   container.restartPolicy === "always"
     ? Option.none()
     : Option.some({

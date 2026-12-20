@@ -62,6 +62,8 @@ interface Capabilities {
   };
   readonly projectQuotas: boolean;
   readonly cgroupDriver: string;
+  /** Resolved by the restart policy check on installed nodes. */
+  readonly nodeContainerId: string | undefined;
   readonly ipv6: boolean;
 }
 
@@ -1199,8 +1201,8 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
       },
       DateTime.makeUnsafe(now),
     );
-    yield* Ref.set(
-      latest,
+    // A failed inspect doesn't mean the node went away. Keep sampling its known cgroup.
+    yield* Ref.update(latest, (previous) =>
       Option.some({
         cgroup:
           found.cgroup.version === "2"
@@ -1208,6 +1210,9 @@ const make = Effect.fn("NodeProbe.make")(function* (options: Options = {}) {
             : { cpu: false, memory: false, pids: false, io: false },
         projectQuotas: Option.getOrElse(quotaVerdict, () => false),
         cgroupDriver: info.cgroupDriver,
+        nodeContainerId: Result.isSuccess(container)
+          ? Option.getOrUndefined(container.success)?.id
+          : Option.getOrUndefined(previous)?.nodeContainerId,
         ipv6: hasPublicIpv6(found.ipv6),
       }),
     );

@@ -1,5 +1,5 @@
 /**
- * 2-second metrics sampler for running units.
+ * 2-second metrics sampler for running units, alloco and its gateway.
  *
  * Collects cgroup v2 and Docker counters into a 1-hour ring buffer, publishes `unit.metrics`,
  * exports each running server's use as OTLP metrics named after it, and flushes 1-minute rollups
@@ -32,6 +32,7 @@ import { ContainerId, type ContainerStats } from "#engine/Objects.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as Background from "#fibers/Background.ts";
 import * as Loops from "#fibers/Loops.ts";
+import { CaddyContainer } from "#gateway/CaddyContainer.ts";
 import { Host } from "#host/Host.ts";
 import type { CgroupMetrics } from "#host/Results.ts";
 import { Logger } from "#observability/Logger.ts";
@@ -137,7 +138,8 @@ const readNamed = SqlClient.SqlClient.use((sql) =>
             row.id,
             {
               server: {
-                organisation: row.organisation_name,
+                // Reserve @system in telemetry only. Escape real @system, @@system, etc.
+                organisation: row.organisation_name.replace(/^@+system$/u, "@$&"),
                 project: row.project_name,
                 server: row.name,
               },
@@ -247,6 +249,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
   const engine = yield* Engine;
   const bus = yield* EventBus;
   const probe = yield* NodeProbe;
+  const gateway = yield* Effect.serviceOption(CaddyContainer);
   const volumes = yield* Volumes;
   const commits = yield* CommitCoordinator;
   const readDb = yield* ReadDb;
@@ -528,15 +531,68 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
       ),
     );
 
+  /**
+   * Both containers use host networking, so Docker's interface counters cannot be attributed
+   * to either one. Their cgroups give us CPU, memory and disk without another Docker call.
+   */
+  type Component = "alloco" | "gateway";
+  const components = new Map<Component, { readonly key: string; readonly usage: CgroupMetrics }>();
+  const sampleComponent = Effect.fnUntraced(function* (
+    component: Component,
+    driver: string,
+    instance: {
+      readonly id: string;
+      readonly key: string;
+      readonly cpuLimitCores: number | null;
+    } | null,
+  ) {
+    const server = { organisation: "@system", project: "alloco", server: component };
+    const read =
+      instance === null
+        ? Option.none()
+        : yield* Effect.option(
+            host.readCgroupMetrics(ContainerSpec.cgroupPathOf(cgroupRoot, driver, instance.id)),
+          );
+    if (instance === null || Option.isNone(read)) {
+      if (components.delete(component)) yield* Metrics.serverGone(server);
+      return;
+    }
+    const usage = read.value;
+    const last = components.get(component);
+    // Docker can restart the gateway under the same container ID, with fresh counters.
+    const before = last?.key === instance.key ? last.usage : undefined;
+    components.set(component, { key: instance.key, usage });
+    yield* Metrics.serverSampled(server, {
+      cpuLimitCores: instance.cpuLimitCores,
+      memoryLimitBytes: typeof usage.memory.max === "number" ? usage.memory.max : null,
+      receivedBytes: null,
+      transmittedBytes: null,
+      cpuSeconds:
+        usage.cpu === null ? null : grown(usage.cpu.usageUsec, before?.cpu?.usageUsec) / 1e6,
+      memoryBytes: usage.memory.current,
+      readBytes: usage.io === null ? null : grown(usage.io.readBytes, before?.io?.readBytes),
+      writtenBytes: usage.io === null ? null : grown(usage.io.writeBytes, before?.io?.writeBytes),
+    });
+  });
+
   const tickOnce: Shape["tickOnce"] = Effect.gen(function* () {
     yield* evict;
     const views = yield* reconciler.views;
     const capabilities = yield* probe.capabilities;
     // Leave `driver` null until `NodeProbe` reports it to avoid guessing the wrong cgroup path on systemd.
-    const driver = Option.match(capabilities, {
-      onNone: () => null,
-      onSome: (found) => found.cgroupDriver,
-    });
+    const { cgroupDriver: driver = null, nodeContainerId: id } =
+      Option.getOrUndefined(capabilities) ?? {};
+    if (driver !== null) {
+      yield* sampleComponent(
+        "alloco",
+        driver,
+        id === undefined ? null : { id, key: id, cpuLimitCores: null },
+      );
+      if (Option.isSome(gateway)) {
+        const instance = yield* gateway.value.instance;
+        yield* sampleComponent("gateway", driver, instance);
+      }
+    }
     const running = Arr.flatMap(Array.from(views.values()), (unit) =>
       unit.run !== null && unit.state === "running" ? [[unit, unit.run] as const] : [],
     );
