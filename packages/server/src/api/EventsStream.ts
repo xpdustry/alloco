@@ -420,10 +420,19 @@ export const layer = HttpRouter.use(
     const commits = yield* CommitCoordinator;
     const { buildId } = yield* NodeBuild;
 
-    const resetFrame = (reason: Events.ResetReason) =>
-      frame({ type: "reset", data: { reason, buildId } });
-    const reset = (reason: Events.ResetReason, close: boolean) =>
-      Effect.map(resetFrame(reason), (line): Step => ({ frames: [line], close }));
+    /**
+     * With `resumeSeq`, the frame carries the cursor to resume from as its SSE id. Browsers send it
+     * back as Last-Event-ID when they reconnect on their own, so a stream that overflowed on replay
+     * resumes past the backlog instead of replaying, overflowing, and resetting every reconnect.
+     */
+    const resetFrame = (reason: Events.ResetReason, resumeSeq?: number) =>
+      Effect.map(frame({ type: "reset", data: { reason, buildId } }), (line) =>
+        resumeSeq === undefined
+          ? line
+          : `id: ${Events.formatCursor(bus.bootEpoch, resumeSeq)}\n${line}`,
+      );
+    const reset = (reason: Events.ResetReason, resumeSeq: number, close: boolean) =>
+      Effect.map(resetFrame(reason, resumeSeq), (line): Step => ({ frames: [line], close }));
 
     const standWith = (
       principal: Principal,
@@ -542,9 +551,9 @@ export const layer = HttpRouter.use(
         (signal: Signal): Effect.Effect<Step> => {
           switch (signal._tag) {
             case "overflow":
-              return reset("overflow", true);
+              return reset("overflow", signal.resumeSeq, true);
             case "reset":
-              return reset(signal.reason, false);
+              return reset(signal.reason, signal.resumeSeq, false);
             case "metrics":
               return standing.scopes.has(signal.event.scope)
                 ? send(signal.event)

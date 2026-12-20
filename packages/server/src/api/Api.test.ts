@@ -1971,6 +1971,39 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
     );
 
     it.effect(
+      "moves a stream past a backlog it overflowed on, so reconnecting does not reset again",
+      withSeed(
+        function* ({ send, cookie, project, first, second }) {
+          // A tab left open: its `me` cursor falls behind events it never sees, more than fit.
+          const snapshot = yield* send
+            .get(`/v1/projects/${project.id}/units`, cookie)
+            .pipe(bodyAs(Catalog.UnitList));
+          yield* TestCatalog.retire(first.id);
+          yield* TestCatalog.retire(second.id);
+
+          const behind = yield* send.get(`/v1/events?scope=me&after=${snapshot.cursor}`, cookie);
+          const frames = yield* rest(behind);
+          const last = frames.at(-1) ?? "";
+          assert.strictEqual(typeOf(last), "reset");
+          assert.include(last, "overflow");
+          const resume = idOf(last);
+          assert.isDefined(resume);
+
+          // What the browser sends back on its own: the stream now stays open, live.
+          const opened = yield* send("/v1/events?scope=me", {
+            cookie,
+            headers: { "last-event-id": resume ?? "" },
+          });
+          const stream = yield* watch(opened);
+          assert.strictEqual(yield* stream.next, ": open");
+          yield* TestClock.adjust("15 seconds");
+          assert.strictEqual(yield* stream.next, ": ping");
+        },
+        { ring: { subscriberBuffer: 2 } },
+      ),
+    );
+
+    it.effect(
       "accepts an invite to a power-only role and notifies token me streams of owner org grants",
       withApi(function* ({ send }, { org }) {
         const adminCookie = yield* signIn(send);

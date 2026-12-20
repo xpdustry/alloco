@@ -151,8 +151,8 @@ describe("events/EventBus", () => {
       const then = yield* drainAll([otherBoot, malformed]);
 
       assert.deepStrictEqual(first, [
-        [{ _tag: "reset", reason: "boot_epoch_mismatch" }],
-        [{ _tag: "reset", reason: "malformed_cursor" }],
+        [{ _tag: "reset", reason: "boot_epoch_mismatch", resumeSeq: 3 }],
+        [{ _tag: "reset", reason: "malformed_cursor", resumeSeq: 3 }],
       ]);
       assert.deepStrictEqual(then, [[4], [4]]);
     }).pipe(bus()),
@@ -172,7 +172,10 @@ describe("events/EventBus", () => {
       const received = yield* drainAll([evicted, oldestHeld]);
 
       assert.deepStrictEqual(whole, [1, 2, 3]);
-      assert.deepStrictEqual(received, [[{ _tag: "reset", reason: "evicted" }], [3, 4, 5]]);
+      assert.deepStrictEqual(received, [
+        [{ _tag: "reset", reason: "evicted", resumeSeq: 5 }],
+        [3, 4, 5],
+      ]);
     }).pipe(bus({ maxEvents: 3 })),
   );
 
@@ -200,8 +203,11 @@ describe("events/EventBus", () => {
       const later = yield* drainAll([afterAll, atHead]);
 
       assert.deepStrictEqual(justBefore, [1, 2, 3, 4]);
-      assert.deepStrictEqual(atOneDay, [[{ _tag: "reset", reason: "evicted" }], [3, 4]]);
-      assert.deepStrictEqual(later, [[{ _tag: "reset", reason: "evicted" }], []]);
+      assert.deepStrictEqual(atOneDay, [
+        [{ _tag: "reset", reason: "evicted", resumeSeq: 4 }],
+        [3, 4],
+      ]);
+      assert.deepStrictEqual(later, [[{ _tag: "reset", reason: "evicted", resumeSeq: 4 }], []]);
     }).pipe(bus()),
   );
 
@@ -224,11 +230,18 @@ describe("events/EventBus", () => {
         after: Events.formatCursor(events.bootEpoch, 0),
       });
       const replayed = yield* drain(longReplay);
+      // Resuming where the overflow points replays nothing twice: it goes live from the head.
+      const resumed = yield* events.subscribe({
+        lastEventId: Events.formatCursor(events.bootEpoch, 7),
+      });
+      yield* events.publish(range(8, 8));
+      const afterResume = yield* drain(resumed);
 
       assert.deepStrictEqual([readFirst, readNext, readLast], [[1, 2], [3, 4, 5, 6], [7]]);
-      assert.deepStrictEqual(backlog, [1, 2, 3, 4, { _tag: "overflow" }]);
+      assert.deepStrictEqual(backlog, [1, 2, 3, 4, { _tag: "overflow", resumeSeq: 5 }]);
       assert.strictEqual(ended._tag, "Done");
-      assert.deepStrictEqual(replayed, [1, 2, 3, 4, { _tag: "overflow" }]);
+      assert.deepStrictEqual(replayed, [1, 2, 3, 4, { _tag: "overflow", resumeSeq: 7 }]);
+      assert.deepStrictEqual(afterResume, [8]);
     }).pipe(bus({ subscriberBuffer: 4 })),
   );
 

@@ -10,7 +10,11 @@ import type * as Scope from "effect/Scope";
 
 export type MetricsEvent = typeof Events.UnitMetricsEvent.Type;
 
-/** Subscriber signal. `overflow` terminates the subscription; the client must resync from a fresh snapshot. */
+/**
+ * Subscriber signal. `overflow` terminates the subscription; the client must resync from a fresh
+ * snapshot. Both a reset and an overflow carry the ring's head as `resumeSeq`: a client resuming
+ * there after resyncing replays nothing it already refetched, rather than the same backlog again.
+ */
 export type Signal =
   | {
       readonly _tag: "event";
@@ -19,8 +23,12 @@ export type Signal =
       readonly commit: number;
     }
   | { readonly _tag: "metrics"; readonly event: MetricsEvent }
-  | { readonly _tag: "reset"; readonly reason: Exclude<Events.ResetReason, "overflow"> }
-  | { readonly _tag: "overflow" };
+  | {
+      readonly _tag: "reset";
+      readonly reason: Exclude<Events.ResetReason, "overflow">;
+      readonly resumeSeq: number;
+    }
+  | { readonly _tag: "overflow"; readonly resumeSeq: number };
 
 export interface Options {
   readonly maxEvents?: number | undefined;
@@ -66,7 +74,7 @@ interface Subscriber {
 type Start =
   | { readonly _tag: "live" }
   | { readonly _tag: "replay"; readonly afterSeq: number }
-  | Extract<Signal, { readonly _tag: "reset" }>;
+  | { readonly _tag: "reset"; readonly reason: Exclude<Events.ResetReason, "overflow"> };
 
 const startOf = (
   request: { readonly lastEventId?: string | undefined; readonly after?: string | undefined },
@@ -110,10 +118,12 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
     ring.splice(0, dropped);
   };
 
+  const head = () => ring.at(-1)?.eventSeq ?? evictedThrough;
+
   const overflow = (subscriber: Subscriber) => {
     subscriber.open = false;
     subscribers.delete(subscriber);
-    Queue.offerUnsafe(subscriber.queue, { _tag: "overflow" });
+    Queue.offerUnsafe(subscriber.queue, { _tag: "overflow", resumeSeq: head() });
     Queue.endUnsafe(subscriber.queue);
   };
 
@@ -170,14 +180,13 @@ const make = Effect.fn("EventBus.make")(function* (options: Options = {}) {
       Effect.sync(() => {
         evict(now);
         const start = startOf(request, bootEpoch, evictedThrough);
-        const head = ring.at(-1)?.eventSeq ?? evictedThrough;
         const subscriber: Subscriber = {
           queue,
-          afterSeq: start._tag === "replay" ? start.afterSeq : head,
+          afterSeq: start._tag === "replay" ? start.afterSeq : head(),
           open: true,
         };
         if (start._tag === "reset") {
-          Queue.offerUnsafe(queue, start);
+          Queue.offerUnsafe(queue, { ...start, resumeSeq: subscriber.afterSeq });
         }
         for (const entry of start._tag === "replay" ? ring : []) {
           deliver(subscriber, entry);
