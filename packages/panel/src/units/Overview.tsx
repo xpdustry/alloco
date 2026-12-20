@@ -65,6 +65,7 @@ import { formatPair } from "./telemetry.ts";
 import { isActive, isRunning, unexpectedStop } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
+type Sample = Schemas["MetricSample"];
 
 function PowerButton({
   unit,
@@ -325,15 +326,15 @@ function Transfer({
   label,
   lines,
   values,
-  disk,
+  note,
 }: {
   readonly label: string;
   readonly lines: ReadonlyArray<Line>;
   readonly values: ReadonlyArray<number | null>;
-  readonly disk?: string | undefined;
+  readonly note?: string | undefined;
 }) {
   const total = sumOf(values);
-  if (total === null && disk === undefined) return <span className="flex h-6 items-center">–</span>;
+  if (total === null && note === undefined) return <span className="flex h-6 items-center">–</span>;
   return (
     <Popover>
       <PopoverTrigger
@@ -367,13 +368,27 @@ function Transfer({
             );
           })}
         </dl>
-        {disk === undefined ? null : (
-          <p className="border-t pt-2 text-xs text-muted-foreground">{disk}</p>
+        {note === undefined ? null : (
+          <p className="border-t pt-2 text-xs text-muted-foreground">{note}</p>
         )}
       </PopoverContent>
     </Popover>
   );
 }
+
+/**
+ * What the current run has sent and received. A server on the host's network reports no counters,
+ * so nothing at all reads as unknown rather than as a silent server.
+ */
+const sentOf = (sample: Sample | undefined) => {
+  const rx = sample?.rxBytesTotal ?? 0;
+  const tx = sample?.txBytesTotal ?? 0;
+  if (rx + tx === 0) return { detail: "in + out", note: undefined };
+  return {
+    detail: `${Bytes.format(rx + tx)} total`,
+    note: `Since start: ${Bytes.format(rx)} in, ${Bytes.format(tx)} out`,
+  };
+};
 
 /** On a phone, tall enough for a finger. */
 const CHART = "h-11 md:h-8 md:@xl:h-10";
@@ -607,6 +622,7 @@ function Cards({
   const ioMax = useCeiling(range, plot, points.read, points.write);
   const throughput = [live?.rx ?? null, live?.tx ?? null];
   const transfer = [live?.read ?? null, live?.write ?? null];
+  const sent = sentOf(current?.sample);
   const { space, tone, detail } = diskDetails(reading, disk);
   const { plotted } = plot;
   const message = notice === null ? null : <NoticeText notice={notice} words={plot.words} />;
@@ -670,11 +686,11 @@ function Cards({
         </StatCard>
         <StatCard
           label="Network"
-          detail="in + out"
+          detail={sent.detail}
           flat={flat}
           chart={<Chart plot={plot} max={netMax} label="Network I/O" lines={network} />}
         >
-          <Transfer label="Network" lines={network} values={throughput} />
+          <Transfer label="Network" lines={network} values={throughput} note={sent.note} />
         </StatCard>
         <StatCard
           label="Disk I/O"
@@ -683,7 +699,7 @@ function Cards({
           flat={flat}
           chart={<Chart plot={plot} max={ioMax} label="Disk I/O" lines={io} />}
         >
-          <Transfer label="Disk" lines={io} values={transfer} disk={detail} />
+          <Transfer label="Disk" lines={io} values={transfer} note={detail} />
         </StatCard>
       </div>
       {message === null ? null : (
@@ -918,22 +934,16 @@ export function Overview({
     <>
       {alerts}
       <Usage unit={unit} range={range} />
-      <div className={cn("grid items-start gap-3", preview && "@4xl:grid-cols-3")}>
-        {preview ? (
-          <div className="min-w-0 @4xl:col-span-2">
-            <ConsolePreview key={unit.id} org={org} unit={unit} />
-          </div>
-        ) : null}
-        <div
-          className={cn(
-            "grid min-w-0 gap-3",
-            unit.config?.process != null && "@2xl:grid-cols-2",
-            preview && "@4xl:grid-cols-1",
-          )}
-        >
-          <Activity org={org} unit={unit} limit={preview ? 3 : 5} />
-          <ImageCard org={org} unit={unit} />
-        </div>
+      {/* The console takes the whole width, where long lines fit; the cards sit beneath it. */}
+      {preview ? <ConsolePreview key={unit.id} org={org} unit={unit} /> : null}
+      <div
+        className={cn(
+          "grid min-w-0 items-start gap-3",
+          unit.config?.process != null && "@2xl:grid-cols-2",
+        )}
+      >
+        <Activity org={org} unit={unit} limit={preview ? 3 : 5} />
+        <ImageCard org={org} unit={unit} />
       </div>
     </>
   );
