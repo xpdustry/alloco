@@ -13,6 +13,9 @@ import * as KeyFile from "./KeyFile.ts";
 import * as StoreSchema from "./Schema.ts";
 
 export const DATABASE = "alloco.db";
+/** Names the database in traces. Without it Tempo files every SQLite span under one shared
+    "sqlite" node, merging alloco's database with other apps'. */
+export const SPAN_ATTRIBUTES = { "db.namespace": DATABASE };
 export const KEY_FILE = "master.key";
 export const STAGED = "restore.alloco.db";
 export const ASIDE = ".restoring";
@@ -52,9 +55,12 @@ const decodeInstallation = Schema.decodeUnknownEffect(
 );
 
 const open = (filename: string) =>
-  SqliteClient.make({ filename, readonly: true, busyTimeout: BUSY_TIMEOUT_MILLIS }).pipe(
-    Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make),
-  );
+  SqliteClient.make({
+    filename,
+    readonly: true,
+    busyTimeout: BUSY_TIMEOUT_MILLIS,
+    spanAttributes: SPAN_ATTRIBUTES,
+  }).pipe(Effect.provideServiceEffect(Reactivity.Reactivity, Reactivity.make));
 
 const columnOf = (sql: SqliteClient.SqliteClient, statement: string) =>
   sql
