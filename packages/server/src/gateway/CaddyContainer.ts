@@ -50,6 +50,7 @@ interface Observation {
 interface Instance {
   readonly id: ContainerId;
   readonly key: string;
+  readonly cpuLimitCores: number | null;
 }
 
 interface Shape {
@@ -268,9 +269,15 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
    */
   const instance = yield* Ref.make<Instance | null>(null);
   const forgetGateway = Ref.set(instance, null).pipe(Effect.andThen(caddySync.forget));
-  const noteInstance = (id: ContainerId, startedAt: string | null) => {
+  const noteInstance = (inspected: ContainerInspect) => {
+    const {
+      id,
+      state: { startedAt },
+      hostConfig: { cpuPeriod, cpuQuota },
+    } = inspected;
+    const cpuLimitCores = cpuPeriod > 0 && cpuQuota > 0 ? cpuQuota / cpuPeriod : null;
     const seen = `${id}@${startedAt ?? ""}`;
-    return Ref.getAndSet(instance, { id, key: seen }).pipe(
+    return Ref.getAndSet(instance, { id, key: seen, cpuLimitCores }).pipe(
       Effect.flatMap((before) => (before?.key !== seen ? caddySync.forget : Effect.void)),
       Effect.as(seen),
     );
@@ -279,7 +286,7 @@ const make = Effect.fn("CaddyContainer.make")(function* (options: Options) {
   const inspectDetail = Effect.fn("CaddyContainer.inspectDetail")(function* (id: ContainerId) {
     const inspected = yield* engine.inspectContainer(id);
     const state = inspectedStateOf(inspected.state);
-    const seen = state === "running" ? yield* noteInstance(id, inspected.state.startedAt) : null;
+    const seen = state === "running" ? yield* noteInstance(inspected) : null;
     const container: System.GatewayContainer = {
       state,
       image: inspected.image,

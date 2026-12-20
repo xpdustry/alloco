@@ -2043,7 +2043,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       const metrics = yield* MetricsLoop;
       const tick = metrics.tickOnce.pipe(
         Effect.andThen(Metric.snapshot),
-        Effect.map(Arr.filter((m) => m.id.startsWith("alloco_component_"))),
+        Effect.map(Arr.filter((m) => m.id.startsWith("alloco_server_"))),
         Effect.provideService(Metric.MetricRegistry, registry),
       );
       yield* sample(5_000_000);
@@ -2056,8 +2056,13 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle", (it) => {
       );
       yield* sample(5_250_000);
       const points = yield* tick;
-      const cpu = points.find((m) => m.id === "alloco_component_cpu_seconds_total");
-      assert.deepStrictEqual(cpu?.attributes, { component: "alloco" });
+      const cpu = points.find((m) => m.id === "alloco_server_cpu_seconds_total");
+      assert.deepStrictEqual(cpu?.attributes, {
+        organisation: "@system",
+        project: "alloco",
+        server: "alloco",
+      });
+      assert.isFalse(points.some((m) => m.id.includes("network") || m.id.includes("cpu_limit")));
       assert.strictEqual(cpu?.type === "Counter" && cpu.state.count, 0.25);
       yield* probe.runSystem;
       assert.deepStrictEqual(yield* tick, []);

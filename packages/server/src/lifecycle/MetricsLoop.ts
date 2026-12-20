@@ -138,7 +138,8 @@ const readNamed = SqlClient.SqlClient.use((sql) =>
             row.id,
             {
               server: {
-                organisation: row.organisation_name,
+                // Reserve @system in telemetry only. Escape real @system, @@system, etc.
+                organisation: row.organisation_name.replace(/^@+system$/u, "@$&"),
                 project: row.project_name,
                 server: row.name,
               },
@@ -534,15 +535,18 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
    * Both containers use host networking, so Docker's interface counters cannot be attributed
    * to either one. Their cgroups give us CPU, memory and disk without another Docker call.
    */
-  const components = new Map<
-    Metrics.Component,
-    { readonly key: string; readonly usage: CgroupMetrics }
-  >();
+  type Component = "alloco" | "gateway";
+  const components = new Map<Component, { readonly key: string; readonly usage: CgroupMetrics }>();
   const sampleComponent = Effect.fnUntraced(function* (
-    component: Metrics.Component,
+    component: Component,
     driver: string,
-    instance: { readonly id: string; readonly key: string } | null,
+    instance: {
+      readonly id: string;
+      readonly key: string;
+      readonly cpuLimitCores: number | null;
+    } | null,
   ) {
+    const server = { organisation: "@system", project: "alloco", server: component };
     const read =
       instance === null
         ? Option.none()
@@ -550,7 +554,7 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
             host.readCgroupMetrics(ContainerSpec.cgroupPathOf(cgroupRoot, driver, instance.id)),
           );
     if (instance === null || Option.isNone(read)) {
-      if (components.delete(component)) yield* Metrics.componentSampled(component, null);
+      if (components.delete(component)) yield* Metrics.serverGone(server);
       return;
     }
     const usage = read.value;
@@ -558,7 +562,11 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     // Docker can restart the gateway under the same container ID, with fresh counters.
     const before = last?.key === instance.key ? last.usage : undefined;
     components.set(component, { key: instance.key, usage });
-    yield* Metrics.componentSampled(component, {
+    yield* Metrics.serverSampled(server, {
+      cpuLimitCores: instance.cpuLimitCores,
+      memoryLimitBytes: typeof usage.memory.max === "number" ? usage.memory.max : null,
+      receivedBytes: null,
+      transmittedBytes: null,
       cpuSeconds:
         usage.cpu === null ? null : grown(usage.cpu.usageUsec, before?.cpu?.usageUsec) / 1e6,
       memoryBytes: usage.memory.current,
@@ -575,7 +583,11 @@ const make = Effect.fn("MetricsLoop.make")(function* (options: Options = {}) {
     const { cgroupDriver: driver = null, nodeContainerId: id } =
       Option.getOrUndefined(capabilities) ?? {};
     if (driver !== null) {
-      yield* sampleComponent("alloco", driver, id === undefined ? null : { id, key: id });
+      yield* sampleComponent(
+        "alloco",
+        driver,
+        id === undefined ? null : { id, key: id, cpuLimitCores: null },
+      );
       if (Option.isSome(gateway)) {
         const instance = yield* gateway.value.instance;
         yield* sampleComponent("gateway", driver, instance);

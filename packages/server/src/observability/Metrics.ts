@@ -111,29 +111,31 @@ const SERVER_METRICS: ReadonlyArray<Metric.Metric<number, unknown>> = [
   serverWritten,
 ];
 
-/** The names a server's series go by, as people know it: the same as its logs'. */
+/** Server identity in OTLP. The virtual alloco project uses the reserved @system organisation. */
 export interface Server {
   readonly organisation: string;
   readonly project: string;
   readonly server: string;
 }
 
-/** What a server used since its previous sample, and where it stands now. */
+/** What a server used since its previous sample, and where it stands now. Null drops unavailable readings. */
 export interface ServerSample {
-  readonly cpuSeconds: number;
-  readonly cpuLimitCores: number;
-  readonly memoryBytes: number;
-  readonly memoryLimitBytes: number;
-  readonly receivedBytes: number;
-  readonly transmittedBytes: number;
-  readonly readBytes: number;
-  readonly writtenBytes: number;
+  readonly cpuSeconds: number | null;
+  readonly cpuLimitCores: number | null;
+  readonly memoryBytes: number | null;
+  readonly memoryLimitBytes: number | null;
+  readonly receivedBytes: number | null;
+  readonly transmittedBytes: number | null;
+  readonly readBytes: number | null;
+  readonly writtenBytes: number | null;
 }
 
 export const serverSampled = (server: Server, sample: ServerSample) => {
   const attributes = { ...server };
-  const at = <S>(metric: Metric.Metric<number, S>, value: number) =>
-    Metric.update(Metric.withAttributes(metric, attributes), value);
+  const at = <S>(metric: Metric.Metric<number, S>, value: number | null) => {
+    const series = Metric.withAttributes(metric, attributes);
+    return value === null ? Metric.remove(series) : Metric.update(series, value);
+  };
   return Effect.all(
     [
       at(serverCpu, sample.cpuSeconds),
@@ -155,54 +157,6 @@ export const serverGone = (server: Server) => {
   return Effect.forEach(
     SERVER_METRICS,
     (metric) => Metric.remove(Metric.withAttributes(metric, attributes)),
-    { concurrency: 1, discard: true },
-  );
-};
-
-export type Component = "alloco" | "gateway";
-
-const componentCpu = Metric.counter("alloco_component_cpu_seconds_total", {
-  description: "CPU time used by the node or its gateway.",
-  incremental: true,
-});
-
-const componentMemory = Metric.gauge("alloco_component_memory_bytes", {
-  description: "Memory used by the node or its gateway, including page cache.",
-});
-
-const componentRead = Metric.counter("alloco_component_disk_read_bytes_total", {
-  description: "Bytes the node or its gateway read from disk.",
-  incremental: true,
-});
-
-const componentWritten = Metric.counter("alloco_component_disk_written_bytes_total", {
-  description: "Bytes the node or its gateway wrote to disk.",
-  incremental: true,
-});
-
-/** Drop unavailable readings, including all four when the container disappears. */
-export const componentSampled = (
-  component: Component,
-  sample: {
-    readonly cpuSeconds: number | null;
-    readonly memoryBytes: number | null;
-    readonly readBytes: number | null;
-    readonly writtenBytes: number | null;
-  } | null,
-) => {
-  const at = <S>(metric: Metric.Metric<number, S>, value: number | null | undefined) => {
-    const series = Metric.withAttributes(metric, { component });
-    return value === null || value === undefined
-      ? Metric.remove(series)
-      : Metric.update(series, value);
-  };
-  return Effect.all(
-    [
-      at(componentCpu, sample?.cpuSeconds),
-      at(componentMemory, sample?.memoryBytes),
-      at(componentRead, sample?.readBytes),
-      at(componentWritten, sample?.writtenBytes),
-    ],
     { concurrency: 1, discard: true },
   );
 };
