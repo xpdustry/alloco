@@ -12,6 +12,7 @@ import { Button } from "../ui/shadcn/button.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
 import { ViewPicker, useViewPreference } from "../ui/ViewPicker.tsx";
+import { useShownAddresses } from "../units/Addresses.tsx";
 import { ServerCard } from "../units/ServerCard.tsx";
 import { ServerTable } from "../units/ServerTable.tsx";
 import { pulseOf, sortedBy, type SortKey } from "../units/telemetry.ts";
@@ -25,6 +26,23 @@ interface Order {
   readonly key: SortKey;
   readonly rank: ReadonlyMap<string, number>;
 }
+
+/** Addresses settle as rows load and access changes, and rarely move after: rank them live. */
+const liveOrder = (
+  order: Order | null,
+  units: ReadonlyArray<Schemas["Unit"]>,
+  addresses: ReadonlyMap<string, string>,
+): Order | null =>
+  order?.key !== "address"
+    ? order
+    : {
+        key: order.key,
+        rank: new Map(
+          sortedBy(units, new Map(), "address", (unit) => addresses.get(unit.id)).map(
+            (unit, index) => [unit.id, index],
+          ),
+        ),
+      };
 
 const visibleUnits = (
   units: ReadonlyArray<Schemas["Unit"]>,
@@ -63,6 +81,7 @@ export function Fleet({
   const [layout, select] = useViewPreference(`alloco_server_view_${project}`, fallback, alternate);
   const viewPicker = useDisplayed();
   const histories = useSampleHistories();
+  const addresses = useShownAddresses(units);
   // Keep the chosen order stable while readings update.
   const [order, setOrder] = useState<Order | null>(null);
   const sort = order?.key ?? null;
@@ -86,7 +105,7 @@ export function Fleet({
   };
   const needle = query.trim().toLowerCase();
   const attention = units.filter(ATTENTION.matches).length;
-  const shown = visibleUnits(units, needle, state, order);
+  const shown = visibleUnits(units, needle, state, liveOrder(order, units, addresses));
   const openFirst = () => {
     const [unit] = shown;
     if (needle !== "" && unit !== undefined) navigate(paths.server(org, unit.id));

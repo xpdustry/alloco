@@ -1,5 +1,5 @@
 import "./serverTable.css";
-import { ArrowDown, ArrowDownUp, SquareTerminal } from "lucide-react";
+import { ArrowDown, ArrowDownUp, ArrowUp, SquareTerminal } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistory } from "../api/events.ts";
@@ -12,7 +12,7 @@ import { cardOf } from "./card.ts";
 import { RestartBadge } from "./RestartNeeded.tsx";
 import { RunsWhat } from "./RunsWhat.tsx";
 import { Meter, NetworkRate, ServerAddress, ServerNote, ServerStatus } from "./ServerCard.tsx";
-import { liveOf, type SortKey } from "./telemetry.ts";
+import { ascending, liveOf, type SortKey } from "./telemetry.ts";
 import { KindTile } from "./UnitState.tsx";
 
 type Unit = Schemas["Unit"];
@@ -117,6 +117,53 @@ function ServerRow({
   );
 }
 
+function SortHeader({
+  id,
+  sort,
+  onSort,
+  className,
+  narrowLabel = false,
+  children,
+}: {
+  readonly id: SortKey;
+  readonly sort: SortKey | null;
+  readonly onSort: (next: SortKey | null) => void;
+  readonly className: string;
+  /** Narrow tables fold this column under another and show only its name to screen readers. */
+  readonly narrowLabel?: boolean;
+  readonly children: string;
+}) {
+  const active = sort === id;
+  const Arrow = !active ? ArrowDownUp : ascending(id) ? ArrowUp : ArrowDown;
+  return (
+    <th
+      scope="col"
+      className={className}
+      aria-sort={active ? (ascending(id) ? "ascending" : "descending") : undefined}
+    >
+      {narrowLabel ? <span className="@4xl:hidden">{children}</span> : null}
+      <button
+        type="button"
+        className={cn(
+          "group inline-flex h-9 cursor-pointer items-center gap-1 rounded-md focus-ring transition-colors hover:text-foreground",
+          active && "text-foreground",
+          narrowLabel && "@max-4xl:hidden",
+        )}
+        onClick={() => onSort(active ? null : id)}
+      >
+        {children}
+        <Arrow
+          aria-hidden
+          className={cn(
+            "size-3 shrink-0",
+            active ? "text-brand" : "opacity-60 group-hover:opacity-100",
+          )}
+        />
+      </button>
+    </th>
+  );
+}
+
 const METRICS = [
   { id: "cpu", label: "CPU", width: "@4xl:w-28 @5xl:w-32" },
   { id: "memory", label: "Memory", width: "@4xl:w-36 @5xl:w-40" },
@@ -146,45 +193,31 @@ export function ServerTable({
       >
         <thead className="border-b border-border/70 bg-muted/20 text-muted-foreground">
           <tr className="*:font-medium @4xl:*:px-2.5 @4xl:*:first:pl-4 @4xl:*:last:pr-4">
-            <th scope="col" className="@4xl:h-9">
+            <SortHeader id="name" sort={sort} onSort={onSort} className="@4xl:h-9">
               Server
-            </th>
-            <th scope="col" className="@4xl:h-9 @4xl:w-40 @6xl:w-42">
+            </SortHeader>
+            <SortHeader
+              id="uptime"
+              sort={sort}
+              onSort={onSort}
+              className="@4xl:h-9 @4xl:w-40 @6xl:w-42"
+            >
               Status
-            </th>
-            <th scope="col" className="h-9 @max-4xl:sr-only @4xl:w-44 @5xl:w-56 @6xl:w-64">
+            </SortHeader>
+            <SortHeader
+              id="address"
+              sort={sort}
+              onSort={onSort}
+              narrowLabel
+              className="h-9 @max-4xl:sr-only @4xl:w-44 @5xl:w-56 @6xl:w-64"
+            >
               Address
-            </th>
-            {METRICS.map(({ id, label, width }) => {
-              const active = sort === id;
-              const Arrow = active ? ArrowDown : ArrowDownUp;
-              return (
-                <th
-                  scope="col"
-                  key={id}
-                  className={cn("h-9", width)}
-                  aria-sort={active ? "descending" : undefined}
-                >
-                  <button
-                    type="button"
-                    className={cn(
-                      "group inline-flex h-9 cursor-pointer items-center gap-1 rounded-md focus-ring transition-colors hover:text-foreground",
-                      active && "text-foreground",
-                    )}
-                    onClick={() => onSort(active ? null : id)}
-                  >
-                    {label}
-                    <Arrow
-                      aria-hidden
-                      className={cn(
-                        "size-3 shrink-0",
-                        active ? "text-brand" : "opacity-60 group-hover:opacity-100",
-                      )}
-                    />
-                  </button>
-                </th>
-              );
-            })}
+            </SortHeader>
+            {METRICS.map(({ id, label, width }) => (
+              <SortHeader key={id} id={id} sort={sort} onSort={onSort} className={cn("h-9", width)}>
+                {label}
+              </SortHeader>
+            ))}
             {showConsole ? (
               <th scope="col" className="h-9 @4xl:w-12 @4xl:pr-3 @4xl:pl-1.5">
                 <span className="sr-only">Console</span>

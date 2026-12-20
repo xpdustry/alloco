@@ -1,11 +1,12 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Globe, Lock } from "lucide-react";
 
+import { useCapabilities } from "../api/capabilities.ts";
 import { portsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { domainsQuery } from "../api/network.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
-import { answered, failureOf, remoteOf } from "../api/remote.ts";
+import { answered, dataOf, failureOf, remoteOf } from "../api/remote.ts";
 import { cn } from "../ui/cn.ts";
 import { useCopy } from "../ui/CopyButton.tsx";
 import { Tooltip as Root, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
@@ -57,6 +58,48 @@ export const useAddressRead = (unit: Schemas["Unit"], enabled: boolean) => {
     loading: enabled && reads.some((read) => read.state === "loading"),
     failure: enabled ? failureOf(reads) : null,
   };
+};
+
+/**
+ * The address each server's row shows, read the way its row reads it: only with `network.read`,
+ * and none while the row still loads or failed, so a sort never ranks what the table hides.
+ */
+export const useShownAddresses = (
+  units: ReadonlyArray<Schemas["Unit"]>,
+): ReadonlyMap<string, string> => {
+  const network = useCapabilities(
+    units.map((unit) => ({ action: "network.read", targets: { scope: `unit:${unit.id}` } })),
+  );
+  const allowed = (index: number) => network[index]?.allowed === true;
+  const ports = useQueries({
+    queries: units.map((unit, index) => ({ ...portsQuery(unit.id), enabled: allowed(index) })),
+  });
+  const domains = useQueries({
+    queries: units.map((unit, index) => ({ ...domainsQuery(unit.id), enabled: allowed(index) })),
+  });
+  const node = remoteOf(useQuery(nodeIdentityQuery), (data) => data.node.addresses);
+  const shown = new Map<string, string>();
+  units.forEach((unit, index) => {
+    const gate = network[index];
+    const portsRead = ports[index];
+    const domainsRead = domains[index];
+    if (gate === undefined || portsRead === undefined || domainsRead === undefined) return;
+    if (gate.state === "checking" || gate.state === "failed") return;
+    const portsData = dataOf(remoteOf(portsRead, (data) => data.ports));
+    const domainsData = dataOf(remoteOf(domainsRead, (data) => data.domains));
+    if (gate.allowed && (portsData === undefined || domainsData === undefined)) return;
+    // Disabled queries may still hold data from a previous access grant.
+    const text = primaryAddress(
+      addressesOf(
+        unit,
+        gate.allowed ? (portsData ?? []) : [],
+        gate.allowed ? (domainsData ?? []) : [],
+        dataOf(node) ?? [],
+      ),
+    )?.text;
+    if (text !== undefined) shown.set(unit.id, text);
+  });
+  return shown;
 };
 
 /** One line per text: a TCP+UDP pair behind one address reads once, as `tcp+udp`. */

@@ -11,7 +11,7 @@ import { isActive } from "./UnitState.tsx";
 export { formatUptime };
 
 type Sample = Schemas["MetricSample"];
-type Unit = Pick<Schemas["Unit"], "id" | "observedState" | "limits" | "runtime">;
+type Unit = Pick<Schemas["Unit"], "id" | "name" | "observedState" | "setup" | "limits" | "runtime">;
 
 export interface Rate {
   readonly rxBytesPerSec: number;
@@ -124,31 +124,62 @@ export const pulseOf = (
   };
 };
 
-export type SortKey = "cpu" | "memory" | "network";
+export type SortKey = "name" | "uptime" | "address" | "cpu" | "memory" | "network";
 
-const metricOf = (key: SortKey, live: Live): number | null => {
+/** Columns read A to Z; the rest rank the most first. */
+export const ascending = (key: SortKey) => key === "name" || key === "address";
+
+const metricOf = (key: "cpu" | "memory" | "network", live: Live): number | null => {
   if (key === "cpu") return live.cpu ?? null;
   if (key === "memory") return live.memory ?? null;
   return live.rate === null ? null : totalRate(live.rate);
 };
 
-/** Active servers first, then the busiest by `key`; servers without a reading keep their order last. */
+/** Numeric runs compare as numbers: `server-2` before `server-10`, and an IP octet by octet, then its port. */
+const natural = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+/** When a running server came up, as its status badge counts it; `null` for one that is not running. */
+const upSince = (unit: Unit) =>
+  unit.setup === null && unit.observedState === "running" && unit.runtime.startedAt !== null
+    ? Date.parse(unit.runtime.startedAt)
+    : null;
+
+/** Missing values sort last, in the order the servers came. */
+const byValue =
+  <T>(compare: (a: T, b: T) => number) =>
+  (a: T | null, b: T | null) =>
+    a === null || b === null ? Number(a === null) - Number(b === null) : compare(a, b);
+
+/**
+ * Name and address read A to Z; uptime puts the longest-running first. The metrics put active
+ * servers first, then the busiest; servers without a reading keep their order last.
+ */
 export const sortedBy = <U extends Unit>(
   units: ReadonlyArray<U>,
   histories: ReadonlyMap<string, ReadonlyArray<Sample>>,
   key: SortKey | null,
+  addressOf: (unit: U) => string | undefined = () => undefined,
 ): ReadonlyArray<U> => {
   if (key === null) return units;
-  const ranked = units.map((unit, index) => ({
-    unit,
-    index,
-    on: isActive(unit.observedState),
-    metric: metricOf(key, liveOf(unit, histories.get(unit.id))),
-  }));
-  return ranked
-    .toSorted(
-      (a, b) =>
-        Number(b.on) - Number(a.on) || (b.metric ?? -1) - (a.metric ?? -1) || a.index - b.index,
-    )
+  const compare = (a: U, b: U): number => {
+    switch (key) {
+      case "name":
+        return natural.compare(a.name, b.name);
+      case "address":
+        return byValue(natural.compare)(addressOf(a) ?? null, addressOf(b) ?? null);
+      case "uptime":
+        return byValue<number>((x, y) => x - y)(upSince(a), upSince(b));
+      case "cpu":
+      case "memory":
+      case "network": {
+        const metric = (unit: U) => metricOf(key, liveOf(unit, histories.get(unit.id)));
+        const on = (unit: U) => Number(isActive(unit.observedState));
+        return on(b) - on(a) || (metric(b) ?? -1) - (metric(a) ?? -1);
+      }
+    }
+  };
+  return units
+    .map((unit, index) => ({ unit, index }))
+    .toSorted((a, b) => compare(a.unit, b.unit) || a.index - b.index)
     .map((each) => each.unit);
 };
