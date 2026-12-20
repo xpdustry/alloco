@@ -14,7 +14,7 @@ import {
 } from "./telemetry.ts";
 
 type Sample = Schemas["MetricSample"];
-type Unit = Pick<Schemas["Unit"], "id" | "observedState" | "limits" | "runtime">;
+type Unit = Pick<Schemas["Unit"], "id" | "name" | "observedState" | "setup" | "limits" | "runtime">;
 
 const T0 = Date.parse("2026-12-10T12:00:00Z");
 
@@ -35,15 +35,18 @@ const unit = (
   id: string,
   observedState: Unit["observedState"] = "running",
   runId: string | null = "run_a",
+  startedAt: string | null = null,
 ): Unit => ({
   id,
+  name: id,
   observedState,
+  setup: null,
   limits: { cpuMillis: 2000, memoryMiB: 2048, pidsLimit: 512 },
   runtime: {
     cause: null,
     runId,
     observedAt: null,
-    startedAt: null,
+    startedAt,
     ready: false,
     readyAt: null,
     readinessProbe: null,
@@ -188,5 +191,36 @@ describe("sortedBy", () => {
     expect(names("cpu")).toEqual(["busy", "quiet", "unsampled", "off"]);
     expect(names("memory")).toEqual(["quiet", "busy", "unsampled", "off"]);
     expect(names("network")).toEqual(["busy", "quiet", "unsampled", "off"]);
+  });
+
+  it("reads names and addresses A to Z, numbers as numbers", () => {
+    const servers = [
+      unit("server-10"),
+      unit("Server-2"),
+      unit("hub"),
+      unit("off", "stopped", null),
+    ];
+    const address = new Map([
+      ["server-10", "5.196.91.230:50013"],
+      ["Server-2", "5.196.91.230:8000"],
+      ["hub", "10.0.0.2:6567"],
+    ]);
+    const by = (key: "name" | "address") =>
+      sortedBy(servers, new Map(), key, (each) => address.get(each.id)).map((each) => each.id);
+    expect(by("name")).toEqual(["hub", "off", "Server-2", "server-10"]);
+    expect(by("address")).toEqual(["Server-2", "server-10", "hub", "off"]);
+  });
+
+  it("puts the longest-running server first, and those not running last", () => {
+    const servers = [
+      unit("fresh", "running", "run_a", "2026-12-20T10:00:00Z"),
+      unit("off", "stopped", null, "2026-12-01T00:00:00Z"),
+      unit("veteran", "running", "run_a", "2026-11-20T10:00:00Z"),
+    ];
+    expect(sortedBy(servers, new Map(), "uptime").map((each) => each.id)).toEqual([
+      "veteran",
+      "fresh",
+      "off",
+    ]);
   });
 });

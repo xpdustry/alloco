@@ -4,12 +4,14 @@ import { act, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { portsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { keys } from "../api/keys.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { json, until as waitForRender } from "../test/dom.ts";
 import { feed, NOW, server } from "../test/fleet.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
+import { useShownAddresses } from "./Addresses.tsx";
 import { ServerTable } from "./ServerTable.tsx";
 import type { SortKey } from "./telemetry.ts";
 
@@ -439,6 +441,59 @@ describe("ServerTable", () => {
       { client: deniedClient, decide: () => "deny" },
     );
     expect(denied.host.textContent).not.toContain("secret.example.com");
+  });
+
+  it("ranks addresses only by what each row may show", async () => {
+    const units = [
+      server("unt_open", { name: "open", kind: "app" }),
+      server("unt_closed", { name: "closed", kind: "app" }),
+    ];
+    const client = createQueryClient({ retryDelay: 0 });
+    // Ports read under an earlier grant stay cached after network.read goes.
+    client.setQueryData(portsQuery("unt_closed").queryKey, {
+      cursor: "c0",
+      ports: [
+        {
+          id: "prt_old",
+          unitId: "unt_closed",
+          containerPort: 6567,
+          hostPort: 40000,
+          protocol: "tcp",
+          http: false,
+          createdAt: "2026-11-23T00:00:00Z",
+        },
+      ],
+    });
+    function Probe() {
+      const shown = useShownAddresses(units);
+      return <p data-testid="shown">{JSON.stringify([...shown])}</p>;
+    }
+    const { host } = await mount(<Probe />, {
+      client,
+      decide: (check) =>
+        check.action === "network.read" && check.targets.scope === "unit:unt_open"
+          ? "allow"
+          : "deny",
+      ports: {
+        unt_open: [
+          {
+            id: "prt_1",
+            unitId: "unt_open",
+            containerPort: 6567,
+            hostPort: 50013,
+            protocol: "tcp",
+            http: false,
+            createdAt: "2026-11-23T00:00:00Z",
+          },
+        ],
+      },
+    });
+    await until(() =>
+      expect(JSON.parse(host.textContent ?? "[]")).toEqual([
+        ["unt_open", "203.0.113.7:50013"],
+        ["unt_closed", "closed"],
+      ]),
+    );
   });
 
   it("preserves accessible column sorting and aria-sort state", async () => {
