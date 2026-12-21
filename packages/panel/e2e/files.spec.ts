@@ -504,3 +504,44 @@ test("keeps Hide explorer reachable with all three filters in a narrow split vie
   // The node outlives the test.
   await node.call("PUT", "/v1/me/pins", { pin: { unitId: node.paper, path: FILE }, pinned: false });
 });
+
+test("resizes the explorer by pointer and by key, remembers it, and leaves the file its room", async ({
+  page,
+  node,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto(`${node.paperPath}/files?path=${encodeURIComponent(FOLDER)}`);
+  await waitUntilSettled(page);
+  const edge = page.getByRole("separator", { name: "Resize explorer" });
+  const explorer = page.locator('[data-slot="explorer-inner"]');
+  const width = async () => (await boxOf(explorer)).width;
+  const initial = await width();
+  const { x, y, width: across, height } = await boxOf(edge);
+  const [grabX, grabY] = [x + across / 2, y + height * 0.8];
+  await page.mouse.move(grabX, grabY);
+  await page.mouse.down();
+  await page.mouse.move(grabX + 60, grabY);
+  await page.mouse.move(grabX + 120, grabY);
+  // At once: a transition would still be on its way.
+  expect(await width()).toBe(initial + 120);
+  await page.mouse.up();
+  await page.keyboard.press("ArrowLeft");
+  await expect(edge).toHaveAttribute("aria-valuenow", String(initial + 104));
+
+  await page.keyboard.press("End");
+  const widest = await width();
+  await page.reload();
+  await waitUntilSettled(page);
+  expect(await width()).toBe(widest);
+  await page.setViewportSize({ width: 1000, height: 900 });
+  await expect.poll(width).toBeLessThan(widest);
+  expect((await boxOf(page.getByRole("table"))).width).toBeGreaterThanOrEqual(350);
+  await expect(edge).toHaveAttribute("aria-valuenow", String(await width()));
+  // One above the other, there is no edge between them.
+  await page.setViewportSize({ width: 800, height: 900 });
+  await expect(edge).toBeHidden();
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await edge.dblclick();
+  await expect.poll(width).toBe(initial);
+});

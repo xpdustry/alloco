@@ -22,6 +22,7 @@ import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { useFlag } from "../ui/useFlag.ts";
+import { ExplorerSplit } from "./ExplorerSplit.tsx";
 import { FileBar } from "./FilePath.tsx";
 import { FileScreen } from "./fileScreen.ts";
 import { FolderViews } from "./FolderEntries.tsx";
@@ -324,8 +325,8 @@ const useLayout = (
     alone,
     // A phone's keys lie right on its keyboard.
     card: alone ? "border-b-0!" : undefined,
-    treeState: !treeShown && !alone ? "closed" : "open",
-    tree: paned && covered,
+    treeState: !treeShown && !alone ? ("closed" as const) : ("open" as const),
+    tree: paned ? covered : undefined,
     file: paned ? undefined : covered,
   };
 };
@@ -409,18 +410,11 @@ function Workspace({
           cardClass,
         )}
       >
-        <div className="flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden">
-          <div
-            data-state={treeState}
-            className={cn(
-              "files-explorer flex min-h-0 min-w-0 flex-col @max-xl/files:flex-1 @xl/files:flex-none @xl/files:flex-row @xl/files:justify-end",
-              tree,
-            )}
-          >
-            <div
-              data-slot="explorer-inner"
-              className="flex min-h-0 min-w-0 flex-col @max-xl/files:flex-1 @xl/files:flex-none @xl/files:border-r"
-            >
+        <ExplorerSplit
+          state={treeState}
+          className={tree}
+          tree={
+            <>
               <TreeHead
                 onReturn={() => nav.setPaned(true)}
                 needle={needle}
@@ -451,8 +445,9 @@ function Workspace({
                 onSelect={nav.pick}
                 onShowDotted={() => setDotted(true)}
               />
-            </div>
-          </div>
+            </>
+          }
+        >
           <div
             ref={nav.paneRef}
             // An open file edits down to the bottom edge.
@@ -471,7 +466,7 @@ function Workspace({
               </FileScreen>
             </FolderViews>
           </div>
-        </div>
+        </ExplorerSplit>
         <TransferStatus />
       </Pane>
     </Transfers>
