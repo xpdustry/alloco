@@ -100,4 +100,41 @@ describe("a live sparkline clock", () => {
     expect(h.step(still, 30)).toBe(still.end);
     expect(h.clock.transform(still, 0)).toBe("translate3d(-25.0000%,0,0)");
   });
+
+  it("plans a steady glide, stops at the newest sample, and stays seamless across catch-up", () => {
+    const h = harness();
+    let now = at(h.wall);
+    h.clock.sample(true, now.end);
+    h.step(now, 0);
+
+    const steady = h.clock.glide(now, 0);
+    expect(steady.durationMs).toBe(LAG);
+    expect(steady.catchUp).toBeNull();
+    expect(steady.toX).toBeCloseTo(-25, 4);
+
+    // Samples stall past the lag: the clock reaches the newest sample and stops gliding.
+    expect(h.step(now, 3500)).toBe(now.end);
+    expect(h.clock.glide(now, 3500).durationMs).toBe(0);
+
+    // A fresh sample arrives 1500 ms after the stall: glide catches up, then runs at 1x.
+    now = at(h.wall);
+    h.clock.sample(true, now.end);
+    h.step(now, 0);
+    const catchUp = h.clock.glide(now, 3500);
+    expect(catchUp.catchUp).not.toBeNull();
+    expect(catchUp.durationMs).toBeCloseTo(2000, 1);
+
+    // Mid-catch-up advance tracks the exact compositor edge (2.5x over 500 ms = 1250 ms).
+    expect(h.step(now, 500)).toBeCloseTo(now.end - 3500 + 1250, 1);
+  });
+
+  it("plans a y-axis rescale only while settling", () => {
+    const h = harness();
+    const first = at(h.wall);
+    const higher: Geometry = { ...first, max: 20 };
+    h.clock.rescale(first.max, 100);
+    const plan = h.clock.rescalePlan(higher, 100);
+    expect(plan).toEqual({ fromScaleY: 2, durationMs: 300 });
+    expect(h.clock.rescalePlan(higher, 400)).toBeNull();
+  });
 });
