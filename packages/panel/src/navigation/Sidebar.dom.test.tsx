@@ -233,6 +233,13 @@ describe("Sidebar", () => {
     await sidebar.unmount();
   });
 
+  it("links the node's roles for whoever only gives access to the node", async () => {
+    const sidebar = await mount(meWith(["members.read", "node.access"]));
+    const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/roles"]');
+    expect(node?.textContent?.trim()).toBe("Node");
+    await sidebar.unmount();
+  });
+
   it("offers the same project shortcuts as the touch menu and reflects pins", async () => {
     const project: Schemas["Project"] = {
       id: PROJECT,

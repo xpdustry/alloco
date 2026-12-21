@@ -82,13 +82,6 @@ export const placesOf = (
   }),
 ];
 
-/** `scope` and every place that holds it: what a grant must be on to reach it. */
-export const coveringOf = (places: ReadonlyArray<Place>, scope: string): ReadonlyArray<string> => [
-  ...(places.find((place) => place.scope === scope)?.within ??
-    (scope === NODE_SCOPE ? [] : [NODE_SCOPE])),
-  scope,
-];
-
 const KINDS: Readonly<Record<IdPrefixes.ScopeKind, string>> = {
   org: "organisation",
   project: "project",

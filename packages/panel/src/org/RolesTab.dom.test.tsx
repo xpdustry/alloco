@@ -105,7 +105,9 @@ const node = (decide: (check: Check) => Decision = () => ALLOW) => {
     if (path === "/v1/node/roles" && request.method === "GET") {
       return json({ cursor: "c1", roles: state.nodeRoles });
     }
-    if (path === "/v1/memberships") return json({ cursor: "c1", memberships: state.memberships });
+    if (path === "/v1/memberships") {
+      return json({ cursor: "c1", memberships: state.memberships, roles: [], places: [] });
+    }
     if (path === `/v1/orgs/${ORG}/projects`) {
       return json({
         cursor: "c1",
@@ -195,7 +197,7 @@ const listed = (name: string) => {
 /** A membership of `person` holding `role` on `scope`. */
 const membership = (person: string, role: string, scope: string): Schemas["Membership"] => ({
   id: `mem_${person}_${scope}`,
-  person: { id: `per_${person}`, username: person },
+  person: { id: `per_${person}`, username: person, disabled: false },
   roleId: role,
   scope,
   createdAt: "2026-12-01T00:00:00.000Z",
@@ -240,7 +242,11 @@ const TOTAL = Permissions.PERMISSION_IDS.filter(
 /** How many the node's own roles can give, beyond what any access brings. */
 const NODE_TOTAL = Permissions.PERMISSION_IDS.length - Permissions.FLOOR.length;
 
-const mount = async (decide?: (check: Check) => Decision, home: string = ORG) => {
+const mount = async (
+  decide?: (check: Check) => Decision,
+  home: string = ORG,
+  onNode: Schemas["Me"]["node"] = [],
+) => {
   const state = node(decide);
   const client = createQueryClient({ retryDelay: 0 });
   const host = document.body.appendChild(document.createElement("div"));
@@ -248,7 +254,7 @@ const mount = async (decide?: (check: Check) => Decision, home: string = ORG) =>
     rooted(host).render(
       <QueryClientProvider client={client}>
         <TooltipProvider>
-          <MeContext value={ME}>
+          <MeContext value={{ ...ME, node: onNode }}>
             <RolesTab home={home} />
           </MeContext>
         </TooltipProvider>
@@ -363,8 +369,14 @@ describe("RolesTab", () => {
     expect(counted()).toBe("Roles3 of 5");
     for (const name of ["Owner", "Host", "Operator"]) {
       expect(disclosure(name)?.getAttribute("aria-expanded")).toBe("true");
-      expect(listed(name)).toEqual(["# Power", "Start, stop and restart"]);
+      expect(listed(name).slice(0, 2)).toEqual(["# Power", "Start, stop and restart"]);
     }
+    // Restoring backups says it takes restarting servers: it is found by that too.
+    expect(listed("Host").slice(2)).toEqual([
+      "# Backups and volumes",
+      expect.stringContaining("takes “Start, stop and restart” on each."),
+    ]);
+    expect(listed("Operator")).toHaveLength(2);
     // Folded by hand while found, it stays folded until the filter changes.
     await tab.fold("Host");
     expect(disclosure("Host")?.getAttribute("aria-expanded")).toBe("false");
@@ -866,6 +878,22 @@ describe("RolesTab", () => {
     expect(row(restore)?.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("undoes on untick all that running commands brought", async () => {
+    const tab = await mount();
+    await tab.startNew();
+    const exec = "Run commands in the container";
+    const three = ["Send console commands", "Edit files", "Edit settings and secrets"];
+    const ticks = () => three.map((label) => row(label)?.getAttribute("aria-checked"));
+    await tab.tick(exec);
+    expect(row(exec)?.textContent).toContain(
+      "Also gives “View files and backups”, “Edit files, create and download backups”, “View settings and builds” and “Edit settings and secrets”.",
+    );
+    expect(ticks()).toEqual(["true", "true", "true"]);
+    await tab.tick(exec);
+    expect(ticks()).toEqual(["false", "false", "false"]);
+    expect(tally()).toBe(`0 of ${TOTAL} permissions`);
+  });
+
   it("keeps on untick what the role held when it opened, though the tick would bring it", async () => {
     const tab = await mount();
     await tab.openRole("Deployer");
@@ -981,6 +1009,26 @@ describe("RolesTab", () => {
     expect(sheet()?.textContent).toContain("No holders");
   });
 
+  it("leads from a node role to its people only whoever may open their page", async () => {
+    const viewer = BuiltInRoles.NODE_VIEWER_ROLE_ID;
+    const holders = async (onNode: Schemas["Me"]["node"]) => {
+      const tab = await mount(undefined, NODE_HOME, onNode);
+      tab.state.nodeRoles = tab.state.nodeRoles.map((role) =>
+        role.id === viewer ? { ...role, holders: 1 } : role,
+      );
+      tab.state.memberships = [membership("ada", viewer, NODE_HOME)];
+      await act(async () => tab.client.invalidateQueries());
+      await until(() => expect(disclosure("Node Viewer")?.textContent).toContain("1 member"));
+      await tab.openRole("Node Viewer");
+      expect(sheet()?.textContent).toContain("1member");
+      return sheet()?.querySelector("a")?.getAttribute("href");
+    };
+    expect(await holders(["members.read"])).toBeUndefined();
+    await unmountRoots();
+    document.body.innerHTML = "";
+    expect(await holders(["members.read", "people.read"])).toBe("/node/people");
+  });
+
   it("counts people, not their memberships, and never fewer tokens and invites than none", async () => {
     const tab = await mount();
     tab.state.roles = [...BUILT_IN, { ...DEPLOYER, holders: 2 }];
@@ -994,5 +1042,26 @@ describe("RolesTab", () => {
     await tab.openRole("Deployer");
     expect(sheet()?.textContent).toContain("2members");
     expect(sheet()?.textContent).not.toContain("token");
+  });
+
+  it("checks again every tick whose check failed, not only the first", async () => {
+    const tab = await mount();
+    const wider: Role = {
+      ...DEPLOYER,
+      permissions: ["console.read", "files.read", "settings.read"],
+    };
+    tab.state.roles = [...BUILT_IN, wider];
+    await act(async () =>
+      tab.client.setQueryData(keys.roles(ORG), { cursor: "c2", roles: tab.state.roles }),
+    );
+    tab.state.failing = true;
+    await tab.openRole("Deployer");
+    await until(() => expect(sheet()?.textContent).toContain("Couldn't check what you can give"));
+    await act(async () => row("View settings and builds")?.click());
+    expect(tab.status()).toBe("1 to take away");
+    tab.state.failing = false;
+    await press(button("Try again", sheet() ?? document.body));
+    await until(() => expect(button("Save changes")?.disabled).toBe(false));
+    expect(sheet()?.textContent).not.toContain("Couldn't check what you can give");
   });
 });

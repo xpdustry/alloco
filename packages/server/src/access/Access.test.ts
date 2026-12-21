@@ -189,11 +189,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
 
         const session = yield* authenticator.login("piper", TestAccess.PASSWORD);
         const { value: all } = yield* organisations.list(session.principal);
-        const { value: members } = yield* memberships.list(
-          session.principal,
-          Access.orgScope(done.organisationId),
-        );
-        const { value: onNode } = yield* memberships.list(session.principal, Access.NODE_SCOPE);
+        const {
+          value: { memberships: members },
+        } = yield* memberships.list(session.principal, Access.orgScope(done.organisationId));
+        const {
+          value: { memberships: onNode },
+        } = yield* memberships.list(session.principal, Access.NODE_SCOPE);
         const held = yield* TestAccess.select`SELECT role_id, scope FROM membership ORDER BY scope`;
 
         assert.deepStrictEqual([stale, wrong], ["InvalidBootstrapToken", "InvalidBootstrapToken"]);
@@ -765,15 +766,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(
           beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
           Arr.map(
-            [
-              "volumes.manage",
-              "settings.write",
-              "servers.create",
-              "servers.custom",
-              "servers.delete",
-              "projects.manage",
-              "org.manage",
-            ] as const,
+            ["volumes.manage", "settings.write", "servers.custom", "servers.delete"] as const,
             (permission) => ({
               kind: "permission" as const,
               permission,
@@ -857,8 +850,12 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           scope: Access.projectScope(games),
           role: OPERATOR,
         });
-        const { value: onPaper } = yield* memberships.list(lena, Access.unitScope(paper));
-        const { value: inOrganisation } = yield* memberships.list(mia, Access.orgScope(org));
+        const {
+          value: { memberships: onPaper },
+        } = yield* memberships.list(lena, Access.unitScope(paper));
+        const {
+          value: { memberships: inOrganisation },
+        } = yield* memberships.list(mia, Access.orgScope(org));
 
         const self = yield* memberships.grant(mia, {
           person: lenaId,
@@ -870,7 +867,9 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         );
         yield* memberships.remove(lena, moved.id);
         const removedTwice = yield* refusal(memberships.remove(lena, moved.id));
-        const { value: afterRemoval } = yield* memberships.list(lena, Access.projectScope(games));
+        const {
+          value: { memberships: afterRemoval },
+        } = yield* memberships.list(lena, Access.projectScope(games));
 
         assert.deepStrictEqual(
           [granted.person.username, granted.roleId, granted.scope],
@@ -892,13 +891,9 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             "console.exec",
             "backups.manage",
             "volumes.manage",
-            "volumes.delete",
             "settings.write",
-            "servers.create",
             "servers.custom",
             "servers.delete",
-            "projects.manage",
-            "org.manage",
             "network.manage",
             "network.forward",
           ],
@@ -1099,10 +1094,9 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           scope: Access.projectScope(games),
           role: OWNER,
         });
-        const { value: projectMembers } = yield* memberships.list(
-          admin,
-          Access.projectScope(games),
-        );
+        const {
+          value: { memberships: projectMembers },
+        } = yield* memberships.list(admin, Access.projectScope(games));
         const lenaMembership = Arr.findFirst(
           projectMembers,
           (member) => member.person.username === "lena",

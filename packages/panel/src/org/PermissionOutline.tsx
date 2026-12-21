@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
+import { flipIn } from "../ui/flipIn.ts";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -153,6 +154,8 @@ interface Props {
   readonly heldOnly?: boolean;
   /** Read-only: a filter from outside. Only the rows it matches show, in open groups. */
   readonly query?: string;
+  /** Read-only: what brings each permission held, said at the end of its row. */
+  readonly through?: ((id: Permission) => ReactNode) | undefined;
   readonly className?: string;
 }
 
@@ -187,6 +190,7 @@ export function PermissionOutline({
   onServer,
   heldOnly = false,
   query: outside,
+  through,
   className,
 }: Props) {
   const held = settled(given, elsewhere);
@@ -212,11 +216,7 @@ export function PermissionOutline({
   const unfolded = shown.every((group) => open.has(group));
   const stop = lines.find((line) => keyOf(line) === active) ?? lines[0];
 
-  const fold = (group: GroupId) => {
-    const next = new Set(open);
-    if (!next.delete(group)) next.add(group);
-    setOpen(next);
-  };
+  const fold = (group: GroupId) => setOpen(flipIn(open, group));
   const may = (id: Permission) =>
     !brought(held, id, elsewhere) && (held.has(id) || blocked(id) === null);
   const countOf = (group: GroupId) => countIn(group, held, listed, query, elsewhere);
@@ -286,7 +286,7 @@ export function PermissionOutline({
         />
       )}
       {lines.length === 0 ? (
-        <NothingListed query={query} />
+        <NothingListed query={query} heldOnly={heldOnly} />
       ) : (
         <div
           ref={root}
@@ -305,6 +305,7 @@ export function PermissionOutline({
               count={line.kind === "group" ? countOf(line.id) : undefined}
               blocked={blocked}
               listed={listed}
+              through={onChange === undefined ? through : undefined}
               editable={onChange !== undefined}
               focusable={stop !== undefined && keyOf(stop) === keyOf(line)}
               onFocus={() => setActive(keyOf(line))}
@@ -314,14 +315,7 @@ export function PermissionOutline({
           ))}
         </div>
       )}
-      {floor === "noted" ? (
-        <p className="px-3 pb-2 text-xs text-muted-foreground">{FLOOR_NOTE}</p>
-      ) : null}
-      {onChange === undefined ? null : (
-        <p className="border-t px-3 py-2 text-xs text-muted-foreground tabular-nums">
-          <span className="text-foreground">{count.held}</span> of {count.total} permissions
-        </p>
-      )}
+      <Foot noted={floor === "noted"} count={onChange === undefined ? undefined : count} />
     </div>
   );
 }
@@ -356,12 +350,19 @@ function Toolbar({
   );
 }
 
-/** What an outline with no row says: nothing to choose, or nothing that matches the filter. */
-function NothingListed({ query }: { readonly query: string }) {
+/** What an outline with no row says: nothing held, nothing to choose, or no match for the filter. */
+function NothingListed({
+  query,
+  heldOnly,
+}: {
+  readonly query: string;
+  readonly heldOnly: boolean;
+}) {
   const wanted = query.trim();
+  const nothing = heldOnly ? "Nothing beyond what any access includes." : "Nothing to choose here.";
   return (
     <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-      {wanted === "" ? "Nothing to choose here." : `No permission matches “${wanted}”.`}
+      {wanted === "" ? nothing : `No permission matches “${wanted}”.`}
     </p>
   );
 }
@@ -373,6 +374,7 @@ interface RowProps {
   readonly count: { readonly held: number; readonly total: number } | undefined;
   readonly blocked: (id: Permission) => string | null;
   readonly listed: (id: Permission) => boolean;
+  readonly through: Props["through"];
   readonly editable: boolean;
   readonly focusable: boolean;
   readonly onFocus: () => void;
@@ -465,6 +467,43 @@ function GroupRow({
   );
 }
 
+/** Under the rows: what any access brings, where it is not listed, and the tally while choosing. */
+function Foot({
+  noted,
+  count,
+}: {
+  readonly noted: boolean;
+  readonly count: { readonly held: number; readonly total: number } | undefined;
+}) {
+  return (
+    <>
+      {noted ? <p className="px-3 pb-2 text-xs text-muted-foreground">{FLOOR_NOTE}</p> : null}
+      {count === undefined ? null : (
+        <p className="border-t px-3 py-2 text-xs text-muted-foreground tabular-nums">
+          <span className="text-foreground">{count.held}</span> of {count.total} permissions
+        </p>
+      )}
+    </>
+  );
+}
+
+/** How a permission's row stands: held or brought, refused with a reason, and whether it ticks. */
+const standingOf = (
+  {
+    held,
+    elsewhere,
+    blocked,
+    editable,
+  }: Pick<RowProps, "held" | "elsewhere" | "blocked" | "editable">,
+  id: Permission,
+) => {
+  const comes = brought(held, id, elsewhere);
+  const on = held.has(id) || comes;
+  const reason = comes ? null : blocked(id);
+  const off = !on && reason !== null;
+  return { comes, on, reason, off, tickable: editable && !comes && !off };
+};
+
 /** A permission: ticked when held, locked with its reason when it cannot be chosen. */
 function PermissionRow({
   line,
@@ -472,17 +511,17 @@ function PermissionRow({
   elsewhere,
   blocked,
   listed,
+  through,
   editable,
   focusable,
   onFocus,
   onTick,
 }: RowProps & { readonly line: Extract<Line, { readonly kind: "permission" }> }) {
   const { entry } = line;
-  const comes = brought(held, line.id, elsewhere);
-  const on = held.has(line.id) || comes;
-  const reason = comes ? null : blocked(line.id);
-  const off = !on && reason !== null;
-  const tickable = editable && !comes && !off;
+  const { comes, on, reason, off, tickable } = standingOf(
+    { held, elsewhere, blocked, editable },
+    line.id,
+  );
   return (
     <div
       role="treeitem"
@@ -512,9 +551,24 @@ function PermissionRow({
         warned={entry.warns !== null && (editable || on) && !off}
         reason={reason}
         beyond={editable ? beyondOf(line.id, listed) : []}
+        source={<Source id={line.id} on={on} through={through} />}
       />
     </div>
   );
+}
+
+/** What brings a permission held, where the outline was told. */
+function Source({
+  id,
+  on,
+  through,
+}: {
+  readonly id: Permission;
+  readonly on: boolean;
+  readonly through: Props["through"];
+}) {
+  if (!on || through === undefined) return null;
+  return <span className="text-xs text-muted-foreground">{through(id)}</span>;
 }
 
 /** Why a row cannot be ticked: the floor that comes with any access, or what the checks said. */
@@ -536,6 +590,7 @@ function PermissionText({
   warned,
   reason,
   beyond,
+  source,
 }: {
   readonly entry: Permissions.Permission;
   readonly on: boolean;
@@ -546,6 +601,7 @@ function PermissionText({
   readonly reason: string | null;
   /** What it brings from other groups, out of sight while its own is open. */
   readonly beyond: ReadonlyArray<Permissions.Permission>;
+  readonly source?: ReactNode;
 }) {
   return (
     <span className={cn(TEXT, "flex flex-1 flex-wrap items-baseline gap-x-2 pl-1")}>
@@ -564,6 +620,7 @@ function PermissionText({
       ) : (
         <LockNote>{reason}</LockNote>
       )}
+      {source}
     </span>
   );
 }

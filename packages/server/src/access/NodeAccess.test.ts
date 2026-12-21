@@ -379,7 +379,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           memberships.update(admin, granted.id, { scope: Access.orgScope(org) }),
         );
         const { value: people } = yield* users.list(admin);
-        const { value: onNode } = yield* memberships.list(sam.principal, NODE);
+        const {
+          value: { memberships: onNode },
+        } = yield* memberships.list(sam.principal, NODE);
         const kimSession = yield* login("kim");
         const kimReads = yield* refusal(run(kimSession, "person.list"));
         yield* memberships.remove(sam.principal, granted.id);

@@ -71,7 +71,10 @@ export const layer = HttpApiBuilder.group(
         call(roles.delete, Access.NODE_SCOPE, params.roleId),
       )
       .handle("listMemberships", ({ query }) =>
-        snapshot("memberships", memberships.list, query.scope),
+        Effect.map(call(memberships.list, query.scope), ({ cursor, value }) => ({
+          cursor,
+          ...value,
+        })),
       )
       .handle("grantMembership", ({ payload }) =>
         call(memberships.grant, {

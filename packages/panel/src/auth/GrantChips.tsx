@@ -5,6 +5,7 @@ import type { Schemas } from "../api/client.ts";
 import { NODE_HOME } from "../org/roles.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { isPermissionGrant, placeLabel, sortGrants } from "./grants.ts";
+import { workingOn } from "./tokenDraft.ts";
 import type { GrantDirectory } from "./useGrantDirectory.ts";
 
 /**
@@ -25,18 +26,21 @@ export const seesOnly = (granted: ReadonlyArray<Permissions.PermissionId>) =>
   granted.length > 0 && granted.every((id) => Permissions.permissionOf(id).floor);
 
 /**
- * The permission grants of one place as they read: a floor permission beside anything else comes
- * with it and is left out, and alone it is the place seen.
+ * The permission grants of one place as they read: only what does anything there, as the token
+ * editor reads them, so a grant kept from before permissions had a reach names nothing it cannot
+ * do; what another one granted there includes is left to that one; and a floor permission beside anything else comes with it and is
+ * left out, while alone it is the place seen.
  */
-const readGrants = (entries: ReadonlyArray<Schemas["TokenGrant"]>) => {
-  const granted = Permissions.sorted(
-    entries.filter(isPermissionGrant).map((grant) => grant.permission),
+const readGrants = (scope: string, entries: ReadonlyArray<Schemas["TokenGrant"]>) => {
+  const working = Permissions.sorted(
+    entries.filter(isPermissionGrant).flatMap((grant) => [...workingOn(scope, grant.permission)]),
+  ).filter((id) => !Permissions.permissionOf(id).floor);
+  const granted = working.filter(
+    (id) => !working.some((other) => other !== id && Permissions.closed([other]).has(id)),
   );
-  if (seesOnly(granted) && entries.length === granted.length) return { sees: true, granted: [] };
-  return {
-    sees: false,
-    granted: granted.filter((id) => !Permissions.permissionOf(id).floor),
-  };
+  // Any grant on a place shows it: with no role and nothing that works there, that is all it does.
+  const sees = granted.length === 0 && entries.every(isPermissionGrant);
+  return { sees, granted };
 };
 
 /** The first in catalog order names the rest, so two tokens with as many grants on one place still read apart. */
@@ -56,7 +60,7 @@ const summaryOf = (
   entries: ReadonlyArray<Schemas["TokenGrant"]>,
 ) => {
   const role = entries.find((grant) => "roleId" in grant);
-  const { sees, granted } = readGrants(entries);
+  const { sees, granted } = readGrants(scope, entries);
   if (sees) return SEES_PLACE;
   const [only] = granted;
   const labels = [
@@ -72,7 +76,7 @@ const chipsOf = (
   scope: string,
   entries: ReadonlyArray<Schemas["TokenGrant"]>,
 ) => {
-  const { sees, granted } = readGrants(entries);
+  const { sees, granted } = readGrants(scope, entries);
   if (sees) return [{ key: "sees", label: SEES_PLACE }];
   return [
     ...entries.flatMap((grant) =>

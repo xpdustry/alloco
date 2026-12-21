@@ -130,7 +130,12 @@ const TABS: Readonly<Record<Exclude<ServerTab, "overview">, (props: TabProps) =>
   volumes: ({ org, unit }) => <Volumes org={org} project={unit.projectId} server={unit} />,
   settings: ({ org, unit }) => <SettingsTab key={unit.id} org={org} unit={unit} />,
   network: ({ unit }) => <NetworkTab key={unit.id} unit={unit} />,
-  access: ({ org, unit }) => <AccessTab org={org} scope={`unit:${unit.id}`} />,
+  access: ({ org, unit }) => (
+    <AccessTab
+      target={{ kind: "unit", org, project: unit.projectId, unit: unit.id }}
+      customImage={unit.recipeId === null}
+    />
+  ),
   history: ({ org, unit }) => (
     <HistoryList
       extra={{ label: "Runs", content: <RunsCard unit={unit.id} /> }}

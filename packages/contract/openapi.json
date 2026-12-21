@@ -35777,7 +35777,7 @@
             "$ref": "#/components/schemas/MembershipId"
           },
           "person": {
-            "$ref": "#/components/schemas/PersonSummary"
+            "$ref": "#/components/schemas/MembershipPerson"
           },
           "roleId": {
             "$ref": "#/components/schemas/RoleId"
@@ -35798,7 +35798,7 @@
         ],
         "additionalProperties": false
       },
-      "PersonSummary": {
+      "MembershipPerson": {
         "type": "object",
         "properties": {
           "id": {
@@ -35806,11 +35806,16 @@
           },
           "username": {
             "type": "string"
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "True while the account is disabled: it keeps its memberships but can do nothing with them."
           }
         },
         "required": [
           "id",
-          "username"
+          "username",
+          "disabled"
         ],
         "additionalProperties": false
       },
@@ -35857,11 +35862,116 @@
             "items": {
               "$ref": "#/components/schemas/Membership"
             }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipRole"
+            },
+            "description": "Every role the listed memberships hold, and no other: whoever may list a place's members may know what their roles give."
+          },
+          "places": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MembershipPlace"
+            },
+            "description": "Every place the listed memberships are on, and no other: each is the place listed, holds it, or is inside it."
           }
         },
         "required": [
           "cursor",
-          "memberships"
+          "memberships",
+          "roles",
+          "places"
+        ],
+        "additionalProperties": false
+      },
+      "MembershipPlace": {
+        "type": "object",
+        "properties": {
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "node",
+              "org",
+              "project",
+              "unit"
+            ]
+          },
+          "orgId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OrgId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The organisation it is or is in; `null` for the node and a place that is gone."
+          },
+          "projectId": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProjectId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The project it is or is in; `null` above a project and for a place that is gone."
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Names from the organisation in, ending with its own: `[org]`, `[org, project]` or `[org, project, server]`. Empty for the node; `null` for a place that is gone."
+          }
+        },
+        "required": [
+          "scope",
+          "kind",
+          "orgId",
+          "projectId",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "MembershipRole": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/RoleId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "permissions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Every permission the role holds, each with all it includes, in catalog order. The floor permissions (`power.read`, `network.read`) come with any role and are never listed."
+          },
+          "builtIn": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "permissions",
+          "builtIn"
         ],
         "additionalProperties": false
       },
@@ -36540,6 +36650,22 @@
       "SessionId": {
         "type": "string",
         "pattern": "^ses_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
+      },
+      "PersonSummary": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/PersonId"
+          },
+          "username": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "username"
+        ],
+        "additionalProperties": false
       },
       "Login": {
         "type": "object",

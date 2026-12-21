@@ -1,4 +1,4 @@
-import { Permissions } from "@alloco/contract/pure";
+import { Permissions, Places } from "@alloco/contract/pure";
 import { useState, type ReactNode } from "react";
 
 import { useMintToken, useUpdateToken } from "../api/auth.ts";
@@ -43,6 +43,7 @@ import {
   type ShownScope,
   shownOf,
   startDrafts,
+  undone,
   viewerOn,
   withPermissions,
 } from "./tokenDraft.ts";
@@ -387,9 +388,9 @@ function ScopePane({
   readonly tokenId: string | null;
   readonly onChange: (draft: ScopeDraft) => void;
 }) {
-  const kind = directory.places.find((place) => place.scope === draft?.scope)?.kind ?? "node";
+  const kind = Places.kindOfScope(draft?.scope ?? NODE_SCOPE);
   // The floor is offered too: ticked alone, the token sees the place and no more.
-  const offered = Permissions.PERMISSIONS.filter((each) => reaches(each.reach, kind)).map(
+  const offered = Permissions.PERMISSIONS.filter((each) => Places.reaches(each.id, kind)).map(
     (each) => each.id,
   );
   const gates = useCapabilities(
@@ -438,7 +439,8 @@ function ScopePane({
         listed={(permission) => offered.includes(permission)}
         onServer={kind === "unit"}
         blocked={(permission) => rowReason(gates[offered.indexOf(permission)])}
-        onChange={(next) => onChange(withPermissions(draft, next))}
+        along={draft.along}
+        onChange={(next, along) => onChange(withPermissions(draft, next, along))}
       />
       {note === null ? null : (
         <p
@@ -458,17 +460,6 @@ const knownPermissions = (draft: ShownScope): ReadonlySet<Permissions.Permission
   draft.role !== null && draft.rolePermissions === undefined
     ? Permissions.closed(draft.beside)
     : draft.permissions;
-
-const REACH_RANK: Readonly<Record<Permissions.Reach, number>> = {
-  unit: 0,
-  project: 1,
-  org: 2,
-  node: 3,
-};
-
-/** Whether a permission reaching `reach` does anything granted on a place of `kind`. */
-const reaches = (reach: Permissions.Reach, kind: Place["kind"]) =>
-  REACH_RANK[reach] <= REACH_RANK[kind];
 
 interface Start {
   readonly name: string;
@@ -952,7 +943,9 @@ export function TokenForm({
   const [drafts, setDrafts] = useState(origin.drafts);
   const tokenId = token?.id ?? null;
   const account = kind === "account" || token?.followsOwner === true;
-  const grants: ReadonlyArray<TokenGrant> = account ? [] : grantsOfDrafts(drafts);
+  const grants: ReadonlyArray<TokenGrant> = account
+    ? []
+    : grantsOfDrafts(undone(drafts, origin.drafts));
   const regranted = !account && !sameGrants(grants, grantsOfDrafts(origin.drafts));
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;

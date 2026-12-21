@@ -1,10 +1,17 @@
 import { MissingRights } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { useGrantMembership, useRemoveMembership, useUpdateMembership } from "../api/orgAdmin.ts";
+import {
+  membershipsQuery,
+  useGrantMembership,
+  useRemoveMembership,
+  useUpdateMembership,
+} from "../api/orgAdmin.ts";
 import {
   peopleQuery,
   useCreatePerson,
@@ -16,23 +23,29 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
+import { FoldSection } from "../org/FoldSection.tsx";
 import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
-import { PersonLabel } from "../org/MemberRow.tsx";
+import { NODE, namesOf, peopleAt } from "../org/nearest.ts";
+import { PersonAccess } from "../org/PersonAccess.tsx";
 import { RoleHolds, RoleIcon } from "../org/RoleAccess.tsx";
 import { roleOptions } from "../org/RoleFields.tsx";
 import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } from "../org/roles.ts";
+import { useFolds } from "../org/useFolds.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
+import { SortedTable, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
+import { flipIn } from "../ui/flipIn.ts";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "../ui/shadcn/popover.tsx";
 import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -229,7 +242,15 @@ function DisableDialog({ person, onClose }: AskProps) {
 
 const NO_ROLE = "";
 
-const useNodeRoles = () => useQuery(rolesQuery("node")).data?.roles;
+/** The node's roles, read where the node lists them: to whoever may read its members. */
+const useNodeRoles = () =>
+  useQuery({ ...rolesQuery("node"), enabled: useHoldsOnNode("members.read") }).data?.roles;
+
+/** What no node role leaves someone with; a role of the node's own has no line to say of it. */
+const without = (leaves: boolean) =>
+  leaves
+    ? "Without a node role you lose access to this page."
+    : "Only what their organisations give them.";
 
 /** Grants, changes or removes the one role a person holds on the node. */
 function NodeRoleDialog({ person, me, onClose }: AskProps) {
@@ -243,7 +264,7 @@ function NodeRoleDialog({ person, me, onClose }: AskProps) {
   const pending = grant.isPending || change.isPending || remove.isPending;
   const error = grant.error ?? change.error ?? remove.error;
   const self = person.id === me;
-  const summary = roleId === NO_ROLE ? null : roleSummaryOf(roleId);
+  const hint = roleId === NO_ROLE ? without(self && held !== null) : roleSummaryOf(roleId);
   const save = () => {
     const done = { onSuccess: onClose };
     if (held === null) {
@@ -278,19 +299,11 @@ function NodeRoleDialog({ person, me, onClose }: AskProps) {
       }
     >
       <div className="grid gap-4">
-        <Field
-          label="Node role"
-          hint={
-            summary ??
-            (self && held !== null
-              ? "Without a node role you lose access to this page."
-              : "Only what their organisations give them.")
-          }
-        >
-          {(id, hint) => (
+        <Field label="Node role" hint={hint ?? undefined}>
+          {(id, described) => (
             <Select
               id={id}
-              aria-describedby={hint}
+              aria-describedby={described}
               value={roleId}
               options={[
                 { value: NO_ROLE, label: "No node role" },
@@ -343,6 +356,26 @@ const PEOPLE_SORTS = {
   Added: (person: Person) => Date.parse(person.createdAt),
 };
 
+function PersonLabel({
+  person,
+  me,
+}: {
+  readonly person: Schemas["Membership"]["person"];
+  readonly me: string | undefined;
+}) {
+  return (
+    <span className="flex min-w-0 items-center gap-3 @xs:@max-sm:gap-1.5">
+      <Avatar size="sm">
+        <AvatarFallback className="text-2xs">
+          {person.username.slice(0, 2).toUpperCase()}
+        </AvatarFallback>
+      </Avatar>
+      <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>
+      {person.id === me ? <Badge tone="outline">You</Badge> : null}
+    </span>
+  );
+}
+
 function PersonName({ person, me }: { readonly person: Person; readonly me: string }) {
   return (
     <span className="flex flex-wrap items-center gap-1.5">
@@ -378,7 +411,7 @@ function NodeRole({
           {role.name} permissions
         </PopoverTitle>
         <div className="min-h-0 overflow-y-auto px-1">
-          <RoleHolds permissions={role.permissions} scope="node" />
+          <RoleHolds role={role} scope={NODE_HOME} />
         </div>
       </PopoverContent>
     </Popover>
@@ -491,6 +524,8 @@ function RowActions({
       />
     );
   }
+  // Nothing in it for whoever may do nothing to anyone here.
+  if (entries.every((entry) => entry.disabled === true)) return null;
   return (
     <Menu
       label={`Actions for ${person.username}`}
@@ -501,15 +536,80 @@ function RowActions({
   );
 }
 
-function PeopleTable({
-  people,
+/**
+ * Where someone was added across the node, each grant with what may be done to it, and what they
+ * hold on the node itself: the same view an organisation's members open onto.
+ */
+function WhereAdded({ person, me }: { readonly person: string; readonly me: string }) {
+  const memberships = useQuery(membershipsQuery(NODE_HOME));
+  return (
+    <Loaded query={memberships} className="m-0">
+      {(list) => {
+        const found = peopleAt(list, NODE).find((each) => each.person.id === person);
+        return found === undefined ? (
+          <p className="py-1 text-xs text-muted-foreground">Not added anywhere yet.</p>
+        ) : (
+          <PersonAccess
+            person={found}
+            target={NODE}
+            here={NODE_HOME}
+            names={namesOf(list)}
+            named={list.roles}
+            me={me}
+            className="m-0"
+          />
+        );
+      }}
+    </Loaded>
+  );
+}
+
+/** A person's name, opening onto where they were added. */
+function WhereToggle({
+  person,
   me,
-  powers,
-  saving,
-  onUpdate,
-  onAsk,
-  onView,
+  open,
+  onToggle,
 }: {
+  readonly person: Person;
+  readonly me: string;
+  readonly open: boolean;
+  readonly onToggle: () => void;
+}) {
+  return (
+    // oxlint-disable-next-line alloco/panel-surface -- what it opens is a table row of its own, which a disclosure's root cannot wrap with this one.
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-label={`Where ${person.username} was added`}
+      className="touch-target -mx-1 flex max-w-full items-center gap-1 rounded-md px-1 text-left focus-ring hover:bg-muted/60"
+      onClick={onToggle}
+    >
+      <PersonName person={person} me={me} />
+      <ChevronRight
+        aria-hidden
+        className={cn(
+          "size-4 shrink-0 text-muted-foreground motion-safe:transition-transform",
+          open && "rotate-90",
+        )}
+      />
+    </button>
+  );
+}
+
+/** Whether `needle` is in someone's name, node role or status: a role only for who holds one. */
+const matchesPerson = (
+  person: Person,
+  roles: ReturnType<typeof useNodeRoles>,
+  needle: string,
+): boolean =>
+  [
+    person.username,
+    person.nodeMembership === null ? "" : roleNameOf(roles, person.nodeMembership.roleId),
+    person.disabled ? "disabled" : "active",
+  ].some((value) => value.toLowerCase().includes(needle));
+
+interface PeopleProps {
   readonly people: ReadonlyArray<Person>;
   readonly me: string;
   readonly powers: Powers;
@@ -517,20 +617,36 @@ function PeopleTable({
   readonly onUpdate: (person: Person, change: Schemas["PersonUpdate"]) => void;
   readonly onAsk: (person: Person, asking: Asking) => void;
   readonly onView: (person: Person) => void;
-}) {
+}
+
+/** Who holds a role on the node, then every other account: each its heading, and whose it is. */
+const SECTIONS = [
+  { id: "node", label: "Node access", has: (person: Person) => person.nodeMembership !== null },
+  {
+    id: "others",
+    label: "Other accounts",
+    has: (person: Person) => person.nodeMembership === null,
+  },
+] as const;
+
+/**
+ * The people of the node in two sections, those with a role on it first. At rest only the first
+ * with anyone in it is open; a filter searches both, opens all it finds, and leaves out the rest.
+ */
+function PeopleSections({ people, ...props }: PeopleProps) {
   const roles = useNodeRoles();
-  const mobile = useIsMobile();
   const [query, setQuery] = useState("");
+  const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const needle = query.trim().toLowerCase();
-  const visible = people.filter((person) => {
-    const role =
-      person.nodeMembership === null
-        ? "No node role"
-        : roleNameOf(roles, person.nodeMembership.roleId);
-    return [person.username, role, person.disabled ? "disabled" : "active"].some((value) =>
-      value.toLowerCase().includes(needle),
-    );
+  const filtering = needle !== "";
+  const folds = useFolds(filtering ? needle : null);
+  const sections = SECTIONS.map(({ id, label, has }) => {
+    const all = people.filter(has);
+    const kept = all.filter((person) => matchesPerson(person, roles, needle));
+    return { id, label, total: all.length, kept };
   });
+  const first = sections.find((section) => section.total > 0)?.id;
+  const shown = sections.filter((section) => section.kept.length > 0);
   return (
     <>
       {people.length > 5 || query !== "" ? (
@@ -543,22 +659,83 @@ function PeopleTable({
           />
         </div>
       ) : null}
-      <SortedTable
-        columns={[
-          "Person",
-          { label: "Node role", className: "max-md:hidden" },
-          { label: "Added", className: "max-lg:hidden" },
-          { label: "Sessions", end: true },
-          { label: "Actions", hidden: true },
-        ]}
-        rows={visible}
-        className="max-md:[&_td]:px-2 max-md:[&_td:first-child]:pl-4 max-md:[&_th]:px-2 max-md:[&_th:first-child]:pl-4"
-        sortBy={PEOPLE_SORTS}
-      >
-        {(person) => (
-          <Tr key={person.id}>
+      {shown.map(({ id, label, total, kept }) => (
+        <div key={id} className="border-b last:border-b-0">
+          <FoldSection
+            id={`section:${id}`}
+            label={label}
+            kept={kept.length}
+            total={total}
+            filtering={filtering}
+            open={folds.isOpen(id, id === first)}
+            onFold={() => folds.fold(id)}
+            className="px-1.5 py-1"
+          >
+            <PeopleTable
+              people={kept}
+              roles={roles}
+              opened={opened}
+              onOpen={(person) => setOpened(flipIn(opened, person))}
+              {...props}
+            />
+          </FoldSection>
+        </div>
+      ))}
+      {shown.length === 0 ? (
+        <p className="p-4 text-sm text-muted-foreground">No matching people.</p>
+      ) : null}
+    </>
+  );
+}
+
+function PeopleTable({
+  people,
+  roles,
+  opened,
+  me,
+  powers,
+  saving,
+  onOpen,
+  onUpdate,
+  onAsk,
+  onView,
+}: PeopleProps & {
+  readonly roles: ReturnType<typeof useNodeRoles>;
+  /** Who is open onto where they were added. */
+  readonly opened: ReadonlySet<string>;
+  readonly onOpen: (person: string) => void;
+}) {
+  const mobile = useIsMobile();
+  // Where someone was added comes from the node's member list, which reading people does not bring.
+  const opens = useCapability({ action: "member.list", targets: { scope: NODE_HOME } }).allowed;
+  return (
+    <SortedTable
+      // Widths of their own, so the columns of both sections line up.
+      columns={[
+        "Person",
+        { label: "Node role", className: "w-1/4 max-md:hidden" },
+        { label: "Added", className: "w-1/6 max-lg:hidden" },
+        { label: "Sessions", end: true, className: "w-28" },
+        { label: "Actions", hidden: true, className: "w-16" },
+      ]}
+      rows={people}
+      className="max-md:[&_td]:px-2 max-md:[&_td:first-child]:pl-4 max-md:[&_th]:px-2 max-md:[&_th:first-child]:pl-4"
+      sortBy={PEOPLE_SORTS}
+    >
+      {(person) => (
+        <Fragment key={person.id}>
+          <Tr>
             <Td className="py-2">
-              <PersonName person={person} me={me} />
+              {opens ? (
+                <WhereToggle
+                  person={person}
+                  me={me}
+                  open={opened.has(person.id)}
+                  onToggle={() => onOpen(person.id)}
+                />
+              ) : (
+                <PersonName person={person} me={me} />
+              )}
               {mobile && (
                 <div className="mt-1 text-xs min-[390px]:pl-9">
                   <NodeRole person={person} roles={roles} />
@@ -586,12 +763,14 @@ function PeopleTable({
               />
             </Td>
           </Tr>
-        )}
-      </SortedTable>
-      {visible.length === 0 ? (
-        <p className="p-4 text-sm text-muted-foreground">No matching people.</p>
-      ) : null}
-    </>
+          {opens && opened.has(person.id) ? (
+            <TableDetail columns={5} className="pt-0 pb-3">
+              <WhereAdded person={person.id} me={me} />
+            </TableDetail>
+          ) : null}
+        </Fragment>
+      )}
+    </SortedTable>
   );
 }
 
@@ -622,8 +801,9 @@ function PeopleCard({ me }: { readonly me: string }) {
         count={people.data?.people.length}
         stack={false}
         actions={
-          powers.manage ? (
+          powers.manage || powers.entrust ? (
             <>
+              {/* Inviting on the node hands out a node role: it takes giving access to the node. */}
               {powers.entrust ? (
                 <Button size="toolbar" onClick={() => open(() => setInviting(true))}>
                   <Icon name="link" />
@@ -632,12 +812,18 @@ function PeopleCard({ me }: { readonly me: string }) {
                   </span>
                 </Button>
               ) : null}
-              <Button size="toolbar" variant="default" onClick={() => open(() => setAdding(true))}>
-                <Icon name="plus" />
-                <span>
-                  Add<span className="max-sm:sr-only"> person</span>
-                </span>
-              </Button>
+              {powers.manage ? (
+                <Button
+                  size="toolbar"
+                  variant="default"
+                  onClick={() => open(() => setAdding(true))}
+                >
+                  <Icon name="plus" />
+                  <span>
+                    Add<span className="max-sm:sr-only"> person</span>
+                  </span>
+                </Button>
+              ) : null}
             </>
           ) : undefined
         }
@@ -645,7 +831,7 @@ function PeopleCard({ me }: { readonly me: string }) {
       <ProblemBanner error={update.error ?? view.error} className="m-4" />
       <Loaded query={people} className="m-4">
         {({ people: list }) => (
-          <PeopleTable
+          <PeopleSections
             people={list}
             me={me}
             powers={powers}

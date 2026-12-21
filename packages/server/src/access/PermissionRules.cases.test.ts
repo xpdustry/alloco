@@ -3,7 +3,7 @@
  * or a set spelled out, as the loader hands them to `PermissionRules`.
  */
 import { Access, Ids } from "@alloco/contract";
-import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
@@ -91,6 +91,13 @@ const holding = (...grants: ReadonlyArray<readonly [Place, Held]>): PermissionRu
 /** All `held` comes to on a place it is held on: the floor too. */
 const withFloor = (held: Held): ReadonlyArray<Permission> =>
   Permissions.sorted([...Permissions.FLOOR, ...Permissions.closed(held)]);
+
+/**
+ * `withFloor` as far as it does anything on `place`: inside an organisation nothing of the node, on
+ * a server no creating servers or projects.
+ */
+const heldThere = (held: Held, place: Place): ReadonlyArray<Permission> =>
+  Arr.filter(withFloor(held), (id) => Places.reaches(id, place.kind));
 
 const ADMIN = holding([NODE, NODE_ADMIN]);
 /** Manages the node's people and nothing else. */
@@ -260,15 +267,21 @@ describe("access/PermissionRules cases", () => {
   it("holds what each covering grant holds, and inherits down the tree", () => {
     const holder = holding([inA, VIEWER], [inGames, OPERATOR], [onPaper, OWNER]);
     const held = (target: Place) => PermissionRules.heldOn(holder, target);
-    assert.deepStrictEqual(held(onPaper), withFloor(OWNER));
-    assert.deepStrictEqual(held(onLobby), withFloor(OPERATOR));
-    assert.deepStrictEqual(held(inGames), withFloor(OPERATOR));
-    assert.deepStrictEqual(held(onSite), withFloor(VIEWER));
-    assert.deepStrictEqual(held(inA), withFloor(VIEWER));
+    assert.deepStrictEqual(held(onPaper), heldThere(OWNER, onPaper));
+    assert.deepStrictEqual(held(onLobby), heldThere(OPERATOR, onLobby));
+    assert.deepStrictEqual(held(inGames), heldThere(OPERATOR, inGames));
+    assert.deepStrictEqual(held(onSite), heldThere(VIEWER, onSite));
+    assert.deepStrictEqual(held(inA), heldThere(VIEWER, inA));
     assert.deepStrictEqual(held(NODE), [], "nothing inside covers it");
-    const settings = Permissions.closed(SETTINGS_ALL);
-    assert.isTrue(Arr.every([...settings], (id) => PermissionRules.holds(holder, id, onPaper)));
-    assert.isFalse(Arr.every([...settings], (id) => PermissionRules.holds(holder, id, onLobby)));
+    const settings = Arr.filter([...Permissions.closed(SETTINGS_ALL)], (id) =>
+      Places.reaches(id, "unit"),
+    );
+    assert.isTrue(Arr.every(settings, (id) => PermissionRules.holds(holder, id, onPaper)));
+    assert.isFalse(Arr.every(settings, (id) => PermissionRules.holds(holder, id, onLobby)));
+    assert.isFalse(
+      PermissionRules.holds(holder, "projects.manage", onPaper),
+      "a grant on a server holds nothing of creating projects",
+    );
   });
 
   it("gives the floor to whoever sees a place inside, never on the node", () => {
@@ -292,11 +305,11 @@ describe("access/PermissionRules cases", () => {
   it("lets a role on the node reach every organisation, as a person", () => {
     const held = (holder: PermissionRules.Holder, target: Place) =>
       PermissionRules.heldOn(holder, target);
-    assert.deepStrictEqual(held(ADMIN, onFar), withFloor(NODE_ADMIN));
+    assert.deepStrictEqual(held(ADMIN, onFar), heldThere(NODE_ADMIN, onFar));
     assert.deepStrictEqual(held(ADMIN, NODE), withFloor(NODE_ADMIN));
     assert.deepStrictEqual(PermissionRules.nodePermissions(person(ADMIN)), withFloor(NODE_ADMIN));
     const watcher = holding([NODE, NODE_VIEWER]);
-    assert.deepStrictEqual(held(watcher, onFar), withFloor(NODE_VIEWER));
+    assert.deepStrictEqual(held(watcher, onFar), heldThere(NODE_VIEWER, onFar));
     assert.deepStrictEqual(
       PermissionRules.nodePermissions(person(watcher)),
       withFloor(NODE_VIEWER),
@@ -331,6 +344,41 @@ describe("access/PermissionRules cases", () => {
     );
     assert.isTrue(canGrantRoleOnScope(owner, OWNER, onPaper));
     assert.isFalse(canGrantRoleOnScope(owner, VIEWER, inWeb));
+  });
+
+  it("takes nothing for what a role names below its reach: it gives nothing there", () => {
+    const ownerOnPaper = holding([onPaper, OWNER]);
+    assert.isTrue(
+      canGrantRoleOnScope(ownerOnPaper, OWNER, onPaper),
+      "given a role on one server, they give it there",
+    );
+    assert.isFalse(
+      canGrantRoleOnScope(ownerOnPaper, OWNER, inGames),
+      "not on its project, where it would create servers",
+    );
+    const allItDoesThere = Arr.filter(Permissions.sorted(Permissions.closed(OWNER)), (id) =>
+      Places.reaches(id, "unit"),
+    );
+    assert.isTrue(
+      canGrantRoleOnScope(holding([onPaper, allItDoesThere]), OWNER, onPaper),
+      "holding all the role does on a server is holding the role there",
+    );
+    const butOne = Arr.filter(allItDoesThere, (id) => id !== "servers.delete");
+    assert.isFalse(canGrantRoleOnScope(holding([onPaper, butOne]), OWNER, onPaper));
+
+    // A token is asked for nothing that would do nothing: the link its owner opens names only
+    // permissions the page can show on that server.
+    const decision = decide(token(holding([onPaper, VIEWER]), ownerOnPaper), "member.grant", {
+      place: onPaper,
+      handed: [grant(onPaper, OWNER)],
+    });
+    assert.strictEqual(decision.status, "deny");
+    const asked = Arr.map(decision.extend ?? [], ({ permission }) => permission);
+    assert.isAbove(asked.length, 0);
+    assert.deepStrictEqual(
+      Arr.filter(asked, (id) => !Places.reaches(id, "unit")),
+      [],
+    );
   });
 
   it("hands out roles on the node with access to the node, and within the giver's own rights", () => {
@@ -427,7 +475,7 @@ describe("access/PermissionRules cases", () => {
       {
         status: "deny",
         reason: "Missing rights.",
-        missing: [lacks("backups.manage", onSite), lacks("volumes.delete", onSite)],
+        missing: [lacks("backups.manage", onSite)],
         cause: "ceiling",
       },
     );
@@ -1054,6 +1102,18 @@ describe("access/PermissionRules cases", () => {
       ["deny", "ceiling"],
     );
     assert.deepStrictEqual(minting(VIEWER, inWeb), PermissionRules.NO_TARGET);
+    // Seeing a project from one server in it is not seeing its other servers: its floor would show them.
+    const onOneServer = (place: Place) =>
+      decide(person(holding([onPaper, OWNER])), "token.mint", {
+        handed: [grant(place, ["power.read"])],
+      });
+    assert.deepStrictEqual(onOneServer(onPaper), ALLOW);
+    assert.deepStrictEqual(onOneServer(inGames), {
+      status: "deny",
+      reason: "Missing rights.",
+      missing: [lacks("power.read", inGames), lacks("network.read", inGames)],
+      cause: "ceiling",
+    });
     assert.deepStrictEqual(
       minting(["node.read"], NODE),
       {
@@ -1259,6 +1319,20 @@ describe("access/PermissionRules cases", () => {
     }
     assert.isTrue(PermissionRules.bindsRecipePolicy("unit.custom"));
     assert.isFalse(PermissionRules.bindsRecipePolicy("unit.delete"));
+  });
+
+  it("refuses where only recipes run exactly what the panel says nobody can do there", () => {
+    const bound = Arr.flatMap(Access.Action.literals, (action) =>
+      PermissionRules.bindsRecipePolicy(action)
+        ? Arr.flatMap(PermissionRules.needsOf(action, { place: onPaper }) ?? [], (need) =>
+            need.kind === "permission" ? [need.permission] : [],
+          )
+        : [],
+    );
+    assert.deepStrictEqual(
+      Arr.sort(Arr.dedupe(bound), Order.String),
+      Arr.sort([...Permissions.RECIPES_ONLY_REFUSED], Order.String),
+    );
   });
 
   it("weighs an organisation's backup policies exactly as the organisation itself", () => {

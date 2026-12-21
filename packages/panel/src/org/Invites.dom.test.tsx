@@ -127,7 +127,7 @@ const mount = async (ui: ReactNode, options: FixtureOptions = {}) => {
       return json({ cursor: "c1", invites });
     }
     if (path === "/v1/memberships") {
-      return json({ cursor: "c1", memberships: [] });
+      return json({ cursor: "c1", memberships: [], roles: [], places: [] });
     }
     if (path === "/v1/invites" && request.method === "POST") {
       const body: {
@@ -363,6 +363,36 @@ describe("multi-scope invites UI", () => {
       roleId: BuiltInRoles.VIEWER_ROLE_ID,
     });
     expect("additionalScopes" in (view.createdPayloads[0] ?? {})).toBe(false);
+    await view.unmount();
+  });
+
+  it("previews for Owner on a server only what works there, counted out of that", async () => {
+    const view = await mount(
+      <InviteDialog home={ORG} fixedScope={`unit:${U1}`} onClose={() => undefined} />,
+    );
+    const pick = async (selector: string, text: string) => {
+      const found = [...document.body.querySelectorAll<HTMLElement>(selector)].find((each) =>
+        each.textContent?.trim().startsWith(text),
+      );
+      if (found === undefined) throw new Error(`no ${text}`);
+      await act(async () => found.click());
+    };
+    await pick("button[aria-haspopup=listbox]", "Viewer");
+    await until(() => expect(document.body.querySelector("[role=option]")).not.toBeNull());
+    await pick("[role=option]", "Owner");
+    await pick("button", "Permissions");
+    const groups = () =>
+      [
+        ...document.body.querySelectorAll(
+          '[aria-label="Permissions this role gives"] [aria-level]',
+        ),
+      ].map((row) => row.getAttribute("aria-label") ?? row.textContent);
+    await until(() => expect(groups()).toContain("Console, 3 of 3"));
+    // Creating servers and projects, and renaming the organisation, are not a server's.
+    expect(groups()).toContain("Servers and projects, 2 of 2");
+    expect(groups()).toContain("Access, 3 of 3");
+    expect(groups()).toContain("Backups and volumes, 2 of 2");
+    expect(groups().join()).not.toContain("Node,");
     await view.unmount();
   });
 

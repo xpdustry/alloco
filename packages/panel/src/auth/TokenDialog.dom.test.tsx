@@ -735,7 +735,10 @@ describe("Edit token", () => {
     canListRoles = true,
     denyGrantChecks = false,
     node = ME.node,
+    owner = false,
   }: {
+    /** The person may give anything, not just what `HELD` says. */
+    readonly owner?: boolean;
     readonly token: Schemas["AgentToken"];
     /** The roles listed, the organisation's and the node's, told apart by their organisation. */
     readonly roles?: ReadonlyArray<Schemas["Role"]>;
@@ -793,7 +796,7 @@ describe("Edit token", () => {
             }
             return check.targets.grants
               ?.flatMap((grant) => permissionsIn(grant, listed))
-              .some((permission) => above(permission, false)) === true
+              .some((permission) => !owner && above(permission, false)) === true
               ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
               : { status: "allow", reason: null, missing: [], extendUrl: null };
           }),
@@ -1013,6 +1016,65 @@ describe("Edit token", () => {
         { scope: `org:${ORG}`, permission: "members.read" },
       ],
     });
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("takes away on untick all a tick brought, on each place, and nothing the token held", async () => {
+    // Editing files is stored alone, though it brings reading them: it stays stored alone.
+    const before: Schemas["AgentToken"]["grants"] = [
+      { scope: `org:${ORG}`, permission: "files.write" },
+      { scope: `project:${PROJECT}`, roleId: BuiltInRoles.VIEWER_ROLE_ID },
+    ];
+    const dialog = await openEdit({ token: tokenWith(before), owner: true });
+    const run = "Run commands in the container";
+    await tick(run);
+    expect(ticked("Send console commands")).toBe("true");
+    await dialog.scope("xpdustry › games");
+    await tick(run);
+    // What came along on each place is still known on coming back to it.
+    await dialog.scope("xpdustry");
+    await tick(run);
+    expect(ticked("Send console commands")).toBe("false");
+    expect(ticked("Edit settings and secrets")).toBe("false");
+    expect(ticked("Edit files, create and download backups")).toBe("true");
+    await dialog.scope("xpdustry › games");
+    await tick(run);
+    expect(dialog.roleLabel()).toBe("Viewer");
+    expect(dialog.status()).toContain("Nothing changed yet.");
+    await tick("Start, stop and restart");
+    expect(await dialog.save()).toEqual({
+      grants: [...before, { scope: `project:${PROJECT}`, permission: "power.control" }],
+    });
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("offers and counts on a server only what works there, whatever the role followed gives", async () => {
+    const unit = { scope: "unit:unt_01kbx6z1yq8wqz3y3m2v9n4t5d" };
+    const dialog = await openEdit({
+      token: tokenWith([{ ...unit, roleId: BuiltInRoles.OWNER_ROLE_ID }]),
+      owner: true,
+    });
+    await unfold();
+    expect(ticked("Delete servers")).toBe("true");
+    for (const label of [
+      "Create and delete projects",
+      "Rename the organisation, set backup policies",
+      "Create and edit roles",
+      "Create servers from recipes",
+      "Delete volumes",
+    ]) {
+      expect(permissionRow(label)).toBeUndefined();
+    }
+    const [held, total] =
+      /(\d+) of (\d+) permissions/u.exec(document.body.textContent ?? "")?.slice(1) ?? [];
+    expect(held).toBe(total);
+    // Set by hand, the place holds none of what the role gave and does nothing there.
+    await tick("Delete servers");
+    const saved = await dialog.save();
+    expect(JSON.stringify(saved)).toContain("servers.custom");
+    expect(JSON.stringify(saved)).not.toMatch(
+      /projects\.manage|org\.manage|roles\.manage|servers\.create|volumes\.delete/u,
+    );
     await act(async () => dialog.root.unmount());
   });
 

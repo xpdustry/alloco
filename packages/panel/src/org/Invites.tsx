@@ -637,7 +637,9 @@ function InvitePermissions({
   readonly rolesError: unknown;
   readonly onRetryRoles: () => void;
   readonly roleGate: Capability;
-  readonly current: { readonly permissions: ReadonlyArray<Schemas["Permission"]> } | undefined;
+  readonly current:
+    | { readonly id: string; readonly permissions: ReadonlyArray<Schemas["Permission"]> }
+    | undefined;
   readonly previewScope: string;
   readonly grant: Capability;
 }) {
@@ -660,7 +662,7 @@ function InvitePermissions({
             />
           </Disclosure.Trigger>
           <Disclosure.Panel>
-            <RoleHolds permissions={current.permissions} scope={previewScope} className="-mx-2" />
+            <RoleHolds role={current} scope={previewScope} className="-mx-2" />
           </Disclosure.Panel>
         </Disclosure.Root>
       ) : (

@@ -24,7 +24,7 @@ const nodeRole = {
 
 const membership = {
   id: MEMBERSHIP,
-  person: { id: PERSON, username: "ada" },
+  person: { id: PERSON, username: "ada", disabled: false },
   roleId: Access.NODE_ADMIN_ROLE_ID,
   scope: "node",
   createdAt: AT,
@@ -39,7 +39,21 @@ const fakeNode = () =>
       return { status: 200, json: { cursor: CURSOR, roles: [nodeRole] } };
     }
     if (method === "GET" && path.startsWith("/v1/memberships")) {
-      return { status: 200, json: { cursor: CURSOR, memberships: [membership] } };
+      const deployer = {
+        ...membership,
+        roleId: ROLE,
+        person: { ...membership.person, username: "bea" },
+      };
+      const { id, name, permissions, builtIn } = nodeRole;
+      return {
+        status: 200,
+        json: {
+          cursor: CURSOR,
+          memberships: [membership, deployer],
+          roles: [{ id, name, permissions, builtIn }],
+          places: [{ scope: "node", kind: "node", orgId: null, projectId: null, path: [] }],
+        },
+      };
     }
     if (method === "DELETE") return { status: 204 };
     const status = method === "PATCH" ? 200 : 201;
@@ -140,6 +154,8 @@ describe("cli/api member --node", () => {
       assert.include(granted.out.join("\n"), "node admin");
       const listed = yield* alloco(["member", "list", "--node"], fake);
       assert.strictEqual(listed.code, EXIT.ok);
+      assert.include(listed.out.join("\n"), "node admin");
+      assert.include(listed.out.join("\n"), "Deployer", "a custom role by the name its list gives");
       const moved = yield* alloco(
         ["member", "update", MEMBERSHIP, "--node", "--role", "node viewer"],
         fake,

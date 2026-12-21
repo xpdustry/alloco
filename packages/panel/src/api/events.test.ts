@@ -364,7 +364,12 @@ describe("panel SSE cache refresh", () => {
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const seed = () => {
       client.setQueryData(keys.org("org_1"), { cursor: "1:1" });
-      client.setQueryData(keys.memberships("org:org_1"), { cursor: "1:1", memberships: [] });
+      client.setQueryData(keys.memberships("org:org_1"), {
+        cursor: "1:1",
+        memberships: [],
+        roles: [],
+        places: [],
+      });
       client.setQueryData(keys.roles("org_1"), { cursor: "1:1", roles: [] });
       client.setQueryData(keys.shares("org_1"), { cursor: "1:1", outgoing: [], incoming: [] });
       client.setQueryData(keys.invites("org_1"), { cursor: "1:1", invites: [] });

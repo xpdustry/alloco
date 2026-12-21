@@ -819,7 +819,7 @@ export const definitions = [
   }),
   tool("alloco_members_list", READS, {
     description:
-      "List memberships that apply to or fall within a scope. Use the membership ID to update or remove one.",
+      "List memberships that apply to or fall within a scope, with the permissions of the roles they hold and the names of the places they are on. Use the membership ID to update or remove one.",
     parameters: Schema.Struct({ scope: Access.Scope }),
     success: Access.MembershipList,
   }),

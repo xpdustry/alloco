@@ -73,7 +73,7 @@ describe("node roles", () => {
     const held = (person: string, roleId: string, scope: string) => ({
       roleId,
       scope,
-      person: { id: person, username: person },
+      person: { id: person, username: person, disabled: false },
     });
     const memberships = [
       held("ada", "rol_a", "node"),

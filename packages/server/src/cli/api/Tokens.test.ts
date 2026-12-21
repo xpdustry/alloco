@@ -108,6 +108,13 @@ describe("cli/api token extend-url", () => {
         assert.deepStrictEqual(ran.out, [], bad);
         assert.include(ran.err.join("\n"), `invalid --add "${bad}"`, bad);
       }
+      const nothingThere = yield* extendUrl(["--add", `servers.create:${UNIT}`]);
+      assert.strictEqual(nothingThere.code, EXIT.invalid);
+      assert.deepStrictEqual(nothingThere.sent, []);
+      assert.include(
+        nothingThere.err.join("\n"),
+        `invalid --add "servers.create:${UNIT}": servers.create does nothing on a server: ask for it on a project`,
+      );
       const none = yield* extendUrl([TOKEN]);
       assert.strictEqual(none.code, EXIT.invalid);
       const many = yield* extendUrl([
@@ -335,6 +342,40 @@ describe("cli/api token grants", () => {
         assert.strictEqual(ran.code, EXIT.invalid, bad);
       }
       assert.deepStrictEqual(fake.sent, []);
+    }),
+  );
+});
+
+describe("cli/api check", () => {
+  it.effect("prints the approval link whole, and keeps it as it came in JSON", () =>
+    Effect.gen(function* () {
+      const link = `/account/tokens/${TOKEN}?add=power.control%3A${UNIT}`;
+      const fake = node(({ method, path }) =>
+        method === "POST" && path === "/v1/checks"
+          ? {
+              status: 200,
+              json: {
+                cursor: CURSOR,
+                decisions: [
+                  {
+                    status: "deny",
+                    reason: "The token lacks the rights for this. Its owner can add them.",
+                    missing: [
+                      { kind: "permission", permission: "power.control", scope: `unit:${UNIT}` },
+                    ],
+                    extendUrl: link,
+                  },
+                ],
+              },
+            }
+          : undefined,
+      );
+      const ran = yield* alloco(["check", "power.restart", "--unit", UNIT], fake);
+      assert.strictEqual(ran.code, EXIT.denied);
+      assert.strictEqual(ran.out.at(-1), `${ORIGIN}${link}`);
+      const json = yield* alloco(["check", "power.restart", "--unit", UNIT, "--json"], fake);
+      const printed = yield* parsed(json.out[0]);
+      assert.nestedPropertyVal(printed, "decisions[0].extendUrl", link);
     }),
   );
 });

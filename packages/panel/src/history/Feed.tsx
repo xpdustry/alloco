@@ -24,7 +24,7 @@ import {
   Wrench,
   type LucideIcon,
 } from "lucide-react";
-import { memo, useState, type ReactNode } from "react";
+import { createContext, memo, use, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -265,28 +265,46 @@ const NOTE = "text-xs wrap-anywhere whitespace-pre-line text-muted-foreground";
 const NOTE_LINES = 8;
 const NOTE_SHOWN = 6;
 
+/** What the feed was searched for, so a note opens where a hit is folded away. */
+const FeedSearch = createContext("");
+
+/** Whether any word of `search` is in `text`, matched as the node's search matches it. */
+const foundIn = (text: string, search: string) => {
+  const lower = text.toLowerCase();
+  return search
+    .toLowerCase()
+    .split(/\s+/u)
+    .some((word) => word !== "" && lower.includes(word));
+};
+
 /**
  * A note listing one thing per line can run to dozens of lines: past a few, the rest folds, so one
- * entry does not push the rest of the feed out of sight.
+ * entry does not push the rest of the feed out of sight. The folded lines stay in the page, hidden
+ * until the browser's find reaches them, and open when the feed's search is found in them. They
+ * follow the button, so opening it reads on into them.
  */
 function Note({ text }: { readonly text: string }) {
-  const [open, setOpen] = useState(false);
+  const search = use(FeedSearch);
   const lines = text.split("\n");
+  const folded = lines.slice(NOTE_SHOWN).join("\n");
+  const found = foundIn(folded, search);
+  const [fold, setFold] = useState({ open: found, search });
+  if (fold.search !== search) setFold({ open: fold.open || found, search });
   if (lines.length <= NOTE_LINES) return <p className={NOTE}>{text}</p>;
   return (
-    <Disclosure.Root open={open} onOpenChange={setOpen}>
+    <Disclosure.Root open={fold.open} onOpenChange={(open) => setFold({ open, search })}>
       <p className={NOTE}>{lines.slice(0, NOTE_SHOWN).join("\n")}</p>
-      <Disclosure.Panel>
-        <p className={NOTE}>{lines.slice(NOTE_SHOWN).join("\n")}</p>
-      </Disclosure.Panel>
       <Button
         size="sm"
         variant="ghost"
         className="z-2 -ml-2.5 text-muted-foreground"
         render={<Disclosure.Trigger />}
       >
-        {open ? "Show fewer" : `Show all ${lines.length} lines`}
+        {fold.open ? "Show fewer" : "Show all"}
       </Button>
+      <Disclosure.Panel hiddenUntilFound>
+        <p className={NOTE}>{folded}</p>
+      </Disclosure.Panel>
     </Disclosure.Root>
   );
 }
@@ -673,12 +691,15 @@ export function Feed({
   here,
   expand = false,
   empty = "No activity yet",
+  search = "",
 }: {
   readonly entries: ReadonlyArray<Item>;
   readonly units: UnitNames;
   readonly here?: string;
   readonly expand?: boolean;
   readonly empty?: string;
+  /** What the feed was searched for: a note folding a hit away opens on it. */
+  readonly search?: string;
 }) {
   const now = useNow();
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
@@ -697,42 +718,44 @@ export function Feed({
   };
   if (entries.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
-    <div className="@container">
-      {byDay(entries).map((day) => {
-        const { label, date } = dayOf(day.at, now);
-        return (
-          <section key={day.key} className="grid gap-y-1 py-2 first:pt-0 last:pb-0">
-            <h3 className="flex items-center gap-1.5 text-xs after:ml-2 after:h-px after:flex-1 after:bg-border/60">
-              <span className="font-medium text-foreground">{label}</span>
-              <span className="text-muted-foreground">{date}</span>
-            </h3>
-            <ol className="-mx-3 min-w-0">
-              {day.items.map((item) => {
-                const key = keys.get(item) ?? newestOf(item).id;
-                return (
-                  <li key={key} className="group/entry relative">
-                    <span
-                      aria-hidden
-                      className="absolute top-9 -bottom-2 left-6.5 w-px bg-input group-last/entry:hidden"
-                    />
-                    {isGroup(item) ? (
-                      <GroupRow
-                        group={item}
-                        units={units}
-                        here={here}
-                        open={opened.has(key)}
-                        onOpenChange={toggle(key)}
+    <FeedSearch value={search}>
+      <div className="@container">
+        {byDay(entries).map((day) => {
+          const { label, date } = dayOf(day.at, now);
+          return (
+            <section key={day.key} className="grid gap-y-1 py-2 first:pt-0 last:pb-0">
+              <h3 className="flex items-center gap-1.5 text-xs after:ml-2 after:h-px after:flex-1 after:bg-border/60">
+                <span className="font-medium text-foreground">{label}</span>
+                <span className="text-muted-foreground">{date}</span>
+              </h3>
+              <ol className="-mx-3 min-w-0">
+                {day.items.map((item) => {
+                  const key = keys.get(item) ?? newestOf(item).id;
+                  return (
+                    <li key={key} className="group/entry relative">
+                      <span
+                        aria-hidden
+                        className="absolute top-9 -bottom-2 left-6.5 w-px bg-input group-last/entry:hidden"
                       />
-                    ) : (
-                      <Row entry={item} units={units} here={here} expand={expand} />
-                    )}
-                  </li>
-                );
-              })}
-            </ol>
-          </section>
-        );
-      })}
-    </div>
+                      {isGroup(item) ? (
+                        <GroupRow
+                          group={item}
+                          units={units}
+                          here={here}
+                          open={opened.has(key)}
+                          onOpenChange={toggle(key)}
+                        />
+                      ) : (
+                        <Row entry={item} units={units} here={here} expand={expand} />
+                      )}
+                    </li>
+                  );
+                })}
+              </ol>
+            </section>
+          );
+        })}
+      </div>
+    </FeedSearch>
   );
 }

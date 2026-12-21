@@ -2,67 +2,19 @@ import { useQuery } from "@tanstack/react-query";
 import { UserPlus, Users, UserRoundCog } from "lucide-react";
 import { useState } from "react";
 
-import { meQuery, rolesQuery } from "../api/auth.ts";
+import { meQuery } from "../api/auth.ts";
 import { useCapability } from "../api/capabilities.ts";
-import type { Schemas } from "../api/client.ts";
+import { orgQuery } from "../api/catalog.ts";
 import { membershipsQuery } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { SharesSection } from "../shares/SharesSection.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
-import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Loaded } from "../ui/Loaded.tsx";
-import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { AddMemberButton, AddMemberDialog } from "./AddMember.tsx";
 import { InviteDialog, InvitesCard } from "./Invites.tsx";
-import { PersonLabel } from "./MemberRow.tsx";
-import { type Holder, peopleWithAccess } from "./members.ts";
-import { RoleBadge } from "./RoleAccess.tsx";
-import { roleNameOf } from "./roles.ts";
-
-interface Place {
-  readonly org: string;
-  readonly scope: string;
-}
-
-function HolderRow({
-  org,
-  scope,
-  holder,
-  roles,
-  me,
-}: Place & {
-  readonly holder: Holder;
-  readonly roles: ReadonlyArray<Schemas["Role"]> | undefined;
-  readonly me: string | undefined;
-}) {
-  return (
-    <li className="px-4 py-2.5 transition-colors focus-within:bg-accent/40 hover:bg-accent/40">
-      <div className="grid items-center gap-x-2 gap-y-1 @sm:grid-cols-access-compact @sm:gap-x-3 @sm:gap-y-1.5 @xl:grid-cols-access">
-        <PersonLabel person={holder.person} me={me} />
-        {holder.grants.map((grant) => (
-          <div key={grant.id} className="contents">
-            <div className="flex min-w-0 @max-sm:pl-8 @sm:col-start-2">
-              <RoleBadge
-                org={org}
-                roles={roles}
-                scope={grant.scope}
-                roleId={grant.roleId}
-                direct={grant.scope === scope}
-              />
-            </div>
-            <span className="hidden text-right text-xs text-muted-foreground @xl:block">
-              <span className="sr-only">Added </span>
-              <Time at={grant.createdAt} />
-            </span>
-          </div>
-        ))}
-      </div>
-    </li>
-  );
-}
+import { type Place, scopeOf } from "./nearest.ts";
+import { WhoHasAccess } from "./WhoHasAccess.tsx";
 
 function ManageMembers({ org }: { readonly org: string }) {
   const members = useCapability({ action: "member.list", targets: { scope: `org:${org}` } });
@@ -82,102 +34,69 @@ function ManageMembers({ org }: { readonly org: string }) {
   );
 }
 
-function AccessList({ org, scope }: Place) {
+function AccessList({
+  target,
+  customImage,
+}: {
+  readonly target: Extract<Place, { readonly kind: "project" | "unit" }>;
+  readonly customImage: boolean;
+}) {
+  const scope = scopeOf(target);
   const memberships = useQuery(membershipsQuery(scope));
-  const roleGate = useCapability({ action: "role.list", targets: { org } });
-  const listed = useQuery({ ...rolesQuery(org), enabled: roleGate.allowed });
-  const roles = roleGate.allowed ? listed.data?.roles : undefined;
+  const recipesOnly = useQuery(orgQuery(target.org)).data?.organisation.recipePolicy.recipesOnly;
   const inviteGate = useCapability({ action: "invite.create", targets: { scope } });
   const me = useQuery(meQuery).data?.person.id;
-  const [inviting, setInviting] = useState(false);
-  const [search, setSearch] = useState("");
-  const query = search.trim().toLowerCase();
-  const people = memberships.data && peopleWithAccess(memberships.data.memberships, scope);
-  const visible = people?.filter(
-    ({ person, grants }) =>
-      person.username.toLowerCase().includes(query) ||
-      grants.some(({ roleId }) => roleNameOf(roles, roleId).toLowerCase().includes(query)),
-  );
+  const [dialog, setDialog] = useState<"invite" | "add" | null>(null);
   return (
     <div className="flex flex-col gap-2 md:gap-4">
-      <Card className="@container">
-        <CardHeader
-          title={
-            <>
-              <Users aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span>Members</span>
-            </>
-          }
-          count={
-            query && people && visible ? `${visible.length} of ${people.length}` : people?.length
-          }
-          actions={
-            <>
-              <ManageMembers org={org} />
-              <GatedButton
-                gate={inviteGate}
-                size="toolbar"
-                variant="outline"
-                onClick={() => setInviting(true)}
-              >
-                <UserPlus aria-hidden />
-                Invite
-              </GatedButton>
-            </>
-          }
-        />
-        <Loaded query={memberships} className="m-4">
-          {() => (
-            <>
-              {(people && people.length > 5) || search ? (
-                <div className="border-b px-4 py-2.5">
-                  <QuickFilter
-                    label="Find a person or role"
-                    className="max-w-sm"
-                    value={search}
-                    onChange={setSearch}
-                  />
-                </div>
-              ) : null}
-              {visible?.length ? (
-                <>
-                  <div
-                    aria-hidden
-                    className="hidden h-9 grid-cols-access-compact items-center gap-x-3 border-b bg-muted/20 px-4 text-xs font-medium text-muted-foreground @sm:grid @xl:grid-cols-access"
-                  >
-                    <span>Person</span>
-                    <span>Access</span>
-                    <span className="hidden text-right @xl:block">Added</span>
-                  </div>
-                  <ul aria-label="People with access" className="divide-y divide-border/60 text-sm">
-                    {visible.map((holder) => (
-                      <HolderRow
-                        key={holder.person.id}
-                        org={org}
-                        scope={scope}
-                        holder={holder}
-                        roles={roles}
-                        me={me}
-                      />
-                    ))}
-                  </ul>
-                </>
-              ) : (
-                <EmptyState icon="users" title={query ? "No matches" : "No members yet"} />
-              )}
-            </>
-          )}
-        </Loaded>
-        {inviting ? (
-          <InviteDialog home={org} fixedScope={scope} onClose={() => setInviting(false)} />
-        ) : null}
-      </Card>
-      <InvitesCard home={org} scope={scope} />
-      <SharesSection org={org} scope={scope} />
+      <WhoHasAccess
+        title={
+          <>
+            <Users aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+            <span>Who has access</span>
+          </>
+        }
+        target={target}
+        query={memberships}
+        me={me}
+        recipesOnly={recipesOnly}
+        customImage={customImage}
+        actions={
+          <>
+            <ManageMembers org={target.org} />
+            <AddMemberButton scope={scope} onClick={() => setDialog("add")} />
+            <GatedButton
+              gate={inviteGate}
+              size="toolbar"
+              variant="outline"
+              onClick={() => setDialog("invite")}
+            >
+              <UserPlus aria-hidden />
+              Invite
+            </GatedButton>
+          </>
+        }
+      />
+      {dialog === "invite" ? (
+        <InviteDialog home={target.org} fixedScope={scope} onClose={() => setDialog(null)} />
+      ) : null}
+      {dialog === "add" ? (
+        <AddMemberDialog org={target.org} at={scope} onClose={() => setDialog(null)} />
+      ) : null}
+      <InvitesCard home={target.org} scope={scope} />
+      <SharesSection org={target.org} scope={scope} />
     </div>
   );
 }
 
-export function AccessTab(props: Place) {
-  return <AccessList key={props.scope} {...props} />;
+/** Who can do what on a project or a server, and the invites and shares that let more in. */
+export function AccessTab({
+  target,
+  customImage = false,
+}: {
+  readonly target: Extract<Place, { readonly kind: "project" | "unit" }>;
+  /** The server runs a custom image, not a recipe. */
+  readonly customImage?: boolean;
+}) {
+  return <AccessList key={scopeOf(target)} target={target} customImage={customImage} />;
 }

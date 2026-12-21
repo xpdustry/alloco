@@ -277,9 +277,8 @@ test("lists roles, keeps a long name and its button in its row, and unfolds and 
 
   await open.click();
   const sheet = page.getByRole("dialog", { name });
-  await expect(
-    sheet.getByText("Saved changes apply at once to everyone with this role."),
-  ).toBeVisible();
+  // The node knows nothing of the patched-in role, so the sheet may not save it: read only.
+  await expect(sheet.getByText("What this role gives everyone who holds it.")).toBeVisible();
   await sheet.getByRole("button", { name: `Actions for ${name}` }).click();
   await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
   await page.keyboard.press("Escape");

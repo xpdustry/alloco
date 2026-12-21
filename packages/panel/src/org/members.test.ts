@@ -2,37 +2,12 @@ import { BuiltInRoles } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
-import { peopleWithAccess, visibleInvites } from "./members.ts";
+import { visibleInvites } from "./members.ts";
 import { roleSummaryOf, viewerRoleOf } from "./roles.ts";
 
-const grant = (username: string, scope: string, roleId: string): Schemas["Membership"] => ({
-  id: username + scope,
-  person: { id: username, username },
-  scope,
-  roleId,
-  createdAt: "2026-03-01T10:00:00Z",
-});
+const local = { roleId: BuiltInRoles.HOST_ROLE_ID, createdAt: "2026-03-01T10:00:00Z" };
 
 describe("access", () => {
-  const inherited = grant("sam", "org:o", BuiltInRoles.VIEWER_ROLE_ID);
-  const local = grant("sam", "unit:u", BuiltInRoles.HOST_ROLE_ID);
-  const project = grant("bea", "project:p", BuiltInRoles.OPERATOR_ROLE_ID);
-  const single = grant("amy", "unit:u", BuiltInRoles.VIEWER_ROLE_ID);
-  const list = [inherited, project, local, single];
-
-  it("counts a person once and keeps each role with its scope, direct grants first", () => {
-    expect(peopleWithAccess(list, "unit:u")).toEqual([
-      { person: single.person, grants: [single] },
-      { person: local.person, grants: [local, inherited] },
-      { person: project.person, grants: [project] },
-    ]);
-    expect(peopleWithAccess(list, "project:p").map(({ grants }) => grants)).toEqual([
-      [project],
-      [inherited, local],
-      [single],
-    ]);
-  });
-
   it("keeps invite history at the organisation and shows only pending links for the selected scope", () => {
     const now = Date.parse("2026-03-06T10:00:00Z");
     const link: Schemas["Invite"] = {

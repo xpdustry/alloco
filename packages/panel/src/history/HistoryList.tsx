@@ -187,6 +187,7 @@ function Events({
                 entries={filters.group && search === "" ? collapse(rows, edge) : rows}
                 units={units}
                 expand
+                search={search}
                 {...(here === undefined ? {} : { here })}
               />
             </div>

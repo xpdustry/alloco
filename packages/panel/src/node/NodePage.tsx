@@ -14,13 +14,13 @@ import { nodeHealthQuery, nodeIdentityQuery } from "../api/node.ts";
 import { systemStatusQuery } from "../api/system.ts";
 import type { UnitNames } from "../history/Feed.tsx";
 import { HistoryList } from "../history/HistoryList.tsx";
-import { useHoldsOnNode } from "../navigation/me.ts";
+import { nodeTabFor, useHoldsOnNode, useMe, useNodeTabs } from "../navigation/me.ts";
 import {
   MobileSectionList,
   MobileSections,
   useSectionNavigation,
 } from "../navigation/MobileSections.tsx";
-import { NODE_TAB_LABELS, NODE_TABS, paths, type NodeTab } from "../navigation/router.ts";
+import { NODE_TAB_LABELS, paths, type NodeTab } from "../navigation/router.ts";
 import { Stream } from "../navigation/Stream.tsx";
 import { RolesTab } from "../org/RolesTab.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
@@ -35,7 +35,7 @@ import { SystemTab } from "./SystemTab.tsx";
 
 const NO_UNITS: UnitNames = new Map();
 
-/** People and roles are the node's access: shown to whoever may read it. */
+/** People and roles are the node's access: on a phone, behind More beside its other pages. */
 const ACCESS_TABS: ReadonlySet<NodeTab> = new Set(["people", "roles"]);
 
 const GLYPHS: Readonly<Record<NodeTab, LucideIcon>> = {
@@ -81,10 +81,9 @@ function Facts({ node }: { readonly node: boolean }) {
 
 export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeTab }) {
   const node = useHoldsOnNode("node.read");
-  const access = useHoldsOnNode("people.read");
   const health = useQuery({ ...nodeHealthQuery, enabled: node });
-  const tabs = NODE_TABS.filter((id) => (ACCESS_TABS.has(id) ? access : node));
-  const shown = tabs.includes(tab) ? tab : (tabs[0] ?? "people");
+  const tabs = useNodeTabs();
+  const shown = nodeTabFor(useMe(), tab) ?? "people";
   const mobile = useIsMobile();
   const secondary = (id: NodeTab) => tabs.length > 4 && (ACCESS_TABS.has(id) || id === "history");
   const extra = tabs.filter(secondary);

@@ -1,6 +1,7 @@
 import { assert, describe, it } from "vitest";
 
-import { NODE_ONLY, PERMISSION_IDS } from "./Permissions.ts";
+import { PERMISSION_IDS, PERMISSIONS } from "./Permissions.ts";
+import { kindOfScope, reaches } from "./Places.ts";
 import * as TokenExtension from "./TokenExtension.ts";
 
 const token = "tok_01h455vb4pex5vsknk084sn02q";
@@ -108,26 +109,55 @@ describe("pure/TokenExtension", () => {
     );
   });
 
-  it("fits a role's worth of permissions in one link", () => {
-    const everything: ReadonlyArray<TokenExtension.Addition> = PERMISSION_IDS.map((permission) =>
-      NODE_ONLY.has(permission)
-        ? { permission, scope: "node" }
-        : { permission, scope: `unit:${unit}` },
-    );
+  it("fits every permission, each where it does something, in one link", () => {
+    const where = {
+      node: "node",
+      org: `org:${org}`,
+      project: `project:${project}`,
+      unit: `unit:${unit}`,
+    } as const;
+    const everything: ReadonlyArray<TokenExtension.Addition> = PERMISSIONS.map((each) => ({
+      permission: each.id,
+      scope: where[each.reach],
+    }));
     const link = TokenExtension.build({ tokenId: token, add: everything, reason: null });
     assert.isDefined(link);
     const url = new URL(link ?? "", "https://panel.example");
     assert.lengthOf(TokenExtension.parse(url.pathname, url.search)?.add ?? [], everything.length);
-    // The same on three places is more than one page should ask at once.
-    const tenant = PERMISSION_IDS.filter((permission) => !NODE_ONLY.has(permission));
-    const places: ReadonlyArray<TokenExtension.Scope> = [
-      `unit:${unit}`,
-      `project:${project}`,
-      `org:${org}`,
-    ];
-    const thrice = places.flatMap((scope) => tenant.map((permission) => ({ permission, scope })));
+    // All that works on three places is more than one page should ask at once.
+    const places = [where.unit, where.project, where.org];
+    const thrice = places.flatMap((scope) =>
+      PERMISSION_IDS.filter((permission) => reaches(permission, kindOfScope(scope))).map(
+        (permission) => ({ permission, scope }),
+      ),
+    );
     assert.isAbove(thrice.length, TokenExtension.MAX_ADDITIONS);
     assert.isUndefined(TokenExtension.build({ tokenId: token, add: thrice, reason: null }));
+  });
+
+  it("refuses a permission asked where it does nothing, and says where to ask it", () => {
+    assert.isUndefined(TokenExtension.parseAddition(`servers.create:${unit}`));
+    assert.isDefined(TokenExtension.parseAddition(`servers.create:${project}`));
+    assert.isUndefined(
+      TokenExtension.build({
+        tokenId: token,
+        add: [{ permission: "projects.manage", scope: `unit:${unit}` }],
+        reason: null,
+      }),
+    );
+    assert.strictEqual(
+      TokenExtension.misplaced(`servers.create:${unit}`),
+      "servers.create does nothing on a server: ask for it on a project (prj_...), its organisation or the whole node",
+    );
+    assert.strictEqual(
+      TokenExtension.misplaced(`node.read:${org}`),
+      "node.read does nothing on an organisation: ask for it on the whole node, with no ID",
+    );
+    assert.isUndefined(TokenExtension.misplaced(`power.control:${unit}`), "it reads");
+    assert.isUndefined(
+      TokenExtension.misplaced("power:write"),
+      "not spelled right is another matter",
+    );
   });
 
   it("reads a link whole or not at all", () => {

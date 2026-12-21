@@ -1,21 +1,36 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { rolesQuery } from "../api/auth.ts";
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { Field, Select } from "../ui/Field.tsx";
 import type { Options } from "../ui/options.ts";
 import { roleIcon } from "./RoleAccess.tsx";
-import { type RoleHome, roleGroupsOf, roleSummaryOf } from "./roles.ts";
+import { BUILT_IN_ROLES, type RoleHome, roleGroupsOf, roleSummaryOf } from "./roles.ts";
 import { useScopeOptions } from "./ScopeName.tsx";
 
 type Role = Schemas["Role"];
 
-export const useRoles = (org: string) => useQuery(rolesQuery(org)).data?.roles;
+type Named = Pick<Role, "id" | "name">;
 
-export const roleOptions = (
-  roles: ReadonlyArray<Pick<Role, "id" | "name">>,
-  home: RoleHome = "org",
-): Options =>
+/**
+ * The roles access in `org` may be given as: the organisation's, or where the reader may not list
+ * them, its built-in ones and those the list of members `named`, once read. `undefined` until it
+ * is known which.
+ */
+export const useAssignable = (
+  org: string,
+  named: ReadonlyArray<Named> | undefined,
+): ReadonlyArray<Named> | undefined => {
+  const gate = useCapability(org === "" ? null : { action: "role.list", targets: { org } });
+  const listed = useQuery({ ...rolesQuery(org), enabled: org !== "" && gate.allowed }).data?.roles;
+  if (gate.allowed) return listed;
+  if (gate.state === "checking") return undefined;
+  const isBuiltIn = (role: Named) => BUILT_IN_ROLES.some((each) => each.id === role.id);
+  return [...BUILT_IN_ROLES, ...(named?.filter((role) => !isBuiltIn(role)) ?? [])];
+};
+
+export const roleOptions = (roles: ReadonlyArray<Named>, home: RoleHome = "org"): Options =>
   roleGroupsOf(roles, home).flatMap(({ group, roles: grouped }): Options => {
     const options = grouped.map((role) => ({
       value: role.id,
@@ -34,7 +49,7 @@ export function PlaceAndRole({
   onRole,
 }: {
   readonly org: string;
-  readonly roles: ReadonlyArray<Pick<Role, "id" | "name">>;
+  readonly roles: ReadonlyArray<Named>;
   readonly scope: string;
   readonly roleId: string;
   readonly onScope: (scope: string) => void;

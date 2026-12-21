@@ -321,7 +321,7 @@ function ProjectView({
         <AddressesGrid org={org} units={each} />
       ),
     ),
-    access: () => <AccessTab org={org} scope={`project:${project.id}`} />,
+    access: () => <AccessTab target={{ kind: "project", org, project: project.id }} />,
     history: withUnits((each) => <History org={org} project={project} units={each} />),
   };
   const visible = visibleProjectTabs(gates);

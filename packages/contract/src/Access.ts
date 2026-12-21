@@ -348,9 +348,18 @@ export const Role = Schema.Struct({
 });
 export type Role = typeof Role.Type;
 
+/** Who holds a membership, as whoever may list it sees them: a disabled account holds nothing. */
+export const MembershipPerson = Schema.Struct({
+  ...PersonSummary.fields,
+  disabled: Schema.Boolean.annotate({
+    description:
+      "True while the account is disabled: it keeps its memberships but can do nothing with them.",
+  }),
+}).annotate({ identifier: "MembershipPerson" });
+
 export const Membership = Schema.Struct({
   id: Ids.MembershipId,
-  person: PersonSummary,
+  person: MembershipPerson,
   roleId: Ids.RoleId,
   scope: Scope,
   createdAt: Schema.DateTimeUtcFromString,
@@ -666,9 +675,43 @@ export const MembershipUpdate = Schema.Struct({
   roleId: Schema.optionalKey(Ids.RoleId),
 }).annotate({ identifier: "MembershipUpdate" });
 
+/** A role as a list of members names it: enough to say what each of them holds. */
+export const MembershipRole = Schema.Struct({
+  id: Ids.RoleId,
+  name: Name,
+  permissions: Role.fields.permissions,
+  builtIn: Schema.Boolean,
+}).annotate({ identifier: "MembershipRole" });
+export type MembershipRole = typeof MembershipRole.Type;
+
+/** A place as a list of members names it: where it sits, and what it and what holds it are called. */
+export const MembershipPlace = Schema.Struct({
+  scope: Scope,
+  kind: Schema.Literals(["node", "org", "project", "unit"]),
+  orgId: Schema.NullOr(Ids.OrgId).annotate({
+    description: "The organisation it is or is in; `null` for the node and a place that is gone.",
+  }),
+  projectId: Schema.NullOr(Ids.ProjectId).annotate({
+    description: "The project it is or is in; `null` above a project and for a place that is gone.",
+  }),
+  path: Schema.NullOr(Schema.Array(Schema.String)).annotate({
+    description:
+      "Names from the organisation in, ending with its own: `[org]`, `[org, project]` or `[org, project, server]`. Empty for the node; `null` for a place that is gone.",
+  }),
+}).annotate({ identifier: "MembershipPlace" });
+export type MembershipPlace = typeof MembershipPlace.Type;
+
 export const MembershipList = Schema.Struct({
   cursor: Cursor,
   memberships: Schema.Array(Membership),
+  roles: Schema.Array(MembershipRole).annotate({
+    description:
+      "Every role the listed memberships hold, and no other: whoever may list a place's members may know what their roles give.",
+  }),
+  places: Schema.Array(MembershipPlace).annotate({
+    description:
+      "Every place the listed memberships are on, and no other: each is the place listed, holds it, or is inside it.",
+  }),
 }).annotate({ identifier: "MembershipList" });
 
 export const InviteCreate = Schema.Struct({

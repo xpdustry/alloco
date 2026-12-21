@@ -246,8 +246,12 @@ describe("Feed notes", () => {
         tokens: "",
       },
     });
+  /** The note's lines a reader sees: folded ones stay in the page, hidden until found. */
   const noteOf = (host: HTMLElement) =>
-    [...host.querySelectorAll("li p.text-xs")].map((p) => p.textContent).join("\n");
+    [...host.querySelectorAll("li p.text-xs")]
+      .filter((p) => p.closest("[hidden]") === null)
+      .map((p) => p.textContent)
+      .join("\n");
   const fold = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("li button");
 
   it("shows a short note whole", async () => {
@@ -273,7 +277,8 @@ describe("Feed notes", () => {
       "p4: acme",
     ]);
     const button = fold(host);
-    expect(button?.textContent).toBe("Show all 52 lines");
+    // "52 lines" beside "50 people" would read as a count of something else.
+    expect(button?.textContent).toBe("Show all");
     expect(button?.getAttribute("aria-expanded")).toBe("false");
     await act(async () => button?.click());
     expect(noteOf(host).split("\n")).toHaveLength(52);
@@ -284,5 +289,26 @@ describe("Feed notes", () => {
     expect(panel?.textContent).toContain("p50: acme");
     await act(async () => button?.click());
     expect(button?.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("keeps the folded lines in the page for its find, after the button that opens them", async () => {
+    const host = await mount(<Feed entries={[lost(50)]} units={units} />);
+    const button = fold(host);
+    // The button names what it controls only while it is open.
+    const panel = host.querySelector("li [data-slot=disclosure-panel]");
+    expect(panel?.getAttribute("hidden")).toBe("until-found");
+    expect(panel?.textContent).toContain("p50: acme");
+    // Opened from the button, a screen reader reads on into what it revealed.
+    expect(
+      (button?.compareDocumentPosition(panel ?? host) ?? 0) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it("opens a folded note where the feed's search is found in its folded lines", async () => {
+    const host = await mount(<Feed entries={[lost(50)]} units={units} search="P50 nobody" />);
+    expect(fold(host)?.getAttribute("aria-expanded")).toBe("true");
+    expect(noteOf(host)).toContain("p50: acme");
+    const elsewhere = await mount(<Feed entries={[lost(50)]} units={units} search="Where" />);
+    expect(fold(elsewhere)?.getAttribute("aria-expanded")).toBe("false");
   });
 });

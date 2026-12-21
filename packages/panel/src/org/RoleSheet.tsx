@@ -9,6 +9,7 @@ import {
 } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useUpdateRole } from "../api/orgAdmin.ts";
+import { failureOf } from "../api/remote.ts";
 import { useEdit } from "../api/seen.ts";
 import { guarded, useLeaveGuard } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
@@ -22,7 +23,6 @@ import { quoted } from "./outline.ts";
 import { PermissionOutline } from "./PermissionOutline.tsx";
 import { GrantScope, RoleHolds } from "./RoleAccess.tsx";
 import {
-  catalogOf,
   homeScope,
   homeTargets,
   listedIn,
@@ -71,11 +71,7 @@ function BuiltInSheet({ home, role, holders, actions, onClose }: SheetProps) {
           <Icon name="info" className="mt-0.5 size-3.5 shrink-0" />
           Built-in roles are fixed. Duplicate this one to change what it gives.
         </p>
-        <RoleHolds
-          permissions={role.permissions}
-          scope={homeScope(catalogOf(role.id, home))}
-          className="rounded-lg border"
-        />
+        <RoleHolds role={role} scope={homeScope(home)} className="rounded-lg border" />
       </div>
     </Dialog>
   );
@@ -136,10 +132,13 @@ const useBlocked = (
   const unsure = ticked.some(
     (id) => gateOf(id)?.allowed !== true && gateOf(id)?.state !== "denied",
   );
-  const [failure] = ticked.flatMap((id) => {
-    const gate = gateOf(id);
-    return gate?.state === "failed" ? [gate] : [];
-  });
+  // One Try again checks again every tick whose check failed.
+  const failure = failureOf(
+    ticked.flatMap((id) => {
+      const gate = gateOf(id);
+      return gate?.state === "failed" ? [gate] : [];
+    }),
+  );
   return { reason, stuck, unsure, failure, ...refusedIn(gates) };
 };
 
@@ -191,7 +190,7 @@ function Marked({
 }) {
   return (
     <>
-      {locks.failure === undefined ? null : (
+      {locks.failure === null ? null : (
         <ProblemBanner
           error={locks.failure.error}
           title="Couldn't check what you can give"
@@ -308,7 +307,11 @@ function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps
       side="right"
       onClose={() => guarded(onClose)}
       title={role.name}
-      description="Saved changes apply at once to everyone with this role."
+      description={
+        editable || gate.state === "checking"
+          ? "Saved changes apply at once to everyone with this role."
+          : "What this role gives everyone who holds it."
+      }
       footer={footer}
     >
       <div className="flex flex-col gap-3">

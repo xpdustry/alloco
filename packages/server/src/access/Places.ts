@@ -1,5 +1,6 @@
 /** Where access is held and checked: the node, an organisation, a project or a server. */
 import { Access, type Ids } from "@alloco/contract";
+import { Places } from "@alloco/contract/pure";
 
 /** A place inside an organisation. */
 type TenantPlace =
@@ -35,14 +36,7 @@ export const projectOf = (place: Place): Place | undefined =>
     : { kind: "project", org: place.org, project: place.project };
 
 /** Returns true if a grant on `held` covers the entirety of `target`. */
-export const covers = (held: Place, target: Place): boolean => {
-  if (held.kind === "node") return true;
-  if (target.kind === "node" || held.org !== target.org) return false;
-  if (held.kind === "org") return true;
-  if (target.kind === "org" || held.project !== target.project) return false;
-  return held.kind === "project" || (target.kind === "unit" && held.unit === target.unit);
-};
+export const covers: (held: Place, target: Place) => boolean = Places.covers;
 
 /** Returns true if `held` and `target` overlap in either direction (ancestor, descendant, or equal). */
-export const touches = (held: Place, target: Place): boolean =>
-  covers(held, target) || covers(target, held);
+export const touches: (held: Place, target: Place) => boolean = Places.touches;

@@ -35,6 +35,8 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
   });
 
   await page.goto("/node/people");
+  // Without a role on the node, they are under the folded heading.
+  await page.getByRole("button", { name: /^Other accounts/u }).click();
   await page.getByRole("button", { name: `Actions for ${username}` }).click();
   await page.getByRole("menuitem", { name: `View as ${username}` }).click();
   const banner = page.getByRole("region", { name: "Viewing as someone else" });

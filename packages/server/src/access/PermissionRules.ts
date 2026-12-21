@@ -3,49 +3,29 @@
  * token holds it. The loader reads each role and token grant as the set it holds.
  */
 import type { Access, Ids } from "@alloco/contract";
-import { Permissions } from "@alloco/contract/pure";
+import { Permissions, Places } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Result from "effect/Result";
 
-import { covers, NODE, orgOf, type Place, projectOf, scopeOf, touches } from "./Places.ts";
+import { covers, NODE, orgOf, type Place, projectOf, scopeOf } from "./Places.ts";
 
 type Permission = Permissions.PermissionId;
 type Action = Access.Action;
 
 /** A role's permissions on a place, or the permissions a token was granted there. */
-export interface Grant {
-  readonly place: Place;
-  readonly permissions: ReadonlySet<Permission>;
-}
+export type Grant = Places.Grant<Place>;
 
 /** What a person or a token holds. */
 export interface Holder {
   readonly grants: ReadonlyArray<Grant>;
 }
 
-const FLOOR: ReadonlySet<Permission> = new Set(Permissions.FLOOR);
-
 /** Whether `holder` is a member at `target`: a grant there, above or below it. */
-export const sees = (holder: Holder, target: Place): boolean =>
-  Arr.some(holder.grants, (grant) => touches(grant.place, target));
+export const sees = (holder: Holder, target: Place): boolean => Places.sees(holder.grants, target);
 
-/**
- * Whether `holder` holds `permission` on all of `target`: through a grant on it or above it. A
- * floor permission comes with any such grant, and with seeing a place inside the node at all. The
- * node has no floor: whoever holds something inside it reads nothing of the node.
- */
-export const holds = (holder: Holder, permission: Permission, target: Place): boolean => {
-  if (!FLOOR.has(permission)) {
-    return Arr.some(
-      holder.grants,
-      (grant) => covers(grant.place, target) && grant.permissions.has(permission),
-    );
-  }
-  return (
-    Arr.some(holder.grants, (grant) => covers(grant.place, target)) ||
-    (target.kind !== "node" && sees(holder, target))
-  );
-};
+/** Whether `holder` holds `permission` on all of `target`, as `Places.holds` decides it. */
+export const holds = (holder: Holder, permission: Permission, target: Place): boolean =>
+  Places.holds(holder.grants, permission, target);
 
 export type Need =
   | {
@@ -82,7 +62,10 @@ const isHanded = (need: Need): boolean => need.kind === "permission" && need.cei
 const meets = (holder: Holder, need: Need): boolean => {
   switch (need.kind) {
     case "permission":
-      return holds(holder, need.permission, need.place);
+      // Handed out, a floor shows all of the place: seeing it from one server inside holds no such.
+      return need.ceiling
+        ? Places.holdsThroughout(holder.grants, need.permission, need.place)
+        : holds(holder, need.permission, need.place);
     case "volume":
       return (
         holds(holder, need.permission, need.place) ||
@@ -96,18 +79,20 @@ const meets = (holder: Holder, need: Need): boolean => {
 };
 
 /**
- * A grant brings its floor with it, so handing one out takes the floor where it lands too. Inside
- * an organisation a permission of the node does nothing, so handing it out there takes nothing,
- * whatever a set handed out names.
+ * A grant brings its floor with it, so handing one out takes the floor where it lands too. A
+ * permission does nothing granted below its reach: a role on one server creates no project, and
+ * one inside an organisation holds nothing of the node. Handing it out there gives nothing and so
+ * takes nothing, whatever the set handed out names: whoever holds all a role does on one server
+ * may give that role there.
  */
 const ceilingNeeds = (handed: ReadonlyArray<Grant>): ReadonlyArray<Need> =>
   Arr.flatMap(handed, ({ permissions, place }) =>
     Arr.filterMap(
       [...Permissions.FLOOR, ...Permissions.sorted(permissions)],
       (permission): Result.Result<Need, void> =>
-        place.kind !== "node" && Permissions.NODE_ONLY.has(permission)
-          ? Result.failVoid
-          : Result.succeed({ kind: "permission", permission, place, ceiling: true }),
+        Places.reaches(permission, place.kind)
+          ? Result.succeed({ kind: "permission", permission, place, ceiling: true })
+          : Result.failVoid,
     ),
   );
 
@@ -695,9 +680,9 @@ export const organisationsAffecting = (subject: Subject): "all" | ReadonlySet<Id
   return own === "all" || owner === "all" ? "all" : new Set([...own, ...owner]);
 };
 
-/** What `holder` holds on all of `place`, in catalog order, the floor included where it comes. */
+/** What `holder` holds on all of `place`, as the panel reckons it too. */
 export const heldOn = (holder: Holder, place: Place): ReadonlyArray<Permission> =>
-  Arr.filter(Permissions.PERMISSION_IDS, (permission) => holds(holder, permission, place));
+  Places.heldOn(holder.grants, place);
 
 /** What `subject` holds on the node itself, and so everywhere: a token's within its owner's. */
 export const nodePermissions = (subject: Subject): ReadonlyArray<Permission> =>

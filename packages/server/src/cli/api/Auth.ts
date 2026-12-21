@@ -225,15 +225,18 @@ export const auth = Command.make("auth").pipe(
 const target = <T>(name: string, schema: Schema.Codec<T, unknown>) =>
   Args.flag(name, schema, `Target ${name} ID`).pipe(Flag.optional);
 
-const showDecision = Render.answer(Access.CheckResult, (result) =>
-  Arr.flatMap(result.decisions, (decision) => [
-    `${decision.status}${decision.reason === null ? "" : `: ${decision.reason}`}`,
-    ...Arr.map(decision.missing, (right) => `  missing: ${MissingRights.spell(right)}`),
-    ...(decision.extendUrl === null
-      ? []
-      : ["  the token's owner can add it at:", decision.extendUrl]),
-  ]),
-);
+/** `links` are each decision's `extendUrl` as a person can open it; the wire keeps it as it came. */
+const showDecision = (links: ReadonlyArray<string | null>) =>
+  Render.answer(Access.CheckResult, (result) =>
+    Arr.flatMap(result.decisions, (decision, index) => {
+      const link = links[index] ?? null;
+      return [
+        `${decision.status}${decision.reason === null ? "" : `: ${decision.reason}`}`,
+        ...Arr.map(decision.missing, (right) => `  missing: ${MissingRights.spell(right)}`),
+        ...(link === null ? [] : ["  the token's owner can add it at:", link]),
+      ];
+    }),
+  );
 
 const DECISION_EXIT = { allow: EXIT.ok, deny: EXIT.denied } as const;
 
@@ -264,7 +267,13 @@ export const check = Command.make(
       const result = yield* Calls.call(
         api.access.check({ payload: { checks: [{ action, targets }] } }),
       );
-      yield* showDecision(result);
+      const links = yield* Effect.forEach(
+        result.decisions,
+        ({ extendUrl }) =>
+          extendUrl === null ? Effect.succeed(null) : Credentials.absoluteLink(extendUrl),
+        { concurrency: 1 },
+      );
+      yield* showDecision(links)(result);
       const status = result.decisions[0]?.status ?? "deny";
       if (status !== "allow") return yield* CliExit.make({ code: DECISION_EXIT[status] });
     }),

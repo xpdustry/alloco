@@ -57,7 +57,7 @@ import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
 import { expandLink, shortLink, type ShortLink } from "./links.ts";
-import { holdsOnNode, MeContext } from "./me.ts";
+import { MeContext, nodeTabsOf } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
 import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./router.ts";
@@ -196,7 +196,7 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
     <RecipeDetailPage key={route.recipe} me={me} org={org} recipe={route.recipe} />
   ),
   node: (route, { me, org }) =>
-    holdsOnNode(me, "node.read") || holdsOnNode(me, "people.read") ? (
+    nodeTabsOf(me).length > 0 ? (
       <NodePage me={me.person.id} tab={route.tab} />
     ) : (
       <NotFound org={org} />

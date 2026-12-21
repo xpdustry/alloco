@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { projectQuery, unitQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { recipeQuery } from "../api/orgAdmin.ts";
+import { nodeTabFor, useMe } from "./me.ts";
 import { NODE_TAB_LABELS, paths, type Route } from "./router.ts";
 
 export interface Crumb {
@@ -50,7 +51,11 @@ export const usePlaceCrumbs = (route: Route): ReadonlyArray<Crumb> => {
   const unit = useUnit(route);
   const project = useProject(projectOfRoute(route) ?? unit?.projectId);
   const recipe = useRecipe(route);
-  if (route.page === "node") return [{ label: "Node" }, { label: NODE_TAB_LABELS[route.tab] }];
+  const me = useMe();
+  if (route.page === "node") {
+    const shown = nodeTabFor(me, route.tab);
+    return shown === undefined ? [] : [{ label: "Node" }, { label: NODE_TAB_LABELS[shown] }];
+  }
   if (route.page === "new-recipe") return [...recipeCrumbs(undefined), { label: "New recipe" }];
   return route.page === "recipe" ? recipeCrumbs(recipe) : placeCrumbs(route, project, unit);
 };

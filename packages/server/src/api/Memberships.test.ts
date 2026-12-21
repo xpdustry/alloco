@@ -2,11 +2,12 @@ import { Access, Catalog } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
+import * as Order from "effect/Order";
 
 import { ADMIN } from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
 
-import { answersProblem, as, bodyAs, inviteBob, signIn, withSeed } from "./TestHttp.ts";
+import { answersProblem, as, bodyAs, inviteBob, PASSWORD, signIn, withSeed } from "./TestHttp.ts";
 
 layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) => {
   describe("GET /v1/memberships?scope=", () => {
@@ -47,6 +48,163 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
           404,
         );
         yield* answersProblem(send.get(`/v1/memberships?scope=${Access.NODE_SCOPE}`, bob), 403);
+      }),
+    );
+  });
+
+  describe("GET /v1/memberships?scope= roles", () => {
+    it.effect(
+      "names what each listed role gives to whoever reads one project's members, and no other role",
+      withSeed(function* ({ send, cookie, project, first }, { org }) {
+        const role = (name: string, permissions: ReadonlyArray<Access.Permission>) =>
+          send
+            .post(`/v1/orgs/${org}/roles`, cookie, { name, permissions })
+            .pipe(bodyAs(Access.Role));
+        const keeper = yield* role("Keeper", ["members.read", "console.send"]);
+        const unused = yield* role("Unused", ["files.read"]);
+        const away = yield* role("Away", ["settings.read"]);
+        const other = yield* send
+          .post(`/v1/orgs/${org}/projects`, cookie, { name: "other" })
+          .pipe(bodyAs(Catalog.Project));
+        const join = (username: string, scope: Access.Scope, roleId: Access.Role["id"]) =>
+          send.post("/v1/invites", cookie, { scope, roleId }).pipe(
+            bodyAs(Access.InviteCreated),
+            Effect.flatMap((invite) =>
+              send("/v1/invites/accept", {
+                method: "POST",
+                json: { code: invite.code, username, password: PASSWORD },
+              }),
+            ),
+            bodyAs(Access.Membership),
+          );
+        yield* join("bob", Access.projectScope(project.id), keeper.id);
+        yield* join("cid", Access.unitScope(first.id), Access.VIEWER_ROLE_ID);
+        yield* join("dot", Access.projectScope(other.id), away.id);
+        const bob = yield* signIn(send, "bob");
+
+        const listed = yield* send
+          .get(`/v1/memberships?scope=${Access.projectScope(project.id)}`, bob)
+          .pipe(bodyAs(Access.MembershipList));
+        const byId = new Map(Arr.map(listed.roles, (each) => [each.id, each]));
+
+        assert.deepStrictEqual(
+          Arr.sort(
+            Arr.map(listed.roles, (each) => each.name),
+            Order.String,
+          ),
+          ["Keeper", "Owner", "Viewer"],
+          "the roles of bob, cid and the organisation's owner, and none of the node's",
+        );
+        assert.deepStrictEqual(byId.get(keeper.id), {
+          id: keeper.id,
+          name: "Keeper",
+          permissions: ["console.read", "console.send", "members.read"],
+          builtIn: false,
+        });
+        assert.strictEqual(byId.get(Access.OWNER_ROLE_ID)?.builtIn, true);
+        assert.isFalse(byId.has(unused.id), "a role nobody listed holds");
+        assert.isFalse(byId.has(away.id), "a role held only outside the project");
+        yield* answersProblem(send.get(`/v1/orgs/${org}/roles`, bob), 403);
+      }),
+    );
+  });
+
+  describe("GET /v1/memberships?scope= places", () => {
+    it.effect(
+      "names the places its memberships are on to whoever reads one project's members, and no sibling",
+      withSeed(function* ({ send, cookie, project, first }, { org }) {
+        const keeper = yield* send
+          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Keeper", permissions: ["members.read"] })
+          .pipe(bodyAs(Access.Role));
+        const other = yield* send
+          .post(`/v1/orgs/${org}/projects`, cookie, { name: "other" })
+          .pipe(bodyAs(Catalog.Project));
+        const named = yield* send
+          .get(`/v1/orgs/${org}`, cookie)
+          .pipe(bodyAs(Access.OrganisationSnapshot));
+        yield* inviteBob(send, cookie, Access.projectScope(project.id), keeper.id);
+        yield* inviteBob(send, cookie, Access.unitScope(first.id), Access.VIEWER_ROLE_ID, "cid");
+        yield* inviteBob(send, cookie, Access.projectScope(other.id), Access.VIEWER_ROLE_ID, "dot");
+        const bob = yield* signIn(send, "bob");
+
+        const listed = yield* send
+          .get(`/v1/memberships?scope=${Access.projectScope(project.id)}`, bob)
+          .pipe(bodyAs(Access.MembershipList));
+
+        const orgName = named.organisation.name;
+        assert.deepStrictEqual(
+          Arr.sort(
+            listed.places,
+            Order.mapInput(Order.String, (each: Access.MembershipPlace) => each.scope),
+          ),
+          [
+            {
+              scope: Access.orgScope(org),
+              kind: "org",
+              orgId: org,
+              projectId: null,
+              path: [orgName],
+            },
+            {
+              scope: Access.projectScope(project.id),
+              kind: "project",
+              orgId: org,
+              projectId: project.id,
+              path: [orgName, project.name],
+            },
+            {
+              scope: Access.unitScope(first.id),
+              kind: "unit",
+              orgId: org,
+              projectId: project.id,
+              path: [orgName, project.name, first.name],
+            },
+          ],
+          "the project, its organisation and the server inside with a grant; no sibling, no node",
+        );
+      }),
+    );
+  });
+
+  describe("GET /v1/memberships?scope= disabled", () => {
+    it.effect(
+      "says who is disabled to whoever may list them, and to a reader of none of it nothing",
+      withSeed(function* ({ send, cookie, project, first }, { org }) {
+        const keeper = yield* send
+          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Keeper", permissions: ["members.read"] })
+          .pipe(bodyAs(Access.Role));
+        yield* inviteBob(send, cookie, Access.projectScope(project.id), keeper.id);
+        const cid = yield* inviteBob(
+          send,
+          cookie,
+          Access.unitScope(first.id),
+          Access.VIEWER_ROLE_ID,
+          "cid",
+        );
+        const watcher = yield* send
+          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Watcher", permissions: ["power.read"] })
+          .pipe(bodyAs(Access.Role));
+        yield* inviteBob(send, cookie, Access.unitScope(first.id), watcher.id, "dot");
+        const bob = yield* signIn(send, "bob");
+        const dot = yield* signIn(send, "dot");
+        yield* send.patch(`/v1/people/${cid.person.id}`, cookie, { disabled: true });
+
+        const listed = yield* send
+          .get(`/v1/memberships?scope=${Access.projectScope(project.id)}`, bob)
+          .pipe(bodyAs(Access.MembershipList));
+        assert.deepStrictEqual(
+          Arr.map(listed.memberships, (each) => [each.person.username, each.person.disabled]),
+          [
+            ["bob", false],
+            ["cid", true],
+            ["dot", false],
+            [ADMIN.username, false],
+          ],
+        );
+        yield* answersProblem(
+          send.get(`/v1/memberships?scope=${Access.unitScope(first.id)}`, dot),
+          403,
+        );
       }),
     );
   });

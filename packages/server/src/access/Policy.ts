@@ -64,15 +64,29 @@ const extendUrlOf = (actor: PrincipalLoader.Caller, decision: PermissionRules.De
     ? undefined
     : TokenExtension.build({ tokenId: actor.tokenId, add: decision.extend, reason: null });
 
+/**
+ * A denial's reason as it is told: where the owner could add what a token lacks but it is more
+ * than one link carries, it says so, or the promise of the owner adding them comes with no link.
+ */
+const reasonOf = (decision: PermissionRules.Decision, extendUrl: string | undefined) =>
+  decision.reason !== null &&
+  extendUrl === undefined &&
+  (decision.extend?.length ?? 0) > TokenExtension.MAX_ADDITIONS
+    ? `${decision.reason} They are more than one approval link carries: ask for fewer places at once, or the owner can edit the token.`
+    : decision.reason;
+
 export const capability = (
   actor: PrincipalLoader.Caller,
   decision: PermissionRules.Decision,
-): Access.CapabilityDecision => ({
-  status: decision.status,
-  reason: decision.reason,
-  missing: decision.missing,
-  extendUrl: extendUrlOf(actor, decision) ?? null,
-});
+): Access.CapabilityDecision => {
+  const extendUrl = extendUrlOf(actor, decision);
+  return {
+    status: decision.status,
+    reason: reasonOf(decision, extendUrl),
+    missing: decision.missing,
+    extendUrl: extendUrl ?? null,
+  };
+};
 
 export const decisionOf =
   (loaded: PrincipalLoader.Loaded, now: number) =>
@@ -181,7 +195,7 @@ const forbidden = (
   const extendUrl = extendUrlOf(actor, decision);
   return Forbidden.make({
     action,
-    reason: decision.reason ?? "Missing rights.",
+    reason: reasonOf(decision, extendUrl) ?? "Missing rights.",
     missing: decision.missing,
     ...(extendUrl === undefined ? {} : { extendUrl }),
   });

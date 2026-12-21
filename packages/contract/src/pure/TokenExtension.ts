@@ -8,7 +8,8 @@
  * node.
  */
 import { SUFFIX_PATTERN } from "./IdSuffix.ts";
-import { isPermissionId, NODE_ONLY, type PermissionId } from "./Permissions.ts";
+import { isPermissionId, permissionOf, type PermissionId } from "./Permissions.ts";
+import { kindOfScope, reaches } from "./Places.ts";
 
 export const NODE_SCOPE = "node";
 
@@ -57,9 +58,12 @@ export const cleanReason = (text: string): string | null => {
   return cut === "" ? null : cut;
 };
 
-/** A permission of the node is the node's own: it is asked on `node` and nowhere else. */
+/**
+ * A permission is asked where it does something: on its reach or above. One of the node is asked
+ * on `node` and nowhere else, and creating servers on a project or above, never on one server.
+ */
 const placed = (addition: Addition): boolean =>
-  isScope(addition.scope) && (!NODE_ONLY.has(addition.permission) || addition.scope === NODE_SCOPE);
+  isScope(addition.scope) && reaches(addition.permission, kindOfScope(addition.scope));
 
 const idOf = (scope: Scope): string | undefined =>
   scope === NODE_SCOPE ? undefined : scope.slice(scope.indexOf(":") + 1);
@@ -70,8 +74,8 @@ export const formatAddition = ({ permission, scope }: Addition): string => {
   return id === undefined ? permission : `${permission}:${id}`;
 };
 
-/** Reads `<permission>[:<id>]`; `undefined` for anything else. */
-export const parseAddition = (text: string): Addition | undefined => {
+/** `<permission>[:<id>]` as it is spelled, wherever it lands. */
+const spelled = (text: string): Addition | undefined => {
   const [permission, id, ...rest] = text.split(":");
   if (permission === undefined || rest.length > 0 || !isPermissionId(permission)) {
     return undefined;
@@ -79,8 +83,33 @@ export const parseAddition = (text: string): Addition | undefined => {
   if (id === undefined) return { permission, scope: NODE_SCOPE };
   const prefix = id.slice(0, 3);
   if (!SCOPED_ID.test(id) || !isPrefix(prefix)) return undefined;
-  const addition: Addition = { permission, scope: `${SCOPE_KINDS[prefix]}:${id}` };
-  return placed(addition) ? addition : undefined;
+  return { permission, scope: `${SCOPE_KINDS[prefix]}:${id}` };
+};
+
+/** Reads `<permission>[:<id>]`; `undefined` for anything else, and for one asked where it does nothing. */
+export const parseAddition = (text: string): Addition | undefined => {
+  const addition = spelled(text);
+  return addition !== undefined && placed(addition) ? addition : undefined;
+};
+
+const ASKED_ON = {
+  node: "the whole node, with no ID",
+  org: "an organisation (org_...) or the whole node",
+  project: "a project (prj_...), its organisation or the whole node",
+  unit: "a server, its project, its organisation or the whole node",
+} as const;
+
+const KINDS = { node: "the node", org: "an organisation", project: "a project", unit: "a server" };
+
+/**
+ * Why a well-spelled `<permission>[:<id>]` is refused: it is asked where it does nothing.
+ * `undefined` for one that reads, and for one that is not spelled right.
+ */
+export const misplaced = (text: string): string | undefined => {
+  const addition = spelled(text);
+  if (addition === undefined || placed(addition)) return undefined;
+  const { id, reach } = permissionOf(addition.permission);
+  return `${id} does nothing on ${KINDS[kindOfScope(addition.scope)]}: ask for it on ${ASKED_ON[reach]}`;
 };
 
 /** Each permission once on each place, in the order first asked. */
