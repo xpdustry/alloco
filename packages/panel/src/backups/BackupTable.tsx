@@ -78,7 +78,7 @@ function Kind({ backup }: { readonly backup: Backup }) {
           >
             <Icon name="filePen" className="size-3.5" />
           </PopoverTrigger>
-          <PopoverContent aria-label="Managed files" className="w-60 px-3 py-2 text-xs">
+          <PopoverContent aria-label="Managed files" size="note">
             This backup includes managed files. They may contain secret values.
           </PopoverContent>
         </Popover>

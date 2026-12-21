@@ -263,7 +263,7 @@ function StatCard({
   flat = false,
 }: {
   readonly label: string;
-  readonly detail: string;
+  readonly detail: ReactNode;
   readonly chart: ReactNode;
   readonly children: ReactNode;
   readonly warning?: string | undefined;
@@ -323,11 +323,7 @@ function Transfer({
         {total === null ? "–" : rate(total)}
         <ChevronDown className="size-3 text-muted-foreground" />
       </PopoverTrigger>
-      <PopoverContent
-        aria-label={`${label} breakdown`}
-        align="start"
-        className="w-fit gap-2 px-3 py-2"
-      >
+      <PopoverContent aria-label={`${label} breakdown`} align="start" size="note" className="gap-2">
         <dl className="grid grid-cols-label-value gap-x-4 gap-y-1 text-xs tabular-nums">
           {lines.map((line, index) => {
             const value = values[index] ?? null;
@@ -361,7 +357,13 @@ const sentOf = (sample: Sample | undefined) => {
   const tx = sample?.txBytesTotal ?? 0;
   if (rx + tx === 0) return { detail: "in + out", note: undefined };
   return {
-    detail: `${Bytes.format(rx + tx)} total`,
+    detail: (
+      <>
+        {Bytes.format(rx + tx)}
+        {/* The narrowest phones have no room for the word beside the label. */}
+        <span className="max-[22.5rem]:sr-only"> total</span>
+      </>
+    ),
     note: `Since start: ${Bytes.format(rx)} in, ${Bytes.format(tx)} out`,
   };
 };

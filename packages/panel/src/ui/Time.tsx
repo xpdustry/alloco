@@ -169,7 +169,7 @@ export function Time({
       <PopoverTrigger openOnHover aria-label={`Show exact time: ${relative}`}>
         {time}
       </PopoverTrigger>
-      <PopoverContent side="top" className="w-auto gap-1 px-3 py-2 text-xs" aria-label="Exact time">
+      <PopoverContent side="top" size="note" aria-label="Exact time">
         {date}
         {date !== at ? <span className="font-mono text-2xs opacity-80">{at}</span> : null}
       </PopoverContent>

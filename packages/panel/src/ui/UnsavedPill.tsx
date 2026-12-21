@@ -269,7 +269,7 @@ export function UnsavedPill() {
           inert={!open}
           onFocus={onFocus}
           className={cn(
-            "absolute left-1/2 z-30 flex w-max max-w-11/12 -translate-x-1/2 items-center gap-0.5 rounded-full border border-foreground/15 bg-popover py-1 pr-1 pl-3 text-sm text-popover-foreground",
+            "absolute left-1/2 z-30 flex w-max max-w-11/12 -translate-x-1/2 items-center gap-0.5 rounded-full border border-foreground/15 py-1 pr-1 pl-3 text-sm text-popover-foreground",
             "transition duration-200 ease-panel motion-reduce:transition-none starting:translate-y-4 starting:opacity-0 tight:not-focus-within:hidden",
             !open && "pointer-events-none translate-y-4 opacity-0",
           )}

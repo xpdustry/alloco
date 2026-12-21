@@ -1,5 +1,7 @@
 export const CPU_STOPS: ReadonlyArray<number> = [0.25, 0.5, 1, 2, 4, 8, 16, 32];
 export const MEMORY_STOPS: ReadonlyArray<number> = [0.25, 0.5, 1, 2, 4, 8, 16, 32, 64];
+/** One volume can be far smaller than an organisation's budget. */
+export const VOLUME_STOPS: ReadonlyArray<number> = [0.25, 0.5, 1, 2, 5, 10, 20, 50, 100, 250, 500];
 export const DISK_STOPS: ReadonlyArray<number> = [1, 2, 5, 10, 20, 50, 100, 250, 500];
 
 /** Formats with up to six decimals to preserve exact millicore and MiB precision. */

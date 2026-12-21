@@ -236,7 +236,7 @@ function LabelInfo({ label, info }: { readonly label: string; readonly info: Rea
       >
         <Info aria-hidden className="size-3.5" />
       </PopoverTrigger>
-      <PopoverContent side="top" className="w-fit max-w-xs px-3 py-1.5 text-xs">
+      <PopoverContent side="top" size="note">
         {info}
       </PopoverContent>
     </Popover>

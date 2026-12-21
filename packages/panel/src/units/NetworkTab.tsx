@@ -212,7 +212,7 @@ function LinkedDomains({
         {endpoints.length} addresses
         <Icon name="chevronDown" className="size-3" />
       </PopoverTrigger>
-      <PopoverContent align="start" className="max-w-(--available-width) gap-2 overflow-y-auto p-3">
+      <PopoverContent align="start" className="gap-2 overflow-y-auto p-3">
         <PopoverTitle className="text-xs">
           Domains on {port.containerPort}/{port.protocol}
         </PopoverTitle>
@@ -244,7 +244,7 @@ function AccessHint({ access }: { readonly access: Access }) {
       >
         {access}
       </PopoverTrigger>
-      <PopoverContent side="top" className="w-fit max-w-xs px-3 py-1.5 text-xs">
+      <PopoverContent side="top" size="note">
         {hint}
       </PopoverContent>
     </Popover>

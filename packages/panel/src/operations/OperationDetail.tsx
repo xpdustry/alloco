@@ -107,7 +107,8 @@ function StepDuration({ step }: { readonly step: Step }) {
         align="end"
         side="top"
         aria-label="Step timing"
-        className="w-fit max-w-(--available-width) px-3 py-2 text-xs tabular-nums"
+        size="note"
+        className="tabular-nums"
       >
         <dl className="grid gap-x-3 gap-y-1">
           <dt className="text-muted-foreground">Started</dt>

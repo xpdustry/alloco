@@ -207,6 +207,22 @@
   height: var(--pill-height);
   max-width: calc(100% - 1.5rem);
   box-shadow: 0 10px 28px #0009;
+  /* Denser than the dock: its words lie over a form's. */
+  background: color-mix(in srgb, var(--popover) 72%, transparent);
+  -webkit-backdrop-filter: blur(12px) saturate(160%);
+  backdrop-filter: blur(12px) saturate(160%);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  [data-unsaved-pill] {
+    background: var(--popover);
+  }
+}
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+  [data-unsaved-pill] {
+    background: var(--popover);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
 }
 /* Leave room to scroll and keyboard-focus the last row clear of whichever floats there. */
 [data-slot="sidebar-inset"]:is(

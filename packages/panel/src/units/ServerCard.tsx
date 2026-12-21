@@ -127,7 +127,7 @@ export function NetworkRate({
           </>
         )}
       </PopoverTrigger>
-      <PopoverContent aria-label={label} align="end" className="w-fit px-3 py-2">
+      <PopoverContent aria-label={label} align="end" size="note">
         <dl className="grid grid-cols-label-value gap-x-4 gap-y-1 text-xs">
           <dt className="text-muted-foreground">In</dt>
           <dd className="text-right font-mono">{formatRate(rate.rxBytesPerSec)}</dd>
