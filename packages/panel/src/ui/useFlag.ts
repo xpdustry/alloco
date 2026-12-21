@@ -1,24 +1,23 @@
-/** On/off view preferences, remembered per browser under their own key. */
+/** View preferences, remembered per browser under their own key. */
 import { useSyncExternalStore } from "react";
 
-/** This session's toggles: they hold even when the browser refuses to save them. */
-const unsaved = new Map<string, boolean>();
+/** This session's choices: they hold even when the browser refuses to save them. */
+const unsaved = new Map<string, string | null>();
 
-const stored = (key: string, fallback: boolean) => {
+const stored = (key: string) => {
   const session = unsaved.get(key);
   if (session !== undefined) return session;
   try {
-    const value = globalThis.localStorage.getItem(key);
-    return value === null ? fallback : value === "on";
+    return globalThis.localStorage.getItem(key);
   } catch {
-    return fallback;
+    return null;
   }
 };
 
 const listeners = new Set<() => void>();
 
 const subscribe = (change: () => void) => {
-  // Another tab saved a toggle: what it saved wins over this session's copy.
+  // Another tab saved a choice: what it saved wins over this session's copy.
   const synced = (event: StorageEvent) => {
     if (event.key === null) unsaved.clear();
     else unsaved.delete(event.key);
@@ -32,21 +31,36 @@ const subscribe = (change: () => void) => {
   };
 };
 
-const store = (key: string, on: boolean) => {
+const store = (key: string, value: string | null) => {
   try {
-    globalThis.localStorage.setItem(key, on ? "on" : "off");
+    if (value === null) globalThis.localStorage.removeItem(key);
+    else globalThis.localStorage.setItem(key, value);
     unsaved.delete(key);
   } catch {
-    unsaved.set(key, on);
+    unsaved.set(key, value);
   }
   for (const change of listeners) change();
 };
 
-export const useFlag = (key: string, fallback: boolean) => {
-  const on = useSyncExternalStore(
+const useStored = (key: string) =>
+  useSyncExternalStore(
     subscribe,
-    () => stored(key, fallback),
-    () => fallback,
+    () => stored(key),
+    () => null,
   );
-  return [on, () => store(key, !on)] as const;
+
+export const useFlag = (key: string, fallback: boolean) => {
+  const value = useStored(key);
+  const on = value === null ? fallback : value === "on";
+  return [on, () => store(key, on ? "off" : "on")] as const;
+};
+
+/** A length in whole pixels, or `null` until someone picks one. */
+export const useSavedLength = (key: string) => {
+  const value = useStored(key);
+  const length = value !== null && /^\d{1,5}$/u.test(value) ? Number(value) : null;
+  return [
+    length,
+    (next: number | null) => store(key, next === null ? null : String(Math.round(next))),
+  ] as const;
 };

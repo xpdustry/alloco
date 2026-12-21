@@ -543,12 +543,52 @@
         width var(--duration-panel) var(--ease-panel),
         visibility 0s linear var(--duration-panel);
     }
+    /* Its edge is in hand, by pointer or by key: the width follows at once. */
+    &:has(+ [role="separator"]:is(:focus, [data-dragging])) {
+      transition: none;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
     &,
     &[data-state="closed"] {
       transition: none;
+    }
+  }
+}
+/*
+ * The explorer's edge, dragged to resize it. Its margins take back its width, so it lies over the
+ * border it moves, mostly on the pane's side: the tree's scrollbar ends at that border.
+ */
+@utility explorer-edge {
+  @apply relative z-10 -mr-[5px] -ml-1 w-[9px] shrink-0 cursor-col-resize touch-none outline-none select-none;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: 0 5px 0 2px;
+    @apply rounded-full bg-ring opacity-0 transition-opacity;
+  }
+  &:hover::after,
+  &[data-dragging]::after,
+  &:focus-visible::after {
+    opacity: 1;
+  }
+
+  /*
+   * A finger gets a grip halfway down instead of the whole edge, which would take the taps of the
+   * buttons beside it. It leans over the tree, whose rows answer along their whole width.
+   */
+  @media (pointer: coarse) {
+    @apply -mr-2 -ml-9 h-22 w-11 self-center;
+
+    &::after {
+      inset: 1.5rem calc(0.5rem - 1.5px) 1.5rem auto;
+      width: 4px;
+      background-color: var(--muted-foreground);
+    }
+    &:not(:hover, [data-dragging], :focus-visible)::after {
+      opacity: 0.6;
     }
   }
 }
