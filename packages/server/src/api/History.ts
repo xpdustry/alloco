@@ -18,6 +18,7 @@ export const layer = HttpApiBuilder.group(
         scope: query.scope,
         category: query.category,
         search: query.search,
+        person: query.person,
         before: query.before,
         limit: query.limit ?? DEFAULT_PAGE_LIMIT,
       }).pipe(

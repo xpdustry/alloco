@@ -163,7 +163,11 @@ export const useRecoverOperation = (operation: string) =>
 
 export const historyQuery = (
   scope: string,
-  filters: { readonly category?: Schemas["HistoryCategory"]; readonly search?: string } = {},
+  filters: {
+    readonly category?: Schemas["HistoryCategory"];
+    readonly search?: string;
+    readonly person?: string;
+  } = {},
 ) =>
   infiniteQueryOptions({
     queryKey: [...keys.history(scope), filters],

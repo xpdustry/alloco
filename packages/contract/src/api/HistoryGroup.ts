@@ -15,6 +15,7 @@ export class HistoryGroup extends HttpApiGroup.make("history")
         scope: Place,
         category: Schema.optional(History.HistoryCategory),
         search: Schema.optional(History.HistorySearch),
+        person: Schema.optional(History.HistoryPerson),
         before: Schema.optional(Ids.HistoryEntryId),
         limit: Schema.optional(Query.pageLimit),
       },

@@ -19,6 +19,7 @@ interface HistoryFilter {
   readonly scope: Runtime.Place;
   readonly category?: History.HistoryCategory | undefined;
   readonly search?: string | undefined;
+  readonly person?: Ids.PersonId | undefined;
   readonly before?: Ids.HistoryEntryId | undefined;
   readonly limit: number;
 }
@@ -166,6 +167,15 @@ const matches = (sql: SqlClient.SqlClient, word: string, allowedJson: string) =>
   )`;
 };
 
+// Whose token an entry's actor is shows only as its owner's name, and no longer once they are
+// removed. A removed person therefore matches nothing, or their ID would still tie the two.
+const doneBy = (sql: SqlClient.SqlClient, person: Ids.PersonId) => sql`i.actor IN (
+  SELECT 'person:' || id FROM person WHERE id = ${person} AND deactivated_at IS NULL
+  UNION ALL
+  SELECT 'token:' || t.id FROM token t JOIN person o ON o.id = t.person_id
+  WHERE o.id = ${person} AND o.deactivated_at IS NULL
+)`;
+
 const conditions = (
   sql: SqlClient.SqlClient,
   filter: HistoryFilter,
@@ -178,6 +188,7 @@ const conditions = (
   if (!canListMembers) clauses.push(sql`i.verb NOT GLOB 'access.*' AND i.verb NOT GLOB 'person.*'`);
   if (filter.category !== undefined)
     clauses.push(sql.in("verb", HistoryVerbs.byCategory[filter.category]));
+  if (filter.person !== undefined) clauses.push(doneBy(sql, filter.person));
   const search = filter.search?.trim();
   if (search !== undefined && search !== "") {
     for (const word of new Set(search.split(/\s+/u))) clauses.push(matches(sql, word, allowedJson));

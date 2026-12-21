@@ -205,12 +205,17 @@ const historyList = Command.make(
       History.HistorySearch,
       "Search activity by actor, name, event or detail",
     ).pipe(Flag.optional),
+    person: Args.flag(
+      "person",
+      Ids.PersonId,
+      "Only what this person (per_...) or one of their API tokens did",
+    ).pipe(Flag.optional),
     before: Args.flag("before", Ids.HistoryEntryId, "Pagination cursor (aud_...)").pipe(
       Flag.optional,
     ),
     limit: Args.limit,
   },
-  ({ before, limit, category, search, ...given }) =>
+  ({ before, limit, category, search, person, ...given }) =>
     Effect.flatMap(Args.placeOf(given), (scope) =>
       Calls.read(
         (api) =>
@@ -219,6 +224,7 @@ const historyList = Command.make(
               scope,
               ...Args.some("category", category),
               ...Args.some("search", search),
+              ...Args.some("person", person),
               ...Args.some("before", before),
               ...Args.some("limit", limit),
             },

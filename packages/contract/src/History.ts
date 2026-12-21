@@ -23,6 +23,12 @@ export const HistorySearch = Schema.String.check(
   description: "Match an actor, project, server, event or recorded detail before pagination.",
 });
 
+export const HistoryPerson = Ids.PersonId.annotate({
+  identifier: "HistoryPerson",
+  description:
+    "Only what this person did, themselves or through one of their API tokens. Matches nothing once their account is removed.",
+});
+
 const Detail = Schema.Record(
   Schema.String,
   Schema.Union([Schema.String, Schema.Finite, Schema.Boolean, Schema.Null]),
