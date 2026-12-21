@@ -48,6 +48,12 @@ interface RunOptions {
   readonly additionalChecks?: ReadonlyArray<Policy.Check | Policy.RecordedCheck> | undefined;
 }
 
+/** An action on its target, as `runNeeding` is told a call takes them. */
+export interface Need<A extends Access.Action> {
+  readonly action: A;
+  readonly targets: ActionTargets[A];
+}
+
 export interface Seen<A> {
   readonly cursor: Events.Cursor;
   readonly value: A;
@@ -79,6 +85,18 @@ interface Shape {
     targets: ActionTargets[A],
     body: Body<A, R, E>,
     options?: RunOptions,
+  ) => Effect.Effect<R, RunFailure<E>>;
+  /**
+   * As `run`, for a call that takes different rights by what is stored: `needs` reads it in the
+   * same transaction, all of them are refused at once, and the first is what the proof is for.
+   * `needs` runs before anything is allowed: it must not fail, nor name what the viewer may not read.
+   */
+  readonly runNeeding: <A extends Access.Action, R, E>(
+    principal: PrincipalLoader.Principal,
+    needs: (
+      viewer: Policy.Viewer,
+    ) => Effect.Effect<Arr.NonEmptyReadonlyArray<Need<A>>, SqlError.SqlError, SqlClient.SqlClient>,
+    body: Body<A, R, E>,
   ) => Effect.Effect<R, RunFailure<E>>;
   /** Authorizes a call before external side effects run, returning a proof for `record`. */
   readonly authorize: <A extends Access.Action>(
@@ -200,6 +218,18 @@ const make = Effect.gen(function* () {
   const run: Shape["run"] = (principal, action, targets, body, options = {}) =>
     commits.commit(attempt(principal, action, targets, body, options));
 
+  const runNeeding: Shape["runNeeding"] = (principal, needs, body) =>
+    commits.commit(
+      Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const loaded = yield* PrincipalLoader.loadSubject(principal, now);
+        const checks = yield* Effect.flatMap(Policy.viewerOf(loaded, now), needs);
+        yield* decided(loaded, now, checks);
+        const [{ action, targets }] = checks;
+        return yield* body(mint(loaded.actor, action, targets));
+      }),
+    );
+
   const authorize: Shape["authorize"] = (principal, action, targets, options) =>
     run(principal, action, targets, (proof) => Effect.succeed({ result: proof }), options);
 
@@ -264,7 +294,18 @@ const make = Effect.gen(function* () {
       );
     }).pipe(Effect.map(({ cursor, value }) => ({ cursor, decisions: value })));
 
-  return Authorizer.of({ run, authorize, record, runSystem, admits, sees, evaluate, read, watch });
+  return Authorizer.of({
+    run,
+    runNeeding,
+    authorize,
+    record,
+    runSystem,
+    admits,
+    sees,
+    evaluate,
+    read,
+    watch,
+  });
 });
 
 export const layer = Layer.effect(Authorizer, make);

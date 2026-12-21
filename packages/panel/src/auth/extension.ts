@@ -166,7 +166,7 @@ const DEPTH: Readonly<Record<Place["kind"], number>> = { node: 0, org: 1, projec
 
 /**
  * The order floors stand for one another in: what is sent before what is not, then the outermost
- * place, then the catalog. Of floors that bring each other, the first stays free and the rest are
+ * place. Of floors that bring each other, the first stays free and the rest are
  * locked behind it, so they can still be left out together.
  */
 const standingOf = (ground: Ground, offered: ReadonlyArray<Change>, sent: ReadonlySet<string>) => {
@@ -175,7 +175,6 @@ const standingOf = (ground: Ground, offered: ReadonlyArray<Change>, sent: Readon
     [
       sent.has(slotOf(change.addition)) ? 0 : 1,
       DEPTH[ground.placeOf(change.addition.scope).kind],
-      Permissions.FLOOR.indexOf(change.addition.permission) + 1,
       offered.indexOf(change),
     ].reduce((sum, part) => sum * 1000 + part, 0);
   const ranked = offered.toSorted((a, b) => key(a) - key(b));

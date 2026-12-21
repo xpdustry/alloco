@@ -182,7 +182,7 @@ layer(TestStore.platform, { buildPerTest: true })("scoped access holders", (it) 
           "cid",
         );
         const watcher = yield* send
-          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Watcher", permissions: ["power.read"] })
+          .post(`/v1/orgs/${org}/roles`, cookie, { name: "Watcher", permissions: ["status.read"] })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.unitScope(first.id), watcher.id, "dot");
         const bob = yield* signIn(send, "bob");

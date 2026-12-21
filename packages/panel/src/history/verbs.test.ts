@@ -103,7 +103,7 @@ describe("Role changes", () => {
     });
     expect(changed.before).toBe("Changed role Moderator");
     expect(changed.note).toBe(
-      "Added View console and logs, Send console commands. Took away Edit files, create and download backups",
+      "Added View console and logs, Send console commands. Took away Edit files and create backups",
     );
     expect(
       readVerb("access.role.created", { role: "Moderator", permissions: "settings.read" }).note,

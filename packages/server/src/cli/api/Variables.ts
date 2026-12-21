@@ -270,7 +270,9 @@ const variableSet = Command.make(
       yield* Restarts.note(holder, "variables");
     }),
 ).pipe(
-  Command.withDescription("Set one variable or import a .env file in one change"),
+  Command.withDescription(
+    "Set one variable or import a .env file in one change (settings.write; secrets.manage for a secret)",
+  ),
   Command.withExamples(({ commandPath }) => [
     {
       command: `${Arr.join(commandPath, " ")} --unit unt_k7m4t9 MOTD "Welcome"`,
@@ -299,7 +301,7 @@ const variableDelete = Command.make(
       yield* showEdited(edited);
       yield* Restarts.note(holder, "variables");
     }),
-).pipe(Command.withDescription("Delete a variable"));
+).pipe(Command.withDescription("Delete a variable (settings.write; secrets.manage for a secret)"));
 
 const showRevealed = Render.answer(Catalog.RevealedSecret, (revealed) => [revealed.value]);
 
@@ -318,7 +320,7 @@ const variableReveal = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Print a secret's value; recorded in Activity (settings.write where it is set)",
+    "Print a secret's value; recorded in Activity (secrets.manage where it is set)",
   ),
 );
 

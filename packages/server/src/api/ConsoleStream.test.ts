@@ -290,7 +290,10 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
               },
             })
             .pipe(bodyAs(Created));
-        const viewer = yield* mint({ scope: Access.orgScope(world.org), permission: "power.read" });
+        const viewer = yield* mint({
+          scope: Access.orgScope(world.org),
+          permission: "status.read",
+        });
         const refusedSocket = yield* scene.connect(base, { bearer: viewer.secret });
         yield* expectRefused(refusedSocket, 403);
         yield* answersProblem(

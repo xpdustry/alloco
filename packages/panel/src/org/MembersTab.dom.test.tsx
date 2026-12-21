@@ -17,7 +17,7 @@ const GAMES = "prj_01kbx6z1yq8wqz3y3m2v9n4t51";
 const PAPER = "unt_01kbx6z1yq8wqz3y3m2v9n4t51";
 
 /** Reads the node's accounts, as adding an existing one to the organisation takes. */
-const ME: Schemas["Me"] = { ...ADA, node: ["people.read"] };
+const ME: Schemas["Me"] = { ...ADA, node: ["members.read"] };
 
 const ROLES = BuiltInRoles.TENANT_ROLES.map((role) => ({
   id: role.id,
@@ -258,6 +258,25 @@ describe("MembersTab", () => {
     await until(() => expect(off()).toBe(false));
     await press(submit());
     await until(() => expect(sent).toEqual(["POST /v1/memberships"]));
+  });
+
+  it("shows what the picked role gives on the place it is given on, once unfolded", async () => {
+    await openOnProject();
+    const tree = () => dialog()?.querySelector('[aria-label="Permissions this role gives"]');
+    const groups = () =>
+      [...(tree()?.querySelectorAll('[aria-level="1"]') ?? [])].map((each) =>
+        each.getAttribute("aria-label"),
+      );
+    await until(() => expect(button("Permissions")).toBeDefined());
+    expect(tree()).toBeNull();
+    await press(button("Permissions"));
+    await until(() => expect(groups()).toContain("Power, 0 of 2"));
+    await choose("Role", "Owner");
+    await until(() => expect(groups()).toContain("Power, 2 of 2"));
+    // Creating projects is the organisation's: it shows, and counts, only there.
+    expect(groups()).toContain("Servers and projects, 3 of 3");
+    await choose("Scope", "Entire organisation");
+    await until(() => expect(groups()).toContain("Servers and projects, 4 of 4"));
   });
 
   it("offers the built-in roles and those in use to whoever may not list the organisation's", async () => {

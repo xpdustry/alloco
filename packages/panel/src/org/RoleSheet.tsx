@@ -92,13 +92,14 @@ const changeText = (base: ReadonlyArray<Permission>, draft: ReadonlySet<Permissi
 };
 
 /**
- * Why each permission may not be ticked: the editor would hand out more than they hold wherever the
- * role is held now. Each is judged on its own, so one tick they may no longer give, held since
- * the role was given somewhere new, marks its own row rather than locking every other: `stuck`
- * lists those, which can only be cleared and keep Save off. A tick not judged yet, or whose check
- * failed, keeps Save off too, since the node may still refuse it: `unsure` says so, and `failure`
- * offers to check again. A refusal names the places the editor lacks it, which `places` gathers
- * so the sheet says them once.
+ * Why each permission may not be ticked: adding it would hand out more than the editor holds
+ * wherever the role is held now. What the role holds already is never theirs to answer for, so it
+ * can be kept, or cleared and ticked again. Each is judged on its own, so one the draft adds that
+ * they may no longer give, as once the role is given somewhere new, marks its own row rather than
+ * locking every other: `stuck` lists those, which can only be cleared and keep Save off. A tick
+ * not judged yet, or whose check failed, keeps Save off too, since the node may still refuse it:
+ * `unsure` says so, and `failure` offers to check again. A refusal names the places the editor
+ * lacks it, which `places` gathers so the sheet says them once.
  */
 const useBlocked = (
   home: RoleHome,
@@ -143,17 +144,23 @@ const useBlocked = (
 };
 
 /**
- * Ticks the draft holds that the editor may not give where the role is held now, as after loading
- * a change that gave it somewhere new. Saving would be refused, so they are named, never dropped.
+ * Ticks the draft adds that the editor may not give where the role is held now, as once it is given
+ * somewhere new. Saving would be refused, so they are named, never dropped.
  */
-function Stuck({ ids }: { readonly ids: ReadonlyArray<Permission> }) {
+function Stuck({
+  home,
+  ids,
+}: {
+  readonly home: RoleHome;
+  readonly ids: ReadonlyArray<Permission>;
+}) {
   if (ids.length === 0) return null;
   return (
     <p className="flex items-start gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
       <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
       <span>
-        You can't give {quoted(ids.map((id) => Permissions.permissionOf(id).label))} where this role
-        is held, so untick {ids.length === 1 ? "it" : "them"} to save.
+        You can't add {quoted(ids.map((id) => Permissions.labelOn(id, homeScope(home))))} where this
+        role is held, so untick {ids.length === 1 ? "it" : "them"} to save.
       </span>
     </p>
   );
@@ -193,14 +200,14 @@ function Marked({
       {locks.failure === null ? null : (
         <ProblemBanner
           error={locks.failure.error}
-          title="Couldn't check what you can give"
+          title="Couldn't check what you can add"
           hint="Saving waits until it is checked."
           onRetry={locks.failure.retry}
         />
       )}
-      <Stuck ids={locks.stuck} />
+      <Stuck home={home} ids={locks.stuck} />
       <LockedBecause
-        lead="You can only give what you hold yourself where this role is held."
+        lead="You can only add what you hold yourself where this role is held."
         places={locks.places}
         others={locks.others}
         name={(scope) => <GrantScope org={home} scope={scope} direct={false} />}
@@ -340,6 +347,7 @@ function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps
           held={draft}
           elsewhere
           listed={listedIn(home)}
+          scope={homeScope(home)}
           floor="noted"
           along={new Set([...along].filter((id) => draft.has(id)))}
           blocked={locks.reason}

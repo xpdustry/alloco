@@ -238,7 +238,11 @@ const tokensUpdate = Command.make(
       );
       yield* showToken(updated);
     }),
-).pipe(Command.withDescription("Rename a live token, or replace all its grants"));
+).pipe(
+  Command.withDescription(
+    "Rename a live token, or replace all its grants; only those you add must be within your permissions",
+  ),
+);
 
 const tokensRevoke = Command.make("revoke", { token: tokenId }, ({ token }) =>
   Calls.send((api) => api.access.revokeToken({ params: { tokenId: token } })).pipe(

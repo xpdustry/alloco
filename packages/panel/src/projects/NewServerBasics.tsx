@@ -1,3 +1,6 @@
+import { Permissions } from "@alloco/contract/pure";
+
+import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { ceilingIn, freeIn } from "../org/budget.ts";
 import { Button } from "../ui/Button.tsx";
@@ -18,25 +21,40 @@ function Required() {
   return <span className="text-destructive"> *</span>;
 }
 
-/** A variable's help, and that the node makes up a secret this form leaves empty. */
-const hintOf = (variable: RecipeVariable) =>
-  variable.generated
-    ? [variable.description, "Leave blank to generate a secret for this server."]
-        .filter(Boolean)
-        .join(" ")
-    : variable.description || undefined;
+const SECRETS_LABEL = Permissions.permissionOf("secrets.manage").label;
+
+/** A variable's help, and what applies when a secret cannot be set by hand here. */
+const hintOf = (variable: RecipeVariable, blockedSecret: boolean) => {
+  const parts = [
+    variable.description,
+    variable.generated ? "Leave blank to generate a secret for this server." : "",
+    blockedSecret
+      ? variable.generated
+        ? `Entering your own value takes “${SECRETS_LABEL}”, which you don't have here.`
+        : `Setting this secret takes “${SECRETS_LABEL}”, which you don't have here.`
+      : "",
+  ].filter(Boolean);
+  return parts.length === 0 ? undefined : parts.join(" ");
+};
 
 function RecipeValue({
   variable,
   value,
+  secrets,
   onChange,
 }: {
   readonly variable: RecipeVariable;
   readonly value: string;
+  readonly secrets?: Capability | undefined;
   readonly onChange: (value: string) => void;
 }) {
+  const blockedSecret = variable.secret && secrets !== undefined && !secrets.allowed;
   const problem = recipeValueProblem(variable, value);
-  const shown = value === "" ? null : problem;
+  const secretProblem =
+    blockedSecret && value !== ""
+      ? `Setting a secret takes “${SECRETS_LABEL}”, which you don't have here.`
+      : null;
+  const shown = secretProblem ?? (value === "" ? null : problem);
   if (variable.type === "boolean") {
     return (
       <div className="flex flex-col gap-1 sm:col-span-3">
@@ -67,15 +85,21 @@ function RecipeValue({
     </span>
   );
   return (
-    <Field label={label} hint={hintOf(variable)} error={shown} className="sm:col-span-3">
+    <Field
+      label={label}
+      hint={hintOf(variable, blockedSecret)}
+      error={shown}
+      className="sm:col-span-3"
+    >
       {(id, hint) => (
         <RecipeValueInput
           id={id}
           aria-describedby={hint}
           variable={variable}
           value={value}
+          disabled={blockedSecret && value === ""}
           onChange={onChange}
-          invalid={problem !== null}
+          invalid={secretProblem !== null || problem !== null}
         />
       )}
     </Field>
@@ -85,10 +109,12 @@ function RecipeValue({
 function RecipeValues({
   variables,
   draft,
+  secrets,
   set,
 }: {
   readonly variables: ReadonlyArray<RecipeVariable>;
   readonly draft: Draft;
+  readonly secrets?: Capability | undefined;
   readonly set: Change;
 }) {
   if (variables.length === 0) return null;
@@ -100,6 +126,7 @@ function RecipeValues({
           key={variable.key}
           variable={variable}
           value={draft.values[variable.key] ?? ""}
+          secrets={secrets}
           onChange={(value) => set("values", { ...draft.values, [variable.key]: value })}
         />
       ))}
@@ -210,6 +237,7 @@ export function BasicsStep({
   recipeKind,
   recipeDescription,
   build,
+  secrets,
   onCustomize,
 }: {
   readonly draft: Draft;
@@ -221,6 +249,7 @@ export function BasicsStep({
   /** The picked recipe's description: what to do first, and what it does not do here. */
   readonly recipeDescription?: string | undefined;
   readonly build: Schemas["Build"] | undefined;
+  readonly secrets?: Capability | undefined;
   readonly onCustomize: () => void;
 }) {
   const recipe = fromRecipe(draft);
@@ -250,7 +279,7 @@ export function BasicsStep({
         )}
       </Field>
       {recipe ? (
-        <RecipeValues variables={recipeVariables} draft={draft} set={set} />
+        <RecipeValues variables={recipeVariables} draft={draft} secrets={secrets} set={set} />
       ) : (
         <Process draft={draft} build={build} set={set} patch={patch} />
       )}

@@ -153,7 +153,8 @@ export const useUpdateToken = () =>
   useAction(
     ({ tokenId, update }: { readonly tokenId: string; readonly update: Schemas["TokenUpdate"] }) =>
       send(api.PATCH("/v1/me/tokens/{tokenId}", { params: { path: { tokenId } }, body: update })),
-    { inline: true, invalidates: () => [keys.tokens] },
+    // A check on a token tells what it holds already from what is added to it.
+    { inline: true, invalidates: () => [keys.tokens, roots.checks] },
   );
 
 export const useRevokeToken = () =>

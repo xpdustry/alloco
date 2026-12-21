@@ -16,6 +16,7 @@ import { RoleIcon } from "./RoleAccess.tsx";
 import {
   catalogOf,
   type Holding,
+  homeScope,
   homeTargets,
   listedIn,
   ORG_ROLES,
@@ -57,7 +58,7 @@ export const findIn = (
   return roles.flatMap((role): ReadonlyArray<Found> => {
     if (role.name.toLowerCase().includes(wanted)) return [{ role, by: "name" }];
     const holds = holdsOf(role, home);
-    return GROUP_IDS.some((group) => inView(group, holds, wanted).length > 0)
+    return GROUP_IDS.some((group) => inView(group, holds, wanted, homeScope(home)).length > 0)
       ? [{ role, by: "permission" }]
       : [];
   });
@@ -246,6 +247,7 @@ function RoleItem({
           elsewhere
           floor="hidden"
           listed={counted}
+          scope={homeScope(home)}
           heldOnly
           query={query}
           className="mt-0.5 mb-2 ml-8 border-border/60 bg-muted/25 @max-md:ml-0"

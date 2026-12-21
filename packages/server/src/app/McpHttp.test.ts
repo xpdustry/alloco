@@ -676,7 +676,7 @@ layer(nodeWith(Layer.empty, ORIGINS), { excludeTestServices: true })("app/McpHtt
             jsonrpc: "2.0",
             id: 5,
             method: "tools/call",
-            params: { name: "alloco_token_extend_url", arguments: { add: ["node.operate"] } },
+            params: { name: "alloco_token_extend_url", arguments: { add: ["node.settings"] } },
           },
           { ...bearer(token.secret, session), ...at },
         );

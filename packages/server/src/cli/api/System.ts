@@ -85,7 +85,7 @@ const peopleList = Command.make("list", {}, () =>
   Calls.read((api) => api.system.listPeople(), showPeople),
 ).pipe(
   Command.withDescription(
-    "List all accounts on the node, oldest first, with the role each holds on it (people.read)",
+    "List all accounts on the node, oldest first, with the role each holds on it (members.read)",
   ),
 );
 

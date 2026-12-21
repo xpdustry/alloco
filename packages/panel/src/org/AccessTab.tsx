@@ -16,6 +16,8 @@ import { InviteDialog, InvitesCard } from "./Invites.tsx";
 import { type Place, scopeOf } from "./nearest.ts";
 import { WhoHasAccess } from "./WhoHasAccess.tsx";
 
+type Target = Extract<Place, { readonly kind: "project" | "unit" }>;
+
 function ManageMembers({ org }: { readonly org: string }) {
   const members = useCapability({ action: "member.list", targets: { scope: `org:${org}` } });
   const manage = useCapability({ action: "member.grant", targets: { scope: `org:${org}` } });
@@ -34,13 +36,12 @@ function ManageMembers({ org }: { readonly org: string }) {
   );
 }
 
-function AccessList({
-  target,
-  customImage,
-}: {
-  readonly target: Extract<Place, { readonly kind: "project" | "unit" }>;
-  readonly customImage: boolean;
-}) {
+/** Who can do what on a project or a server, and the invites and shares that let more in. */
+export function AccessTab({ target }: { readonly target: Target }) {
+  return <AccessList key={scopeOf(target)} target={target} />;
+}
+
+function AccessList({ target }: { readonly target: Target }) {
   const scope = scopeOf(target);
   const memberships = useQuery(membershipsQuery(scope));
   const recipesOnly = useQuery(orgQuery(target.org)).data?.organisation.recipePolicy.recipesOnly;
@@ -60,7 +61,6 @@ function AccessList({
         query={memberships}
         me={me}
         recipesOnly={recipesOnly}
-        customImage={customImage}
         actions={
           <>
             <ManageMembers org={target.org} />
@@ -87,16 +87,4 @@ function AccessList({
       <SharesSection org={target.org} scope={scope} />
     </div>
   );
-}
-
-/** Who can do what on a project or a server, and the invites and shares that let more in. */
-export function AccessTab({
-  target,
-  customImage = false,
-}: {
-  readonly target: Extract<Place, { readonly kind: "project" | "unit" }>;
-  /** The server runs a custom image, not a recipe. */
-  readonly customImage?: boolean;
-}) {
-  return <AccessList key={scopeOf(target)} target={target} customImage={customImage} />;
 }

@@ -18,7 +18,7 @@ import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { permissionLabel, SEES_PLACE, seesOnly } from "./GrantChips.tsx";
+import { permissionLabel, seesOnly, seesText } from "./GrantChips.tsx";
 import {
   NODE_SCOPE,
   type Place,
@@ -38,12 +38,13 @@ import {
   grantedOn,
   grantsOfDrafts,
   isBuiltInRole,
+  keptOn,
   MAX_TOKEN_NAME,
+  refilledWith,
   type ScopeDraft,
   type ShownScope,
   shownOf,
   startDrafts,
-  undone,
   viewerOn,
   withPermissions,
 } from "./tokenDraft.ts";
@@ -170,7 +171,7 @@ function NodeReadHint({
   );
 }
 
-/** A role and what is held beside it, as GrantChips says it: "Operator + Edit settings and secrets +1". */
+/** A role and what is held beside it, as GrantChips says it: "Operator + Edit settings +1". */
 const followedText = (shown: ShownScope, role: string) => {
   const [first, ...rest] = shown.extras;
   if (first === undefined) return role;
@@ -182,7 +183,7 @@ const reachText = (draft: ShownScope, role: string | null) => {
   if (role !== null) return followedText(draft, role);
   const [first] = held;
   if (first === undefined) return "No permissions yet";
-  if (seesOnly(held)) return SEES_PLACE;
+  if (seesOnly(held)) return seesText(draft.scope);
   return held.length === 1 ? permissionLabel(first, draft.scope) : `${held.length} permissions`;
 };
 
@@ -330,7 +331,7 @@ function RoleFill({
     disabled: gates[at]?.allowed !== true,
   }));
   const fill = (id: string) => {
-    if (roles.some((each) => each.id === id)) onFill(filledWith(draft.scope, id));
+    if (roles.some((each) => each.id === id)) onFill(refilledWith(draft, id));
   };
   return (
     <Select
@@ -405,6 +406,8 @@ function ScopePane({
       </div>
     );
   }
+  // What the token keeps is not given again, so only what would be added is marked.
+  const kept = keptOn(draft);
   const label = placeLabel(directory.places, draft.scope);
   const role = draft.role === null ? null : directory.roleName(draft.scope, draft.role);
   const nameOf = (id: string | null) => (id === null ? null : directory.roleName(draft.scope, id));
@@ -425,7 +428,7 @@ function ScopePane({
       </div>
       <LockedBecause
         lead="A token can only be given what you hold yourself."
-        {...refusedIn(gates)}
+        {...refusedIn(offered.flatMap((id, at) => (kept.has(id) ? [] : (gates[at] ?? []))))}
         name={(scope) =>
           scope === NODE_SCOPE ? "on the node" : `on ${placeLabel(directory.places, scope)}`
         }
@@ -437,8 +440,10 @@ function ScopePane({
         held={knownPermissions(draft)}
         elsewhere={draft.role !== null}
         listed={(permission) => offered.includes(permission)}
-        onServer={kind === "unit"}
-        blocked={(permission) => rowReason(gates[offered.indexOf(permission)])}
+        scope={draft.scope}
+        blocked={(permission) =>
+          kept.has(permission) ? null : rowReason(gates[offered.indexOf(permission)])
+        }
         along={draft.along}
         onChange={(next, along) => onChange(withPermissions(draft, next, along))}
       />
@@ -943,9 +948,7 @@ export function TokenForm({
   const [drafts, setDrafts] = useState(origin.drafts);
   const tokenId = token?.id ?? null;
   const account = kind === "account" || token?.followsOwner === true;
-  const grants: ReadonlyArray<TokenGrant> = account
-    ? []
-    : grantsOfDrafts(undone(drafts, origin.drafts));
+  const grants: ReadonlyArray<TokenGrant> = account ? [] : grantsOfDrafts(drafts);
   const regranted = !account && !sameGrants(grants, grantsOfDrafts(origin.drafts));
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;

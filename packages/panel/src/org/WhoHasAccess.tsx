@@ -29,7 +29,6 @@ import {
   type Names,
   namesOf,
   nearestOf,
-  alsoToDo,
   type Person,
   type Place,
   scopeOf,
@@ -125,38 +124,21 @@ interface Props {
   readonly onRole?: (role: string | null) => void;
   /** The organisation only runs recipes: some of what is held does nothing here. */
   readonly recipesOnly?: boolean | undefined;
-  /** The place is a server running a custom image: deleting it takes more than deleting servers. */
-  readonly customImage?: boolean | undefined;
 }
 
-const CAVEAT = "border-b px-4 py-2 text-xs text-muted-foreground";
-
 /** What the list cannot say by itself of who can do `can` here. */
-function Caveats({
+function Caveat({
   can,
-  also,
   recipesOnly,
 }: {
   readonly can: Permission | null;
-  readonly also: ReadonlyArray<Permission>;
   readonly recipesOnly: boolean;
 }) {
-  if (can === null) return null;
+  if (can === null || !recipesOnly || !Permissions.RECIPES_ONLY_REFUSED.has(can)) return null;
   return (
-    <>
-      {recipesOnly && Permissions.RECIPES_ONLY_REFUSED.has(can) ? (
-        <p className={CAVEAT}>
-          This organisation runs recipes only, so nobody can do this here yet.
-        </p>
-      ) : null}
-      {also.length > 0 ? (
-        <p className={CAVEAT}>
-          This server runs a custom image, so deleting it also takes{" "}
-          {also.map((each) => `“${Permissions.permissionOf(each).label}”`).join(" and ")}. Only
-          people with both are listed.
-        </p>
-      ) : null}
-    </>
+    <p className="border-b px-4 py-2 text-xs text-muted-foreground">
+      This organisation runs recipes only, so nobody can do this here yet.
+    </p>
   );
 }
 
@@ -174,7 +156,6 @@ export function WhoHasAccess({
   role = null,
   onRole,
   recipesOnly = false,
-  customImage = false,
 }: Props) {
   const here = scopeOf(target);
   const list = query.data;
@@ -183,8 +164,7 @@ export function WhoHasAccess({
   const [limits, setLimits] = useState<ReadonlyMap<string, number>>(new Map());
   const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const tools = useRef<HTMLDivElement>(null);
-  const also = alsoToDo(can, customImage);
-  const filter: Filter = { text, can, role, also };
+  const filter: Filter = { text, can, role };
   const filtering = isFiltering(filter);
   const folds = useFolds(filtering ? JSON.stringify([text.trim(), can, role]) : null);
 
@@ -231,7 +211,7 @@ export function WhoHasAccess({
                 .filter((each) => each.group === group.id)
                 .map((each) => ({
                   value: each.id,
-                  label: target.kind === "unit" ? each.onServer : each.label,
+                  label: Permissions.labelOn(each.id, here),
                 }));
               return options.length === 0 ? [] : [{ group: group.label, options }];
             }),
@@ -252,7 +232,7 @@ export function WhoHasAccess({
           />
         )}
       </div>
-      <Caveats can={can} also={also} recipesOnly={recipesOnly} />
+      <Caveat can={can} recipesOnly={recipesOnly} />
       <Loaded query={query} className="m-4">
         {(data) =>
           arranged === undefined ? null : filtering && arranged.matched === 0 ? (

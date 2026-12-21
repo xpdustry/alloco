@@ -102,7 +102,7 @@ describe("cli/api token extend-url", () => {
     Effect.gen(function* () {
       const refused = ["power", "power:write", "root.read", `node.read:${UNIT}`, "files.read:x"];
       for (const bad of refused) {
-        const ran = yield* extendUrl(["--add", "power.read", "--add", bad]);
+        const ran = yield* extendUrl(["--add", "status.read", "--add", bad]);
         assert.strictEqual(ran.code, EXIT.invalid, bad);
         assert.deepStrictEqual(ran.sent, [], bad);
         assert.deepStrictEqual(ran.out, [], bad);
@@ -121,7 +121,7 @@ describe("cli/api token extend-url", () => {
         TOKEN,
         ...Arr.flatMap(Arr.range(1, TokenExtension.MAX_ADDITIONS + 1), (index) => [
           "--add",
-          `power.read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
+          `status.read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
         ]),
       ]);
       assert.strictEqual(many.code, EXIT.invalid);
@@ -376,6 +376,29 @@ describe("cli/api check", () => {
       const json = yield* alloco(["check", "power.restart", "--unit", UNIT, "--json"], fake);
       const printed = yield* parsed(json.out[0]);
       assert.nestedPropertyVal(printed, "decisions[0].extendUrl", link);
+    }),
+  );
+
+  it.effect("says who can lift a denial no link would, in text alone", () =>
+    Effect.gen(function* () {
+      const decisions = [
+        {
+          status: "deny",
+          reason: "The token's owner lacks the rights for this.",
+          missing: [{ kind: "permission", permission: "node.orgs", scope: "node" }],
+          extendUrl: null,
+        },
+      ];
+      const fake = node(() => ({ status: 200, json: { cursor: CURSOR, decisions } }));
+      const ran = yield* alloco(["check", "org.create"], fake);
+      assert.strictEqual(ran.code, EXIT.denied);
+      assert.match(
+        ran.out.at(-1) ?? "",
+        /^ {2}hint: No approval link can add these here\..*someone who holds “Give and change access to the node” on the node to give them to the owner first\.$/u,
+      );
+      const json = yield* alloco(["check", "org.create", "--json"], fake);
+      const printed = yield* parsed(json.out[0]);
+      assert.deepNestedPropertyVal(printed, "decisions", decisions);
     }),
   );
 });

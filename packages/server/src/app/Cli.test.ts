@@ -475,7 +475,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           const refused = yield* expect(3, ["unit", "restart", paper], asToken);
           assert.include(
             refused.err,
-            `  missing: “Start, stop and restart” (power.control) on server ${paper}`,
+            `  missing: “Start, stop, restart and resolve alerts” (power.control) on server ${paper}`,
           );
           assert.include(refused.err, "  the token's owner can add it at:");
           assert.deepStrictEqual(extensionOf(linkIn(refused.err), token.id), [
@@ -695,7 +695,10 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* expect(3, ["auth", "whoami"], asBob);
           yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
           const notAdmin = yield* expect(3, ["people", "list"], asBob);
-          assert.include(notAdmin.err, "missing: “View accounts” (people.read) on the node");
+          assert.include(
+            notAdmin.err,
+            "missing: “View accounts, members, roles and invites” (members.read) on the node",
+          );
         }).pipe(Effect.scoped),
       );
 

@@ -13,6 +13,9 @@ type Role = Schemas["Role"];
 
 type Named = Pick<Role, "id" | "name">;
 
+/** A role that may be given, with what it gives. */
+type Assignable = Named & { readonly permissions: ReadonlyArray<Schemas["Permission"]> };
+
 /**
  * The roles access in `org` may be given as: the organisation's, or where the reader may not list
  * them, its built-in ones and those the list of members `named`, once read. `undefined` until it
@@ -20,8 +23,8 @@ type Named = Pick<Role, "id" | "name">;
  */
 export const useAssignable = (
   org: string,
-  named: ReadonlyArray<Named> | undefined,
-): ReadonlyArray<Named> | undefined => {
+  named: ReadonlyArray<Assignable> | undefined,
+): ReadonlyArray<Assignable> | undefined => {
   const gate = useCapability(org === "" ? null : { action: "role.list", targets: { org } });
   const listed = useQuery({ ...rolesQuery(org), enabled: org !== "" && gate.allowed }).data?.roles;
   if (gate.allowed) return listed;

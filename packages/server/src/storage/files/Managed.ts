@@ -2,7 +2,7 @@
  * Access policy for managed paths inside Files.
  *
  * A managed path belongs to unit configuration, not volume data:
- * - Reading a file that fills names in requires revealing secrets, `settings.write`, on its unit
+ * - Reading a file that fills names in requires revealing secrets, `secrets.manage`, on its unit
  *   (Files does not know which variables were secrets at last start). Reading one that fills none
  *   requires `settings.read` on the unit.
  * - Modifying a managed path (or an ancestor directory) requires `settings.write` on the unit;

@@ -1,8 +1,8 @@
 /**
  * A managed file rendered into a volume holds the server's secrets (a game's `rcon.password`),
- * and a plaintext secret goes only to a person who may edit the server's settings, never to a
- * token. One table, every Files route that hands over a volume's bytes or could hand them over
- * later (read, list, archive, extract, move, delete, save, upload), every kind of caller.
+ * and a plaintext secret goes only to whoever may read the server's secrets. One table, every Files
+ * route that hands over a volume's bytes or could hand them over later (read, list, archive,
+ * extract, move, delete, save, upload), every kind of caller.
  */
 import { Access, Ids } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";

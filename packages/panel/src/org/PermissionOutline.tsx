@@ -36,7 +36,6 @@ const GROUP_ICONS: Readonly<Record<GroupId, IconName>> = {
   console: "terminal",
   power: "power",
   files: "file",
-  backups: "disk",
   settings: "sliders",
   servers: "server",
   network: "globe",
@@ -148,8 +147,8 @@ interface Props {
   readonly listed?: (id: Permission) => boolean;
   /** Why a permission may not be ticked here, or `null`. One held can still be cleared. */
   readonly blocked?: (id: Permission) => string | null;
-  /** Granted on a server: each permission reads as what it does there. */
-  readonly onServer?: boolean;
+  /** Where it is held: each permission reads as what it does there. */
+  readonly scope?: string;
   /** Read-only: list only what is held. Each group still counts out of all it lists. */
   readonly heldOnly?: boolean;
   /** Read-only: a filter from outside. Only the rows it matches show, in open groups. */
@@ -187,7 +186,7 @@ export function PermissionOutline({
   groups = GROUP_IDS,
   listed: worth = ALWAYS,
   blocked: blockedAlone = NEVER,
-  onServer,
+  scope = "",
   heldOnly = false,
   query: outside,
   through,
@@ -211,7 +210,7 @@ export function PermissionOutline({
   const drawn = heldOnly ? holding(listed, held, elsewhere) : listed;
   const [active, setActive] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const lines = linesOf(groups, drawn, (group) => open.has(group), query, onServer);
+  const lines = linesOf(groups, drawn, (group) => open.has(group), query, scope);
   const shown = groups.filter((group) => inView(group, listed, "").length > 0);
   const unfolded = shown.every((group) => open.has(group));
   const stop = lines.find((line) => keyOf(line) === active) ?? lines[0];
@@ -219,7 +218,7 @@ export function PermissionOutline({
   const fold = (group: GroupId) => setOpen(flipIn(open, group));
   const may = (id: Permission) =>
     !brought(held, id, elsewhere) && (held.has(id) || blocked(id) === null);
-  const countOf = (group: GroupId) => countIn(group, held, listed, query, elsewhere);
+  const countOf = (group: GroupId) => countIn(group, held, listed, query, elsewhere, scope);
   const send = (next: Picked) => onChange?.(next.held, next.along);
   const toggle = (id: Permission) => {
     if (onChange === undefined || !may(id)) return;
@@ -231,7 +230,7 @@ export function PermissionOutline({
   // it changes nothing and so says nothing.
   const tickGroup = (group: GroupId) => {
     if (onChange === undefined) return;
-    const ids = inView(group, listed, query).filter(may);
+    const ids = inView(group, listed, query, scope).filter(may);
     if (ids.length === 0) return;
     const change = ids.every((id) => held.has(id)) ? droppedFrom : pickedOn;
     send(change(held, ids, along, elsewhere));
@@ -628,7 +627,7 @@ function PermissionText({
 /** What a permission brings from other groups, with what those warn of. */
 function Beyond({ entries }: { readonly entries: ReadonlyArray<Permissions.Permission> }) {
   if (entries.length === 0) return null;
-  const warns = entries.flatMap((each) => (each.warns === null ? [] : [each.warns]));
+  const warns = [...new Set(entries.flatMap((each) => (each.warns === null ? [] : [each.warns])))];
   return (
     <span className="basis-full text-xs text-muted-foreground">
       Also gives {quoted(entries.map((each) => each.label))}.

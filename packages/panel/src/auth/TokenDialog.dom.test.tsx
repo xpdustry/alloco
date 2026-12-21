@@ -28,7 +28,7 @@ interface Check {
   };
 }
 
-const NODE_VIEWER: Schemas["Me"]["node"] = ["power.read", "network.read", "node.read"];
+const NODE_VIEWER: Schemas["Me"]["node"] = ["status.read", "node.read"];
 
 const role = (
   id: string,
@@ -325,10 +325,10 @@ describe("New token", () => {
     expect(dialog.roleLabel()).toBe("Viewer");
     expect(permissionRow("View node health, logs and activity")).toBeUndefined();
     // Every row is locked until the checks answer: wait for one they allow.
-    await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
-    expect(locked("Restore and delete backups, set their schedule")).toBe(true);
+    await until(() => expect(locked("Edit files and create backups")).toBe(false));
+    expect(locked("Restore, delete and schedule backups")).toBe(true);
     // Each locked row says it short; where the owner lacks them is said once, by the place's name.
-    expect(permissionRow("Restore and delete backups, set their schedule")?.textContent).toContain(
+    expect(permissionRow("Restore, delete and schedule backups")?.textContent).toContain(
       "Not yours to give",
     );
     expect(document.body.textContent).not.toContain(ORG);
@@ -343,7 +343,7 @@ describe("New token", () => {
   it("clears a group whose other rows are above the owner's own, and ticks it again", async () => {
     const dialog = await open();
     await unfold();
-    await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
+    await until(() => expect(locked("Edit files and create backups")).toBe(false));
     expect(locked("Invite, change and remove members")).toBe(true);
     const access = () =>
       document.body.querySelector<HTMLElement>('[role=treeitem][aria-label^="Access,"]');
@@ -365,7 +365,7 @@ describe("New token", () => {
     await act(async () => dialog.button("Add to token")?.click());
     await unfold();
     expect(ticked("View node health, logs and activity")).toBe("true");
-    expect(ticked("Start, stop and restart")).toBe("false");
+    expect(ticked("Start, stop, restart and resolve alerts")).toBe("false");
     expect(dialog.button("Add to token")).toBeUndefined();
     const minted = await dialog.create();
     expect(minted?.["grants"]).toEqual([
@@ -405,7 +405,7 @@ describe("New token", () => {
   it("fills the scope from the organisation's roles within the owner's rights, until a permission changes", async () => {
     const dialog = await open({ orgRoles: [DEPLOYER] });
     await unfold();
-    await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
+    await until(() => expect(locked("Edit files and create backups")).toBe(false));
     const options = await dialog.openRoles();
     expect(options.map((each) => each.textContent?.trim())).toEqual([
       "Owner",
@@ -421,12 +421,12 @@ describe("New token", () => {
 
     await act(async () => option("Deployer")?.click());
     expect(dialog.roleLabel()).toBe("Deployer");
-    expect(ticked("Edit settings and secrets")).toBe("true");
+    expect(ticked("Edit settings")).toBe("true");
     expect(ticked("View members, roles and invites")).toBe("false");
 
     await dialog.pickRole("Operator");
     expect(dialog.roleLabel()).toBe("Operator");
-    await tick("Edit files, create and download backups");
+    await tick("Edit files and create backups");
     expect(dialog.roleLabel()).toBe("Follow a role…");
 
     await dialog.named("claude-sandbox");
@@ -470,7 +470,7 @@ describe("New token", () => {
     await act(async () => watcher?.click());
     await unfold();
     expect(ticked("View node health, logs and activity")).toBe("true");
-    expect(ticked("View members, roles and invites")).toBe("true");
+    expect(ticked("View accounts, members, roles and invites")).toBe("true");
 
     await dialog.addScope("games");
     await dialog.pickRole("Deployer");
@@ -521,8 +521,8 @@ describe("New token", () => {
     ).not.toBeNull();
     expect(dialog.roleLabel()).toBe("Follow a role…");
     await until(() => expect(dialog.button("Create token")?.disabled).toBe(false));
-    // Viewer, with what comes with any access: the outline ticks six.
-    expect(dialog.status()).toBe("6 permissions on 1 scope.");
+    // Viewer, with what comes with any access: the outline ticks five.
+    expect(dialog.status()).toBe("5 permissions on 1 scope.");
 
     await act(async () =>
       document.body.querySelector<HTMLButtonElement>('[aria-label="Remove xpdustry"]')?.click(),
@@ -539,13 +539,12 @@ describe("New token", () => {
     await act(async () =>
       document.body.querySelector<HTMLButtonElement>('[aria-label="Remove xpdustry"]')?.click(),
     );
-    await tick("View addresses");
-    expect(ticked("View status and usage")).toBe("true");
-    expect(locked("View status and usage")).toBe(true);
-    await until(() => expect(dialog.status()).toBe("2 permissions on 1 scope."));
+    await tick("View status, usage and addresses");
+    expect(ticked("View status, usage and addresses")).toBe("true");
+    await until(() => expect(dialog.status()).toBe("1 permission on 1 scope."));
     expect(document.body.textContent).toContain("Sees this place");
     expect((await dialog.create())?.["grants"]).toEqual([
-      { scope: `project:${PROJECT}`, permission: "network.read" },
+      { scope: `project:${PROJECT}`, permission: "status.read" },
     ]);
     await act(async () => dialog.root.unmount());
   });
@@ -650,8 +649,8 @@ describe("New token", () => {
 
   it("goes back to Viewer where it started when Read-only is picked again", async () => {
     const dialog = await open();
-    await tick("Edit files, create and download backups");
-    expect(dialog.roleLabel()).toBe("Viewer + Edit files, create and download backups");
+    await tick("Edit files and create backups");
+    expect(dialog.roleLabel()).toBe("Viewer + Edit files and create backups");
     await act(async () => dialog.pill("Access", "Read-only, for agents")?.click());
     await act(async () => dialog.pill("Access", "Choose")?.click());
     expect(dialog.roleLabel()).toBe("Viewer");
@@ -703,11 +702,11 @@ describe("New token", () => {
   it("adds node.read to a node scope it already has, keeping what that scope holds", async () => {
     const dialog = await open({ node: NODE_VIEWER });
     await dialog.addScope("Node (all orgs)");
-    await tick("View files and backups");
+    await tick("View and download files and backups");
     await until(() => expect(dialog.button("Add to token")?.disabled).toBe(false));
     await act(async () => dialog.button("Add to token")?.click());
     expect(ticked("View node health, logs and activity")).toBe("true");
-    expect(ticked("View files and backups")).toBe("true");
+    expect(ticked("View and download files and backups")).toBe("true");
     expect(
       document.body.querySelectorAll('[aria-label="Scopes on this token"] button[aria-pressed]'),
     ).toHaveLength(2);
@@ -794,7 +793,18 @@ describe("Edit token", () => {
             if (denyGrantChecks && check.targets.grants !== undefined) {
               return { status: "deny", reason: "Above your access.", missing: [], extendUrl: null };
             }
-            return check.targets.grants
+            // As the node decides an edit: what the token holds already is not given again.
+            const added = check.targets.grants?.filter(
+              (grant) =>
+                !token.grants.some(
+                  (each) =>
+                    each.scope === grant.scope &&
+                    ("roleId" in each
+                      ? each.roleId === grant.roleId
+                      : each.permission === grant.permission),
+                ),
+            );
+            return added
               ?.flatMap((grant) => permissionsIn(grant, listed))
               .some((permission) => !owner && above(permission, false)) === true
               ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
@@ -922,8 +932,8 @@ describe("Edit token", () => {
     expect(await dialog.save()).toEqual({
       grants: [
         OPERATOR,
-        { scope: `project:${PROJECT}`, permission: "console.read" },
         { scope: `project:${PROJECT}`, permission: "files.read" },
+        { scope: `project:${PROJECT}`, permission: "console.read" },
       ],
     });
     await act(async () => dialog.root.unmount());
@@ -932,12 +942,12 @@ describe("Edit token", () => {
   it("keeps a role and the permissions beside it, adding one beside the role", async () => {
     const beside = { scope: `org:${ORG}`, permission: "settings.write" } as const;
     const dialog = await openEdit({ token: tokenWith([OPERATOR, beside]) });
-    await until(() => expect(dialog.roleLabel()).toBe("Operator + Edit settings and secrets"));
+    await until(() => expect(dialog.roleLabel()).toBe("Operator + Edit settings"));
     await unfold();
-    expect(ticked("Edit settings and secrets")).toBe("true");
-    await tick("Manage ports, domains and integrations");
-    expect(dialog.roleLabel()).toBe("Operator + Edit settings and secrets +1");
-    expect(rowText()).toContain("Operator + Edit settings and secrets +1");
+    expect(ticked("Edit settings")).toBe("true");
+    await tick("Manage ports and domains");
+    expect(dialog.roleLabel()).toBe("Operator + Edit settings +1");
+    expect(rowText()).toContain("Operator + Edit settings +1");
     expect(dialog.note()).toBeNull();
     expect(await dialog.save()).toEqual({
       grants: [OPERATOR, beside, { scope: `org:${ORG}`, permission: "network.manage" }],
@@ -945,14 +955,35 @@ describe("Edit token", () => {
     await act(async () => dialog.root.unmount());
   });
 
+  it("marks nothing the token keeps as not the owner's to give, and sends it back as stored", async () => {
+    // The owner has lost running commands since: of an edit, the node takes only what it adds.
+    const exec = { scope: `org:${ORG}`, permission: "console.exec" } as const;
+    const dialog = await openEdit({ token: tokenWith([exec]) });
+    await tick("Manage ports and domains");
+    const run = () => permissionRow("Run commands in the container");
+    expect(ticked("Run commands in the container")).toBe("true");
+    expect(run()?.textContent).not.toContain("Not yours to give");
+    expect(permissionRow("Reveal and edit stored secrets")?.textContent).not.toContain(
+      "Not yours to give",
+    );
+    // What it would add is still marked.
+    await until(() =>
+      expect(permissionRow("Delete servers")?.textContent).toContain("Not yours to give"),
+    );
+    expect(await dialog.save()).toEqual({
+      grants: [exec, { scope: `org:${ORG}`, permission: "network.manage" }],
+    });
+    await act(async () => dialog.root.unmount());
+  });
+
   it("drops the permissions held beside a role when the role is picked again", async () => {
     const beside = { scope: `org:${ORG}`, permission: "settings.write" } as const;
     const dialog = await openEdit({ token: tokenWith([OPERATOR, beside]) });
-    await until(() => expect(dialog.roleLabel()).toBe("Operator + Edit settings and secrets"));
+    await until(() => expect(dialog.roleLabel()).toBe("Operator + Edit settings"));
     await dialog.pickRole("Operator");
     expect(dialog.roleLabel()).toBe("Operator");
     await unfold();
-    expect(ticked("Edit settings and secrets")).toBe("false");
+    expect(ticked("Edit settings")).toBe("false");
     expect(await dialog.save()).toEqual({ grants: [OPERATOR] });
     await act(async () => dialog.root.unmount());
   });
@@ -965,9 +996,9 @@ describe("Edit token", () => {
     });
     await unfold();
     await until(() => expect(ticked("View settings and builds")).toBe("true"));
-    expect(ticked("Edit settings and secrets")).toBe("false");
+    expect(ticked("Edit settings")).toBe("false");
     await dialog.relist([DEPLOYER]);
-    await until(() => expect(ticked("Edit settings and secrets")).toBe("true"));
+    await until(() => expect(ticked("Edit settings")).toBe("true"));
     expect(dialog.roleLabel()).toBe("Deployer");
     await act(async () => dialog.root.unmount());
   });
@@ -993,7 +1024,7 @@ describe("Edit token", () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const dialog = await openEdit({ token: tokenWith([custom]), roles: [DEPLOYER] });
     await until(() => expect(dialog.roleLabel()).toBe("Deployer"));
-    await tick("Edit files, create and download backups");
+    await tick("Edit files and create backups");
     expect(dialog.note()).toBe("Changes to Deployer no longer affect this scope.");
     await act(async () => dialog.root.unmount());
   });
@@ -1001,7 +1032,7 @@ describe("Edit token", () => {
   it("sets a scope by hand when a permission goes below its role, and says so", async () => {
     const dialog = await openEdit({ token: tokenWith([OPERATOR]) });
     await until(() => expect(dialog.roleLabel()).toBe("Operator"));
-    await tick("Edit files, create and download backups");
+    await tick("Edit files and create backups");
     expect(dialog.roleLabel()).toBe("Follow a role…");
     // Built-in roles never change, so there is nothing later for the scope to miss.
     expect(dialog.note()).toBe("No longer following Operator.");
@@ -1035,13 +1066,13 @@ describe("Edit token", () => {
     await dialog.scope("xpdustry");
     await tick(run);
     expect(ticked("Send console commands")).toBe("false");
-    expect(ticked("Edit settings and secrets")).toBe("false");
-    expect(ticked("Edit files, create and download backups")).toBe("true");
+    expect(ticked("Edit settings")).toBe("false");
+    expect(ticked("Edit files and create backups")).toBe("true");
     await dialog.scope("xpdustry › games");
     await tick(run);
     expect(dialog.roleLabel()).toBe("Viewer");
     expect(dialog.status()).toContain("Nothing changed yet.");
-    await tick("Start, stop and restart");
+    await tick("Start, stop, restart and resolve alerts");
     expect(await dialog.save()).toEqual({
       grants: [...before, { scope: `project:${PROJECT}`, permission: "power.control" }],
     });
@@ -1058,9 +1089,10 @@ describe("Edit token", () => {
     expect(ticked("Delete servers")).toBe("true");
     for (const label of [
       "Create and delete projects",
-      "Rename the organisation, set backup policies",
+      "Manage organisation settings, integrations and backup policies",
       "Create and edit roles",
       "Create servers from recipes",
+      "Run custom images and Git builds",
       "Delete volumes",
     ]) {
       expect(permissionRow(label)).toBeUndefined();
@@ -1071,27 +1103,26 @@ describe("Edit token", () => {
     // Set by hand, the place holds none of what the role gave and does nothing there.
     await tick("Delete servers");
     const saved = await dialog.save();
-    expect(JSON.stringify(saved)).toContain("servers.custom");
+    expect(JSON.stringify(saved)).toContain("network.manage");
     expect(JSON.stringify(saved)).not.toMatch(
-      /projects\.manage|org\.manage|roles\.manage|servers\.create|volumes\.delete/u,
+      /servers\.custom|projects\.manage|org\.manage|roles\.manage|servers\.create|volumes\.delete/u,
     );
     await act(async () => dialog.root.unmount());
   });
 
   it("shows a place held by its floor alone as seen, and drops the floor once anything else brings it", async () => {
     const dialog = await openEdit({
-      token: tokenWith([{ scope: `org:${ORG}`, permission: "power.read" }]),
+      token: tokenWith([{ scope: `org:${ORG}`, permission: "status.read" }]),
     });
     await until(() => expect(rowText()).toContain("Sees this place"));
     expect(rowText()).not.toContain("No permissions yet");
     await unfold();
-    expect(ticked("View status and usage")).toBe("true");
-    expect(locked("View status and usage")).toBe(false);
-    expect(ticked("View addresses")).toBe("true");
+    expect(ticked("View status, usage and addresses")).toBe("true");
+    expect(locked("View status, usage and addresses")).toBe(false);
     await tick("View console and logs");
-    expect(ticked("View status and usage")).toBe("true");
-    expect(locked("View status and usage")).toBe(true);
-    expect(permissionRow("View status and usage")?.textContent).toContain(
+    expect(ticked("View status, usage and addresses")).toBe("true");
+    expect(locked("View status, usage and addresses")).toBe(true);
+    expect(permissionRow("View status, usage and addresses")?.textContent).toContain(
       "Comes with any access here",
     );
     expect(await dialog.save()).toEqual({
@@ -1106,9 +1137,9 @@ describe("Edit token", () => {
     const forwarder = role(CUSTOM_ROLE, "Deployer", ["console.read", "network.forward"]);
     const dialog = await openEdit({ token: tokenWith([custom, forward]), roles: [forwarder] });
     await until(() => expect(dialog.roleLabel()).toBe("Deployer"));
-    await tick("Start, stop and restart");
+    await tick("Start, stop, restart and resolve alerts");
     expect(await dialog.save()).toEqual({
-      grants: [custom, { scope: `org:${ORG}`, permission: "power.control" }, forward],
+      grants: [custom, forward, { scope: `org:${ORG}`, permission: "power.control" }],
     });
     await act(async () => dialog.root.unmount());
   });
@@ -1146,7 +1177,7 @@ describe("Edit token", () => {
       roles: [DEPLOYER],
     });
     await unfold();
-    await until(() => expect(ticked("Edit settings and secrets")).toBe("true"));
+    await until(() => expect(ticked("Edit settings")).toBe("true"));
     expect(dialog.roleLabel()).toBe("Deployer");
     await dialog.pickRole("Viewer");
     expect(dialog.note()).toBeNull();
@@ -1230,7 +1261,7 @@ describe("Edit token", () => {
     expect(reach?.className).not.toContain("italic");
     await tick("View console and logs");
     await until(() =>
-      expect(dialog.status()).toContain("3 permissions and 1 unreadable role on 1 scope."),
+      expect(dialog.status()).toContain("2 permissions and 1 unreadable role on 1 scope."),
     );
     expect(await dialog.save()).toEqual({
       grants: [custom, { scope: `org:${ORG}`, permission: "console.read" }],
@@ -1272,10 +1303,10 @@ describe("Edit token", () => {
     await tick("View console and logs");
     // No number of permissions is claimed for the role: only those held beside it are counted.
     await until(() =>
-      expect(dialog.status()).toContain("4 permissions and 1 unreadable role on 1 scope."),
+      expect(dialog.status()).toContain("3 permissions and 1 unreadable role on 1 scope."),
     );
     expect(await dialog.save()).toEqual({
-      grants: [custom, { scope: `org:${ORG}`, permission: "console.read" }, files],
+      grants: [custom, files, { scope: `org:${ORG}`, permission: "console.read" }],
     });
     await act(async () => dialog.root.unmount());
   });
@@ -1290,11 +1321,11 @@ describe("Edit token", () => {
     });
     await until(() => expect(dialog.note()).toContain("permissions are unavailable"));
     await dialog.relist([DEPLOYER]);
-    const label = "Deployer + Manage ports, domains and integrations";
+    const label = "Deployer + Manage ports and domains";
     await until(() => expect(dialog.roleLabel()).toBe(label));
     expect(dialog.note()).toBeNull();
     await unfold();
-    expect(ticked("Edit settings and secrets")).toBe("true");
+    expect(ticked("Edit settings")).toBe("true");
     expect(rowText()).toContain(label);
     await act(async () => dialog.root.unmount());
   });
@@ -1307,7 +1338,7 @@ describe("Edit token", () => {
     await tick("View console and logs");
     const saved = await dialog.save();
     expect(saved).toEqual({
-      grants: [custom, { scope: `project:${PROJECT}`, permission: "console.read" }, files],
+      grants: [custom, files, { scope: `project:${PROJECT}`, permission: "console.read" }],
     });
     await act(async () => dialog.root.unmount());
   });
@@ -1334,7 +1365,7 @@ describe("Edit token", () => {
         { scope: `org:${ORG}`, permission: "network.forward" },
       ]),
     });
-    const label = "Operator + Edit settings and secrets +1";
+    const label = "Operator + Edit settings +1";
     await until(() => expect(dialog.roleLabel()).toBe(label));
     expect(rowText()).toContain(label);
     await dialog.pickRole("Operator");

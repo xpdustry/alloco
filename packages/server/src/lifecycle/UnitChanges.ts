@@ -71,6 +71,7 @@ import {
   heldDigest,
   recordedProcess,
   sealAll,
+  setsSecret,
   startable,
   type StoredVariable,
   unitVariables,
@@ -224,6 +225,7 @@ const createChecks = (
   input: Catalog.UnitCreate,
   mounts: ReadonlyArray<AskedMount>,
   publishes: boolean,
+  secrets: boolean,
   writers: ReadonlyArray<Ids.UnitId>,
 ): ReadonlyArray<Check> => {
   const existing = Arr.filter(mounts, (mount) => mount.create === null);
@@ -238,6 +240,9 @@ const createChecks = (
     })),
     ...when(existing.length < mounts.length, [
       { action: "volume.create" as const, targets: { project: projectId } },
+    ]),
+    ...when(secrets, [
+      { action: "secret.write" as const, targets: { scope: Access.projectScope(projectId) } },
     ]),
     ...when(publishes, [
       { action: "network.write" as const, targets: { scope: Access.projectScope(projectId) } },
@@ -536,7 +541,8 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
       (mount) => mount.volumeId,
     );
     const writers = recipe === undefined ? [] : yield* readDb.read(otherWriters(unitId, writable));
-    const checks = createChecks(projectId, input, mounts, publishes, writers);
+    const secret = setsSecret(recipe, input.values ?? {}, input.variables ?? []);
+    const checks = createChecks(projectId, input, mounts, publishes, secret, writers);
     const madeVolumes = Arr.filterMap(mounts, (mount) =>
       mount.create === null ? Result.failVoid : Result.succeed(mount.volumeId),
     );
@@ -629,6 +635,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     principal: PrincipalLoader.Principal,
     located: Located,
     plan: UnitEdits.EditPlan,
+    checks: ReadonlyArray<Check>,
   ) => {
     const plain = Arr.map(plan.values, (value) => ({
       key: value.key,
@@ -654,11 +661,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           result,
           events: [],
         })),
-      {
-        additionalChecks: [
-          { action: "config.write", targets: { scope: Access.unitScope(unitId) } },
-        ],
-      },
+      { additionalChecks: checks },
     );
   };
 
@@ -681,22 +684,39 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
   ) {
     const located = yield* readDb.read(fetchUnit(unitId));
     const plan = yield* readDb.read(UnitEdits.planEdit(located, input));
-    const values = yield* sealedValues(principal, located, plan);
-    // What is journaled: the edit without its values, which travel sealed.
-    const request = Struct.omit(input, ["values"]);
-    const moving =
-      values.length === 0
-        ? null
-        : {
-            basis: yield* readDb.read(MovedValues.basisOf(unitId, values)),
-            repeat: yield* readDb.read(MovedValues.repeatOf(values)),
-          };
-    const staged = UnitEdits.needsSteps(plan);
     const mounts = plan.mounts;
     const touched =
       mounts === null
         ? []
         : Arr.dedupe([...Arr.map(mounts.attach, (mount) => mount.volumeId), ...mounts.detach]);
+    const pinning = Option.isSome(plan.spec);
+    // The basis first: a value that turns secret after it is refused as saved meanwhile.
+    const sent =
+      plan.values.length === 0
+        ? null
+        : {
+            basis: yield* readDb.read(MovedValues.basisOf(unitId, plan.values)),
+            secret:
+              Arr.some(plan.values, ({ kind }) => kind === "secret") ||
+              (yield* readDb.read(MovedValues.replacesSecret(unitId, plan.values))),
+          };
+    const settings = { scope: Access.unitScope(unitId) };
+    const checks: ReadonlyArray<Check> = [
+      ...when(plan.moved, [{ action: "config.write" as const, targets: settings }]),
+      ...when(sent?.secret === true, [{ action: "secret.write" as const, targets: settings }]),
+      ...when(pinning && located.unit.recipeId === null, [
+        { action: "unit.custom" as const, targets: { project: located.unit.projectId } },
+      ]),
+      ...Arr.map(touched, (volume) => ({ action: "volume.update" as const, targets: { volume } })),
+    ];
+    const values = yield* sealedValues(principal, located, plan, checks);
+    // What is journaled: the edit without its values, which travel sealed.
+    const request = Struct.omit(input, ["values"]);
+    const moving =
+      sent === null
+        ? null
+        : { basis: sent.basis, repeat: yield* readDb.read(MovedValues.repeatOf(values)) };
+    const staged = UnitEdits.needsSteps(plan);
     const lockedVolumes = Arr.dedupe([
       ...(mounts === null ? [] : Arr.map(mounts.wanted, (mount) => mount.volumeId)),
       ...touched,
@@ -706,7 +726,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
     const limits: ReadonlyArray<Steps.StepDefinition> = plan.liveLimits
       ? [{ tag: UNIT_STEPS.limits, input: { unitId } }]
       : [];
-    const pinning = Option.isSome(plan.spec);
     const steps: ReadonlyArray<Steps.StepDefinition> = staged
       ? [
           {
@@ -736,15 +755,6 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           ...limits,
         ]
       : limits;
-    const checks: ReadonlyArray<Check> = [
-      ...(plan.moved
-        ? [{ action: "config.write" as const, targets: { scope: Access.unitScope(unitId) } }]
-        : []),
-      ...(pinning && located.unit.recipeId === null
-        ? [{ action: "unit.custom" as const, targets: { project: located.unit.projectId } }]
-        : []),
-      ...Arr.map(touched, (volume) => ({ action: "volume.update" as const, targets: { volume } })),
-    ];
     const operationId = yield* commit(
       principal,
       {

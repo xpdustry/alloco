@@ -98,7 +98,8 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             ]);
             assert.isString(noConfigRead.extendUrl);
 
-            // Operator (settings.read, files.write) cannot create managed files (needs settings.write).
+            // Operator (settings.read, files.write) cannot create managed files (needs settings.write),
+            // nor one that names a secret (needs secrets.manage).
             const noConfigWrite = yield* asOperator("alloco_managed_files_edit", {
               unitId,
               edit: {
@@ -110,6 +111,7 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             assert.strictEqual(noConfigWrite.status, 403);
             assert.deepStrictEqual(noConfigWrite.missing, [
               { kind: "permission", permission: "settings.write", scope: unitScope },
+              { kind: "permission", permission: "secrets.manage", scope: unitScope },
             ]);
             assert.isString(noConfigWrite.extendUrl);
 

@@ -54,11 +54,12 @@ const mount = async (
     integration("int_01m83gn9e8ef7bz15dxksj99sw", "xpdustry.dev"),
   ],
   write: () => Response = () => json(listed[0]),
+  allow: (check: { readonly action: string }) => boolean = () => true,
 ) => {
   const sent: Array<{ readonly method: string; readonly path: string; readonly body: string }> = [];
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
-    if (path === "/v1/checks") return answerChecks(request, () => true);
+    if (path === "/v1/checks") return answerChecks(request, allow);
     if (request.method !== "GET") {
       sent.push({ method: request.method, path, body: await request.text() });
       return write();
@@ -242,6 +243,26 @@ describe("IntegrationsTab", () => {
       },
       credential: "https://discord.com/api/webhooks/1188000000000000001/token",
     });
+    await tab.unmount();
+  });
+
+  it("gates Discord creation and webhook/notification edits on org-wide settings.read too", async () => {
+    const tab = await mount(
+      [stoppedWebhook],
+      () => json(stoppedWebhook),
+      (check) => check.action !== "config.read",
+    );
+    await until(() => expect(tab.provider("Discord")?.getAttribute("aria-disabled")).toBe("true"));
+    expect(tab.provider("Git")?.getAttribute("aria-disabled")).toBeNull();
+    // Replace URL changes the credential, so it is gated alongside Add Discord.
+    const replace = [...tab.host.querySelectorAll("button")].find(
+      (each) => each.textContent === "Replace URL",
+    );
+    expect(replace?.getAttribute("aria-disabled")).toBe("true");
+    // Switching the type to Discord inside the dialog also disables submitting.
+    await press(tab.provider("Git"));
+    const dialog = () => document.body.querySelector("[role=dialog]");
+    await until(() => expect(dialog()?.textContent).toContain("Add integration"));
     await tab.unmount();
   });
 });

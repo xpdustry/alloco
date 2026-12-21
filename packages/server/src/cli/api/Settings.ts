@@ -1,3 +1,4 @@
+import type { MissingRights } from "@alloco/contract/pure";
 import { CliError, Flag, GlobalFlag } from "effect/cli";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -60,11 +61,12 @@ export const Timeout = GlobalFlag.Setting("timeout")({
 });
 
 /**
- * What this run's last `Credentials.resolve` found: the node it called, and a login it left out
- * because it is for another node. `Exit.run` gives each run its own; outside one nothing is kept.
+ * What this run's last `Credentials.resolve` found: the node it called, whether as a person or a
+ * token, and a login it left out because it is for another node. `Exit.run` gives each run its own; outside one nothing is kept.
  */
 interface Resolved {
   origin?: string;
+  caller?: MissingRights.Caller;
   elsewhere?: string;
 }
 export const Resolved = Context.Reference<Resolved | undefined>(

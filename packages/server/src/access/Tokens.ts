@@ -41,7 +41,8 @@ interface Shape {
     principal: PrincipalLoader.Principal,
   ) => Effect.Effect<Seen<ReadonlyArray<Access.AgentToken>>, ReadFailure<Forbidden | NotFound>>;
   /**
-   * Renames a live token or replaces its grants, within what its owner holds. Only a person does.
+   * Renames a live token or replaces its grants, adding none beyond what its owner holds. Those it
+   * keeps are kept as they are, though they give nothing its owner lost. Only a person does.
    * A token that follows its owner holds no grants, and is never given some.
    */
   readonly update: (

@@ -565,7 +565,6 @@ layer(TestStore.platform, { buildPerTest: true })("system routes", (it) => {
               "members.manage",
               "roles.manage",
               "shares.manage",
-              "people.read",
               "people.manage",
               "people.impersonate",
               "node.access",

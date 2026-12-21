@@ -88,15 +88,12 @@ describe("cli/api people", () => {
           sessionId: null,
           tokenId: "tok_01m83gn9e8ef7bz15dxksj99sv",
           followsOwner: false,
-          node: ["console.read", "power.read", "network.read", "node.read"],
+          node: ["console.read", "status.read", "node.read"],
         },
       }));
       const ran = yield* alloco(["auth", "whoami"], fake);
       assert.strictEqual(ran.code, EXIT.ok);
-      assert.include(
-        ran.out.join("\n"),
-        "node:   console.read, power.read, network.read, node.read",
-      );
+      assert.include(ran.out.join("\n"), "node:   console.read, status.read, node.read");
     }),
   );
 
@@ -112,7 +109,7 @@ describe("cli/api people", () => {
             sessionId: null,
             tokenId: TOKEN,
             followsOwner,
-            node: ["console.read", "power.read", "network.read"],
+            node: ["console.read", "status.read"],
           },
         }));
       const account = yield* alloco(["auth", "whoami"], asking(true));

@@ -76,7 +76,7 @@ const mount = async ({ alerts, allowed, runs = [] }: Node) => {
       return answerChecks(
         request,
         (check) => allowed.includes(check.action),
-        "Requires Start, stop and restart.",
+        "Requires Start, stop, restart and resolve alerts.",
       );
     }
     if (path === "/v1/alerts") return json({ cursor: "c1", alerts, nextBefore: null });

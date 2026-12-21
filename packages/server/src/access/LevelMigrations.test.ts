@@ -14,7 +14,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
 
-/** What a level could come to: every permission but the one migration 30 made of three. */
+/** What a level could come to: every permission but the one migration 30 made of four. */
 type Permission = Exclude<Permissions.PermissionId, "console.exec">;
 
 const LEVELLED: ReadonlyArray<Permission> = Arr.filter(
@@ -61,7 +61,8 @@ const clamp = (category: Category, level: Level): Level => {
 const WAS: { readonly [P in Permission]: readonly [Category, Exclude<Level, "none">] } = {
   "console.read": ["console", "read"],
   "console.send": ["console", "write"],
-  "power.read": ["power", "read"],
+  // Power read or Network read, whichever a token held: the one floor there is.
+  "status.read": ["power", "read"],
   "power.control": ["power", "write"],
   "power.update": ["power", "write"],
   "files.read": ["data", "read"],
@@ -71,12 +72,12 @@ const WAS: { readonly [P in Permission]: readonly [Category, Exclude<Level, "non
   "volumes.delete": ["data", "full"],
   "settings.read": ["config", "read"],
   "settings.write": ["config", "write"],
+  "secrets.manage": ["config", "write"],
   "servers.create": ["config", "write"],
   "servers.custom": ["config", "full"],
   "servers.delete": ["config", "write"],
   "projects.manage": ["config", "full"],
   "org.manage": ["config", "full"],
-  "network.read": ["network", "read"],
   "network.manage": ["network", "write"],
   "network.forward": ["network", "write"],
   "members.read": ["access", "read"],
@@ -87,9 +88,7 @@ const WAS: { readonly [P in Permission]: readonly [Category, Exclude<Level, "non
   "node.orgs": ["node", "write"],
   "node.orgs.delete": ["node", "full"],
   "node.recipes": ["node", "write"],
-  "node.operate": ["node", "write"],
   "node.settings": ["node", "full"],
-  "people.read": ["access", "read"],
   "people.manage": ["access", "write"],
   "people.impersonate": ["access", "full"],
   "node.access": ["access", "full"],
@@ -274,10 +273,10 @@ const MIGRATED_AT = 1_000_000;
 const LATER = 4_102_444_800_000;
 
 /**
- * What can no longer act on the node beside what still can: a revoked token holding Owner, an
- * expired one holding Viewer, an expired invite to Host; a deleted role, and the role of a deleted
- * organisation. Ada holds Operator both on the node and in acme, and the node already has a role
- * named "Operator on the node", and had one named "Operator on the node 2" until it was deleted.
+ * What can no longer act as Owner on the node: a revoked token, an expired one, an expired invite;
+ * with a deleted role, and the role of a deleted organisation. Ada holds Owner in acme, and the
+ * node already has a role named "Owner on the node", and had one named "Owner on the node 2" until
+ * it was deleted.
  */
 const seedLapsed = (db: NodeSqlite.DatabaseSync) => {
   const [ada, org] = [id("per", 1), id("org", 1)];
@@ -291,28 +290,44 @@ const seedLapsed = (db: NodeSqlite.DatabaseSync) => {
     { id: id("rol", 203), org, levels: { ...NO_LEVELS, access: "full" } },
     { id: id("rol", 204), org: id("org", 2), levels: { ...NO_LEVELS, access: "full" } },
   ]);
-  db.exec(`UPDATE role SET name = 'Operator on the node' WHERE id = '${id("rol", 201)}'`);
-  db.exec(`UPDATE role SET name = 'Operator on the node 2', deleted_at = 3
+  db.exec(`UPDATE role SET name = 'Owner on the node' WHERE id = '${id("rol", 201)}'`);
+  db.exec(`UPDATE role SET name = 'Owner on the node 2', deleted_at = 3
     WHERE id = '${id("rol", 202)}'`);
   db.exec(`UPDATE role SET deleted_at = 3 WHERE id = '${id("rol", 203)}'`);
   db.exec(`INSERT INTO membership (id, person_id, role_id, scope, created_at) VALUES
-    ('${id("mem", 1)}', '${ada}', '${BuiltInRoles.OPERATOR_ROLE_ID}', 'node', 3),
-    ('${id("mem", 2)}', '${ada}', '${BuiltInRoles.OPERATOR_ROLE_ID}', 'org:${org}', 3)`);
+    ('${id("mem", 2)}', '${ada}', '${BuiltInRoles.OWNER_ROLE_ID}', 'org:${org}', 3)`);
   db.exec(`INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at, revoked_at)
     VALUES ('${id("tok", 1)}', '${ada}', 'revoked', 'h1', 1, NULL, 2),
-      ('${id("tok", 2)}', '${ada}', 'expired', 'h2', 1, 500, NULL),
-      ('${id("tok", 3)}', '${ada}', 'live', 'h3', 1, ${LATER}, NULL)`);
+      ('${id("tok", 2)}', '${ada}', 'expired', 'h2', 1, 500, NULL)`);
   db.exec(`INSERT INTO token_grant (token_id, scope, role_id, created_at) VALUES
     ('${id("tok", 1)}', 'node', '${BuiltInRoles.OWNER_ROLE_ID}', 4),
-    ('${id("tok", 2)}', 'node', '${BuiltInRoles.VIEWER_ROLE_ID}', 4),
-    ('${id("tok", 3)}', 'node', '${BuiltInRoles.OPERATOR_ROLE_ID}', 4)`);
+    ('${id("tok", 2)}', 'node', '${BuiltInRoles.OWNER_ROLE_ID}', 4)`);
   db.exec(`INSERT INTO invite (id, organisation_id, role_id, scope, code_hash,
       created_by_person_id, created_at, expires_at)
-    VALUES ('${id("inv", 1)}', NULL, '${BuiltInRoles.HOST_ROLE_ID}', 'node', 'a', '${ada}', 5, 500)`);
+    VALUES ('${id("inv", 1)}', NULL, '${BuiltInRoles.OWNER_ROLE_ID}', 'node', 'a', '${ada}', 5, 500)`);
 };
 
+/** Beside them, what still acts as Owner there: Ada herself, and a token of hers. */
+const seedLive = (db: NodeSqlite.DatabaseSync) => {
+  const ada = id("per", 1);
+  db.exec(`INSERT INTO membership (id, person_id, role_id, scope, created_at)
+    VALUES ('${id("mem", 1)}', '${ada}', '${BuiltInRoles.OWNER_ROLE_ID}', 'node', 3)`);
+  db.exec(`INSERT INTO token (id, person_id, name, secret_hash, created_at, expires_at)
+    VALUES ('${id("tok", 3)}', '${ada}', 'live', 'h3', 1, ${LATER})`);
+  db.exec(`INSERT INTO token_grant (token_id, scope, role_id, created_at)
+    VALUES ('${id("tok", 3)}', 'node', '${BuiltInRoles.OWNER_ROLE_ID}', 4)`);
+};
+
+/** The roles migration 29 made for the node, by the names they got. */
+const madeOnNode = (file: string) =>
+  rowsOf(
+    file,
+    `SELECT id, name FROM role WHERE organisation_id IS NULL AND name GLOB '* on the node*'
+       AND deleted_at IS NULL AND id NOT IN ('${id("rol", 201)}') ORDER BY name`,
+  );
+
 layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it) => {
-  it.effect("makes a role on the node only for what can still act there, by a name not taken", () =>
+  it.effect("makes no role on the node for what can no longer act there", () =>
     Effect.gen(function* () {
       const directory = yield* TestStore.dataDir;
       const file = TestStore.databaseFile(directory);
@@ -322,31 +337,43 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
 
       yield* TestStore.migrateThrough(directory, 29);
 
-      const made = rowsOf(
-        file,
-        `SELECT id, name FROM role WHERE organisation_id IS NULL AND name GLOB '* on the node*'
-           AND deleted_at IS NULL AND id NOT IN ('${id("rol", 201)}') ORDER BY name`,
-      );
+      assert.deepStrictEqual(madeOnNode(file), []);
+    }),
+  );
+
+  it.effect("makes a role on the node only for what can still act there, by a name not taken", () =>
+    Effect.gen(function* () {
+      const directory = yield* TestStore.dataDir;
+      const file = TestStore.databaseFile(directory);
+      yield* TestStore.builtThrough(directory, 28);
+      withFile(file, (db) => {
+        seedLapsed(db);
+        seedLive(db);
+      });
+      yield* TestClock.setTime(MIGRATED_AT);
+
+      yield* TestStore.migrateThrough(directory, 29);
+
+      const made = madeOnNode(file);
       assert.deepStrictEqual(
         made.map((row) => row["name"]),
-        ["Operator on the node 2"],
-        "no role for a revoked or expired token, an expired invite, or a deleted role",
+        ["Owner on the node 2"],
       );
-      const operator = String(made[0]?.["id"]);
+      const owner = String(made[0]?.["id"]);
       assert.deepStrictEqual(rowsOf(file, "SELECT id, role_id FROM membership ORDER BY id"), [
-        { id: id("mem", 1), role_id: operator },
-        { id: id("mem", 2), role_id: BuiltInRoles.OPERATOR_ROLE_ID },
+        { id: id("mem", 1), role_id: owner },
+        { id: id("mem", 2), role_id: BuiltInRoles.OWNER_ROLE_ID },
       ]);
       assert.deepStrictEqual(
         rowsOf(file, "SELECT token_id, role_id FROM token_grant ORDER BY token_id"),
         [
           { token_id: id("tok", 1), role_id: BuiltInRoles.OWNER_ROLE_ID },
-          { token_id: id("tok", 2), role_id: BuiltInRoles.VIEWER_ROLE_ID },
-          { token_id: id("tok", 3), role_id: operator },
+          { token_id: id("tok", 2), role_id: BuiltInRoles.OWNER_ROLE_ID },
+          { token_id: id("tok", 3), role_id: owner },
         ],
       );
       assert.deepStrictEqual(rowsOf(file, "SELECT role_id FROM invite"), [
-        { role_id: BuiltInRoles.HOST_ROLE_ID },
+        { role_id: BuiltInRoles.OWNER_ROLE_ID },
       ]);
       // The deleted role and the deleted organisation's role hold what their levels came to there.
       const tenantAccess = Permissions.sorted(
@@ -418,10 +445,13 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
             !Permissions.permissionOf(permission).floor &&
             (scope === "node" || !Permissions.NODE_ONLY.has(permission)),
         );
-        return kept.length > 0 ? kept : cell;
+        return kept.length > 0 ? kept : Permissions.FLOOR;
       };
-      const expected = granted.flatMap((each) =>
-        cameTo(each).map((permission) => `${each.token} ${each.scope} ${permission}`),
+      // Power read and Network read came to one floor: a token holding both has it once.
+      const expected = Arr.dedupe(
+        granted.flatMap((each) =>
+          cameTo(each).map((permission) => `${each.token} ${each.scope} ${permission}`),
+        ),
       );
       const migrated = rowsOf(
         file,
@@ -433,6 +463,16 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           [row["token_id"], row["scope"], row["permission"]].map(String).join(" "),
         ),
         expected,
+      );
+      assert.deepStrictEqual(
+        migrated
+          .filter((row) => row["permission"] === "status.read")
+          .map((row) => `${String(row["token_id"])} ${String(row["scope"])}`)
+          .toSorted(),
+        Object.values(scopes)
+          .map((scope) => `${id("tok", 1)} ${scope}`)
+          .toSorted(),
+        "the token at read held Power and Network on each place",
       );
       assert.isTrue(
         migrated.every((row) => row["created_at"] === 8),
@@ -460,7 +500,11 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
         const insert = (scope: string, permission: string) =>
           db.exec(`INSERT INTO token_grant (token_id, scope, permission, created_at)
               VALUES ('${id("tok", 1)}', '${scope}', '${permission}', 9)`);
-        assert.throws(() => insert(scopes.org, "people.read"), /CHECK/u, "the node's own, off it");
+        assert.throws(
+          () => insert(scopes.org, "people.manage"),
+          /CHECK/u,
+          "the node's own, off it",
+        );
         // The table tells the node's own permissions by their names: the catalog must keep to it.
         assert.deepStrictEqual(
           Arr.filter(Permissions.PERMISSION_IDS, (each) => /^(?:node|people)\./u.test(each)),
@@ -491,8 +535,9 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           db.exec(`INSERT INTO person (id, username, password_hash, created_at, updated_at)
             VALUES ('${id("per", 2)}', 'bea', 'hash', 1, 1)`);
           seedRoles(db, custom);
-          // Owner, Viewer and Host held on the node reach its accounts there; Operator inside an
-          // organisation only, and a used invite holds nothing.
+          // Owner held on the node changes its accounts there. Viewer and Host only read them, as
+          // their own `members.read` does there; Operator is held inside an organisation only, and
+          // a used invite holds nothing.
           db.exec(`INSERT INTO membership (id, person_id, role_id, scope, created_at) VALUES
             ('${viewerOnNode}', '${id("per", 1)}', '${BuiltInRoles.VIEWER_ROLE_ID}', 'node', 3),
             ('${id("mem", 2)}', '${id("per", 2)}', '${BuiltInRoles.OPERATOR_ROLE_ID}', 'org:${org}', 3),
@@ -543,6 +588,20 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           ],
           "Access full in an organisation, without what reached the node",
         );
+        // What a level did that is another category's now is not handed to it: neither a role of
+        // Network write the organisation's settings, nor one of Node write the node's.
+        const only = (levels: Partial<Levels>) =>
+          storedOf(
+            custom.find(
+              (each) =>
+                each.org === null &&
+                CATEGORIES.every(
+                  (category) => each.levels[category] === (levels[category] ?? "none"),
+                ),
+            )?.id ?? "",
+          );
+        assert.deepStrictEqual(only({ network: "write" }), ["network.manage", "network.forward"]);
+        assert.deepStrictEqual(only({ node: "write" }), ["node.read", "node.orgs", "node.recipes"]);
         for (const role of BuiltInRoles.ALL_ROLES) {
           // What it holds but what migration 30 adds.
           const levelled = Arr.filter(role.permissions, (id) => id !== "console.exec");
@@ -558,8 +617,8 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           );
         }
 
-        // Whoever held a built-in role of an organisation's on the node keeps what it reached
-        // there, accounts included, through a role of the node's own.
+        // Whoever held Owner on the node keeps what it reached there, accounts included, through a
+        // role of the node's own. Every other built-in role holds there all it did.
         const kept = rowsOf(
           file,
           `SELECT id, name, permissions_json FROM role
@@ -567,24 +626,20 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
         );
         assert.deepStrictEqual(
           Arr.map(kept, (row) => [row["name"], storedOf(String(row["id"]))]),
-          Arr.map(
+          [
             [
-              [BuiltInRoles.HOST_ROLE_ID, "Host"],
-              [BuiltInRoles.OWNER_ROLE_ID, "Owner"],
-              [BuiltInRoles.VIEWER_ROLE_ID, "Viewer"],
-            ] as const,
-            ([builtIn, name]) => {
-              const levels = BUILT_IN_LEVELS[builtIn] ?? NO_LEVELS;
-              return [`${name} on the node`, Permissions.sorted(permissionsOf(levels))];
-            },
-          ),
+              "Owner on the node",
+              Permissions.sorted(
+                permissionsOf(BUILT_IN_LEVELS[BuiltInRoles.OWNER_ROLE_ID] ?? NO_LEVELS),
+              ),
+            ],
+          ],
         );
-        const keptId = (name: string) =>
-          String(kept.find((row) => row["name"] === `${name} on the node`)?.["id"]);
+        assert.include(storedOf(String(kept[0]?.["id"])), "people.manage");
         assert.deepStrictEqual(
           rowsOf(file, "SELECT id, role_id, scope FROM membership ORDER BY id"),
           [
-            { id: viewerOnNode, role_id: keptId("Viewer"), scope: "node" },
+            { id: viewerOnNode, role_id: BuiltInRoles.VIEWER_ROLE_ID, scope: "node" },
             { id: id("mem", 2), role_id: BuiltInRoles.OPERATOR_ROLE_ID, scope: `org:${org}` },
             {
               id: id("mem", 3),
@@ -594,10 +649,10 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           ],
         );
         assert.deepStrictEqual(rowsOf(file, "SELECT role_id FROM token_grant"), [
-          { role_id: keptId("Owner") },
+          { role_id: String(kept[0]?.["id"]) },
         ]);
         assert.deepStrictEqual(rowsOf(file, "SELECT id, role_id FROM invite ORDER BY id"), [
-          { id: id("inv", 1), role_id: keptId("Host") },
+          { id: id("inv", 1), role_id: BuiltInRoles.HOST_ROLE_ID },
           { id: id("inv", 2), role_id: BuiltInRoles.OPERATOR_ROLE_ID },
         ]);
 
@@ -622,7 +677,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           assert.throws(() => insert(3, org, `{"files.read":true}`), /CHECK/u, "a list");
           assert.throws(() => insert(4, org, `files.read`), /CHECK/u, "of JSON");
           insert(5, org, `["files.read","members.read"]`);
-          insert(6, null, `["node.read","people.read"]`);
+          insert(6, null, `["node.read","people.manage"]`);
           // The table tells the node's own permissions by their names: the catalog must keep to it.
           assert.deepStrictEqual(
             Arr.filter(Permissions.PERMISSION_IDS, (each) => /^(?:node|people)\./u.test(each)),

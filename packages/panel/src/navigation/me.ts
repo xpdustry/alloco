@@ -23,12 +23,12 @@ export const useHoldsOnNode = (permission: Permissions.PermissionId): boolean =>
   holdsOnNode(useMe(), permission);
 
 /**
- * What the node checks on itself to answer each of its pages: listing accounts takes
- * `people.read`, listing its roles `members.read`, the rest `node.read`.
+ * What the node checks on itself to answer each of its pages: listing accounts and roles takes
+ * `members.read`, the rest `node.read`.
  */
 const NODE_TAB_NEEDS: Readonly<Record<NodeTab, Permissions.PermissionId>> = {
   health: "node.read",
-  people: "people.read",
+  people: "members.read",
   roles: "members.read",
   system: "node.read",
   logs: "node.read",

@@ -12,7 +12,7 @@ import { useRef } from "react";
 import { pageBuild } from "./build.ts";
 import { confirmDeleted, deleting, giveBack } from "./gone.ts";
 import { keys } from "./keys.ts";
-import { ProblemError } from "./problem.ts";
+import { isStale, ProblemError } from "./problem.ts";
 import type { components, paths } from "./schema.d.ts";
 import { heldBack } from "./viewing.ts";
 import { isObject } from "./wire.ts";
@@ -133,6 +133,10 @@ export const useAction = <V = void, D = unknown>(
   mutationFn: (variables: V) => Promise<D>,
   options: {
     readonly invalidates?: (variables: V, data: D) => ReadonlyArray<QueryKey>;
+    /** Read again once the node refuses the change as made over an older revision. */
+    readonly outdates?: ReadonlyArray<QueryKey>;
+    /** Read again once the node refuses the change with 403, e.g. after rights or the record moved. */
+    readonly refused?: ReadonlyArray<QueryKey>;
     readonly success?: string;
     readonly inline?: boolean | ((error: unknown) => boolean);
     readonly detail?: boolean;
@@ -158,9 +162,16 @@ export const useAction = <V = void, D = unknown>(
       const id = options.deletes?.(variables);
       if (id !== undefined) deleting(client, id);
     },
-    onError: (_error, variables) => {
+    onError: (error, variables) => {
       const id = options.deletes?.(variables);
       if (id !== undefined) giveBack(client, id);
+      const stale = isStale(error);
+      const forbidden = error instanceof ProblemError && error.status === 403;
+      const keysToRefresh = [
+        ...(stale ? (options.outdates ?? []) : []),
+        ...(forbidden ? (options.refused ?? []) : []),
+      ];
+      for (const queryKey of keysToRefresh) void client.invalidateQueries({ queryKey });
     },
     onSuccess: async (data, variables) => {
       const id = options.deletes?.(variables);

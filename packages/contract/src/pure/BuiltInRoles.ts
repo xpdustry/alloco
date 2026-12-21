@@ -53,7 +53,6 @@ const HOST: ReadonlyArray<PermissionId> = [
   "backups.manage",
   "volumes.manage",
   "volumes.delete",
-  "settings.write",
   "servers.create",
   "servers.delete",
   "network.manage",
@@ -102,7 +101,7 @@ export const NODE_ROLES: ReadonlyArray<BuiltInRoleSpec> = [
   {
     id: NODE_OPERATOR_ROLE_ID,
     name: "Node Operator",
-    permissions: held(["node.orgs", "node.recipes", "node.operate"]),
+    permissions: held(["node.orgs", "node.recipes"]),
   },
   {
     id: NODE_VIEWER_ROLE_ID,

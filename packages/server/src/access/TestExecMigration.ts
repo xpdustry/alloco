@@ -24,7 +24,7 @@ import * as PrincipalLoader from "./PrincipalLoader.ts";
 
 export type Permission = Permissions.PermissionId;
 
-export const THREE = ["console.send", "files.write", "settings.write"] as const;
+export const FOUR = ["console.send", "files.write", "settings.write", "secrets.manage"] as const;
 export const EXEC: Permission = "console.exec";
 
 export const id = (kind: string, index: number) => `${kind}_${String(index).padStart(26, "0")}`;
@@ -234,15 +234,15 @@ const lostIn = (file: string): ReadonlySet<string> =>
 
 export const S = (place: Place) => scopeOf(place);
 
-export const holdsThree = (holder: PermissionRules.Holder, place: Place) =>
-  Arr.every(THREE, (permission) => PermissionRules.holds(holder, permission, place));
+export const holdsFour = (holder: PermissionRules.Holder, place: Place) =>
+  Arr.every(FOUR, (permission) => PermissionRules.holds(holder, permission, place));
 
-/** The rule before migration 30: the three, from any grants together. */
+/** The rule before migration 30: the four, from any grants together. */
 export const ranBefore = (subject: PermissionRules.Subject, place: Place) => {
   if (recipesOnly(place)) return false;
   return subject.kind === "person"
-    ? holdsThree(subject.holder, place)
-    : holdsThree(subject.own, place) && holdsThree(subject.owner, place);
+    ? holdsFour(subject.holder, place)
+    : holdsFour(subject.own, place) && holdsFour(subject.owner, place);
 };
 
 export const runsNow = (subject: PermissionRules.Subject, place: Place) =>

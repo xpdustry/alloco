@@ -3,7 +3,8 @@ import * as NodeFS from "node:fs";
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- lstat ownership/mode verification and exclusive O_NOFOLLOW opens for private credential writes.
 import * as NodeFSP from "node:fs/promises";
 
-import { FileMode } from "@alloco/contract";
+import { type Access, FileMode } from "@alloco/contract";
+import { MissingRights } from "@alloco/contract/pure";
 import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -185,6 +186,12 @@ export const forgetElsewhere = Effect.map(Settings.Resolved, (resolved) => {
   if (resolved !== undefined) delete resolved.elsewhere;
 });
 
+/** What to do about `missing`, by whom this run called as: a person cannot be told to edit a token. */
+export const adviceOn = (missing: ReadonlyArray<Access.MissingRight>) =>
+  Effect.map(Settings.Resolved, (resolved) =>
+    MissingRights.advice(missing, resolved?.caller ?? "token"),
+  );
+
 /**
  * `link` as a person can open it: the node leaves a link relative until it knows its public
  * address, for the client to resolve against the node it called.
@@ -224,6 +231,9 @@ export const resolve = Effect.gen(function* () {
   const resolved = yield* Settings.Resolved;
   if (resolved !== undefined) {
     resolved.origin = server.origin;
+    resolved.caller = Option.exists(credential, ({ kind }) => kind === "session")
+      ? "person"
+      : "token";
     delete resolved.elsewhere;
     if (Option.isNone(token) && Option.isSome(stored) && Option.isNone(sameNode)) {
       resolved.elsewhere = `your login is for ${stored.value.server}; this command targets ${server.origin}; sign in with: alloco auth login --server ${server.origin} --username NAME`;

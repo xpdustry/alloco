@@ -257,7 +257,7 @@ function Holds({
         floor={last ? "noted" : "hidden"}
         heldOnly={!all}
         listed={listed}
-        onServer={place.kind === "unit"}
+        scope={scope}
         blocked={(id) =>
           refused && held.has(id) && Permissions.RECIPES_ONLY_REFUSED.has(id)
             ? "Recipes only"

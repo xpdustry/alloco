@@ -13,6 +13,7 @@ import { SqlClient, type SqlError } from "effect/sql";
 
 import {
   Authorizer,
+  type Need,
   type ReadFailure,
   type RunFailure,
   type Seen,
@@ -71,7 +72,11 @@ interface Shape {
     }>,
     ReadFailure<Forbidden | NotFound>
   >;
-  /** Atomically applies all variable edits (sealing secrets into new `scv_` versions) after running `guard`. */
+  /**
+   * Atomically applies all variable edits (sealing secrets into new `scv_` versions) after running
+   * `guard`. Plain variables take `config.write` on `owner` and secrets `secret.write`: an edit
+   * takes the right to what it replaces and to what it writes.
+   */
   readonly edit: <E extends Edit>(
     principal: Principal,
     owner: Owner,
@@ -79,7 +84,7 @@ interface Shape {
     guard?: EditGuard<E>,
   ) => Effect.Effect<ReadonlyArray<Catalog.Variable>, RunFailure<NotFound | Invalid | Conflict>>;
   /**
-   * Decrypts a secret for a caller with `config.write` on `owner`. Commits the `secret.revealed`
+   * Decrypts a secret for a caller with `secret.reveal` on `owner`. Commits the `secret.revealed`
    * history entry before decrypting so no reveal goes unrecorded.
    */
   readonly reveal: (
@@ -238,6 +243,34 @@ const ownerOf = (scope: Access.TenantScope): Owner | undefined => {
   return place.kind === "project" || place.kind === "unit" ? place : undefined;
 };
 
+/**
+ * What `edits` take: each its own kind's right, and the right to the kind it replaces. Someone who
+ * may not read the owner's settings is told by their edits alone, never which stored keys are
+ * secret. Edits that change nothing are edits of the settings.
+ */
+const needsOf = Effect.fn("Variables.needsOf")(function* (
+  viewer: Viewer,
+  owner: Owner,
+  edits: ReadonlyArray<Edit>,
+) {
+  const targets = { scope: scopeOf(owner) };
+  const reads = yield* viewer.decide({ action: "config.read", targets });
+  const stored = reads.status === "allow" ? yield* selectVariables(owner) : [];
+  const kinds = new Map(Arr.map(stored, (row) => [row.key, row.kind] as const));
+  const touched = new Set(
+    Arr.flatMap(edits, (edit): ReadonlyArray<Catalog.VariableKind> => {
+      if (edit.op === "keep") return [];
+      const held = kinds.get(edit.key);
+      const replaced = held === undefined ? [] : [held];
+      return edit.op === "set" ? [edit.kind, ...replaced] : replaced;
+    }),
+  );
+  const plain: Need<"config.write" | "secret.write"> = { action: "config.write", targets };
+  const secret: Need<"config.write" | "secret.write"> = { action: "secret.write", targets };
+  if (!touched.has("secret")) return Arr.of(plain);
+  return touched.has("value") ? Arr.make(plain, secret) : Arr.of(secret);
+});
+
 const basedOn = (edit: Edit) => (edit.op === "keep" ? undefined : edit.revision);
 
 const checkKeys = Effect.fn("Variables.checkKeys")(function* (
@@ -347,10 +380,9 @@ const make = Effect.gen(function* () {
 
   const edit: Shape["edit"] = Effect.fn("Variables.edit")(
     function* (principal, owner, edits, guard) {
-      return yield* authorizer.run(
+      return yield* authorizer.runNeeding(
         principal,
-        "config.write",
-        { scope: scopeOf(owner) },
+        (viewer) => needsOf(viewer, owner, edits),
         Effect.fn("Variables.editBody")(function* (proof) {
           const target = ownerOf(proof.targets.scope);
           if (target === undefined) {

@@ -149,13 +149,6 @@ export const fetchIntegration = (org: Ids.OrgId, id: Ids.IntegrationId) =>
     Rows.firstOr(() => NotFound.make({ resource: id })),
   );
 
-const orgIn = (scope: Access.TenantScope) => {
-  const place = Access.parseScope(scope);
-  return place.kind === "org"
-    ? Effect.succeed(place.id)
-    : Effect.fail(NotFound.make({ resource: scope }));
-};
-
 const checkRevision = (current: Gateway.Integration, revision: number) =>
   current.revision === revision
     ? Effect.void
@@ -592,9 +585,7 @@ const make = Effect.gen(function* () {
     org: Ids.OrgId,
     input: IntegrationCreate,
   ) {
-    const proof = yield* authorizer.authorize(principal, "network.write", {
-      scope: Access.orgScope(org),
-    });
+    const proof = yield* authorizer.authorize(principal, "integration.write", { org });
     if (input.kind === "discord") yield* readsAll(principal, org);
     const seen =
       input.kind === "cloudflare"
@@ -607,7 +598,7 @@ const make = Effect.gen(function* () {
       proof,
       Effect.fn("Integrations.createCommit")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
-        const target = yield* orgIn(proof.targets.scope);
+        const target = proof.targets.org;
         const name = yield* checkName(input.name);
         yield* refuseTakenName(target, name, null);
         const checked = yield* checkAddress(input.kind, input.address);
@@ -665,9 +656,7 @@ const make = Effect.gen(function* () {
     id: Ids.IntegrationId,
     input: IntegrationUpdate,
   ) {
-    const proof = yield* authorizer.authorize(principal, "network.write", {
-      scope: Access.orgScope(org),
-    });
+    const proof = yield* authorizer.authorize(principal, "integration.write", { org });
     if (input.credential !== undefined || input.discord !== undefined) {
       const current = yield* readDb.read(fetchIntegration(org, id));
       if (current.kind === "discord") yield* readsAll(principal, org);
@@ -678,7 +667,7 @@ const make = Effect.gen(function* () {
       proof,
       Effect.fn("Integrations.updateCommit")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
-        const target = yield* orgIn(proof.targets.scope);
+        const target = proof.targets.org;
         const current = yield* fetchIntegration(target, id);
         yield* checkRevision(current, input.revision);
         const name = input.name === undefined ? current.name : yield* checkName(input.name);
@@ -709,11 +698,11 @@ const make = Effect.gen(function* () {
   const remove: Shape["delete"] = (principal, org, id) =>
     authorizer.run(
       principal,
-      "network.write",
-      { scope: Access.orgScope(org) },
+      "integration.write",
+      { org },
       Effect.fn("Integrations.delete")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
-        const target = yield* orgIn(proof.targets.scope);
+        const target = proof.targets.org;
         yield* fetchIntegration(target, id);
         const domains = yield* Rows.count(
           sql`

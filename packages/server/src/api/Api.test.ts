@@ -692,7 +692,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const custom = yield* send
           .post("/v1/node/roles", cookie, {
             name: "Node helper",
-            permissions: ["members.read", "people.read"],
+            permissions: ["members.read"],
           })
           .pipe(bodyAs(Access.Role));
 

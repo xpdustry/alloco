@@ -1,5 +1,6 @@
 import { Folder, Layers2, Server } from "lucide-react";
 
+import { anyOf, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import type { VariableOwner } from "../api/variables.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -9,7 +10,7 @@ import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { SecretValue } from "./SecretValue.tsx";
-import type { Pending } from "./VariableDialogs.tsx";
+import type { Pending, Writes } from "./VariableDialogs.tsx";
 
 export interface VariableRow {
   readonly variable: Schemas["Variable"];
@@ -86,20 +87,25 @@ type Act = (pending: Pending) => void;
 function RowActions({
   row,
   inherited,
+  gate,
   onAct,
 }: {
   readonly row: VariableRow;
   readonly inherited: boolean;
+  /** Whether a variable of this one's kind may be written. */
+  readonly gate: Capability;
   readonly onAct: Act;
 }) {
   const { variable, source } = row;
   const override = source === "Override";
+  const locked = { disabled: !gate.allowed, reason: gate.reason };
   const entries: ReadonlyArray<MenuEntry> = inherited
     ? [
         {
           key: "override",
           label: "Override…",
           icon: "plus",
+          ...locked,
           onSelect: () => onAct({ kind: "override", variable }),
         },
       ]
@@ -108,6 +114,7 @@ function RowActions({
           key: "edit",
           label: variable.kind === "secret" ? "Replace…" : "Edit…",
           icon: "edit",
+          ...locked,
           onSelect: () => onAct({ kind: "edit", variable }),
         },
         {
@@ -115,6 +122,7 @@ function RowActions({
           label: override ? "Use project value…" : "Remove…",
           icon: override ? "folder" : "trash",
           danger: !override,
+          ...locked,
           onSelect: () => onAct({ kind: "remove", variable, override }),
         },
       ];
@@ -136,14 +144,16 @@ const SORTS = {
 export function VariableTable({
   rows,
   showSource,
-  canEdit,
+  writes,
   onAct,
 }: {
   readonly rows: ReadonlyArray<VariableRow>;
   readonly showSource: boolean;
-  readonly canEdit: boolean;
+  /** What may be written here, or `null` for someone who may write neither kind. */
+  readonly writes: Writes | null;
   readonly onAct: Act;
 }) {
+  const canEdit = writes !== null;
   return (
     <SortedTable
       className="table-fixed text-xs @max-xl:block @max-xl:[&>tbody]:block @max-xl:[&>thead]:hidden"
@@ -190,11 +200,16 @@ export function VariableTable({
               <Source source={row.source} />
             </Td>
           ) : null}
-          {canEdit ? (
+          {writes !== null ? (
             <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2.5 max-md:@max-xl:top-1 max-md:@max-xl:right-4 md:@max-xl:pointer-coarse:right-1">
               <RowActions
                 row={row}
                 inherited={showSource && row.source === "Project"}
+                gate={
+                  showSource && row.source === "Project"
+                    ? anyOf(writes.value, writes.secret)
+                    : writes[row.variable.kind]
+                }
                 onAct={onAct}
               />
             </Td>

@@ -133,8 +133,6 @@ interface Rule {
   readonly unitOnly?: true;
   /** Runs a workload that is not a recipe: an organisation that only runs recipes refuses it to everyone. */
   readonly custom?: true;
-  /** Extra needs when the target server runs no recipe (`Facts.customUnit`). */
-  readonly customUnitNeeds?: ReadonlyArray<readonly [Permission, On]>;
 }
 
 /**
@@ -156,7 +154,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "node.settings.update": node("node.settings"),
   "node.health.read": node("node.read"),
   "node.operations.read": node("node.read"),
-  "node.alerts.update": node("node.operate"),
+  "node.alerts.update": node("node.settings"),
   "recipe.write": node("node.recipes"),
   "org.create": node("node.orgs"),
   "org.read": { who: "member" },
@@ -203,7 +201,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "unit.create": on("servers.create", "project"),
   "unit.custom": { ...on("servers.custom", "project"), custom: true },
   "unit.update": onUnit("settings.write"),
-  "unit.delete": { ...onUnit("servers.delete"), customUnitNeeds: [["servers.custom", "target"]] },
+  "unit.delete": onUnit("servers.delete"),
   "unit.forward": onUnit("network.forward"),
   "volume.create": on("volumes.manage", "project"),
   // A volume's settings are its servers' as much as its project's: whoever reads all of them reads it.
@@ -224,7 +222,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "backup.list": on("files.read", "volume"),
   "backup.create": on("files.write", "volume"),
   "backup.delete": on("backups.manage", "volume"),
-  "backup.download": on("files.write", "volume"),
+  "backup.download": on("files.read", "volume"),
   // The scheduler prunes every volume on the policy by it.
   "backupPolicy.update": on("org.manage", "org"),
   "backupPolicy.delete": on("org.manage", "org"),
@@ -236,7 +234,7 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   // A command in the container runs what no recipe vetted. It is one permission, held whole by one
   // role or one token grant, so the role editor shows who can run one.
   "console.exec": { ...onUnit("console.exec"), custom: true },
-  "power.read": onUnit("power.read"),
+  "power.read": onUnit("status.read"),
   "power.start": onUnit("power.control"),
   "power.stop": onUnit("power.control"),
   "power.restart": onUnit("power.control"),
@@ -258,12 +256,15 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "config.read": on("settings.read"),
   "config.write": on("settings.write"),
   // Whoever may write a secret may read it back, a token included.
-  "secret.reveal": on("settings.write"),
-  "network.read": on("network.read"),
+  "secret.reveal": on("secrets.manage"),
+  "secret.write": on("secrets.manage"),
+  "network.read": on("status.read"),
   "network.write": on("network.manage"),
-  "gateway.reconcile": node("node.operate"),
+  // An integration holds a credential of the whole organisation's, whatever it is used for.
+  "integration.write": on("org.manage", "org"),
+  "gateway.reconcile": node("node.settings"),
   "access.read": on("members.read"),
-  "person.list": node("people.read"),
+  "person.list": node("members.read"),
   "person.create": node("people.manage"),
   "person.update": node("people.manage"),
   // A new password is a way in as that person: it takes covering all they hold, and being a person.
@@ -289,7 +290,11 @@ export interface Facts {
   readonly altPlace?: Place | undefined;
   readonly origin?: Place | undefined;
   readonly mounters?: ReadonlyArray<Place> | undefined;
-  /** Grants the action hands out: checked against the actor's ceiling, on places the actor must see. */
+  /**
+   * Grants the action hands out: checked against the actor's ceiling, on places the actor must see.
+   * For an edit of a role or a token, only what it adds; none at all when it adds nothing, since a
+   * grant of no permission still brings its floor.
+   */
   readonly handed?: ReadonlyArray<Grant> | undefined;
   /**
    * What the person the action lets in as holds: checked against the actor's ceiling. The call
@@ -298,16 +303,10 @@ export interface Facts {
   readonly letIn?: ReadonlyArray<Grant> | undefined;
   /** The target's organisation only runs recipes; resolved only for `custom` rules. */
   readonly recipesOnly?: boolean | undefined;
-  /** The target server runs no recipe; resolved only for rules with `customUnitNeeds`. */
-  readonly customUnit?: boolean | undefined;
 }
 
 /** Returns true if deciding `action` needs `Facts.recipesOnly`. */
 export const bindsRecipePolicy = (action: Action): boolean => ACTION_RULES[action].custom === true;
-
-/** Returns true if deciding `action` needs `Facts.customUnit`. */
-export const weighsCustomUnit = (action: Action): boolean =>
-  ACTION_RULES[action].customUnitNeeds !== undefined;
 
 const placesOn = (where: On, facts: Facts): ReadonlyArray<Place> | undefined => {
   if (where === "node") return [NODE];
@@ -350,11 +349,7 @@ const permissionNeeds = (
 export const needsOf = (action: Action, facts: Facts): ReadonlyArray<Need> | undefined => {
   const rule = ACTION_RULES[action];
   const who = whoNeeds(rule.who, facts);
-  const permissions = permissionNeeds(
-    [...(rule.needs ?? []), ...(facts.customUnit === true ? (rule.customUnitNeeds ?? []) : [])],
-    rule.grants === true,
-    facts,
-  );
+  const permissions = permissionNeeds(rule.needs ?? [], rule.grants === true, facts);
   const misplaced = rule.unitOnly === true && facts.place?.kind !== "unit";
   if (who === undefined || permissions === undefined || misplaced) return undefined;
   const within = [...(facts.handed ?? []), ...(facts.letIn ?? [])];

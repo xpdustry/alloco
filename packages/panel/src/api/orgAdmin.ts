@@ -174,7 +174,15 @@ export const useUpdateRole = (home: string) =>
               body: update,
             }),
       ),
-    { inline: true, success: "Role saved", invalidates: () => [...RIGHTS, keys.me] },
+    {
+      inline: true,
+      success: "Role saved",
+      invalidates: () => [...RIGHTS, keys.me],
+      // What it holds and where decides what may be added: both are read again on a stale save or
+      // when a concurrent change turns an edit into a 403 refusal before the revision check runs.
+      outdates: RIGHTS,
+      refused: RIGHTS,
+    },
   );
 
 export const useDeleteRole = (home: string) =>

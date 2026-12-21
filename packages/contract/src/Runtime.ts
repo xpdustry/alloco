@@ -117,7 +117,7 @@ export const VolumeBackupPolicyUpdate = Schema.Struct({
   backupPolicyId: Schema.NullOr(Ids.BackupPolicyId),
   includeManagedFiles: Schema.optionalKey(
     Schema.Boolean.annotate({
-      description: `${INCLUDE_MANAGED_FILES} \`true\` requires \`settings.write\` on the project. Omit to leave the setting unchanged.`,
+      description: `${INCLUDE_MANAGED_FILES} \`true\` requires \`secrets.manage\` on the project. Omit to leave the setting unchanged.`,
     }),
   ),
   revision: Revision,

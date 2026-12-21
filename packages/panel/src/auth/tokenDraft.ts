@@ -18,6 +18,8 @@ export interface ScopeDraft {
   readonly along: ReadonlySet<Permission>;
   /** The floor permission the place was held by alone, before anything else brought it. */
   readonly sees: Permission | null;
+  /** The grants the token was opened with here: what of them is kept goes back exactly as stored. */
+  readonly stored: ReadonlyArray<TokenGrant>;
 }
 
 /** What a role gives on a scope now; `undefined` for one this person cannot list. */
@@ -51,7 +53,7 @@ const draftOf = (
   beside: Iterable<Permission>,
   along: ReadonlySet<Permission> = NOTHING,
   sees: Permission | null = null,
-): ScopeDraft => ({ scope, role, beside: placed(scope, beside), along, sees });
+): ScopeDraft => ({ scope, role, beside: placed(scope, beside), along, sees, stored: [] });
 
 /** `draft` as the form shows it now: a role's permissions are read live, never kept from when it opened. */
 export const shownOf = (draft: ScopeDraft, permissionsOfRole: PermissionsOfRole): ShownScope => {
@@ -103,6 +105,12 @@ export const withPermissions = (
   shown: ShownScope,
   next: ReadonlySet<Permission>,
   along: ReadonlySet<Permission> = shown.along,
+): ScopeDraft => ({ ...holding(shown, next, along), stored: shown.stored });
+
+const holding = (
+  shown: ShownScope,
+  next: ReadonlySet<Permission>,
+  along: ReadonlySet<Permission>,
 ): ScopeDraft => {
   const { role, rolePermissions } = shown;
   if (role === null) return byHand(shown, next, along);
@@ -122,6 +130,12 @@ export const withPermissions = (
 export const filledWith = (scope: string, role: string): ScopeDraft =>
   draftOf(scope, role, NOTHING);
 
+/** `draft`'s place following `role` alone, in place of all it held. */
+export const refilledWith = (draft: ScopeDraft, role: string): ScopeDraft => ({
+  ...filledWith(draft.scope, role),
+  stored: draft.stored,
+});
+
 /** What the token holds on `shown`'s place, in catalog order. */
 export const grantedOn = (shown: ShownScope): ReadonlyArray<Permission> =>
   Permissions.sorted(shown.permissions);
@@ -140,28 +154,6 @@ const sameSet = (a: ReadonlySet<Permission>, b: ReadonlySet<Permission>) =>
   a.size === b.size && [...a].every((id) => b.has(id));
 
 /**
- * `drafts`, each back as it was in `origin` where it comes to the same again: a tick undone leaves
- * the grants exactly as they were stored, not each permission they include spelled out.
- */
-export const undone = (
-  drafts: ReadonlyArray<ScopeDraft>,
-  origin: ReadonlyArray<ScopeDraft>,
-): ReadonlyArray<ScopeDraft> =>
-  drafts.map((draft) => {
-    const was = origin.find((each) => each.scope === draft.scope);
-    if (was === undefined || was.role !== draft.role) return draft;
-    const comesTo = (each: ScopeDraft) => settled(each.beside, each.role !== null);
-    return sameSet(comesTo(was), comesTo(draft)) ? was : draft;
-  });
-
-/** The grants a token gets from its drafts: the role a scope follows, and each permission beside it. */
-export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray<TokenGrant> =>
-  drafts.flatMap((draft): ReadonlyArray<TokenGrant> => [
-    ...(draft.role === null ? [] : [{ scope: draft.scope, roleId: draft.role }]),
-    ...Permissions.sorted(draft.beside).map((permission) => ({ scope: draft.scope, permission })),
-  ]);
-
-/**
  * What a token granted `permission` on `scope` holds by it: the permission itself, or, granted
  * below its reach, what of all it includes does anything there.
  */
@@ -172,14 +164,15 @@ export const workingOn = (scope: string, permission: Permission): ReadonlySet<Pe
 
 /**
  * A token's grants as one draft per place, so a scope the owner leaves alone keeps exactly what it
- * held: its role, read or not, and the permissions beside it, as they were granted. Only what was
- * granted below its reach, and so does nothing there, is left out. A place whose grants all do
- * nothing there is still seen through them, and stays so: saved, it keeps its floor.
+ * held: its role, read or not, and the permissions beside it, as they were granted. What was granted
+ * below its reach, and so does nothing there, is not shown, and goes once the place is changed. A
+ * place whose grants all do nothing there is still seen through them, so it shows its floor.
  */
 export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray<ScopeDraft> => {
   const drafts = new Map<string, ScopeDraft>();
   for (const grant of grants) {
-    const draft = drafts.get(grant.scope) ?? emptyDraft(grant.scope);
+    const known = drafts.get(grant.scope) ?? emptyDraft(grant.scope);
+    const draft = { ...known, stored: [...known.stored, grant] };
     drafts.set(
       grant.scope,
       isPermissionGrant(grant)
@@ -196,6 +189,63 @@ export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray
       : draft,
   );
 };
+
+/** Whether `draft` comes to what its place was stored with: untouched, or every tick undone. */
+const asStored = (draft: ScopeDraft): boolean => {
+  const [was] = draftsOfGrants(draft.stored);
+  const comesTo = (each: ScopeDraft) => settled(each.beside, each.role !== null);
+  return was !== undefined && was.role === draft.role && sameSet(comesTo(was), comesTo(draft));
+};
+
+/** The stored grants `draft` still holds: its role, and each permission with what it does there. */
+const keptOf = (draft: ScopeDraft): ReadonlyArray<TokenGrant> =>
+  asStored(draft)
+    ? draft.stored
+    : draft.stored.filter((grant) => {
+        if (!isPermissionGrant(grant)) return grant.roleId === draft.role;
+        const works = workingOn(draft.scope, grant.permission);
+        return works.size > 0 && [...works].every((id) => draft.beside.has(id));
+      });
+
+/** All that `grants`, each on one place, give beside its role: each permission with all it includes. */
+const givenBy = (grants: ReadonlyArray<TokenGrant>): ReadonlySet<Permission> =>
+  new Set(
+    grants.flatMap((grant) =>
+      isPermissionGrant(grant) ? [grant.permission, ...Permissions.closed([grant.permission])] : [],
+    ),
+  );
+
+/**
+ * What `shown` holds through the grants it keeps. The node takes nothing for those, not even what
+ * the owner has lost since, so none of it is theirs to answer for.
+ */
+export const keptOn = (shown: ShownScope): ReadonlySet<Permission> => {
+  const kept = keptOf(shown);
+  const follows = kept.some((grant) => !isPermissionGrant(grant));
+  return new Set([...givenBy(kept), ...(follows ? (shown.rolePermissions ?? []) : [])]);
+};
+
+/**
+ * The grants a token gets from its drafts. One it keeps goes back as it was stored, never spelled
+ * out as each permission it includes or its role gives: the node would take those for new ones,
+ * and refuse any the owner has lost. Then the role a place now follows, and each permission added.
+ */
+export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray<TokenGrant> =>
+  drafts.flatMap((draft): ReadonlyArray<TokenGrant> => {
+    if (asStored(draft)) return draft.stored;
+    const { scope, role } = draft;
+    const kept = keptOf(draft);
+    const given = givenBy(kept);
+    return [
+      ...(role === null || kept.some((grant) => !isPermissionGrant(grant))
+        ? []
+        : [{ scope, roleId: role }]),
+      ...kept,
+      ...Permissions.sorted(draft.beside)
+        .filter((permission) => !given.has(permission))
+        .map((permission) => ({ scope, permission })),
+    ];
+  });
 
 /** The read-only role on `place`: Node Viewer on the node, Viewer anywhere else. */
 export const viewerOn = (place: Pick<Place, "kind">) =>

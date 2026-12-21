@@ -26,9 +26,9 @@ const showNodeHealth = Render.answer(Catalog.NodeHealthSnapshot, (snapshot) =>
 );
 const showReport = Render.answer(Catalog.NodeHealthReport, checkRows);
 
-/** The full report names paths and fixes: it takes node.read. */
+/** What whoever is refused the full report, or a new one, may read in its place. */
 const REPORT_HINTS: Calls.Hints = {
-  403: "the full health report takes node.read; `alloco health status` shows what any member may read (engine, gateway, headroom)",
+  403: "`alloco health status` shows what any member may read (engine, gateway, headroom)",
 };
 
 const healthNode = Command.make("node", {}, () =>

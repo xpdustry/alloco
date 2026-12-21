@@ -1,7 +1,8 @@
-import { RecipeVariables, VariableValues } from "@alloco/contract/pure";
+import { Permissions, RecipeVariables, VariableValues } from "@alloco/contract/pure";
 import { useQueryClient } from "@tanstack/react-query";
 import { useId, useState } from "react";
 
+import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { isStale } from "../api/problem.ts";
 import { usePinnedOrNone } from "../api/seen.ts";
@@ -12,11 +13,13 @@ import {
   type VariableOwner,
 } from "../api/variables.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
+import { allOf } from "../org/gates.ts";
 import { recipeHintOf, type RecipeVariable } from "../projects/recipeFacts.ts";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
+import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Alert, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
@@ -29,6 +32,20 @@ export type Pending =
   | { readonly kind: "add" }
   | { readonly kind: "override" | "edit"; readonly variable: Variable }
   | { readonly kind: "remove"; readonly variable: Variable; readonly override: boolean };
+
+/** Whether each kind of variable may be written here: editing settings gives plain ones only. */
+export type Writes = Readonly<Record<Variable["kind"], Capability>>;
+
+const TAKES = {
+  value: Permissions.permissionOf("settings.write").label,
+  secret: Permissions.permissionOf("secrets.manage").label,
+} as const;
+
+/** What a new variable starts as: what may be written, or like the project's own of its name. */
+const startsSecret = (writes: Writes, inherited: Variable | undefined) =>
+  writes.value.allowed === writes.secret.allowed
+    ? inherited?.kind === "secret"
+    : writes.secret.allowed;
 
 const MAX_VALUE = 65_536;
 
@@ -70,15 +87,14 @@ const checkDraft = (
   editing: Pick<Variable, "kind" | "value"> | null,
   taken: ReadonlySet<string>,
   definition: RecipeVariable | undefined,
-  inherited: Variable | undefined,
+  secretFirst: boolean,
 ) => {
   const key = draft.key.trim();
   const keyError = editing === null ? keyProblem(key, taken) : null;
   const typedError = typedProblem(key, definition, draft.value);
   const valueError = valueProblem(draft.value) ?? typedError;
   const secret =
-    forcedSecretOf(definition) ??
-    (editing?.kind === "secret" || (draft.secret ?? inherited?.kind === "secret"));
+    forcedSecretOf(definition) ?? (editing?.kind === "secret" || (draft.secret ?? secretFirst));
   const kind = secret ? "secret" : "value";
   const unchanged = editing?.kind === kind && editing.value === draft.value;
   const blankSecret = secret && draft.value === "";
@@ -287,8 +303,79 @@ const renameDraft = (
   return { ...draft, key, secret: draft.secret || undefined };
 };
 
+function NameField({
+  value,
+  error,
+  disabled,
+  onChange,
+}: {
+  readonly value: string;
+  readonly error: string | null;
+  readonly disabled: boolean;
+  readonly onChange: (key: string) => void;
+}) {
+  return (
+    <Field label="Name" error={error}>
+      {(id, note) => (
+        <Input
+          id={id}
+          data-autofocus
+          disabled={disabled}
+          spellCheck={false}
+          className="font-mono"
+          value={value}
+          placeholder="DATABASE_URL"
+          aria-describedby={note}
+          aria-invalid={error !== null}
+          onChange={(event) => onChange(event.target.value.trim())}
+        />
+      )}
+    </Field>
+  );
+}
+
+/** Whether the variable is stored secret, with why the other kind is not on offer. */
+function SecretChoice({
+  secret,
+  writes,
+  onChange,
+}: {
+  readonly secret: boolean;
+  readonly writes: Writes;
+  readonly onChange: (secret: boolean) => void;
+}) {
+  const noteId = useId();
+  // The kind it would change to.
+  const next = secret ? "value" : "secret";
+  const other = writes[next];
+  return (
+    <div className="flex flex-col gap-1">
+      <Checkbox
+        label={
+          <span className="flex flex-wrap items-baseline gap-x-2">
+            Secret
+            <span className="text-xs text-muted-foreground">Activity records who reveals it.</span>
+          </span>
+        }
+        checked={secret}
+        disabled={!other.allowed}
+        aria-describedby={other.allowed ? undefined : noteId}
+        onCheckedChange={(checked) => onChange(checked)}
+      />
+      {other.allowed ? null : (
+        <p id={noteId} className="pl-6 text-xs text-pretty text-muted-foreground">
+          {other.state === "denied"
+            ? `A ${secret ? "plain" : "secret"} variable takes “${TAKES[next]}”, which you don't have here.`
+            : other.reason}
+        </p>
+      )}
+    </div>
+  );
+}
+
 function VariableDialog({
   owner,
+  writes,
   pending,
   projectValues,
   taken,
@@ -298,6 +385,7 @@ function VariableDialog({
   onClose,
 }: {
   readonly owner: VariableOwner;
+  readonly writes: Writes;
   readonly pending: SaveAction;
   readonly projectValues: ReadonlyMap<string, Variable>;
   readonly taken: ReadonlySet<string>;
@@ -321,7 +409,9 @@ function VariableDialog({
   const inherited = projectValues.get(draft.key);
   const override =
     pending.kind === "override" || (pending.kind === "add" && inherited !== undefined);
-  const checked = checkDraft(draft, base, taken, definition, inherited);
+  const checked = checkDraft(draft, base, taken, definition, startsSecret(writes, inherited));
+  // Replacing a variable of the other kind takes the right to both, as the node asks.
+  const gate = allOf([writes[checked.kind], writes[base?.kind ?? checked.kind]]);
   const replacing = base?.kind === "secret";
   const forced = forcedSecretOf(definition);
   return (
@@ -335,7 +425,8 @@ function VariableDialog({
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button
+          <GatedButton
+            gate={gate}
             variant="default"
             type="submit"
             form={formId}
@@ -343,7 +434,7 @@ function VariableDialog({
             loading={save.isPending}
           >
             {saveLabelOf(override, editing !== null)}
-          </Button>
+          </GatedButton>
         </>
       }
     >
@@ -352,7 +443,7 @@ function VariableDialog({
         className="grid gap-4"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!checked.valid) return;
+          if (!checked.valid || !gate.allowed) return;
           save.mutate(
             [
               {
@@ -373,27 +464,14 @@ function VariableDialog({
         <MovedNotice moved={based.moved} />
         <HiddenNotice name={draft.key.trim()} fixed={fixed} />
         {pending.kind === "add" ? (
-          <Field label="Name" error={checked.keyError}>
-            {(id, note) => (
-              <Input
-                id={id}
-                data-autofocus
-                disabled={base !== null}
-                spellCheck={false}
-                className="font-mono"
-                value={draft.key}
-                placeholder="DATABASE_URL"
-                aria-describedby={note}
-                aria-invalid={checked.keyError !== null}
-                onChange={(event) => {
-                  const key = event.target.value.trim();
-                  setDraft(
-                    renameDraft(draft, key, checked.kind === "secret", definitions.get(key)),
-                  );
-                }}
-              />
-            )}
-          </Field>
+          <NameField
+            value={draft.key}
+            error={checked.keyError}
+            disabled={base !== null}
+            onChange={(key) =>
+              setDraft(renameDraft(draft, key, checked.kind === "secret", definitions.get(key)))
+            }
+          />
         ) : null}
         <ValueField
           definition={definition}
@@ -405,17 +483,10 @@ function VariableDialog({
           onChange={(value) => setDraft({ ...draft, value, secret: checked.kind === "secret" })}
         />
         {forced !== undefined || replacing ? null : (
-          <Checkbox
-            label={
-              <span className="flex flex-wrap items-baseline gap-x-2">
-                Secret
-                <span className="text-xs text-muted-foreground">
-                  Activity records who reveals it.
-                </span>
-              </span>
-            }
-            checked={checked.kind === "secret"}
-            onCheckedChange={(checked) => setDraft({ ...draft, secret: checked })}
+          <SecretChoice
+            secret={checked.kind === "secret"}
+            writes={writes}
+            onChange={(secret) => setDraft({ ...draft, secret })}
           />
         )}
         <ProblemBanner error={isStale(save.error) ? null : save.error} />
@@ -465,6 +536,7 @@ function RemoveDialog({
 
 export function VariableDialogs({
   owner,
+  writes,
   pending,
   taken,
   definitions,
@@ -474,6 +546,7 @@ export function VariableDialogs({
   onClose,
 }: {
   readonly owner: VariableOwner;
+  readonly writes: Writes;
   readonly pending: Pending;
   readonly taken: ReadonlySet<string>;
   readonly definitions: Definitions;
@@ -496,6 +569,7 @@ export function VariableDialogs({
   return (
     <VariableDialog
       owner={owner}
+      writes={writes}
       pending={pending}
       taken={taken}
       definitions={definitions}

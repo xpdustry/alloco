@@ -86,6 +86,7 @@ const node = (decide: (check: Check) => Decision = () => ALLOW) => {
     made: Array<Record<string, unknown>>;
     held: Promise<void>;
     failing: boolean;
+    forbidPatch: boolean;
   } = {
     roles: [...BUILT_IN, DEPLOYER],
     nodeRoles: [...NODE_ROLES, ...BUILT_IN],
@@ -94,6 +95,7 @@ const node = (decide: (check: Check) => Decision = () => ALLOW) => {
     made: [],
     held: Promise.resolve(),
     failing: false,
+    forbidPatch: false,
   };
   vi.stubGlobal("fetch", async (request: Request) => {
     const url = new URL(request.url);
@@ -134,10 +136,23 @@ const node = (decide: (check: Check) => Decision = () => ALLOW) => {
       state.sent.push({ role: patch[1], ...body });
       const role = state.roles.find((each) => each.id === patch[1]);
       if (role === undefined) return json({ title: "Not found", status: 404 }, 404);
+      if (state.forbidPatch) {
+        return json(
+          {
+            type: "https://alloco.dev/problems/forbidden",
+            title: "Forbidden",
+            status: 403,
+            detail: "Requires Run custom images and Git builds.",
+            action: "role.update",
+            missing: [],
+          },
+          403,
+        );
+      }
       if (body["revision"] !== role.revision) {
         return json(
           {
-            type: "https://alloco.dev/problems/stale-revision",
+            type: "https://alloco.dev/problems/conflict",
             title: "Stale revision",
             status: 409,
             code: "stale_revision",
@@ -339,8 +354,8 @@ describe("RolesTab", () => {
       expect(listed("Deployer")).toEqual([
         "# Console",
         "View console and logs",
-        "# Files",
-        "View files and backups",
+        "# Files and storage",
+        "View and download files and backups",
       ]),
     );
     // Only the role unfolded shows what it holds.
@@ -357,8 +372,8 @@ describe("RolesTab", () => {
     await tab.fold("Deployer");
     await tab.fold("Viewer");
     await until(() => expect(listed("Viewer")).toContain("View settings and builds"));
-    expect(listed("Deployer")).toContain("View files and backups");
-    expect(listed("Viewer")).not.toContain("Edit settings and secrets");
+    expect(listed("Deployer")).toContain("View and download files and backups");
+    expect(listed("Viewer")).not.toContain("Edit settings");
   });
 
   it("finds the roles that hold a permission, unfolded on what matches, and puts them back after", async () => {
@@ -369,12 +384,16 @@ describe("RolesTab", () => {
     expect(counted()).toBe("Roles3 of 5");
     for (const name of ["Owner", "Host", "Operator"]) {
       expect(disclosure(name)?.getAttribute("aria-expanded")).toBe("true");
-      expect(listed(name).slice(0, 2)).toEqual(["# Power", "Start, stop and restart"]);
+      expect(listed(name).slice(0, 2)).toEqual([
+        "# Power",
+        "Start, stop, restart and resolve alerts",
+      ]);
     }
     // Restoring backups says it takes restarting servers: it is found by that too.
     expect(listed("Host").slice(2)).toEqual([
-      "# Backups and volumes",
-      expect.stringContaining("takes “Start, stop and restart” on each."),
+      "# Files and storage",
+      "View and download files and backups",
+      expect.stringContaining("takes “Start, stop, restart and resolve alerts” on each."),
     ]);
     expect(listed("Operator")).toHaveLength(2);
     // Folded by hand while found, it stays folded until the filter changes.
@@ -397,7 +416,7 @@ describe("RolesTab", () => {
     await until(() => expect(shown()).toEqual(["Deployer"]));
     expect(disclosure("Deployer")?.getAttribute("aria-expanded")).toBe("true");
     expect(listed("Deployer")).toContain("View console and logs");
-    expect(listed("Deployer")).toContain("View files and backups");
+    expect(listed("Deployer")).toContain("View and download files and backups");
 
     // Viewer is found by its name and stays folded; the rest by what they hold, unfolded.
     await tab.find("view");
@@ -438,11 +457,11 @@ describe("RolesTab", () => {
     await until(() => expect(sheet()?.querySelector("h2")?.textContent).toBe("Duplicate Deployer"));
     expect(nameField().value).toBe("Deployer copy");
     expect(row("Send console commands")?.getAttribute("aria-checked")).toBe("false");
-    expect(row("View files and backups")?.getAttribute("aria-checked")).toBe("true");
+    expect(row("View and download files and backups")?.getAttribute("aria-checked")).toBe("true");
     expect(tab.state.made).toEqual([]);
 
     await typed(nameField(), "Builder");
-    await tab.tick("Start, stop and restart");
+    await tab.tick("Start, stop, restart and resolve alerts");
     await press(button("Create role"));
     await until(() => expect(sheet()).toBeNull());
     expect(tab.state.made).toEqual([
@@ -505,8 +524,10 @@ describe("RolesTab", () => {
     expect(sheet()?.querySelector("h2")?.textContent).toBe("Shipper");
     // What it gave by then, editing files with the rest.
     expect(
-      sheet()?.querySelector('[role=treeitem][aria-label^="Files,"]')?.getAttribute("aria-label"),
-    ).toMatch(/^Files, 2 of/u);
+      sheet()
+        ?.querySelector('[role=treeitem][aria-label^="Files and storage,"]')
+        ?.getAttribute("aria-label"),
+    ).toMatch(/^Files and storage, 2 of/u);
   });
 
   it("closes a role deleted from its own sheet", async () => {
@@ -538,9 +559,7 @@ describe("RolesTab", () => {
     expect(button("Save changes")?.disabled).toBe(true);
 
     await press(button("Load their change"));
-    expect(row("Edit files, create and download backups")?.getAttribute("aria-checked")).toBe(
-      "true",
-    );
+    expect(row("Edit files and create backups")?.getAttribute("aria-checked")).toBe("true");
     expect(row("Send console commands")?.getAttribute("aria-checked")).toBe("true");
     expect(tab.status()).toBe("1 to add");
     await press(button("Save changes"));
@@ -560,8 +579,7 @@ describe("RolesTab", () => {
       );
     };
     const moved = "Someone else changed this role since you opened it.";
-    const files = () =>
-      row("Edit files, create and download backups")?.getAttribute("aria-checked");
+    const files = () => row("Edit files and create backups")?.getAttribute("aria-checked");
     await tab.openRole("Deployer");
     // Undone after someone else changed it: the draft is held, and both ways out stay open.
     await tab.tick("Send console commands");
@@ -576,7 +594,9 @@ describe("RolesTab", () => {
     expect(button("Discard")?.disabled).toBe(false);
     await press(button("Discard"));
     await until(() =>
-      expect(row("Start, stop and restart")?.getAttribute("aria-checked")).toBe("true"),
+      expect(row("Start, stop, restart and resolve alerts")?.getAttribute("aria-checked")).toBe(
+        "true",
+      ),
     );
     expect(sheet()?.textContent).not.toContain(moved);
     expect(tab.status()).toBe("No changes");
@@ -589,7 +609,9 @@ describe("RolesTab", () => {
       permissions: [...DEPLOYER.permissions, "files.write"],
     });
     await until(() =>
-      expect(row("Start, stop and restart")?.getAttribute("aria-checked")).toBe("false"),
+      expect(row("Start, stop, restart and resolve alerts")?.getAttribute("aria-checked")).toBe(
+        "false",
+      ),
     );
     await tab.tick("Send console commands");
     await saved({
@@ -601,7 +623,9 @@ describe("RolesTab", () => {
     await tab.tick("Send console commands");
     await press(button("Load their change"));
     expect(sheet()?.textContent).not.toContain(moved);
-    expect(row("Start, stop and restart")?.getAttribute("aria-checked")).toBe("true");
+    expect(row("Start, stop, restart and resolve alerts")?.getAttribute("aria-checked")).toBe(
+      "true",
+    );
     expect(tab.status()).toBe("No changes");
     await saved({
       ...DEPLOYER,
@@ -631,9 +655,7 @@ describe("RolesTab", () => {
       permissions: [...DEPLOYER.permissions, "files.write"],
     });
     await until(() =>
-      expect(row("Edit files, create and download backups")?.getAttribute("aria-checked")).toBe(
-        "true",
-      ),
+      expect(row("Edit files and create backups")?.getAttribute("aria-checked")).toBe("true"),
     );
     expect(sheet()?.textContent).not.toContain(moved);
 
@@ -653,10 +675,31 @@ describe("RolesTab", () => {
       permissions: ["console.read", "console.send", "power.control", "files.read", "files.write"],
     });
     await until(() =>
-      expect(row("Start, stop and restart")?.getAttribute("aria-checked")).toBe("true"),
+      expect(row("Start, stop, restart and resolve alerts")?.getAttribute("aria-checked")).toBe(
+        "true",
+      ),
     );
     expect(sheet()?.textContent).not.toContain(moved);
     expect(tab.status()).toBe("No changes");
+  });
+
+  it("reads the role and what may be added again once a save is refused as stale", async () => {
+    let asked = 0;
+    const tab = await mount((check) => {
+      if (check.targets.permissions !== undefined) asked += 1;
+      return ALLOW;
+    });
+    await tab.openRole("Deployer");
+    await tab.tick("Send console commands");
+    // Someone else's change, which nothing has told this page of yet.
+    tab.state.roles = [...BUILT_IN, { ...DEPLOYER, revision: 4, permissions: ["files.read"] }];
+    await until(() => expect(button("Save changes")?.disabled).toBe(false));
+    const before = asked;
+    await press(button("Save changes"));
+    await until(() => expect(tab.state.sent).toHaveLength(1));
+    await until(() => expect(sheet()?.textContent).toContain("Someone else changed this role"));
+    expect(asked).toBeGreaterThan(before);
+    expect(row("Send console commands")?.getAttribute("aria-checked")).toBe("true");
   });
 
   it("shows someone else's change on Discard, and saves the next edit on it", async () => {
@@ -671,7 +714,7 @@ describe("RolesTab", () => {
     await until(() => expect(button("Discard")?.disabled).toBe(false));
     await press(button("Discard"));
     expect(row("View console and logs")?.getAttribute("aria-checked")).toBe("false");
-    await tab.tick("Start, stop and restart");
+    await tab.tick("Start, stop, restart and resolve alerts");
     await press(button("Save changes"));
     await until(() => expect(tab.state.sent).toHaveLength(1));
     expect(tab.state.sent[0]).toMatchObject({
@@ -760,18 +803,22 @@ describe("RolesTab", () => {
     expect(send()?.getAttribute("aria-checked")).toBe("true");
     expect(send()?.getAttribute("aria-disabled")).toBeNull();
     // Every other row is judged on its own, and stays free.
-    expect(row("Start, stop and restart")?.getAttribute("aria-disabled")).toBeNull();
-    expect(row("Start, stop and restart")?.textContent).not.toContain("Not yours to give");
+    expect(
+      row("Start, stop, restart and resolve alerts")?.getAttribute("aria-disabled"),
+    ).toBeNull();
+    expect(row("Start, stop, restart and resolve alerts")?.textContent).not.toContain(
+      "Not yours to give",
+    );
     expect(sheet()?.textContent).toContain(
-      "You can't give “Send console commands” where this role is held, so untick it to save.",
+      "You can't add “Send console commands” where this role is held, so untick it to save.",
     );
     expect(button("Save changes")?.disabled).toBe(true);
 
     await act(async () => send()?.click());
     expect(send()?.getAttribute("aria-checked")).toBe("false");
     expect(send()?.getAttribute("aria-disabled")).toBe("true");
-    expect(sheet()?.textContent).not.toContain("You can't give");
-    await tab.tick("Start, stop and restart");
+    expect(sheet()?.textContent).not.toContain("You can't add");
+    await tab.tick("Start, stop, restart and resolve alerts");
     expect(button("Save changes")?.disabled).toBe(false);
   });
 
@@ -793,16 +840,14 @@ describe("RolesTab", () => {
     await act(async () =>
       sheet()?.querySelector<HTMLButtonElement>('[aria-label="Unfold all"]')?.click(),
     );
-    await until(() =>
-      expect(row("Edit settings and secrets")?.getAttribute("aria-disabled")).toBe("true"),
-    );
+    await until(() => expect(row("Edit settings")?.getAttribute("aria-disabled")).toBe("true"));
     const text = sheet()?.textContent ?? "";
     expect(text).not.toContain(PROJECT);
     expect(text).not.toContain("Missing");
-    expect(row("Edit settings and secrets")?.textContent).toContain("Not yours to give");
+    expect(row("Edit settings")?.textContent).toContain("Not yours to give");
     await until(() => expect(sheet()?.textContent).toContain("games"));
     expect(sheet()?.textContent).toContain(
-      "You can only give what you hold yourself where this role is held.",
+      "You can only add what you hold yourself where this role is held.",
     );
     expect(sheet()?.textContent?.split("games")).toHaveLength(2);
   });
@@ -813,9 +858,9 @@ describe("RolesTab", () => {
     tab.state.held = checked.promise;
     await tab.openRole("Deployer");
     await until(() =>
-      expect(row("View files and backups")?.getAttribute("aria-disabled")).toBeNull(),
+      expect(row("View and download files and backups")?.getAttribute("aria-disabled")).toBeNull(),
     );
-    await act(async () => row("View files and backups")?.click());
+    await act(async () => row("View and download files and backups")?.click());
     expect(tab.status()).toBe("1 to take away");
     // Whether "View console and logs" may stay is not known yet: the node could refuse it.
     expect(button("Save changes")?.disabled).toBe(true);
@@ -827,14 +872,14 @@ describe("RolesTab", () => {
     const tab = await mount();
     tab.state.failing = true;
     await tab.openRole("Deployer");
-    await until(() => expect(sheet()?.textContent).toContain("Couldn't check what you can give"));
-    await act(async () => row("View files and backups")?.click());
+    await until(() => expect(sheet()?.textContent).toContain("Couldn't check what you can add"));
+    await act(async () => row("View and download files and backups")?.click());
     expect(tab.status()).toBe("1 to take away");
     expect(button("Save changes")?.disabled).toBe(true);
     tab.state.failing = false;
     await press(button("Try again", sheet() ?? document.body));
     await until(() => expect(button("Save changes")?.disabled).toBe(false));
-    expect(sheet()?.textContent).not.toContain("Couldn't check what you can give");
+    expect(sheet()?.textContent).not.toContain("Couldn't check what you can add");
   });
 
   it("starts a new role on nothing: no half-ticked group, and what any access brings said once", async () => {
@@ -846,27 +891,26 @@ describe("RolesTab", () => {
     await act(async () =>
       sheet()?.querySelector<HTMLButtonElement>('[aria-label="Unfold all"]')?.click(),
     );
-    expect(row("View status and usage")).toBeUndefined();
-    expect(row("View addresses")).toBeUndefined();
+    expect(row("View status, usage and addresses")).toBeUndefined();
     expect(sheet()?.textContent?.split(FLOOR_NOTE)).toHaveLength(2);
     expect(tab.state.made).toEqual([]);
   });
 
   it("leaves out of an unfolded role a group that holds only what any access brings", async () => {
     const tab = await mount();
-    await tab.fold("Operator");
-    await until(() => expect(listed("Operator")).toContain("# Power"));
-    expect(listed("Operator")).not.toContain("# Network");
-    expect(listed("Operator").join()).not.toContain("View status and usage");
+    await tab.fold("Viewer");
+    await until(() => expect(listed("Viewer")).toContain("# Settings"));
+    expect(listed("Viewer")).not.toContain("# Power");
+    expect(listed("Viewer").join()).not.toContain("View status, usage and addresses");
   });
 
-  it("undoes on untick what a tick brought from another group, and says it where it is ticked", async () => {
+  it("undoes on untick what a tick brought, which its own group shows", async () => {
     const tab = await mount();
     await tab.startNew();
-    const restore = "Restore and delete backups, set their schedule";
-    const files = () => row("View files and backups")?.getAttribute("aria-checked");
+    const restore = "Restore, delete and schedule backups";
+    const files = () => row("View and download files and backups")?.getAttribute("aria-checked");
     await tab.tick(restore);
-    expect(row(restore)?.textContent).toContain("Also gives “View files and backups”.");
+    expect(row(restore)?.textContent).not.toContain("Also gives");
     expect(files()).toBe("true");
     await tab.tick(restore);
     expect(files()).toBe("false");
@@ -874,42 +918,42 @@ describe("RolesTab", () => {
 
     // Unticking what a tick needs still unticks the tick.
     await tab.tick(restore);
-    await tab.tick("View files and backups");
+    await tab.tick("View and download files and backups");
     expect(row(restore)?.getAttribute("aria-checked")).toBe("false");
   });
 
-  it("undoes on untick all that running commands brought", async () => {
+  it("undoes on untick all that running commands brought, and says what it is from other groups", async () => {
     const tab = await mount();
     await tab.startNew();
     const exec = "Run commands in the container";
-    const three = ["Send console commands", "Edit files", "Edit settings and secrets"];
-    const ticks = () => three.map((label) => row(label)?.getAttribute("aria-checked"));
+    const four = ["Send console commands", "Edit files", "Edit settings", "Reveal and edit"];
+    const ticks = () => four.map((label) => row(label)?.getAttribute("aria-checked"));
     await tab.tick(exec);
     expect(row(exec)?.textContent).toContain(
-      "Also gives “View files and backups”, “Edit files, create and download backups”, “View settings and builds” and “Edit settings and secrets”.",
+      "Also gives “View and download files and backups”, “Edit files and create backups”, “View settings and builds”, “Edit settings” and “Reveal and edit stored secrets”. Can expose secrets. Reveals secret values.",
     );
-    expect(ticks()).toEqual(["true", "true", "true"]);
+    expect(ticks()).toEqual(["true", "true", "true", "true"]);
     await tab.tick(exec);
-    expect(ticks()).toEqual(["false", "false", "false"]);
+    expect(ticks()).toEqual(["false", "false", "false", "false"]);
     expect(tally()).toBe(`0 of ${TOTAL} permissions`);
   });
 
   it("keeps on untick what the role held when it opened, though the tick would bring it", async () => {
     const tab = await mount();
     await tab.openRole("Deployer");
-    const restore = "Restore and delete backups, set their schedule";
+    const restore = "Restore, delete and schedule backups";
     await tab.tick(restore);
     expect(tab.status()).toBe("1 to add");
     await tab.tick(restore);
-    expect(row("View files and backups")?.getAttribute("aria-checked")).toBe("true");
+    expect(row("View and download files and backups")?.getAttribute("aria-checked")).toBe("true");
     expect(tab.status()).toBe("No changes");
 
     // Unticked first, it is no longer chosen: a tick that brings it back takes it away again.
-    await tab.tick("View files and backups");
+    await tab.tick("View and download files and backups");
     await tab.tick(restore);
     expect(tab.status()).toBe("1 to add");
     await tab.tick(restore);
-    expect(row("View files and backups")?.getAttribute("aria-checked")).toBe("false");
+    expect(row("View and download files and backups")?.getAttribute("aria-checked")).toBe("false");
     expect(tab.status()).toBe("1 to take away");
   });
 
@@ -1009,24 +1053,28 @@ describe("RolesTab", () => {
     expect(sheet()?.textContent).toContain("No holders");
   });
 
-  it("leads from a node role to its people only whoever may open their page", async () => {
+  it("leads from a node role to its people, whom whoever reads the roles may open", async () => {
     const viewer = BuiltInRoles.NODE_VIEWER_ROLE_ID;
-    const holders = async (onNode: Schemas["Me"]["node"]) => {
-      const tab = await mount(undefined, NODE_HOME, onNode);
-      tab.state.nodeRoles = tab.state.nodeRoles.map((role) =>
-        role.id === viewer ? { ...role, holders: 1 } : role,
-      );
-      tab.state.memberships = [membership("ada", viewer, NODE_HOME)];
-      await act(async () => tab.client.invalidateQueries());
-      await until(() => expect(disclosure("Node Viewer")?.textContent).toContain("1 member"));
-      await tab.openRole("Node Viewer");
-      expect(sheet()?.textContent).toContain("1member");
-      return sheet()?.querySelector("a")?.getAttribute("href");
-    };
-    expect(await holders(["members.read"])).toBeUndefined();
-    await unmountRoots();
-    document.body.innerHTML = "";
-    expect(await holders(["members.read", "people.read"])).toBe("/node/people");
+    const tab = await mount(undefined, NODE_HOME, ["members.read"]);
+    tab.state.nodeRoles = tab.state.nodeRoles.map((role) =>
+      role.id === viewer ? { ...role, holders: 1 } : role,
+    );
+    tab.state.memberships = [membership("ada", viewer, NODE_HOME)];
+    await act(async () => tab.client.invalidateQueries());
+    await until(() => expect(disclosure("Node Viewer")?.textContent).toContain("1 member"));
+    await tab.openRole("Node Viewer");
+    expect(sheet()?.textContent).toContain("1member");
+    expect(sheet()?.querySelector("a")?.getAttribute("href")).toBe("/node/people");
+  });
+
+  it("says on the node that reading members is reading every account", async () => {
+    const tab = await mount(undefined, NODE_HOME, ["members.read"]);
+    await tab.fold("Viewer");
+    await until(() =>
+      expect(listed("Viewer")).toContain("View accounts, members, roles and invites"),
+    );
+    await tab.find("accounts");
+    await until(() => expect(shown()).toContain("Viewer"));
   });
 
   it("counts people, not their memberships, and never fewer tokens and invites than none", async () => {
@@ -1056,12 +1104,49 @@ describe("RolesTab", () => {
     );
     tab.state.failing = true;
     await tab.openRole("Deployer");
-    await until(() => expect(sheet()?.textContent).toContain("Couldn't check what you can give"));
+    await until(() => expect(sheet()?.textContent).toContain("Couldn't check what you can add"));
     await act(async () => row("View settings and builds")?.click());
     expect(tab.status()).toBe("1 to take away");
     tab.state.failing = false;
     await press(button("Try again", sheet() ?? document.body));
     await until(() => expect(button("Save changes")?.disabled).toBe(false));
-    expect(sheet()?.textContent).not.toContain("Couldn't check what you can give");
+    expect(sheet()?.textContent).not.toContain("Couldn't check what you can add");
+  });
+
+  it("refreshes the role and its checks when a concurrent edit turns a save into a 403 ceiling refusal", async () => {
+    let customDenied = false;
+    const tab = await mount((check) =>
+      customDenied &&
+      check.action === "role.update" &&
+      check.targets.permissions?.includes("servers.custom") === true
+        ? {
+            status: "deny",
+            reason: "Requires Run custom images and Git builds.",
+            missing: [],
+            extendUrl: null,
+          }
+        : ALLOW,
+    );
+    const withCustom: Role = {
+      ...DEPLOYER,
+      permissions: ["console.read", "servers.custom"],
+    };
+    tab.state.roles = [...BUILT_IN, withCustom];
+    await act(async () =>
+      tab.client.setQueryData(keys.roles(ORG), { cursor: "c2", roles: tab.state.roles }),
+    );
+    await tab.openRole("Deployer");
+    await tab.tick("View settings and builds");
+    // Another admin removed servers.custom before the editor saved, so the ceiling runs before
+    // the revision check and refuses with 403 instead of 409 stale_revision.
+    customDenied = true;
+    tab.state.forbidPatch = true;
+    tab.state.roles = [
+      ...BUILT_IN,
+      { ...withCustom, permissions: ["console.read"], revision: withCustom.revision + 1 },
+    ];
+    await press(button("Save changes", sheet() ?? document.body));
+    await until(() => expect(sheet()?.textContent).toContain("Someone else changed this role"));
+    expect(button("Load their change", sheet() ?? document.body)).not.toBeUndefined();
   });
 });

@@ -3,8 +3,9 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 
+import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
-import { answerChecks } from "../test/dom.ts";
+import { answerChecks, press, typed, until } from "../test/dom.ts";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { VariablesPanel } from "./VariablesPanel.tsx";
 
@@ -21,7 +22,12 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-const mount = async (recipe?: string, builtins?: unknown) => {
+const mount = async (
+  recipe?: string,
+  builtins?: unknown,
+  allow: (check: Schemas["Check"]) => boolean = () => true,
+) => {
+  const saved: Array<unknown> = [];
   const value = "https://example.test/" + "a".repeat(300);
   const sample = "sample value " + "x".repeat(240) + "\nend";
   const reveal = vi.fn(() => Response.json({ value: sample }));
@@ -30,12 +36,16 @@ const mount = async (recipe?: string, builtins?: unknown) => {
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/checks") {
-      return answerChecks(request, () => true);
+      return answerChecks(request, allow);
     }
     if (path === "/v1/projects/game/variables") {
       return Response.json({
         variables: [variable("WEB_URL", "overridden"), variable("WEB_PORT", "8080")],
       });
+    }
+    if (path === "/v1/units/hub/variables" && request.method !== "GET") {
+      saved.push(await request.json());
+      return Response.json({ variables: [] });
     }
     if (path === "/v1/units/hub/variables") {
       return Response.json({
@@ -71,7 +81,7 @@ const mount = async (recipe?: string, builtins?: unknown) => {
   await act(async () => {
     await vi.waitFor(() => expect(host.textContent).toContain("WEB_PORT"));
   });
-  return { host, root, value, writeText, reveal, sample };
+  return { host, root, value, writeText, reveal, sample, saved };
 };
 
 it("keeps a standalone copy action while hidden and copies the revealed text without another read", async () => {
@@ -250,5 +260,117 @@ it("copies built-in names and values without revealing overrides or offering mis
     expect(reveal).not.toHaveBeenCalled();
   } finally {
     await act(async () => root.unmount());
+  }
+});
+
+const button = (name: string) =>
+  [...document.body.querySelectorAll<HTMLElement>("button")].find(
+    (each) => each.textContent?.trim() === name || each.getAttribute("aria-label") === name,
+  );
+const dialog = () => document.body.querySelector<HTMLElement>("[role=dialog]");
+const off = (each: Element | null | undefined) =>
+  each?.getAttribute("aria-disabled") === "true" || each?.hasAttribute("disabled") === true;
+
+/** What a variable's menu offers, and whether each is off. */
+const menuOf = async (key: string) => {
+  await press(button(`Actions for ${key}`));
+  const items = () => [...document.body.querySelectorAll<HTMLElement>("[role=menuitem]")];
+  await until(() => expect(items().length).toBeGreaterThan(0));
+  const found = items().map((each) => [each.textContent, off(each)] as const);
+  await act(async () =>
+    items()[0]?.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })),
+  );
+  await until(() => expect(items()).toHaveLength(0));
+  return found;
+};
+
+/** "Add variable", opened, filled in and with its Secret box at hand. */
+const adding = async (value: string) => {
+  await until(() => expect(off(button("Add variable"))).toBe(false));
+  await press(button("Add variable"));
+  await until(() => expect(dialog()).not.toBeNull());
+  const secret = () => dialog()?.querySelector("[role=checkbox]");
+  const name = dialog()?.querySelector("input");
+  if (!name) throw new Error("no name field");
+  await typed(name, "FRESH");
+  const field = dialog()?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    'textarea, input[type="password"]',
+  );
+  if (!field) throw new Error("no value field");
+  await typed(field, value);
+  return { secret, submit: () => dialog()?.querySelector("button[type=submit]") };
+};
+
+it("edits plain variables with the right to settings alone, and leaves secrets be", async () => {
+  const { root, saved } = await mount(
+    undefined,
+    undefined,
+    (check) => check.action === "config.write" || check.action === "config.read",
+  );
+  try {
+    await until(() => expect(button("Actions for REGION")).toBeDefined());
+    expect((await menuOf("REGION")).map(([, disabled]) => disabled)).toEqual([false, false]);
+    expect((await menuOf("SAMPLE")).map(([, disabled]) => disabled)).toEqual([true, true]);
+    const { secret, submit } = await adding("plain");
+    expect(secret()?.getAttribute("aria-checked")).toBe("false");
+    expect(off(secret())).toBe(true);
+    expect(dialog()?.textContent).toContain(
+      "A secret variable takes “Reveal and edit stored secrets”, which you don't have here.",
+    );
+    expect(off(submit())).toBe(false);
+    await press(submit());
+    await until(() => expect(saved).toHaveLength(1));
+    expect(JSON.stringify(saved[0])).toContain('"kind":"value"');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("manages secrets with the right to them alone, and leaves plain variables be", async () => {
+  const { root, saved } = await mount(
+    undefined,
+    undefined,
+    (check) => check.action === "secret.write" || check.action === "secret.reveal",
+  );
+  try {
+    await until(() => expect(button("Actions for SAMPLE")).toBeDefined());
+    expect((await menuOf("SAMPLE")).map(([, disabled]) => disabled)).toEqual([false, false]);
+    expect((await menuOf("REGION")).map(([, disabled]) => disabled)).toEqual([true, true]);
+    // Overriding a project variable creates one of the server's own, in the kind the caller holds.
+    expect((await menuOf("WEB_PORT")).map(([, disabled]) => disabled)).toEqual([false]);
+    const { secret, submit } = await adding("hush");
+    expect(secret()?.getAttribute("aria-checked")).toBe("true");
+    expect(off(secret())).toBe(true);
+    await press(submit());
+    await until(() => expect(saved).toHaveLength(1));
+    expect(JSON.stringify(saved[0])).toContain('"kind":"secret"');
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+it("chooses either kind with both rights, and offers nothing with neither", async () => {
+  const both = await mount();
+  try {
+    await until(() => expect(button("Actions for REGION")).toBeDefined());
+    for (const key of ["REGION", "SAMPLE"]) {
+      expect((await menuOf(key)).map(([, disabled]) => disabled)).toEqual([false, false]);
+    }
+    const { secret } = await adding("either");
+    expect(off(secret())).toBe(false);
+    await act(async () =>
+      dialog()?.querySelector<HTMLInputElement>("input[type=checkbox]")?.click(),
+    );
+    await until(() => expect(secret()?.getAttribute("aria-checked")).toBe("true"));
+  } finally {
+    await act(async () => both.root.unmount());
+  }
+  document.body.replaceChildren();
+  const neither = await mount(undefined, undefined, () => false);
+  try {
+    await until(() => expect(button("Add variable")?.getAttribute("aria-disabled")).toBe("true"));
+    expect(button("Actions for REGION")).toBeUndefined();
+  } finally {
+    await act(async () => neither.root.unmount());
   }
 });

@@ -55,15 +55,15 @@ describe("PermissionOutline", () => {
 
   it("ticks only the rows a filter lists when their group is ticked", async () => {
     const outline = await mount();
-    await outline.filter("View accounts");
+    await outline.filter("Create and disable");
     const group = outline.row("Node");
     expect(group?.getAttribute("aria-label")).toBe("Node, 0 of 1");
     await act(async () => group?.querySelector("button")?.click());
-    expect(outline.last()).toEqual(["people.read"]);
+    expect(outline.last()).toEqual(["members.read", "people.manage"]);
     expect(outline.row("Node")?.getAttribute("aria-checked")).toBe("true");
     // Cleared, the group counts all it holds again.
     await outline.filter("");
-    expect(outline.row("Node")?.getAttribute("aria-label")).toBe("Node, 1 of 10");
+    expect(outline.row("Node")?.getAttribute("aria-label")).toBe("Node, 1 of 8");
   });
 
   it("ticks with a group under a filter what a listed row includes, and shows it once cleared", async () => {
@@ -91,7 +91,13 @@ describe("PermissionOutline", () => {
     await outline.press("ArrowDown");
     expect(document.activeElement).toBe(outline.row("Files"));
     await outline.press(" ");
-    expect(outline.last()).toEqual(["files.read", "files.write"]);
+    expect(outline.last()).toEqual([
+      "backups.manage",
+      "files.read",
+      "files.write",
+      "volumes.delete",
+      "volumes.manage",
+    ]);
   });
 
   it("clears a group's box once all it may change is held, a locked row left as it is", async () => {
@@ -129,8 +135,8 @@ describe("PermissionOutline", () => {
 
   it("keeps keys on the focused row after a filter change", async () => {
     const outline = await mount();
-    await outline.filter("backups");
-    await act(async () => outline.row("View files and backups")?.focus());
+    await outline.filter("files");
+    await act(async () => outline.row("View and download files and backups")?.focus());
     await outline.press("End");
     expect(document.activeElement?.textContent).toContain("Delete volumes");
     await outline.press(" ");
@@ -140,16 +146,13 @@ describe("PermissionOutline", () => {
   });
 
   it("lists the floor as rows: alone it may be ticked, beside anything else it comes along", async () => {
-    const outline = await mount(["power.read"]);
+    const outline = await mount(["status.read"]);
     await act(async () =>
       outline.host.querySelector<HTMLButtonElement>('[aria-label="Unfold all"]')?.click(),
     );
-    const status = () => outline.row("View status and usage");
+    const status = () => outline.row("View status, usage and addresses");
     expect(status()?.getAttribute("aria-checked")).toBe("true");
     expect(status()?.getAttribute("aria-disabled")).toBeNull();
-    // The other floor permission comes with the first.
-    expect(outline.row("View addresses")?.getAttribute("aria-checked")).toBe("true");
-    expect(outline.row("View addresses")?.getAttribute("aria-disabled")).toBe("true");
 
     await act(async () => outline.row("View console and logs")?.click());
     expect(outline.last()).toEqual(["console.read"]);
@@ -159,13 +162,13 @@ describe("PermissionOutline", () => {
 
     await act(async () => outline.row("View console and logs")?.click());
     expect(outline.last()).toEqual([]);
-    await act(async () => outline.row("View addresses")?.click());
-    expect(outline.last()).toEqual(["network.read"]);
-    await act(async () => outline.row("View addresses")?.click());
+    await act(async () => status()?.click());
+    expect(outline.last()).toEqual(["status.read"]);
+    await act(async () => status()?.click());
     expect(outline.last()).toEqual([]);
   });
 
-  it("ticks with running commands the three it brings, and unticks it with any of them", async () => {
+  it("ticks with running commands all it brings, and unticks it with any of them", async () => {
     const outline = await mount();
     await act(async () =>
       outline.host.querySelector<HTMLButtonElement>('[aria-label="Unfold all"]')?.click(),
@@ -179,15 +182,17 @@ describe("PermissionOutline", () => {
       "console.send",
       "files.read",
       "files.write",
+      "secrets.manage",
       "settings.read",
       "settings.write",
     ]);
-    await act(async () => outline.row("Edit settings and secrets")?.click());
+    await act(async () => outline.row("Edit settings")?.click());
     expect(outline.last()).toEqual([
       "console.read",
       "console.send",
       "files.read",
       "files.write",
+      "secrets.manage",
       "settings.read",
     ]);
     expect(exec()?.getAttribute("aria-checked")).toBe("false");

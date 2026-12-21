@@ -115,24 +115,24 @@ describe("changesOf", () => {
     const onServer: TokenGrant = { scope: `unit:${UNIT}`, permission: "console.read" };
     // A token on one server sees its organisation, not the organisation's other servers.
     expect(
-      statesOf([onServer], `power.read:${ORG}`, `network.read:${PROJECT}`, `power.read:${UNIT}`),
+      statesOf([onServer], `status.read:${ORG}`, `status.read:${PROJECT}`, `status.read:${UNIT}`),
     ).toEqual([
-      [`power.read@org:${ORG}`, "new"],
-      [`network.read@project:${PROJECT}`, "new"],
-      [`power.read@unit:${UNIT}`, "held"],
+      [`status.read@org:${ORG}`, "new"],
+      [`status.read@project:${PROJECT}`, "new"],
+      [`status.read@unit:${UNIT}`, "held"],
     ]);
     const onOrg: TokenGrant = { scope: `org:${ORG}`, permission: "console.read" };
-    expect(statesOf([onOrg], `network.read:${PROJECT}`)).toEqual([
-      [`network.read@project:${PROJECT}`, "held"],
+    expect(statesOf([onOrg], `status.read:${PROJECT}`)).toEqual([
+      [`status.read@project:${PROJECT}`, "held"],
     ]);
-    expect(statesOf([onServer], "power.read")).toEqual([["power.read@node", "new"]]);
+    expect(statesOf([onServer], "status.read")).toEqual([["status.read@node", "new"]]);
   });
 
   it("says a role it cannot read may hold it, never that it does not", () => {
     const custom: TokenGrant = { scope: `org:${ORG}`, roleId: "rol_01kbx6z1yq8wqz3y3m2v9n4t5r" };
-    expect(statesOf([custom], `settings.read:${ORG}`, `power.read:${UNIT}`)).toEqual([
+    expect(statesOf([custom], `settings.read:${ORG}`, `status.read:${UNIT}`)).toEqual([
       [`settings.read@org:${ORG}`, "unknown"],
-      [`power.read@unit:${UNIT}`, "held"],
+      [`status.read@unit:${UNIT}`, "held"],
     ]);
     const files: TokenGrant = { scope: `org:${ORG}`, permission: "files.write" };
     expect(statesOf([custom, files], `files.read:${ORG}`)).toEqual([
@@ -230,7 +230,7 @@ describe("rowsOf and repicked", () => {
 
   it("grants alone a sent row that carries the others sent on its place", () => {
     const scope = `unit:${UNIT}`;
-    const page = open(`console.exec:${UNIT}`, `power.read:${UNIT}`, `files.read:${PROJECT}`);
+    const page = open(`console.exec:${UNIT}`, `status.read:${UNIT}`, `files.read:${PROJECT}`);
     expect(page.rows().every((row) => row.kind === "add" && row.sent)).toBe(true);
     expect(grantsAfter([], page.rows())).toEqual([
       { scope, permission: "console.exec" },
@@ -239,30 +239,29 @@ describe("rowsOf and repicked", () => {
   });
 
   it("leaves free a floor asked on a place around another ask: it shows more than that one", () => {
-    const page = open(`power.read:${ORG}`, `files.read:${UNIT}`);
-    expect(page.row(`power.read@org:${ORG}`).picked).toBe(true);
-    expect(page.row(`power.read@org:${ORG}`).by).toBeNull();
+    const page = open(`status.read:${ORG}`, `files.read:${UNIT}`);
+    expect(page.row(`status.read@org:${ORG}`).picked).toBe(true);
+    expect(page.row(`status.read@org:${ORG}`).by).toBeNull();
     // Declined, the server's files are still given, and nothing of the organisation around them.
-    page.click(`power.read@org:${ORG}`);
-    expect(page.row(`power.read@org:${ORG}`).picked).toBe(false);
+    page.click(`status.read@org:${ORG}`);
+    expect(page.row(`status.read@org:${ORG}`).picked).toBe(false);
     expect(grantsAfter([], page.rows())).toEqual([
       { scope: `unit:${UNIT}`, permission: "files.read" },
     ]);
   });
 
-  it("keeps the first of floors bringing each other free, and unticks those behind it with it", () => {
-    const page = open(`network.read:${UNIT}`, `power.read:${ORG}`, `network.read:${ORG}`);
-    expect(page.row(`power.read@org:${ORG}`).by).toBeNull();
-    expect(page.row(`network.read@org:${ORG}`).by?.from).toBe("here");
-    expect(page.row(`network.read@unit:${UNIT}`).by?.from).toBe("above");
-    page.click(`power.read@org:${ORG}`);
+  it("keeps the outermost of floors free, and locks one inside it only while it is ticked", () => {
+    const page = open(`status.read:${UNIT}`, `status.read:${ORG}`);
+    expect(page.row(`status.read@org:${ORG}`).by).toBeNull();
+    expect(page.row(`status.read@unit:${UNIT}`).by?.from).toBe("above");
+    page.click(`status.read@org:${ORG}`);
     // The server's own ask stands alone, and brings nothing of the organisation.
     expect(
       page
         .rows()
         .flatMap((row) => (row.kind === "add" && row.picked ? [slotOf(row.change.addition)] : [])),
-    ).toEqual([`network.read@unit:${UNIT}`]);
-    expect(page.row(`network.read@unit:${UNIT}`).by).toBeNull();
+    ).toEqual([`status.read@unit:${UNIT}`]);
+    expect(page.row(`status.read@unit:${UNIT}`).by).toBeNull();
   });
 
   it("names the nearest row that brings one", () => {

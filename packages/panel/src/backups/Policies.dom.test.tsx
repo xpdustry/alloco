@@ -25,7 +25,7 @@ const decision = (allowed: boolean): Schemas["CapabilityDecision"] =>
     ? { status: "allow", reason: null, missing: [], extendUrl: null }
     : {
         status: "deny",
-        reason: "Requires Rename the organisation, set backup policies.",
+        reason: "Requires Manage organisation settings, integrations and backup policies.",
         missing: [],
         extendUrl: null,
       };

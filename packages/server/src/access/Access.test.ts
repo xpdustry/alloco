@@ -48,11 +48,12 @@ const MANAGER_HELD: Held = [...OPERATOR_HELD, "members.manage", "roles.manage", 
 const SETTINGS_ALL: Held = [
   "volumes.manage",
   "settings.write",
+  "secrets.manage",
+  "org.manage",
   "servers.create",
   "servers.custom",
   "servers.delete",
   "projects.manage",
-  "org.manage",
 ];
 
 const adminId = Effect.map(
@@ -691,7 +692,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             refusal(
               roles.update(mia, org, everything.id, {
                 name: "Everything",
-                permissions: [...everything.permissions, "people.read"],
+                permissions: [...everything.permissions, "people.manage"],
                 revision: everything.revision,
               }),
             ),
@@ -766,7 +767,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(
           beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
           Arr.map(
-            ["volumes.manage", "settings.write", "servers.custom", "servers.delete"] as const,
+            ["volumes.manage", "settings.write", "secrets.manage", "servers.delete"] as const,
             (permission) => ({
               kind: "permission" as const,
               permission,
@@ -892,7 +893,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             "backups.manage",
             "volumes.manage",
             "settings.write",
-            "servers.custom",
+            "secrets.manage",
             "servers.delete",
             "network.manage",
             "network.forward",
@@ -1120,6 +1121,119 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.strictEqual(escalate, "GrantCeilingExceeded");
         assert.strictEqual(afterDemotion, "InviteInvalid");
         assert.strictEqual(pendingStillUsable.roleId, custom.id);
+      }),
+    ),
+  );
+
+  it.effect("takes of a role's editor only what the edit adds, as checks say", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const roles = yield* Roles;
+        const { games, mia } = yield* scene(world);
+        const { admin, org } = world;
+        const keeper = yield* roles.create(admin, org, {
+          name: "Keeper",
+          permissions: ["servers.custom"],
+        });
+        yield* TestAccess.join(admin, "sam", Access.projectScope(games), keeper.id);
+
+        /** What a check says of an edit, and what saving it answers. */
+        const edit = Effect.fn("edit")(function* (permissions: Held) {
+          const { value: listed } = yield* roles.list(admin, org);
+          const revision = listed.find((role) => role.id === keeper.id)?.revision ?? 0;
+          const { decisions } = yield* authorizer.evaluate(mia, [
+            { action: "role.update", targets: { org, role: keeper.id, permissions } },
+          ]);
+          const saved = yield* roles
+            .update(mia, org, keeper.id, { name: "Builder", permissions, revision })
+            .pipe(
+              Effect.map((role) => role.permissions),
+              Effect.catchTags({
+                GrantCeilingExceeded: ({ missing }) => Effect.succeed({ missing }),
+              }),
+            );
+          return { check: decisions[0]?.status, checkMissing: decisions[0]?.missing, saved };
+        });
+        const allowed = (saved: Held) => ({ check: "allow" as const, checkMissing: [], saved });
+        const refusedFor = (permission: Access.Permission) => {
+          const missing = [
+            { kind: "permission" as const, permission, scope: Access.projectScope(games) },
+          ];
+          return { check: "deny" as const, checkMissing: missing, saved: { missing } };
+        };
+
+        const renamed = yield* edit(["servers.custom"]);
+        const widened = yield* edit(["servers.custom", "console.read"]);
+        const beyond = yield* edit(["servers.custom", "console.read", "network.forward"]);
+        const narrowed = yield* edit(["console.read"]);
+        const restored = yield* edit(["servers.custom", "console.read"]);
+
+        assert.deepStrictEqual(
+          renamed,
+          allowed(["servers.custom"]),
+          "a rename adds nothing, whatever the role holds",
+        );
+        assert.deepStrictEqual(widened, allowed(["console.read", "servers.custom"]));
+        assert.deepStrictEqual(beyond, refusedFor("network.forward"), "only what is new is named");
+        assert.deepStrictEqual(narrowed, allowed(["console.read"]));
+        assert.deepStrictEqual(
+          restored,
+          refusedFor("servers.custom"),
+          "once taken away, giving it back is adding it",
+        );
+      }),
+    ),
+  );
+
+  it.effect("checks what a role edit adds wherever a member, token or invite holds the role", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const roles = yield* Roles;
+        const memberships = yield* Memberships;
+        const { lobby, mia, miaId, paper, site } = yield* scene(world);
+        const { admin, org } = world;
+        const keeper = yield* roles.create(admin, org, {
+          name: "Keeper",
+          permissions: ["servers.custom"],
+        });
+        const [member, token, invite] = [paper, lobby, site].map(Access.unitScope);
+        if (member === undefined || token === undefined || invite === undefined) {
+          return assert.fail("no places");
+        }
+        yield* TestAccess.join(admin, "sam", member, keeper.id);
+        yield* TestAccess.agent(admin, [{ scope: token, roleId: keeper.id }]);
+        yield* memberships.createInvite(admin, { scope: invite, role: keeper.id });
+
+        const add = roles.update(mia, org, keeper.id, {
+          name: "Keeper",
+          permissions: ["servers.custom", "network.forward"],
+          revision: keeper.revision,
+        });
+        const lacking = Effect.map(Effect.flip(add), (refused) =>
+          refused._tag === "GrantCeilingExceeded"
+            ? refused.missing.map((right) => (right.kind === "person" ? right.kind : right.scope))
+            : [refused._tag],
+        );
+        const forwarder = yield* roles.create(admin, org, {
+          name: "Forwarder",
+          permissions: ["network.forward"],
+        });
+        const cover = (scope: Access.Scope) =>
+          memberships.grant(admin, { person: miaId, scope, role: forwarder.id });
+
+        const everywhere = yield* lacking;
+        yield* cover(member);
+        const withoutMember = yield* lacking;
+        yield* cover(token);
+        const withoutToken = yield* lacking;
+        yield* cover(invite);
+        const saved = yield* add;
+
+        assert.sameMembers(everywhere, [member, token, invite]);
+        assert.sameMembers(withoutMember, [token, invite]);
+        assert.sameMembers(withoutToken, [invite]);
+        assert.deepStrictEqual(saved.permissions, ["servers.custom", "network.forward"]);
       }),
     ),
   );
@@ -1582,6 +1696,162 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
           [["watcher", 1]],
         );
         assert.strictEqual(revoked, "NotFound");
+      }),
+    ),
+  );
+
+  it.effect("takes of a token's owner only the grants an edit adds, as checks say", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const memberships = yield* Memberships;
+        const tokens = yield* Tokens;
+        const { games, lena, lenaId, web } = yield* scene(world);
+        const { admin } = world;
+        const [lost, held] = [Access.projectScope(web), Access.projectScope(games)];
+        const once = yield* memberships.grant(admin, { person: lenaId, scope: lost, role: OWNER });
+        const stale: ReadonlyArray<Access.TokenGrant> = [
+          { scope: lost, roleId: OPERATOR },
+          { scope: lost, permission: "network.forward" },
+        ];
+        const agent = yield* TestAccess.agent(lena, stale);
+        if (agent.kind !== "token") return assert.fail("no token");
+
+        /** What a check says of an edit, and what saving it answers. */
+        const edit = Effect.fn("edit")(function* (input: Access.TokenUpdate) {
+          const targets = {
+            resource: agent.id,
+            ...(input.grants === undefined ? {} : { grants: input.grants }),
+          };
+          const { decisions } = yield* authorizer.evaluate(lena, [
+            { action: "token.update", targets },
+          ]);
+          const saved = yield* tokens.update(lena, agent.id, input).pipe(
+            Effect.map((token) => token.grants),
+            Effect.catch((error) => Effect.succeed(error._tag)),
+          );
+          return { check: decisions[0]?.status, saved };
+        });
+        const added: Access.TokenGrant = { scope: held, permission: "network.forward" };
+
+        yield* memberships.update(admin, once.id, { role: VIEWER });
+        const swapped = yield* edit({
+          grants: [{ scope: lost, roleId: Access.HOST_ROLE_ID }, ...stale.slice(1)],
+        });
+        yield* memberships.remove(admin, once.id);
+        const renamed = yield* edit({ name: "deployer" });
+        const widened = yield* edit({ grants: [...stale, added] });
+        const inert = yield* authorizer.evaluate(agent, [
+          { action: "network.read", targets: { scope: lost } },
+          { action: "network.read", targets: { scope: held } },
+        ]);
+        const unseen = yield* Effect.forEach(
+          [
+            { scope: lost, permission: "console.read" },
+            { scope: lost, roleId: VIEWER },
+          ] satisfies ReadonlyArray<Access.TokenGrant>,
+          (beyond) => edit({ grants: [...stale, beyond] }),
+          { concurrency: 1 },
+        );
+        const narrowed = yield* edit({ grants: stale.slice(0, 1) });
+        const restored = yield* edit({ grants: stale });
+
+        assert.deepStrictEqual(
+          swapped,
+          { check: "deny", saved: "GrantCeilingExceeded" },
+          "another role in place of one kept is a grant of its own",
+        );
+        assert.deepStrictEqual(renamed, { check: "allow", saved: stale });
+        assert.strictEqual(widened.check, "allow");
+        assert.sameDeepMembers(typeof widened.saved === "string" ? [] : [...widened.saved], [
+          ...stale,
+          added,
+        ]);
+        assert.deepStrictEqual(
+          Arr.map(inert.decisions, (decision) => decision.status),
+          ["deny", "allow"],
+          "a kept grant gives nothing its owner lost",
+        );
+        const gone = { check: "deny", saved: "NotFound" } as const;
+        assert.deepStrictEqual(unseen, [gone, gone]);
+        assert.deepStrictEqual(narrowed, { check: "allow", saved: stale.slice(0, 1) });
+        assert.deepStrictEqual(restored, gone, "once taken away, giving it back is adding it");
+      }),
+    ),
+  );
+
+  it.effect("keeps a token's grant on a server that is gone through an edit of its others", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const tokens = yield* Tokens;
+        const { games, lena, lobby } = yield* scene(world);
+        const kept: ReadonlyArray<Access.TokenGrant> = [
+          { scope: Access.unitScope(lobby), roleId: OPERATOR },
+          { scope: Access.unitScope(lobby), permission: "network.forward" },
+        ];
+        const agent = yield* TestAccess.agent(lena, kept);
+        if (agent.kind !== "token") return assert.fail("no token");
+        // Deleting a server takes its grants along: this is one that outlived it.
+        yield* TestStore.write(
+          SqlClient.SqlClient.use((sql) => sql`UPDATE unit SET deleted_at = 1 WHERE id = ${lobby}`),
+        );
+        const added: Access.TokenGrant = { scope: Access.projectScope(games), roleId: VIEWER };
+        const grants = [...kept, added];
+        const { decisions } = yield* authorizer.evaluate(lena, [
+          { action: "token.update", targets: { resource: agent.id, grants } },
+        ]);
+        const updated = yield* tokens.update(lena, agent.id, { grants });
+        const afresh = yield* refusal(tokens.mint(lena, { name: "new", grants, expiresAt: null }));
+
+        assert.strictEqual(decisions[0]?.status, "allow");
+        assert.sameDeepMembers([...updated.grants], grants);
+        assert.strictEqual(afresh, "NotFound", "a new token is granted nothing there");
+      }),
+    ),
+  );
+
+  it.effect("tells nobody but its owner what a token holds, whatever grants they guess", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const tokens = yield* Tokens;
+        const { games, lena, rook } = yield* scene(world);
+        const { admin } = world;
+        const grants: ReadonlyArray<Access.TokenGrant> = [
+          { scope: Access.projectScope(games), roleId: OPERATOR },
+        ];
+        const agent = yield* TestAccess.agent(lena, grants);
+        if (agent.kind !== "token") return assert.fail("no token");
+        const nowhere = Ids.TokenId.make(`tok_${TestAccess.NOWHERE}`);
+        const guesses = [
+          undefined,
+          [],
+          grants,
+          [{ scope: Access.projectScope(games), roleId: VIEWER }],
+        ];
+        const asked = (resource: Ids.TokenId) =>
+          guesses.map((guess) => ({
+            action: "token.update" as const,
+            targets: { resource, ...(guess === undefined ? {} : { grants: guess }) },
+          }));
+        // The node's admin holds all of it, and rook none.
+        for (const stranger of [admin, rook]) {
+          const theirs = yield* authorizer.evaluate(stranger, asked(agent.id));
+          const none = yield* authorizer.evaluate(stranger, asked(nowhere));
+          assert.deepStrictEqual(theirs.decisions, none.decisions);
+          assert.isTrue(theirs.decisions.every((each) => each.status === "deny"));
+          for (const guess of guesses) {
+            const refused = yield* refusal(
+              tokens.update(
+                stranger,
+                agent.id,
+                guess === undefined ? { name: "x" } : { grants: guess },
+              ),
+            );
+            assert.strictEqual(refused, "NotFound");
+          }
+        }
       }),
     ),
   );

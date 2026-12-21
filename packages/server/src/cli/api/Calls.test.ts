@@ -1,4 +1,5 @@
 import { Errors } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -63,10 +64,11 @@ describe("cli/api/Calls", () => {
       assert.deepStrictEqual(forbidden.out, []);
       assert.deepStrictEqual(forbidden.err, [
         "error: Permission denied (403)",
-        `  missing: “Start, stop and restart” (power.control) on server ${UNIT}`,
-        "  missing: “Change settings, update and back up the node” (node.settings) on the node",
+        `  missing: “Start, stop, restart and resolve alerts” (power.control) on server ${UNIT}`,
+        "  missing: “Manage node settings, alerts, updates and backups” (node.settings) on the node",
         "  missing: membership in the node",
         "  missing: a person signed in, not a token",
+        "  hint: Ask the token's owner to sign in and do this. Tokens cannot perform this action.",
       ]);
       const busy = yield* refused(Errors.Busy.make({ locks: ["unit:unt_x", "vol:vol_y"] }));
       assert.strictEqual(busy.code, EXIT.conflict);
@@ -89,6 +91,40 @@ describe("cli/api/Calls", () => {
     }),
   );
 
+  it.effect("says who can lift a refusal that carries no link, before the command's own hint", () =>
+    Effect.gen(function* () {
+      const own = "read the redacted status instead";
+      const problem = Errors.Forbidden.make({
+        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
+      });
+      const byToken =
+        "No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask someone who holds “Invite, change and remove members” there to give them to the owner first.";
+      const human = yield* refused(problem, false, { 403: own });
+      assert.deepStrictEqual(human.err.slice(2), [`  hint: ${byToken}`, `  hint: ${own}`]);
+      const json = yield* parsed((yield* refused(problem, true, { 403: own })).out[0]);
+      assert.nestedPropertyVal(json, "error.hint", `${byToken}\n${own}`);
+      const person = yield* refused(problem).pipe(
+        Effect.provideService(Settings.Resolved, { caller: "person" }),
+      );
+      assert.deepStrictEqual(person.err.slice(2), [
+        "  hint: Ask someone who holds “Invite, change and remove members” there to give them to you.",
+      ]);
+      const wide = yield* refused(
+        Errors.Forbidden.make({
+          missing: Array.from({ length: TokenExtension.MAX_ADDITIONS + 1 }, (_, index) => ({
+            kind: "permission" as const,
+            permission: "power.control" as const,
+            scope: `unit:unt_${String(index).padStart(26, "0")}` as const,
+          })),
+        }),
+      );
+      assert.match(
+        wide.err.at(-1) ?? "",
+        /^ {2}hint: That is more than one approval link carries/u,
+      );
+    }),
+  );
+
   it.effect("ends a token's refusal with the link its owner opens to add what is missing", () =>
     Effect.gen(function* () {
       const extendUrl = `http://127.0.0.1:4180/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power.control%3A${UNIT}`;
@@ -100,7 +136,7 @@ describe("cli/api/Calls", () => {
       assert.strictEqual(human.code, EXIT.denied);
       assert.deepStrictEqual(human.err, [
         "error: Permission denied (403)",
-        `  missing: “Start, stop and restart” (power.control) on server ${UNIT}`,
+        `  missing: “Start, stop, restart and resolve alerts” (power.control) on server ${UNIT}`,
         "  the token's owner can add it at:",
         extendUrl,
       ]);

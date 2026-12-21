@@ -157,7 +157,7 @@ const stepsOf = (volume: Runtime.Volume, held: Held): ReadonlyArray<Step> => {
       checks: [
         { action: "backup.list", targets: onBackup },
         { action: "volume.restore", targets: onVolume },
-        ...(held.managed ? [{ action: "config.write", targets: onProject } as const] : []),
+        ...(held.managed ? [{ action: "secret.reveal", targets: onProject } as const] : []),
       ],
       path: `/v1/backups/${backup}/restore`,
       request: { method: "POST", json: { keepStopped: true } },

@@ -605,7 +605,7 @@ const make = Effect.gen(function* () {
   });
 
   const test: Shape["test"] = Effect.fn("DiscordDelivery.test")(function* (principal, org, id) {
-    yield* authorizer.authorize(principal, "network.write", { scope: Access.orgScope(org) });
+    yield* authorizer.authorize(principal, "integration.write", { org });
     const [hook] = yield* readDb.read(
       hooksWhere((sql) => sql.and([sql`i.id = ${id}`, sql`i.organisation_id = ${org}`])),
     );

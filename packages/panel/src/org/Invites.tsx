@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Box, ChevronDown, Folder, Link2, Server, X } from "lucide-react";
+import { Box, Folder, Link2, Server, X } from "lucide-react";
 import { useId, useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
@@ -27,7 +27,6 @@ import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, FormLabel, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -48,7 +47,7 @@ import {
   toggleInviteScope,
 } from "./invites.ts";
 import { inviteLinkOf, visibleInvites } from "./members.ts";
-import { RoleHolds, RoleIcon } from "./RoleAccess.tsx";
+import { RoleIcon, RolePreview } from "./RoleAccess.tsx";
 import { roleOptions } from "./RoleFields.tsx";
 import {
   builtInRolesOf,
@@ -653,18 +652,7 @@ function InvitePermissions({
         <ProblemBanner error={roleGate.error} onRetry={roleGate.retry} />
       ) : null}
       {current ? (
-        <Disclosure.Root className="rounded-lg border px-3">
-          <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring data-panel-open:border-b any-pointer-coarse:min-h-11">
-            Permissions
-            <ChevronDown
-              aria-hidden
-              className="size-4 text-muted-foreground group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
-            />
-          </Disclosure.Trigger>
-          <Disclosure.Panel>
-            <RoleHolds role={current} scope={previewScope} className="-mx-2" />
-          </Disclosure.Panel>
-        </Disclosure.Root>
+        <RolePreview role={current} scope={previewScope} />
       ) : (
         <p role="alert" className="text-sm text-destructive">
           This role is unavailable. Choose another role.
@@ -965,7 +953,7 @@ const useAuthors = (home: RoleHome, scope: string, invites: ReadonlyArray<Invite
   }
   authors.set(me.person.id, "you");
   const lookup =
-    useHoldsOnNode("people.read") &&
+    useHoldsOnNode("members.read") &&
     invites?.some(({ createdBy }) => !authors.has(createdBy)) === true;
   const people = useQuery({ ...peopleQuery, enabled: lookup });
   if (lookup && people.data) {

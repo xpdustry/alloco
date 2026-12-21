@@ -58,10 +58,10 @@ describe("Places", () => {
 
   it("holds a floor throughout a place only through a grant on it or above", () => {
     const grants = [grant(paper, ["console.exec"])];
-    assert.isTrue(holds(grants, "power.read", games), "it sees the project");
-    assert.isFalse(holdsThroughout(grants, "power.read", games), "not its other servers");
-    assert.isTrue(holdsThroughout(grants, "power.read", paper));
-    assert.isTrue(holdsThroughout([grant(acme, ["files.read"])], "network.read", paper));
+    assert.isTrue(holds(grants, "status.read", games), "it sees the project");
+    assert.isFalse(holdsThroughout(grants, "status.read", games), "not its other servers");
+    assert.isTrue(holdsThroughout(grants, "status.read", paper));
+    assert.isTrue(holdsThroughout([grant(acme, ["files.read"])], "status.read", paper));
     assert.isTrue(holdsThroughout(grants, "console.read", paper), "the rest as holds has it");
     assert.isFalse(holdsThroughout(grants, "console.read", games));
   });

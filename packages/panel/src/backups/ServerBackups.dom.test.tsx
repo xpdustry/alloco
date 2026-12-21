@@ -283,12 +283,12 @@ describe("server backups", () => {
   it("says a backup with managed files needs more than restoring or downloading a plain one", async () => {
     // B14: those files may hold rendered secrets.
     const managed = { ...backupOf("manual", "done", null), includesManagedFiles: true };
-    node([managed], (check) => check.action !== "config.write" && check.action !== "secret.reveal");
+    node([managed], (check) => check.action !== "secret.reveal");
     const page = await mount();
     await page.openActions();
     await until(() =>
       expect(page.item("Restore…")?.getAttribute("aria-description")).toBe(
-        "This backup holds managed files: restoring it also needs permission to edit the project's configuration.",
+        "This backup holds managed files: restoring it also needs permission to reveal the project's secrets.",
       ),
     );
     expect(page.item("Download archive")?.getAttribute("aria-description")).toBe(
@@ -296,7 +296,7 @@ describe("server backups", () => {
     );
     await page.unmount();
 
-    node([backupOf("manual", "done", null)], (check) => check.action !== "config.write");
+    node([backupOf("manual", "done", null)], (check) => check.action !== "secret.reveal");
     const plain = await mount();
     await plain.openActions();
     await until(() =>

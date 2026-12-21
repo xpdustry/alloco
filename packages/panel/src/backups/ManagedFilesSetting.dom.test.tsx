@@ -57,14 +57,14 @@ describe("the managed files toggle", () => {
     vi.unstubAllGlobals();
   });
 
-  it("stays off for whoever may edit the policy but not the project's configuration", async () => {
-    const toggle = await entryOf(VOLUME, ["volume.setBackupPolicy"]);
+  it("stays off for whoever may edit the policy but not reveal the project's secrets", async () => {
+    const toggle = await entryOf(VOLUME, ["volume.setBackupPolicy", "config.write"]);
     expect(toggle.entry()).toMatchObject({ disabled: true, reason: "Not allowed." });
     await toggle.unmount();
   });
 
   it("turns on for whoever may do both, and off again with the policy alone", async () => {
-    const both = await entryOf(VOLUME, ["volume.setBackupPolicy", "config.write"]);
+    const both = await entryOf(VOLUME, ["volume.setBackupPolicy", "secret.reveal"]);
     expect(both.entry()?.disabled).toBe(false);
     await both.unmount();
     const on = await entryOf({ ...VOLUME, includeManagedFiles: true }, ["volume.setBackupPolicy"]);

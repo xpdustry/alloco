@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { listedPlace } from "../test/fixtures.ts";
 import {
-  alsoToDo,
   askableOn,
   bringing,
   givingOf,
@@ -173,7 +172,7 @@ describe("nearest first", () => {
       names(people.filter((person) => matches(person, { ...NO_FILTER, can: id })));
     expect(can("console.send")).toEqual(["ada", "cid", "dot"]);
     expect(can("members.read")).toEqual(["ada", "bea", "cid", "dot", "eli"]);
-    expect(can("power.read")).toEqual(["ada", "bea", "cid", "dot", "eli"]);
+    expect(can("status.read")).toEqual(["ada", "bea", "cid", "dot", "eli"]);
     const dot = who(people, "dot");
     expect(givingOf(dot, "console.send").map((grant) => grant.scope)).toEqual(["unit:paper"]);
     expect(givingOf(dot, "shares.manage").map((grant) => grant.scope)).toEqual(["unit:lobby"]);
@@ -185,28 +184,17 @@ describe("nearest first", () => {
     ]);
   });
 
-  it("asks of who can delete a server running a custom image the permission for one too", () => {
+  it("asks who can delete a server of deleting servers alone, whatever image it runs", () => {
     const people = peopleAt(
       {
         ...LIST,
-        memberships: [grant("ann", "unit:paper", HOST), grant("bob", "unit:paper", OWNER)],
+        memberships: [grant("ann", "unit:paper", HOST), grant("cat", "unit:paper", VIEWER)],
       },
       paper,
     );
-    const deleting = (customImage: boolean) =>
-      names(
-        people.filter((person) =>
-          matches(person, {
-            ...NO_FILTER,
-            can: "servers.delete",
-            also: alsoToDo("servers.delete", customImage),
-          }),
-        ),
-      );
-    expect(deleting(false)).toEqual(["ann", "bob"]);
-    // Host deletes servers but runs no custom image: the node refuses it this one.
-    expect(deleting(true)).toEqual(["bob"]);
-    expect(alsoToDo("power.control", true)).toEqual([]);
+    expect(
+      names(people.filter((each) => matches(each, { ...NO_FILTER, can: "servers.delete" }))),
+    ).toEqual(["ann"]);
   });
 
   it("finds who can on a part of the place, though their access on all of it does not give it", () => {
@@ -279,7 +267,7 @@ describe("nearest first", () => {
     const can = (id: Permissions.PermissionId) =>
       names(people.filter((person) => matches(person, { ...NO_FILTER, can: id })));
     expect(can("console.send")).toEqual(["ada", "dot"]);
-    expect(can("power.read")).not.toContain("cid");
+    expect(can("status.read")).not.toContain("cid");
     expect(givingOf(who(people, "cid"), "console.send")).toEqual([]);
     expect(
       names(people.filter((person) => matches(person, { ...NO_FILTER, text: "cid" }))),
@@ -290,14 +278,14 @@ describe("nearest first", () => {
     const { people } = at(games);
     const ada = who(people, "ada");
     expect(bringing(ada, "files.write", games).map((grant) => grant.scope)).toEqual(["org:acme"]);
-    expect(bringing(ada, "power.read", games).map((grant) => grant.scope)).toEqual([
+    expect(bringing(ada, "status.read", games).map((grant) => grant.scope)).toEqual([
       "project:games",
       "org:acme",
     ]);
     const dot = who(people, "dot");
     expect(dot.held).toEqual(new Set(Permissions.FLOOR));
     expect(placesFor(dot, games)).toEqual([paper, { ...paper, unit: "lobby" }]);
-    expect(bringing(dot, "network.read", games).map((grant) => grant.scope)).toEqual([
+    expect(bringing(dot, "status.read", games).map((grant) => grant.scope)).toEqual([
       "unit:paper",
       "unit:lobby",
     ]);

@@ -20,7 +20,13 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 
-import { Authorizer, type ReadFailure, type RunFailure, type Seen } from "#access/Authorizer.ts";
+import {
+  Authorizer,
+  type Need,
+  type ReadFailure,
+  type RunFailure,
+  type Seen,
+} from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
 import type { Viewer } from "#access/Policy.ts";
 import type { Principal } from "#access/PrincipalLoader.ts";
@@ -659,6 +665,35 @@ const previewEnvironment = Effect.fn("ManagedFiles.previewEnvironment")(function
   };
 });
 
+/**
+ * What saving `content` on `unit` takes: the right to read its secrets too where it names one, or
+ * the file would hand it over. The project's counts under a plain value of the server's own, which
+ * the same right to its settings could remove later. Someone who may not read the settings is not
+ * told which names are secret.
+ */
+const needsOf = Effect.fn("ManagedFiles.needsOf")(function* (
+  viewer: Viewer,
+  unit: Ids.UnitId,
+  content: string | undefined,
+) {
+  const targets = { scope: Access.unitScope(unit) };
+  const edits: Need<"config.write" | "secret.reveal"> = { action: "config.write", targets };
+  const reveals: Need<"config.write" | "secret.reveal"> = { action: "secret.reveal", targets };
+  // A template that does not parse is refused as one, once the call is allowed.
+  const names =
+    content === undefined
+      ? []
+      : Result.getOrElse(Templates.namesOf(content), (): ReadonlyArray<string> => []);
+  if (names.length === 0) return Arr.of(edits);
+  const reads = yield* viewer.decide({ action: "config.read", targets });
+  if (reads.status === "deny") return Arr.of(edits);
+  const { own, project } = yield* Environment.read(unit);
+  const secrets = Environment.secretsOf([...own, ...project]);
+  return Arr.some(secrets, ({ key }) => names.includes(key))
+    ? Arr.make(edits, reveals)
+    : Arr.of(edits);
+});
+
 export interface Options {
   readonly managedDir?: string;
   /** The engine's `userns-remap` offset, applied to owner ids of files written into volumes. */
@@ -720,10 +755,9 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
   );
 
   const create: Shape["create"] = (principal, unit, input) =>
-    authorizer.run(
+    authorizer.runNeeding(
       principal,
-      "config.write",
-      { scope: Access.unitScope(unit) },
+      (viewer) => needsOf(viewer, unit, input.content),
       Effect.fn("ManagedFiles.create")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const unit = yield* unitOfScope(proof.targets.scope);
@@ -748,10 +782,9 @@ const make = Effect.fn("ManagedFiles.make")(function* (options: Options = {}) {
     );
 
   const update: Shape["update"] = (principal, unit, file, input) =>
-    authorizer.run(
+    authorizer.runNeeding(
       principal,
-      "config.write",
-      { scope: Access.unitScope(unit) },
+      (viewer) => needsOf(viewer, unit, input.content),
       Effect.fn("ManagedFiles.update")(function* (proof) {
         const sql = yield* SqlClient.SqlClient;
         const unit = yield* unitOfScope(proof.targets.scope);

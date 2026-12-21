@@ -135,7 +135,7 @@ export const Backup = Schema.Struct({
   sha256: Schema.NullOr(Schema.String),
   includesManagedFiles: Schema.Boolean.annotate({
     description:
-      "Includes managed files, which may contain secret values. Restoring requires `settings.write` on the project. Downloading requires permission to reveal project secrets.",
+      "Includes managed files, which may contain secret values. Restoring and downloading require `secrets.manage` on the project.",
   }),
   format: Schema.NullOr(ArchiveFormat),
   createdAt: Schema.DateTimeUtcFromString,

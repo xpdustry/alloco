@@ -2,7 +2,6 @@ import { Api, type Gateway, type Ids, type Principal } from "@alloco/contract";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import { HttpApiBuilder } from "effect/http-api";
-import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
 
 import { Authorizer } from "#access/Authorizer.ts";
@@ -46,18 +45,6 @@ export const statusOf = (
   panelHostname: settings.panelHostname,
   panelDnsIntegrationId: settings.panelDnsIntegrationId,
   panelOriginLock: settings.panelOriginLock,
-});
-
-/**
- * What a sync did, for a caller who may start one but not read the gateway's settings: the state
- * and revisions it left, without the error's text or anything of the panel.
- */
-const outcomeOf = (status: Status): Gateway.GatewayStatus => ({
-  ...syncOf(status),
-  lastError: null,
-  panelHostname: null,
-  panelDnsIntegrationId: null,
-  panelOriginLock: false,
 });
 
 const updateOf = ({ credential, ...rest }: Gateway.IntegrationUpdate) =>
@@ -206,22 +193,8 @@ export const layer = HttpApiBuilder.group(
               ),
             ),
             Effect.andThen(
-              Effect.zipWith(
-                caddySync.resync,
-                authorizer.read(principal, (viewer) =>
-                  Effect.flatMap(
-                    viewer.decide({ action: "node.settings.update", targets: {} }),
-                    (reads) =>
-                      reads.status === "allow"
-                        ? Effect.asSome(GatewaySettings.read)
-                        : Effect.succeedNone,
-                  ),
-                ),
-                (status, { value }) =>
-                  Option.match(value, {
-                    onNone: () => outcomeOf(status),
-                    onSome: ({ settings }) => statusOf(status, settings),
-                  }),
+              Effect.zipWith(caddySync.resync, settingsFor(principal), (status, settings) =>
+                statusOf(status, settings),
               ),
             ),
           ),

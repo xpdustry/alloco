@@ -17112,7 +17112,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17218,7 +17218,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config.",
             "content": {
               "application/json": {
                 "schema": {
@@ -17334,7 +17334,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are.",
+            "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config.",
             "content": {
               "application/json": {
                 "schema": {
@@ -26426,7 +26426,7 @@
           "console.read",
           "console.send",
           "console.exec",
-          "power.read",
+          "status.read",
           "power.control",
           "power.update",
           "files.read",
@@ -26436,12 +26436,12 @@
           "volumes.delete",
           "settings.read",
           "settings.write",
+          "secrets.manage",
+          "org.manage",
           "servers.create",
           "servers.custom",
           "servers.delete",
           "projects.manage",
-          "org.manage",
-          "network.read",
           "network.manage",
           "network.forward",
           "members.read",
@@ -26452,9 +26452,7 @@
           "node.orgs",
           "node.orgs.delete",
           "node.recipes",
-          "node.operate",
           "node.settings",
-          "people.read",
           "people.manage",
           "people.impersonate",
           "node.access"
@@ -27445,7 +27443,7 @@
           "panelOriginLock"
         ],
         "additionalProperties": false,
-        "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config. A reconcile answers a caller who may not read the gateway's settings (one holding `node.operate` but not `node.settings`) with its outcome only: `lastError`, `panelHostname` and `panelDnsIntegrationId` are then `null` and `panelOriginLock` is `false`, whatever they are."
+        "description": "Live gateway state read back from Caddy rather than last-sent config. `desiredRevision` is the node's target; `appliedRevision` is what Caddy was last seen serving at `checkedAt` (`null` if none of this node's configs are loaded). While they differ, a push is pending or `lastError` explains the failure while Caddy keeps serving the previous config."
       },
       "IntegrationId": {
         "type": "string",
@@ -28297,7 +28295,7 @@
           },
           "includesManagedFiles": {
             "type": "boolean",
-            "description": "Includes managed files, which may contain secret values. Restoring requires `settings.write` on the project. Downloading requires permission to reveal project secrets."
+            "description": "Includes managed files, which may contain secret values. Restoring and downloading require `secrets.manage` on the project."
           },
           "format": {
             "anyOf": [
@@ -32610,7 +32608,7 @@
           },
           "includeManagedFiles": {
             "type": "boolean",
-            "description": "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups. `true` requires `settings.write` on the project. Omit to leave the setting unchanged."
+            "description": "Include managed files in this volume's backups. They may contain secret values that anyone who downloads a backup can read. Disabling this does not change existing backups. `true` requires `secrets.manage` on the project. Omit to leave the setting unchanged."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
@@ -35369,8 +35367,10 @@
           "config.read",
           "config.write",
           "secret.reveal",
+          "secret.write",
           "network.read",
           "network.write",
+          "integration.write",
           "gateway.reconcile",
           "access.read",
           "person.list",
@@ -35961,7 +35961,7 @@
             "items": {
               "$ref": "#/components/schemas/Permission"
             },
-            "description": "Every permission the role holds, each with all it includes, in catalog order. The floor permissions (`power.read`, `network.read`) come with any role and are never listed."
+            "description": "Every permission the role holds, each with all it includes, in catalog order. The floor permission, `status.read`, comes with any role and is never listed."
           },
           "builtIn": {
             "type": "boolean"
@@ -35999,7 +35999,7 @@
             "items": {
               "$ref": "#/components/schemas/Permission"
             },
-            "description": "Every permission the role holds, each with all it includes, in catalog order. The floor permissions (`power.read`, `network.read`) come with any role and are never listed."
+            "description": "Every permission the role holds, each with all it includes, in catalog order. The floor permission, `status.read`, comes with any role and is never listed."
           },
           "builtIn": {
             "type": "boolean"
@@ -36036,7 +36036,7 @@
             "items": {
               "$ref": "#/components/schemas/Permission"
             },
-            "description": "What the role holds. Each permission brings what it includes; the floor permissions come with any role. A role of an organisation holds no permission of the node."
+            "description": "What the role holds. Each permission brings what it includes; the floor permission, `status.read`, comes with any role. A role of an organisation holds no permission of the node."
           },
           "revision": {
             "$ref": "#/components/schemas/Revision"
@@ -36072,7 +36072,7 @@
             "items": {
               "$ref": "#/components/schemas/Permission"
             },
-            "description": "What the role holds. Each permission brings what it includes; the floor permissions come with any role. A role of an organisation holds no permission of the node."
+            "description": "What the role holds. Each permission brings what it includes; the floor permission, `status.read`, comes with any role. A role of an organisation holds no permission of the node."
           }
         },
         "required": [

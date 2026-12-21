@@ -76,8 +76,8 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await page.getByRole("menuitem", { name: "Edit" }).click();
   const editing = page.getByRole("dialog", { name: `Edit ${name}` });
   await expect(editing.getByLabel("Role to follow")).toHaveText("Viewer");
-  await tick(page, "Edit files, create and download backups");
-  const raised = "Viewer + Edit files, create and download backups";
+  await tick(page, "Edit files and create backups");
+  const raised = "Viewer + Edit files and create backups";
   await expect(editing.getByLabel("Role to follow")).toHaveText(raised);
   await expect(editing.getByRole("group", { name: "Scopes on this token" })).toContainText(raised);
   await editing.getByRole("button", { name: "Save changes" }).click();
@@ -137,9 +137,7 @@ test("counts a permission the token holds through its role on the extend page", 
     `/account/tokens/${token.id}?add=files.read:${node.org}&add=settings.write:${node.org}`,
   );
   await expect(page.getByText("Already granted")).toHaveCount(1);
-  await expect(
-    page.getByRole("checkbox", { name: /^Edit settings and secrets on / }),
-  ).toBeEnabled();
+  await expect(page.getByRole("checkbox", { name: /^Edit settings on / })).toBeEnabled();
   await page.getByRole("button", { name: "Add 1 permission" }).click();
   await expect(page).toHaveURL(new RegExp(`/account/tokens/${token.id}$`, "u"));
   expect((await tokenNamed(node, name)).grants).toEqual([

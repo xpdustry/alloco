@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { useCapability } from "../api/capabilities.ts";
+import { anyOf, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { recipeQuery, recipeRevisionQuery } from "../api/orgAdmin.ts";
 import { remoteOf } from "../api/remote.ts";
@@ -17,7 +17,7 @@ import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { BuiltinVariables } from "./BuiltinVariables.tsx";
 import { NO_VARIABLES, useInherited } from "./inherited.ts";
-import { type Pending, VariableDialogs } from "./VariableDialogs.tsx";
+import { type Pending, VariableDialogs, type Writes } from "./VariableDialogs.tsx";
 import { type Filter, matchesFilter, VariableFilter } from "./VariableFilter.tsx";
 import { VariableTable, type VariableRow } from "./VariableTable.tsx";
 
@@ -97,10 +97,12 @@ export function VariablesPanel({
   const variables = useQuery(variablesQuery(owner));
   const { definitions, fixed } = useDefinitions(recipe);
   const inherited = useInherited(owner, project);
-  const write = useCapability({
-    action: "config.write",
-    targets: { scope: `${owner.kind}:${owner.id}` },
-  });
+  const targets = { scope: `${owner.kind}:${owner.id}` };
+  const writes: Writes = {
+    value: useCapability({ action: "config.write", targets }),
+    secret: useCapability({ action: "secret.write", targets }),
+  };
+  const write = anyOf(writes.value, writes.secret);
   const [pending, setPending] = useState<Pending | null>(null);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("All");
@@ -189,7 +191,7 @@ export function VariablesPanel({
               <VariableTable
                 rows={matches}
                 showSource={projectValues.size > 0}
-                canEdit={write.allowed}
+                writes={write.allowed ? writes : null}
                 onAct={setPending}
               />
             );
@@ -198,6 +200,7 @@ export function VariablesPanel({
         {pending !== null ? (
           <VariableDialogs
             owner={owner}
+            writes={writes}
             pending={pending}
             taken={taken}
             definitions={definitions}

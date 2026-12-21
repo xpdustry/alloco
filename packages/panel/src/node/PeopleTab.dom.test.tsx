@@ -46,13 +46,11 @@ interface Asked {
   readonly targets: { readonly scope?: string };
 }
 
-/** Whoever mounts it may list the node's members, or not, and holds `node` on it; nothing else. */
+/** Whoever mounts it may list the node's members, and holds `node` on it; nothing else. */
 const mount = async ({
-  listsMembers = true,
   node = [],
   others = [],
 }: {
-  readonly listsMembers?: boolean;
   readonly node?: Schemas["Me"]["node"];
   readonly others?: ReadonlyArray<Schemas["Person"]>;
 } = {}) => {
@@ -63,7 +61,7 @@ const mount = async ({
       return json({
         cursor: "c1",
         decisions: body.checks.map((check) =>
-          listsMembers && check.action === "member.list" && check.targets.scope === "node"
+          check.action === "member.list" && check.targets.scope === "node"
             ? { status: "allow", reason: null, missing: [], extendUrl: null }
             : { status: "deny", reason: "Not allowed.", missing: [], extendUrl: null },
         ),
@@ -170,16 +168,8 @@ describe("PeopleTab", () => {
     expect(document.body.querySelector('[aria-label^="What bea holds"]')).toBeNull();
   });
 
-  it("offers no way in to whoever may read people but not the node's members", async () => {
-    await mount({ listsMembers: false });
-    await delivered();
-    expect(toggle("ada")).toBeNull();
-    expect(document.body.querySelector('[aria-label^="Where "]')).toBeNull();
-    expect(document.body.textContent).toContain("ada");
-  });
-
   it("finds by node role only those who hold one", async () => {
-    await mount({ node: ["people.read", "members.read"] });
+    await mount({ node: ["members.read"] });
     await find("node");
     const rows = [...document.body.querySelectorAll("tbody tr")].map((row) => row.textContent);
     expect(rows).toHaveLength(1);
@@ -214,7 +204,7 @@ describe("PeopleTab", () => {
 
   it("reads an organisation's role held on the node without a group of the node's", async () => {
     await mount({
-      node: ["people.read", "members.read"],
+      node: ["members.read"],
       others: [person("olga", BuiltInRoles.OPERATOR_ROLE_ID)],
     });
     const open = async (name: string) => {
@@ -249,18 +239,18 @@ describe("PeopleTab", () => {
   });
 
   it("shows a menu only where the viewer may do something", async () => {
-    await mount({ node: ["people.read"] });
+    await mount({ node: ["members.read"] });
     await delivered();
     expect(document.body.querySelector('[aria-label="Actions for ada"]')).toBeNull();
     await unmountRoots();
     document.body.innerHTML = "";
-    await mount({ node: ["people.read", "people.manage"] });
+    await mount({ node: ["members.read", "people.manage"] });
     expect(document.body.querySelector('[aria-label="Actions for ada"]')).not.toBeNull();
   });
 
   it("says what no node role leaves someone with only while none is chosen", async () => {
     await mount({
-      node: ["people.read", "members.read", "node.access"],
+      node: ["members.read", "node.access"],
       others: [person("nadia", KEEPER.id)],
     });
     await press(document.body.querySelector('[aria-label="Actions for nadia"]'));
@@ -290,7 +280,7 @@ describe("PeopleTab", () => {
   });
 
   it("offers an invite to whoever gives access to the node, and adding to who manages accounts", async () => {
-    await mount({ node: ["people.read", "members.read", "node.access"] });
+    await mount({ node: ["members.read", "node.access"] });
     const buttons = () =>
       [...document.body.querySelectorAll("button")].map((button) => button.textContent.trim());
     expect(buttons()).toContain("Invite person");

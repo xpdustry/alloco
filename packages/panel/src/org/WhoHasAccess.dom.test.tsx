@@ -342,8 +342,7 @@ describe("WhoHasAccess", () => {
     const held = holds("vic", "this project");
     expect(held).toContainEqual(expect.stringContaining("View console and logs"));
     expect(held.join()).not.toContain("Send console commands");
-    expect(held.join()).not.toContain("View status and usage");
-    expect(held.join()).not.toContain("View addresses");
+    expect(held.join()).not.toContain("View status, usage and addresses");
     expect(document.body.textContent?.split(FLOOR_NOTE)).toHaveLength(2);
     const given = held.filter((each) => !/, \d+ of \d+$/u.test(each)).length;
     expect(document.body.textContent).toMatch(
@@ -353,7 +352,7 @@ describe("WhoHasAccess", () => {
     await press(button("Show all"));
     const all = holds("vic", "this project");
     expect(all.join()).toContain("Send console commands");
-    expect(all.join()).not.toContain("View status and usage");
+    expect(all.join()).not.toContain("View status, usage and addresses");
     await press(button("Show held only"));
     expect(holds("vic", "this project")).toEqual(held);
   });
@@ -373,13 +372,17 @@ describe("WhoHasAccess", () => {
       '[aria-label="What ola holds on this project"] [data-row="group:power"]',
     );
     await press(power);
-    expect(holds("ola", "this project").join()).not.toContain("Start, stop and restart");
+    expect(holds("ola", "this project").join()).not.toContain(
+      "Start, stop, restart and resolve alerts",
+    );
     expect(holds("mia", "paper")).toEqual([]);
 
-    await ask("Start, stop and restart");
+    await ask("Start, stop, restart and resolve alerts");
     await until(() => expect(people()).toEqual(["mia", "ola"]));
-    expect(holds("ola", "this project").join()).toContain("Start, stop and restart");
-    expect(holds("mia", "paper").join()).toContain("Start, stop and restart");
+    expect(holds("ola", "this project").join()).toContain(
+      "Start, stop, restart and resolve alerts",
+    );
+    expect(holds("mia", "paper").join()).toContain("Start, stop, restart and resolve alerts");
   });
 
   it("says who is not listed, and leads to them only whoever may open the node's people", async () => {
@@ -388,12 +391,12 @@ describe("WhoHasAccess", () => {
       [...document.body.querySelectorAll("a")].find(
         (each) => each.textContent === "See node access",
       );
-    await mount(CROWD, { node: ["node.read", "members.read"] });
+    await mount(CROWD, { node: ["node.read"] });
     expect(document.body.textContent).toContain(note);
     expect(link()).toBeUndefined();
     await unmountRoots();
     document.body.innerHTML = "";
-    await mount(CROWD, { node: ["people.read"] });
+    await mount(CROWD, { node: ["members.read"] });
     expect(document.body.textContent).toContain(note);
     expect(link()?.getAttribute("href")).toBe("/node/people");
   });

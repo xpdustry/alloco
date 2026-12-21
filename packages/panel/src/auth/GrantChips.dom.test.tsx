@@ -35,7 +35,7 @@ it("distinguishes tokens with the same scope and grant count by the first permis
       { scope: "org:a", permission },
     ]);
   expect(token("console.read")).toContain("View console and logs and 1 more");
-  expect(token("files.read")).toContain("View files and backups and 1 more");
+  expect(token("files.read")).toContain("View and download files and backups and 1 more");
   expect(token("files.read")).toContain("Orchard");
 });
 
@@ -45,7 +45,7 @@ it("keeps the role and any additional permission on the same scope visible", () 
       { scope: "org:a", roleId: "role" },
       { scope: "org:a", permission: "settings.write" },
     ]),
-  ).toContain("Operator + Edit settings and secrets");
+  ).toContain("Operator + Edit settings");
 });
 
 it("says a token that follows its owner holds what they hold, not that it holds nothing", () => {
@@ -66,29 +66,33 @@ it("keeps to two lines and counts the places beyond them", () => {
     { scope: "org:b", permission: "files.read" },
     { scope: "org:c", permission: "files.read" },
   ]);
-  expect(html).toContain("View files and backups and 2 more");
+  expect(html).toContain("View and download files and backups and 2 more");
   expect(html).toContain("+2 places");
   expect(html).not.toMatch(/\+\d+ more/u);
 });
 
 it("says a place held by its floor alone is seen, and leaves the floor out beside anything else", () => {
-  expect(summary([{ scope: "org:a", permission: "power.read" }])).toContain("Sees this place");
+  expect(summary([{ scope: "org:a", permission: "status.read" }])).toContain("Sees this place");
   const beside = summary([
-    { scope: "org:a", permission: "network.read" },
+    { scope: "org:a", permission: "status.read" },
     { scope: "org:a", permission: "files.read" },
   ]);
-  expect(beside).toContain("View files and backups");
-  expect(beside).not.toContain("View addresses");
+  expect(beside).toContain("View and download files and backups");
+  expect(beside).not.toContain("View status");
   expect(beside).not.toContain("1 more");
   const listed = renderToStaticMarkup(
     <GrantChips
       directory={directory}
-      grants={[{ scope: "org:a", permission: "network.read" }]}
+      grants={[{ scope: "org:a", permission: "status.read" }]}
       all
     />,
   );
   expect(listed).toContain("Sees this place");
-  expect(listed).not.toContain("View addresses");
+  expect(listed).not.toContain("View status");
+  // The node is no place to see: its floor is every place's.
+  const onNode: ReadonlyArray<TokenGrant> = [{ scope: "node", permission: "status.read" }];
+  expect(summary(onNode)).toContain("View status everywhere");
+  expect(summary(onNode)).not.toContain("Sees this place");
 });
 
 it("says a permission on a server as what it does there", () => {
@@ -105,7 +109,7 @@ it("names on a place only what works there, and leaves to a permission what it i
     { scope: "unit:u", permission: "settings.write" },
     { scope: "unit:u", permission: "servers.create" },
   ]);
-  expect(migrated).toContain("Edit settings and secrets");
+  expect(migrated).toContain("Edit settings");
   expect(migrated).not.toContain("Create servers from recipes");
   expect(migrated).not.toContain("more");
   // A grant is a grant: one that does nothing there still shows the place.
