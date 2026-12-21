@@ -227,6 +227,48 @@ describe("server backups", () => {
     }
   });
 
+  it("totals only the archives still stored, by destination, following the filter", async () => {
+    const S3 = {
+      kind: "s3",
+      integrationId: "int_01m83gn9e8ef7bz15dxksj99sv",
+      bucket: "backups",
+      region: "eu-west-1",
+      prefix: "",
+      addressing: "path",
+    } as const;
+    const KiB = 1024;
+    node([
+      { ...backupOf("manual", "done", null), id: "a", sizeBytes: 3 * KiB },
+      { ...backupOf("scheduled", "done", null), id: "b", sizeBytes: 5 * KiB, destination: S3 },
+      // Expired, and still on the disk until the node sweeps it.
+      { ...backupOf("uploaded", "done", "2026-12-07T13:00:00.000Z"), id: "c", sizeBytes: KiB },
+      { ...backupOf("safety", "deleting", null), id: "d", sizeBytes: 2 * KiB },
+      { ...backupOf("manual", "missing", null), id: "e", sizeBytes: 100 * KiB },
+      { ...backupOf("manual", "failed", null), id: "f", sizeBytes: null },
+      { ...backupOf("scheduled", "running", null), id: "g", sizeBytes: null },
+    ]);
+    const page = await mount();
+    const pick = async (label: string) => {
+      await press(document.querySelector("button[aria-label^='Filter backups']"));
+      await until(() => expect(page.item(label)).toBeDefined());
+      await press(page.item(label));
+    };
+    try {
+      await until(() =>
+        expect(page.text()).toContain(
+          "11 KiB stored: 6 KiB on this node, 5 KiB on S3, plus 1 archive of unknown size",
+        ),
+      );
+      await pick("Manual");
+      await until(() => expect(page.text()).toContain("3 KiB on this node"));
+      expect(page.text()).not.toContain("unknown size");
+      await pick("Problems");
+      await until(() => expect(page.text()).toContain("No archives stored"));
+    } finally {
+      await page.unmount();
+    }
+  });
+
   it("offers Back up now only to whoever may also restart the servers writing to the volume", async () => {
     // A backup stops or pauses each writer, then starts it again.
     node([], (check) => check.action !== "power.restart");

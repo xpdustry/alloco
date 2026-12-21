@@ -42,6 +42,7 @@ import { BackupFilter, filterBackups, type BackupSelection } from "./BackupFilte
 import { useBackUpGates } from "./backUpGates.ts";
 import { BackupTable } from "./BackupTable.tsx";
 import { destinationOf } from "./Policies.tsx";
+import { StorageTotal } from "./StorageTotal.tsx";
 
 type Backup = Schemas["Backup"];
 type Volume = Schemas["Volume"];
@@ -465,6 +466,7 @@ function Backups({
       icon="archive"
       title={ids === null ? "Project backups" : "Backups"}
       count={rows.length === 0 ? undefined : countOf(filter.rows.length, rows.length)}
+      description={rows.length === 0 ? undefined : <StorageTotal rows={filter.rows} />}
       actions={
         <>
           {rows.length > 0 ? <BackupFilter filter={filter} onChange={setSelection} /> : null}
