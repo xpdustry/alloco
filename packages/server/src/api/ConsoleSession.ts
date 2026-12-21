@@ -34,7 +34,8 @@ export interface Standing {
 }
 
 export interface Sending extends Standing {
-  readonly write: boolean;
+  /** Files who sent a command, as the console takes it; `null` without `console.write`. */
+  readonly file: Effect.Effect<void> | null;
 }
 
 export interface Session {
@@ -197,8 +198,8 @@ export const serve = Effect.fnUntraced(function* (
 
   const mayWrite = Effect.flatMap(session.sending, (fresh) =>
     Option.match(fresh, {
-      onNone: () => Effect.as(end("revoked"), false),
-      onSome: ({ write, ...next }) => Effect.as(Ref.set(standing, next), write),
+      onNone: () => Effect.as(end("revoked"), null),
+      onSome: ({ file, ...next }) => Effect.as(Ref.set(standing, next), file),
     }),
   );
 
@@ -215,20 +216,21 @@ export const serve = Effect.fnUntraced(function* (
     }
     const frame = decodeCommand(text);
     if (Option.isNone(frame)) return yield* send(refusal("invalid_frame"));
-    if (!(yield* mayWrite)) return yield* send(refusal("forbidden"));
-    if (!(yield* admit)) return yield* send(refusal("forbidden"));
-    const write = broker.write(session.unitId, frame.value.line);
-    const sendWrite = Effect.map(write, (seq): Console.ConsoleServerFrame => ({
-      type: "sent",
-      seq,
-    }));
-    const sent = yield* sendWrite.pipe(
+    if ((yield* mayWrite) === null) return yield* send(refusal("forbidden"));
+    const file = yield* admit;
+    if (file === null) return yield* send(refusal("forbidden"));
+    const sendWrite = (filing: Effect.Effect<void>) =>
+      Effect.map(
+        broker.write(session.unitId, frame.value.line, filing),
+        (seq): Console.ConsoleServerFrame => ({ type: "sent", seq }),
+      );
+    const sent = yield* sendWrite(file).pipe(
       Effect.catchTags({
         ConsoleNotAttached: () =>
           Effect.flatMap(broker.awaitAttached(session.unitId, ATTACH_WAIT_MS), (attached) => {
             if (!attached) return Effect.succeed(refusal("not_attached"));
             return Effect.flatMap(admit, (allowed) =>
-              allowed ? sendWrite : Effect.succeed(refusal("forbidden")),
+              allowed === null ? Effect.succeed(refusal("forbidden")) : sendWrite(allowed),
             );
           }),
       }),

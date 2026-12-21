@@ -17,6 +17,7 @@ export type Verb =
   | "unit.halted"
   | "unit.exited.unknown"
   | "unit.stopped.diskLimit"
+  | "unit.console.sent"
   | "unit.exec"
   | "unit.forward"
   | "unit.redeploy"
@@ -136,7 +137,7 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "person.view.ended",
     "secret.revealed",
   ],
-  commands: ["unit.exec", "unit.forward"],
+  commands: ["unit.console.sent", "unit.exec", "unit.forward"],
   storage: ["system.backup.created", "system.backup.deleted", "volume.export", "volume.import"],
   system: [
     "system.update.started",

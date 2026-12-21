@@ -11,7 +11,7 @@ import { useReadsMounts, volumeUsageQuery } from "../api/storage.ts";
 import { ConsolePreview } from "../console/ConsoleTab.tsx";
 import { useConsolePin } from "../console/LogView.tsx";
 import { RecentActivity } from "../history/Feed.tsx";
-import { summarize } from "../history/timeline.ts";
+import { digest } from "../history/timeline.ts";
 import { GroupLink } from "../navigation/GroupLink.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
@@ -789,7 +789,7 @@ function Activity({
       <Loaded query={history} className="m-4">
         {(data) => (
           <RecentActivity
-            entries={summarize(data.pages.flatMap((page) => page.entries)).slice(0, limit)}
+            entries={digest(data.pages.flatMap((page) => page.entries)).slice(0, limit)}
             unit={unit}
             org={org}
           />

@@ -5,6 +5,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import type { SqlClient, SqlError } from "effect/sql";
 
 import { EventBus } from "#events/EventBus.ts";
@@ -59,6 +60,16 @@ export interface Seen<A> {
   readonly value: A;
 }
 
+/** Decides on an action in the snapshot being read, answering a proof for `record` when allowed. */
+type Prove = <A extends Access.Action>(
+  action: A,
+  targets: ActionTargets[A],
+) => Effect.Effect<
+  Option.Option<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>>,
+  SqlError.SqlError,
+  SqlClient.SqlClient
+>;
+
 interface Watched<A> extends Seen<A> {
   /** When the credential the body was read with ends by the clock; `null` for never. */
   readonly expiresAt: number | null;
@@ -105,7 +116,7 @@ interface Shape {
     targets: ActionTargets[A],
     options?: RunOptions,
   ) => Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, RunFailure>;
-  /** Commits database state for an external change already authorized via `authorize`. */
+  /** Commits database state for an external change already authorized via `authorize` or `watch`. */
   readonly record: <A extends Access.Action, R, E>(
     proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
     body: Body<A, R, E>,
@@ -143,10 +154,13 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     body: (viewer: Policy.Viewer) => Effect.Effect<A, E, SqlClient.SqlClient>,
   ) => Effect.Effect<Seen<A>, ReadFailure<E>>;
-  /** Reads a stream's standing in one snapshot, and says when its credential ends. */
+  /**
+   * Reads a stream's standing in one snapshot, and says when its credential ends. A stream that
+   * acts too often to take the write lock each time gets its proof from `prove`.
+   */
   readonly watch: <A, E>(
     principal: PrincipalLoader.Principal,
-    body: (viewer: Policy.Viewer) => Effect.Effect<A, E, SqlClient.SqlClient>,
+    body: (viewer: Policy.Viewer, prove: Prove) => Effect.Effect<A, E, SqlClient.SqlClient>,
   ) => Effect.Effect<Watched<A>, ReadFailure<E>>;
 }
 
@@ -196,6 +210,16 @@ const decided = Effect.fn("Authorizer.decided")(function* (
     "You are viewing as someone else, which is read-only. Exit the view to make changes.",
   );
 });
+
+/** Allows what `decided` does: nobody acts while viewing as someone else. */
+const proverOf =
+  (loaded: PrincipalLoader.Loaded, now: number): Prove =>
+  (action, targets) =>
+    Effect.map(Policy.decisionOf(loaded, now)({ action, targets }), ({ status }) =>
+      status === "allow" && loaded.viewing === null
+        ? Option.some(mint(loaded.actor, action, targets))
+        : Option.none(),
+    );
 
 const make = Effect.gen(function* () {
   const commits = yield* CommitCoordinator;
@@ -252,7 +276,10 @@ const make = Effect.gen(function* () {
   const watch: Shape["watch"] = (principal, body) =>
     readAs(principal, (loaded, now) =>
       Effect.flatMap(Policy.viewerOf(loaded, now), (viewer) =>
-        Effect.map(body(viewer), (value) => ({ value, expiresAt: loaded.expiresAt })),
+        Effect.map(body(viewer, proverOf(loaded, now)), (value) => ({
+          value,
+          expiresAt: loaded.expiresAt,
+        })),
       ),
     ).pipe(Effect.map(({ cursor, value: seen }) => ({ cursor, ...seen })));
 

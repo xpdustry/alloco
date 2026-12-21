@@ -113,8 +113,8 @@ const pausedReads = Effect.gen(function* () {
             Effect.andThen(hold(viewer.actor.personId), body(viewer)),
           ),
         watch: (principal, body) =>
-          real.watch(principal, (viewer) =>
-            Effect.andThen(hold(viewer.actor.personId), body(viewer)),
+          real.watch(principal, (viewer, prove) =>
+            Effect.andThen(hold(viewer.actor.personId), body(viewer, prove)),
           ),
       }),
     ),

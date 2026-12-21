@@ -7,6 +7,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { Authorizer } from "#access/Authorizer.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type * as Ring from "#console/Ring.ts";
+import { ConsoleSends } from "#lifecycle/ConsoleSends.ts";
 import { UnitExec } from "#lifecycle/UnitExec.ts";
 
 import { asCaller, call } from "./Callers.ts";
@@ -42,19 +43,19 @@ export const layer = HttpApiBuilder.group(
     const broker = yield* ConsoleBroker;
     const gate = yield* EngineGate.make;
     const exec = yield* UnitExec;
-
-    // Write to stdin only after authorization commits because stdin cannot be rolled back.
-    const sendAfter = (unitId: string, command: string) => () =>
-      Effect.map(broker.write(unitId, command), (seq): Console.ConsoleCommandSent => ({ seq }));
+    const sends = yield* ConsoleSends;
 
     return handlers
       .handle("sendConsoleCommand", ({ params, payload }) =>
         call((principal) =>
+          // Write to stdin only after authorization commits because stdin cannot be rolled back.
           Effect.flatMap(
-            authorizer.run(principal, "console.write", { unit: params.unitId }, () =>
-              Effect.succeed({ result: undefined }),
-            ),
-            sendAfter(params.unitId, payload.command),
+            authorizer.authorize(principal, "console.write", { unit: params.unitId }),
+            (proof) =>
+              Effect.map(
+                broker.write(params.unitId, payload.command, sends.file(proof)),
+                (seq): Console.ConsoleCommandSent => ({ seq }),
+              ),
           ),
         ).pipe(concealed(params.unitId)),
       )

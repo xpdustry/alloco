@@ -233,7 +233,12 @@ describe("Unit-scoped local sentences", () => {
 describe("Groups of the same entry", () => {
   it("say how many in every sentence, on a server's own page too", () => {
     const grouped = KNOWN_VERBS.filter((verb) => pluralOf(verb) !== null);
-    expect(grouped).toEqual([
+    // The node files console commands by the stretch: a count of entries would read as commands.
+    expect(grouped.filter((verb) => pluralOf(verb)?.stretch !== undefined)).toEqual([
+      "unit.console.sent",
+    ]);
+    const counted = grouped.filter((verb) => pluralOf(verb)?.stretch === undefined);
+    expect(counted).toEqual([
       "unit.start",
       "unit.start.now",
       "unit.stop",
@@ -241,7 +246,7 @@ describe("Groups of the same entry", () => {
       "unit.forward",
       "secret.revealed",
     ]);
-    for (const verb of grouped) {
+    for (const verb of counted) {
       const wording = pluralOf(verb)?.wording("7+", { port: 25565, key: "TOKEN" });
       if (wording === undefined) throw new Error(verb);
       expect(`${wording.before} ${wording.after}`).toContain("7+");

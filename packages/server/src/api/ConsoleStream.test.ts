@@ -1,4 +1,4 @@
-import { Access, type Catalog, type Console } from "@alloco/contract";
+import { Access, type Catalog, type Console, History } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Clock from "effect/Clock";
@@ -11,10 +11,12 @@ import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
+import { ADMIN } from "#access/TestAccess.ts";
 import * as TestCatalog from "#catalog/TestCatalog.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import type { Signal } from "#events/EventBus.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { Failpoints } from "#store/Failpoints.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
@@ -119,6 +121,19 @@ const expectStdin = (scene: { readonly container: TestLifecycle.Container }, exp
 
 const withConsole = testWith(attached);
 
+/** Who sent the unit commands, newest first, once whatever is being filed is. */
+const senders = Effect.fn("ConsoleTest.senders")(function* (
+  scene: Effect.Success<ReturnType<typeof attached>>,
+) {
+  yield* Effect.yieldNow.pipe(Effect.repeat({ times: 100 }));
+  const page = yield* scene.send
+    .get(`/v1/history?scope=unit:${scene.unit.id}&search=unit.console.sent`, scene.cookie)
+    .pipe(bodyAs(History.HistoryPage));
+  // Never the text nor its length: a command may hold a secret.
+  for (const entry of page.entries) assert.deepStrictEqual(entry.detail, {});
+  return Arr.map(page.entries, (entry) => entry.actorName?.name);
+});
+
 layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
   describe("websocket", () => {
     it.effect("replays after a cursor or the recent tail, then streams live lines", () =>
@@ -172,6 +187,70 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         yield* client.say("not json");
         yield* expectNext(client, { type: "error", code: "invalid_frame" });
         yield* expectStdin(scene, "say hello\n");
+      }),
+    );
+
+    it.effect(
+      "files who sent commands, once per person or token every few minutes",
+      withConsole(function* (scene, world) {
+        const path = `/v1/units/${scene.unit.id}/console`;
+        const minted = yield* scene
+          .send("/v1/me/tokens", {
+            method: "POST",
+            cookie: scene.cookie,
+            json: {
+              expiresAt: null,
+              name: "agent",
+              grants: [{ scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID }],
+            },
+          })
+          .pipe(bodyAs(Created));
+        const client = yield* open(scene, path, { cookie: scene.cookie });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        const say = (line: string) =>
+          Effect.andThen(client.say({ type: "command", line }), take(client, 2));
+        const post = (who: { readonly cookie: string } | { readonly bearer: string }) =>
+          answers(
+            scene.send(`${path}/commands`, { method: "POST", ...who, json: { command: "list" } }),
+            200,
+          );
+
+        yield* say("login hunter2");
+        yield* say("list");
+        yield* post({ cookie: scene.cookie });
+        yield* take(client, 1);
+        assert.deepStrictEqual(yield* senders(scene), [ADMIN.username]);
+        yield* post({ bearer: minted.secret });
+        yield* take(client, 1);
+        assert.deepStrictEqual(yield* senders(scene), ["agent", ADMIN.username]);
+
+        yield* TestClock.adjust("5 minutes");
+        yield* say("list");
+        assert.deepStrictEqual(yield* senders(scene), [ADMIN.username, "agent", ADMIN.username]);
+
+        yield* client.say({ type: "command", line: "two\nlines" });
+        yield* expectNext(client, { type: "error", code: "invalid_frame" });
+        assert.lengthOf(yield* senders(scene), 3);
+      }),
+    );
+
+    it.effect(
+      "sends a command the store cannot file, and files the next",
+      withConsole(function* (scene) {
+        const failpoints = yield* Failpoints;
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: scene.cookie,
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* failpoints.arm("sqliteFull", 100);
+        yield* client.say({ type: "command", line: "stop" });
+        yield* take(client, 2);
+        yield* expectStdin(scene, "stop\n");
+        assert.isEmpty(yield* senders(scene));
+        yield* failpoints.disarm("sqliteFull");
+        yield* client.say({ type: "command", line: "list" });
+        yield* take(client, 2);
+        assert.deepStrictEqual(yield* senders(scene), [ADMIN.username]);
       }),
     );
 
@@ -368,7 +447,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     ) {
       const signals = yield* Queue.unbounded<Signal, never>();
       yield* Queue.offerAll(signals, options.pending ?? []);
-      const first = options.standing ?? { write: true, expiresAt: null };
+      const first = options.standing ?? { file: Effect.void, expiresAt: null };
       const standing = yield* Ref.make(Option.some(first));
       const reads = yield* Ref.make(0);
       const restand = Effect.gen(function* () {
@@ -405,7 +484,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
         const session = yield* direct(scene, {
           afterFirstRead: (standing, signals) =>
             Effect.andThen(
-              Ref.set(standing, Option.some({ write: false, expiresAt: null })),
+              Ref.set(standing, Option.some({ file: null, expiresAt: null })),
               Queue.offer(signals, rightsChanged(world, scene.unit.createdAt)),
             ),
         });
@@ -444,7 +523,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           yield* expectClosed(overflowed.client, 1013, "overflow");
           const kept = yield* direct(scene, {
             pending: [rights],
-            standing: { write: false, expiresAt: null },
+            standing: { file: null, expiresAt: null },
           });
           yield* expectNext(kept.client, { type: "line", text: "secret" });
         }),
@@ -473,7 +552,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           const session = yield* direct(scene, {
             after: 0,
             capacity: 1,
-            standing: { write: true, expiresAt: now + 50_000 },
+            standing: { file: Effect.void, expiresAt: now + 50_000 },
           });
           yield* expectNext(session.client, { type: "line", seq: 1 });
           yield* TestClock.adjust("60 seconds");
