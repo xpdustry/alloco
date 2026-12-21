@@ -67,13 +67,13 @@ interface Shape {
   readonly subscribers: (unitId: string) => Effect.Effect<number>;
   /**
    * Appends a trailing newline if absent, records the stdin echo, writes to the container, and
-   * returns its `seq`. `onEcho` runs with the echo, whatever then becomes of the write or its
-   * caller: no line shows in the console without it. It must not wait.
+   * returns its `seq`. `onSend` runs just before the write, whatever then becomes of it, and not
+   * for a caller gone before that: their line never reaches the server. It must not wait.
    */
   readonly write: (
     unitId: string,
     line: string,
-    onEcho?: Effect.Effect<void>,
+    onSend?: Effect.Effect<void>,
   ) => Effect.Effect<number, ConsoleNotAttached | ConsoleWriteFailed>;
   /** Resolves with the first stdout/stderr line containing `text`, scanning ring history after `afterSeq` before watching live output. */
   readonly waitForLine: (
@@ -413,7 +413,7 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
     Effect.sync(() => units.get(unitId)?.subscribers ?? 0);
 
   // Reads `state.run` without taking `state.lock` so a blocked stdin write cannot stall attach or detach.
-  const write: Shape["write"] = (unitId, line, onEcho = Effect.void) =>
+  const write: Shape["write"] = (unitId, line, onSend = Effect.void) =>
     Effect.suspend(() => {
       const state = units.get(unitId);
       if (state === undefined) return Effect.fail(ConsoleNotAttached.make({ unitId }));
@@ -422,10 +422,8 @@ const make = Effect.fn("ConsoleBroker.make")(function* (options: Options) {
           const run = state.run;
           if (run === undefined || run.ended) return yield* ConsoleNotAttached.make({ unitId });
           const text = Str.endsWith("\n")(line) ? line.slice(0, -1) : line;
-          const [echo] = yield* record(unitId, state, run, [{ stream: "stdin", text }]).pipe(
-            Effect.tap(() => onEcho),
-            Effect.uninterruptible,
-          );
+          const [echo] = yield* record(unitId, state, run, [{ stream: "stdin", text }]);
+          yield* onSend;
           yield* run.session.write(encoder.encode(`${text}\n`)).pipe(
             Effect.mapError((error) => ConsoleWriteFailed.make({ unitId, detail: error.message })),
             Effect.timeoutOrElse({

@@ -28,7 +28,10 @@ export const useActivityPeople = (scope: string): ReadonlyArray<Option> | undefi
   if (!listing) return undefined;
   const held = [
     ...(members?.memberships ?? []),
-    ...(nodeMembers?.memberships ?? []).filter((each) => each.scope === "node"),
+    // Read once and kept by the cache, but no longer theirs to see.
+    ...(nodeListing ? (nodeMembers?.memberships ?? []) : []).filter(
+      (each) => each.scope === "node",
+    ),
   ].map((each) => each.person);
   const names = new Map(
     (node ? (accounts?.people ?? []) : held).map(({ id, username }) => [id, username]),
