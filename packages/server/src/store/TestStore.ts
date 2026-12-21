@@ -47,6 +47,17 @@ export const keyFile = (directory: string) => `${directory}/master.key`;
 
 const PRIVATE_FILE = FileMode.of({ owner: { r: true, w: true } });
 
+/** Runs the migrations up to `id` that the database file in `directory` has not run yet. */
+export const migrateThrough = (directory: string, id: number) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const sql = yield* SqliteClient.make({ filename: databaseFile(directory) });
+      yield* SqliteMigrator.run({ loader: migrationsThrough(id) }).pipe(
+        Effect.provideService(SqlClient.SqlClient, sql),
+      );
+    }),
+  ).pipe(Effect.orDie);
+
 /** What `builtThrough` left, by `id`: each is built once per worker, in one run of the migrator. */
 const built = new Map<number, Uint8Array>();
 
@@ -63,14 +74,7 @@ export const builtThrough = Effect.fn("TestStore.builtThrough")(function* (
   });
   yield* fs.chmod(databaseFile(directory), PRIVATE_FILE);
   if (before !== undefined) return;
-  yield* Effect.scoped(
-    Effect.gen(function* () {
-      const sql = yield* SqliteClient.make({ filename: databaseFile(directory) });
-      yield* SqliteMigrator.run({ loader: migrationsThrough(id) }).pipe(
-        Effect.provideService(SqlClient.SqlClient, sql),
-      );
-    }),
-  ).pipe(Effect.orDie);
+  yield* migrateThrough(directory, id);
   // Closing its last connection moved the WAL into the file, which is whole on its own.
   const bytes = yield* fs.readFile(databaseFile(directory));
   built.set(id, bytes);

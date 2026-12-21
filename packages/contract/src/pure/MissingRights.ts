@@ -40,6 +40,15 @@ export const describe = (right: MissingRight): string => {
   }
 };
 
+/**
+ * One right as a terminal prints it, with the permission's ID: `“Start, stop and restart”
+ * (power.control) on server unt_k7m4t9`. The ID is what `--grant` and `--add` take.
+ */
+export const spell = (right: MissingRight): string =>
+  right.kind === "permission"
+    ? `“${labelOn(right.permission, right.scope)}” (${right.permission}) on ${placeOf(right.scope)}`
+    : describe(right);
+
 /** Every right as one sentence: `Missing A, B and C.`; empty for none. */
 export const sentence = (rights: ReadonlyArray<MissingRight>): string => {
   const named = rights.map(describe);

@@ -58,7 +58,7 @@ const detailLines = (
   const retryAfter = problem["retryAfterSeconds"];
   if (Predicate.isNumber(retryAfter)) lines.push(`  retry after: ${retryAfter}s`);
   const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
-  for (const right of missing) lines.push(`  missing: ${MissingRights.describe(right)}`);
+  for (const right of missing) lines.push(`  missing: ${MissingRights.spell(right)}`);
   if (link !== undefined && link !== "") {
     lines.push("  the token's owner can add it at:", link);
   }

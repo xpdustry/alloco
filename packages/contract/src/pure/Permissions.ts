@@ -51,6 +51,15 @@ const CATALOG = [
     label: "Send console commands",
     includes: ["console.read"],
   },
+  // A command in the container reads every file and secret the server holds and changes them as
+  // it likes, so whoever holds this holds those three anyway: they come with it.
+  {
+    id: "console.exec",
+    group: "console",
+    label: "Run commands in the container",
+    includes: ["console.send", "files.write", "settings.write"],
+    warns: "Runs anything as the server, and reads its secrets.",
+  },
   { id: "power.read", group: "power", label: "View status and usage", floor: true },
   { id: "power.control", group: "power", label: "Start, stop and restart" },
   { id: "power.update", group: "power", label: "Redeploy and update" },

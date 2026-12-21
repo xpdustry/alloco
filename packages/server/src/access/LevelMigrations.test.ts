@@ -1,7 +1,8 @@
 /**
  * Migrations 28 and 29 against the levels they replace: each token level grant and each role turns
  * into the permissions its levels came to. The levels are gone from everything else: what they
- * were lives here, frozen, as the oracle both are checked against.
+ * were lives here, frozen, as the oracle both are checked against. Each runs through 29 alone:
+ * `console.exec` was no level, and migration 30 is checked against these permissions on its own.
  */
 import * as NodeSqlite from "node:sqlite";
 
@@ -13,7 +14,13 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as TestStore from "#store/TestStore.ts";
 
-type Permission = Permissions.PermissionId;
+/** What a level could come to: every permission but the one migration 30 made of three. */
+type Permission = Exclude<Permissions.PermissionId, "console.exec">;
+
+const LEVELLED: ReadonlyArray<Permission> = Arr.filter(
+  Permissions.PERMISSION_IDS,
+  (id): id is Permission => id !== "console.exec",
+);
 
 const CATEGORIES = ["console", "power", "data", "config", "network", "access", "node"] as const;
 type Category = (typeof CATEGORIES)[number];
@@ -91,7 +98,7 @@ const WAS: { readonly [P in Permission]: readonly [Category, Exclude<Level, "non
 /** What a role with `levels` held, as the loader turned it: never a floor permission. */
 const permissionsOf = (levels: Levels): ReadonlySet<Permission> =>
   new Set(
-    Arr.filter(Permissions.PERMISSION_IDS, (id) => {
+    Arr.filter(LEVELLED, (id) => {
       const [category, level] = WAS[id];
       return (
         !Permissions.permissionOf(id).floor &&
@@ -313,7 +320,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
       withFile(file, seedLapsed);
       yield* TestClock.setTime(MIGRATED_AT);
 
-      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+      yield* TestStore.migrateThrough(directory, 29);
 
       const made = rowsOf(
         file,
@@ -394,7 +401,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
         for (const each of granted) grant.run(each.token, each.scope, each.category, each.level);
       });
 
-      yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+      yield* TestStore.migrateThrough(directory, 29);
 
       /**
        * The oracle: every permission whose level was this category at this level or below, but a
@@ -402,7 +409,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
        * is left, the floor it was, so the token still sees the place.
        */
       const cameTo = ({ category, level, scope }: (typeof granted)[number]) => {
-        const cell = Permissions.PERMISSION_IDS.filter((permission) => {
+        const cell = LEVELLED.filter((permission) => {
           const [was, at] = WAS[permission];
           return was === category && rank(at) <= rank(level);
         });
@@ -504,7 +511,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
                 '${id("per", 1)}', 5, ${LATER}, 6, '${id("per", 2)}')`);
         });
 
-        yield* TestStore.boot(TestStore.layer(directory))(Effect.void);
+        yield* TestStore.migrateThrough(directory, 29);
 
         // Each role's permissions in the order they are stored, read through SQLite's own JSON.
         const stored = new Map<string, Array<string>>();
@@ -537,13 +544,15 @@ layer(TestStore.platform, { buildPerTest: true })("access/LevelMigrations", (it)
           "Access full in an organisation, without what reached the node",
         );
         for (const role of BuiltInRoles.ALL_ROLES) {
-          assert.deepStrictEqual(storedOf(role.id), role.permissions, role.name);
+          // What it holds but what migration 30 adds.
+          const levelled = Arr.filter(role.permissions, (id) => id !== "console.exec");
+          assert.deepStrictEqual(storedOf(role.id), levelled, role.name);
           // Each built-in role's list is what its levels came to, inside an organisation for the
           // organisation's own.
           const held = permissionsOf(BUILT_IN_LEVELS[role.id] ?? NO_LEVELS);
           const inTenant = Arr.some(BuiltInRoles.TENANT_ROLES, (each) => each.id === role.id);
           assert.deepStrictEqual(
-            role.permissions,
+            levelled,
             Permissions.sorted(inTenant ? Permissions.closedInTenant(held) : held),
             role.name,
           );

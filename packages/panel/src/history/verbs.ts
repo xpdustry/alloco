@@ -153,6 +153,36 @@ const token = (d: Detail) => {
   return id === null ? "an API token" : `API token …${id.slice(-6)}`;
 };
 
+/**
+ * Filed once, as the node took up the one permission: who held it only through several grants
+ * together. Holding it matters beyond running commands, as nobody hands out more than they hold.
+ */
+const execLost = (d: Detail): Reading => {
+  const label = `“${Permissions.permissionOf("console.exec").label}”`;
+  const people = Number(text(d["count"]) ?? "0");
+  const tokens = Number(text(d["tokenCount"]) ?? "0");
+  const who = [
+    ...(people === 0 ? [] : [people === 1 ? "1 person" : `${people} people`]),
+    ...(tokens === 0 ? [] : [tokens === 1 ? "1 API token" : `${tokens} API tokens`]),
+  ];
+  const holds = people + tokens === 1 ? "holds" : "hold";
+  const peopleSaid = text(d["people"]);
+  const tokensSaid = text(d["tokens"]);
+  return access(
+    who.length === 0
+      ? "Made running commands in a container one permission"
+      : `Made running commands in a container one permission: ${who.join(" and ")} no longer ${holds} it`,
+    [
+      "Where listed, they can no longer run commands or give a role that holds it.",
+      ...(peopleSaid === null ? [] : [`Give these people a role that holds ${label}:`, peopleSaid]),
+      // Only a token's owner may change its grants.
+      ...(tokensSaid === null
+        ? []
+        : [`Their owners can add ${label} to these API tokens:`, tokensSaid]),
+    ].join("\n"),
+  );
+};
+
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => said("Created", "", "create", "plain"),
   "unit.start": () => ({
@@ -366,6 +396,7 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   "access.token.updated": (d) =>
     access(d["grantsChanged"] === true ? `Changed grants for ${token(d)}` : `Renamed ${token(d)}`),
   "access.token.revoked": (d) => access(`Revoked ${token(d)}`),
+  "access.exec.lost": execLost,
   "person.created": () => said("Created an account", "", "person", "plain"),
   "person.updated": () => said("Updated an account", "", "person", "plain"),
   "person.passwordReset": () => said("Reset an account password", "", "person", "plain"),
@@ -504,6 +535,7 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "access.token.created": null,
   "access.token.updated": null,
   "access.token.revoked": null,
+  "access.exec.lost": null,
   "person.created": null,
   "person.updated": null,
   "person.passwordReset": null,

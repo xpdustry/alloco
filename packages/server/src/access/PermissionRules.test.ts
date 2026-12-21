@@ -116,7 +116,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "build.cancel": ["project = servers.custom"],
   "console.read": ["target = console.read"],
   "console.write": ["target = console.send"],
-  "console.exec": ["target = console.send", "target = files.write", "target = settings.write"],
+  "console.exec": ["target = console.exec"],
   "power.read": ["target = power.read"],
   "power.start": ["target = power.control"],
   "power.stop": ["target = power.control"],

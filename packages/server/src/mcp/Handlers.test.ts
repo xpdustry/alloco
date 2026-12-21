@@ -1,4 +1,5 @@
 import { Access, Api } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import type { AiError, Tool } from "effect/ai";
 import * as Arr from "effect/Array";
@@ -602,6 +603,25 @@ describe("mcp/Handlers", () => {
       }),
     );
 
+    it.effect(
+      "says an ask too large for one link is to be split, not that the owner lacks it",
+      () =>
+        Effect.gen(function* () {
+          const many = Arr.makeBy(TokenExtension.MAX_ADDITIONS + 1, (index) => ({
+            kind: "permission",
+            permission: "power.control",
+            scope: `unit:unt_${String(index).padStart(26, "0")}`,
+          }));
+          const refused = yield* over({
+            [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden(many)],
+          }).refused("alloco_unit_power", { unitId: UNIT, action: "restart" });
+          assert.isUndefined(refused.extendUrl);
+          assert.include(refused.hint, "more than one approval link carries");
+          assert.include(refused.hint, "Ask for fewer places or permissions in one call");
+          assert.notInclude(refused.hint, "owner needs these permissions first");
+        }),
+    );
+
     it.effect("says no link can help when there is none to hand on", () =>
       Effect.gen(function* () {
         const ownerLacks = yield* over({ "POST /v1/orgs": [403, forbidden([NODE_ORGS])] }).refused(
@@ -615,6 +635,17 @@ describe("mcp/Handlers", () => {
           "Missing “Create organisations, set budgets and ports” on the node.",
         );
         assert.include(ownerLacks.hint, "owner needs these permissions first");
+        assert.include(
+          ownerLacks.hint,
+          "Ask someone who holds “Give and change access to the node” on the node to give them",
+        );
+        const inside = yield* over({
+          [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden([POWER_CONTROL])],
+        }).refused("alloco_unit_power", { unitId: UNIT, action: "restart" });
+        assert.include(
+          inside.hint,
+          "Ask someone who holds “Invite, change and remove members” there to give them",
+        );
         const personOnly = yield* over({
           [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],
         }).refused("alloco_project_create", { orgId: ORG, name: "survival" });

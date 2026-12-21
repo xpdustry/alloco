@@ -127,6 +127,48 @@ describe("Role changes", () => {
   });
 });
 
+describe("Running commands made one permission", () => {
+  it("names who no longer holds it, where, what that stops, and how to give it back", () => {
+    const lost = readVerb("access.exec.lost", {
+      count: "2",
+      people: "ada: acme › games › paper\nfay: vetted",
+      tokenCount: "1",
+      tokens: "API token …000001 of ada: acme › web",
+      lost: "per_1@unit:unt_1 per_2@org:org_2 tok_1@project:prj_2",
+    });
+    expect(lost.before).toBe(
+      "Made running commands in a container one permission: 2 people and 1 API token no longer hold it",
+    );
+    expect(lost.note?.split("\n")).toEqual([
+      "Where listed, they can no longer run commands or give a role that holds it.",
+      "Give these people a role that holds “Run commands in the container”:",
+      "ada: acme › games › paper",
+      "fay: vetted",
+      "Their owners can add “Run commands in the container” to these API tokens:",
+      "API token …000001 of ada: acme › web",
+    ]);
+  });
+
+  it("speaks of one, and of people or tokens alone", () => {
+    const person = readVerb("access.exec.lost", {
+      count: "1",
+      people: "ada: acme",
+      tokenCount: "0",
+      tokens: "",
+    });
+    expect(person.before).toContain(": 1 person no longer holds it");
+    expect(person.note).not.toContain("API tokens:");
+    const token = readVerb("access.exec.lost", {
+      count: "0",
+      people: "",
+      tokenCount: "1",
+      tokens: "API token …000001 of ada: acme",
+    });
+    expect(token.before).toContain(": 1 API token no longer holds it");
+    expect(token.note).not.toContain("these people");
+  });
+});
+
 describe("Server shares", () => {
   const share = { server: "paper", receivingOrganisationId: "org_receiver" };
 

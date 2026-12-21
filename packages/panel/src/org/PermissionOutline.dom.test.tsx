@@ -72,7 +72,7 @@ describe("PermissionOutline", () => {
     await act(async () => outline.row("Console")?.querySelector("button")?.click());
     expect(outline.last()).toEqual(["console.read", "console.send"]);
     await outline.filter("");
-    expect(outline.row("Console")?.getAttribute("aria-label")).toBe("Console, 2 of 2");
+    expect(outline.row("Console")?.getAttribute("aria-label")).toBe("Console, 2 of 3");
   });
 
   it("acts on the row that holds focus, after a click on its group's box", async () => {
@@ -99,8 +99,8 @@ describe("PermissionOutline", () => {
     const box = () => outline.row("Console")?.querySelector("button");
     await act(async () => box()?.click());
     expect(outline.last()).toEqual(["console.read"]);
-    // Still only some of the group, and saying so: the locked row was not given.
-    expect(outline.row("Console")?.getAttribute("aria-label")).toBe("Console, 1 of 2");
+    // Still only some of the group, and saying so: the locked row, and what brings it, were not given.
+    expect(outline.row("Console")?.getAttribute("aria-label")).toBe("Console, 1 of 3");
     expect(outline.row("Console")?.getAttribute("aria-checked")).toBe("mixed");
     await act(async () => box()?.click());
     expect(outline.last()).toEqual([]);
@@ -163,5 +163,44 @@ describe("PermissionOutline", () => {
     expect(outline.last()).toEqual(["network.read"]);
     await act(async () => outline.row("View addresses")?.click());
     expect(outline.last()).toEqual([]);
+  });
+
+  it("ticks with running commands the three it brings, and unticks it with any of them", async () => {
+    const outline = await mount();
+    await act(async () =>
+      outline.host.querySelector<HTMLButtonElement>('[aria-label="Unfold all"]')?.click(),
+    );
+    const exec = () => outline.row("Run commands in the container");
+    expect(exec()?.textContent).toContain("Runs anything as the server, and reads its secrets.");
+    await act(async () => exec()?.click());
+    expect(outline.last()).toEqual([
+      "console.exec",
+      "console.read",
+      "console.send",
+      "files.read",
+      "files.write",
+      "settings.read",
+      "settings.write",
+    ]);
+    await act(async () => outline.row("Edit settings and secrets")?.click());
+    expect(outline.last()).toEqual([
+      "console.read",
+      "console.send",
+      "files.read",
+      "files.write",
+      "settings.read",
+    ]);
+    expect(exec()?.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("locks running commands where what it brings cannot be given, and says why", async () => {
+    const outline = await mount(["console.send"], (id) =>
+      id === "settings.write" ? "Above your access." : null,
+    );
+    const exec = () => outline.row("Run commands in the container");
+    expect(exec()?.getAttribute("aria-disabled")).toBe("true");
+    expect(exec()?.textContent).toContain("Above your access.");
+    await act(async () => exec()?.click());
+    expect(outline.sent).toEqual([]);
   });
 });

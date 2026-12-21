@@ -26425,6 +26425,7 @@
         "enum": [
           "console.read",
           "console.send",
+          "console.exec",
           "power.read",
           "power.control",
           "power.update",

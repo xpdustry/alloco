@@ -458,7 +458,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "alerts.resolveAlert": ALERT_CHANGE,
   "console.sendConsoleCommand": { ...WRITER, request: body({ command: "list" }) },
   "console.readConsoleOutput": {},
-  // A command reads the unit's secrets: Operator, without settings.write, is refused.
+  // A command reads the unit's secrets: Operator, without console.exec, is refused.
   "console.execInUnit": { ...REVEAL, request: body({ cmd: ["true"] }) },
   "gateway.listIntegrations": SEEN,
   "gateway.createIntegration": {
