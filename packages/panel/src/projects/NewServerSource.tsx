@@ -149,7 +149,7 @@ function NoRecipes({ org, admin }: { readonly org: string; readonly admin: boole
       title="No recipes to run here yet"
       action={
         admin ? (
-          <Link to={paths.org(org, "budget")} className="text-sm underline">
+          <Link to={paths.org(org, "settings")} className="text-sm underline">
             Choose this organisation's recipes
           </Link>
         ) : undefined

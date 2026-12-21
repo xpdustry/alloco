@@ -1,6 +1,6 @@
 import { ALLOWED, type Capability, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { ORG_TABS, type OrgTab } from "../navigation/router.ts";
+import type { OrgTab } from "../navigation/router.ts";
 
 export const ORG_TAB_LABELS: Readonly<Record<OrgTab, string>> = {
   members: "Members",
@@ -34,6 +34,3 @@ export const useOrgTabGates = (org: string): Readonly<Record<OrgTab, Capability>
     settings: ALLOWED,
   };
 };
-
-export const visibleTabs = (gates: Readonly<Record<OrgTab, Capability>>) =>
-  ORG_TABS.filter((tab) => shown(gates[tab]));

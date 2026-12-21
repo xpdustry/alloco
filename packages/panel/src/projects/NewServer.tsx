@@ -13,6 +13,7 @@ import {
   orgQuery,
   orgRecipesQuery,
   useOrgUsageIfReadable,
+  useProject,
   unitQuery,
   useCreateUnit,
 } from "../api/catalog.ts";
@@ -38,12 +39,13 @@ import { denialOf } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { ROUND } from "../ui/ScreenHeader.tsx";
+import { FactLine, ROUND } from "../ui/ScreenHeader.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { presetOf } from "./AppPresets.ts";
 import { buildLabel, sourceName } from "./buildView.ts";
 import { GitStep } from "./GitStep.tsx";
+import { lookOf } from "./look.ts";
 import { MobileStepBar } from "./MobileStepBar.tsx";
 import { useBuildForm } from "./NewBuildDialog.tsx";
 import { BasicsStep, type Change } from "./NewServerBasics.tsx";
@@ -656,6 +658,20 @@ function Creating({
   );
 }
 
+/** The phone's header wears the project the server goes to, and names it before the step. */
+const usePhoneHeader = (org: string, project: string, step?: ReactNode) => {
+  const loaded = useProject(org, project).data?.project;
+  return {
+    artwork: loaded === undefined ? null : { id: loaded.id, look: lookOf(loaded) },
+    meta: (
+      <FactLine>
+        {loaded === undefined ? null : <span className="truncate">{loaded.name}</span>}
+        {step}
+      </FactLine>
+    ),
+  };
+};
+
 function LoadingSource({
   wizard,
   org,
@@ -666,8 +682,10 @@ function LoadingSource({
   readonly project: string;
 }) {
   const read = wizard.catalog.recipesRead;
+  const phone = usePhoneHeader(org, project);
   return (
     <Page
+      phone={phone}
       title="New server"
       eyebrow={<ProjectCrumb org={org} project={project} />}
       up={metaOf({ page: "new-server", org, project }).parent}
@@ -771,7 +789,7 @@ function StepCount({
 }) {
   return (
     <>
-      <span className="text-xs tabular-nums desk:text-muted-foreground">
+      <span className="shrink-0 text-xs tabular-nums desk:text-muted-foreground">
         Step {current + 1} of {steps.length}
       </span>
       {source ? <span className="truncate text-muted-foreground">{source}</span> : null}
@@ -823,12 +841,13 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
   const current = steps[step] ?? STEPS[0];
   const navigation = navigationOf(wizard, editor.create.data?.buildId);
   const heading = useStepHeading(wizard.git ? "git" : current.id);
+  const source = wizard.git ? "Git repository" : sourceOf(wizard, custom);
+  const phone = usePhoneHeader(org, project, <StepCount {...navigation} source={source} />);
   const customize = () => {
     change((previous) => ({ ...previous, customize: true }));
     setStep(STEPS.findIndex((each) => each.id === "resources"));
   };
   if (wizard.loading) return <LoadingSource wizard={wizard} org={org} project={project} />;
-  const source = wizard.git ? "Git repository" : sourceOf(wizard, custom);
   const names = namesOf(wizard.catalog, orgUnits.rows);
   const reset = () => {
     if (step === 0) heading.current?.focus();
@@ -856,7 +875,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
       }
       up={metaOf({ page: "new-server", org, project }).parent}
       phone={{
-        meta: <StepCount {...navigation} source={source} />,
+        ...phone,
         actions: resetForm(true),
       }}
     >

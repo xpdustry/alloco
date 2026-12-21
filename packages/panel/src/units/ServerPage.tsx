@@ -488,7 +488,7 @@ function ServerView({
         artwork: project === undefined ? null : { id: project.id, look: lookOf(project) },
         meta: (
           <>
-            <StatePill unit={unit} size="row" />
+            <StatePill unit={unit} size="row" uptime />
             <span className="truncate">{project?.name}</span>
           </>
         ),
@@ -567,7 +567,7 @@ export function ServerPage({
   const { parent } = metaOf({ page: "server", org, unit, tab });
   const gone = (
     <>
-      <PendingHeader label="Server" up={parent} />
+      <PendingHeader label="Server" up={parent} artwork={null} />
       <Gone
         what="Server"
         name={last?.name}
@@ -583,7 +583,7 @@ export function ServerPage({
   if (deleted(client, unit)) return gone;
   return (
     <>
-      <PendingFor query={snapshot} label="Server" up={parent} />
+      <PendingFor query={snapshot} label="Server" up={parent} artwork={null} />
       <Loaded query={snapshot} gone={gone} className="m-8 phone:m-4">
         {({ unit: loaded }) => <ServerView org={org} unit={loaded} tab={tab} />}
       </Loaded>

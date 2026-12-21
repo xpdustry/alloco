@@ -71,7 +71,10 @@ export function ScreenHeader({ title, meta, artwork, up, actions, nav }: ScreenH
   );
 }
 
-/** Holds the header's place on a phone while a screen loads or fails, with its way back. */
+/**
+ * Holds the header's place on a phone while a screen loads or fails, with its way back. It wears the
+ * workspace's print; a screen that wears its project's passes `artwork={null}` until it knows it.
+ */
 export function PendingHeader({
   label,
   ...header
@@ -82,7 +85,6 @@ export function PendingHeader({
   if (useShell() !== "phone") return null;
   return (
     <ScreenHeader
-      artwork={null}
       {...header}
       title={
         label === undefined ? undefined : (
@@ -98,11 +100,15 @@ export function PendingFor({
   query,
   label,
   up,
+  artwork,
 }: {
   readonly query: { readonly data: unknown; readonly error: unknown };
   readonly label: string;
   readonly up?: Up | null;
+  readonly artwork?: Artwork;
 }) {
   if (query.data !== undefined || isNotFound(query.error)) return null;
-  return <PendingHeader up={up} label={query.error === null ? undefined : label} />;
+  return (
+    <PendingHeader up={up} label={query.error === null ? undefined : label} artwork={artwork} />
+  );
 }

@@ -883,7 +883,7 @@ function RecipeDetail({
       }
     >
       <NodeStream me={me} cursor={cursor} />
-      <DeployNotice deploy={deploy} />
+      <DeployNotice deploy={deploy} recipe={recipe} />
       {tab === "recipe" ? (
         <RecipeTab recipe={recipe} edit={edit} gate={gate} onEdit={setEdit} />
       ) : null}

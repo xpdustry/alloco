@@ -250,16 +250,18 @@ const PILL_TONE: Readonly<Record<DotTone, string>> = {
   idle: "bg-muted text-muted-foreground",
 };
 
-/** Compact rounded pill for the mobile server header, optionally showing elapsed uptime when running. */
+/** Compact rounded pill for a phone, with how long a running server has been up when asked. */
 export function StatePill({
   unit,
   size = "default",
+  uptime = false,
 }: {
   readonly unit: Unit;
   readonly size?: "default" | "row";
+  readonly uptime?: boolean;
 }) {
   const view = unitView(unit);
-  const startedAt = size === "default" && isRunning(unit) ? unit.runtime.startedAt : null;
+  const startedAt = uptime && isRunning(unit) ? unit.runtime.startedAt : null;
   useAnnounceState(unit.name, view.label);
   return (
     <span
@@ -273,10 +275,10 @@ export function StatePill({
       <StatusDot tone={view.tone} className="size-1.5" />
       <span>{view.label}</span>
       {startedAt === null ? null : (
-        <span className="hidden items-center gap-1.5 @[336px]/header:inline-flex">
-          <span aria-hidden className="h-2.5 border-l border-current/30" />
+        <>
+          <span aria-hidden className="mx-0.5 h-2.5 border-l border-current/30" />
           <BadgeUptime since={startedAt} />
-        </span>
+        </>
       )}
     </span>
   );

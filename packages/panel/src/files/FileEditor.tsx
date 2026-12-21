@@ -328,7 +328,7 @@ function EditorActions({
         <GatedButton
           gate={canWrite}
           size="toolbar"
-          variant="default"
+          variant="brand"
           aria-keyshortcuts={mode === "save" ? "Control+s Meta+s" : undefined}
           disabled={!dirty || saving.busy}
           loading={saving.save}

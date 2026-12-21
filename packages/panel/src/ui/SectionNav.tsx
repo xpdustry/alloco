@@ -14,6 +14,28 @@ export interface Section<Id extends string = string> {
 const CUE =
   "pointer-events-none absolute top-0 bottom-px z-10 flex w-10 items-center from-background from-60% to-transparent text-muted-foreground phone:w-16 phone:from-20% phone:[&_svg]:hidden";
 
+/** Fades the edge a strip goes on past, inside the strip's own `relative` box. */
+export function StripEdges({
+  beyond,
+}: {
+  readonly beyond: { readonly start: boolean; readonly end: boolean };
+}) {
+  return (
+    <>
+      {beyond.start ? (
+        <span aria-hidden className={cn(CUE, "left-0 justify-start bg-linear-to-r")}>
+          <Icon name="chevronLeft" className="size-4" />
+        </span>
+      ) : null}
+      {beyond.end ? (
+        <span aria-hidden className={cn(CUE, "right-0 justify-end bg-linear-to-l")}>
+          <Icon name="chevronRight" className="size-4" />
+        </span>
+      ) : null}
+    </>
+  );
+}
+
 /** Scrolls the strip, never the page, until its `at`th link sits in the middle. */
 const centre = (strip: HTMLElement | null, at: number, behavior: ScrollBehavior) => {
   const link = strip?.children[at];
@@ -106,16 +128,7 @@ export function SectionNav<Id extends string>({
             );
           })}
         </div>
-        {beyond.start ? (
-          <span aria-hidden className={cn(CUE, "left-0 justify-start bg-linear-to-r")}>
-            <Icon name="chevronLeft" className="size-4" />
-          </span>
-        ) : null}
-        {beyond.end ? (
-          <span aria-hidden className={cn(CUE, "right-0 justify-end bg-linear-to-l")}>
-            <Icon name="chevronRight" className="size-4" />
-          </span>
-        ) : null}
+        <StripEdges beyond={beyond} />
       </nav>
       {aside}
     </div>

@@ -145,24 +145,28 @@ const orgItems = (org: string): ReadonlyArray<SettingsItem> => {
 };
 
 /**
- * What of `settingsNav` the person may open, or null until every permission is known, so no row
- * shows and then goes. A check that failed keeps its row: the page it opens says so and retries.
+ * What of `settingsNav` the person is known to be let into, and whether some of it is still being
+ * asked. A check that failed keeps its row: the page it opens says so and retries.
  */
-const usePermitted = (
+export const useOpenSettings = (
   me: Schemas["Me"],
   org: string | null,
-): ReadonlyArray<SettingsScope> | null => {
+): { readonly groups: ReadonlyArray<SettingsScope>; readonly checking: boolean } => {
   const groups = settingsNav(me, org);
   const checks = groups.flatMap((group) =>
     group.items.flatMap((item) => (item.needs === null ? [] : [item.needs])),
   );
   const gates = useCapabilities(checks);
-  if (gates.some((gate) => gate.state === "checking")) return null;
-  const denied = new Set(checks.filter((_, index) => gates[index]?.state === "denied"));
-  return groups.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => item.needs === null || !denied.has(item.needs)),
-  }));
+  const closed = new Set(
+    checks.filter((_, index) => ["checking", "denied"].includes(gates[index]?.state ?? "checking")),
+  );
+  return {
+    groups: groups.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.needs === null || !closed.has(item.needs)),
+    })),
+    checking: gates.some((gate) => gate.state === "checking"),
+  };
 };
 
 /** Where the Settings entry leads: the first page open to the person without asking the node. */
@@ -258,7 +262,7 @@ export function ScopeLabel({
   name,
 }: {
   readonly scope: Scope;
-  readonly name: string | undefined;
+  readonly name?: string | undefined;
 }) {
   return (
     <>
@@ -295,7 +299,9 @@ const useAsides = (
  * hold, and whose each group is. Counts and the node's name are read only while `open`.
  */
 export const useSettingsNav = (me: Schemas["Me"], org: string | null, open: boolean) => {
-  const groups = usePermitted(me, org);
+  const { groups: known, checking } = useOpenSettings(me, org);
+  // Nothing until all of it is known, so no row shows and then moves.
+  const groups = checking ? null : known;
   const counts = useAsides(groups, org ?? "", open);
   const orgs = useQuery(orgsQuery).data?.organisations;
   const node = useQuery({ ...nodeIdentityQuery, enabled: open }).data?.node.name;

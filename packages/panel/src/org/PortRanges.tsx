@@ -15,13 +15,13 @@ import { useAddPortRange, useReleasePortRange } from "../api/orgAdmin.ts";
 import { answered, type Failure, type RemoteData, remoteOf } from "../api/remote.ts";
 import { usePinned } from "../api/seen.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
-import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
 import { Bar } from "../ui/Usage.tsx";
@@ -88,6 +88,11 @@ function PortInput({
   );
 }
 
+const ALLOCATIONS = [
+  { value: "single", label: "Single port" },
+  { value: "range", label: "Range" },
+] as const;
+
 export function AddRangeDialog({
   org,
   onClose,
@@ -115,26 +120,12 @@ export function AddRangeDialog({
       }}
       onClose={onClose}
     >
-      <div role="group" aria-label="Allocation" className="flex gap-1">
-        <Button
-          type="button"
-          size="sm"
-          aria-pressed={!multiple}
-          variant={multiple ? "ghost" : "secondary"}
-          onClick={() => setMultiple(false)}
-        >
-          Single port
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          aria-pressed={multiple}
-          variant={multiple ? "secondary" : "ghost"}
-          onClick={() => setMultiple(true)}
-        >
-          Range
-        </Button>
-      </div>
+      <Pills
+        label="Allocation"
+        value={multiple ? "range" : "single"}
+        choices={ALLOCATIONS}
+        onChange={(next) => setMultiple(next === "range")}
+      />
       <div className={multiple ? "grid gap-4 sm:grid-cols-2" : ""}>
         <Field label={multiple ? "Start port" : "Port"} error={error}>
           {(id, hint) => (

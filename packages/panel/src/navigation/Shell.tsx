@@ -650,6 +650,19 @@ const useScreen = (
   return { screen, viewport };
 };
 
+/** A project's own screens wear its print, which is not known yet; the rest wear the workspace's. */
+function LoadingScreen({ route }: { readonly route: Route }) {
+  return (
+    <>
+      <PendingHeader
+        up={metaOf(route).parent}
+        artwork={"project" in route || "unit" in route ? null : undefined}
+      />
+      {LOADING_SCREEN}
+    </>
+  );
+}
+
 function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
   const mobile = useShell() === "phone";
   const shownPath = useDeferredValue(path);
@@ -709,14 +722,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
                     inert={leaving}
                     className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
                   >
-                    <Suspense
-                      fallback={
-                        <>
-                          <PendingHeader up={metaOf(shown).parent} />
-                          {LOADING_SCREEN}
-                        </>
-                      }
-                    >
+                    <Suspense fallback={<LoadingScreen route={shown} />}>
                       {screenOf(shown.page, shown, { me, org: shownOrg })}
                     </Suspense>
                   </div>

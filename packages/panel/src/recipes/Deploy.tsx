@@ -5,9 +5,12 @@ import { orgRecipesQuery, orgsQuery, projectsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
+import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,10 +29,16 @@ export const useDeploy = (org: string | null) => {
   const gates = useCapabilities(
     projects?.map((project) => ({ action: "unit.create", targets: { project: project.id } })) ?? [],
   );
-  const failure = gates.find((gate) => gate.state === "failed");
-  const failed = [offered, list].find((query) => query.isError);
-  const retry = failed ? () => void failed.refetch() : failure?.retry;
-  const error = failed?.error ?? failure?.error;
+  const unread = [offered, list].filter((query) => query.isError);
+  const unchecked = gates.filter((gate) => gate.state === "failed");
+  const error = unread[0]?.error ?? unchecked[0]?.error;
+  const retry =
+    unread.length + unchecked.length === 0
+      ? undefined
+      : () => {
+          for (const query of unread) void query.refetch();
+          for (const gate of unchecked) gate.retry();
+        };
   const eligible = projects?.filter((_, index) => gates[index]?.allowed === true) ?? [];
   // A new project triggers a fresh check for just that project. Keep the existing menu
   // mounted as it arrives, but never offer a one-click destination until all checks settle.
@@ -50,14 +59,39 @@ export const useDeploy = (org: string | null) => {
 
 export type Deploy = ReturnType<typeof useDeploy>;
 
-export function DeployNotice({ deploy }: { readonly deploy: Deploy }) {
+/** Why nothing can be deployed here. A recipe's own header leaves the button out, so its page says it. */
+export function DeployNotice({
+  deploy,
+  recipe,
+}: {
+  readonly deploy: Deploy;
+  /** On its own page, a recipe the organisation may not run says so. */
+  readonly recipe?: Schemas["Recipe"];
+}) {
   if (deploy.org === null)
     return (
       <Link className="text-sm underline phone:px-4 phone:py-2" to={paths.orgs}>
         Choose an organisation to deploy a recipe
       </Link>
     );
-  if (!deploy.retry) return null;
+  if (!deploy.retry) {
+    if (deploy.checking || recipe === undefined) return null;
+    const where = deploy.name ?? "this organisation";
+    if (!deploy.recipes.has(recipe.id))
+      return (
+        <p className="text-sm text-muted-foreground phone:px-4 phone:py-2">
+          Unavailable in {where}.{" "}
+          <Link className="underline underline-offset-2" to={paths.org(deploy.org, "settings")}>
+            Organisation settings
+          </Link>
+        </p>
+      );
+    return deploy.projects.length > 0 ? null : (
+      <p className="text-sm text-muted-foreground phone:px-4 phone:py-2">
+        No project in {where} you can deploy to.
+      </p>
+    );
+  }
   return (
     <ProblemBanner
       className="phone:mx-4"
@@ -80,6 +114,7 @@ function Action({
   readonly blocked: string | null;
 }) {
   const { org, name, projects } = deploy;
+  const phone = useShell() === "phone";
   const [first] = projects;
   if (org === null) return null;
   if (deploy.retry) return null;
@@ -89,23 +124,13 @@ function Action({
         Deploy <Icon name="chevronDown" />
       </Button>
     );
-  if (!deploy.recipes.has(recipe.id))
-    return primary ? (
-      <Link
-        className="max-w-48 truncate underline underline-offset-2"
-        to={paths.org(org, "settings")}
-      >
-        {name ? `Unavailable in ${name}` : "Check organisation settings"}
-      </Link>
-    ) : (
-      <span>Unavailable</span>
-    );
-  if (!first) return primary ? <span>No eligible projects</span> : null;
+  if (!deploy.recipes.has(recipe.id)) return primary ? null : <span>Unavailable</span>;
+  if (!first) return null;
   const pick = (project: string) =>
     navigate(`${paths.newServer(org, project)}?recipe=${encodeURIComponent(recipe.id)}`);
   const props = {
     "aria-label": `Deploy ${recipe.name}`,
-    className: primary ? undefined : "text-foreground",
+    className: primary ? (phone ? cn(ROUND, "w-auto px-3.5") : undefined) : "text-foreground",
     variant: primary ? ("default" as const) : ("outline" as const),
     size: primary ? ("default" as const) : ("sm" as const),
   };

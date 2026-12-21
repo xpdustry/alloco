@@ -349,8 +349,10 @@ export function ProjectPage({
   const { parent } = metaOf({ page: "project", org, project, tab });
   return (
     <>
-      {isNotFound(snapshot.error) ? <PendingHeader label="Project" up={parent} /> : null}
-      <PendingFor query={snapshot} label="Project" up={parent} />
+      {isNotFound(snapshot.error) ? (
+        <PendingHeader label="Project" up={parent} artwork={null} />
+      ) : null}
+      <PendingFor query={snapshot} label="Project" up={parent} artwork={null} />
       <Loaded query={snapshot} className="m-8 phone:m-4">
         {({ project: loaded }) => <ProjectView org={org} project={loaded} tab={tab} />}
       </Loaded>
