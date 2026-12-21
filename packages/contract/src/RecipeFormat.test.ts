@@ -50,6 +50,16 @@ describe("RecipeFormat", () => {
     );
   });
 
+  it("takes any icon name, since the panel owns the list, but no URL or image data", () => {
+    assert.deepStrictEqual(problemsOf({ ...BASE, icon: "from-a-newer-panel" }), []);
+    for (const icon of ["https://example.com/a.png", "data:image/png;base64,AAAA", ""]) {
+      assert.deepStrictEqual(
+        problemsOf({ ...BASE, icon }).map((problem) => problem.path),
+        [["icon"]],
+      );
+    }
+  });
+
   it("reads a recipe without a kind as a game, and its console line as before", () => {
     const checked = RecipeFormat.validate({ ...BASE, readiness: { doneLine: "Done" } });
     if (Result.isFailure(checked))

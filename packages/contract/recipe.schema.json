@@ -2,6 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$ref": "#/$defs/Recipe",
   "$defs": {
+    "LookId": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9 -]{0,31}$",
+      "title": "Icon",
+      "description": "The name of one of the panel's own icons, such as `paper` or `database`. Left out, or a name the panel does not have, it is suggested from the recipe's name."
+    },
     "Name": {
       "type": "string",
       "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
@@ -231,6 +237,9 @@
           "minLength": 1,
           "maxLength": 64,
           "title": "Name"
+        },
+        "icon": {
+          "$ref": "#/$defs/LookId"
         },
         "description": {
           "type": "string",
