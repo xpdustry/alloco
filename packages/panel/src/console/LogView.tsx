@@ -142,7 +142,7 @@ export function LogArea({
           <Button
             size="xs"
             variant="secondary"
-            className="pointer-events-auto rounded-full shadow-lg shadow-black/60 pointer-coarse:h-10 pointer-coarse:px-3"
+            className="pointer-events-auto rounded-full shadow-lg shadow-black/60 pointer-coarse:px-3"
             onClick={onLatest}
           >
             <Icon name="arrowDown" />

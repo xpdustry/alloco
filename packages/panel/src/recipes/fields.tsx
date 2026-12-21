@@ -62,12 +62,7 @@ export function AsYaml({ reason }: { readonly reason: string }) {
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed px-3 py-2 text-xs">
       <span className="min-w-0 flex-1 text-muted-foreground">{reason}</span>
-      <Button
-        size="sm"
-        variant="ghost"
-        className="ml-auto pointer-coarse:min-h-11"
-        onClick={editor.openYaml}
-      >
+      <Button size="sm" variant="ghost" className="ml-auto" onClick={editor.openYaml}>
         <Icon name="code" />
         Open YAML
       </Button>
@@ -88,12 +83,7 @@ export function RefusedEdit({ className }: { readonly className?: string }) {
       )}
     >
       <span className="min-w-0 flex-1 text-destructive-foreground">{editor.refused}</span>
-      <Button
-        size="sm"
-        variant="ghost"
-        className="ml-auto pointer-coarse:min-h-11"
-        onClick={editor.openYaml}
-      >
+      <Button size="sm" variant="ghost" className="ml-auto" onClick={editor.openYaml}>
         <Icon name="code" />
         Open YAML
       </Button>
@@ -267,6 +257,7 @@ function CheckField({
     <Slot path={path} className="gap-1">
       <Checkbox
         label={label}
+        // The labelled row is the target, so it grows to 44 px on touch.
         className="min-h-8 pointer-coarse:min-h-11"
         disabled={editor.readOnly}
         aria-invalid={error !== null || undefined}
@@ -327,12 +318,7 @@ function Remove({ label, onRemove }: { readonly label: string; readonly onRemove
   const editor = useEditor();
   if (editor.readOnly) return null;
   return (
-    <Button
-      size="sm"
-      variant="destructive"
-      className="self-start pointer-coarse:min-h-11"
-      onClick={onRemove}
-    >
+    <Button size="sm" variant="destructive" className="self-start" onClick={onRemove}>
       <Icon name="trash" />
       {label}
     </Button>
@@ -341,11 +327,7 @@ function Remove({ label, onRemove }: { readonly label: string; readonly onRemove
 
 /** Sheets hold a few fields each; on a phone each control gets a full 44 px. */
 function Fields({ children }: { readonly children: ReactNode }) {
-  return (
-    <div className="flex flex-col gap-4 max-md:[&_[data-slot=input]]:min-h-11 max-md:[&_[data-slot=select-trigger]]:min-h-11">
-      {children}
-    </div>
-  );
+  return <div className="flex flex-col gap-4">{children}</div>;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -607,6 +589,7 @@ export function ResourceFields() {
             <Checkbox
               key={arch}
               label={label}
+              // The labelled row is the target, so it grows to 44 px on touch.
               className="min-h-8 pointer-coarse:min-h-11"
               disabled={editor.readOnly}
               checked={archs.length === 0 || archs.includes(arch)}

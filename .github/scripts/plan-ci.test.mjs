@@ -128,6 +128,7 @@ await NodeTest.test("a partial failure only reuses complete passing suites", () 
   const passed = new Set([
     "Browser (1/2)",
     "Browser (2/2)",
+    "Browser (touch)",
     ...dockerShards.map((shard) => `Labs (${shard})`),
     "Unit tests (1/3)",
     "Unit tests (2/3)",
@@ -203,6 +204,7 @@ await NodeTest.test("a README follow-up reuses the tested CI tree even on a work
     "Deep tests",
     "Browser (1/2)",
     "Browser (2/2)",
+    "Browser (touch)",
     ...dockerShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before, passed, green: true };
@@ -305,6 +307,7 @@ await NodeTest.test("a squash merge reruns only what changed since the PR's test
     "Deep tests",
     "Browser (1/2)",
     "Browser (2/2)",
+    "Browser (touch)",
     ...dockerShards.map((shard) => `Labs (${shard})`),
   ]);
   const previous = { before: tested, passed: all, green: true, url: "run", pr: 7 };

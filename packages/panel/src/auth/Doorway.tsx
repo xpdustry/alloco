@@ -32,9 +32,7 @@ export function Doorway({
               </ScreenHeading>
             </header>
           </Imprime>
-          <div className="p-5 sm:p-6 pointer-coarse:[&_[data-slot=input-group]]:h-11 pointer-coarse:[&_[data-slot=input-group]_button]:size-10 pointer-coarse:[&_[data-slot=input]]:h-11 pointer-coarse:[&_button[type=submit]]:h-11">
-            {children}
-          </div>
+          <div className="p-5 sm:p-6">{children}</div>
         </div>
       </main>
     </ScrollArea>

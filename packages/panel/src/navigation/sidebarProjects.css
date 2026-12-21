@@ -1,6 +1,6 @@
 /* A drawer or touch device keeps a persistent menu. With a mouse, tabbing into
    the project link reveals the same actions without moving the next row. */
-@media (width >= 48rem) and (hover: hover) and (pointer: fine) and (not (any-pointer: coarse)) {
+@media (width >= 48rem) and (hover: hover) and (pointer: fine) {
   [data-sidebar-project] [data-sidebar="menu-action"] {
     display: none;
   }
@@ -38,23 +38,6 @@
   }
 }
 
-@media (width < 48rem), (any-pointer: coarse) {
-  [data-slot="sidebar"]:not([data-collapsible="icon"])
-    [data-sidebar-project]
-    [data-sidebar="menu-button"] {
-    height: 2.75rem;
-    padding-right: 3rem;
-  }
-  [data-sidebar-project] [data-sidebar="menu-action"] {
-    top: 0.625rem;
-    right: 0.625rem;
-  }
-  [data-sidebar-project] [data-sidebar="menu-action"]::after {
-    display: block;
-    inset: -0.625rem;
-  }
-}
-
 /* The first child is always the glyph. Fading the label keeps the link
    named for screen readers and leaves its icon in place during the slide. */
 @media (prefers-reduced-motion: no-preference) {
@@ -73,6 +56,10 @@
     transition-property: height, color;
   }
   height: 2rem;
+  /* A finger's rows. */
+  @media (pointer: coarse) {
+    height: 2.75rem;
+  }
   /* The frame is still wide on the first frame of collapse. Keep the
      icon centred on the final rail, even if the transition reverses. */
   padding: 0 0 0 calc(var(--sidebar-rail-inset) + 0.5rem);

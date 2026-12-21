@@ -26,9 +26,8 @@ export function EntryName({ name, file }: { readonly name: string; readonly file
   );
 }
 
-// Reserve the full touch hit area in the header without inflating the visible path surface.
-const PATH_CONTROL =
-  "relative min-h-8 min-w-11 px-2 py-1 before:absolute before:hidden max-md:before:block [@media(any-pointer:coarse)]:before:block before:inset-x-0 before:top-1/2 before:min-h-11 before:-translate-y-1/2";
+// A compact control in the header: copy-value reserves the 44px hit area around its 32px paint.
+const PATH_CONTROL = "relative min-h-8 min-w-11 px-2 py-1";
 
 /** Leave the filename visible on small screens. Copy always includes its directory. */
 export function FilePath({ path }: { readonly path: string }) {

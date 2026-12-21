@@ -181,7 +181,7 @@ export function BuildFields({
       id={formId}
       autoCapitalize="none"
       autoCorrect="off"
-      className="grid gap-4 sm:grid-cols-2 max-md:[&_[data-slot=input-group]]:min-h-10 max-md:[&_[data-slot=input]]:min-h-10"
+      className="grid gap-4 sm:grid-cols-2"
       onSubmit={(event) => {
         event.preventDefault();
         if (!buildable || create.isPending) return;
@@ -301,17 +301,11 @@ export function NewBuildDialog({
       dismissible={!create.isPending}
       footer={
         <>
-          <Button
-            variant="ghost"
-            className="pointer-coarse:h-11"
-            disabled={create.isPending}
-            onClick={onClose}
-          >
+          <Button variant="ghost" disabled={create.isPending} onClick={onClose}>
             Cancel
           </Button>
           <Button
             variant="default"
-            className="pointer-coarse:h-11"
             type="submit"
             form={formId}
             loading={create.isPending}

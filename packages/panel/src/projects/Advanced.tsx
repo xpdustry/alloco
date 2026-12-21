@@ -27,7 +27,7 @@ export function Advanced({
       }}
       className={cn("flex min-w-0 flex-col", className)}
     >
-      <Disclosure.Trigger className="group touch-target flex min-h-8 w-full items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground max-md:min-h-10">
+      <Disclosure.Trigger className="group touch-target flex min-h-8 w-full items-center gap-2 rounded-md text-left text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
         <Icon
           name="chevronRight"
           className="size-3.5 shrink-0 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"

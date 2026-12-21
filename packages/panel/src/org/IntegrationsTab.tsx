@@ -560,20 +560,13 @@ function DiscordStatus({
           gate={gate}
           size="xs"
           variant="outline"
-          className="pointer-coarse:min-h-11"
           loading={test.isPending}
           onClick={() => test.mutate(integration.id)}
         >
           Send a test
         </GatedButton>
         {discord.stopped ? (
-          <GatedButton
-            gate={replaceGate}
-            size="xs"
-            variant="outline"
-            className="pointer-coarse:min-h-11"
-            onClick={onEdit}
-          >
+          <GatedButton gate={replaceGate} size="xs" variant="outline" onClick={onEdit}>
             Replace URL
           </GatedButton>
         ) : null}
@@ -631,19 +624,10 @@ function IntegrationItem({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {integration.kind === "discord" ? (
             <span className="text-xs">
-              Webhook{" "}
-              <CopyableValue
-                what="Webhook ID"
-                text={integration.address}
-                className="pointer-coarse:min-h-9"
-              />
+              Webhook <CopyableValue what="Webhook ID" text={integration.address} />
             </span>
           ) : (
-            <CopyableValue
-              what="Integration address"
-              text={integration.address}
-              className="pointer-coarse:min-h-9"
-            />
+            <CopyableValue what="Integration address" text={integration.address} />
           )}
           {integration.accessKeyId === null ? null : (
             <span className="text-xs">
@@ -691,7 +675,6 @@ function IntegrationItem({
           Updated <Time at={integration.updatedAt} />
         </span>
         <Menu
-          className="pointer-coarse:size-10"
           label={`Actions for ${integration.name}`}
           align="end"
           entries={[
@@ -761,7 +744,7 @@ function ProviderButton({
   return (
     <Tooltip content={gate.allowed ? provider.purpose : null} className="max-w-full">
       <GatedButton
-        className="w-full justify-start pointer-coarse:min-h-11"
+        className="w-full justify-start"
         gate={gate}
         size="sm"
         onClick={onConnect}

@@ -58,7 +58,7 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
             {(id) => (
               <Input
                 id={id}
-                className="max-w-60 font-mono tracking-widest uppercase placeholder:normal-case pointer-coarse:h-11"
+                className="max-w-60 font-mono tracking-widest uppercase placeholder:normal-case"
                 autoComplete="off"
                 autoCapitalize="characters"
                 autoCorrect="off"
@@ -74,7 +74,7 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
           <Button
             type="submit"
             variant="brand"
-            className="self-start pointer-coarse:h-11"
+            className="self-start"
             loading={preview.isPending}
             disabled={code.trim() === ""}
           >
@@ -154,7 +154,7 @@ export function ConnectPage({ org }: { readonly org: string | null }) {
       eyebrow={
         <Link
           to={paths.account}
-          className="inline-flex items-center gap-1 hover:underline max-md:min-h-10"
+          className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
         >
           <Icon name="chevronLeft" className="md:hidden" />
           Account

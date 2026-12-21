@@ -335,7 +335,7 @@ function Transfer({
         openOnHover
         delay={350}
         // The hit zone grows sideways and up into the static label row, never down over the chart.
-        className="relative -mx-1 flex h-6 w-fit items-center gap-1 rounded-md px-1 focus-ring transition-colors after:absolute after:-inset-x-1.5 after:-top-1.5 after:bottom-0 hover:bg-accent/60 any-pointer-coarse:after:-top-5"
+        className="relative -mx-1 flex h-6 w-fit items-center gap-1 rounded-md px-1 focus-ring transition-colors after:absolute after:-inset-x-1.5 after:-top-1.5 after:bottom-0 hover:bg-accent/60 pointer-coarse:after:-top-5"
       >
         <span className="sr-only">{label} breakdown, </span>
         {total === null ? "–" : rate(total)}

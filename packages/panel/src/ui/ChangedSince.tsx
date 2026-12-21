@@ -16,7 +16,7 @@ export function ChangedSince({
       <span>
         This changed while you were editing. Reload to discard your edits and start again.
       </span>
-      <Button size="sm" variant="ghost" className="pointer-coarse:min-h-10" onClick={onRestart}>
+      <Button size="sm" variant="ghost" onClick={onRestart}>
         Reload
       </Button>
     </div>

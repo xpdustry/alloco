@@ -95,6 +95,9 @@ function HealthBar({
                   <Link
                     to={paths.server(org, unit.id)}
                     aria-label={`${unit.name}, ${view.label}`}
+                    // A busy project's segments are narrower than a finger. Each server opens
+                    // from the project's list too, WCAG 2.5.8's equivalent-control exception.
+                    data-touch-exempt="equivalent"
                     className="group/server relative z-10 flex h-6 items-center rounded-sm focus-ring"
                   >
                     <span

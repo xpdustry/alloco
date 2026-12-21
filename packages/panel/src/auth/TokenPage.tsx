@@ -437,7 +437,7 @@ function ExtensionCard({
             <Icon name="shield" className="size-3.5 shrink-0" />
             Bounded by your own access.
           </span>
-          <div className="flex items-center justify-end gap-2 pointer-coarse:[&_button]:h-10">
+          <div className="flex items-center justify-end gap-2">
             <Button variant="ghost" disabled={update.isPending} onClick={done}>
               Cancel
             </Button>
@@ -485,7 +485,7 @@ function TokenCard({
         title="Agent token"
         actions={
           live ? (
-            <span className="inline-flex gap-1.5 pointer-coarse:[&_button]:h-10">
+            <span className="inline-flex gap-1.5">
               <Button size="sm" variant="ghost" onClick={() => setAsking("edit")}>
                 <Icon name="edit" />
                 Edit
@@ -548,7 +548,7 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
       eyebrow={
         <Link
           to={paths.account}
-          className="inline-flex items-center gap-1 hover:underline max-md:min-h-10"
+          className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
         >
           <Icon name="chevronLeft" className="md:hidden" />
           Account

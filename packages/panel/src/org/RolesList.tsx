@@ -176,9 +176,9 @@ function RoleGroup({
   );
 }
 
-const TEXT = "min-w-0 py-1.5 text-sm leading-5 max-md:py-3";
+const TEXT = "min-w-0 py-1.5 text-sm leading-5 pointer-coarse:py-3";
 const ROW =
-  "flex min-h-8 min-w-0 flex-1 cursor-pointer items-stretch gap-1 rounded-md pr-2 text-left focus-ring-inset max-md:min-h-11";
+  "flex min-h-8 min-w-0 flex-1 cursor-pointer items-stretch gap-1 rounded-md pr-2 text-left focus-ring-inset pointer-coarse:min-h-11";
 
 /** One role: its row folds onto what it holds, and its button opens it. */
 function RoleItem({
@@ -278,7 +278,7 @@ function OpenButton({
       variant="ghost"
       size="toolbar"
       aria-label={edits ? `Edit ${role.name}` : `Details of ${role.name}`}
-      className="w-22 shrink-0 self-start text-muted-foreground max-md:mt-1.5"
+      className="w-22 shrink-0 self-start text-muted-foreground pointer-coarse:mt-1.5"
       onClick={onOpen}
     >
       {edits ? <Pencil /> : <PanelRightOpen />}

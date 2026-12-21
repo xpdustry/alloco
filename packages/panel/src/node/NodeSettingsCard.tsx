@@ -146,7 +146,6 @@ function HeadersField({
               type="button"
               variant="ghost"
               size="sm"
-              className="pointer-coarse:min-h-10"
               onClick={() => onChange({ mode: "keep" })}
             >
               {stored ? "Keep current" : "Cancel"}
@@ -185,7 +184,6 @@ function HeadersField({
               type="button"
               variant="outline"
               size="sm"
-              className="pointer-coarse:min-h-10"
               disabled={disabled}
               onClick={() => onChange({ mode: "replace", text: "" })}
             >
@@ -196,7 +194,6 @@ function HeadersField({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="pointer-coarse:min-h-10"
                 disabled={disabled}
                 onClick={() => onChange(removing ? { mode: "keep" } : { mode: "remove" })}
               >
@@ -431,7 +428,7 @@ function Outcome({ progress }: { readonly progress: UpdateProgress | undefined }
           <CopyableValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
+            className="mt-1 font-semibold [&>span]:break-normal"
           />
         </Notice>
       );
@@ -503,7 +500,6 @@ function PendingRestart({
               gate={gate}
               size="sm"
               variant="outline"
-              className="pointer-coarse:min-h-10"
               disabled={busy || version === null}
               onClick={() => setConfirming(true)}
             >

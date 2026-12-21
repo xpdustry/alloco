@@ -131,7 +131,7 @@ function StepMark({
       disabled={state !== -1}
       aria-current={state === 0 ? "step" : undefined}
       className={cn(
-        "flex min-w-0 items-center gap-1.5 rounded-md focus-ring pointer-coarse:min-h-10 pointer-coarse:min-w-9",
+        "flex min-w-0 items-center gap-1.5 rounded-md focus-ring pointer-coarse:min-h-11 pointer-coarse:min-w-9",
         MARK[state].button,
       )}
       onClick={onPick}
@@ -398,7 +398,7 @@ function Navigation({
       {index === 0 ? (
         <span />
       ) : (
-        <Button type="button" variant="ghost" className="pointer-coarse:h-11" onClick={onBack}>
+        <Button type="button" variant="ghost" onClick={onBack}>
           Back
         </Button>
       )}

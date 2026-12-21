@@ -74,7 +74,7 @@ export function RoleHolds({
 export function RolePreview({ role, scope }: { readonly role: HeldRole; readonly scope: string }) {
   return (
     <Disclosure.Root className="rounded-lg border px-3">
-      <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring data-panel-open:border-b any-pointer-coarse:min-h-11">
+      <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring data-panel-open:border-b pointer-coarse:min-h-11">
         Permissions
         <ChevronDown
           aria-hidden

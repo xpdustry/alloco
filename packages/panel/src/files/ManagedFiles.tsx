@@ -66,7 +66,7 @@ function FileContents({
           )}
           <Button
             size="sm"
-            className="text-xs pointer-coarse:min-h-10"
+            className="text-xs"
             loading={preview.isPending}
             onClick={() => (showing ? preview.reset() : preview.mutate(draft.content))}
           >

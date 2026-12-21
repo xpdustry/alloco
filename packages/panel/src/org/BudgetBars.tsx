@@ -91,6 +91,8 @@ function Hinted({
             <PopoverTrigger
               type="button"
               aria-label={label}
+              // A segment is as wide as its share. "View allocations" lists the same figures.
+              data-touch-exempt="equivalent"
               className={cn(className, "focus-ring-inset")}
               style={{ width: percent(share) }}
             />
@@ -130,7 +132,7 @@ export function ResourceBreakdown({ resource, bar, inkOf }: ResourceBarProps) {
       <PopoverTrigger
         type="button"
         aria-label={`View ${title} allocations`}
-        className="-my-1.5 flex min-h-10 items-center gap-1.5 rounded-md focus-ring hover:text-brand"
+        className="-my-1.5 flex min-h-10 items-center gap-1.5 rounded-md focus-ring hover:text-brand pointer-coarse:min-h-11"
       >
         {label}
         <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />

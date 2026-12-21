@@ -49,7 +49,7 @@ export function ViewPicker<T extends "list" | "table">({
       role="group"
       aria-label={label}
       className={cn(
-        "flex shrink-0 items-center gap-0.5 rounded-lg border bg-card p-0.5 any-pointer-coarse:gap-2",
+        "flex shrink-0 items-center gap-0.5 rounded-lg border bg-card p-0.5 pointer-coarse:gap-2 pointer-coarse:p-0.75",
         className,
       )}
     >
@@ -60,7 +60,7 @@ export function ViewPicker<T extends "list" | "table">({
             size="icon-sm"
             aria-label={title}
             aria-pressed={value === id}
-            className="touch-target h-6.5 rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground any-pointer-coarse:w-9"
+            className="touch-target h-6.5 rounded-md text-muted-foreground aria-pressed:bg-muted aria-pressed:text-foreground"
             onClick={() => onChange(id)}
           >
             <Icon />

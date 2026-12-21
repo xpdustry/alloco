@@ -175,7 +175,7 @@ function MountRow({
   const refused = mount.mode === "create" && createGate.state === "denied";
   return (
     <li className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0">
-      <div className="flex flex-wrap items-center justify-between gap-2 pointer-coarse:[&_button]:min-h-9">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <Pills<MountMode>
           label="Volume source"
           value={mount.mode}
@@ -188,7 +188,7 @@ function MountRow({
         <Button
           size="icon-sm"
           variant="ghost"
-          className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+          className="text-muted-foreground hover:text-destructive"
           aria-label={
             mount.target.trim() === "" ? "Remove mount" : `Remove mount at ${mount.target.trim()}`
           }
@@ -262,7 +262,7 @@ function Storage({
           <Button
             ref={focus.add}
             size="sm"
-            className="w-fit pointer-coarse:h-10"
+            className="w-fit"
             disabled={!mayCreate && volumes.length === 0}
             onClick={() =>
               onChange((list) => [...list, addedMount(list, mayCreate ? "create" : "existing")])

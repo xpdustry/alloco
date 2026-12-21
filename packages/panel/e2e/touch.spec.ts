@@ -1,0 +1,119 @@
+/**
+ * The touch contract on every touchscreen project: a phone and a tablet. Each main screen keeps a 44 px hit area for every visible control (see touch.ts), and its
+ * compact controls keep their 32 px paint.
+ */
+import { expect, type Page } from "@playwright/test";
+
+import { checkCompactControls } from "./compact.ts";
+import type { WorkerNode } from "./harness.ts";
+import { probeTouch } from "./touch.ts";
+import { test, waitUntilSettled } from "./visualHelpers.ts";
+
+const expectNoMisses = async (page: Page, what: string, within?: string) => {
+  const { targets, misses } = await probeTouch(page, within === undefined ? {} : { within });
+  expect.soft(misses, what).toEqual([]);
+  if (within !== undefined)
+    expect(targets.main + targets.chrome + targets.sidebar).toBeGreaterThan(0);
+};
+
+const checkScreens = async (page: Page, screens: ReadonlyArray<readonly [string, string]>) => {
+  for (const [name, path] of screens) {
+    await page.goto(path);
+    await waitUntilSettled(page);
+    await checkCompactControls(page);
+    await expectNoMisses(page, `${name} (${path})`);
+  }
+};
+
+const PROJECT_TABS = ["builds", "volumes", "variables", "network", "access", "history"];
+const SERVER_TABS = ["console", "files", "backups", "variables", "volumes", "settings", "network"];
+
+const projectScreens = (node: WorkerNode) => [
+  ["project", node.projectPath] as const,
+  ...PROJECT_TABS.map((tab) => [`project ${tab}`, `${node.projectPath}/${tab}`] as const),
+];
+
+const serverScreens = (node: WorkerNode) => [
+  ["server", node.paperPath] as const,
+  ...SERVER_TABS.map((tab) => [`server ${tab}`, `${node.paperPath}/${tab}`] as const),
+  ["server access", `${node.paperPath}/access`] as const,
+  ["server history", `${node.paperPath}/history`] as const,
+];
+
+test("emulates the project's pointers", { tag: "@touch" }, async ({ page, node }) => {
+  await page.goto(node.orgPath);
+  const pointers = await page.evaluate(() => ({
+    coarse: matchMedia("(pointer: coarse)").matches,
+    anyFine: matchMedia("(any-pointer: fine)").matches,
+    hover: matchMedia("(hover: hover)").matches,
+  }));
+  expect(pointers).toEqual({ coarse: true, anyFine: false, hover: false });
+});
+
+test("gives an open menu and dialog 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await page.goto(node.orgPath);
+  await waitUntilSettled(page);
+  await page.getByRole("button", { name: /^Filter by state/u }).click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await expectNoMisses(page, "state menu", "[role=menu]");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+
+  // A phone's sidebar is a drawer; wider screens customize a project in a dialog.
+  const phone = (page.viewportSize()?.width ?? 0) < 768;
+  if (phone) {
+    await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+  } else {
+    await page.goto(node.projectPath);
+    await waitUntilSettled(page);
+    await page
+      .getByRole("button", { name: /^Customize /u })
+      .first()
+      .click();
+  }
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await waitUntilSettled(page);
+  await expectNoMisses(page, phone ? "sidebar drawer" : "customize dialog", "[role=dialog]");
+});
+
+test("gives Fleet and Activity 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, [
+    ["fleet", node.orgPath],
+    ["activity", `${node.orgPath}/history`],
+  ]);
+});
+
+test("gives a project's tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, projectScreens(node));
+});
+
+test("gives a server's first tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, serverScreens(node).slice(0, 3));
+});
+
+test("gives a server's middle tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, serverScreens(node).slice(3, 5));
+});
+
+test("gives a server's other tabs 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(page, serverScreens(node).slice(5));
+});
+
+test("gives organisation settings 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+  await checkScreens(
+    page,
+    ["members", "roles", "budget", "integrations", "settings"].map(
+      (tab) => [`organisation ${tab}`, `${node.orgPath}/${tab}`] as const,
+    ),
+  );
+});
+
+test("gives the node, recipes and account 44px targets", { tag: "@touch" }, async ({ page }) => {
+  await checkScreens(page, [
+    ...["health", "people", "roles", "system", "logs", "history"].map(
+      (tab) => [`node ${tab}`, `/node/${tab}`] as const,
+    ),
+    ["recipes", "/node/recipes"],
+    ["account", "/account"],
+  ]);
+});

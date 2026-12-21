@@ -46,7 +46,7 @@ export function PolicyPicker({
     <Tooltip content={unread ?? denialOf(gate)} className="w-full min-w-0">
       <Select
         aria-label={`Backup policy for ${volume.name}`}
-        className="touch-target h-8 text-sm max-md:h-10 @2xl/volumes:text-xs"
+        className="touch-target h-8 text-sm @2xl/volumes:text-xs"
         value={shown.value ?? ""}
         disabled={!gate.allowed || save.isPending || dataOf(policies) === undefined}
         options={options}

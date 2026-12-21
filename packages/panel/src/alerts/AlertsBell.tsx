@@ -94,7 +94,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
                   size="icon-sm"
                   aria-label={label}
                   data-urgent={pulsing || undefined}
-                  className="relative aria-expanded:bg-accent max-md:size-10"
+                  className="relative aria-expanded:bg-accent"
                 />
               }
             />

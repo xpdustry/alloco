@@ -64,7 +64,7 @@ function PortBox({
       aria-label={label}
       aria-invalid={invalid || undefined}
       placeholder={placeholder}
-      className="h-8 w-24 font-mono tabular-nums pointer-coarse:h-10"
+      className="h-8 w-24 font-mono tabular-nums"
       value={value}
       onChange={(event) => onChange(event.target.value)}
     />
@@ -155,7 +155,7 @@ function LaneRow({
           <Button
             variant="ghost"
             size="sm"
-            className="text-muted-foreground pointer-coarse:min-h-10"
+            className="text-muted-foreground"
             disabled={span === null || sizeOf(span) < 2}
             aria-label={`Split ${named}`}
             onClick={onSplit}
@@ -165,7 +165,7 @@ function LaneRow({
           <Button
             variant="ghost"
             size="icon-sm"
-            className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+            className="text-muted-foreground hover:text-destructive"
             aria-label={`Remove ${named}`}
             onClick={onRemove}
           >
@@ -246,7 +246,7 @@ export function PortLanes({
             onAction={() => onLanes(putBack(lanes, original, stranded))}
           />
         ) : null}
-        <div className="flex flex-wrap gap-2 pointer-coarse:[&_button]:min-h-10">
+        <div className="flex flex-wrap gap-2">
           <Button
             variant="ghost"
             size="sm"

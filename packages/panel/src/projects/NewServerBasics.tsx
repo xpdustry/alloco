@@ -216,12 +216,7 @@ function Memory({
 
 export function CustomizeLink({ onCustomize }: { readonly onCustomize: () => void }) {
   return (
-    <Button
-      size="sm"
-      variant="outline"
-      className="w-fit max-w-full pointer-coarse:h-10"
-      onClick={onCustomize}
-    >
+    <Button size="sm" variant="outline" className="w-fit max-w-full" onClick={onCustomize}>
       <Icon name="sliders" />
       Customize resources & network
     </Button>

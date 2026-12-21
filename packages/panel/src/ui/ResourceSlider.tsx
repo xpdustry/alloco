@@ -231,7 +231,7 @@ function LabelInfo({ label, info }: { readonly label: string; readonly info: Rea
         openOnHover
         delay={250}
         aria-label={`About ${labelInSentence(label)}`}
-        className="relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:text-foreground pointer-coarse:after:absolute pointer-coarse:after:-inset-y-2.5 pointer-coarse:after:-right-4 pointer-coarse:after:-left-0.5"
+        className="touch-target relative inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:text-foreground"
       >
         <Info aria-hidden className="size-3.5" />
       </PopoverTrigger>
@@ -271,7 +271,7 @@ function AmountInput({
         aria-describedby={note === null ? undefined : id + "-note"}
         aria-description={description}
         aria-invalid={note?.alarm === true || undefined}
-        className="h-8 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 md:h-7 md:text-xs pointer-coarse:h-9"
+        className="h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 md:text-xs"
         onChange={(event) => onChange(event.target.value)}
       />
       <span className="w-8 shrink-0 text-xs text-muted-foreground max-md:text-sm sm:w-9">
@@ -287,7 +287,7 @@ const stacked = ({ label, amount, rail, note }: ResourceParts, className: string
       {label}
       <span
         data-slot="resource-amount"
-        className="ml-auto flex min-h-8 min-w-0 items-center gap-1.5 md:min-h-7 pointer-coarse:min-h-9"
+        className="ml-auto flex min-h-7 min-w-0 items-center gap-1.5 pointer-coarse:min-h-11"
       >
         {amount}
       </span>
@@ -346,7 +346,8 @@ export function ResourceSlider({
       unlimited === undefined ? null : (
         <Checkbox
           label="Unlimited"
-          className="min-h-7 text-xs text-muted-foreground sm:mr-1.5 pointer-coarse:min-h-9"
+          // The labelled row is the target, so it grows to 44 px on touch.
+          className="min-h-7 text-xs text-muted-foreground sm:mr-1.5 pointer-coarse:min-h-11"
           checked={unlimited}
           disabled={disabled}
           onCheckedChange={(checked) => onUnlimitedChange?.(checked)}

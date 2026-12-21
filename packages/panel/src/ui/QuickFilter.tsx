@@ -62,15 +62,13 @@ export function QuickFilter({
   }, []);
 
   return (
-    <InputGroup
-      data-quick-filter={size}
-      className={cn(size === "lg" ? "h-11" : "max-md:h-10", className)}
-    >
+    <InputGroup data-quick-filter={size} className={cn(size === "lg" ? "h-11" : "", className)}>
       <InputGroupAddon>
         <Search />
       </InputGroupAddon>
       <InputGroupInput
-        className="h-full max-md:min-h-11 any-pointer-coarse:min-h-11"
+        // A filter in a compact toolbar keeps its 32px frame; the field takes the taps around it.
+        className="h-full pointer-coarse:min-h-11"
         ref={input}
         data-autofocus={initialFocus || undefined}
         value={value}
@@ -93,7 +91,7 @@ export function QuickFilter({
         align="inline-end"
         className={cn(
           "w-8 shrink-0 justify-center p-0 has-[>button]:mr-0 has-[>kbd]:mr-0",
-          value === "" ? "max-md:hidden" : "max-md:w-11 any-pointer-coarse:w-11",
+          value === "" ? "max-md:hidden" : "pointer-coarse:w-11",
         )}
       >
         {value === "" ? (

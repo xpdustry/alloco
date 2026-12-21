@@ -142,7 +142,7 @@ function Row({
       <Td className="relative z-10 pr-0 @max-lg:absolute @max-lg:top-1/2 @max-lg:left-4 @max-lg:-translate-y-1/2">
         <Checkbox
           aria-label={`Select ${entry.name}`}
-          className="border-foreground/25 pointer-coarse:after:-inset-3.5"
+          className="border-foreground/25 pointer-coarse:after:-right-5 pointer-coarse:after:-left-2.5"
           checked={selected}
           onMouseDown={keepText}
           onCheckedChange={(_checked, { event }) =>
@@ -208,7 +208,6 @@ function Row({
       <Td className="relative text-right @max-lg:absolute @max-lg:top-1/2 @max-lg:right-1.5 @max-lg:-translate-y-1/2">
         <Menu
           label={`Actions for ${entry.name}`}
-          className="max-md:size-11"
           align="end"
           entries={entryActions(
             entry,
@@ -307,7 +306,7 @@ function SelectionBar({
     <div
       role="group"
       aria-label="Selected items"
-      className="absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs max-md:h-11.25 max-md:in-[[data-panel-page]]:bg-background @lg:left-10"
+      className="absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs max-md:in-[[data-panel-page]]:bg-background @lg:left-10 pointer-coarse:h-11.25"
     >
       <span role="status" className="px-1 whitespace-nowrap tabular-nums">
         {count}
@@ -384,7 +383,8 @@ const selectColumn = (selection: Selection, total: number): Column => {
   const count = selection.entries.length;
   return {
     label: "Select",
-    className: "w-10 pr-0 @max-lg:hidden!",
+    // A sticky heading paints over its neighbour, so the box itself holds the 44px area.
+    className: "w-10 pr-0 pointer-coarse:w-13 pointer-coarse:pl-5 @max-lg:hidden!",
     content: (
       <Checkbox
         aria-label="Select all"

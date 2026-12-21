@@ -144,7 +144,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
 
 function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }) {
   return (
-    <dl className="divide-y divide-border/60 px-3 py-1 max-md:px-4 max-md:*:min-h-11 md:@sm/settings:*:py-1.5">
+    <dl className="divide-y divide-border/60 px-3 py-1 max-md:px-4 md:@sm/settings:*:py-1.5 pointer-coarse:*:min-h-11">
       <Setting label="Image">
         <CopyableValue text={process.image} what="Image" truncate />
       </Setting>
@@ -268,7 +268,7 @@ function Mounts({
       actions={
         <Link
           to={paths.server(org, unit.id, "volumes")}
-          className="inline-flex min-h-7 items-center gap-1 rounded px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground max-md:min-h-10"
+          className="inline-flex min-h-7 items-center gap-1 rounded px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11"
         >
           Volumes
           <ArrowUpRight aria-hidden className="size-3.5" />
@@ -287,7 +287,10 @@ function Mounts({
           )}
         >
           {mounts.map((mount) => (
-            <li key={mount.volumeId} className="flex min-w-0 items-center gap-2 py-1 text-xs">
+            <li
+              key={mount.volumeId}
+              className="flex min-w-0 items-center gap-2 py-1 text-xs pointer-coarse:min-h-11"
+            >
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
                 <span className="min-w-0 font-medium wrap-anywhere">{mount.volumeName}</span>
                 <div className="flex min-w-0 text-muted-foreground">

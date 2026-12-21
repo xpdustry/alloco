@@ -29,11 +29,7 @@ export interface MenuEntry {
 
 const triggerOf = (trigger: ReactNode, className: string | undefined, toolbar: boolean) =>
   trigger === undefined ? (
-    <Button
-      variant="ghost"
-      size={toolbar ? "toolbar-icon" : "icon-sm"}
-      className={cn(!toolbar && "pointer-coarse:size-10", className)}
-    />
+    <Button variant="ghost" size={toolbar ? "toolbar-icon" : "icon-sm"} className={className} />
   ) : toolbar ? (
     <Button size="toolbar" className={className} />
   ) : (

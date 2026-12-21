@@ -90,7 +90,7 @@ function OpenFile({ onRead }: { readonly onRead: (text: string) => void }) {
           if (file) void read(file);
         }}
       />
-      <Button size="sm" className="pointer-coarse:min-h-11" onClick={() => input.current?.click()}>
+      <Button size="sm" onClick={() => input.current?.click()}>
         <Icon name="upload" />
         Open file
       </Button>
@@ -289,7 +289,6 @@ function ProblemList({ onShow }: { readonly onShow: () => void }) {
               <Button
                 size="sm"
                 variant="ghost"
-                className="pointer-coarse:min-h-11"
                 aria-label={`Show ${nameOf(problem.path).replace(/^The file$/u, "the file")}`}
                 onClick={() => {
                   onShow();
@@ -363,7 +362,7 @@ function ReviewBody({ onShow }: { readonly onShow: () => void }) {
       ) : null}
       <ChangeWords changes={changes} newline={newline} />
       <Disclosure.Root defaultOpen={!created && changes.length === 0} className="flex flex-col">
-        <Disclosure.Trigger className="flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
+        <Disclosure.Trigger className="touch-target flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
           <Icon
             name="chevronRight"
             className="size-3.5 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
@@ -481,14 +480,13 @@ function Actions({
   const [discarding, setDiscarding] = useState(false);
   const toggle =
     editor.mode === "form" ? (
-      <Button size="sm" className="pointer-coarse:min-h-11" onClick={editor.openYaml}>
+      <Button size="sm" onClick={editor.openYaml}>
         <Icon name="code" />
         YAML
       </Button>
     ) : (
       <Button
         size="sm"
-        className="pointer-coarse:min-h-11"
         disabled={!editor.formable}
         title={
           editor.draft.parseProblem !== null
@@ -506,12 +504,7 @@ function Actions({
     <>
       {toggle}
       {editor.dirty && onDiscard !== null ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="pointer-coarse:min-h-11"
-          onClick={() => setDiscarding(true)}
-        >
+        <Button size="sm" variant="ghost" onClick={() => setDiscarding(true)}>
           Discard
         </Button>
       ) : null}
@@ -519,7 +512,6 @@ function Actions({
         <Button
           size="sm"
           variant="default"
-          className="pointer-coarse:min-h-11"
           onClick={() => {
             editor.revealAll();
             onReview();

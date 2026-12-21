@@ -42,7 +42,9 @@ function Row({ label, children }: { readonly label: string; readonly children: R
       <dt className="text-xs text-muted-foreground @max-sm/image:w-21 @max-sm/image:shrink-0">
         {label}
       </dt>
-      <dd className="flex min-h-6 min-w-0 items-center gap-1 text-sm">{children}</dd>
+      <dd className="flex min-h-6 min-w-0 items-center gap-1 text-sm pointer-coarse:min-h-11">
+        {children}
+      </dd>
     </div>
   );
 }
@@ -61,7 +63,7 @@ function RecipeLink({ recipe }: { readonly recipe: string }) {
   return (
     <Link
       to={paths.recipe(recipe)}
-      className="truncate rounded-sm underline-offset-4 focus-ring hover:underline"
+      className="touch-pad truncate rounded-sm underline-offset-4 focus-ring hover:underline pointer-coarse:min-w-11"
     >
       {read.data?.recipe.name ?? "Open recipe"}
     </Link>

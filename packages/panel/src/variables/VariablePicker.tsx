@@ -117,7 +117,7 @@ export function VariablePicker({
         size="sm"
         variant="ghost"
         disabled={!ready}
-        className="text-xs pointer-coarse:min-h-10"
+        className="text-xs"
         onClick={() => setOpen(true)}
       >
         <Icon name="code" /> Variables

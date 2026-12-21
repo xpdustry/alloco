@@ -49,12 +49,18 @@ export function Tabs<Id extends string>({ items, value, onChange, label }: TabsP
         onScroll={strip.onScroll}
         className="no-scrollbar overflow-x-auto overflow-y-hidden rule-below"
       >
-        <TabsList variant="line" aria-label={label} activateOnFocus>
+        <TabsList
+          variant="line"
+          aria-label={label}
+          activateOnFocus
+          // Line tabs paint only their label and rule, so touchscreens make the whole strip tappable.
+          className="pointer-coarse:h-11! pointer-coarse:py-0"
+        >
           {items.map((item) => (
             <TabsTrigger
               key={item.id}
               value={item.id}
-              className="h-full flex-none px-2 group-data-horizontal/tabs:after:-bottom-1"
+              className="h-full flex-none px-2 group-data-horizontal/tabs:after:-bottom-1 pointer-coarse:group-data-horizontal/tabs:after:bottom-0"
               ref={item.id === value ? scrollIntoReach : undefined}
             >
               {item.label}

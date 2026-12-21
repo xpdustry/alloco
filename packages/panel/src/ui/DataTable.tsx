@@ -50,7 +50,7 @@ function SortButton({
     <button
       type="button"
       className={cn(
-        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors pointer-coarse:min-h-9",
+        "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors pointer-coarse:h-11",
         end && "flex-row-reverse",
         direction !== "none" && "text-foreground",
       )}
@@ -228,5 +228,10 @@ export function Tr({ className, ...props }: ComponentProps<"tr">) {
 }
 
 export function Td({ className, ...props }: ComponentProps<"td">) {
-  return <td className={cn("h-10 px-3 align-middle wrap-anywhere", className)} {...props} />;
+  return (
+    <td
+      className={cn("h-10 px-3 align-middle wrap-anywhere pointer-coarse:h-11", className)}
+      {...props}
+    />
+  );
 }

@@ -97,7 +97,7 @@ export function ProblemBanner({
           loading={retrying}
           onClick={onRetry}
           className={cn(
-            "shrink-0 border-destructive/30 bg-background/60 text-foreground hover:bg-destructive/15 pointer-coarse:min-h-10",
+            "shrink-0 border-destructive/30 bg-background/60 text-foreground hover:bg-destructive/15",
             multiLine && "-mt-0.5",
           )}
         >

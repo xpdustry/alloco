@@ -49,7 +49,7 @@ function ValueCell({ row }: { readonly row: VariableRow }) {
     );
   return (
     <CopyableValue
-      className="max-md:min-h-9 max-md:text-muted-foreground"
+      className="max-md:text-muted-foreground"
       text={variable.value}
       truncate
       what={`${variable.key} value`}
@@ -126,14 +126,7 @@ function RowActions({
           onSelect: () => onAct({ kind: "remove", variable, override }),
         },
       ];
-  return (
-    <Menu
-      className="max-md:size-10"
-      label={`Actions for ${variable.key}`}
-      align="end"
-      entries={entries}
-    />
-  );
+  return <Menu label={`Actions for ${variable.key}`} align="end" entries={entries} />;
 }
 
 const SORTS = {
@@ -161,7 +154,9 @@ export function VariableTable({
         { label: "Name", className: "w-52 @2xl:w-3/10" },
         "Value",
         ...(showSource ? [{ label: "Source", className: "w-32" }] : []),
-        ...(canEdit ? [{ label: "Actions", hidden: true, className: "w-14" }] : []),
+        ...(canEdit
+          ? [{ label: "Actions", hidden: true, className: "w-14 pointer-coarse:w-17" }]
+          : []),
       ]}
       rows={rows}
       sortBy={SORTS}
@@ -169,7 +164,7 @@ export function VariableTable({
       {(row) => (
         <Tr
           key={`${row.owner.id}:${row.variable.key}`}
-          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:px-4 max-md:@max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
+          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:px-4 max-md:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
           <Td className={cn("@max-xl:min-w-0", !showSource && "@max-xl:col-span-2")}>
             <div
@@ -179,7 +174,7 @@ export function VariableTable({
               )}
             >
               <CopyableValue
-                className="min-w-0 max-md:min-h-10 max-md:font-semibold"
+                className="min-w-0 max-md:font-semibold"
                 text={row.variable.key}
                 what={`${row.variable.key} name`}
                 truncate

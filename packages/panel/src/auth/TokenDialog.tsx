@@ -76,7 +76,7 @@ function ExpiryField({
   readonly onExpiry: (expiry: Expiry) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5 pointer-coarse:[&_button]:h-9">
+    <div className="flex flex-col gap-1.5">
       <span className="text-xs text-muted-foreground">Expires</span>
       <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
       {expiry === "never" ? (
@@ -126,7 +126,6 @@ function TokenBasics({
             value={name}
             maxLength={MAX_TOKEN_NAME}
             placeholder="laptop"
-            className="pointer-coarse:h-10"
             autoComplete="off"
             disabled={pending}
             onChange={(event) => onName(event.target.value)}
@@ -158,12 +157,7 @@ function NodeReadHint({
       <p className="text-xs text-pretty text-muted-foreground">
         {permissionLabel("node.read")}, and builds.
       </p>
-      <Button
-        size="sm"
-        className="pointer-coarse:h-10"
-        disabled={pending || !gate.allowed}
-        onClick={onAdd}
-      >
+      <Button size="sm" disabled={pending || !gate.allowed} onClick={onAdd}>
         <Icon name="plus" />
         Add to token
       </Button>
@@ -236,7 +230,7 @@ function ScopeRow({
         size="icon-xs"
         aria-label={`Remove ${label}`}
         disabled={pending}
-        className="absolute top-1.5 right-1.5 text-muted-foreground pointer-coarse:size-10"
+        className="absolute top-1.5 right-1.5 text-muted-foreground"
         onClick={onRemove}
       >
         <Icon name="close" />
@@ -290,7 +284,7 @@ function ScopeList({
       )}
       <Select
         aria-label="Add scope"
-        className="w-full pointer-coarse:h-10"
+        className="w-full"
         placeholder={free ? "Add a scope…" : "Every scope is added"}
         disabled={pending || !free}
         value=""
@@ -340,7 +334,7 @@ function RoleFill({
       // Only then: a remount on every pick would drop keyboard focus out of the dialog.
       key={String(draft.role !== null && !listed)}
       aria-label="Role to follow"
-      className="h-7 w-60 shrink-0 max-sm:w-full pointer-coarse:h-10"
+      className="h-7 w-60 shrink-0 max-sm:w-full"
       placeholder={followed ?? "Follow a role…"}
       value={matched}
       options={choices}
@@ -598,7 +592,7 @@ function TokenFooter({
           {status.text}
         </span>
       </div>
-      <div className="ml-auto flex items-center gap-2 max-sm:w-full max-sm:[&_button]:flex-1 pointer-coarse:[&_button]:h-10">
+      <div className="ml-auto flex items-center gap-2 max-sm:w-full max-sm:[&_button]:flex-1">
         <Button variant="ghost" disabled={pending} onClick={onClose}>
           {cancel}
         </Button>
@@ -730,7 +724,7 @@ function AccessChoice({
   readonly onKind: (kind: Kind) => void;
 }) {
   return (
-    <div className="flex flex-col gap-1.5 [&_button]:touch-target pointer-coarse:[&_button]:min-h-10">
+    <div className="flex flex-col gap-1.5 [&_button]:touch-target">
       <span className="text-xs text-muted-foreground">Access</span>
       <Pills
         label="Access"
@@ -764,7 +758,7 @@ function ReadOnly({
             ? "alloco couldn't check your permissions. Reopen this dialog to retry, or choose permissions manually."
             : "You can't grant the Viewer role. Choose individual permissions instead."}
         </p>
-        <Button size="sm" className="pointer-coarse:h-10" onClick={onChoose}>
+        <Button size="sm" onClick={onChoose}>
           Choose what it may do
         </Button>
       </div>

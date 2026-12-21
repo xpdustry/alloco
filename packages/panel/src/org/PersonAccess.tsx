@@ -71,7 +71,7 @@ const placesPhrase = (places: ReadonlyArray<string>) => {
     : `${places.slice(0, -1).join(", ")} and ${places.at(-1) ?? ""}`;
 };
 
-const PLACE_ROW = "flex min-h-8 items-center gap-2 max-md:min-h-11";
+const PLACE_ROW = "flex min-h-8 items-center gap-2 pointer-coarse:min-h-11";
 const NOTE = "px-3 py-2.5 text-xs text-muted-foreground";
 
 /**
@@ -212,7 +212,7 @@ function Holds({
   return (
     <div className="border-b border-border/60 last:border-b-0">
       <div className="flex items-start gap-2 pt-1 pr-1 pl-3 text-xs text-muted-foreground">
-        <p className="min-w-0 flex-1 py-1.5 wrap-anywhere max-md:py-3">
+        <p className="min-w-0 flex-1 py-1.5 wrap-anywhere pointer-coarse:py-3">
           <span className="text-foreground tabular-nums">
             {count} of {total}
           </span>{" "}
@@ -228,7 +228,7 @@ function Holds({
           <Button
             variant="ghost"
             size="sm"
-            className="shrink-0 text-muted-foreground max-md:min-h-11"
+            className="shrink-0 text-muted-foreground"
             onClick={() => setAll(!all)}
           >
             {all ? "Show held only" : "Show all"}

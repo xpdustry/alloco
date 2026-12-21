@@ -113,7 +113,7 @@ function ServerName({
           render={
             <button
               type="button"
-              className="relative z-2 rounded-sm font-medium underline decoration-dotted focus-ring"
+              className="relative z-2 touch-pad rounded-sm font-medium underline decoration-dotted focus-ring"
             >
               {fallbackName(unitId)}
             </button>
@@ -495,7 +495,7 @@ const Member = memo(
     const to = followUp(entry, units, here);
     const said = `${sentenceText(entry, units, here)}, ${full.format(at)}`;
     return (
-      <div className="group/row relative flex items-center gap-3 rounded-md py-1.5 pr-3 pl-12 text-xs transition-colors has-focus-visible:ring-3 has-focus-visible:ring-ring/35 @sm:pl-13 pointer-coarse:min-h-10 [&:has(a)]:hover:bg-muted/50">
+      <div className="group/row relative flex items-center gap-3 rounded-md py-1.5 pr-3 pl-12 text-xs transition-colors has-focus-visible:ring-3 has-focus-visible:ring-ring/35 @sm:pl-13 pointer-coarse:min-h-11 [&:has(a)]:hover:bg-muted/50">
         <time
           aria-hidden
           dateTime={entry.at}

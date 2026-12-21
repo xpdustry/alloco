@@ -63,9 +63,7 @@ function Drawer({ title, description, children, footer, dismissible, finalFocus 
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <SheetFooter className="flex-row flex-wrap justify-end border-t pointer-coarse:[&_button]:min-h-10">
-          {footer}
-        </SheetFooter>
+        <SheetFooter className="flex-row flex-wrap justify-end border-t">{footer}</SheetFooter>
       )}
     </SheetContent>
   );
@@ -97,9 +95,7 @@ function Modal({
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <DialogFooter className="flex-wrap sm:items-center pointer-coarse:[&_button]:min-h-10">
-          {footer}
-        </DialogFooter>
+        <DialogFooter className="flex-wrap sm:items-center">{footer}</DialogFooter>
       )}
     </DialogContent>
   );

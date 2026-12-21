@@ -37,6 +37,7 @@ import { noUnreasonedStateSync } from "./noUnreasonedStateSync.ts";
 import { noUnredactedSecretLog } from "./noUnredactedSecretLog.ts";
 import { noUnscopedHas } from "./noUnscopedHas.ts";
 import { noWallClockInTests } from "./noWallClockInTests.ts";
+import { noWidthKeyedTargetSize } from "./noWidthKeyedTargetSize.ts";
 import { panelButton } from "./panelButton.ts";
 import { noEmDashCopy, noMiddleDotCopy } from "./panelCopy.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
@@ -92,6 +93,7 @@ export default definePlugin({
     "no-unredacted-secret-log": noUnredactedSecretLog,
     "no-unscoped-has": noUnscopedHas,
     "no-wall-clock-in-tests": noWallClockInTests,
+    "no-width-keyed-target-size": noWidthKeyedTargetSize,
     "panel-button": panelButton,
     "panel-surface": panelSurface,
     "panel-function-style": panelFunctionStyle,

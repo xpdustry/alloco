@@ -130,9 +130,9 @@ export function CopyField({
     <label
       htmlFor={buttonId}
       className={cn(
-        "flex min-w-0 copy-value items-center gap-1.5 rounded-md text-left",
+        "copy-value flex min-w-0 items-center gap-1.5 rounded-md text-left",
         compact
-          ? "min-h-6 max-w-md @xl:my-2"
+          ? "min-h-6 max-w-md @xl:my-2 pointer-coarse:min-h-11"
           : "w-full gap-2 border border-border bg-background p-2",
       )}
     >
@@ -149,7 +149,7 @@ export function CopyField({
         aria-label={`Copy ${compact ? what : inSentence(what)}`}
         aria-describedby={valueId}
         onClick={onClick}
-        className="inline-flex size-6 shrink-0 cursor-copy items-center justify-center rounded focus-ring"
+        className="touch-target inline-flex size-6 shrink-0 cursor-copy items-center justify-center rounded focus-ring"
       >
         <CopyMark copied={copied} />
       </button>
@@ -231,7 +231,7 @@ function ExpandableValue({ text, what, className }: ValueProps) {
         aria-describedby={id}
         onClick={() => setOpen(!open)}
         className={cn(
-          "flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted max-md:min-h-10 max-md:py-3",
+          "touch-target flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted max-md:py-3 pointer-coarse:min-h-11",
           className,
         )}
       >
@@ -259,7 +259,13 @@ function ExpandableValue({ text, what, className }: ValueProps) {
           )}
         />
       </button>
-      <CopyButton text={text} what={what} fallback={selectFullValue} className="max-md:size-10" />
+      {/* In a narrow row the copy glyph sits under the row's menu: with a mouse, centre it below that larger button. */}
+      <CopyButton
+        text={text}
+        what={what}
+        fallback={selectFullValue}
+        className="max-md:pointer-fine:mr-0.5"
+      />
     </>
   );
 }
@@ -286,7 +292,7 @@ function CopyLabel({ text, what, shown = text, hint, truncate, className }: Valu
         data-copied={copied ? "" : undefined}
         onClick={onClick}
         className={cn(
-          "inline-flex min-h-6 max-w-full min-w-0 copy-value items-center rounded-md text-left font-mono text-xs",
+          "copy-value inline-flex min-h-6 max-w-full min-w-0 items-center rounded-md text-left font-mono text-xs",
           className,
           "data-copied:text-success-foreground",
         )}

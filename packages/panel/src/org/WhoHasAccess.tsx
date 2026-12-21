@@ -201,7 +201,7 @@ export function WhoHasAccess({
         />
         <Select
           aria-label="Who can"
-          className="touch-target w-64 max-w-full max-md:h-10 @max-md:w-full"
+          className="touch-target w-64 max-w-full @max-md:w-full"
           value={can ?? ANYTHING}
           options={[
             { value: ANYTHING, label: "Any permission" },
@@ -271,7 +271,7 @@ export function WhoHasAccess({
 function NodeAccessNote() {
   const linked = useNodeTabs().includes("people");
   return (
-    <p className="flex flex-wrap items-center gap-x-2 border-t px-4 py-2.5 text-xs text-muted-foreground">
+    <p className="flex flex-wrap items-center gap-x-2 border-t px-4 py-2.5 text-xs text-muted-foreground pointer-coarse:py-3.5">
       Access given through the node is not listed here.
       {linked ? (
         <Link
@@ -549,7 +549,10 @@ function PersonItem({
           <Face name={person.person.username} />
         </span>
         <span
-          className={cn(TEXT, "flex flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 max-md:py-2")}
+          className={cn(
+            TEXT,
+            "flex flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 pointer-coarse:py-2",
+          )}
         >
           <span className="min-w-0 font-medium wrap-anywhere">{person.person.username}</span>
           {person.person.id === me ? <Badge tone="outline">You</Badge> : null}

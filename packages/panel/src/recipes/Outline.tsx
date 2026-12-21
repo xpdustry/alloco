@@ -321,7 +321,6 @@ function StepMoves({
           <Button
             size="sm"
             variant="ghost"
-            className="pointer-coarse:min-h-11"
             disabled={index === 0}
             onClick={() => moveTo(index - 1)}
           >
@@ -331,7 +330,6 @@ function StepMoves({
           <Button
             size="sm"
             variant="ghost"
-            className="pointer-coarse:min-h-11"
             disabled={index === count - 1}
             onClick={() => moveTo(index + 1)}
           >
@@ -395,7 +393,6 @@ function SheetBody({
             {STEP_KINDS.map((kind) => (
               <Button
                 key={kind}
-                className="pointer-coarse:min-h-11"
                 onClick={() => {
                   const step = addStep(editor, kind);
                   if (step !== null) onOpen(step);
@@ -880,7 +877,7 @@ export function Outline({ slugFixed }: { readonly slugFixed: boolean }) {
           finalFocus={() => false}
           onClose={close}
           footer={
-            <Button variant="default" className="pointer-coarse:min-h-11" onClick={close}>
+            <Button variant="default" onClick={close}>
               Done
             </Button>
           }

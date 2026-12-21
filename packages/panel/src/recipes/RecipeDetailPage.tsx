@@ -319,7 +319,6 @@ function RevisionHeader({
             <GatedButton
               gate={gate}
               size="sm"
-              className="pointer-coarse:h-10"
               disabled={onRevert === null}
               onClick={onRevert ?? undefined}
             >
@@ -330,7 +329,6 @@ function RevisionHeader({
           <Button
             size="icon-sm"
             variant="ghost"
-            className="pointer-coarse:size-10"
             ref={focusButton}
             aria-label="Close revision"
             onClick={onClose}
@@ -359,7 +357,7 @@ function ViewControls({
   readonly onTo: (to: CompareTo) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 pointer-coarse:[&_button]:min-h-9">
+    <div className="flex flex-wrap items-center gap-2">
       <Pills
         label="Show"
         value={view}
@@ -721,7 +719,6 @@ function Actions({
     <Menu
       align="end"
       label={`Actions for ${recipe.name}`}
-      className="pointer-coarse:size-10"
       entries={[
         {
           key: "details",
@@ -884,7 +881,7 @@ function RecipeDetail({
       }
     >
       <NodeStream me={me} cursor={cursor} />
-      <div className="max-md:px-2.5 max-md:rule-below md:contents max-md:[&_[data-slot=tabs-list]]:h-11 max-md:[&_[data-slot=tabs-list]]:w-full max-md:[&_[role=tab]]:flex-1 max-md:[&_[role=tab]]:after:bg-brand">
+      <div className="max-md:px-2.5 max-md:rule-below md:contents max-md:[&_[data-slot=tabs-list]]:w-full max-md:[&_[role=tab]]:flex-1 max-md:[&_[role=tab]]:after:bg-brand">
         <RecipeTabs
           tab={tab}
           dirty={edit !== null}

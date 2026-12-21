@@ -317,7 +317,7 @@ function FixedRole({
           <Select
             id={id}
             aria-describedby={hint}
-            className="touch-target pointer-coarse:min-h-10"
+            className="touch-target"
             value={roleId}
             options={roleOptions(roles, home)}
             onValueChange={onRole}
@@ -355,7 +355,8 @@ function SelectedScopeChips({
             type="button"
             variant="ghost"
             size="xs"
-            className="h-6 px-2 text-xs text-muted-foreground any-pointer-coarse:min-h-11"
+            // Clear sits on a 24 px line with a mouse; any touchscreen gets a full-height target.
+            className="h-6 px-2 text-xs text-muted-foreground pointer-coarse:min-h-11"
             onClick={onClear}
           >
             Clear
@@ -363,10 +364,7 @@ function SelectedScopeChips({
         ) : null}
       </div>
       {selected.length > 0 ? (
-        <ul
-          aria-label="Selected scopes"
-          className="flex flex-wrap gap-1.5 any-pointer-coarse:gap-2"
-        >
+        <ul aria-label="Selected scopes" className="flex flex-wrap gap-1.5 pointer-coarse:gap-2">
           {selected.map((scope) => {
             const label = labels.get(scope) ?? scope;
             const Glyph = scope.startsWith("unit:") ? Box : Folder;
@@ -391,7 +389,7 @@ function SelectedScopeChips({
                   <button
                     type="button"
                     aria-label={`Remove ${label}`}
-                    className="touch-target inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground any-pointer-coarse:size-8"
+                    className="touch-target inline-flex size-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:size-8"
                     onClick={() => onRemove(scope)}
                   >
                     <X aria-hidden className="size-3" />
@@ -460,7 +458,7 @@ function ScopeChecklist({
                     <label
                       htmlFor={itemId}
                       className={cn(
-                        "flex min-w-0 flex-1 items-center gap-2 py-2 after:absolute after:inset-0 any-pointer-coarse:min-h-11",
+                        "flex min-w-0 flex-1 items-center gap-2 py-2 after:absolute after:inset-0 pointer-coarse:min-h-11",
                         disabled ? "cursor-not-allowed" : "cursor-pointer",
                       )}
                     >
@@ -573,7 +571,7 @@ function OrgInviteScopePicker({
   );
   return (
     <div className="flex flex-col gap-2.5">
-      <div className="flex flex-col gap-1.5 [&_button]:touch-target pointer-coarse:[&_button]:min-h-10">
+      <div className="flex flex-col gap-1.5 [&_button]:touch-target">
         <FormLabel>Scope</FormLabel>
         <Pills label="Scope" value={mode} choices={modeChoices} onChange={onMode} />
       </div>
@@ -582,7 +580,7 @@ function OrgInviteScopePicker({
           Grants this role across the entire organisation.
         </p>
       ) : (
-        <div className="flex flex-col gap-2 any-pointer-coarse:gap-3">
+        <div className="flex flex-col gap-2 pointer-coarse:gap-3">
           <SelectedScopeChips
             selected={selected}
             labels={choices.labels}
@@ -759,7 +757,7 @@ function InviteForm({
               <Select
                 id={id}
                 aria-describedby={hint}
-                className="touch-target pointer-coarse:min-h-10"
+                className="touch-target"
                 value={roleId}
                 options={roleOptions(roles, home)}
                 onValueChange={setRole}
@@ -904,7 +902,7 @@ function InviteRow({
       <InviteState invite={invite} />
       {invite.state === "pending" ? (
         <GatedButton
-          className="touch-target col-start-2 row-start-1 row-end-3 ml-auto pointer-coarse:min-h-10"
+          className="touch-target col-start-2 row-start-1 row-end-3 ml-auto"
           gate={withdraw}
           size="sm"
           variant="outline"

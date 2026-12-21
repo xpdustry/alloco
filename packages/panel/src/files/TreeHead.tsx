@@ -37,7 +37,8 @@ export function Filters({
                 variant={filter === each ? "secondary" : "ghost"}
                 aria-pressed={filter === each}
                 aria-label={`Show only ${FILTER_LOOKS[each].label} (${counts[each]})`}
-                className="px-1 font-mono tabular-nums max-md:min-h-10 max-md:min-w-10"
+                // Count chips are narrower than a fingertip; widen them so neighbours keep a 44 px pitch.
+                className="px-1 font-mono tabular-nums pointer-coarse:min-w-11"
                 onClick={() => onFilter(filter === each ? "all" : each)}
               />
             }
@@ -96,10 +97,10 @@ export function TreeHead({
         />
         {actions}
       </HeaderBar>
-      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-end gap-x-1 border-b pr-2 pl-3 text-xs text-muted-foreground max-md:min-h-11 max-md:pr-1 max-md:pl-4">
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-end gap-x-1 border-b pr-2 pl-3 text-xs text-muted-foreground max-md:pr-1 max-md:pl-4 pointer-coarse:min-h-11">
         <span className="font-medium">Explorer</span>
         {filters}
-        <div className="flex items-center gap-1 max-md:[&>button]:size-10">
+        <div className="flex items-center gap-1 pointer-coarse:gap-2">
           <Tooltip>
             <TooltipTrigger
               render={

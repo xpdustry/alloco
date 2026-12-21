@@ -26,7 +26,7 @@ export function ViewingBanner() {
         </p>
         <Button
           size="sm"
-          className="shrink-0 pointer-coarse:h-11"
+          className="shrink-0"
           loading={stop.isPending}
           onClick={() => stop.mutate()}
         >

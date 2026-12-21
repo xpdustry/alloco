@@ -21,12 +21,7 @@ export function BuiltinValue({
       ) : picker ? (
         <code className="truncate text-muted-foreground">{row.value}</code>
       ) : (
-        <CopyableValue
-          what={`${row.key} value`}
-          text={row.value}
-          truncate
-          className="max-md:min-h-9"
-        />
+        <CopyableValue what={`${row.key} value`} text={row.value} truncate />
       )}
       {row.fixed ? (
         <span className="text-muted-foreground">Recipe sets the environment value</span>
@@ -58,7 +53,7 @@ export function BuiltinVariables({ rows }: { readonly rows: readonly Builtin[] }
             key={row.key}
             className="@max-xl:grid @max-xl:gap-y-0.5 @max-xl:px-4 @max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:min-w-0 @max-xl:[&>td]:px-0"
           >
-            <Td className="max-md:[&_.copy-value]:min-h-10">
+            <Td>
               <CopyField compact text={row.key} what={`${row.key} name`} />
             </Td>
             <Td className="py-1 @max-xl:pt-0">

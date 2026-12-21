@@ -268,4 +268,6 @@ test("keeps Hide explorer reachable with all three filters in a narrow split vie
   await waitUntilSettled(page);
   await page.getByRole("button", { name: "Hide explorer" }).click();
   await expect(page.getByRole("button", { name: "Show explorer" })).toBeVisible();
+  // The node outlives the test.
+  await node.call("PUT", "/v1/me/pins", { pin: { unitId: node.paper, path: FILE }, pinned: false });
 });

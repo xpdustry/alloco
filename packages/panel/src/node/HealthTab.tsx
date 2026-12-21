@@ -54,7 +54,7 @@ function Fix({ fix }: { readonly fix: string | null }) {
   if (fix === null) return null;
   return (
     <Disclosure.Root className="mt-1">
-      <Disclosure.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-10">
+      <Disclosure.Trigger className="group/fix touch-target -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-11">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform duration-200 group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
@@ -129,7 +129,7 @@ function UpdateCheck({ check }: { readonly check: Check }) {
         {record.failure ? <p className="text-destructive-foreground">{record.failure}</p> : null}
         <Link
           to={paths.node("system")}
-          className="inline-flex min-h-7 items-center gap-1 rounded text-xs font-medium focus-ring hover:underline pointer-coarse:min-h-10"
+          className="inline-flex min-h-7 items-center gap-1 rounded text-xs font-medium focus-ring hover:underline pointer-coarse:min-h-11"
         >
           {status.needsRecovery
             ? "View recovery steps"
@@ -410,9 +410,9 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
 
 function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
   return (
-    <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t px-4 py-2 text-xs">
+    <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t px-4 py-2 text-xs pointer-coarse:py-3">
       <Tooltip content="Configured with ALLOCO_NODE_ADDRESSES">
-        <span className="inline-flex min-h-6 items-center text-muted-foreground pointer-coarse:min-h-10">
+        <span className="inline-flex min-h-6 items-center text-muted-foreground pointer-coarse:min-h-11">
           Public addresses
         </span>
       </Tooltip>
@@ -420,12 +420,7 @@ function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
         {node.addresses.length === 0
           ? "None configured"
           : node.addresses.map((address) => (
-              <CopyableValue
-                key={address}
-                text={address}
-                what="Public address"
-                className="pointer-coarse:min-h-10"
-              />
+              <CopyableValue key={address} text={address} what="Public address" />
             ))}
       </div>
     </div>

@@ -77,10 +77,7 @@ function Options({
       >
         <Ellipsis />
       </DropdownMenuTrigger>
-      <DropdownMenuContent
-        align="end"
-        className="w-48 pointer-coarse:[&>[data-slot=dropdown-menu-item]]:min-h-10"
-      >
+      <DropdownMenuContent align="end" className="w-48">
         {compact ? (
           <>
             <DropdownMenuItem

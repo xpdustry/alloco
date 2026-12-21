@@ -485,7 +485,7 @@ function Backups({
         <div className="border-b px-3 py-1 max-md:px-4 @md:hidden">
           <button
             type="button"
-            className="touch-target inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring max-md:h-10"
+            className="touch-target inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring pointer-coarse:h-11"
             aria-label="Clear backup filter"
             onClick={() => setSelection("All")}
           >

@@ -273,12 +273,7 @@ function BudgetCard({
       <CardHeader
         title="Resource budget"
         actions={
-          <GatedButton
-            gate={gate}
-            size="sm"
-            className="pointer-coarse:min-h-10"
-            onClick={() => setEditing(true)}
-          >
+          <GatedButton gate={gate} size="sm" onClick={() => setEditing(true)}>
             <Icon name="edit" />
             Edit budget
           </GatedButton>

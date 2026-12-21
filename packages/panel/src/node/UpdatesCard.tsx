@@ -154,7 +154,7 @@ function Recovery({ record }: { readonly record: Status["record"] }) {
       <CopyableValue
         text="docker exec alloco alloco update status"
         what="Recovery command"
-        className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
+        className="mt-1 font-semibold [&>span]:break-normal"
       />
     </Notice>
   );
@@ -204,7 +204,7 @@ function Followed({
           <CopyableValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
+            className="mt-1 font-semibold [&>span]:break-normal"
           />
           <p className="mt-1">
             If the updater stopped before finishing, resume it with{" "}
@@ -325,7 +325,6 @@ export function UpdatesCard() {
       <CardHeader
         title="Updates"
         stack={release !== null && !following}
-        className="pointer-coarse:[&_button]:h-10"
         actions={
           <>
             <GatedButton

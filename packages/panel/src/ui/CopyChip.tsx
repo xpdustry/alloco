@@ -40,7 +40,7 @@ export function CopyChip({
         aria-label={`Copy ${text}`}
         data-copied={copied ? "" : undefined}
         className={cn(
-          "inline-flex max-w-full copy-value items-center rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground",
+          "copy-value inline-flex max-w-full items-center rounded-md border border-border bg-muted/50 px-1.5 py-px align-baseline font-mono text-xs text-foreground",
           "data-copied:border-success/40 data-copied:text-success-foreground forced-colors:data-copied:underline forced-colors:data-copied:outline-2 forced-colors:data-copied:outline-ring",
         )}
         onClick={onClick}

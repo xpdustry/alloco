@@ -1,13 +1,13 @@
 import { defineRule, type ESTree } from "@oxlint/plugins";
 
-const attribute = (node: ESTree.JSXOpeningElement, name: string) =>
+export const attribute = (node: ESTree.JSXOpeningElement, name: string) =>
   node.attributes.find(
     (part): part is ESTree.JSXAttribute =>
       part.type === "JSXAttribute" && part.name.type === "JSXIdentifier" && part.name.name === name,
   );
 
 /** Inspect the static branches of JSX props. Runtime spreads are covered by the browser checks. */
-const contains = (node: ESTree.Node, matches: (value: string) => boolean): boolean => {
+export const contains = (node: ESTree.Node, matches: (value: string) => boolean): boolean => {
   const visit = (part: ESTree.Node) => contains(part, matches);
   switch (node.type) {
     case "JSXExpressionContainer":

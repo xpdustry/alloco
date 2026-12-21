@@ -36,7 +36,7 @@ const checkQuickFilter = async (page: Page, path: string) => {
   await expect(clear).toBeVisible();
   expect(await boxOf(group)).toEqual(before);
   const hits = await clear.evaluate((button) => {
-    const touch = matchMedia("(width < 48rem), (any-pointer: coarse)").matches;
+    const touch = matchMedia("(pointer: coarse)").matches;
     const rect = button.getBoundingClientRect();
     const x = rect.x + rect.width / 2;
     const y = rect.y + rect.height / 2;
@@ -179,7 +179,7 @@ test("keeps the first project and server actions reachable with long names @mobi
   }
 });
 
-test("keeps local filters steady, clear targets separate, and 930px touch controls compact @mobile", async ({
+test("keeps local filters steady, clear targets separate, and 930px touch controls touch-sized @mobile", async ({
   page,
   node,
   isMobile,
@@ -189,16 +189,15 @@ test("keeps local filters steady, clear targets separate, and 930px touch contro
     return;
   }
 
-  // Hybrid touch laptop: compact 32px row with touch-sized view toggles at 930px.
+  // A finger first at 930px: the input, not the width, sizes the row's controls.
   await page.setViewportSize({ width: 930, height: 840 });
   await page.goto(node.orgPath);
   await waitUntilSettled(page);
   const picker = page.getByRole("group", { name: "Project view" });
   const filter = page.locator("[data-quick-filter]");
   const menu = page.getByRole("button", { name: /Filter by state/u });
-  await expect(filter).toHaveCSS("height", "32px");
-  await expect(picker).toHaveCSS("height", "32px");
-  await expect(menu).toHaveCSS("height", "32px");
+  await expect(filter).toHaveCSS("height", "44px");
+  await expect(menu).toHaveCSS("height", "44px");
   const resting = await boxOf(picker);
   await menu.click();
   await page.getByRole("menuitem", { name: "Running", exact: true }).click();
@@ -212,7 +211,7 @@ test("keeps local filters steady, clear targets separate, and 930px touch contro
   );
   await expect(list).toHaveAttribute("aria-pressed", "true");
 
-  // At 820px the source field wraps directly above Custom image on a touch laptop.
+  // At 820px the source field wraps directly above Custom image.
   await page.setViewportSize({ width: 820, height: 900 });
   await checkQuickFilter(page, `${node.projectPath}/new`);
 });
@@ -1112,7 +1111,8 @@ test("the sidebar follows horizontal swipes and lets its list scroll vertically 
     const close = sidebar.getByRole("button", { name: "Close sidebar" });
     const button = await boxOf(close);
     expect(button.x + button.width).toBeLessThanOrEqual((await boxOf(sidebar)).width);
-    expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(44);
+    // An icon button paints 36 px; touch.spec checks its 44 px hit area.
+    expect(Math.min(button.width, button.height)).toBeGreaterThanOrEqual(36);
     await close.tap();
     await expect(sidebar).toBeHidden();
     await trigger.tap();

@@ -191,7 +191,8 @@ const watchProblems = (page: Page, refusals: ReadonlyArray<Refusal>, problems: A
   page.on("pageerror", (error) => problems.push(`page: ${error.message}`));
   page.on("requestfailed", (request) => {
     const reason = request.failure()?.errorText ?? "";
-    if (reason.includes("ERR_ABORTED")) return;
+    // Navigating away aborts open streams: Chromium says ERR_ABORTED, WebKit "Load request cancelled".
+    if (reason.includes("ERR_ABORTED") || reason.includes("Load request cancelled")) return;
     if (reason.includes("ERR_FAILED") && meant(request.method(), request.url(), 0)) return;
     problems.push(`request: ${request.url()} ${reason}`);
   });

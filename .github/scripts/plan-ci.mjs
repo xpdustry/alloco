@@ -138,7 +138,8 @@ export function checkpoint(cwd) {
 const shards = (count) => Array.from({ length: count }, (_, index) => index + 1 + "/" + count);
 const unitShards = shards(3);
 export const dockerShards = shards(5);
-const browserShards = shards(2);
+// The touch projects (WebKit iPhone and iPad) run apart so only they install WebKit.
+const browserShards = [...shards(2), "touch"];
 
 export function matrices(jobs) {
   return {

@@ -107,11 +107,7 @@ export function AddRangeDialog({
       }}
       onClose={onClose}
     >
-      <div
-        role="group"
-        aria-label="Allocation"
-        className="flex gap-1 pointer-coarse:[&_button]:min-h-10"
-      >
+      <div role="group" aria-label="Allocation" className="flex gap-1">
         <Button
           type="button"
           size="sm"
@@ -269,7 +265,7 @@ function RangeRow({
         gate={release}
         size="icon-sm"
         variant="ghost"
-        className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+        className="text-muted-foreground hover:text-destructive"
         aria-label={`Release ${rangeWords(range)}`}
         onClick={onRelease}
       >
@@ -391,7 +387,7 @@ function DraftEditor({
         onLanes={onLanes}
       />
       <ProblemBanner className="mx-4 mb-3" error={save.error} />
-      <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3 pointer-coarse:[&_button]:min-h-10">
+      <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3">
         <Button
           variant="ghost"
           size="sm"
@@ -468,16 +464,11 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
         actions={
           lanes === null ? (
             <>
-              <GatedButton
-                gate={add}
-                size="sm"
-                className="pointer-coarse:min-h-10"
-                onClick={() => setAdding(true)}
-              >
+              <GatedButton gate={add} size="sm" onClick={() => setAdding(true)}>
                 <Icon name="plus" />
                 Add ports
               </GatedButton>
-              <GatedButton gate={edit} size="sm" className="pointer-coarse:min-h-10" onClick={open}>
+              <GatedButton gate={edit} size="sm" onClick={open}>
                 <Icon name="edit" />
                 Edit ports
               </GatedButton>

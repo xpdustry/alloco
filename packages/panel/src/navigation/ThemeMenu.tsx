@@ -24,7 +24,7 @@ export function ThemeMenu({ children }: { readonly children?: ReactNode }) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label="Theme"
-                  className="touch-target max-md:h-10 max-md:w-full max-md:justify-between max-md:pr-3 max-md:pl-1 md:any-pointer-coarse:mx-2"
+                  className="touch-target max-md:w-full! max-md:justify-between max-md:pr-3 max-md:pl-1 md:pointer-coarse:mx-2"
                 />
               }
             />
@@ -41,7 +41,7 @@ export function ThemeMenu({ children }: { readonly children?: ReactNode }) {
             key={value}
             role="menuitemradio"
             aria-checked={selected === value}
-            className="min-h-8 gap-2 px-2 max-md:min-h-11 any-pointer-coarse:min-h-11"
+            className="min-h-8 gap-2 px-2"
             onClick={() => savePalette(value)}
           >
             <span

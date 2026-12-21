@@ -51,7 +51,6 @@ function NameCard({ organisation }: { readonly organisation: Organisation }) {
                 gate={gate}
                 type="submit"
                 size="sm"
-                className="pointer-coarse:min-h-10"
                 variant="default"
                 loading={rename.isPending}
                 disabled={!changed}

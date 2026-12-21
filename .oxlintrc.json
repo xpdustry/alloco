@@ -439,6 +439,7 @@
         "alloco/no-raw-bytes-units": "error",
         "alloco/panel-function-style": "error",
         "alloco/seen-revision": "error",
+        "alloco/no-width-keyed-target-size": "error",
         "shadcn/no-unknown-classes": "error",
         "shadcn/no-arbitrary-values": "error",
         "typescript/no-explicit-any": "error",

@@ -85,7 +85,7 @@ function Action({
   if (deploy.retry) return null;
   if (deploy.checking)
     return (
-      <Button loading size={primary ? "default" : "sm"} className="pointer-coarse:min-h-10">
+      <Button loading size={primary ? "default" : "sm"}>
         Deploy <Icon name="chevronDown" />
       </Button>
     );
@@ -105,7 +105,7 @@ function Action({
     navigate(`${paths.newServer(org, project)}?recipe=${encodeURIComponent(recipe.id)}`);
   const props = {
     "aria-label": `Deploy ${recipe.name}`,
-    className: primary ? "pointer-coarse:min-h-10" : "text-foreground pointer-coarse:min-h-10",
+    className: primary ? undefined : "text-foreground",
     variant: primary ? ("default" as const) : ("outline" as const),
     size: primary ? ("default" as const) : ("sm" as const),
   };
@@ -135,7 +135,7 @@ function Action({
           </DropdownMenuLabel>
           {projects.map((project) => (
             <DropdownMenuItem
-              className="max-md:min-h-11 max-md:px-3"
+              className="max-md:px-3"
               key={project.id}
               onClick={() => pick(project.id)}
             >

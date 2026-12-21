@@ -395,7 +395,7 @@ function NodeRole({
   if (!role) return <span>Custom role</span>;
   return (
     <Popover>
-      <PopoverTrigger className="inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted pointer-coarse:min-h-10">
+      <PopoverTrigger className="touch-target inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted pointer-coarse:min-h-11">
         <RoleIcon id={grant.roleId} className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 wrap-anywhere">
           <span className="sr-only">View </span>
@@ -523,14 +523,7 @@ function RowActions({
   }
   // Nothing in it for whoever may do nothing to anyone here.
   if (entries.every((entry) => entry.disabled === true)) return null;
-  return (
-    <Menu
-      label={`Actions for ${person.username}`}
-      align="end"
-      className="pointer-coarse:size-10"
-      entries={entries}
-    />
-  );
+  return <Menu label={`Actions for ${person.username}`} align="end" entries={entries} />;
 }
 
 /**
@@ -579,7 +572,7 @@ function WhereToggle({
       type="button"
       aria-expanded={open}
       aria-label={`Where ${person.username} was added`}
-      className="touch-target -mx-1 flex max-w-full items-center gap-1 rounded-md px-1 text-left focus-ring hover:bg-muted/60"
+      className="touch-target -mx-1 flex max-w-full items-center gap-1 rounded-md px-1 text-left focus-ring hover:bg-muted/60 pointer-coarse:min-h-11"
       onClick={onToggle}
     >
       <PersonName person={person} me={me} />
@@ -728,7 +721,7 @@ function PeopleTable({
                 onToggle={() => onOpen(person.id)}
               />
               {mobile && (
-                <div className="mt-1 text-xs min-[390px]:pl-9">
+                <div className="mt-2 text-xs min-[390px]:pl-9">
                   <NodeRole person={person} roles={roles} />
                 </div>
               )}

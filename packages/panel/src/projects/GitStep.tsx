@@ -88,19 +88,14 @@ export function GitStep({
         )}
       </div>
       <div className="wizard-footer">
-        <Button
-          variant="ghost"
-          className="-ml-2 max-md:min-h-11"
-          disabled={pending}
-          onClick={onBack}
-        >
+        <Button variant="ghost" className="-ml-2" disabled={pending} onClick={onBack}>
           <Icon name="chevronLeft" />
           Back
         </Button>
         {!editor.create.isSuccess ? (
           <Button
             variant="default"
-            className="ml-auto max-md:min-h-11 max-md:flex-1"
+            className="ml-auto max-md:flex-1"
             form={editor.formId}
             type="submit"
             disabled={!editor.buildable}
@@ -109,11 +104,7 @@ export function GitStep({
             Start build
           </Button>
         ) : build && isDeployable(build) ? (
-          <Button
-            variant="default"
-            className="ml-auto max-md:min-h-11 max-md:flex-1"
-            onClick={() => onPick(build)}
-          >
+          <Button variant="default" className="ml-auto max-md:flex-1" onClick={() => onPick(build)}>
             Use build
           </Button>
         ) : null}

@@ -372,13 +372,16 @@ function MobileTopBar({
   }
   return (
     <>
-      <header className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2">
+      <header
+        data-chrome-bar=""
+        className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pointer-coarse:gap-2"
+      >
         <title>{`${current} - alloco`}</title>
-        <SidebarTrigger className="size-10" />
+        <SidebarTrigger />
         <Link
           to={org === null ? "/" : paths.home(org)}
           aria-label="Fleet"
-          className="mr-auto flex min-h-10 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
+          className="mr-auto flex min-h-11 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
         >
           {name && (route.page === "history" || route.page === "shared") ? (
             <span className="truncate">{name}</span>
@@ -389,7 +392,6 @@ function MobileTopBar({
         <Button
           variant="ghost"
           size="icon"
-          className="size-10"
           aria-label="Search all organisations"
           aria-haspopup="dialog"
           data-search-trigger=""
@@ -431,7 +433,10 @@ function TopBar({
       />
     );
   return (
-    <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl">
+    <header
+      data-chrome-bar=""
+      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl pointer-coarse:h-14"
+    >
       <title>{`${current} - alloco`}</title>
       <SidebarTrigger className="-ml-1" />
       <Separator

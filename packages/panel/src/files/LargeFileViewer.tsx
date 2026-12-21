@@ -249,7 +249,7 @@ function SearchBar({
             spellCheck={false}
             autoComplete="off"
             maxLength={1024}
-            className="h-8 pr-9 pl-7 font-mono text-base placeholder:font-sans max-md:h-10 md:text-xs"
+            className="h-8 pr-9 pl-7 font-mono text-base placeholder:font-sans md:text-xs pointer-coarse:pr-11"
             value={text}
             onChange={(event) => setText(event.target.value.replaceAll(/[\r\n]/gu, ""))}
             onKeyDown={keyDown}
@@ -261,7 +261,7 @@ function SearchBar({
               size="icon-sm"
               aria-label="Match case"
               aria-pressed={caseSensitive}
-              className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground max-md:size-8"
+              className="text-muted-foreground aria-pressed:bg-accent aria-pressed:text-foreground"
               onClick={() => setCaseSensitive((on) => !on)}
             >
               <CaseSensitive aria-hidden className="size-4" />

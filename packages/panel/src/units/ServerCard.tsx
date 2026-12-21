@@ -112,7 +112,7 @@ export function NetworkRate({
         openOnHover
         delay={500}
         className={cn(
-          "relative z-10 inline-flex h-6 shrink-0 items-center gap-1 rounded align-top text-xs whitespace-nowrap text-muted-foreground focus-ring hover:text-foreground aria-expanded:text-foreground",
+          "touch-target relative z-10 inline-flex h-6 shrink-0 items-center gap-1 rounded align-top text-xs whitespace-nowrap text-muted-foreground focus-ring hover:text-foreground aria-expanded:text-foreground",
           inTable ? "-my-0.5" : "-my-1",
           children && "-my-2 h-10",
         )}

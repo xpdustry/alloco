@@ -199,7 +199,7 @@ function LinkedDomains({
     <Popover>
       <PopoverTrigger
         aria-description="Public access"
-        className="flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm text-xs text-addr-domain focus-ring hover:underline max-md:min-h-10"
+        className="touch-target flex min-h-6 shrink-0 items-center gap-1.5 rounded-sm text-xs text-addr-domain focus-ring hover:underline pointer-coarse:min-h-11"
       >
         {port.hostPort === null ? <Globe aria-hidden className="size-3.5" /> : null}
         {endpoints.length} addresses
@@ -232,7 +232,7 @@ function AccessHint({ access }: { readonly access: Access }) {
       <PopoverTrigger
         openOnHover
         delay={250}
-        className="min-h-6 cursor-help rounded-sm text-muted-foreground underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 focus-ring max-md:min-h-10"
+        className="touch-target min-h-6 cursor-help rounded-sm text-muted-foreground underline decoration-muted-foreground/50 decoration-dotted underline-offset-4 focus-ring pointer-coarse:min-h-11"
         aria-description={hint}
       >
         {access}
@@ -296,7 +296,7 @@ function PortRow({
   readonly onRemove: () => void;
 }) {
   return (
-    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:py-1 max-md:[&_.copy-value]:my-0 max-md:[&_.copy-value]:min-h-10 max-md:[&>td]:px-4">
+    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:py-1 max-md:[&_.copy-value]:my-0 pointer-coarse:[&_.copy-value]:min-h-11 max-md:[&>td]:px-4">
       <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0">
         <AccessCell port={port} domains={domains} access={access} />
       </Td>
@@ -478,7 +478,7 @@ function Ports({
                 { label: "Access", className: ADDRESS_COLUMN },
                 "Internal address",
                 { label: "Protocol", className: "w-28" },
-                { label: "Actions", hidden: true, className: "w-14" },
+                { label: "Actions", hidden: true, className: "w-14 pointer-coarse:w-17" },
               ]}
               rows={list}
               sortBy={{

@@ -118,7 +118,7 @@ function Entries({
     <>
       <ul aria-label="Approved domains" className="divide-y">
         {approved.map((entry) => (
-          <li key={entry} className="flex items-center gap-3 py-2">
+          <li key={entry} className="flex items-center gap-3 py-2 pointer-coarse:py-1.5">
             <span className="min-w-0 flex-1 font-mono text-xs break-all">{entry}</span>
             {gate.state === "denied" ? null : (
               <GatedButton
