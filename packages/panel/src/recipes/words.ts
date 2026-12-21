@@ -102,6 +102,7 @@ const FIELD_LABELS: Readonly<Record<string, string>> = {
   name: "Name",
   icon: "Icon",
   description: "Description",
+  notes: "Notes",
   kind: "Kind",
   version: "Version label",
   architectures: "Runs on",

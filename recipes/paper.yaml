@@ -3,7 +3,7 @@
 slug: paper
 name: Paper
 icon: paper
-description: Paper, a high-performance Minecraft Java Edition server.
+description: Run a Minecraft Java Edition server with plugin support. Paper handles busy worlds well and works with Bukkit and Spigot plugins.
 runtime:
   image: eclipse-temurin:25-jre
   user: { uid: 1000, gid: 1000 }

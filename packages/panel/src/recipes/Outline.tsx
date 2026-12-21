@@ -115,7 +115,7 @@ const pathOfSheet = (sheet: Sheet): Path => {
   }
 };
 
-const ABOUT = new Set(["slug", "name", "icon", "description", "kind"]);
+const ABOUT = new Set(["slug", "name", "icon", "description", "notes", "kind"]);
 
 /** Which sheet holds a field, so a problem can open it. Null: the form does not show it. */
 export const sheetOf = (path: Path): Sheet | null => {
@@ -500,6 +500,7 @@ function RecipeGroup({ open }: Opens) {
   const cmd = listAt(root, ["runtime", "cmd"]);
   const archs = listAt(root, ["architectures"]).map(String);
   const description = textAt(root, ["description"]);
+  const notes = textAt(root, ["notes"]).trim();
   return (
     <Group>
       <Row
@@ -517,6 +518,14 @@ function RecipeGroup({ open }: Opens) {
         }
         onOpen={() => open({ kind: "about" })}
       />
+      {notes === "" ? null : (
+        <Row
+          label="Notes"
+          path={["notes"]}
+          value={<span className="whitespace-pre-line">{notes}</span>}
+          onOpen={() => open({ kind: "about" })}
+        />
+      )}
       <Row
         label="Container"
         path={["runtime"]}

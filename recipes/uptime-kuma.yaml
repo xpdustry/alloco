@@ -3,7 +3,10 @@
 slug: uptime-kuma
 name: Uptime Kuma
 icon: uptime-kuma
-description: Uptime Kuma 2, a monitor for HTTP and TCP services. Ping is unavailable. The first visitor creates the admin account, so do it through alloco unit forward before adding a domain.
+description: Track whether your websites and services are online with Uptime Kuma 2. It sends alerts when something goes down and hosts status pages.
+notes: |
+  Create the admin account through alloco unit forward before adding a domain, because the first visitor to open the page gets to create it.
+  Ping monitors do not work, so use HTTP or TCP monitors instead.
 kind: app
 runtime:
   image: louislam/uptime-kuma:2-rootless

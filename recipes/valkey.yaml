@@ -7,7 +7,7 @@
 slug: valkey
 name: Valkey
 icon: valkey
-description: Valkey 9, a Redis-compatible key-value store for servers in the same project.
+description: In-memory key-value store compatible with Redis clients. Valkey 9 is handy for caching, user sessions, rate limits and job queues.
 kind: app
 runtime:
   image: valkey/valkey:9

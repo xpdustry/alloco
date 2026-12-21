@@ -463,7 +463,15 @@ export function AboutFields({ slugFixed }: { readonly slugFixed: boolean }) {
         optional
         path={["description"]}
         label="Description"
-        placeholder="What does this recipe install?"
+        placeholder="What is it, and what is it for?"
+      />
+      <TextField
+        multiline
+        optional
+        path={["notes"]}
+        label="Notes"
+        hint="One per line. Shown to whoever creates a server from this recipe."
+        placeholder="What should people know before and after it starts?"
       />
     </Fields>
   );

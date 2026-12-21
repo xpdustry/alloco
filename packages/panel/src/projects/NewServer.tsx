@@ -570,7 +570,7 @@ function StepBody({
         usage={usage}
         recipeVariables={listOf(facts?.variables)}
         recipeKind={facts?.kind}
-        recipeDescription={recipe && profileOf(recipe.latestRevision).description}
+        recipeNotes={recipe && profileOf(recipe.latestRevision).notes}
         build={build}
         secrets={secrets}
         onCustomize={onCustomize}

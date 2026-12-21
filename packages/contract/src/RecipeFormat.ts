@@ -554,13 +554,25 @@ export const Recipe = Schema.Struct({
   slug: Slug.annotate({ title: "Slug", description: "The recipe's short name in URLs." }),
   name: Text.check(Schema.isMaxLength(64)).annotate({ title: "Name" }),
   icon: Schema.optionalKey(
-    Catalog.LookId.annotate({
+    Catalog.LookName.annotate({
       title: "Icon",
       description:
         "The name of one of the panel's own icons, such as `paper` or `database`. Left out, or a name the panel does not have, it is suggested from the recipe's name.",
     }),
   ),
-  description: Schema.optionalKey(Schema.String.annotate({ title: "Description" })),
+  description: Schema.optionalKey(
+    Schema.String.annotate({
+      title: "Description",
+      description: "What the software is, in a sentence or two.",
+    }),
+  ),
+  notes: Schema.optionalKey(
+    Schema.String.annotate({
+      title: "Notes",
+      description:
+        "What whoever creates a server should know before and after it starts, one note per line.",
+    }),
+  ),
   kind: Schema.Literals(KINDS)
     .annotate({
       title: "Kind",

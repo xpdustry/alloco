@@ -14,7 +14,10 @@
 slug: terraria
 name: Terraria
 icon: terraria
-description: Terraria's official dedicated server. Updates install the latest version, and older versions cannot open upgraded worlds, so back up first. On dual-stack servers, write IPv4 bans as ::ffff:192.0.2.1, because plain IPv4 entries do not match.
+description: Always-on multiplayer server for Terraria. Gather resources, build bases and fight bosses together in a shared 2D sandbox world.
+notes: |
+  Back up your world before updating, because updates install the newest version and older versions cannot open an upgraded world.
+  On dual-stack servers, write IPv4 bans as ::ffff:192.0.2.1 rather than a plain IPv4 address, because plain entries do not match.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl

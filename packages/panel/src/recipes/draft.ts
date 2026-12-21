@@ -500,6 +500,7 @@ const FORM: Cover = {
   name: true,
   icon: true,
   description: true,
+  notes: true,
   kind: true,
   architectures: true,
   runtime: {

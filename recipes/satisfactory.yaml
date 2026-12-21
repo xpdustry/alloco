@@ -16,7 +16,11 @@
 slug: satisfactory
 name: Satisfactory
 icon: satisfactory
-description: Satisfactory's official dedicated server. Claim it in the game's Server Manager right after it starts, because the first person to connect can. Needs 8 GiB of memory, or 12 GiB for large factories. Stopping it with players online can lose up to 5 minutes of progress.
+description: Keep a shared Satisfactory factory running around the clock. Friends can drop in any time to build, automate and explore together.
+notes: |
+  Claim the server in the game's Server Manager right after it starts, because whoever connects first can claim it.
+  Give the server 8 GiB of memory, or at least 12 GiB for large factories.
+  Stopping the server while players are online can lose up to 5 minutes of progress, so wait for them to leave first.
 architectures: [ amd64 ]
 runtime:
   image: buildpack-deps:trixie-curl

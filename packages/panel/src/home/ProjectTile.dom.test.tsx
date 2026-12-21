@@ -175,7 +175,7 @@ describe("ProjectTile", () => {
     await typed(search, "terraria");
     expect(document.body.textContent).toContain('No icons match "terraria".');
     await typed(search, "redis");
-    await press(document.body.querySelector('input[aria-label="layers"]'));
+    await press(document.body.querySelector('input[aria-label="Layers"]'));
     await press(document.body.querySelector('input[aria-label="Violet"]'));
     await press(tile.button("Save"));
     expect(tile.update).toHaveBeenCalledWith({
@@ -212,7 +212,7 @@ describe("ProjectTile", () => {
     const tile = await customize({ icon: "layers", color: "violet" });
     await press(tile.button("Reset look"));
     expect(
-      document.body.querySelector<HTMLInputElement>('input[aria-label="gamepad"]')?.checked,
+      document.body.querySelector<HTMLInputElement>('input[aria-label="Gamepad"]')?.checked,
     ).toBe(true);
     await press(tile.button("Save"));
     expect(tile.update).toHaveBeenCalledWith({

@@ -5,7 +5,7 @@
 slug: mindustry
 name: Mindustry
 icon: mindustry
-description: Mindustry dedicated server, from the official GitHub releases.
+description: Dedicated server for Mindustry, a factory-building and tower-defence game. Keeps a shared multiplayer world running for your group.
 runtime:
   image: eclipse-temurin:21-jre
   user: { uid: 1000, gid: 1000 }

@@ -7,7 +7,7 @@
 slug: mariadb
 name: MariaDB
 icon: mariadb
-description: MariaDB 12.3, a MySQL-compatible database for servers in the same project.
+description: MariaDB 12.3 is an open-source relational database compatible with MySQL. Use it to store data for web apps and game servers.
 kind: app
 runtime:
   image: mariadb:12.3
