@@ -12,13 +12,13 @@ import { Button } from "../ui/Button.tsx";
 import { countOf } from "../ui/count.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Face } from "../ui/Face.tsx";
 import { Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
 import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { FoldSection, SectionBand } from "./FoldSection.tsx";
 import {
   askableOn,
@@ -49,14 +49,6 @@ type Permission = Permissions.PermissionId;
 const BATCH = 20;
 
 const ANYTHING = "any";
-
-function Face({ name }: { readonly name: string }) {
-  return (
-    <Avatar size="sm">
-      <AvatarFallback className="text-2xs">{name.slice(0, 2).toUpperCase()}</AvatarFallback>
-    </Avatar>
-  );
-}
 
 interface Arranged {
   readonly total: number;

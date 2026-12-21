@@ -38,6 +38,7 @@ import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { Face } from "../ui/Face.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
 import { FoldGlyph } from "../ui/FoldGlyph.tsx";
@@ -48,7 +49,6 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "../ui/shadcn/popover.tsx";
 import { Time } from "../ui/Time.tsx";
 
@@ -365,11 +365,7 @@ function PersonLabel({
 }) {
   return (
     <span className="flex min-w-0 items-start gap-3 @xs:@max-sm:gap-1.5">
-      <Avatar size="sm">
-        <AvatarFallback className="text-2xs">
-          {person.username.slice(0, 2).toUpperCase()}
-        </AvatarFallback>
-      </Avatar>
+      <Face name={person.username} />
       {/* The badge drops under a name it has no room beside, before the name breaks. */}
       <span className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xs:@max-sm:gap-x-1.5">
         <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>

@@ -1,6 +1,7 @@
 import { useId, type ComponentProps, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
+import { Face } from "./Face.tsx";
 import { leavesOf, type Option, type Options } from "./options.ts";
 import { Checkbox as CheckboxPrimitive } from "./shadcn/checkbox.tsx";
 import {
@@ -33,6 +34,13 @@ export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
 
 function OptionLabel({ option }: { readonly option: Option }) {
   const Glyph = option.icon;
+  if (option.person !== undefined)
+    return (
+      <span className="flex min-w-0 items-center gap-2">
+        <Face name={option.person} inline />
+        <span className="truncate">{option.label}</span>
+      </span>
+    );
   return Glyph === undefined ? (
     option.label
   ) : (
@@ -45,7 +53,7 @@ function OptionLabel({ option }: { readonly option: Option }) {
 
 function Choice({ option }: { readonly option: Option }) {
   return (
-    <SelectItem value={option.value} disabled={option.disabled}>
+    <SelectItem value={option.value} label={option.label} disabled={option.disabled}>
       <OptionLabel option={option} />
     </SelectItem>
   );

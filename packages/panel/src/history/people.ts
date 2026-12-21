@@ -36,7 +36,7 @@ export const useActivityPeople = (scope: string): ReadonlyArray<Option> | undefi
   const names = new Map(
     (node ? (accounts?.people ?? []) : held).map(({ id, username }) => [id, username]),
   );
-  return Array.from(names, ([value, label]) => ({ value, label })).toSorted((a, b) =>
+  return Array.from(names, ([value, label]) => ({ value, label, person: label })).toSorted((a, b) =>
     a.label.localeCompare(b.label),
   );
 };
