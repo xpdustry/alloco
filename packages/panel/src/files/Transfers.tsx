@@ -327,7 +327,7 @@ export function TransferStatus() {
   const stop = useTransferState((state) => state.stop);
   const percent = fraction === null ? null : Math.round(fraction * 100);
   return progress === null ? null : (
-    <div className="col-span-full flex min-h-11 min-w-0 items-center gap-2 border-t px-3 text-xs">
+    <div className="flex min-h-11 min-w-0 shrink-0 items-center gap-2 border-t px-3 text-xs">
       <div className="flex min-w-0 flex-1 flex-col gap-1.5 py-2">
         <div className="flex gap-2 tabular-nums">
           <p role="status" className="min-w-0 flex-1 truncate">
