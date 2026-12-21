@@ -8,6 +8,7 @@ import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import { SqlClient } from "effect/sql";
 import * as Stream from "effect/Stream";
 import { TestClock } from "effect/testing";
 
@@ -260,6 +261,26 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           assert.deepStrictEqual(sent, [`${ADMIN.username} (unsaid)`]);
         }),
       ),
+    );
+
+    it.effect(
+      "files no word for a container taken over as it was found",
+      withConsole(function* (scene) {
+        // As the reconciler does when it adopts a container it did not make (`takeContainer`).
+        yield* TestStore.write(
+          SqlClient.SqlClient.use(
+            (sql) => sql`UPDATE unit SET applied_spec_id = NULL WHERE id = ${scene.unit.id}`,
+          ),
+        );
+        const client = yield* open(scene, `/v1/units/${scene.unit.id}/console`, {
+          cookie: scene.cookie,
+        });
+        yield* expectNext(client, { type: "ready", latestSeq: 0 });
+        yield* client.say({ type: "command", line: "login hunter2" });
+        yield* take(client, 2);
+        const sent = yield* senders(scene);
+        assert.deepStrictEqual(sent, [`${ADMIN.username} (unsaid)`]);
+      }),
     );
 
     it.effect(

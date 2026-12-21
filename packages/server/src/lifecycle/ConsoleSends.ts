@@ -54,12 +54,17 @@ const firstWord = (line: string) => {
   return word === "" ? null : Array.from(word).slice(0, WORD_MAX).join("");
 };
 
-/** Whether the server runs with its console on: only then does a command reach it. */
+/**
+ * Whether the server runs with its console on: only then does a command reach it. Only what its
+ * container was made with says so: one taken over as it was found has no applied configuration,
+ * and what is wanted next may differ from it.
+ */
 const consoleOn = Effect.fnUntraced(function* (unitId: Ids.UnitId) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
-    SELECT 1 FROM unit u JOIN effective_spec s ON s.id = coalesce(u.applied_spec_id, u.desired_spec_id)
-    WHERE u.id = ${unitId} AND json_extract(s.spec_json, '$.console') = 1
+    SELECT 1 FROM unit u JOIN effective_spec s ON s.id = u.applied_spec_id
+    WHERE u.id = ${unitId} AND u.observed_unconfirmed = 0
+      AND json_extract(s.spec_json, '$.console') = 1
   `;
   return rows.length > 0;
 });
