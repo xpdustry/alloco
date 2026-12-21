@@ -172,13 +172,7 @@ interface OlderBuilds {
 
 function LoadOlder({ older }: { readonly older: OlderBuilds }) {
   return (
-    <Button
-      size="sm"
-      variant="outline"
-      className="pointer-coarse:h-10"
-      loading={older.loading}
-      onClick={older.load}
-    >
+    <Button size="sm" variant="outline" loading={older.loading} onClick={older.load}>
       Load older builds
     </Button>
   );
@@ -209,12 +203,7 @@ function BuildChoices({
       title="Git builds"
       hint={
         !shown ? (
-          <Button
-            size="sm"
-            variant="outline"
-            className="pointer-coarse:h-10"
-            onClick={() => setExpanded(true)}
-          >
+          <Button size="sm" variant="outline" onClick={() => setExpanded(true)}>
             {older.more ? `Show ${images.length} loaded` : `Show all ${images.length}`}
           </Button>
         ) : older.more && older.error === null ? (
@@ -393,7 +382,7 @@ function SourceToolbar({
     reads: { custom },
   } = filter;
   return (
-    <div className="flex flex-wrap items-center gap-2 md:any-pointer-coarse:gap-y-3">
+    <div className="flex flex-wrap items-center gap-2 md:pointer-coarse:gap-y-3">
       <QuickFilter
         label={custom.allowed ? "Find a source" : "Find a recipe"}
         value={query}
@@ -407,7 +396,7 @@ function SourceToolbar({
             <Button
               aria-current={picked ? "true" : undefined}
               className={cn(
-                "touch-target max-md:h-10",
+                "touch-target",
                 picked && "border-brand/60 bg-brand/5 dark:border-brand/60 dark:bg-brand/5",
               )}
               onClick={onImage}
@@ -417,7 +406,7 @@ function SourceToolbar({
             </Button>
           ) : null}
           {filter.git ? (
-            <Button className="touch-target max-md:h-10" onClick={onGit}>
+            <Button className="touch-target" onClick={onGit}>
               <GitBranch /> Git repository
             </Button>
           ) : null}

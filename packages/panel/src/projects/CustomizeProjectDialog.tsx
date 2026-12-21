@@ -143,11 +143,11 @@ function Appearance({
         <div
           role="radiogroup"
           aria-labelledby={`${group}-colour`}
-          className="grid grid-cols-8 justify-items-center gap-y-1 px-1 py-1 sm:grid-cols-16 sm:gap-1"
+          className="grid grid-cols-8 justify-items-center gap-y-1 px-1 py-1 sm:gap-1 sm:not-pointer-coarse:grid-cols-16"
         >
           {COLOURS.map((colour) => (
             <Tooltip key={colour.id} content={colour.label}>
-              <label className="relative grid h-8 w-full place-items-center sm:h-6">
+              <label className="relative grid h-6 w-full place-items-center pointer-coarse:h-11">
                 <input
                   type="radio"
                   name={`${group}-colour`}
@@ -181,7 +181,7 @@ function Appearance({
         >
           {found.map(({ id, glyph: Glyph }) => (
             <Tooltip key={id} content={id.charAt(0).toUpperCase() + id.slice(1)}>
-              <label className="relative h-9 w-full pointer-coarse:h-10">
+              <label className="relative h-9 w-full pointer-coarse:h-11">
                 <input
                   type="radio"
                   name={`${group}-icon`}

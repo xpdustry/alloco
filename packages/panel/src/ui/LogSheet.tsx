@@ -53,7 +53,7 @@ export function LogSheet({
         {description}
         {children}
         {footer !== undefined ? (
-          <SheetFooter className="shrink-0 flex-row flex-wrap justify-end border-t max-md:mobile-dock md:py-3 max-md:[&_button]:min-h-11">
+          <SheetFooter className="shrink-0 flex-row flex-wrap justify-end border-t max-md:mobile-dock md:py-3">
             {footer}
           </SheetFooter>
         ) : null}

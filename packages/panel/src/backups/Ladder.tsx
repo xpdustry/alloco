@@ -229,7 +229,7 @@ function Track({
   const at = trackShare(view.tier, preview ?? keep);
   return (
     <div className="mx-2 min-w-0">
-      <div className="relative h-5 any-pointer-coarse:h-8">
+      <div className="relative h-5 pointer-coarse:h-8">
         <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted">
           <div
             aria-hidden
@@ -269,7 +269,7 @@ function Track({
           style={{ left: percent(at) }}
         />
       </div>
-      <div aria-hidden className="relative h-4 any-pointer-coarse:h-11">
+      <div aria-hidden className="relative h-4 pointer-coarse:h-11">
         {stops.map((stop, index) => (
           <button
             key={stop}
@@ -322,7 +322,7 @@ function KeepBox({
       aria-label={`${view.label} backup count`}
       aria-invalid={invalid || undefined}
       aria-describedby={invalid ? note : undefined}
-      className="h-7 w-16 text-right font-mono tabular-nums md:text-xs pointer-coarse:h-10"
+      className="h-7 w-16 text-right font-mono tabular-nums md:text-xs"
       disabled={disabled}
       value={typed ?? String(keep)}
       onChange={(event) => onType(event.target.value)}
@@ -392,7 +392,7 @@ function Lane({
           <Button
             variant="ghost"
             size="icon-sm"
-            className="touch-target text-muted-foreground pointer-coarse:size-10"
+            className="touch-target text-muted-foreground"
             aria-label={`Remove ${view.label.toLowerCase()} tier`}
             onClick={onRemove}
           >
@@ -479,7 +479,7 @@ export function LadderEditor({
           No tiers configured. This policy will not run scheduled backups.
         </p>
       ) : (
-        <ol className="flex flex-col gap-4 sm:gap-3 any-pointer-coarse:gap-1">
+        <ol className="flex flex-col gap-4 sm:gap-3 pointer-coarse:gap-1">
           {present(tiers).map((view) => (
             <Lane
               key={view.tier}
@@ -496,7 +496,7 @@ export function LadderEditor({
         </ol>
       )}
       {disabled || free.length === 0 ? null : (
-        <div className="flex flex-wrap items-center gap-1.5 max-md:gap-y-5 any-pointer-coarse:gap-y-5">
+        <div className="flex flex-wrap items-center gap-1.5 pointer-coarse:gap-y-5">
           {free.map(({ tier, label, ink, keep, hint }) => (
             <Tooltip key={tier} content={hint}>
               <Button

@@ -6,6 +6,7 @@ import { Component, useRef, useState, type ErrorInfo, type ReactNode } from "rea
 
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -90,7 +91,7 @@ function OpenFile({ onRead }: { readonly onRead: (text: string) => void }) {
           if (file) void read(file);
         }}
       />
-      <Button size="sm" className="pointer-coarse:min-h-11" onClick={() => input.current?.click()}>
+      <Button size="sm" onClick={() => input.current?.click()}>
         <Icon name="upload" />
         Open file
       </Button>
@@ -179,16 +180,13 @@ function DocumentProblems() {
   const { documentProblems, draft } = useEditor();
   if (documentProblems.length === 0 || draft.parseProblem !== null) return null;
   return (
-    <ul
-      role="alert"
-      className="flex flex-col gap-1 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm max-md:mx-4"
-    >
-      {documentProblems.map((problem) => (
-        <li key={problem.message} className="text-destructive-foreground">
-          {problem.message}
-        </li>
-      ))}
-    </ul>
+    <Callout tone="danger" raised className="max-md:mx-4">
+      <ul className="flex flex-col gap-1">
+        {documentProblems.map((problem) => (
+          <li key={problem.message}>{problem.message}</li>
+        ))}
+      </ul>
+    </Callout>
   );
 }
 
@@ -289,7 +287,6 @@ function ProblemList({ onShow }: { readonly onShow: () => void }) {
               <Button
                 size="sm"
                 variant="ghost"
-                className="pointer-coarse:min-h-11"
                 aria-label={`Show ${nameOf(problem.path).replace(/^The file$/u, "the file")}`}
                 onClick={() => {
                   onShow();
@@ -363,7 +360,7 @@ function ReviewBody({ onShow }: { readonly onShow: () => void }) {
       ) : null}
       <ChangeWords changes={changes} newline={newline} />
       <Disclosure.Root defaultOpen={!created && changes.length === 0} className="flex flex-col">
-        <Disclosure.Trigger className="flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
+        <Disclosure.Trigger className="touch-target flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
           <Icon
             name="chevronRight"
             className="size-3.5 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
@@ -445,7 +442,9 @@ function ReviewDialog({
       <div className="flex flex-col gap-3">
         <ProblemBanner error={saving.error} />
         {saving.blocked === null ? null : (
-          <p className="text-sm text-warning-foreground">{saving.blocked}</p>
+          <Callout inline tone="warning">
+            {saving.blocked}
+          </Callout>
         )}
         {checking ? (
           <p role="status" className="text-xs text-muted-foreground">
@@ -481,14 +480,13 @@ function Actions({
   const [discarding, setDiscarding] = useState(false);
   const toggle =
     editor.mode === "form" ? (
-      <Button size="sm" className="pointer-coarse:min-h-11" onClick={editor.openYaml}>
+      <Button size="sm" onClick={editor.openYaml}>
         <Icon name="code" />
         YAML
       </Button>
     ) : (
       <Button
         size="sm"
-        className="pointer-coarse:min-h-11"
         disabled={!editor.formable}
         title={
           editor.draft.parseProblem !== null
@@ -506,12 +504,7 @@ function Actions({
     <>
       {toggle}
       {editor.dirty && onDiscard !== null ? (
-        <Button
-          size="sm"
-          variant="ghost"
-          className="pointer-coarse:min-h-11"
-          onClick={() => setDiscarding(true)}
-        >
+        <Button size="sm" variant="ghost" onClick={() => setDiscarding(true)}>
           Discard
         </Button>
       ) : null}
@@ -519,7 +512,6 @@ function Actions({
         <Button
           size="sm"
           variant="default"
-          className="pointer-coarse:min-h-11"
           onClick={() => {
             editor.revealAll();
             onReview();
@@ -622,9 +614,8 @@ class FormBoundary extends Component<
 
 function Copied({ copied }: { readonly copied: ReadonlyArray<string> }) {
   return (
-    <div className="flex flex-col gap-1 rounded-lg border border-warning/30 bg-warning/5 px-3 py-2 text-sm">
-      <p className="font-medium">Check for secrets before sharing</p>
-      <p className="text-xs text-muted-foreground">
+    <Callout tone="warning" title="Check for secrets before sharing">
+      <p>
         These fields were copied directly. Remove passwords and other secrets, including those in
         URLs.
       </p>
@@ -633,7 +624,7 @@ function Copied({ copied }: { readonly copied: ReadonlyArray<string> }) {
           <li key={item}>{item}</li>
         ))}
       </ul>
-    </div>
+    </Callout>
   );
 }
 
@@ -646,27 +637,29 @@ export function DraftNotice({
   readonly copied: ReadonlyArray<string>;
 }) {
   return (
-    <div className="flex flex-col gap-3 rounded-lg border border-info/30 bg-info/5 px-4 py-3 text-sm">
-      <p className="text-muted-foreground">Anyone who can use the recipe can read its YAML.</p>
+    <>
+      <Callout tone="info">
+        <p>Anyone who can use the recipe can read its YAML.</p>
+        {leftOut.length === 0 ? null : (
+          <Disclosure.Root className="flex flex-col">
+            <Disclosure.Trigger className="flex min-h-9 items-center gap-1.5 self-start rounded-sm text-left focus-ring pointer-coarse:min-h-11">
+              <Icon
+                name="chevronRight"
+                className="size-4 shrink-0 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+              />
+              {plural(leftOut.length, "item", "items")} left out
+            </Disclosure.Trigger>
+            <Disclosure.Panel className="overflow-hidden">
+              <ul className="list-inside list-disc pt-1 text-xs wrap-anywhere text-muted-foreground">
+                {leftOut.map((item) => (
+                  <li key={item}>{item}</li>
+                ))}
+              </ul>
+            </Disclosure.Panel>
+          </Disclosure.Root>
+        )}
+      </Callout>
       {copied.length === 0 ? null : <Copied copied={copied} />}
-      {leftOut.length === 0 ? null : (
-        <Disclosure.Root className="flex flex-col">
-          <Disclosure.Trigger className="flex min-h-9 items-center gap-1.5 self-start rounded-sm text-left focus-ring pointer-coarse:min-h-11">
-            <Icon
-              name="chevronRight"
-              className="size-4 shrink-0 in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
-            />
-            {plural(leftOut.length, "item", "items")} left out
-          </Disclosure.Trigger>
-          <Disclosure.Panel className="overflow-hidden">
-            <ul className="list-inside list-disc pt-1 text-xs wrap-anywhere text-muted-foreground">
-              {leftOut.map((item) => (
-                <li key={item}>{item}</li>
-              ))}
-            </ul>
-          </Disclosure.Panel>
-        </Disclosure.Root>
-      )}
-    </div>
+    </>
   );
 }

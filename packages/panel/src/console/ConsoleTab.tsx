@@ -133,7 +133,7 @@ function RunPicker({
           {runs.map((past) => (
             <DropdownMenuItem
               key={past.run.id}
-              className="gap-2 pointer-coarse:min-h-11"
+              className="gap-2"
               aria-current={past.run.id === saved ? "true" : undefined}
               disabled={!past.run.hasLogs}
               onClick={() => onOpen(past)}
@@ -527,6 +527,7 @@ function CommandBar({
 
   return (
     <form className="flex flex-col gap-1.5 border-t border-border p-2" onSubmit={submit}>
+      {/* 48 px on touch, so the 44 px Send button clears the field's border. */}
       <InputGroup className="h-9 font-mono pointer-coarse:h-12">
         <InputGroupAddon aria-hidden className="font-mono">
           &gt;
@@ -537,7 +538,8 @@ function CommandBar({
             type="submit"
             variant="ghost"
             size="xs"
-            className="font-sans text-muted-foreground pointer-coarse:h-11 pointer-coarse:min-w-11 pointer-coarse:px-3"
+            // Send is an xs button inside the field, so it takes a full target's width on touch.
+            className="font-sans text-muted-foreground pointer-coarse:min-w-11 pointer-coarse:px-3"
             disabled={!canSend}
           >
             Send

@@ -340,7 +340,7 @@ function SidebarGroupLabel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "flex h-8 shrink-0 items-center justify-between rounded-md pr-0.5 pl-2 text-xs font-medium text-sidebar-foreground/70 focus-ring-inset transition-[height,opacity] duration-250 ease-out group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:h-0 group-data-[collapsible=icon]:pl-6 group-data-[collapsible=icon]:opacity-0 motion-reduce:transition-none md:overflow-clip [&>svg]:size-4 [&>svg]:shrink-0",
+          "flex h-8 shrink-0 items-center justify-between rounded-md pr-0.5 pl-2 text-xs font-medium text-sidebar-foreground/70 focus-ring-inset transition-[height,opacity] duration-250 ease-out group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:h-0 group-data-[collapsible=icon]:pl-6 group-data-[collapsible=icon]:opacity-0 motion-reduce:transition-none md:overflow-clip pointer-coarse:h-11 pointer-coarse:pr-1 [&>svg]:size-4 [&>svg]:shrink-0",
           className,
         ),
       },
@@ -364,7 +364,7 @@ function SidebarGroupAction({
     props: mergeProps<"button">(
       {
         className: cn(
-          "relative mb-1 flex size-6 shrink-0 items-center justify-center self-end rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden after:absolute after:-inset-2 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0",
+          "relative mb-1 flex size-6 shrink-0 items-center justify-center self-end rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden after:absolute after:-inset-1 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform pointer-coarse:mb-0 pointer-coarse:size-9 pointer-coarse:self-center pointer-coarse:after:block [&>svg]:size-4 [&>svg]:shrink-0",
           className,
         ),
       },
@@ -412,7 +412,7 @@ function SidebarMenuItem({ className, ...props }: React.ComponentProps<"li">) {
 }
 
 const sidebarMenuButtonVariants = cva(
-  "peer/menu-button group/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm focus-ring-inset transition-[height,background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 motion-reduce:transition-none data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground data-active:before:pip [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
+  "peer/menu-button group/menu-button relative flex w-full items-center gap-2 overflow-hidden rounded-md p-2 text-left text-sm focus-ring-inset transition-[height,background-color,color] group-has-data-[sidebar=menu-action]/menu-item:pr-8 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground active:bg-sidebar-accent active:text-sidebar-accent-foreground disabled:pointer-events-none disabled:opacity-50 aria-disabled:pointer-events-none aria-disabled:opacity-50 motion-reduce:transition-none pointer-coarse:group-has-data-[sidebar=menu-action]/menu-item:w-[calc(100%-2.75rem)] pointer-coarse:group-has-data-[sidebar=menu-action]/menu-item:pr-2 data-open:hover:bg-sidebar-accent data-open:hover:text-sidebar-accent-foreground data-active:bg-sidebar-accent data-active:text-sidebar-accent-foreground data-active:before:pip [&_svg]:size-4 [&_svg]:shrink-0 [&>span:last-child]:truncate",
   {
     variants: {
       variant: {
@@ -421,8 +421,8 @@ const sidebarMenuButtonVariants = cva(
           "bg-background shadow-[0_0_0_1px_var(--sidebar-border)] hover:bg-sidebar-accent hover:text-sidebar-accent-foreground hover:shadow-[0_0_0_1px_var(--sidebar-accent)]",
       },
       size: {
-        default: "h-8 text-sm max-md:h-11",
-        sm: "h-7 text-xs",
+        default: "h-8 text-sm pointer-coarse:h-11",
+        sm: "h-7 text-xs pointer-coarse:h-11",
         lg: "h-12 text-sm",
       },
     },
@@ -501,7 +501,7 @@ function SidebarMenuAction({
     props: mergeProps<"button">(
       {
         className: cn(
-          "absolute top-1 right-1 flex aspect-square w-6 items-center justify-center rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-2.5 peer-data-[size=lg]/menu-button:top-2 peer-data-[size=sm]/menu-button:top-0.5 after:absolute after:-inset-1 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform md:peer-data-[size=default]/menu-button:top-1 md:after:hidden [&>svg]:size-4 [&>svg]:shrink-0",
+          "absolute top-1 right-1 flex aspect-square w-6 items-center justify-center rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=lg]/menu-button:top-2 peer-data-[size=sm]/menu-button:top-0.5 after:absolute after:-inset-2.5 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform pointer-coarse:top-1! pointer-coarse:right-1 pointer-coarse:size-9 pointer-coarse:after:-inset-1 pointer-coarse:after:block [&>svg]:size-4 [&>svg]:shrink-0",
           showOnHover &&
             "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 peer-data-active/menu-button:text-sidebar-accent-foreground aria-expanded:opacity-100 md:pointer-fine:opacity-0",
           className,
@@ -523,7 +523,7 @@ function SidebarMenuBadge({ className, ...props }: React.ComponentProps<"div">) 
       data-slot="sidebar-menu-badge"
       data-sidebar="menu-badge"
       className={cn(
-        "pointer-events-none absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium text-sidebar-foreground tabular-nums select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-3 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-accent-foreground md:peer-data-[size=default]/menu-button:top-1.5",
+        "pointer-events-none absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium text-sidebar-foreground tabular-nums select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-accent-foreground pointer-coarse:peer-data-[size=default]/menu-button:top-3",
         className,
       )}
       {...props}

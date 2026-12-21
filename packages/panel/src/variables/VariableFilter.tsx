@@ -57,8 +57,9 @@ export function VariableFilter({
       {options.length > 1 ? (
         <Menu
           label={`Filter variables, ${filter}`}
+          // A raw menu trigger, not a Button, so it carries its own touch height.
           className={cn(
-            "touch-target inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent max-md:h-10",
+            "touch-target inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2 text-xs hover:bg-accent pointer-coarse:h-11",
             filter !== "All" && "border-primary/30 bg-primary/10 text-primary",
           )}
           align="end"

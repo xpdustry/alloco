@@ -28,7 +28,7 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
     username,
     password: "just-looking-around",
   });
-  await node.call("POST", "/v1/memberships", {
+  const membership = await node.call<{ id: string }>("POST", "/v1/memberships", {
     personId: person.id,
     scope: `project:${node.project}`,
     roleId: OPERATOR,
@@ -67,4 +67,6 @@ test("views the node as an operator, changes nothing and exits @mobile", async (
   await banner.getByRole("button", { name: "Exit" }).click();
   await expect(banner).toBeHidden();
   await expect(page).toHaveURL(`${node.url}/node/people`);
+  // The node outlives the test: one more member would change what others open on.
+  await node.call("DELETE", `/v1/memberships/${membership.id}`);
 });

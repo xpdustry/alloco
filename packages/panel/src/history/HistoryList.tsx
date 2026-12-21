@@ -90,7 +90,7 @@ function Selectors({
       {projects === undefined ? null : (
         <Select
           aria-label="Project"
-          className="touch-target max-md:h-10"
+          className="touch-target"
           options={[
             { value: "", label: "All projects" },
             ...projects.map(({ id, name }) => ({ value: id, label: name })),
@@ -103,7 +103,7 @@ function Selectors({
       {projects !== undefined || scope.startsWith("project:") ? (
         <Select
           aria-label="Server"
-          className="touch-target max-md:h-10"
+          className="touch-target"
           options={serverOptions(units, project)}
           value={server}
           placeholder="Unknown server"
@@ -116,7 +116,7 @@ function Selectors({
       ) : null}
       <Select
         aria-label="Event type"
-        className="touch-target max-md:h-10"
+        className="touch-target"
         options={[
           { value: "", label: "All types" },
           ...categoriesFor(targetOf(scope, filters)).map((value) => ({
@@ -229,7 +229,7 @@ function FilterButton({
         <Button
           variant="outline"
           aria-label={count === 0 ? "Filters" : `Filters (${count})`}
-          className="touch-target max-md:h-10"
+          className="touch-target"
         />
       }
     >
@@ -309,7 +309,6 @@ function ActivityToolbar({
                 variant="ghost"
                 size="sm"
                 aria-label="Reset filters"
-                className="max-md:h-10"
                 disabled={count === 0}
                 onClick={() => setFilters(initial)}
               >
@@ -338,7 +337,7 @@ function ExtraButton({
       <Button
         variant="outline"
         aria-label={active ? "Back to activity" : label}
-        className="touch-target max-md:h-10"
+        className="touch-target"
         onClick={onClick}
       >
         {active ? (
@@ -385,7 +384,7 @@ function Activity(props: HistoryProps) {
           {extra?.notice === undefined ? null : (
             <button
               type="button"
-              className="flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40 max-md:min-h-11"
+              className="touch-target flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40 pointer-coarse:min-h-11"
               onClick={() => setShowExtra(true)}
             >
               {extra.notice}

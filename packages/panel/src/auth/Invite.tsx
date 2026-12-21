@@ -236,7 +236,7 @@ export function AcceptInvite() {
               <ProblemBanner className="mb-3" error={accept.error} />
               <Button
                 variant="brand"
-                className="self-end pointer-coarse:h-11"
+                className="self-end"
                 loading={accept.isPending}
                 onClick={() => accept.mutate(code, { onSuccess: (made) => void landed(made) })}
               >

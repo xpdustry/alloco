@@ -14,9 +14,7 @@ function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
   const permissions = new Set(held);
   return (
     <Popover>
-      <PopoverTrigger
-        render={<Button variant="outline" aria-label="Node access" className="max-md:h-10" />}
-      >
+      <PopoverTrigger render={<Button variant="outline" aria-label="Node access" />}>
         <Icon name="shield" />
         <span>
           <span className="max-md:hidden">Node </span>Access

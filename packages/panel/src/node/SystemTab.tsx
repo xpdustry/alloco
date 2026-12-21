@@ -175,7 +175,6 @@ function BackupRow({
           gate={gate}
           variant="ghost"
           size="icon-sm"
-          className="pointer-coarse:size-10"
           aria-label="Delete backup"
           onClick={onDelete}
         >

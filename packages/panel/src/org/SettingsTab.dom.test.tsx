@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { answerChecks, json, press, typed, until } from "../test/dom.ts";
+import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { SettingsTab } from "./SettingsTab.tsx";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5a";
@@ -42,13 +43,18 @@ describe("SettingsTab", () => {
         root.render(
           <QueryClientProvider client={client}>
             <SettingsTab organisation={organisation} />
+            <UnsavedPill />
           </QueryClientProvider>,
         ),
       );
     await shown(PROD);
     const name = () => host.querySelector<HTMLInputElement>("input[maxlength]");
-    const save = () =>
-      [...host.querySelectorAll("button")].find((each) => each.textContent?.trim() === "Save");
+    /** Whether the page offers to save: its pill is there, and its Save is not off. */
+    const saves = () =>
+      [...host.querySelectorAll("[data-unsaved-pill]:not([inert]) button")].some(
+        (each) =>
+          each.textContent?.trim() === "Save" && !each.matches(":disabled, [aria-disabled=true]"),
+      );
     await until(() => expect(name()?.disabled).toBe(false));
     const input = name();
     if (input === null) throw new Error("no name field");
@@ -59,10 +65,10 @@ describe("SettingsTab", () => {
     await typed(input, "prod");
     expect(name()?.value).toBe("prod");
     expect(host.textContent).toContain(MOVED);
-    expect(save()?.disabled).toBe(true);
+    expect(saves()).toBe(false);
     await typed(input, "prod-eu");
     expect(name()?.value).toBe("prod-eu");
-    expect(save()?.disabled).toBe(true);
+    expect(saves()).toBe(false);
     await press([...host.querySelectorAll("button")].find((each) => each.textContent === "Reload"));
     expect(name()?.value).toBe("staging");
     expect(host.textContent).not.toContain(MOVED);

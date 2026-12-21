@@ -198,7 +198,6 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
               <Search />
             </InputGroupAddon>
             <InputGroupInput
-              className="max-md:h-11 pointer-coarse:h-11"
               ref={input}
               autoFocus
               value={search.query ?? ""}

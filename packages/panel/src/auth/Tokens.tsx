@@ -132,7 +132,7 @@ function TokenRow({
                 <MenuButton
                   variant="ghost"
                   size="icon-sm"
-                  className="relative z-2 pointer-coarse:size-10"
+                  className="relative z-2"
                   aria-label={`Actions for ${token.name}`}
                 />
               }
@@ -140,15 +140,11 @@ function TokenRow({
               <Icon name="more" />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              <DropdownMenuItem className="pointer-coarse:min-h-11" onClick={onEdit}>
+              <DropdownMenuItem onClick={onEdit}>
                 <Icon name="edit" />
                 Edit
               </DropdownMenuItem>
-              <DropdownMenuItem
-                className="pointer-coarse:min-h-11"
-                variant="destructive"
-                onClick={onRevoke}
-              >
+              <DropdownMenuItem variant="destructive" onClick={onRevoke}>
                 <Icon name="trash" />
                 Revoke…
               </DropdownMenuItem>
@@ -177,7 +173,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
           stack
           actions={
             directory.places.length === 0 && directory.failure === null ? undefined : (
-              <span className="inline-flex gap-1.5 pointer-coarse:[&_button]:h-10">
+              <span className="inline-flex gap-1.5">
                 <Button size="sm" onClick={() => navigate(paths.connect)}>
                   Connect agent
                 </Button>
@@ -198,7 +194,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
             ) : (
               <SortedTable
                 className={cn(
-                  "table-fixed @max-2xl:block @max-2xl:[&_tbody]:block @2xl:[&_td]:h-12 @max-2xl:[&_th]:flex-1 @max-2xl:[&_th]:bg-transparent @max-2xl:[&_th_button]:h-10 @max-2xl:[&_thead]:block @max-2xl:[&_thead_tr]:flex",
+                  "table-fixed @max-2xl:block @max-2xl:[&_tbody]:block @2xl:[&_td]:h-12 @max-2xl:[&_th]:flex-1 @max-2xl:[&_th]:bg-transparent @max-2xl:[&_th_button]:min-h-10 @max-2xl:[&_thead]:block @max-2xl:[&_thead_tr]:flex",
                   list.length === 1 && "@max-2xl:[&_thead]:hidden",
                 )}
                 columns={[

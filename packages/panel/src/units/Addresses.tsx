@@ -279,7 +279,7 @@ export function AddressLine({
               aria-description={status ?? undefined}
               data-copied={done ? "" : undefined}
               className={cn(
-                "relative z-10 -my-1 -ml-1 flex min-h-7 min-w-0 copy-value items-center gap-1.5 rounded-md px-1",
+                "copy-value relative z-10 -my-1 -ml-1 flex min-h-7 min-w-0 items-center gap-1.5 rounded-md px-1",
                 done && "text-success-foreground",
               )}
               onClick={(event) => {

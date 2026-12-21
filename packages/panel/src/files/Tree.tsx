@@ -324,7 +324,7 @@ function TreeRow({
       onBlur={intent.cancel}
       style={{ paddingLeft: indentOf(row.level) }}
       className={cn(
-        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary max-md:h-11",
+        "group/row relative mx-1 flex h-8 cursor-pointer items-center gap-1.5 rounded-md pr-2 text-sm focus-ring-inset hover:bg-muted/50 data-dragged:opacity-50 data-landed:not-data-over:animate-landed data-over:bg-primary/15 data-over:outline-2 data-over:-outline-offset-2 data-over:outline-primary pointer-coarse:h-11",
         selected &&
           "bg-muted font-medium before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:rounded-full before:bg-brand hover:bg-muted",
       )}

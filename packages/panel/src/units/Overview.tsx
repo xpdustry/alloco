@@ -1,13 +1,6 @@
 import { Bytes } from "@alloco/contract/pure";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
-import {
-  ArrowUpRight,
-  ChevronDown,
-  CircleX,
-  LoaderCircle,
-  Play,
-  TriangleAlert,
-} from "lucide-react";
+import { ArrowUpRight, ChevronDown, Play } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -24,6 +17,7 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -31,7 +25,6 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Alert, AlertAction, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Sparkline, TONE, type Line } from "../ui/Sparkline.tsx";
@@ -80,11 +73,9 @@ function PowerButton({
   const power = useUnitPower(unit.id, verb);
   if (!gate.allowed) return null;
   return (
-    <AlertAction>
-      <Button size="toolbar" loading={power.pending} disabled={power.locked} onClick={power.run}>
-        {children}
-      </Button>
-    </AlertAction>
+    <Button size="sm" loading={power.pending} disabled={power.locked} onClick={power.run}>
+      {children}
+    </Button>
   );
 }
 
@@ -129,7 +120,7 @@ function SetupActions({
   const [open, setOpen] = useState<"steps" | "delete" | null>(null);
   const close = () => setOpen(null);
   return (
-    <AlertAction className="flex flex-wrap gap-2">
+    <>
       <Button size="sm" variant="outline" onClick={() => setOpen("steps")}>
         {setup.state === "needs_attention" ? "Resolve" : "View steps"}
       </Button>
@@ -150,7 +141,7 @@ function SetupActions({
         </Dialog>
       ) : null}
       {open === "delete" ? <DeleteServerDialog org={org} unit={unit} onClose={close} /> : null}
-    </AlertAction>
+    </>
   );
 }
 
@@ -159,9 +150,9 @@ type Unfinished = NonNullable<Unit["setup"]> & {
 };
 
 const UNFINISHED = {
-  needs_attention: { variant: "warning", Glyph: TriangleAlert, title: "Setup needs attention" },
-  failed: { variant: "destructive", Glyph: CircleX, title: "Setup failed" },
-  cancelled: { variant: "destructive", Glyph: CircleX, title: "Setup cancelled" },
+  needs_attention: { tone: "warning", title: "Setup needs attention" },
+  failed: { tone: "danger", title: "Setup failed" },
+  cancelled: { tone: "danger", title: "Setup cancelled" },
 } as const satisfies Record<Unfinished["state"], unknown>;
 
 const isUnfinished = (setup: Unit["setup"]): setup is Unfinished =>
@@ -170,19 +161,18 @@ const isUnfinished = (setup: Unit["setup"]): setup is Unfinished =>
 function SetupAlert({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const { setup } = unit;
   if (!isUnfinished(setup)) return null;
-  const { variant, Glyph, title } = UNFINISHED[setup.state];
+  const { tone, title } = UNFINISHED[setup.state];
   return (
-    <Alert variant={variant}>
-      <Glyph />
-      <AlertTitle>{title}</AlertTitle>
-      <AlertDescription>
-        {setup.error === null ? null : <p className="wrap-anywhere">{setup.error}</p>}
-        <p className="text-xs text-muted-foreground">
-          <Time at={setup.at} />
-        </p>
-      </AlertDescription>
-      <SetupActions org={org} unit={unit} setup={setup} />
-    </Alert>
+    <Callout
+      tone={tone}
+      title={title}
+      actions={<SetupActions org={org} unit={unit} setup={setup} />}
+    >
+      {setup.error === null ? null : <p>{setup.error}</p>}
+      <p className="text-xs text-muted-foreground">
+        <Time at={setup.at} />
+      </p>
+    </Callout>
   );
 }
 
@@ -191,43 +181,41 @@ function MemoryAlert({ org, unit }: { readonly org: string; readonly unit: Unit 
 
   const limit = Bytes.format(unit.limits.memoryMiB * Bytes.MiB);
   return (
-    <Alert variant="destructive">
-      <CircleX />
-      <AlertTitle>Ran out of memory</AlertTitle>
-      <AlertDescription>
-        This server used all of its {limit} memory limit and was stopped.{" "}
-        {edit.allowed
-          ? "Give it more memory in Settings."
-          : "Ask someone who manages this server to give it more memory."}
-      </AlertDescription>
-      {edit.allowed ? (
-        <AlertAction>
+    <Callout
+      tone="danger"
+      title="Ran out of memory"
+      actions={
+        edit.allowed ? (
           <Button size="sm" onClick={() => navigate(paths.server(org, unit.id, "settings"))}>
             <Icon name="memory" />
             Change memory
           </Button>
-        </AlertAction>
-      ) : null}
-    </Alert>
+        ) : undefined
+      }
+    >
+      This server used all of its {limit} memory limit and was stopped.{" "}
+      {edit.allowed
+        ? "Give it more memory in Settings."
+        : "Ask someone who manages this server to give it more memory."}
+    </Callout>
   );
 }
 
 function HaltedAlert({ unit }: { readonly unit: Unit }) {
   if (unit.observedState !== "halted") return null;
   return (
-    <Alert variant="destructive">
-      <CircleX />
-      <AlertTitle className="line-clamp-none wrap-anywhere">
-        {unit.runtime.cause ?? "Halted after repeated crashes"}
-      </AlertTitle>
-      <AlertDescription>
-        This server crashed 3 times within 10 minutes, so alloco stopped restarting it.
-      </AlertDescription>
-      <PowerButton unit={unit} verb="start">
-        <Play />
-        Start
-      </PowerButton>
-    </Alert>
+    <Callout
+      tone="danger"
+      title={unit.runtime.cause ?? "Halted after repeated crashes"}
+      actions={
+        <PowerButton unit={unit} verb="start">
+          <Play />
+          Start
+        </PowerButton>
+      }
+    >
+      This server crashed 3 times within 10 minutes, so alloco stopped restarting it.
+    </Callout>
   );
 }
 
@@ -235,28 +223,21 @@ function StoppedAlert({ unit }: { readonly unit: Unit }) {
   const cause = unexpectedStop(unit);
   if (cause === null) return null;
   return (
-    <Alert variant="warning">
-      <TriangleAlert />
-      <AlertTitle>Stopped unexpectedly</AlertTitle>
-      <AlertDescription>
-        <p className="wrap-anywhere">{cause}</p>
-        {unit.runtime.observedAt === null ? null : (
-          <p className="text-xs text-muted-foreground">
-            <Time at={unit.runtime.observedAt} />
-          </p>
-        )}
-      </AlertDescription>
-    </Alert>
+    <Callout tone="warning" title="Stopped unexpectedly">
+      <p>{cause}</p>
+      {unit.runtime.observedAt === null ? null : (
+        <p className="text-xs text-muted-foreground">
+          <Time at={unit.runtime.observedAt} />
+        </p>
+      )}
+    </Callout>
   );
 }
 
 function WaitingAlert({ unit }: { readonly unit: Unit }) {
   if (unit.observedState !== "waiting") return null;
   return (
-    <Alert variant="info">
-      <LoaderCircle className="animate-spin motion-reduce:animate-none" />
-      <AlertTitle>{unit.runtime.cause ?? "Waiting for dependencies to start"}</AlertTitle>
-    </Alert>
+    <Callout tone="info" busy title={unit.runtime.cause ?? "Waiting for dependencies to start"} />
   );
 }
 
@@ -335,7 +316,7 @@ function Transfer({
         openOnHover
         delay={350}
         // The hit zone grows sideways and up into the static label row, never down over the chart.
-        className="relative -mx-1 flex h-6 w-fit items-center gap-1 rounded-md px-1 focus-ring transition-colors after:absolute after:-inset-x-1.5 after:-top-1.5 after:bottom-0 hover:bg-accent/60 any-pointer-coarse:after:-top-5"
+        className="relative -mx-1 flex h-6 w-fit items-center gap-1 rounded-md px-1 focus-ring transition-colors after:absolute after:-inset-x-1.5 after:-top-1.5 after:bottom-0 hover:bg-accent/60 pointer-coarse:after:-top-5"
       >
         <span className="sr-only">{label} breakdown, </span>
         {total === null ? "–" : rate(total)}
@@ -770,6 +751,7 @@ function Usage({
             error={metrics.error}
             title="Could not load metrics"
             onRetry={() => void metrics.refetch()}
+            raised={false}
             retrying={metrics.isFetching}
           />
         </div>

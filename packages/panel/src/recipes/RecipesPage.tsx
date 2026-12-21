@@ -78,7 +78,7 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
           <Menu
             label={`Actions for ${recipe.name}`}
             align="end"
-            className="text-muted-foreground pointer-coarse:size-10"
+            className="text-muted-foreground"
             entries={[
               {
                 key: "edit",
@@ -185,11 +185,7 @@ export function RecipesPage({
   const [asking, setAsking] = useState<Asking | null>(null);
   const create =
     gate === null ? null : (
-      <GatedButton
-        gate={gate}
-        className="pointer-coarse:h-10"
-        onClick={() => navigate(paths.newRecipe())}
-      >
+      <GatedButton gate={gate} onClick={() => navigate(paths.newRecipe())}>
         <Plus />
         <span>
           New<span className="max-[380px]:sr-only"> recipe</span>
@@ -203,8 +199,11 @@ export function RecipesPage({
       actions={create}
       compactHeader={
         mobile && (
-          <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
-            <SidebarTrigger className="size-11" />
+          <header
+            data-chrome-bar=""
+            className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1 pointer-coarse:gap-2"
+          >
+            <SidebarTrigger />
             <ScreenHeading className="min-w-0 flex-1 text-base leading-5 font-semibold">
               Recipes
             </ScreenHeading>
@@ -214,7 +213,6 @@ export function RecipesPage({
               variant="ghost"
               aria-label="Search all organisations"
               aria-haspopup="dialog"
-              className="size-10"
               data-search-trigger=""
               onClick={() => setPalette(true)}
             >

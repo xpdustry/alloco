@@ -187,12 +187,19 @@ jobs:
 
       - uses: ./.github/actions/install
 
-      - name: Install Chromium
-        run: pnpm --filter @alloco/panel exec playwright install --with-deps --only-shell chromium
+      # WebKit runs the touch contract as an iPhone and an iPad, so only that shard installs it.
+      - name: Install browsers
+        run: pnpm --filter @alloco/panel exec playwright install --with-deps --only-shell chromium ${{ matrix.shard == 'touch' && 'webkit' || '' }}
 
       # The built panel against the node over fakes, at desktop and phone widths.
       - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
-        run: pnpm test:e2e --shard=${{ matrix.shard }}
+        if: matrix.shard != 'touch'
+        run: pnpm test:e2e --project desktop --project phone --shard=${{ matrix.shard }}
+
+      # The touch contract on an iPhone and an iPad.
+      - name: Full suite at ${{ needs.plan.outputs.checkpoint }}
+        if: matrix.shard == 'touch'
+        run: pnpm test:e2e --project iphone --project ipad
 
       - name: Upload traces
         if: failure()
@@ -210,7 +217,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Require both browser shards
+      - name: Require every browser shard
         run: test "${{ needs.browser.result }}" = success
 
   image:

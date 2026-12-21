@@ -20,6 +20,7 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
@@ -119,7 +120,7 @@ function BuildDetails({ build }: { readonly build: Build }) {
 
   return (
     <Disclosure.Root className="text-xs">
-      <Disclosure.Trigger className="group flex w-full items-center gap-1 rounded py-1 font-medium text-muted-foreground focus-ring hover:text-foreground max-md:min-h-11 any-pointer-coarse:min-h-11">
+      <Disclosure.Trigger className="group flex w-full items-center gap-1 rounded py-1 font-medium text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
         <Icon
           name="chevronRight"
           className="size-3.5 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
@@ -190,7 +191,7 @@ function ErrorDetail({ error, failed }: { readonly error: string; readonly faile
         </p>
       ) : (
         <Disclosure.Root className="min-w-0">
-          <Disclosure.Trigger className="group flex min-h-8 w-full items-center gap-2 rounded py-1.5 text-left focus-ring max-md:min-h-11 any-pointer-coarse:min-h-11">
+          <Disclosure.Trigger className="group flex min-h-8 w-full items-center gap-2 rounded py-1.5 text-left focus-ring pointer-coarse:min-h-11">
             {failed ? <Icon name="alert" className="size-3.5" /> : null}
             <span className="line-clamp-2 flex-1">{summary}</span>
             <Icon
@@ -219,7 +220,6 @@ function CancelBuild({ build }: { readonly build: Build }) {
       <GatedButton
         gate={gate}
         size="sm"
-        className="pointer-coarse:h-10"
         variant="destructive"
         disabled={cancel.isSuccess}
         loading={cancel.isPending}
@@ -256,7 +256,6 @@ function NewServer({ org, build }: { readonly org: string; readonly build: Build
       gate={gate}
       size="sm"
       variant="default"
-      className="pointer-coarse:h-10"
       onClick={() => {
         draftFromBuild(build);
         navigate(paths.newServer(org, project));
@@ -319,7 +318,6 @@ export function BuildLogSheet({
               </span>
               {build.commit ? (
                 <CopyableValue
-                  className="pointer-coarse:min-h-9"
                   text={build.commit}
                   what="Commit"
                   shown={shortCommit(build.commit)}
@@ -335,7 +333,7 @@ export function BuildLogSheet({
             </LogSheetDescription>
             <BuildDetails build={build} />
             {build.state === "needs_attention" ? (
-              <p className="text-xs text-warning-foreground">
+              <Callout inline tone="warning">
                 Review this build under Operations in{" "}
                 <Link
                   to={paths.project(org, build.projectId, "history")}
@@ -344,7 +342,7 @@ export function BuildLogSheet({
                   Activity
                 </Link>
                 .
-              </p>
+              </Callout>
             ) : null}
           </div>
           {build.error ? (
@@ -361,12 +359,7 @@ export function BuildLogSheet({
           <CancelBuild key={build.id} build={build} />
         ) : (
           <Fragment key={build.id}>
-            <RebuildButton
-              org={org}
-              build={build}
-              onStarted={onStarted}
-              className="pointer-coarse:h-10"
-            />
+            <RebuildButton org={org} build={build} onStarted={onStarted} />
             {isDeployable(build) ? <NewServer org={org} build={build} /> : null}
           </Fragment>
         )

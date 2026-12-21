@@ -8,6 +8,7 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { AddRangeDialog } from "../org/PortRanges.tsx";
 import { sharedServers } from "../shares/shares.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -85,25 +86,30 @@ export function PortReach({
     reason = `Every public port in this organisation's ranges is taken, so ${which.toLowerCase()} ${shut.length === 1 ? "stays" : "stay"} private and ${impact}. ${ASK_ADMIN}`;
   }
   return (
-    <div
-      role="note"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm"
-    >
-      <Icon name="alert" className="text-warning" />
-      <p className="min-w-0 flex-1 basis-60">{reason}</p>
-      {free ? (
-        <Button size="sm" onClick={() => change((previous) => ({ ...previous, ports: opened }))}>
-          <Icon name="globe" />
-          Make public
-        </Button>
-      ) : (
-        <GatedButton gate={ports.addRange} size="sm" onClick={() => setAdding(true)}>
-          <Icon name="plus" />
-          Add port range
-        </GatedButton>
-      )}
+    <>
+      <Callout
+        tone="warning"
+        actions={
+          free ? (
+            <Button
+              size="sm"
+              onClick={() => change((previous) => ({ ...previous, ports: opened }))}
+            >
+              <Icon name="globe" />
+              Make public
+            </Button>
+          ) : (
+            <GatedButton gate={ports.addRange} size="sm" onClick={() => setAdding(true)}>
+              <Icon name="plus" />
+              Add port range
+            </GatedButton>
+          )
+        }
+      >
+        {reason}
+      </Callout>
       {adding ? <AddRangeDialog org={ports.org} onClose={() => setAdding(false)} /> : null}
-    </div>
+    </>
   );
 }
 
@@ -127,12 +133,7 @@ function Ports({
   return (
     <section className="flex flex-col gap-3">
       <Heading title="Ports">
-        <Button
-          ref={focus.add}
-          size="sm"
-          className="pointer-coarse:h-10"
-          onClick={() => onChange([...list, EMPTY_PORT])}
-        >
+        <Button ref={focus.add} size="sm" onClick={() => onChange([...list, EMPTY_PORT])}>
           <Icon name="plus" />
           Add port
         </Button>
@@ -200,7 +201,7 @@ function VariableLine({
         value={row.key}
         onChange={(event) => onChange({ ...row, key: event.target.value })}
       />
-      <div className="col-start-1 row-start-2 min-w-0 @xl/form:flex-1 pointer-coarse:[&_button]:size-9">
+      <div className="col-start-1 row-start-2 min-w-0 @xl/form:flex-1">
         {row.secret ? (
           <PasswordInput
             autoCapitalize="none"
@@ -224,7 +225,8 @@ function VariableLine({
         )}
       </div>
       <Checkbox
-        className="col-start-2 row-start-1 items-center justify-self-center pointer-coarse:min-h-9 [&_button]:mt-0"
+        // The labelled row is the target, so it grows to 44 px on touch.
+        className="col-start-2 row-start-1 items-center justify-self-center pointer-coarse:min-h-11 [&_button]:mt-0"
         label="Secret"
         checked={row.secret}
         disabled={!row.secret && secretsBlocked}
@@ -237,7 +239,7 @@ function VariableLine({
               size="icon-sm"
               variant="ghost"
               aria-label={`Generate a value for ${label}`}
-              className="text-muted-foreground pointer-coarse:size-10"
+              className="text-muted-foreground"
               onClick={() => onChange({ ...row, value: randomSecret() })}
             >
               <Icon name="refresh" />
@@ -247,7 +249,7 @@ function VariableLine({
         <Button
           size="icon-sm"
           variant="ghost"
-          className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+          className="text-muted-foreground hover:text-destructive"
           aria-label={`Remove variable ${row.key.trim()}`.trimEnd()}
           {...REMOVE_MARK}
           onClick={onRemove}
@@ -278,7 +280,6 @@ function Variables({
         <Button
           ref={focus.add}
           size="sm"
-          className="pointer-coarse:h-10"
           onClick={() => {
             setKeys([...keys, (keys.at(-1) ?? -1) + 1]);
             onChange([...rows, EMPTY_VARIABLE]);
@@ -391,7 +392,7 @@ function StartsAfter({
             <Button
               key={id}
               type="button"
-              className="max-w-full min-w-0 pointer-coarse:h-10"
+              className="max-w-full min-w-0"
               title={label}
               size="sm"
               aria-label={`Remove ${label}`}
@@ -407,7 +408,6 @@ function StartsAfter({
             type="button"
             size="icon-sm"
             aria-label="Choose servers to wait for"
-            className="pointer-coarse:size-10"
             onClick={() => setOpen(true)}
           >
             <Icon name="plus" />

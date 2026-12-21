@@ -34,6 +34,7 @@ export function GatedPane({
           title="Could not check your permissions"
           error={gate.error}
           onRetry={gate.retry}
+          raised={false}
         />
       );
   }

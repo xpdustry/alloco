@@ -12,7 +12,7 @@ export function ViewingBanner() {
   return (
     <section
       aria-label="Viewing as someone else"
-      className="relative z-20 shrink-0 border-b border-info/30 bg-info/10 pt-safe md:rounded-t-xl"
+      className="relative z-20 shrink-0 border-b border-info-border bg-info-surface pt-safe md:rounded-t-xl"
     >
       <div className="flex min-h-10 items-center gap-2 px-4 py-1 text-sm">
         <Icon name="eye" className="size-4 shrink-0 text-info-foreground" />
@@ -26,7 +26,7 @@ export function ViewingBanner() {
         </p>
         <Button
           size="sm"
-          className="shrink-0 pointer-coarse:h-11"
+          className="shrink-0"
           loading={stop.isPending}
           onClick={() => stop.mutate()}
         >

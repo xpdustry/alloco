@@ -37,7 +37,7 @@ function IconAction({
         type="button"
         variant="ghost"
         size="icon-xs"
-        className="text-muted-foreground max-md:size-10"
+        className="text-muted-foreground"
         aria-label={label}
         aria-pressed={pressed}
         loading={busy}

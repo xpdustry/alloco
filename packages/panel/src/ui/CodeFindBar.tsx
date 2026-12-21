@@ -26,7 +26,7 @@ export const NO_FIND: Find = {
 };
 
 // 16px on phones: iOS zooms the page into a smaller field.
-const FIELD = "h-8 px-2 font-mono text-base max-md:h-10 md:text-xs";
+const FIELD = "h-8 px-2 font-mono text-base md:text-xs";
 
 function BarButton({
   label,

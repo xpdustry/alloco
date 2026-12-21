@@ -23,7 +23,7 @@ export function NetworkHeader({
       <HeaderBar className={cn("flex-wrap justify-between", count === 0 && "border-b-0")}>
         <h2 className="flex items-center gap-2 text-sm font-medium">
           {count === 0 ? (
-            <Disclosure.Trigger className="flex h-8 items-center gap-1 rounded-sm focus-ring max-md:h-10">
+            <Disclosure.Trigger className="flex h-8 items-center gap-1 rounded-sm focus-ring pointer-coarse:h-11">
               <Icon
                 name="chevronRight"
                 className={cn("motion-safe:transition-transform", expanded && "rotate-90")}

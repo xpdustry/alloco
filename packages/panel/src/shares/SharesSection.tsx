@@ -57,13 +57,7 @@ export function RevokeButton({
 }) {
   const gate = useCapability({ action: "share.revoke", targets: { resource: share.id } });
   return (
-    <GatedButton
-      gate={gate}
-      size="sm"
-      className="pointer-coarse:min-h-10"
-      variant="outline"
-      onClick={onRevoke}
-    >
+    <GatedButton gate={gate} size="sm" variant="outline" onClick={onRevoke}>
       Revoke
     </GatedButton>
   );

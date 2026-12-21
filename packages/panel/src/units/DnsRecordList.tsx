@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import { nodeIdentityQuery } from "../api/node.ts";
 import { answered, remoteOf } from "../api/remote.ts";
+import { Callout } from "../ui/Callout.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import type { DnsRecord } from "./dns.ts";
@@ -52,10 +53,10 @@ export function DnsRecordList({
         />
       ) : null}
       {node !== undefined && answered(node) && !pointed ? (
-        <p className="text-xs text-warning">
+        <Callout inline tone="warning">
           This node has no public address set yet, so there is nothing to point an A or AAAA record
           at. Ask the node's admin to set one.
-        </p>
+        </Callout>
       ) : null}
       <div aria-hidden className="hidden gap-x-3 text-2xs text-muted-foreground sm:flex">
         <span className="w-10 shrink-0">Type</span>

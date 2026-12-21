@@ -8,6 +8,7 @@ import { useSetRecipePolicy } from "../api/orgAdmin.ts";
 import { answered, remoteOf } from "../api/remote.ts";
 import { useEdit } from "../api/seen.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { Checkbox } from "../ui/Field.tsx";
@@ -89,9 +90,9 @@ function RecipeChoices({
         </Remote>
       )}
       {chosen?.length === 0 ? (
-        <p role="status" className="text-xs text-warning-foreground">
+        <Callout inline tone="warning">
           None allowed: nobody can create a server from a recipe in this organisation.
-        </p>
+        </Callout>
       ) : null}
     </div>
   );

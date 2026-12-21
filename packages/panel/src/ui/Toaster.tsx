@@ -82,7 +82,7 @@ function Notices() {
               </div>
               <Toast.Close
                 aria-label="Dismiss"
-                className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground motion-safe:transition-colors pointer-coarse:size-9 [&_svg]:size-3.5"
+                className="touch-target relative grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground focus-ring hover:bg-accent hover:text-foreground motion-safe:transition-colors pointer-coarse:size-9 [&_svg]:size-3.5"
               >
                 <Icon name="close" />
               </Toast.Close>

@@ -168,7 +168,7 @@ export function PortFields({
       <div
         className={
           onRemove
-            ? "flex flex-wrap items-end gap-x-2 gap-y-3 @max-sm/form:grid @max-sm/form:grid-cols-new-port @xl/form:gap-x-4 @max-[19rem]/form:[&_button]:px-1 @[19rem]/form:@max-xl/form:[&_button]:px-1.5 pointer-coarse:[&_button]:min-h-9 pointer-coarse:[&_input]:h-10"
+            ? "flex flex-wrap items-end gap-x-2 gap-y-3 @max-sm/form:grid @max-sm/form:grid-cols-new-port @xl/form:gap-x-4 @max-[19rem]/form:[&_button]:px-1 @[19rem]/form:@max-xl/form:[&_button]:px-1.5"
             : "flex flex-wrap items-end gap-x-4 gap-y-3"
         }
       >
@@ -208,7 +208,7 @@ export function PortFields({
           <Button
             size="icon-sm"
             variant="ghost"
-            className="ml-auto text-muted-foreground hover:text-destructive @max-sm/form:col-start-3 @max-sm/form:row-start-1 pointer-coarse:size-9"
+            className="ml-auto text-muted-foreground hover:text-destructive @max-sm/form:col-start-3 @max-sm/form:row-start-1"
             aria-label={
               portOf(value.container) === null ? "Remove port" : `Remove port ${value.container}`
             }

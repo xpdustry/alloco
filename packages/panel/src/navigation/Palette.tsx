@@ -120,6 +120,7 @@ function RecipeItems({ read }: { readonly read: RemoteData<ReadonlyArray<Schemas
       <CommandGroup heading="Recipes">
         {read.state === "failed" ? (
           <ProblemBanner
+            raised={false}
             className="m-1"
             title="Could not load recipes"
             error={read.error}
@@ -147,6 +148,7 @@ function RecipeItems({ read }: { readonly read: RemoteData<ReadonlyArray<Schemas
 function Unloaded({ failure }: { readonly failure: Failure | null }) {
   return failure === null ? null : (
     <ProblemBanner
+      raised={false}
       className="m-2"
       title="Some servers and projects could not be loaded"
       hint="Results show only what loaded."

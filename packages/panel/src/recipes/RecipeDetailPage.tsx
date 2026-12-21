@@ -24,6 +24,7 @@ import {
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -102,18 +103,18 @@ function BehindBanner({
   readonly onLoadLatest: () => void;
 }) {
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+    <Callout
+      inline
+      tone="warning"
+      actions={
+        <Button size="sm" variant="ghost" onClick={onLoadLatest}>
+          Load latest
+        </Button>
+      }
     >
-      <span>
-        Revision #{recipe.latestRevision.number} was saved while you were editing. Copy your changes
-        from the YAML before loading it.
-      </span>
-      <Button size="sm" variant="ghost" onClick={onLoadLatest}>
-        Load latest
-      </Button>
-    </div>
+      Revision #{recipe.latestRevision.number} was saved while you were editing. Copy your changes
+      from the YAML before loading it.
+    </Callout>
   );
 }
 
@@ -319,7 +320,6 @@ function RevisionHeader({
             <GatedButton
               gate={gate}
               size="sm"
-              className="pointer-coarse:h-10"
               disabled={onRevert === null}
               onClick={onRevert ?? undefined}
             >
@@ -330,7 +330,6 @@ function RevisionHeader({
           <Button
             size="icon-sm"
             variant="ghost"
-            className="pointer-coarse:size-10"
             ref={focusButton}
             aria-label="Close revision"
             onClick={onClose}
@@ -359,7 +358,7 @@ function ViewControls({
   readonly onTo: (to: CompareTo) => void;
 }) {
   return (
-    <div className="flex flex-wrap items-center gap-2 pointer-coarse:[&_button]:min-h-9">
+    <div className="flex flex-wrap items-center gap-2">
       <Pills
         label="Show"
         value={view}
@@ -721,7 +720,6 @@ function Actions({
     <Menu
       align="end"
       label={`Actions for ${recipe.name}`}
-      className="pointer-coarse:size-10"
       entries={[
         {
           key: "details",
@@ -884,7 +882,7 @@ function RecipeDetail({
       }
     >
       <NodeStream me={me} cursor={cursor} />
-      <div className="max-md:px-2.5 max-md:rule-below md:contents max-md:[&_[data-slot=tabs-list]]:h-11 max-md:[&_[data-slot=tabs-list]]:w-full max-md:[&_[role=tab]]:flex-1 max-md:[&_[role=tab]]:after:bg-brand">
+      <div className="max-md:px-2.5 max-md:rule-below md:contents max-md:[&_[data-slot=tabs-list]]:w-full max-md:[&_[role=tab]]:flex-1 max-md:[&_[role=tab]]:after:bg-brand">
         <RecipeTabs
           tab={tab}
           dirty={edit !== null}

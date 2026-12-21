@@ -25,21 +25,11 @@ function SignOutButton({ session }: { readonly session: Session }) {
   const revoke = useRevokeSession();
   const signOut = useSignOut();
   return session.current ? (
-    <Button
-      size="sm"
-      className="pointer-coarse:h-10"
-      loading={signOut.isPending}
-      onClick={() => signOut.mutate()}
-    >
+    <Button size="sm" loading={signOut.isPending} onClick={() => signOut.mutate()}>
       Sign out
     </Button>
   ) : (
-    <Button
-      size="sm"
-      className="pointer-coarse:h-10"
-      loading={revoke.isPending}
-      onClick={() => revoke.mutate(session.id)}
-    >
+    <Button size="sm" loading={revoke.isPending} onClick={() => revoke.mutate(session.id)}>
       Sign out
     </Button>
   );

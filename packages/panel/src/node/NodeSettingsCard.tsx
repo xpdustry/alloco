@@ -17,6 +17,7 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
@@ -43,7 +44,6 @@ import {
   SETTING_LABELS,
   stopsWithin,
 } from "./nodeSettingsDraft.ts";
-import { Notice } from "./UpdatesCard.tsx";
 
 type Settings = Schemas["NodeSettings"];
 
@@ -146,7 +146,6 @@ function HeadersField({
               type="button"
               variant="ghost"
               size="sm"
-              className="pointer-coarse:min-h-10"
               onClick={() => onChange({ mode: "keep" })}
             >
               {stored ? "Keep current" : "Cancel"}
@@ -185,7 +184,6 @@ function HeadersField({
               type="button"
               variant="outline"
               size="sm"
-              className="pointer-coarse:min-h-10"
               disabled={disabled}
               onClick={() => onChange({ mode: "replace", text: "" })}
             >
@@ -196,7 +194,6 @@ function HeadersField({
                 type="button"
                 variant="ghost"
                 size="sm"
-                className="pointer-coarse:min-h-10"
                 disabled={disabled}
                 onClick={() => onChange(removing ? { mode: "keep" } : { mode: "remove" })}
               >
@@ -411,29 +408,31 @@ function Outcome({ progress }: { readonly progress: UpdateProgress | undefined }
     case "working":
       return null;
     case "done":
-      return <Notice tone="success">alloco restarted with its new settings.</Notice>;
+      return <Callout tone="success">alloco restarted with its new settings.</Callout>;
     case "rolled_back":
       return (
-        <Notice tone="danger">
-          The restarted node did not stay ready, so alloco runs as it did before. Its saved settings
-          still wait for a restart.
+        <Callout tone="danger" raised title="The restart rolled back">
+          <p>
+            The restarted node did not stay ready, so alloco runs as it did before. Its saved
+            settings still wait for a restart.
+          </p>
           {progress?.kind === "rolled_back" && progress.failure !== null ? (
-            <p className="mt-1">{progress.failure}</p>
+            <p>{progress.failure}</p>
           ) : null}
-        </Notice>
+        </Callout>
       );
     case "interrupted":
     case "stalled":
     case "timed_out":
       return (
-        <Notice tone="warning">
-          <p>The restart has not finished. Read the updater's log on the host.</p>
+        <Callout tone="warning" title="The restart has not finished">
+          <p>Read the updater's log on the host.</p>
           <CopyableValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="mt-1 font-semibold pointer-coarse:min-h-10 [&>span]:break-normal"
+            className="font-semibold [&>span]:break-normal"
           />
-        </Notice>
+        </Callout>
       );
   }
 }
@@ -453,12 +452,12 @@ function Restart({
   return (
     <div className="flex flex-col gap-2 px-4 pt-4 empty:hidden">
       {running ? (
-        <Notice tone="info" busy>
+        <Callout tone="info" busy>
           {progress?.kind === "working" && progress.label !== ""
             ? progress.label
             : "Starting the restart"}
           … The panel reconnects once alloco answers again.
-        </Notice>
+        </Callout>
       ) : (
         <>
           {started === null ? null : <Outcome progress={progress} />}
@@ -486,33 +485,33 @@ function PendingRestart({
   const busy = status.data?.inProgress === true || status.data?.needsRecovery === true;
   return (
     <>
-      <Notice tone="warning">
-        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
-          <p>
-            Saved, waiting for a restart: {pending}.
-            {settings.restart.supported ? null : (
-              <>
-                {" "}
-                Restart the node container on the host to apply them.{" "}
-                {settings.restart.unsupportedReason}
-              </>
-            )}
-          </p>
-          {settings.restart.supported ? (
+      <Callout
+        tone="warning"
+        title="Saved, waiting for a restart"
+        actions={
+          settings.restart.supported ? (
             <GatedButton
               gate={gate}
               size="sm"
               variant="outline"
-              className="pointer-coarse:min-h-10"
               disabled={busy || version === null}
               onClick={() => setConfirming(true)}
             >
               <Icon name="refresh" />
               Restart alloco
             </GatedButton>
-          ) : null}
-        </div>
-      </Notice>
+          ) : undefined
+        }
+      >
+        {pending}.
+        {settings.restart.supported ? null : (
+          <>
+            {" "}
+            Restart the node container on the host to apply them.{" "}
+            {settings.restart.unsupportedReason}
+          </>
+        )}
+      </Callout>
       {confirming && version !== null ? (
         <ConfirmDialog
           title="Restart alloco?"

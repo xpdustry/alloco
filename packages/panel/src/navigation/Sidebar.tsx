@@ -423,10 +423,7 @@ function SidebarDropdown({
             side={rail ? "right" : top ? "bottom" : "top"}
             align={rail && !top ? "end" : "start"}
             sideOffset={6}
-            className={cn(
-              "any-pointer-coarse:[&_[data-slot=dropdown-menu-item]]:min-h-11",
-              rail && "w-60",
-            )}
+            className={rail ? "w-60" : undefined}
           >
             {children}
           </DropdownMenuContent>

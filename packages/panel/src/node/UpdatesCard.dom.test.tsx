@@ -192,7 +192,7 @@ describe("UpdatesCard", () => {
       "This node was not installed with install.sh (no launch.json), so it cannot update itself.";
     node({ status: { ...IDLE, supported: false, unsupportedReason: reason, available: RELEASE } });
     const root = await mount();
-    await until(() => shown().includes("Updating from the panel is off."));
+    await until(() => shown().includes("Updating from the panel is off"));
     expect(shown()).toContain(reason);
     expect(shown()).toContain("Update available");
     expect(hasButton("Update to 1.1.0")).toBe(false);
@@ -265,8 +265,29 @@ describe("UpdatesCard", () => {
       },
     });
     const root = await mount();
-    await until(() => shown().includes("The restart was interrupted."));
+    await until(() => shown().includes("The restart was interrupted"));
     expect(shown()).toContain("If the restarted node fails its health check on resume");
+    expect(shown()).not.toContain("previous release");
+    await act(async () => root.unmount());
+  });
+
+  it("says a rolled back restart is a restart, not a release update", async () => {
+    node({
+      status: {
+        ...IDLE,
+        record: {
+          updateId: "r0",
+          kind: "restart",
+          stage: "rolled_back",
+          targetVersion: IDLE.version,
+          failure: "the restarted node never answered",
+          updatedAt: "2026-12-07T12:01:00.000Z",
+        },
+      },
+    });
+    const root = await mount();
+    await until(() => shown().includes("The restart rolled back"));
+    expect(shown()).toContain("alloco runs as it did before");
     expect(shown()).not.toContain("previous release");
     await act(async () => root.unmount());
   });

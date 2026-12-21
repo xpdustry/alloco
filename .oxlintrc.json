@@ -439,6 +439,7 @@
         "alloco/no-raw-bytes-units": "error",
         "alloco/panel-function-style": "error",
         "alloco/seen-revision": "error",
+        "alloco/no-width-keyed-target-size": "error",
         "shadcn/no-unknown-classes": "error",
         "shadcn/no-arbitrary-values": "error",
         "typescript/no-explicit-any": "error",
@@ -530,6 +531,17 @@
             ]
           }
         ]
+      }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
+      "excludeFiles": [
+        "packages/panel/src/ui/**",
+        "packages/panel/src/**/*.test.ts",
+        "packages/panel/src/**/*.test.tsx"
+      ],
+      "rules": {
+        "alloco/panel-tone": "error"
       }
     }
   ]

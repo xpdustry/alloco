@@ -1,9 +1,9 @@
-import { ChevronRight, Info, Power, RotateCcw } from "lucide-react";
+import { ChevronRight, Power, RotateCcw } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
 import { BulletList } from "../ui/BulletList.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
-import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import { Badge } from "../ui/reui/badge.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import {
@@ -96,9 +96,8 @@ export function RestartBadge({
 export function RestartNotes({ unit }: { readonly unit: Unit }) {
   const notes = unit.config?.restartNotes ?? [];
   return notes.map((note) => (
-    <Alert key={note.code} variant="info" role="status">
-      <Info />
-      <AlertDescription>{restartNoteText(note)}</AlertDescription>
-    </Alert>
+    <Callout key={note.code} tone="info">
+      {restartNoteText(note)}
+    </Callout>
   ));
 }

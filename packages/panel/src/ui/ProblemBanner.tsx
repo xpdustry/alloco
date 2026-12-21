@@ -8,8 +8,7 @@ import {
   type ProblemSummary,
 } from "../api/problem.ts";
 import { Button } from "./Button.tsx";
-import { cn } from "./cn.ts";
-import { Icon } from "./Icons.tsx";
+import { Callout } from "./Callout.tsx";
 
 const summaryOf = (error: unknown): ProblemSummary =>
   error instanceof ProblemError
@@ -25,11 +24,9 @@ function Explanation({
 }) {
   return (
     <>
-      {detail === null ? null : (
-        <p className="mt-0.5 text-xs wrap-anywhere text-muted-foreground">{detail}</p>
-      )}
+      {detail === null ? null : <p className="text-xs text-muted-foreground">{detail}</p>}
       {points.length === 0 ? null : (
-        <ul className="mt-1 list-disc pl-4 text-xs text-muted-foreground">
+        <ul className="list-disc pl-4 text-xs text-muted-foreground">
           {points.map((point) => (
             <li key={point}>{point}</li>
           ))}
@@ -39,6 +36,7 @@ function Explanation({
   );
 }
 
+/** A failed request as a danger Callout: what failed, why, its reference and a retry beside it. */
 export function ProblemBanner({
   error,
   onRetry,
@@ -46,6 +44,7 @@ export function ProblemBanner({
   title,
   hint,
   replaces = false,
+  raised = true,
   className,
 }: {
   readonly error: unknown;
@@ -54,6 +53,8 @@ export function ProblemBanner({
   readonly title?: string;
   readonly hint?: string;
   readonly replaces?: boolean;
+  /** Set false for a read that failed on its own, so it waits its turn instead of interrupting. */
+  readonly raised?: boolean;
   readonly className?: string | undefined;
 }) {
   if (error === null || error === undefined) return null;
@@ -68,43 +69,32 @@ export function ProblemBanner({
       : { title, detail: hint ?? null, points: replaces ? [] : [own, ...problem.points] };
   const detail = summary.detail === summary.title ? null : summary.detail;
   const reference = referenceOf(error);
-  const multiLine = detail !== null || summary.points.length > 0 || reference !== null;
+  const explained = detail !== null || summary.points.length > 0 || reference !== null;
   return (
-    <div
-      role="alert"
-      className={cn(
-        "flex gap-2.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2.5 text-sm",
-        multiLine ? "items-start" : "items-center",
-        className,
-      )}
+    <Callout
+      tone="danger"
+      raised={raised}
+      title={summary.title}
+      className={className}
+      actions={
+        onRetry === undefined ? undefined : (
+          <Button size="sm" loading={retrying} onClick={onRetry}>
+            Try again
+          </Button>
+        )
+      }
     >
-      <Icon name="alert" className={cn("text-destructive-foreground", multiLine && "mt-0.5")} />
-      <div className="min-w-0 flex-1">
-        <p className="leading-5 font-medium wrap-anywhere text-destructive-foreground">
-          {summary.title}
-        </p>
-        <Explanation detail={detail} points={summary.points} />
-        {reference === null ? null : (
-          <p className="mt-1 text-2xs text-muted-foreground">
-            Reference <span className="font-mono wrap-anywhere select-all">{reference}</span>
-          </p>
-        )}
-      </div>
-      {onRetry === undefined ? null : (
-        <Button
-          size="xs"
-          variant="outline"
-          loading={retrying}
-          onClick={onRetry}
-          className={cn(
-            "shrink-0 border-destructive/30 bg-background/60 text-foreground hover:bg-destructive/15 pointer-coarse:min-h-10",
-            multiLine && "-mt-0.5",
+      {explained ? (
+        <>
+          <Explanation detail={detail} points={summary.points} />
+          {reference === null ? null : (
+            <p className="text-2xs text-muted-foreground">
+              Reference <span className="font-mono wrap-anywhere select-all">{reference}</span>
+            </p>
           )}
-        >
-          Try again
-        </Button>
-      )}
-    </div>
+        </>
+      ) : null}
+    </Callout>
   );
 }
 

@@ -14,6 +14,7 @@ import { systemStatusQuery, systemUpdateQuery } from "../api/system.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody, CardHeader, Detail, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
@@ -54,7 +55,7 @@ function Fix({ fix }: { readonly fix: string | null }) {
   if (fix === null) return null;
   return (
     <Disclosure.Root className="mt-1">
-      <Disclosure.Trigger className="group/fix -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-10">
+      <Disclosure.Trigger className="group/fix touch-target -ml-1.5 inline-flex h-7 items-center gap-1 rounded-md px-1.5 text-xs font-medium text-muted-foreground focus-ring transition-colors select-none hover:bg-accent hover:text-foreground data-panel-open:text-foreground pointer-coarse:h-11">
         <Icon
           name="chevronRight"
           className="size-3.5 transition-transform duration-200 group-data-panel-open/fix:rotate-90 motion-reduce:transition-none"
@@ -129,7 +130,7 @@ function UpdateCheck({ check }: { readonly check: Check }) {
         {record.failure ? <p className="text-destructive-foreground">{record.failure}</p> : null}
         <Link
           to={paths.node("system")}
-          className="inline-flex min-h-7 items-center gap-1 rounded text-xs font-medium focus-ring hover:underline pointer-coarse:min-h-10"
+          className="inline-flex min-h-7 items-center gap-1 rounded text-xs font-medium focus-ring hover:underline pointer-coarse:min-h-11"
         >
           {status.needsRecovery
             ? "View recovery steps"
@@ -348,15 +349,15 @@ const sentence = (detail: string) => {
 function LastError({ error }: { readonly error: Schemas["GatewayStatus"]["lastError"] }) {
   if (error === null) return null;
   return (
-    <div className="flex flex-col gap-0.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
-      <p className="font-medium text-destructive-foreground">
-        {isGatewayFailure(error.tag) ? ERROR_TITLES[error.tag] : "Gateway push failed"}
-      </p>
-      <p className="break-words">{sentence(error.detail)}</p>
-      <p className="text-muted-foreground">
+    <Callout
+      tone="danger"
+      title={isGatewayFailure(error.tag) ? ERROR_TITLES[error.tag] : "Gateway push failed"}
+    >
+      <p>{sentence(error.detail)}</p>
+      <p className="text-xs text-muted-foreground">
         <Time at={error.at} />
       </p>
-    </div>
+    </Callout>
   );
 }
 
@@ -410,9 +411,9 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
 
 function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
   return (
-    <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t px-4 py-2 text-xs">
+    <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t px-4 py-2 text-xs pointer-coarse:py-3">
       <Tooltip content="Configured with ALLOCO_NODE_ADDRESSES">
-        <span className="inline-flex min-h-6 items-center text-muted-foreground pointer-coarse:min-h-10">
+        <span className="inline-flex min-h-6 items-center text-muted-foreground pointer-coarse:min-h-11">
           Public addresses
         </span>
       </Tooltip>
@@ -420,12 +421,7 @@ function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
         {node.addresses.length === 0
           ? "None configured"
           : node.addresses.map((address) => (
-              <CopyableValue
-                key={address}
-                text={address}
-                what="Public address"
-                className="pointer-coarse:min-h-10"
-              />
+              <CopyableValue key={address} text={address} what="Public address" />
             ))}
       </div>
     </div>

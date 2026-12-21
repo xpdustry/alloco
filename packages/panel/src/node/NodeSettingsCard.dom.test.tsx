@@ -237,7 +237,8 @@ describe("NodeSettingsCard", () => {
     await press(button("Restart"));
     await until(() => expect(shown()).toContain("The restarted node did not stay ready"));
     expect(shown()).toContain(failure);
-    expect(shown()).toContain("Saved, waiting for a restart: gateway memory.");
+    expect(shown()).toContain("Saved, waiting for a restart");
+    expect(shown()).toContain("gateway memory.");
     expect(hasButton("Restart alloco")).toBe(true);
   });
 

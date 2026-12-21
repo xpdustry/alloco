@@ -167,7 +167,7 @@ function ResetForm({ onReset }: { readonly onReset: () => void }) {
       <Button
         size="sm"
         variant="ghost"
-        className="text-muted-foreground pointer-coarse:h-10"
+        className="text-muted-foreground"
         aria-label="Reset form"
         onClick={() => setResetting(true)}
       >
@@ -288,12 +288,7 @@ function Footer({
   return (
     <div className="wizard-footer">
       {step === 0 ? null : (
-        <Button
-          variant="ghost"
-          className="-ml-2 max-md:min-h-11 pointer-coarse:h-10"
-          disabled={creating}
-          onClick={onBack}
-        >
+        <Button variant="ghost" className="-ml-2" disabled={creating} onClick={onBack}>
           <Icon name="chevronLeft" />
           Back
         </Button>
@@ -309,7 +304,7 @@ function Footer({
       ) : null}
       {step === 0 ? null : (
         <Button
-          className="ml-auto max-md:min-h-11 max-md:flex-1 pointer-coarse:h-10"
+          className="ml-auto max-md:flex-1"
           variant={last ? "brand" : "default"}
           disabled={blocker !== null}
           loading={last && creating}
@@ -711,7 +706,12 @@ function LoadingSource({
       {wizard.missing ? (
         <div className="flex flex-col items-start gap-3 max-md:p-4">
           {read.state === "failed" ? (
-            <ProblemBanner title="Could not load recipes" error={read.error} onRetry={read.retry} />
+            <ProblemBanner
+              className="self-stretch"
+              title="Could not load recipes"
+              error={read.error}
+              onRetry={read.retry}
+            />
           ) : (
             <p className="text-sm">This recipe is no longer available.</p>
           )}

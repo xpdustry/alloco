@@ -41,6 +41,7 @@ function Kpi({
       aria-describedby={description}
       aria-pressed={active}
       onClick={onClick}
+      // oxlint-disable-next-line alloco/no-width-keyed-target-size -- a wide tile lays its reading out in a row and grows to 56px; it never shrinks the target.
       className={cn(
         "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none max-md:first:pl-4 max-md:last:pr-4 max-md:last:text-right max-[23rem]:py-1 max-[23rem]:first:pl-3 max-[23rem]:last:pr-3 md:@xl:px-4 md:@5xl:min-h-14 md:@5xl:flex-row md:@5xl:items-center md:@5xl:gap-3 max-md:last:[&>span:first-child]:justify-end",
         active && "bg-muted hover:bg-muted",

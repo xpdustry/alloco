@@ -27,7 +27,7 @@ function ManageMembers({ org }: { readonly org: string }) {
       <Link
         to={paths.org(org, "members")}
         aria-label="Manage organisation members"
-        className="touch-target inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground focus-ring hover:bg-muted hover:text-foreground max-md:min-w-11 any-pointer-coarse:min-w-11"
+        className="touch-target inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:min-w-11"
       >
         <UserRoundCog aria-hidden className="hidden size-4 @sm:inline" />
         Manage

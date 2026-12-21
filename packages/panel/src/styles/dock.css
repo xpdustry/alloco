@@ -137,12 +137,30 @@
   display: none;
 }
 /* Leave room to scroll and keyboard-focus the last row clear of the overlay. */
-[data-slot="sidebar-inset"]:has([data-phone-dock])
+[data-slot="sidebar-inset"]:is(:has([data-phone-dock]), :has([data-unsaved-pill]:not([inert])))
   > main
   > [data-slot="scroll-area"]
   > [data-slot="scroll-area-viewport"] {
   scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
 }
-[data-slot="sidebar-inset"]:has([data-phone-dock]) [data-screen] {
+[data-slot="sidebar-inset"]:is(:has([data-phone-dock]), :has([data-unsaved-pill]:not([inert])))
+  [data-screen] {
   padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+}
+
+/* The unsaved changes pill floats at the foot of the content, clear of the home indicator. */
+[data-unsaved-pill] {
+  bottom: calc(1.25rem + env(safe-area-inset-bottom));
+  max-width: calc(100% - 1.5rem);
+  box-shadow: 0 10px 28px #0009;
+}
+/* It takes the phone dock's place until it has slid away. */
+[data-slot="sidebar-inset"]:has([data-unsaved-pill]) [data-phone-dock] {
+  display: none;
+}
+/* Toasts rise above it where they share the bottom edge; on a phone they already clear the dock. */
+@media (width >= 48rem) {
+  body:has([data-unsaved-pill]:not([inert])) .toast-viewport {
+    bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  }
 }

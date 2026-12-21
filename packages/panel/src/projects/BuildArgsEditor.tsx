@@ -71,7 +71,8 @@ function ArgLine({
         <div className="flex items-center justify-between gap-1 sm:justify-start">
           <Checkbox
             label="Secret"
-            className="pointer-coarse:min-h-10 pointer-coarse:items-center"
+            // The labelled row is the target, so it grows to 44 px on touch.
+            className="pointer-coarse:min-h-11 pointer-coarse:items-center"
             checked={arg.secret}
             onCheckedChange={(secret) => onChange({ ...arg, secret })}
           />
@@ -79,7 +80,7 @@ function ArgLine({
             variant="ghost"
             size="icon-sm"
             aria-label={`Remove ${label}`}
-            className="text-muted-foreground hover:text-destructive pointer-coarse:size-10"
+            className="text-muted-foreground hover:text-destructive"
             {...REMOVE_MARK}
             onClick={onRemove}
           >
@@ -140,7 +141,7 @@ export function BuildArgsEditor({
           ref={focus.add}
           variant={args.length === 0 ? "outline" : "ghost"}
           size="sm"
-          className="w-fit pointer-coarse:h-10"
+          className="w-fit"
           disabled={full}
           onClick={() => {
             onChange(addArg(args));

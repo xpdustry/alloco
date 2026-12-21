@@ -105,7 +105,7 @@ export function HoleRow({ hole }: { readonly hole: Hole }) {
         "my-0.5 rounded-sm border border-dashed px-2 py-0.5 font-sans select-none",
         hole.state === "pruned"
           ? "border-border text-muted-foreground"
-          : "border-warning/40 bg-warning/10 text-warning-foreground",
+          : "border-warning-border bg-warning-surface text-warning-foreground",
       )}
     >
       {holeText(hole)}

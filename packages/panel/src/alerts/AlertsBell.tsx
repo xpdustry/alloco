@@ -39,6 +39,7 @@ function Body({
     <>
       {failure === null ? null : (
         <ProblemBanner
+          raised={false}
           className="m-3"
           error={failure.error}
           title="Could not load all alerts"
@@ -94,7 +95,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
                   size="icon-sm"
                   aria-label={label}
                   data-urgent={pulsing || undefined}
-                  className="relative aria-expanded:bg-accent max-md:size-10"
+                  className="relative aria-expanded:bg-accent"
                 />
               }
             />

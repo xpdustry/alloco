@@ -6,6 +6,7 @@ import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { CopyField } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -58,7 +59,7 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
             {(id) => (
               <Input
                 id={id}
-                className="max-w-60 font-mono tracking-widest uppercase placeholder:normal-case pointer-coarse:h-11"
+                className="max-w-60 font-mono tracking-widest uppercase placeholder:normal-case"
                 autoComplete="off"
                 autoCapitalize="characters"
                 autoCorrect="off"
@@ -74,7 +75,7 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
           <Button
             type="submit"
             variant="brand"
-            className="self-start pointer-coarse:h-11"
+            className="self-start"
             loading={preview.isPending}
             disabled={code.trim() === ""}
           >
@@ -88,14 +89,11 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
 
 function Notice({ preview }: { readonly preview: Schemas["PairingPreview"] }) {
   return (
-    <p className="flex items-start gap-1.5 text-xs text-pretty text-warning-foreground">
-      <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
-      <span>
-        Requested <Time at={preview.requestedAt} />
-        {preview.address === null ? null : ` from ${preview.address}`}. Only approve a setup you
-        started. The requesting agent will receive this token.
-      </span>
-    </p>
+    <Callout inline tone="warning">
+      Requested <Time at={preview.requestedAt} />
+      {preview.address === null ? null : ` from ${preview.address}`}. Only approve a setup you
+      started. The requesting agent will receive this token.
+    </Callout>
   );
 }
 
@@ -154,7 +152,7 @@ export function ConnectPage({ org }: { readonly org: string | null }) {
       eyebrow={
         <Link
           to={paths.account}
-          className="inline-flex items-center gap-1 hover:underline max-md:min-h-10"
+          className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
         >
           <Icon name="chevronLeft" className="md:hidden" />
           Account

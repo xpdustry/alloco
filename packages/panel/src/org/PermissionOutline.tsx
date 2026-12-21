@@ -77,7 +77,7 @@ function Mark({ held, comes }: { readonly held: boolean; readonly comes: boolean
 /** A cell one level wide and one line tall: what a row leads with. */
 function Lead({ children }: { readonly children?: ReactNode }) {
   return (
-    <span className="flex h-8 w-6 shrink-0 items-center justify-center max-md:h-11">
+    <span className="flex h-8 w-6 shrink-0 items-center justify-center pointer-coarse:h-11">
       {children}
     </span>
   );
@@ -100,13 +100,13 @@ function Rails({ line }: { readonly line: PermissionLine }) {
           <i
             className={cn(
               RAIL,
-              "top-0 left-1/2 h-4 w-1/2 rounded-bl-md border-b border-l max-md:h-5.5",
+              "top-0 left-1/2 h-4 w-1/2 rounded-bl-md border-b border-l pointer-coarse:h-5.5",
             )}
           />
         ) : (
           <>
             <i className={cn(RAIL, "inset-y-0 left-1/2 border-l")} />
-            <i className={cn(RAIL, "top-4 left-1/2 w-1/2 border-t max-md:top-5.5")} />
+            <i className={cn(RAIL, "top-4 left-1/2 w-1/2 border-t pointer-coarse:top-5.5")} />
           </>
         )}
       </span>
@@ -114,7 +114,7 @@ function Rails({ line }: { readonly line: PermissionLine }) {
   );
 }
 
-const TEXT = "min-w-0 py-1.5 text-sm leading-5 max-md:py-3";
+const TEXT = "min-w-0 py-1.5 text-sm leading-5 pointer-coarse:py-3";
 
 interface Props {
   readonly label: string;
@@ -382,7 +382,7 @@ interface RowProps {
 }
 
 const ROW =
-  "flex min-h-8 cursor-pointer items-stretch rounded-md pr-2 focus-ring-inset hover:bg-muted/50 max-md:min-h-11";
+  "flex min-h-8 cursor-pointer items-stretch rounded-md pr-2 focus-ring-inset hover:bg-muted/50 pointer-coarse:min-h-11";
 
 function Row({ line, ...props }: RowProps & { readonly line: Line }) {
   return line.kind === "group" ? (
@@ -431,7 +431,7 @@ function GroupRow({
             type="button"
             tabIndex={-1}
             aria-hidden
-            className="flex size-6 items-center justify-center rounded-md hover:bg-foreground/10 max-md:size-10"
+            className="flex size-6 items-center justify-center rounded-md hover:bg-foreground/10 pointer-coarse:size-10"
             // Focus stays on the row, so the keys that follow act on the group clicked.
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {

@@ -52,6 +52,7 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
 import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
@@ -283,7 +284,7 @@ function LivePill({
     <Tooltip content={detail} className="min-w-0 shrink max-md:shrink-0">
       <span
         role="status"
-        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
+        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
       >
         <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
         <span className="truncate">{LIVENESS_WORDS[state]}</span>
@@ -372,13 +373,16 @@ function MobileTopBar({
   }
   return (
     <>
-      <header className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2">
+      <header
+        data-chrome-bar=""
+        className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pointer-coarse:gap-2"
+      >
         <title>{`${current} - alloco`}</title>
-        <SidebarTrigger className="size-10" />
+        <SidebarTrigger />
         <Link
           to={org === null ? "/" : paths.home(org)}
           aria-label="Fleet"
-          className="mr-auto flex min-h-10 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
+          className="mr-auto flex min-h-11 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
         >
           {name && (route.page === "history" || route.page === "shared") ? (
             <span className="truncate">{name}</span>
@@ -389,7 +393,6 @@ function MobileTopBar({
         <Button
           variant="ghost"
           size="icon"
-          className="size-10"
           aria-label="Search all organisations"
           aria-haspopup="dialog"
           data-search-trigger=""
@@ -431,7 +434,10 @@ function TopBar({
       />
     );
   return (
-    <header className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl">
+    <header
+      data-chrome-bar=""
+      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl pointer-coarse:h-14"
+    >
       <title>{`${current} - alloco`}</title>
       <SidebarTrigger className="-ml-1" />
       <Separator
@@ -589,7 +595,11 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             <ViewingBanner />
             <TopBar route={shown} org={shownOrg} pending={pending} />
-            <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+            <main
+              id="main"
+              tabIndex={-1}
+              className="relative flex min-h-0 flex-1 flex-col outline-none"
+            >
               <ScrollArea
                 className="flex-1"
                 viewportClassName="*:flex *:flex-col"
@@ -609,6 +619,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
               {mobile && shown.page === "project" ? (
                 <ProjectDock org={shown.org} project={shown.project} tab={shown.tab} />
               ) : null}
+              <UnsavedPill />
             </main>
             {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
               <MobileNavigation route={shown} org={shownOrg} />

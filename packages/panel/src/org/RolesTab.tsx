@@ -50,7 +50,7 @@ function PeopleHolding({
   return (
     <Link
       to={holdersPath(home, role)}
-      className={cn(HOLDERS, "hover:text-foreground hover:underline")}
+      className={cn(HOLDERS, "touch-pad hover:text-foreground hover:underline")}
     >
       <Icon name="users" />
       <span className="text-foreground tabular-nums">{people}</span>

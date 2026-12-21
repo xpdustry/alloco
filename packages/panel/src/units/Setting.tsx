@@ -37,7 +37,6 @@ export function EditSetting({
       gate={gate}
       disabled={disabled === true}
       size="sm"
-      className="pointer-coarse:h-10"
       aria-label={label}
       onClick={onClick}
     >
@@ -77,7 +76,7 @@ export function Setting({
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs max-md:min-h-10 max-md:items-center max-md:[&_.copy-value]:min-h-8">
+    <div className="flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs max-md:items-center pointer-coarse:has-[:is(button,a)]:min-h-11 pointer-coarse:has-[:is(button,a)]:items-center">
       <dt className="w-24 shrink-0 py-1 leading-4 text-muted-foreground @sm/settings:w-32">
         {label}
       </dt>

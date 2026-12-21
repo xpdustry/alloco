@@ -13,8 +13,8 @@ import { Reach } from "./AddressesGrid.tsx";
 function Endpoint({ address }: { readonly address: Address }) {
   const mapped = address.port !== null && !address.text.endsWith(`:${address.port}`);
   return (
-    <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 text-xs">
-      <AddressLine address={address} className="min-w-0 flex-1 basis-32 [&_button]:min-h-10" />
+    <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-2 gap-y-1 py-1 text-xs pointer-coarse:min-h-11">
+      <AddressLine address={address} className="min-w-0 flex-1 basis-32" />
       {address.kind === "domain" ? <Reach address={address} /> : null}
       {mapped || address.protocol !== null ? (
         <span className="ml-auto flex items-center gap-1.5 font-mono text-2xs text-muted-foreground uppercase tabular-nums">

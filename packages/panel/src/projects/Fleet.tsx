@@ -181,7 +181,7 @@ function AttentionFilter({
     <Button
       variant="ghost"
       aria-pressed={active}
-      className="touch-target gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15 max-md:h-10"
+      className="touch-target gap-1 px-2 text-warning-foreground aria-pressed:bg-warning/15"
       aria-label={`Needs attention, ${serverCount(count)}`}
       onClick={() => onChange(active ? null : ATTENTION)}
     >

@@ -108,7 +108,7 @@ type Place = -1 | 0 | 1;
 const MARK = {
   [-1]: {
     button: "text-muted-foreground hover:text-foreground",
-    dot: "border-success/30 bg-success/10 text-success-foreground",
+    dot: "border-success-border bg-success-surface text-success-foreground",
   },
   0: { button: "text-foreground", dot: "border-brand bg-brand text-primary-foreground" },
   1: { button: "text-muted-foreground", dot: "" },
@@ -131,7 +131,7 @@ function StepMark({
       disabled={state !== -1}
       aria-current={state === 0 ? "step" : undefined}
       className={cn(
-        "flex min-w-0 items-center gap-1.5 rounded-md focus-ring pointer-coarse:min-h-10 pointer-coarse:min-w-9",
+        "flex min-w-0 items-center gap-1.5 rounded-md focus-ring pointer-coarse:min-h-11 pointer-coarse:min-w-9",
         MARK[state].button,
       )}
       onClick={onPick}
@@ -398,7 +398,7 @@ function Navigation({
       {index === 0 ? (
         <span />
       ) : (
-        <Button type="button" variant="ghost" className="pointer-coarse:h-11" onClick={onBack}>
+        <Button type="button" variant="ghost" onClick={onBack}>
           Back
         </Button>
       )}

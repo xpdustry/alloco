@@ -24,7 +24,9 @@ function ServerLink({
       to={paths.server(org, mount.unitId, "volumes")}
       className={cn(
         "min-w-0 rounded font-medium underline-offset-4 focus-ring hover:underline",
-        detail ? "wrap-anywhere max-md:py-2 any-pointer-coarse:py-3.5" : "truncate",
+        detail
+          ? "wrap-anywhere pointer-coarse:py-3.5"
+          : "touch-pad truncate pointer-coarse:min-w-11",
       )}
     >
       {mount.unitName}
@@ -78,11 +80,7 @@ function OtherMounts({
                     {mount.readOnly ? "Read-only" : "Read/write"}
                   </span>
                 </div>
-                <CopyableValue
-                  className="any-pointer-coarse:min-h-11"
-                  what="Mount path"
-                  text={mount.target}
-                />
+                <CopyableValue what="Mount path" text={mount.target} />
               </li>
             );
           })}
@@ -107,7 +105,8 @@ function MountValue({
       what={path ? "Mount path" : "Server name"}
       text={value}
       hint={false}
-      className="grid min-h-8 w-full px-2 font-sans text-sm max-md:min-h-11 any-pointer-coarse:min-h-11"
+      // The whole row copies, so it grows to 44 px on any touchscreen.
+      className="grid min-h-8 w-full px-2 font-sans text-sm pointer-coarse:min-h-11"
       shown={
         <span className="grid grid-cols-volume-detail items-center gap-3">
           <span className="text-muted-foreground">{label}</span>
@@ -165,7 +164,8 @@ export function VolumeMount({
     );
   }
   return (
-    <div className="flex min-w-0 flex-col items-start">
+    // On a touchscreen the server and the path each answer across 44px, so they need the room.
+    <div className="flex min-w-0 flex-col items-start pointer-coarse:gap-5.5 pointer-coarse:py-2.5">
       <div className="flex h-5 w-full min-w-0 items-center gap-1">
         {showServer ? <ServerLink org={org} mount={mount} /> : null}
         {mount.readOnly ? (

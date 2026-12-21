@@ -100,7 +100,7 @@ function ServerLinks({
             ) : (
               <Link
                 to={paths.server(org, id, "settings")}
-                className="inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted max-md:min-h-8"
+                className="touch-target inline-flex min-h-6 min-w-0 items-center gap-1.5 rounded-md border px-1.5 text-xs focus-ring-inset hover:bg-muted pointer-coarse:min-h-11"
               >
                 <Icon name="server" className="size-3 shrink-0 text-muted-foreground" />
                 <span className="truncate">{server.name}</span>
@@ -144,6 +144,7 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
     >
       {failure !== null ? (
         <ProblemBanner
+          raised={false}
           className="m-3"
           title="Could not load the organisation’s servers"
           error={failure.error}

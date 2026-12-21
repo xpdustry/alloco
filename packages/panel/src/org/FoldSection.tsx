@@ -4,9 +4,9 @@ import { type ReactNode, useRef } from "react";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 
-export const TEXT = "min-w-0 py-1.5 text-sm leading-5 max-md:py-3";
+export const TEXT = "min-w-0 py-1.5 text-sm leading-5 pointer-coarse:py-3";
 export const ROW =
-  "flex min-h-8 w-full cursor-pointer items-stretch gap-1 rounded-md pr-2 text-left focus-ring-inset hover:bg-muted/50 max-md:min-h-11";
+  "flex min-h-8 w-full cursor-pointer items-stretch gap-1 rounded-md pr-2 text-left focus-ring-inset hover:bg-muted/50 pointer-coarse:min-h-11";
 /** A section's heading stays in reach at the top while its people scroll by. */
 export const STICKY =
   "sticky top-0 z-10 bg-card text-sm font-normal max-md:rounded-none max-md:in-[[data-panel-page]]:bg-background";

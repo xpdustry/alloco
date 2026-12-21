@@ -116,12 +116,7 @@ function Outgoing({
         }
         count={live.length}
         actions={
-          <Button
-            size="sm"
-            className="pointer-coarse:min-h-10"
-            variant="outline"
-            onClick={() => setSharing(true)}
-          >
+          <Button size="sm" variant="outline" onClick={() => setSharing(true)}>
             <Icon name="plus" />
             Share server
           </Button>

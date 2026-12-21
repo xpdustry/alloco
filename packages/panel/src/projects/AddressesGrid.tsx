@@ -58,7 +58,7 @@ function UnitRows({ org, unit }: { readonly org: string; readonly unit: Schemas[
         <Td>
           <Link
             to={paths.server(org, unit.id, "network")}
-            className="flex min-w-0 items-center gap-2 hover:underline"
+            className="touch-pad flex min-w-0 items-center gap-2 hover:underline"
           >
             <KindTile unit={unit} size="sm" className="size-5 rounded [&_svg]:size-3" />
             <span className="min-w-0 break-words md:truncate">{unit.name}</span>

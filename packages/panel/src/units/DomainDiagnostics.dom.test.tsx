@@ -109,7 +109,7 @@ describe("DomainDiagnostics", () => {
 
   it("tells what to fix in one sentence each", async () => {
     const view = await mount(false);
-    const callouts = [...view.host.querySelectorAll('p[role="status"]')].map(
+    const callouts = [...view.host.querySelectorAll('[data-slot="alert"][role="status"]')].map(
       (each) => each.textContent,
     );
     expect(callouts).toEqual([
