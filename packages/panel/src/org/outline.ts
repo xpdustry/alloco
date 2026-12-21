@@ -43,6 +43,20 @@ export const settled = (held: Iterable<Permission>, elsewhere = false): Readonly
 export const brought = (held: ReadonlySet<Permission>, id: Permission, elsewhere = false) =>
   isFloor(id) && (elsewhere || [...held].some((each) => each !== id));
 
+/**
+ * Why `id` may not be ticked: its own reason, or that of something it would bring that is not held
+ * yet. Running commands brings sending them, so it cannot be given where sending cannot.
+ */
+export const blockedWith =
+  (held: ReadonlySet<Permission>, blocked: (id: Permission) => string | null) =>
+  (id: Permission): string | null =>
+    blocked(id) ??
+    [...Permissions.closed([id])]
+      .filter((each) => each !== id && !held.has(each))
+      .map(blocked)
+      .find((reason) => reason !== null) ??
+    null;
+
 /** `held` with `id` and all it includes. */
 export const ticked = (held: ReadonlySet<Permission>, id: Permission, elsewhere = false) =>
   settled([...held, id], elsewhere);

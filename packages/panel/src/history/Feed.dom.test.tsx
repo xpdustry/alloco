@@ -224,3 +224,65 @@ describe("Feed groups", () => {
     );
   });
 });
+
+describe("Feed notes", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+  });
+
+  const lost = (holders: number) =>
+    entry({
+      id: "his_lost",
+      organisationId: null,
+      projectId: null,
+      unitId: null,
+      actor: "system",
+      actorName: null,
+      verb: "access.exec.lost",
+      detail: {
+        count: String(holders),
+        people: Array.from({ length: holders }, (_, index) => `p${index + 1}: acme`).join("\n"),
+        tokenCount: "0",
+        tokens: "",
+      },
+    });
+  const noteOf = (host: HTMLElement) =>
+    [...host.querySelectorAll("li p.text-xs")].map((p) => p.textContent).join("\n");
+  const fold = (host: HTMLElement) => host.querySelector<HTMLButtonElement>("li button");
+
+  it("shows a short note whole", async () => {
+    const host = await mount(<Feed entries={[lost(3)]} units={units} />);
+    expect(noteOf(host).split("\n")).toEqual([
+      "Where listed, they can no longer run commands or give a role that holds it.",
+      "Give these people a role that holds “Run commands in the container”:",
+      "p1: acme",
+      "p2: acme",
+      "p3: acme",
+    ]);
+    expect(fold(host)).toBeNull();
+  });
+
+  it("folds a long note after its first lines, and opens and closes it as a disclosure", async () => {
+    const host = await mount(<Feed entries={[lost(50)]} units={units} />);
+    expect(noteOf(host).split("\n")).toEqual([
+      "Where listed, they can no longer run commands or give a role that holds it.",
+      "Give these people a role that holds “Run commands in the container”:",
+      "p1: acme",
+      "p2: acme",
+      "p3: acme",
+      "p4: acme",
+    ]);
+    const button = fold(host);
+    expect(button?.textContent).toBe("Show all 52 lines");
+    expect(button?.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => button?.click());
+    expect(noteOf(host).split("\n")).toHaveLength(52);
+    expect(noteOf(host)).toContain("p50: acme");
+    expect(button?.getAttribute("aria-expanded")).toBe("true");
+    expect(button?.textContent).toBe("Show fewer");
+    const panel = document.getElementById(button?.getAttribute("aria-controls") ?? "");
+    expect(panel?.textContent).toContain("p50: acme");
+    await act(async () => button?.click());
+    expect(button?.getAttribute("aria-expanded")).toBe("false");
+  });
+});

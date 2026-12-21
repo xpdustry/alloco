@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
+import * as Predicate from "effect/Predicate";
 import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 import { TestClock } from "effect/testing";
@@ -388,11 +389,22 @@ layer(TestStore.platform, { buildPerTest: true })("unit exec", (it) => {
     );
 
     it.effect(
-      "refuses a token without settings.write, and runs for one with it",
+      "refuses a token without console.exec, naming it alone, and runs for one with it",
       withRunning(function* (scene, world) {
+        // Operator sends console commands and writes files: running one in the container is more.
         const operator = yield* mint(scene, Access.orgScope(world.org), Access.OPERATOR_ROLE_ID);
         const refused = yield* exec(scene, { cmd: ["env"] }, { bearer: operator.secret });
         assert.strictEqual(refused.status, 403);
+        const missing: unknown = Predicate.hasProperty(refused.json, "missing")
+          ? refused.json.missing
+          : null;
+        assert.deepStrictEqual(missing, [
+          {
+            kind: "permission",
+            permission: "console.exec",
+            scope: Access.unitScope(scene.unit.id),
+          },
+        ]);
         const none = yield* execs;
         assert.deepStrictEqual(none, []);
 

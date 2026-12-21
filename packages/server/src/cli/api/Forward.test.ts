@@ -239,7 +239,7 @@ describe("cli/api unit forward", () => {
       assert.deepStrictEqual(result.err, [
         "error: Permission denied (403)",
         "  detail: This needs network.forward.",
-        `  missing: “Connect to private ports” on server ${UNIT}`,
+        `  missing: “Connect to private ports” (network.forward) on server ${UNIT}`,
         "  the token's owner can add it at:",
         "https://alloco.example/tokens/extend?x=1",
       ]);

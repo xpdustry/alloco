@@ -9,6 +9,7 @@ import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import {
   beyondOf,
+  blockedWith,
   brought,
   countIn,
   droppedFrom,
@@ -182,13 +183,14 @@ export function PermissionOutline({
   floor = "rows",
   groups = GROUP_IDS,
   listed: worth = ALWAYS,
-  blocked = NEVER,
+  blocked: blockedAlone = NEVER,
   onServer,
   heldOnly = false,
   query: outside,
   className,
 }: Props) {
   const held = settled(given, elsewhere);
+  const blocked = blockedWith(held, blockedAlone);
   const listed = (id: Permission) =>
     (floor === "rows" || !isFloor(id)) && (given.has(id) || worth(id));
   const [open, setOpen] = useState<ReadonlySet<GroupId>>(

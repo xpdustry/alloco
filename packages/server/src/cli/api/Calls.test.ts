@@ -63,8 +63,8 @@ describe("cli/api/Calls", () => {
       assert.deepStrictEqual(forbidden.out, []);
       assert.deepStrictEqual(forbidden.err, [
         "error: Permission denied (403)",
-        `  missing: “Start, stop and restart” on server ${UNIT}`,
-        "  missing: “Change settings, update and back up the node” on the node",
+        `  missing: “Start, stop and restart” (power.control) on server ${UNIT}`,
+        "  missing: “Change settings, update and back up the node” (node.settings) on the node",
         "  missing: membership in the node",
         "  missing: a person signed in, not a token",
       ]);
@@ -100,7 +100,7 @@ describe("cli/api/Calls", () => {
       assert.strictEqual(human.code, EXIT.denied);
       assert.deepStrictEqual(human.err, [
         "error: Permission denied (403)",
-        `  missing: “Start, stop and restart” on server ${UNIT}`,
+        `  missing: “Start, stop and restart” (power.control) on server ${UNIT}`,
         "  the token's owner can add it at:",
         extendUrl,
       ]);

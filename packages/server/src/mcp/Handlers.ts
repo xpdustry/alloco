@@ -10,7 +10,7 @@ import {
   Refusals,
   Runtime,
 } from "@alloco/contract";
-import { MissingRights, Printable, TokenExtension } from "@alloco/contract/pure";
+import { MissingRights, Permissions, Printable, TokenExtension } from "@alloco/contract/pure";
 import type { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -82,6 +82,23 @@ const hintOf = (status: number, problem: Readonly<Record<string, unknown>>) => {
 
 const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 
+const permissionsIn = (missing: ReadonlyArray<Access.MissingRight>) =>
+  missing.filter((right) => right.kind === "permission").length;
+
+const holderOf = (permission: Permissions.PermissionId) =>
+  `someone who holds “${Permissions.permissionOf(permission).label}”`;
+
+/** Who gives a person what they lack: whoever manages members there, or access to the node. */
+const whoGives = (missing: ReadonlyArray<Access.MissingRight>) => {
+  const placed = missing.filter((right) => right.kind !== "person");
+  const onNode = placed.some((right) => right.scope === "node");
+  const inside = placed.some((right) => right.scope !== "node");
+  const node = `${holderOf("node.access")} on the node`;
+  const there = `${holderOf("members.manage")} there`;
+  if (onNode && inside) return `${there}, and ${node},`;
+  return onNode ? node : there;
+};
+
 /** What a 403 that names missing rights tells the agent to do about them. */
 const missingHint = (
   missing: ReadonlyArray<Access.MissingRight>,
@@ -94,7 +111,10 @@ const missingHint = (
   if (missing.some((right) => right.kind === "person")) {
     return `${lacks} Ask the token's owner to sign in and do this. Tokens cannot perform this action.`;
   }
-  return `${lacks} The token's owner needs these permissions first. Ask someone with Access to grant them.`;
+  if (permissionsIn(missing) > TokenExtension.MAX_ADDITIONS) {
+    return `${lacks} That is more than one approval link carries, whether or not the token's owner holds them. Ask for fewer places or permissions in one call, or ask the owner to edit the token.`;
+  }
+  return `${lacks} The token's owner needs these permissions first. Ask ${whoGives(missing)} to give them to the owner.`;
 };
 
 const refused = (status: number, title: string, problem: Readonly<Record<string, unknown>>) => {

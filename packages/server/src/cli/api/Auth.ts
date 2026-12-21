@@ -228,7 +228,7 @@ const target = <T>(name: string, schema: Schema.Codec<T, unknown>) =>
 const showDecision = Render.answer(Access.CheckResult, (result) =>
   Arr.flatMap(result.decisions, (decision) => [
     `${decision.status}${decision.reason === null ? "" : `: ${decision.reason}`}`,
-    ...Arr.map(decision.missing, (right) => `  missing: ${MissingRights.describe(right)}`),
+    ...Arr.map(decision.missing, (right) => `  missing: ${MissingRights.spell(right)}`),
     ...(decision.extendUrl === null
       ? []
       : ["  the token's owner can add it at:", decision.extendUrl]),

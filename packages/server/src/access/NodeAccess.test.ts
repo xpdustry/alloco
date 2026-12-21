@@ -648,6 +648,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
               [
                 "console.read",
                 "console.send",
+                "console.exec",
                 "power.control",
                 "power.update",
                 "files.read",

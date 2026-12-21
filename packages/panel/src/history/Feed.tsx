@@ -259,6 +259,38 @@ function Facts({ entry }: { readonly entry: Entry }) {
   );
 }
 
+const NOTE = "text-xs wrap-anywhere whitespace-pre-line text-muted-foreground";
+
+/** A note up to this many lines long shows whole; a longer one shows `NOTE_SHOWN` until opened. */
+const NOTE_LINES = 8;
+const NOTE_SHOWN = 6;
+
+/**
+ * A note listing one thing per line can run to dozens of lines: past a few, the rest folds, so one
+ * entry does not push the rest of the feed out of sight.
+ */
+function Note({ text }: { readonly text: string }) {
+  const [open, setOpen] = useState(false);
+  const lines = text.split("\n");
+  if (lines.length <= NOTE_LINES) return <p className={NOTE}>{text}</p>;
+  return (
+    <Disclosure.Root open={open} onOpenChange={setOpen}>
+      <p className={NOTE}>{lines.slice(0, NOTE_SHOWN).join("\n")}</p>
+      <Disclosure.Panel>
+        <p className={NOTE}>{lines.slice(NOTE_SHOWN).join("\n")}</p>
+      </Disclosure.Panel>
+      <Button
+        size="sm"
+        variant="ghost"
+        className="z-2 -ml-2.5 text-muted-foreground"
+        render={<Disclosure.Trigger />}
+      >
+        {open ? "Show fewer" : `Show all ${lines.length} lines`}
+      </Button>
+    </Disclosure.Root>
+  );
+}
+
 function Line({
   entry,
   units,
@@ -294,8 +326,10 @@ function Line({
         <p className="text-sm leading-5 wrap-anywhere text-foreground max-md:text-pretty">
           <Sentence entry={entry} reading={reading} units={units} here={here} linked={linked} />
         </p>
-        {note === null ? null : (
-          <p className="text-xs wrap-anywhere text-muted-foreground">{note}</p>
+        {note === null ? null : aside === undefined && typeof note === "string" ? (
+          <Note text={note} />
+        ) : (
+          <p className={NOTE}>{note}</p>
         )}
       </div>
       <Facts entry={entry} />

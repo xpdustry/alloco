@@ -664,7 +664,7 @@ const unitExec = Command.make(
     ).pipe(Effect.flatMap(showExec)),
 ).pipe(
   Command.withDescription(
-    "Run a command in a running unit's container as its user, print its output, and exit with its exit code (124 if it ran out of time)",
+    "Run a command in a running unit's container as its user, print its output, and exit with its exit code (124 if it ran out of time). Needs console.exec on the unit",
   ),
 );
 

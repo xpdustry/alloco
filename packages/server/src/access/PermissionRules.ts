@@ -248,17 +248,9 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "build.cancel": on("servers.custom", "project"),
   "console.read": onUnit("console.read"),
   "console.write": onUnit("console.send"),
-  // A command in the container reads its environment's secrets and writes its volumes, and runs
-  // what no recipe vetted.
-  "console.exec": {
-    unitOnly: true,
-    custom: true,
-    needs: [
-      ["console.send", "target"],
-      ["files.write", "target"],
-      ["settings.write", "target"],
-    ],
-  },
+  // A command in the container runs what no recipe vetted. It is one permission, held whole by one
+  // role or one token grant, so the role editor shows who can run one.
+  "console.exec": { ...onUnit("console.exec"), custom: true },
   "power.read": onUnit("power.read"),
   "power.start": onUnit("power.control"),
   "power.stop": onUnit("power.control"),

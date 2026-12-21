@@ -23,8 +23,9 @@ describe("mcp/Tools", () => {
       [],
     );
     const exec = definitions.find((tool) => tool.name === "alloco_unit_exec");
+    assert.include(exec?.description, "`console.exec`");
     for (const permission of ["console.send", "files.write", "settings.write"]) {
-      assert.include(exec?.description, `\`${permission}\``);
+      assert.notInclude(exec?.description, `\`${permission}\``);
     }
   });
 });

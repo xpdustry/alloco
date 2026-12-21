@@ -78,9 +78,6 @@ const SETTINGS_ALL: Held = [
   "org.manage",
 ];
 
-const minus = (held: Held, ...taken: Held): Held =>
-  Arr.filter(held, (id) => !Arr.contains(taken, id));
-
 /** `held` on `place`, as the loader turns a role held there. */
 const grant = (place: Place, held: Held): PermissionRules.Grant => ({
   place,
@@ -629,6 +626,7 @@ describe("access/PermissionRules cases", () => {
           // The console
           "console.read",
           "console.send",
+          "console.exec",
           // Power
           "power.control",
           "power.update",
@@ -866,19 +864,18 @@ describe("access/PermissionRules cases", () => {
     );
   });
 
-  it("runs a command in a server for whoever may write its console, data and secrets", () => {
-    const runs = (held: Held) =>
-      decide(person(holding([inGames, held])), "console.exec", { place: onPaper });
-    assert.strictEqual(runs(HOST).status, "allow");
-    assert.strictEqual(runs(OWNER).status, "allow");
-    assert.deepStrictEqual(runs(OPERATOR).missing, [lacks("settings.write", onPaper)]);
+  it("runs a command in a server for whoever holds that, from one role", () => {
+    const runs = (...held: ReadonlyArray<readonly [Place, Held]>) =>
+      decide(person(holding(...held)), "console.exec", { place: onPaper });
+    assert.strictEqual(runs([inGames, HOST]).status, "allow");
+    assert.strictEqual(runs([inGames, OWNER]).status, "allow");
+    assert.strictEqual(runs([onPaper, ["console.exec"]]).status, "allow");
+    assert.deepStrictEqual(runs([inGames, OPERATOR]).missing, [lacks("console.exec", onPaper)]);
     assert.deepStrictEqual(
-      runs(minus(HOST, "files.write", "backups.manage", "volumes.delete")).missing,
-      [lacks("files.write", onPaper)],
+      runs([inGames, OPERATOR], [onPaper, ["settings.write"]]).missing,
+      [lacks("console.exec", onPaper)],
+      "what it brings, held from two roles, is not it",
     );
-    assert.deepStrictEqual(runs(minus(HOST, "console.send")).missing, [
-      lacks("console.send", onPaper),
-    ]);
     assert.deepStrictEqual(
       decide(person(holding([inGames, OWNER])), "console.exec", { place: inGames }),
       PermissionRules.NO_TARGET,

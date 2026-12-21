@@ -27,7 +27,8 @@ const tick = async (page: Page, label: string) => {
   const dialog = page.getByRole("dialog");
   const unfold = dialog.getByRole("button", { name: "Unfold all" });
   if (await unfold.isVisible()) await unfold.click();
-  const row = dialog.getByRole("treeitem").filter({ hasText: label }).first();
+  // By how the row starts: another that brings this permission names it too, further in.
+  const row = dialog.getByRole("treeitem", { name: new RegExp(`^${label}`, "u") });
   await expect(row).not.toHaveAttribute("aria-disabled", "true");
   await row.click();
 };

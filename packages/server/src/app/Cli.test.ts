@@ -473,7 +473,10 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           ]);
 
           const refused = yield* expect(3, ["unit", "restart", paper], asToken);
-          assert.include(refused.err, `  missing: “Start, stop and restart” on server ${paper}`);
+          assert.include(
+            refused.err,
+            `  missing: “Start, stop and restart” (power.control) on server ${paper}`,
+          );
           assert.include(refused.err, "  the token's owner can add it at:");
           assert.deepStrictEqual(extensionOf(linkIn(refused.err), token.id), [
             `power.control:${paper}`,
@@ -547,7 +550,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             const refused = yield* expect(3, ["health", "node"], asTenant);
             assert.include(
               refused.err,
-              "missing: “View node health, logs and activity” on the node",
+              "missing: “View node health, logs and activity” (node.read) on the node",
             );
             assert.include(refused.err, "alloco health status");
             assert.deepStrictEqual(extensionOf(linkIn(refused.err), tenant.token.id), [
@@ -584,7 +587,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
             );
             assert.include(
               org.err,
-              "missing: “Create organisations, set budgets and ports” on the node",
+              "missing: “Create organisations, set budgets and ports” (node.orgs) on the node",
             );
           }).pipe(Effect.scoped),
       );
@@ -692,7 +695,7 @@ layer(node.pipe(Layer.provideMerge(TestStore.platform)), { excludeTestServices: 
           yield* expect(3, ["auth", "whoami"], asBob);
           yield* expect(0, ["auth", "login", "--username", "bob", "--password", NEXT], asBob);
           const notAdmin = yield* expect(3, ["people", "list"], asBob);
-          assert.include(notAdmin.err, "missing: “View accounts” on the node");
+          assert.include(notAdmin.err, "missing: “View accounts” (people.read) on the node");
         }).pipe(Effect.scoped),
       );
 

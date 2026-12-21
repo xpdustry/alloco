@@ -49,6 +49,7 @@ const OPERATOR: ReadonlyArray<PermissionId> = [
 
 const HOST: ReadonlyArray<PermissionId> = [
   ...OPERATOR,
+  "console.exec",
   "backups.manage",
   "volumes.manage",
   "volumes.delete",

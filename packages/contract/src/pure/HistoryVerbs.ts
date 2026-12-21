@@ -44,6 +44,7 @@ export type Verb =
   | "access.token.created"
   | "access.token.updated"
   | "access.token.revoked"
+  | "access.exec.lost"
   | "person.created"
   | "person.updated"
   | "person.passwordReset"
@@ -126,6 +127,7 @@ export const byCategory: Readonly<Record<Category, ReadonlyArray<Verb>>> = {
     "access.token.created",
     "access.token.updated",
     "access.token.revoked",
+    "access.exec.lost",
     "person.created",
     "person.updated",
     "person.passwordReset",

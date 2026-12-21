@@ -889,6 +889,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
               )
             : aboveCeiling._tag,
           [
+            "console.exec",
             "backups.manage",
             "volumes.manage",
             "volumes.delete",
