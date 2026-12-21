@@ -67,7 +67,8 @@ the service an integration connects to or the software a recipe runs; they imply
 and Velocity from https://assets.papermc.io/brand/, the second with its blank margin cropped. They
 are not under this repository's licence but under PaperMC's own terms
 (https://docs.papermc.io/misc/assets), which allow showing them for Paper and Velocity in server
-selectors and the like, and forbid recolouring, altering or selling them. Keep the files as they are.
+selectors and the like, but not altered, and Paper's not sold as part of another product without
+permission. Keep the files as they are.
 
 ## Valkey logo
 

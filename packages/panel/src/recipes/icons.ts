@@ -41,6 +41,8 @@ const TONES = {
   service: "bg-tone-service/12 text-tone-service",
   /** Under a mark that keeps its own colours. */
   plain: "bg-muted",
+  /** The same, for one too dark to read on the panel. */
+  light: "bg-white",
 } as const;
 
 export interface RecipeArt {
@@ -64,15 +66,15 @@ interface Named extends RecipeArt {
  * GPL-3.0, and Satisfactory's and Terraria's belong to their studios: those get a fitting glyph.
  */
 export const RECIPE_ICONS: ReadonlyArray<Named> = [
-  { id: "mariadb", label: "MariaDB", tone: "database", mark: { brand: "mariadb" } },
+  { id: "mariadb", label: "MariaDB", tone: "light", mark: { brand: "mariadb" } },
   { id: "mindustry", label: "Mindustry", tone: "game", mark: { glyph: Bolt } },
   // PaperMC's terms for both of its logos: no recolouring, so they are files, not `BrandIcons`.
   { id: "paper", label: "Paper", tone: "plain", mark: { image: papermc } },
-  { id: "postgresql", label: "PostgreSQL", tone: "database", mark: { brand: "postgresql" } },
+  { id: "postgresql", label: "PostgreSQL", tone: "light", mark: { brand: "postgresql" } },
   { id: "satisfactory", label: "Satisfactory", tone: "game", mark: { glyph: Factory } },
   { id: "terraria", label: "Terraria", tone: "game", mark: { glyph: Trees } },
-  { id: "uptime-kuma", label: "Uptime Kuma", tone: "service", mark: { brand: "uptime-kuma" } },
-  { id: "valkey", label: "Valkey", tone: "database", mark: { brand: "valkey" } },
+  { id: "uptime-kuma", label: "Uptime Kuma", tone: "plain", mark: { brand: "uptime-kuma" } },
+  { id: "valkey", label: "Valkey", tone: "light", mark: { brand: "valkey" } },
   { id: "velocity", label: "Velocity", tone: "plain", mark: { image: velocity } },
   { id: "gamepad", label: "Gamepad", tone: "game", mark: { glyph: Gamepad2 } },
   { id: "blocks", label: "Blocks", tone: "game", mark: { glyph: Blocks } },

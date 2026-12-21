@@ -376,7 +376,7 @@ function IconField() {
         <IconRadio
           name={group}
           label="Suggested from the name"
-          checked={icon === ""}
+          checked={!("icon" in root)}
           onPick={() => editor.change(path, [set(path, undefined)])}
           className="h-11"
         >
