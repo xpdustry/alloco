@@ -24,7 +24,7 @@ const subscribe = (notify: () => void) => {
 
 export const usePalette = () => useSyncExternalStore(subscribe, currentPalette);
 
-export const applyPalette = (value: Palette) => {
+const applyPalette = (value: Palette) => {
   const root = document.documentElement;
   if (value === "obsidian") root.removeAttribute("data-imprime");
   else root.dataset["imprime"] = value;

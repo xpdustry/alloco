@@ -11,6 +11,7 @@ import { cn } from "../ui/cn.ts";
 import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { GroupHead, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -420,9 +421,9 @@ function ReviewDialog({
       onClose={onClose}
       footer={
         <>
-          <Button disabled={sending} onClick={onClose}>
+          <DialogCancel disabled={sending} onClick={onClose}>
             Keep editing
-          </Button>
+          </DialogCancel>
           <Button
             variant="default"
             disabled={fixing || saving.blocked !== null}

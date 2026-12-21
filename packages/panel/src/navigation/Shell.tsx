@@ -438,6 +438,8 @@ function TopBar({
 }) {
   const mobile = useShell() === "phone";
   const place = usePlaceCrumbs(route);
+  // More levels than a narrow bar holds: the first is what the sidebar is already about.
+  const deep = place.length > 3;
   const orgs = useQuery(orgsQuery);
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
   const label = place.at(-1)?.label ?? sectionOf(route.page, route);
@@ -454,7 +456,7 @@ function TopBar({
   return (
     <header
       data-chrome-bar=""
-      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur pointer-coarse:h-14 desk:rounded-t-xl"
+      className="@container/bar relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur pointer-coarse:h-14 desk:rounded-t-xl"
     >
       {title}
       <SidebarTrigger className="-ml-1" />
@@ -483,10 +485,20 @@ function TopBar({
           ) : (
             place.map((crumb, index) => (
               <Fragment key={crumb.label}>
-                {index > 0 ? <BreadcrumbSeparator className="hidden desk:flex" /> : null}
+                {index > 0 ? (
+                  <BreadcrumbSeparator
+                    className={cn("hidden desk:flex", index === 1 && deep && "@max-xl/bar:hidden!")}
+                  />
+                ) : null}
                 <BreadcrumbItem
+                  // The page's own name gives way first: its title says it in full.
                   className={
-                    index < place.length - 1 ? "hidden min-w-0 desk:inline-flex" : "min-w-0"
+                    index < place.length - 1
+                      ? cn(
+                          "hidden min-w-0 desk:inline-flex",
+                          index === 0 && deep && "@max-xl/bar:hidden!",
+                        )
+                      : "min-w-10 shrink-999"
                   }
                 >
                   <CrumbLabel crumb={crumb} last={index === place.length - 1} />
@@ -507,8 +519,10 @@ function TopBar({
         onClick={() => setPalette(true)}
       >
         <Command />
-        Search…
-        <Kbd className="ml-4">{/Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘ K" : "Ctrl K"}</Kbd>
+        <span className="@max-xl/bar:sr-only">Search…</span>
+        <Kbd className="@xl/bar:ml-4">
+          {/Mac|iPhone|iPad/u.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
+        </Kbd>
       </Button>
       <ThemeMenu />
       {org === null ? null : <AlertsBell org={org} />}

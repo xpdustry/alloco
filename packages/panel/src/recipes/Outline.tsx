@@ -4,7 +4,6 @@
  */
 import { useDeferredValue, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
-import { useShell } from "../navigation/shell.ts";
 import { EXPOSURE_LABELS } from "../projects/portDraft.ts";
 import { fieldsOf, recipeExposure } from "../projects/recipeFacts.ts";
 import { Badge } from "../ui/Badge.tsx";
@@ -868,17 +867,16 @@ const useSheet = (editor: RecipeEditor) => {
 export function Outline({ slugFixed }: { readonly slugFixed: boolean }) {
   const editor = useEditor();
   const behind = useDeferredValue(editor);
-  const mobile = useShell() === "phone";
   const { root } = editor;
   const { sheet, open, close, closeInside } = useSheet(editor);
   return (
-    <div className="flex w-full flex-col gap-4 desk:gap-6">
+    <div className="flex w-full flex-col gap-7 phone:gap-6">
       {/* Behind an open sheet, the rows may lag a keystroke; with none, they show the edit. */}
       <Groups editor={sheet === null ? editor : behind} open={open} />
       {sheet === null ? null : (
         <Dialog
           open
-          side={mobile ? "center" : "right"}
+          side="right"
           title={sheetTitleOf(root, sheet)}
           // The outline returns focus itself, once the rows show what the sheet changed.
           finalFocus={() => false}

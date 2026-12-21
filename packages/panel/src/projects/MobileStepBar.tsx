@@ -57,7 +57,7 @@ export function MobileStepBar({
                 event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
               }
               className={cn(
-                "touch-target h-9 w-full min-w-0 rounded-full border px-2 text-sm font-medium focus-ring-inset",
+                "touch-target h-9 w-full min-w-0 rounded-full border px-1 text-sm font-medium focus-ring-inset",
                 index === current
                   ? "border-brand/35 bg-brand/14 text-brand"
                   : "text-muted-foreground enabled:active:bg-accent disabled:opacity-60",

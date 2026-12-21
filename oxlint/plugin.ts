@@ -41,10 +41,13 @@ import { noWidthKeyedTargetSize } from "./noWidthKeyedTargetSize.ts";
 import { panelButton } from "./panelButton.ts";
 import { noEmDashCopy, noMiddleDotCopy } from "./panelCopy.ts";
 import { panelCopyValue } from "./panelCopyValue.ts";
+import { panelDialog } from "./panelDialog.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
+import { panelMotion } from "./panelMotion.ts";
 import { panelRemove } from "./panelRemove.ts";
 import { panelSurface } from "./panelSurface.ts";
 import { panelTone } from "./panelTone.ts";
+import { panelViewport } from "./panelViewport.ts";
 import { preferCatchTags } from "./preferCatchTags.ts";
 import { preferEffectFn } from "./preferEffectFn.ts";
 import { requireSuppressionReason } from "./requireSuppressionReason.ts";
@@ -100,8 +103,11 @@ export default definePlugin({
     "panel-button": panelButton,
     "panel-copy-value": panelCopyValue,
     "panel-remove": panelRemove,
+    "panel-dialog": panelDialog,
+    "panel-motion": panelMotion,
     "panel-surface": panelSurface,
     "panel-tone": panelTone,
+    "panel-viewport": panelViewport,
     "panel-function-style": panelFunctionStyle,
     "prefer-catch-tags": preferCatchTags,
     "prefer-effect-fn": preferEffectFn,

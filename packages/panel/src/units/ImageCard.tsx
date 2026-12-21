@@ -97,8 +97,6 @@ function SwitchRevision({ unit }: { readonly unit: Unit }) {
     <>
       <Button
         variant="ghost"
-        size="toolbar"
-        data-compact-control="toolbar"
         className="text-xs text-muted-foreground"
         onClick={() => setAsking(true)}
       >
@@ -173,15 +171,13 @@ export function RedeployDialog({
       dismissible={!redeploy.isPending}
       title={current ? `${unit.name} is up to date` : `Redeploy ${unit.name}?`}
       footer={
-        <>
-          {current && !running ? (
-            <Button onClick={onClose}>Close</Button>
-          ) : (
+        current && !running ? (
+          <Button onClick={onClose}>Close</Button>
+        ) : (
+          <>
             <DialogCancel disabled={redeploy.isPending} onClick={onClose}>
               {current ? "Close" : "Cancel"}
             </DialogCancel>
-          )}
-          {current && !running ? null : (
             <Button
               variant={current ? "destructive" : "default"}
               loading={redeploy.isPending}
@@ -189,8 +185,8 @@ export function RedeployDialog({
             >
               {current ? "Restart anyway" : "Redeploy"}
             </Button>
-          )}
-        </>
+          </>
+        )
       }
     >
       <div role="status" className="flex flex-col gap-3 text-sm">
@@ -303,7 +299,7 @@ function Image({
           <SwitchRevision unit={unit} />
         )
       ) : build !== undefined ? (
-        <RebuildButton org={org} build={build} linked />
+        <RebuildButton org={org} build={build} size="default" linked />
       ) : (
         <GroupLink to={paths.server(org, unit.id, "settings")} about="in Settings">
           Change image

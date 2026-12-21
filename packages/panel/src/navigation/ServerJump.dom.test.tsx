@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 
 import { keys } from "../api/keys.ts";
-import { mindustry } from "../design/samples.ts";
+import { testUnit } from "../test/fixtures.ts";
 import { ServerJump, useServerJump } from "./ServerJump.tsx";
 
 function JumpButton() {
@@ -21,10 +21,13 @@ it("updates Jump badges in place, then prioritises incidents on the next open", 
   const client = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity } } });
   const host = document.body.appendChild(document.createElement("div"));
   const root = createRoot(host);
-  const projects = [{ id: mindustry.id, name: mindustry.name }];
-  const units = mindustry.servers.slice(0, 2).map(({ unit }) => unit);
+  const projects = [{ id: "prj_d", name: "mindustry" }];
+  const units = [
+    testUnit({ id: "unt_attack", projectId: "prj_d", name: "attack" }),
+    testUnit({ id: "unt_backend", projectId: "prj_d", name: "backend", kind: "app" }),
+  ];
   client.setQueryData(keys.projects(org), { projects });
-  client.setQueryData(keys.units(mindustry.id), { units });
+  client.setQueryData(keys.units("prj_d"), { units });
   const open = async () => act(async () => host.querySelector("button")?.click());
   const rows = () =>
     [...document.querySelectorAll('[role="dialog"] li a')].map((link) => link.textContent);
@@ -45,7 +48,7 @@ it("updates Jump badges in place, then prioritises incidents on the next open", 
       expect(document.activeElement?.getAttribute("aria-label")).toBe("Find a server or project"),
     );
     await act(async () => {
-      client.setQueryData(keys.units(mindustry.id), {
+      client.setQueryData(keys.units("prj_d"), {
         units: units.map((unit) =>
           unit.name === "backend" ? { ...unit, observedState: "halted" } : unit,
         ),

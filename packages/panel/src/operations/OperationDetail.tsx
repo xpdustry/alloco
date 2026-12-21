@@ -175,7 +175,7 @@ function StepLogButton({
             className={cn(
               "text-muted-foreground aria-expanded:bg-muted aria-expanded:text-foreground",
               issue
-                ? "-my-0.5 h-6 px-1.5 text-foreground pointer-coarse:my-0"
+                ? "-my-0.5 px-1.5 text-foreground pointer-coarse:my-0"
                 : "-my-1 pointer-coarse:my-0",
               last && !issue && "ends-row",
             )}

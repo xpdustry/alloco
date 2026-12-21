@@ -269,6 +269,150 @@ export function probeRhythm(): ReadonlyArray<string> {
   return [...problems];
 }
 
+/**
+ * Runs in the page. What a reader needs from every screen: each level of heading at its own size,
+ * the same air between groups and between controls, siblings with the same corners, a name on every
+ * control, and no text cut where nothing shows the rest. Says what is off, in words.
+ */
+export function probeLook(): ReadonlyArray<string> {
+  const problems = new Set<string>();
+  const words = (el: Element) => (el.textContent ?? "").trim().replace(/\s+/gu, " ").slice(0, 32);
+  const near = (a: number, b: number) => Math.abs(a - b) <= 1;
+  const round = (value: number) => Math.round(value * 10) / 10;
+  const shown = (el: Element) =>
+    el.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+    el.getBoundingClientRect().width > 2;
+  const all = (selector: string) => [...document.querySelectorAll(selector)].filter(shown);
+
+  /** A page's title is 20px, or 30 over a desktop's print, a group's 16 and semibold, a row's 14. */
+  const checkHeading = (heading: Element) => {
+    const { fontSize, fontWeight } = getComputedStyle(heading);
+    const wanted = () => {
+      if (heading.localName === "h1")
+        return heading.closest('[data-slot="imprime"]') === null ? ["20px"] : ["20px", "30px"];
+      if (heading.closest('[data-slot="card"]') !== null) return ["12px", "14px"];
+      // A list of links wears the small labels of the sidebar it stands in for.
+      const group = heading.localName === "h2" && heading.closest("section[data-scope]") === null;
+      return group ? ["16px"] : [fontSize];
+    };
+    if (!wanted().includes(fontSize) || (fontSize === "16px" && Number(fontWeight) < 600))
+      problems.add(`“${words(heading)}”: a ${fontSize}/${fontWeight} ${heading.localName}`);
+  };
+
+  /** 12px from a head to its card, wherever a head that sticks keeps its own air. */
+  const checkHeadGap = (head: Element) => {
+    const card = head.nextElementSibling;
+    if (card === null || !shown(card)) return;
+    const { paddingBottom } = getComputedStyle(head);
+    const foot = head.getBoundingClientRect().bottom - parseFloat(paddingBottom);
+    const gap = card.getBoundingClientRect().top - foot;
+    if (!near(gap, 12)) problems.add(`${words(head)}: ${round(gap)}px above its card`);
+  };
+
+  const checkGroupGap = (group: Element) => {
+    let next = group.nextElementSibling;
+    while (next !== null && !shown(next)) next = next.nextElementSibling;
+    if (next === null || !next.matches('[data-slot="group"]')) return;
+    const gap = next.getBoundingClientRect().top - group.getBoundingClientRect().bottom;
+    if (gap > 0 && (gap < 23 || gap > 29))
+      problems.add(`${words(group)}: ${round(gap)}px above the next group`);
+  };
+
+  /** What stands above a card is as tall as a button's default size, with 8px between controls. */
+  const checkControls = (head: Element) => {
+    const CONTROL =
+      '[data-slot="button"], [data-slot="dropdown-menu-trigger"], [data-slot="input-group"], [data-slot="select-trigger"], [role="group"]';
+    const tall = matchMedia("(pointer: coarse)").matches ? 36 : 32;
+    const boxes = [...head.querySelectorAll(CONTROL)]
+      .filter((el) => shown(el) && !el.parentElement?.closest(CONTROL))
+      .map((el) => ({
+        name: el.getAttribute("aria-label") ?? words(el),
+        ...el.getBoundingClientRect().toJSON(),
+      }));
+    for (const box of boxes) {
+      if (!near(box.height, tall))
+        problems.add(`${words(head)}: “${box.name}” is ${round(box.height)}px tall, not ${tall}`);
+      for (const other of boxes) {
+        const gap = other.left - box.right;
+        if (gap > -1 && gap < 7 && other.top < box.bottom && other.bottom > box.top)
+          problems.add(`${words(head)}: “${box.name}” and “${other.name}” ${round(gap)}px apart`);
+      }
+    }
+  };
+
+  /** Cards beside or under each other share their corners and their edge. */
+  const checkSiblings = (card: Element) => {
+    const twin = [...(card.parentElement?.children ?? [])].find(
+      (el) => el !== card && el.matches('[data-slot="card"]') && shown(el),
+    );
+    if (twin === undefined) return;
+    for (const part of ["borderRadius", "borderTopWidth"] as const) {
+      const [a, b] = [getComputedStyle(card)[part], getComputedStyle(twin)[part]];
+      if (a !== b) problems.add(`“${words(card)}” and “${words(twin)}”: ${part} ${a} and ${b}`);
+    }
+  };
+
+  const nameOf = (el: Element) => {
+    const by = (el.getAttribute("aria-labelledby") ?? "")
+      .split(" ")
+      .map((id) => document.getElementById(id)?.textContent ?? "");
+    const labels =
+      el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.labels : null;
+    const inside = [...el.querySelectorAll("[aria-label], [alt]")].map(
+      (part) => part.getAttribute("aria-label") ?? part.getAttribute("alt"),
+    );
+    return [
+      el.getAttribute("aria-label"),
+      ...by,
+      ...[...(labels ?? [])].map((label) => label.textContent),
+      ...(el.matches("input, textarea") ? [] : [el.textContent, ...inside]),
+    ].some((name) => (name ?? "").trim() !== "");
+  };
+
+  const checkName = (control: Element) => {
+    if (control.closest("[aria-hidden=true], [inert]") !== null || nameOf(control)) return;
+    const near = control.closest('[data-slot="group"], [data-slot="card"], main, header');
+    problems.add(
+      `a ${control.getAttribute("role") ?? control.localName} without a name in “${near ? words(near) : "the page"}”`,
+    );
+  };
+
+  /** What is cut opens, unfolds or says the rest when it is pressed or pointed at, or says it elsewhere. */
+  const checkCut = (el: Element) => {
+    const { textOverflow, webkitLineClamp } = getComputedStyle(el);
+    const across = textOverflow === "ellipsis" && el.scrollWidth > el.clientWidth + 1;
+    const down = webkitLineClamp !== "none" && el.scrollHeight > el.clientHeight + 1;
+    if (!across && !down) return;
+    // A phone's header says under its name where Back leads, which has that as its own title.
+    if (el.closest("[data-facts]") !== null) return;
+    // The page's title says its crumb's whole name.
+    const text = el.textContent?.trim();
+    if (all("h1").some((heading) => heading.textContent?.trim() === text)) return;
+    const presses = "a[href], button:not(:disabled), [data-slot$=trigger], label";
+    if (el.closest(presses) !== null || el.querySelector(presses) !== null) return;
+    // A row's link may lie over its words. Only what is on the screen can be hit.
+    const scroller = el.closest('[data-slot="scroll-area-viewport"]');
+    const before = scroller?.scrollTop ?? 0;
+    el.scrollIntoView({ block: "center", behavior: "instant" });
+    const { left, top, width, height } = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+    scroller?.scrollTo({ top: before, behavior: "instant" });
+    if (hit?.closest(presses)) return;
+    problems.add(`“${words(el)}” is cut, and nothing shows the rest`);
+  };
+
+  all("main :is(h1, h2, h3, h4):not(.sr-only)").forEach(checkHeading);
+  all('main [data-slot="group-head"]').forEach(checkHeadGap);
+  all('main [data-slot="group-head"]').forEach(checkControls);
+  all('main [data-slot="group"]').forEach(checkGroupGap);
+  all('main [data-slot="card"]').forEach(checkSiblings);
+  all(
+    "a[href], button, input:not([type=hidden]), textarea, [role=button], [role=switch], [role=checkbox], [role=slider], [role=combobox], [role=menuitem], [role=tab]",
+  ).forEach(checkName);
+  all("main *, [data-chrome-bar] *").forEach(checkCut);
+  return [...problems];
+}
+
 /** Runs in the page. Where the controls above a list stand, and the list under them. */
 export function headOf(search: string): ReadonlyArray<string> {
   const input = document.querySelector(`main input[aria-label="${search}"]`);

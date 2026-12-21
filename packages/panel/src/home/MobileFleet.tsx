@@ -330,8 +330,8 @@ function Actions({ org, summary, pinned, onTogglePin }: ProjectProps) {
       trigger={
         <Button
           variant="ghost"
-          size="icon-sm"
-          className="size-11 shrink-0 text-muted-foreground"
+          size="icon-lg"
+          className="text-muted-foreground"
           aria-label={`Actions for ${summary.project.name}`}
         />
       }
@@ -499,7 +499,7 @@ function NoMatches({
           </>
         )}
       </p>
-      <Button variant="outline" className="h-10 px-4" onClick={onClear}>
+      <Button variant="outline" className="px-4" onClick={onClear}>
         Clear filters
       </Button>
     </div>

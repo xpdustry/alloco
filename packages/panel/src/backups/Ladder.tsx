@@ -222,7 +222,10 @@ function Track({
         <div className="absolute inset-x-0 top-1/2 h-1.5 -translate-y-1/2 overflow-hidden rounded-full bg-muted">
           <div
             aria-hidden
-            className={cn("absolute inset-y-0 left-0 transition-all duration-150", view.ink)}
+            className={cn(
+              "absolute inset-y-0 left-0 duration-150 motion-safe:transition-all",
+              view.ink,
+            )}
             style={{ width: percent(at) }}
           />
         </div>
@@ -251,7 +254,7 @@ function Track({
         <span
           aria-hidden
           className={cn(
-            "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 bg-background shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-active:scale-125",
+            "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 bg-background shadow-sm duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-active:scale-125 motion-safe:transition-all",
             view.ring,
           )}
           style={{ left: percent(at) }}
@@ -398,7 +401,7 @@ function Timeline({ tiers }: { readonly tiers: Tiers }) {
         {shown.map(({ tier, label, ink }) => (
           <span
             key={tier}
-            className="flex h-full min-w-1.5 transition-all duration-150"
+            className="flex h-full min-w-1.5 duration-150 motion-safe:transition-all"
             style={{ flex: kept(tiers, tier) }}
           >
             <Tooltip className="h-full w-full" content={tierLine(tier, label, kept(tiers, tier))}>

@@ -145,7 +145,8 @@ const queryOf = (find: Find) =>
 
 const reveal = (from: number, to = from) =>
   EditorView.scrollIntoView(EditorSelection.range(from, to), {
-    yMargin: (window.visualViewport?.height ?? window.innerHeight) < 480 ? 4 : 64,
+    yMargin:
+      (window.visualViewport?.height ?? document.documentElement.clientHeight) < 480 ? 4 : 64,
   });
 
 /** The search a find bar opens on: the selected text, read as literal text, never a pattern. */

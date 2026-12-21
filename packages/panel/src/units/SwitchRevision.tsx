@@ -78,7 +78,7 @@ function YamlChanges({ before, after }: { readonly before: string; readonly afte
       <Disclosure.Trigger className="group/yaml inline-flex w-fit items-center gap-1 rounded-md text-sm font-medium text-muted-foreground focus-ring hover:text-foreground data-panel-open:text-foreground pointer-coarse:min-h-11">
         <Icon
           name="chevronRight"
-          className="size-4 transition-transform group-data-panel-open/yaml:rotate-90"
+          className="size-4 group-data-panel-open/yaml:rotate-90 motion-safe:transition-transform"
         />
         YAML changes
         <span className="text-xs text-success tabular-nums">+{counts.added}</span>
