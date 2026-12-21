@@ -525,6 +525,8 @@
 
   @container files (width >= 36rem) {
     width: var(--explorer-width);
+    /* Not eased as the width is: a shrinking window never squeezes the pane, not even for a moment. */
+    max-width: max(14rem, 100cqi - 22rem);
     overflow: hidden;
     visibility: visible;
     transition:

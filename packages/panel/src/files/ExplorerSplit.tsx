@@ -20,7 +20,7 @@ const styleOf = (
   width === null
     ? undefined
     : {
-        "--explorer-width": `clamp(${TREE_MIN}px, ${width}px, max(${TREE_MIN}px, 100cqi - ${PANE_MIN}px))`,
+        "--explorer-width": `clamp(${TREE_MIN}px, ${between(width, TREE_MAX)}px, max(${TREE_MIN}px, 100cqi - ${PANE_MIN}px))`,
       };
 
 /**
@@ -42,10 +42,17 @@ export function ExplorerSplit({
   const phone = useShell() === "phone";
   const [saved, save] = useSavedLength("alloco_files_tree_width");
   const [dragged, setDragged] = useState<number | null>(null);
-  const grab = useRef<{ readonly x: number; readonly width: number } | null>(null);
+  const grab = useRef<{
+    readonly pointer: number;
+    readonly x: number;
+    readonly width: number;
+  } | null>(null);
   const row = useWidth();
   const inner = useWidth();
   const max = between(row.width - PANE_MIN, TREE_MAX);
+  // Without room for both, or without the tree, there is no edge left to hold.
+  const split = !phone && state === "open" && row.width >= TREE_MIN + PANE_MIN;
+  if (!split && dragged !== null) setDragged(null);
   const chosen = dragged ?? saved;
   // Until someone picks a width, the stylesheet does.
   const width = chosen === null ? inner.width : between(chosen, max);
@@ -94,20 +101,23 @@ export function ExplorerSplit({
           onPointerDown={(event) => {
             if (event.button !== 0 || !event.isPrimary) return;
             event.currentTarget.setPointerCapture(event.pointerId);
-            grab.current = { x: event.clientX, width };
+            grab.current = { pointer: event.pointerId, x: event.clientX, width };
           }}
           onPointerMove={(event) => {
             const from = grab.current;
-            if (from === null || !event.isPrimary) return;
+            if (!split || from?.pointer !== event.pointerId) return;
             const next = between(from.width + event.clientX - from.x, max);
             if (dragged !== null || next !== from.width) setDragged(next);
           }}
-          onPointerUp={() => {
+          onPointerUp={(event) => {
+            if (grab.current?.pointer !== event.pointerId) return;
             if (dragged !== null) save(dragged);
             release();
           }}
-          // The system took the pointer: the edge goes back to where it was.
-          onPointerCancel={release}
+          // Taken by the system before it was let go: the edge goes back to where it was.
+          onLostPointerCapture={(event) => {
+            if (grab.current?.pointer === event.pointerId) release();
+          }}
           onDoubleClick={() => save(null)}
           onKeyDown={(event) => {
             const next = stepTo[event.key];
