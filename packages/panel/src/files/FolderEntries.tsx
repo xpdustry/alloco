@@ -246,7 +246,7 @@ function Truncated({
   readonly listing: Pick<Schemas["FileListing"], "entries" | "truncated">;
 }) {
   return listing.truncated ? (
-    <p className="border-t border-border px-3 py-2 text-xs text-muted-foreground">
+    <p className="border-t border-border px-4 py-2 text-xs text-muted-foreground">
       {`Only the first ${listing.entries.length.toLocaleString("en")} items are listed.`}
     </p>
   ) : null;

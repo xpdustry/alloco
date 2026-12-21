@@ -203,7 +203,7 @@ function BuildChoices({
       title="Git builds"
       hint={
         !shown ? (
-          <Button size="sm" variant="outline" onClick={() => setExpanded(true)}>
+          <Button variant="outline" onClick={() => setExpanded(true)}>
             {older.more ? `Show ${images.length} loaded` : `Show all ${images.length}`}
           </Button>
         ) : older.more && older.error === null ? (

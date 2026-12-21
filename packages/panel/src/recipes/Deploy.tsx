@@ -70,7 +70,7 @@ export function DeployNotice({
 }) {
   if (deploy.org === null)
     return (
-      <Link className="text-sm underline phone:px-4 phone:py-2" to={paths.orgs}>
+      <Link className="text-sm underline" to={paths.orgs}>
         Choose an organisation to deploy a recipe
       </Link>
     );
@@ -79,7 +79,7 @@ export function DeployNotice({
     const where = deploy.name ?? "this organisation";
     if (!deploy.recipes.has(recipe.id))
       return (
-        <p className="text-sm text-muted-foreground phone:px-4 phone:py-2">
+        <p className="text-sm text-muted-foreground">
           Unavailable in {where}.{" "}
           <Link className="underline underline-offset-2" to={paths.org(deploy.org, "settings")}>
             Organisation settings
@@ -87,14 +87,11 @@ export function DeployNotice({
         </p>
       );
     return deploy.projects.length > 0 ? null : (
-      <p className="text-sm text-muted-foreground phone:px-4 phone:py-2">
-        No project in {where} you can deploy to.
-      </p>
+      <p className="text-sm text-muted-foreground">No project in {where} you can deploy to.</p>
     );
   }
   return (
     <ProblemBanner
-      className="phone:mx-4"
       title="Could not check deployment access"
       error={deploy.error}
       onRetry={deploy.retry}

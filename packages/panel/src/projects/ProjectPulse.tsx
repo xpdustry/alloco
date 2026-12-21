@@ -43,7 +43,7 @@ function Kpi({
       onClick={onClick}
       // oxlint-disable-next-line alloco/no-width-keyed-target-size -- a wide tile lays its reading out in a row and grows to 56px; it never shrinks the target.
       className={cn(
-        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-[23rem]:py-1 max-[23rem]:first:pl-3 max-[23rem]:last:pr-3 phone:rounded-none phone:first:pl-4 phone:last:pr-4 phone:last:text-right desk:@xl:px-4 desk:@5xl:min-h-14 desk:@5xl:flex-row desk:@5xl:items-center desk:@5xl:gap-3 phone:last:[&>span:first-child]:justify-end",
+        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 phone:px-3 desk:@xl:px-4 desk:@5xl:min-h-14 desk:@5xl:flex-row desk:@5xl:items-center desk:@5xl:gap-3",
         active && "bg-muted hover:bg-muted",
       )}
     >
@@ -107,7 +107,7 @@ export function PulseStrip({
     <div
       role="group"
       aria-label="Sort servers"
-      className="grid grid-cols-3 phone:divide-x phone:border-b phone:bg-card/50 desk:gap-1 desk:rounded-xl desk:bg-card desk:p-1 desk:ring-1 desk:ring-foreground/10"
+      className="grid grid-cols-3 gap-1 rounded-xl bg-card p-1 ring-1 ring-foreground/10"
     >
       <Kpi
         label="CPU"

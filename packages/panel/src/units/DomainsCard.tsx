@@ -7,11 +7,11 @@ import type { Schemas } from "../api/client.ts";
 import { domainsQuery, useClaimDomain, useUpdateDomain } from "../api/network.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card } from "../ui/Card.tsx";
 import { Table } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
@@ -49,7 +49,6 @@ import {
   type Target,
   targetsOf,
 } from "./domains.ts";
-import { NetworkHeader } from "./NetworkHeader.tsx";
 import { ADDRESS_COLUMN } from "./networkTable.ts";
 import { routingDraftOf, routingProblem, routingUpdateOf } from "./routing.ts";
 
@@ -571,31 +570,34 @@ export function DomainsCard({
   const editable = editableBy(cloudflare);
   const edited = domains.data?.domains.find((domain) => domain.id === editing);
   return (
-    <Card className="@container min-w-0">
-      <NetworkHeader
-        title="Domains"
-        count={domains.data?.domains.length}
-        empty={ports.data === undefined ? "Loading ports…" : intro.empty}
-        actions={
-          <GatedButton
-            id={claimId}
-            gate={canClaim}
-            size="toolbar"
-            disabled={targets.length === 0}
-            onClick={() => setClaiming(true)}
-          >
-            <Icon name="plus" />
-            Claim domain
-          </GatedButton>
-        }
-      />
+    <Group
+      className="@container"
+      icon="globe"
+      title="Domains"
+      count={domains.data?.domains.length || undefined}
+      actions={
+        <GatedButton
+          id={claimId}
+          gate={canClaim}
+          disabled={targets.length === 0}
+          onClick={() => setClaiming(true)}
+        >
+          <Icon name="plus" />
+          Claim domain
+        </GatedButton>
+      }
+    >
       <Loaded query={domains} className="m-4">
         {({ domains: claimed }) => {
           const choosable = claimed.length > 1;
           const hasUrl = claimed.some(
             (entry) => entry.primary && entry.kind === "http" && !entry.hostname.startsWith("*."),
           );
-          return claimed.length === 0 ? null : (
+          return claimed.length === 0 ? (
+            <p className="px-4 py-3.5 text-sm text-muted-foreground">
+              No domains yet. {ports.data === undefined ? "Loading ports…" : intro.empty}
+            </p>
+          ) : (
             <Table
               className="table-fixed text-xs @max-4xl:block @max-4xl:[&>tbody]:block @max-4xl:[&>thead]:hidden"
               columns={[
@@ -647,6 +649,6 @@ export function DomainsCard({
           onClose={() => setEditing(null)}
         />
       )}
-    </Card>
+    </Group>
   );
 }

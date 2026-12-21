@@ -11,8 +11,8 @@ import { Button } from "../ui/Button.tsx";
 import { CopyableId, CopyableValue } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
@@ -29,7 +29,7 @@ function Default({ children }: { readonly children: string }) {
 
 function Runtime({ unit }: { readonly unit: Unit }) {
   return (
-    <SettingsGroup title="Runtime">
+    <Group icon="pulse" title="Runtime">
       <FieldRow
         label="Desired state"
         value={unit.wantedState === "running" ? "Running" : "Stopped"}
@@ -50,7 +50,7 @@ function Runtime({ unit }: { readonly unit: Unit }) {
           )
         }
       />
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -58,7 +58,8 @@ function Resources({ org, unit }: { readonly org: string; readonly unit: Unit })
   const write = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   const [editing, setEditing] = useState(false);
   return (
-    <SettingsGroup
+    <Group
+      icon="cpu"
       title="Resources"
       actions={<EditSetting label="Edit resources" gate={write} onClick={() => setEditing(true)} />}
     >
@@ -69,7 +70,7 @@ function Resources({ org, unit }: { readonly org: string; readonly unit: Unit })
         value={<span className="tabular-nums">{unit.limits.pidsLimit}</span>}
       />
       {editing ? <LimitsDialog org={org} unit={unit} onClose={() => setEditing(false)} /> : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -217,15 +218,14 @@ function Process({
     useCapability({ action: "unit.custom", targets: { project: unit.projectId } }),
   ]);
   return (
-    <SettingsGroup
+    <Group
+      icon="terminal"
       title="Process"
       actions={
         unit.recipeId === null ? (
           <EditSetting label="Edit process" gate={write} onClick={() => setEditing(true)} />
         ) : (
-          <Badge tone="outline" size="sm">
-            Managed by recipe
-          </Badge>
+          <Badge tone="outline">Managed by recipe</Badge>
         )
       }
     >
@@ -233,7 +233,7 @@ function Process({
       {editing && unit.recipeId === null ? (
         <ProcessDialog unit={unit} process={process} onClose={() => setEditing(false)} />
       ) : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -247,15 +247,12 @@ function Mounts({
   readonly mounts: Schemas["UnitConfig"]["mounts"];
 }) {
   return (
-    <SettingsGroup
+    <Group
+      icon="disk"
       title="Mounts"
       actions={
         // Whoever reads these settings opens the Volumes tab too.
-        <Button
-          size="sm"
-          nativeButton={false}
-          render={<Link to={paths.server(org, unit.id, "volumes")} />}
-        >
+        <Button nativeButton={false} render={<Link to={paths.server(org, unit.id, "volumes")} />}>
           <Icon name="disk" />
           Volumes
         </Button>
@@ -282,7 +279,7 @@ function Mounts({
           </FieldRow>
         ))
       )}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -293,26 +290,26 @@ function Mounts({
 export function SettingsTab({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const process = unit.config?.process;
   return (
-    <div className="@container mx-auto flex w-full min-w-0 flex-col gap-6 settings-titles phone:max-w-184">
-      <div className="flex flex-col gap-3 empty:hidden phone:px-4 phone:pt-4">
+    <div className="@container mx-auto flex w-full min-w-0 flex-col gap-7 phone:max-w-184">
+      <div className="flex flex-col gap-3 empty:hidden">
         <RestartNotes unit={unit} />
       </div>
-      <div className="grid min-w-0 items-start gap-6 desk:@4xl:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-6">
+      <div className="grid min-w-0 items-start gap-7 desk:@4xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-7">
           <Resources org={org} unit={unit} />
           {process ? (
             <Process unit={unit} process={process} />
           ) : (
-            <SettingsGroup title="Process">
+            <Group icon="terminal" title="Process">
               <WideRow className="text-sm text-muted-foreground">
                 {unit.config === null
                   ? "You don’t have permission to view this server’s configuration."
                   : "No process configured"}
               </WideRow>
-            </SettingsGroup>
+            </Group>
           )}
         </div>
-        <div className="flex min-w-0 flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-7">
           <Runtime unit={unit} />
           {unit.config === null ? null : (
             <Mounts org={org} unit={unit} mounts={unit.config.mounts} />

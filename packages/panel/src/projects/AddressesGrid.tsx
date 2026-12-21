@@ -2,9 +2,9 @@ import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { Table, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Group } from "../ui/Group.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Badge } from "../ui/reui/badge.tsx";
 import { type Address, AddressLine, useAddressRead } from "../units/Addresses.tsx";
@@ -81,8 +81,7 @@ export function AddressesGrid({
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
   return (
-    <Card>
-      <CardHeader title="Addresses" />
+    <Group icon="globe" title="Addresses">
       {units.length === 0 ? (
         <EmptyState icon="globe" title="No addresses" />
       ) : (
@@ -92,6 +91,6 @@ export function AddressesGrid({
           ))}
         </Table>
       )}
-    </Card>
+    </Group>
   );
 }

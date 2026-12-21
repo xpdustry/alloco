@@ -11,7 +11,6 @@ import {
   useDeleteSystemBackup,
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue, CopyButton } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
@@ -19,9 +18,9 @@ import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { DockerHubCard } from "./DockerHubCard.tsx";
@@ -89,7 +88,7 @@ function LastBackup({ backup }: { readonly backup: Backup | null }) {
 function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
   const { container } = status.gateway;
   return (
-    <SettingsGroup title="Runtime">
+    <Group icon="pulse" title="Runtime">
       <FieldRow
         label="Uptime"
         description={
@@ -118,7 +117,7 @@ function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
         )}
       </FieldRow>
       <FieldRow label="Last backup" value={<LastBackup backup={status.lastBackup} />} />
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -177,22 +176,17 @@ function Backups() {
   const gate = useCapability({ action: "systemBackup.create", targets: {} });
   const [deleting, setDeleting] = useState<Backup | null>(null);
   return (
-    <Card>
-      <CardHeader
-        title="Database backups"
-        description="Backups include alloco.db. Keep master.key separately to decrypt secrets after a restore."
-        actions={
-          <GatedButton
-            gate={gate}
-            size="sm"
-            loading={create.isPending}
-            onClick={() => create.mutate()}
-          >
-            <Icon name="archive" />
-            Create backup
-          </GatedButton>
-        }
-      />
+    <Group
+      icon="database"
+      title="Database backups"
+      description="Backups include alloco.db. Keep master.key separately to decrypt secrets after a restore."
+      actions={
+        <GatedButton gate={gate} loading={create.isPending} onClick={() => create.mutate()}>
+          <Icon name="archive" />
+          Create backup
+        </GatedButton>
+      }
+    >
       <Loaded query={backups} className="m-4">
         {({ backups: list }) =>
           list.length === 0 ? (
@@ -228,14 +222,14 @@ function Backups() {
           </p>
         </ConfirmDialog>
       )}
-    </Card>
+    </Group>
   );
 }
 
 export function SystemTab() {
   const status = useQuery(systemStatusQuery);
   return (
-    <div className="contents phone:node-settings">
+    <div className="group-titles-stick contents">
       <UpdatesCard />
       <Loaded query={status}>{(loaded) => <Status status={loaded} />}</Loaded>
       <NodeSettingsCard />

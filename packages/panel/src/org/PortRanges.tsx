@@ -15,11 +15,11 @@ import { useAddPortRange, useReleasePortRange } from "../api/orgAdmin.ts";
 import { answered, type Failure, type RemoteData, remoteOf } from "../api/remote.ts";
 import { usePinned } from "../api/seen.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -429,37 +429,32 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
   const { ranges } = rangesOf(organisation.portRanges, published.ports);
   const open = () => setEditing({ lanes: lanesOf(ranges) });
   return (
-    <Card>
-      <CardHeader
-        title={
+    <Group
+      icon="plug"
+      title="Public ports"
+      description={<UsedTotal ranges={ranges} published={published} />}
+      actions={
+        lanes === null ? (
           <>
-            Public ports <UsedTotal ranges={ranges} published={published} />
-          </>
-        }
-        stack={lanes === null}
-        actions={
-          lanes === null ? (
-            <>
-              <GatedButton gate={add} size="sm" onClick={() => setAdding(true)}>
-                <Icon name="plus" />
-                Add ports
-              </GatedButton>
-              <GatedButton gate={edit} size="sm" onClick={open}>
-                <Icon name="edit" />
-                Edit ports
-              </GatedButton>
-            </>
-          ) : (
-            <GatedButton
-              gate={draftChanged(lanes, ranges) ? HELD : ALLOWED}
-              size="sm"
-              onClick={() => setEditing(null)}
-            >
-              Done
+            <GatedButton gate={add} onClick={() => setAdding(true)}>
+              <Icon name="plus" />
+              Add ports
             </GatedButton>
-          )
-        }
-      />
+            <GatedButton gate={edit} onClick={open}>
+              <Icon name="edit" />
+              Edit ports
+            </GatedButton>
+          </>
+        ) : (
+          <GatedButton
+            gate={draftChanged(lanes, ranges) ? HELD : ALLOWED}
+            onClick={() => setEditing(null)}
+          >
+            Done
+          </GatedButton>
+        )
+      }
+    >
       {adding ? <AddRangeDialog org={org} onClose={() => setAdding(false)} /> : null}
       <PortMap
         className="px-4 pt-4 pb-3"
@@ -484,6 +479,6 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
           onDone={() => setEditing(null)}
         />
       )}
-    </Card>
+    </Group>
   );
 }

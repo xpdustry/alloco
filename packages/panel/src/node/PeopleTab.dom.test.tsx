@@ -185,7 +185,7 @@ describe("PeopleTab", () => {
     expect(names()).toEqual(["ada", "bea", "cid", "dot", "eli", "fay"]);
     await press(section("node"));
     await until(() => expect(names()).toEqual(["bea", "cid", "dot", "eli", "fay"]));
-    expect(document.body.querySelector("h2")?.textContent).toBe("People6");
+    expect(document.body.querySelector("[role=status]")?.textContent).toBe("6 people");
   });
 
   it("searches both sections, folded or not, and leaves out one with nobody kept", async () => {

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 
 import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
-import { HeaderBar } from "../ui/Card.tsx";
+import { PaneBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
@@ -68,7 +68,7 @@ export function FileHeader({
 }) {
   const mobile = useShell() === "phone";
   return (
-    <HeaderBar className="@container gap-1 px-2 phone:gap-0 phone:px-1 tight:not-focus-within:hidden">
+    <PaneBar className="@container gap-1 phone:gap-0 tight:not-focus-within:hidden">
       {mobile ? null : back}
       <FilePath path={path} />
       <div className="flex shrink-0 toolbar-icons">
@@ -82,7 +82,7 @@ export function FileHeader({
           </Button>
         )}
       </div>
-    </HeaderBar>
+    </PaneBar>
   );
 }
 

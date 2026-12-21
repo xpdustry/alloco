@@ -150,7 +150,7 @@ const mount = async (newestFirst: Array<Schemas["Build"]>) => {
   const button = (name: string, within: ParentNode = document.body) =>
     [...within.querySelectorAll("button")].find((each) => each.textContent?.trim() === name);
   const more = () => button("Load more", host);
-  const count = () => host.querySelector('[data-slot="card-title"]')?.parentElement?.textContent;
+  const count = () => host.querySelector('[data-slot="group-head"] h2')?.textContent;
   const sheets = () => [...document.body.querySelectorAll('[role="dialog"]')];
   const open = (ref: string) =>
     press(

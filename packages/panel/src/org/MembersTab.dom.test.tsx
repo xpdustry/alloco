@@ -185,7 +185,7 @@ describe("MembersTab", () => {
       );
     await until(() => expect(listed()).toEqual(["person:per_bea"]));
     expect(button("Show every role, not only Viewer")).toBeDefined();
-    expect(document.body.querySelector("h2")?.textContent).toContain("1 of 3");
+    expect(document.body.querySelector("[role=status]")?.textContent).toBe("1 of 3 people");
     await act(async () => button("Show every role, not only Viewer")?.focus());
     await press(button("Show every role, not only Viewer"));
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Find a person or role");

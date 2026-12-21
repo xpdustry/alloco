@@ -27,11 +27,11 @@ import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input, Textarea } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
@@ -285,64 +285,6 @@ function RevertDialog({
   );
 }
 
-function RevisionHeader({
-  picked,
-  isLatest,
-  revertable,
-  gate,
-  onRevert,
-  onClose,
-}: {
-  readonly picked: Summary;
-  readonly isLatest: boolean;
-  readonly revertable: boolean;
-  readonly gate: Capability;
-  readonly onRevert: (() => void) | null;
-  readonly onClose: () => void;
-}) {
-  return (
-    <CardHeader
-      title={
-        <>
-          Revision #{picked.number}
-          {isLatest ? <Badge tone="success">Latest</Badge> : null}
-        </>
-      }
-      description={
-        <span className="flex flex-wrap gap-x-3">
-          <span className="font-mono">{shortHash(picked.hash)}</span>
-          <Time at={picked.createdAt} />
-        </span>
-      }
-      stack={revertable}
-      actions={
-        <>
-          {revertable ? (
-            <GatedButton
-              gate={gate}
-              size="sm"
-              disabled={onRevert === null}
-              onClick={onRevert ?? undefined}
-            >
-              <Icon name="history" />
-              Revert to revision #{picked.number}
-            </GatedButton>
-          ) : null}
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            ref={focusButton}
-            aria-label="Close revision"
-            onClick={onClose}
-          >
-            <Icon name="close" />
-          </Button>
-        </>
-      }
-    />
-  );
-}
-
 function ViewControls({
   view,
   to,
@@ -422,19 +364,47 @@ function RevisionCard({
   const loaded = full.data;
 
   return (
-    <Card
+    <Group
       onKeyDown={(event) => {
         if (event.key === "Escape" && !event.defaultPrevented) onClose();
       }}
+      icon="history"
+      title={
+        <>
+          Revision #{picked.number}
+          {isLatest ? <Badge tone="success">Latest</Badge> : null}
+        </>
+      }
+      description={
+        <span className="flex flex-wrap gap-x-3">
+          <span className="font-mono">{shortHash(picked.hash)}</span>
+          <Time at={picked.createdAt} />
+        </span>
+      }
+      actions={
+        <>
+          {!isLatest && !sameAsLatest && gate.state !== "denied" ? (
+            <GatedButton
+              gate={gate}
+              disabled={loaded === undefined}
+              onClick={loaded === undefined ? undefined : () => onRevert(loaded)}
+            >
+              <Icon name="history" />
+              Revert to revision #{picked.number}
+            </GatedButton>
+          ) : null}
+          <Button
+            size="icon"
+            variant="ghost"
+            ref={focusButton}
+            aria-label="Close revision"
+            onClick={onClose}
+          >
+            <Icon name="close" />
+          </Button>
+        </>
+      }
     >
-      <RevisionHeader
-        picked={picked}
-        isLatest={isLatest}
-        revertable={!isLatest && !sameAsLatest && gate.state !== "denied"}
-        gate={gate}
-        onRevert={loaded === undefined ? null : () => onRevert(loaded)}
-        onClose={onClose}
-      />
       <div className="flex flex-col gap-3 p-3 @lg:p-4">
         <ViewControls
           view={view}
@@ -463,7 +433,7 @@ function RevisionCard({
           }
         </Loaded>
       </div>
-    </Card>
+    </Group>
   );
 }
 
@@ -814,15 +784,14 @@ function RecipeDetail({
   );
   const revisionView = () =>
     shown === undefined ? (
-      <Card>
-        <CardHeader title="Revisions" count={recipe.latestRevision.number} />
+      <Group icon="history" title="Revisions" count={recipe.latestRevision.number}>
         <Loaded query={revisions} className="m-4">
           {() => (
             <RevisionList returnTo={returnTo} recipe={recipe} revisions={list} onPick={setPicked} />
           )}
         </Loaded>
         <LoadMore query={revisions} />
-      </Card>
+      </Group>
     ) : (
       <RevisionCard
         key={shown.id}

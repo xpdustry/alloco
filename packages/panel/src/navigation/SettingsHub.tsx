@@ -6,6 +6,7 @@ import { useSignOut } from "../api/auth.ts";
 import { orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useOfferedRelease } from "../api/system.ts";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Page } from "../ui/Page.tsx";
 import { FactLine } from "../ui/ScreenHeader.tsx";
@@ -17,6 +18,7 @@ import {
 import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { palettes, usePalette } from "../ui/theme.ts";
+import { Tile } from "../ui/Tile.tsx";
 import { Link } from "./Link.tsx";
 import { holdsOnNode } from "./me.ts";
 import { PresenceLine, Release } from "./NodeStatus.tsx";
@@ -34,27 +36,7 @@ import { ThemeChoices, ThemeSwatch } from "./ThemeMenu.tsx";
 
 const CARD = "rounded-xl bg-card ring-1 ring-foreground/10";
 const ROW =
-  "flex min-h-13 w-full items-center gap-3 px-3 py-2 text-left text-sm font-medium focus-ring-inset active:bg-accent";
-
-const TILES: Readonly<Record<Scope, string>> = {
-  org: "bg-scope-org/14 text-scope-org",
-  node: "bg-scope-node/14 text-scope-node",
-  you: "bg-scope-you/14 text-scope-you",
-};
-
-function Tile({ scope, children }: { readonly scope: Scope; readonly children: ReactNode }) {
-  return (
-    <span
-      aria-hidden
-      className={cn(
-        "grid size-8 shrink-0 place-items-center rounded-lg [&_svg]:size-4.5",
-        TILES[scope],
-      )}
-    >
-      {children}
-    </span>
-  );
-}
+  "flex min-h-13 w-full items-center gap-3 px-4 py-2 text-left text-sm font-medium focus-ring-inset active:bg-accent";
 
 function Group({
   scope,
@@ -67,32 +49,26 @@ function Group({
 }) {
   const id = `settings-${scope}`;
   return (
-    <section aria-labelledby={id}>
+    <section aria-labelledby={id} data-scope={scope}>
       <h2
         id={id}
-        className="flex min-w-0 items-baseline gap-1.5 px-3 pb-2 text-xs font-normal text-muted-foreground"
+        className="flex min-w-0 items-baseline gap-1.5 px-4 pb-2 text-xs font-normal text-muted-foreground"
       >
         <ScopeLabel scope={scope} name={name} />
       </h2>
-      <ul className={cn(CARD, "divide-y divide-border/60 overflow-clip")}>{children}</ul>
+      <Card>
+        <ul className="divide-y divide-border/60">{children}</ul>
+      </Card>
     </section>
   );
 }
 
-function ItemRow({
-  item,
-  scope,
-  aside,
-}: {
-  readonly item: SettingsItem;
-  readonly scope: Scope;
-  readonly aside: ReactNode;
-}) {
+function ItemRow({ item, aside }: { readonly item: SettingsItem; readonly aside: ReactNode }) {
   const Glyph = item.icon;
   return (
     <li>
       <Link to={item.to} className={ROW}>
-        <Tile scope={scope}>
+        <Tile>
           <Glyph />
         </Tile>
         <span className="min-w-0 flex-1 truncate">{item.label}</span>
@@ -134,7 +110,7 @@ function ThemeRow() {
     <li>
       <DropdownMenu>
         <DropdownMenuTrigger render={<button type="button" className={ROW} />}>
-          <Tile scope="you">
+          <Tile>
             <Palette />
           </Tile>
           <span className="min-w-0 flex-1 truncate">Theme</span>
@@ -199,7 +175,7 @@ function Hub({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | n
   };
   return (
     <Page title="Settings" phone={{ meta: me.person.username }}>
-      <div className="mx-auto flex w-full max-w-184 flex-col gap-6 px-4 pt-4">
+      <div className="mx-auto flex w-full max-w-184 flex-col gap-6">
         {switches ? <Switcher org={org} /> : null}
         {groups === null ? (
           <PendingGroups />
@@ -208,7 +184,7 @@ function Hub({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | n
             {groups.map(({ scope, items }) => (
               <Group key={scope} scope={scope} name={names[scope]}>
                 {items.map((item) => (
-                  <ItemRow key={item.id} item={item} scope={scope} aside={asideOf(item)} />
+                  <ItemRow key={item.id} item={item} aside={asideOf(item)} />
                 ))}
                 {scope === "you" ? <ThemeRow /> : null}
               </Group>

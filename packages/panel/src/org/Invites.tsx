@@ -1,5 +1,5 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { Box, Folder, Link2, Server, X } from "lucide-react";
+import { Box, Folder, Server, X } from "lucide-react";
 import { useId, useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
@@ -22,7 +22,6 @@ import { peopleQuery } from "../api/people.ts";
 import { useHoldsOnNode, useMe } from "../navigation/me.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue, CopyField } from "../ui/CopyButton.tsx";
@@ -30,6 +29,7 @@ import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, FormLabel, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -983,16 +983,7 @@ function InviteList({ home, scope }: InviteListProps) {
         : "Pending project invites";
   if (!invites.isError && !links?.length && withdrawing === null) return null;
   return (
-    <Card>
-      <CardHeader
-        title={
-          <>
-            <Link2 aria-hidden className="size-4 text-muted-foreground" />
-            {title}
-          </>
-        }
-        count={links?.length}
-      />
+    <Group icon="link" title={title} count={links?.length}>
       <Loaded query={invites} className="m-4">
         {() =>
           !links?.length ? (
@@ -1016,7 +1007,7 @@ function InviteList({ home, scope }: InviteListProps) {
       {withdrawing === null ? null : (
         <WithdrawDialog home={home} invite={withdrawing} onClose={() => setWithdrawing(null)} />
       )}
-    </Card>
+    </Group>
   );
 }
 

@@ -172,6 +172,7 @@ export function ConnectPage({ org }: { readonly org: string | null }) {
   return (
     <Page
       title="Connect an agent"
+      scope="you"
       eyebrow={<ScopeLabel scope="you" name={username} />}
       up={metaOf({ page: "connect" }).parent}
       width="form"

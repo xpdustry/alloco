@@ -50,6 +50,7 @@ function OrgView({
       eyebrow={<ScopeLabel scope="org" name={organisation.name} />}
       title={ORG_SETTINGS_LABELS[tab]}
       width="form"
+      scope="org"
       up={metaOf({ page: "org", org: organisation.id, tab, role }).parent}
     >
       {shown(gates[tab]) ? (

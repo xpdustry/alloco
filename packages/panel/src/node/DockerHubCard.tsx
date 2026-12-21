@@ -12,9 +12,9 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 
 type Credential = Schemas["DockerHubCredential"];
 
@@ -171,17 +171,18 @@ function Account({
   const [open, setOpen] = useState<"edit" | "remove" | null>(null);
   const set = credential.username !== null;
   return (
-    <SettingsGroup
+    <Group
+      icon="package"
       title="Docker Hub"
       description="Used for docker.io pulls when the organisation has no matching registry."
       actions={
         <span className="inline-flex gap-2">
           {set ? (
-            <GatedButton gate={gate} size="sm" variant="ghost" onClick={() => setOpen("remove")}>
+            <GatedButton gate={gate} variant="ghost" onClick={() => setOpen("remove")}>
               Remove
             </GatedButton>
           ) : null}
-          <GatedButton gate={gate} size="sm" onClick={() => setOpen("edit")}>
+          <GatedButton gate={gate} onClick={() => setOpen("edit")}>
             <Icon name={set ? "edit" : "plus"} />
             {set ? "Edit" : "Add account"}
           </GatedButton>
@@ -222,7 +223,7 @@ function Account({
       {open === "remove" ? (
         <RemoveDialog credential={credential} onClose={() => setOpen(null)} />
       ) : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 

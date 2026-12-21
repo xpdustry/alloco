@@ -14,13 +14,14 @@ import { ProblemError } from "../api/problem.ts";
 import { useEdit } from "../api/seen.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { type Brand, BrandIcon, brandTitle } from "../ui/BrandIcons.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
@@ -769,46 +770,45 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
   const [asking, setAsking] = useState<Asking | null>(null);
   const list = integrations.data?.integrations;
   return (
-    <Card>
-      <section
-        aria-label="Add integration"
-        className="@container flex flex-col gap-2 border-b px-4 py-3"
-      >
-        <h2 className="text-xs font-medium text-muted-foreground">Add integration</h2>
-        <div className="grid grid-cols-2 items-center gap-2 @2xl:flex @2xl:flex-wrap">
-          {PROVIDERS.map((provider) => (
-            <ProviderButton
-              key={provider.kind}
-              provider={provider}
-              list={list}
-              gate={provider.kind === "discord" ? discordGate : gate}
-              onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
-            />
-          ))}
-        </div>
-      </section>
-      <CardHeader title="Integrations" count={list?.length} />
-      <Loaded query={integrations} className="m-4">
-        {({ integrations: loaded }) =>
-          loaded.length === 0 ? (
-            <p className="px-4 py-4 text-sm text-muted-foreground">No integrations connected.</p>
-          ) : (
-            <ul className="divide-y divide-border/60">
-              {loaded.map((integration) => (
-                <IntegrationItem
-                  key={integration.id}
-                  org={org}
-                  integration={integration}
-                  gate={gate}
-                  discordGate={discordGate}
-                  onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
-                  onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
-                />
-              ))}
-            </ul>
-          )
-        }
-      </Loaded>
+    <>
+      <Group icon="plus" title="Add integration">
+        <CardBody className="@container py-3">
+          <div className="grid grid-cols-2 items-center gap-2 @2xl:flex @2xl:flex-wrap">
+            {PROVIDERS.map((provider) => (
+              <ProviderButton
+                key={provider.kind}
+                provider={provider}
+                list={list}
+                gate={provider.kind === "discord" ? discordGate : gate}
+                onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
+              />
+            ))}
+          </div>
+        </CardBody>
+      </Group>
+      <Group icon="plug" title="Connected" count={list?.length || undefined}>
+        <Loaded query={integrations} className="m-4">
+          {({ integrations: loaded }) =>
+            loaded.length === 0 ? (
+              <p className="px-4 py-4 text-sm text-muted-foreground">No integrations connected.</p>
+            ) : (
+              <ul className="divide-y divide-border/60">
+                {loaded.map((integration) => (
+                  <IntegrationItem
+                    key={integration.id}
+                    org={org}
+                    integration={integration}
+                    gate={gate}
+                    discordGate={discordGate}
+                    onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
+                    onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
+                  />
+                ))}
+              </ul>
+            )
+          }
+        </Loaded>
+      </Group>
       {asking === null ? null : (
         <AskDialog
           org={org}
@@ -818,6 +818,6 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
           onClose={() => setAsking(null)}
         />
       )}
-    </Card>
+    </>
   );
 }

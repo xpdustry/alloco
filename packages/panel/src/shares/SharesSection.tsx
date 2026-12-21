@@ -8,9 +8,9 @@ import { orgSharesQuery, useRevokeShare } from "../api/shares.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OrgName } from "../org/ScopeName.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -92,33 +92,27 @@ function SharesCard({
   const [sharing, setSharing] = useState(false);
   const [revoking, setRevoking] = useState<Share | null>(null);
   return (
-    <Card>
-      <CardHeader
-        title={
-          <>
-            <Icon name="link" className="text-muted-foreground" />
-            Startup sharing
-          </>
-        }
-        description="Other organisations can start their servers after this one. Server details stay private."
-        className={covering.length === 0 ? "border-b-0" : undefined}
-        count={covering.length}
-        stack
-        actions={
-          <>
-            <Link
-              to={paths.shared(org)}
-              className="text-xs text-muted-foreground hover:text-foreground hover:underline"
-            >
-              All shares
-            </Link>
-            <GatedButton gate={create} size="sm" variant="outline" onClick={() => setSharing(true)}>
-              <Icon name="plus" />
-              Share
-            </GatedButton>
-          </>
-        }
-      />
+    <Group
+      icon="share"
+      title="Startup sharing"
+      description="Other organisations can start their servers after this one. Server details stay private."
+      className={covering.length === 0 ? "border-b-0" : undefined}
+      count={covering.length}
+      actions={
+        <>
+          <Link
+            to={paths.shared(org)}
+            className="text-xs text-muted-foreground hover:text-foreground hover:underline"
+          >
+            All shares
+          </Link>
+          <GatedButton gate={create} variant="outline" onClick={() => setSharing(true)}>
+            <Icon name="plus" />
+            Share
+          </GatedButton>
+        </>
+      }
+    >
       {covering.length > 0 ? (
         <ul aria-label="Shared with other organisations" className="divide-y divide-border/60">
           {covering.map((share) => (
@@ -137,7 +131,7 @@ function SharesCard({
       {revoking === null ? null : (
         <RevokeShareDialog share={revoking} onClose={() => setRevoking(null)} />
       )}
-    </Card>
+    </Group>
   );
 }
 

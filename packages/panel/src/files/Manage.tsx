@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { Card, PaneBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -136,11 +136,11 @@ export function OffVolume({
 }) {
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <HeaderBar className="gap-1 px-2 phone:gap-0 phone:px-1">
+      <PaneBar className="gap-1 phone:gap-0">
         {back}
         <FilePath path={path} />
         <ManageMenu folder={path} config={config} onAsk={onAsk} />
-      </HeaderBar>
+      </PaneBar>
       {browsable ? (
         <EmptyState icon="folder" title="Not on a volume">
           Only files managed by alloco appear here.

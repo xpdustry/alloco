@@ -6,9 +6,9 @@ import { domainSettingsQuery, useUpdateDomainSettings } from "../api/network.ts"
 import { same, useEdit } from "../api/seen.ts";
 import { Input } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 
 interface Draft {
   readonly resolvers: string;
@@ -47,7 +47,8 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
   const dirty = !same(resolvers, edit.base.dnsResolvers);
   const shown = dirty ? problem : null;
   return (
-    <SettingsGroup
+    <Group
+      icon="search"
       title="Domain DNS checks"
       description="Approve domains in organisation settings to skip TXT verification."
     >
@@ -90,7 +91,7 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
           )}
         </FieldRow>
       </SettingsForm>
-    </SettingsGroup>
+    </Group>
   );
 }
 

@@ -9,13 +9,14 @@ import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { ListCount } from "../ui/Count.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Page } from "../ui/Page.tsx";
-import { Pills } from "../ui/Pills.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { ROUND } from "../ui/ScreenHeader.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
@@ -117,31 +118,42 @@ function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArra
   const shown = filterRecipes(list, query, filter);
   const [first] = shown;
   return (
-    <Card className="@container">
-      <HeaderBar className="flex-wrap justify-between px-4">
-        <QuickFilter
-          label="Search recipes"
-          placeholder="Find a recipe"
-          className="flex-1 basis-40 @lg:max-w-80"
-          value={query}
-          onChange={setQuery}
-          onOpenFirst={() => {
-            if (first && query.trim()) navigate(paths.recipe(first.id));
-          }}
-        />
-        {kinds.size > 1 ? (
-          <Pills
-            label="Category"
-            value={filter}
-            choices={FILTERS.filter((each) => each.value === "all" || kinds.has(each.value))}
-            onChange={setCategory}
+    <Group
+      className="@container"
+      toolbar={
+        <>
+          <QuickFilter
+            label="Search recipes"
+            placeholder="Find a recipe"
+            value={query}
+            onChange={setQuery}
+            onOpenFirst={() => {
+              if (first && query.trim()) navigate(paths.recipe(first.id));
+            }}
           />
-        ) : null}
-        <span className="text-xs text-muted-foreground tabular-nums" role="status">
-          {shown.length === list.length ? list.length : `${shown.length} of ${list.length}`}{" "}
-          {list.length === 1 ? "recipe" : "recipes"}
-        </span>
-      </HeaderBar>
+          {kinds.size > 1 ? (
+            // A fixed width: the longest choice fits, so picking another moves nothing.
+            <div className="w-34 shrink-0">
+              <Select
+                aria-label="Category"
+                options={FILTERS.filter((each) => each.value === "all" || kinds.has(each.value))}
+                value={filter}
+                onValueChange={(value) =>
+                  setCategory(FILTERS.find((each) => each.value === value)?.value ?? "all")
+                }
+              />
+            </div>
+          ) : null}
+          <ListCount
+            shown={shown.length}
+            total={list.length}
+            one="recipe"
+            many="recipes"
+            className="ml-1 @max-md/group:sr-only"
+          />
+        </>
+      }
+    >
       {shown.length === 0 ? (
         <EmptyState
           icon="search"
@@ -164,7 +176,7 @@ function Catalog({ list, ...controls }: Controls & { readonly list: ReadonlyArra
           ))}
         </ul>
       )}
-    </Card>
+    </Group>
   );
 }
 
@@ -182,7 +194,7 @@ export function RecipesPage({
   const [asking, setAsking] = useState<Asking | null>(null);
   const create =
     gate === null ? null : (
-      <GatedButton gate={gate} onClick={() => navigate(paths.newRecipe())}>
+      <GatedButton gate={gate} variant="default" onClick={() => navigate(paths.newRecipe())}>
         <Plus />
         New recipe
       </GatedButton>

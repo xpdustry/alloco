@@ -46,11 +46,10 @@ export function VariableFilter({
     ({ key, count }) => key === "All" || key === filter || (count > 0 && count < rows.length),
   );
   return (
-    <div className="flex min-w-0 items-center gap-2 @max-xl:order-last @max-xl:mb-1 @max-xl:basis-full">
+    <>
       <QuickFilter
         label="Search variables"
         placeholder="Search names"
-        className="flex-1 @xl:w-52 @xl:flex-initial"
         value={query}
         onChange={onQuery}
       />
@@ -83,6 +82,6 @@ export function VariableFilter({
           }))}
         />
       ) : null}
-    </div>
+    </>
   );
 }

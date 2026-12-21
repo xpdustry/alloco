@@ -9,8 +9,8 @@ import { integrationsQuery } from "../api/orgAdmin.ts";
 import { same } from "../api/seen.ts";
 import { Input, Select } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Switch } from "../ui/shadcn/switch.tsx";
 import { cloudflareOf, inZone, isHostname, normalHostname } from "../units/dns.ts";
 
@@ -136,7 +136,7 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
         body.originLock === gateway.panelOriginLock));
   const dirty = held !== null && (problem !== null || !unchanged);
   return (
-    <SettingsGroup title="Panel address">
+    <Group icon="link" title="Panel address">
       <SettingsForm
         name="Panel address"
         dirty={dirty}
@@ -198,6 +198,6 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
           </>
         )}
       </SettingsForm>
-    </SettingsGroup>
+    </Group>
   );
 }

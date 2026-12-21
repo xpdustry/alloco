@@ -7,6 +7,7 @@ import { useRedeploy } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { recipeQuery } from "../api/orgAdmin.ts";
 import { dataOf } from "../api/remote.ts";
+import { GroupLink } from "../navigation/GroupLink.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
@@ -14,10 +15,11 @@ import { argsCount } from "../projects/buildView.ts";
 import { RebuildButton } from "../projects/RebuildButton.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, HeaderBar } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { RecipeRunDialog } from "./Maintenance.tsx";
@@ -280,36 +282,26 @@ function BuildRows({ build }: { readonly build: Build }) {
 }
 
 /** What the server runs: its pinned image or build, the recipe it comes from, and how to refresh it. */
-export function ImageCard({
-  org,
-  unit,
-  flat = false,
-}: {
-  readonly org: string;
-  readonly unit: Unit;
-  readonly flat?: boolean;
-}) {
+export function ImageCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const process = unit.config?.process ?? null;
   if (process === null) return null;
-  return <Image org={org} unit={unit} process={process} flat={flat} />;
+  return <Image org={org} unit={unit} process={process} />;
 }
 
 function Image({
   org,
   unit,
   process,
-  flat,
 }: {
   readonly org: string;
   readonly unit: Unit;
   readonly process: Process;
-  readonly flat: boolean;
 }) {
   const build = useBuild(unit, process);
   const staged = unit.config?.pendingRestartReasons.includes("image") === true;
-  const heading = (
+  const title = staged ? "Next image" : "Image";
+  const action = (
     <>
-      <h2 className="text-sm font-medium">{staged ? "Next image" : "Image"}</h2>
       {unit.recipeId !== null ? (
         unit.config?.pinnedRecipeRevisionId == null ? null : (
           <SwitchRevision unit={unit} />
@@ -317,13 +309,9 @@ function Image({
       ) : build !== undefined ? (
         <RebuildButton org={org} build={build} linked />
       ) : (
-        <Link
-          to={paths.server(org, unit.id, "settings")}
-          data-compact-control="toolbar"
-          className="flex h-8 items-center rounded-sm text-xs font-medium text-muted-foreground focus-ring hover:text-foreground"
-        >
+        <GroupLink to={paths.server(org, unit.id, "settings")} about="in Settings">
           Change image
-        </Link>
+        </GroupLink>
       )}
     </>
   );
@@ -355,20 +343,9 @@ function Image({
       )}
     </dl>
   );
-  if (flat) {
-    return (
-      <section aria-label="Image" className="min-w-0">
-        <div className="flex min-h-11 flex-wrap items-center justify-between gap-1 px-4">
-          {heading}
-        </div>
-        <div className="@container/image px-4 pt-1 pb-4">{details}</div>
-      </section>
-    );
-  }
   return (
-    <Card className="min-w-0">
-      <HeaderBar className="flex-wrap justify-between gap-1">{heading}</HeaderBar>
-      <CardBody className="@container/image px-3 py-2">{details}</CardBody>
-    </Card>
+    <Group icon="package" title={title} actions={action}>
+      <CardBody className="@container/image py-3">{details}</CardBody>
+    </Group>
   );
 }

@@ -13,10 +13,10 @@ import { sharedServers } from "../shares/shares.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { FieldRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { StartOrderDialog } from "./ChangeDialogs.tsx";
 import { EditSetting } from "./Setting.tsx";
 import { outsideOrder, outsideLabel, startsBefore, type OrderedServer } from "./startOrder.ts";
@@ -135,7 +135,8 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
   const home = byId.get(unit.id)?.project;
   const links = { org, servers: byId, outsideNames, shared, home };
   return (
-    <SettingsGroup
+    <Group
+      icon="order"
       title="Start order"
       actions={
         <EditSetting
@@ -184,6 +185,6 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
           onClose={() => setEditing(null)}
         />
       ) : null}
-    </SettingsGroup>
+    </Group>
   );
 }

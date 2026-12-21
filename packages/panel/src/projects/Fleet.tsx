@@ -1,5 +1,5 @@
 import { TriangleAlert } from "lucide-react";
-import { useState } from "react";
+import { useState, type ComponentProps } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistories } from "../api/events.ts";
@@ -7,7 +7,8 @@ import { ATTENTION, type StateFilter } from "../home/fleetFilter.ts";
 import { StateMenu } from "../home/StateMenu.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { useShell } from "../navigation/shell.ts";
-import { cn } from "../ui/cn.ts";
+import { countOf } from "../ui/count.ts";
+import { GroupHead } from "../ui/Group.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
@@ -112,58 +113,86 @@ export function Fleet({
   };
 
   return (
-    <section className="@container flex min-w-0 flex-col desk:gap-2" aria-label="Servers">
+    <section className="@container flex min-w-0 flex-col gap-6 desk:gap-7" aria-label="Servers">
       <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={rankBy} />
-      <div className="flex items-center gap-2 max-[23rem]:px-3 phone:border-b phone:px-4 phone:py-1.5">
-        <ServerCount
-          total={units.length}
-          count={shown.length}
-          hasTools={state !== null || attention > 0}
+      <div className="@container/group flex min-w-0 flex-col gap-3">
+        <GroupHead
+          icon="server"
+          title="Servers"
+          count={countOf(shown.length, units.length)}
+          toolbar={
+            <>
+              <QuickFilter
+                label="Filter by name or status"
+                placeholder="Name or status"
+                value={query}
+                onChange={filter}
+                onOpenFirst={openFirst}
+              />
+              <StateMenu state={state} onStateChange={(next) => filter(query, next)} />
+              {!mobile && (
+                <ViewPicker
+                  ref={viewPicker.ref}
+                  label="Server view"
+                  alternative="table"
+                  value={layout}
+                  onChange={select}
+                  className="hidden desk:@xl:flex"
+                />
+              )}
+            </>
+          }
+          actions={
+            state === ATTENTION || attention > 0 ? (
+              <AttentionFilter
+                count={attention}
+                active={state === ATTENTION}
+                onChange={(next) => filter(query, next)}
+              />
+            ) : null
+          }
         />
-        <AttentionFilter
-          count={attention}
-          active={state === ATTENTION}
-          onChange={(next) => filter(query, next)}
-        />
-        <QuickFilter
-          label="Filter by name or status"
-          placeholder={mobile ? "Filter" : "Filter by name or status"}
-          className="flex-1 desk:@3xl:max-w-60"
-          value={query}
-          onChange={filter}
-          onOpenFirst={openFirst}
-        />
-        <StateMenu state={state} onStateChange={(next) => filter(query, next)} />
-        {!mobile && (
-          <ViewPicker
-            ref={viewPicker.ref}
-            label="Server view"
-            alternative="table"
-            value={layout}
-            onChange={select}
-            className="hidden desk:@xl:flex"
+        <span className="sr-only" role="status">
+          {shown.length > 0 ? serverCount(shown.length) : ""}
+        </span>
+        {shown.length === 0 ? (
+          <p
+            role="status"
+            className="px-4 py-6 text-center text-sm wrap-anywhere text-muted-foreground"
+          >
+            {state && !units.some(state.matches)
+              ? state.none
+              : `No servers match “${query.trim()}”.`}
+          </p>
+        ) : (
+          <Servers
+            org={org}
+            units={shown}
+            view={mobile ? "phone" : viewPicker.displayed ? layout : "cards"}
+            sort={sort}
+            onSort={rankBy}
           />
         )}
       </div>
-      {shown.length === 0 ? (
-        <p
-          role="status"
-          className="px-4 py-6 text-center text-sm wrap-anywhere text-muted-foreground"
-        >
-          {state && !units.some(state.matches) ? state.none : `No servers match “${query.trim()}”.`}
-        </p>
-      ) : mobile ? (
-        <MobileServerList org={org} units={shown} />
-      ) : layout === "table" && viewPicker.displayed ? (
-        <ServerTable org={org} units={shown} sort={sort} onSort={rankBy} />
-      ) : (
-        <div className="grid gap-3 @min-[37rem]:grid-cols-2 @min-[58rem]:grid-cols-3 @min-[82rem]:grid-cols-4">
-          {shown.map((unit) => (
-            <ServerCard key={unit.id} org={org} unit={unit} />
-          ))}
-        </div>
-      )}
     </section>
+  );
+}
+
+function Servers({
+  org,
+  units,
+  view,
+  sort,
+  onSort,
+}: ComponentProps<typeof ServerTable> & { readonly view: "phone" | "table" | "cards" }) {
+  if (view === "phone") return <MobileServerList org={org} units={units} />;
+  if (view === "table") return <ServerTable org={org} units={units} sort={sort} onSort={onSort} />;
+  return (
+    <div className="grid gap-3 @min-[37rem]:grid-cols-2 @min-[58rem]:grid-cols-3 @min-[82rem]:grid-cols-4">
+      {units.map((unit) => (
+        <ServerCard key={unit.id} org={org} unit={unit} />
+      ))}
+    </div>
   );
 }
 
@@ -176,7 +205,6 @@ function AttentionFilter({
   readonly active: boolean;
   readonly onChange: (next: StateFilter | null) => void;
 }) {
-  if (!active && count === 0) return null;
   return (
     <Button
       variant="ghost"
@@ -187,37 +215,5 @@ function AttentionFilter({
     >
       <TriangleAlert /> {count}
     </Button>
-  );
-}
-
-function ServerCount({
-  count,
-  total,
-  hasTools,
-}: {
-  readonly count: number;
-  readonly total: number;
-  readonly hasTools: boolean;
-}) {
-  return (
-    <>
-      <h2
-        className={cn(
-          "mr-auto flex items-baseline gap-2 text-base font-heading tracking-heading max-[23rem]:sr-only desk:text-lg desk:@max-3xl:sr-only",
-          hasTools && "max-[28rem]:sr-only",
-        )}
-      >
-        Servers
-        <span className="grid justify-items-center text-sm font-normal text-muted-foreground tabular-nums">
-          <span aria-hidden className="invisible col-start-1 row-start-1">
-            {total}
-          </span>
-          <span className="col-start-1 row-start-1">{count}</span>
-        </span>
-      </h2>
-      <span className="sr-only" role="status">
-        {count > 0 ? serverCount(count) : ""}
-      </span>
-    </>
   );
 }

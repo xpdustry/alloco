@@ -59,6 +59,7 @@ export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org:
     <Page
       headerClassName="flex-row items-center justify-between"
       width="form"
+      scope="you"
       eyebrow={<ScopeLabel scope="you" name={me.person.username} />}
       title="Account & tokens"
       description={<CopyableId id={me.person.id} what="Person ID" />}

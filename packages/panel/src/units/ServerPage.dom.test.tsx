@@ -376,7 +376,9 @@ describe("ServerPage mobile Switchboard", () => {
 
   it("opens live output even when logs from an earlier run are cached", async () => {
     const { host } = await mountServer();
-    const link = host.querySelector('section[aria-label="Console"] a');
+    const link = [...host.querySelectorAll('[data-slot="group-head"] a')].find((each) =>
+      each.textContent?.startsWith("Open"),
+    );
     expect(link?.getAttribute("href")).toBe(panelHref(paths.server(ORG, UNIT, "console")));
   });
 

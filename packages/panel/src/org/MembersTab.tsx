@@ -22,7 +22,7 @@ function MembersActions({
   return (
     <>
       <AddMemberButton scope={`org:${org}`} onClick={() => onOpen("add")} />
-      <GatedButton gate={invite} size="sm" variant="default" onClick={() => onOpen("invite")}>
+      <GatedButton gate={invite} variant="default" onClick={() => onOpen("invite")}>
         <Icon name="plus" />
         Invite
       </GatedButton>
@@ -45,7 +45,6 @@ function MembersCard({
   return (
     <>
       <WhoHasAccess
-        title="Members"
         target={{ kind: "org", org }}
         query={memberships}
         me={me.person.id}

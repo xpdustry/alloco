@@ -17,16 +17,16 @@ import {
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
-import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, HeaderBar } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { countOf } from "../ui/count.ts";
 import { DataSize } from "../ui/DataSize.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -461,23 +461,20 @@ function Backups({
   const filtered = rows.length > 0 && filter.key !== "All";
   const close = () => setPending(null);
   return (
-    <Card className="@container min-w-0">
-      <HeaderBar>
-        <h2 className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-sm font-medium">
-          {ids === null ? "Project backups" : "Backups"}
-          {rows.length > 0 ? (
-            <Badge size="sm" className="tabular-nums" aria-live="polite">
-              {filter.rows.length !== rows.length
-                ? `${filter.rows.length} of ${rows.length}`
-                : rows.length}
-            </Badge>
-          ) : null}
-        </h2>
-        {rows.length > 0 ? <BackupFilter filter={filter} onChange={setSelection} /> : null}
-        <BackUpNow volumes={volumes} />
-      </HeaderBar>
+    <Group
+      className="@container"
+      icon="archive"
+      title={ids === null ? "Project backups" : "Backups"}
+      count={rows.length === 0 ? undefined : countOf(filter.rows.length, rows.length)}
+      actions={
+        <>
+          {rows.length > 0 ? <BackupFilter filter={filter} onChange={setSelection} /> : null}
+          <BackUpNow volumes={volumes} />
+        </>
+      }
+    >
       {filtered ? (
-        <div className="border-b px-3 py-1 @md:hidden phone:px-4">
+        <div className="border-b px-4 py-1 @md:hidden">
           <button
             type="button"
             className="touch-target inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring pointer-coarse:h-11"
@@ -492,7 +489,7 @@ function Backups({
       <Remote data={backups} className="m-4" empty={<NoBackups org={org} unit={unit} ids={ids} />}>
         {() =>
           filter.rows.length === 0 ? (
-            <div className="flex flex-wrap items-center justify-center gap-2 px-3 py-5 text-sm text-muted-foreground">
+            <div className="flex flex-wrap items-center justify-center gap-2 px-4 py-5 text-sm text-muted-foreground">
               <span role="status">No matching backups</span>
               <Button size="sm" onClick={() => setSelection("All")}>
                 Show all
@@ -524,7 +521,7 @@ function Backups({
       {pending?.kind === "delete" ? (
         <DeleteBackupDialog backup={pending.backup} onClose={close} />
       ) : null}
-    </Card>
+    </Group>
   );
 }
 
@@ -544,19 +541,14 @@ function BackUpNow({ volumes }: { readonly volumes: ReadonlyArray<Volume> }) {
   if (first === undefined || gate === undefined) return null;
   if (volumes.length === 1 || allowed.length === 0)
     return (
-      <GatedButton
-        gate={gate}
-        size="toolbar"
-        loading={backUp.isPending}
-        onClick={() => backUp.mutate(first.id)}
-      >
+      <GatedButton gate={gate} loading={backUp.isPending} onClick={() => backUp.mutate(first.id)}>
         <Icon name="archive" className="@max-sm:hidden" />
         Back up now
       </GatedButton>
     );
   return (
     <DropdownMenu>
-      <DropdownMenuTrigger render={<Button size="toolbar" loading={backUp.isPending} />}>
+      <DropdownMenuTrigger render={<Button loading={backUp.isPending} />}>
         <Icon name="archive" className="@max-sm:hidden" />
         Back up now
         <Icon name="chevronDown" />

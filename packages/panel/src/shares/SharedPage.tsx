@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
 import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -11,9 +10,10 @@ import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { OrgName } from "../org/ScopeName.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
@@ -53,16 +53,7 @@ function Incoming({
   const [revoking, setRevoking] = useState<Share | null>(null);
   const groups = bySource(incoming);
   return (
-    <Card>
-      <CardHeader
-        title={
-          <>
-            <ArrowDownLeft aria-hidden className="size-4 text-muted-foreground" />
-            Incoming
-          </>
-        }
-        count={activeShares(incoming).length}
-      />
+    <Group icon="incoming" title="Incoming" count={activeShares(incoming).length}>
       {groups.length === 0 ? (
         <CardBody className="flex flex-col items-start gap-2 text-sm text-muted-foreground">
           <p>Give another organisation this ID so they can share a server with you.</p>
@@ -93,7 +84,7 @@ function Incoming({
       {revoking === null ? null : (
         <RevokeShareDialog share={revoking} incoming onClose={() => setRevoking(null)} />
       )}
-    </Card>
+    </Group>
   );
 }
 
@@ -108,22 +99,17 @@ function Outgoing({
   const [revoking, setRevoking] = useState<Share | null>(null);
   const live = activeShares(outgoing);
   return (
-    <Card>
-      <CardHeader
-        title={
-          <>
-            <ArrowUpRight aria-hidden className="size-4 text-muted-foreground" />
-            Outgoing
-          </>
-        }
-        count={live.length}
-        actions={
-          <Button size="sm" variant="outline" onClick={() => setSharing(true)}>
-            <Icon name="plus" />
-            Share server
-          </Button>
-        }
-      />
+    <Group
+      icon="outgoing"
+      title="Outgoing"
+      count={live.length}
+      actions={
+        <Button variant="outline" onClick={() => setSharing(true)}>
+          <Icon name="plus" />
+          Share server
+        </Button>
+      }
+    >
       {live.length === 0 ? (
         <CardBody className="text-sm text-muted-foreground">
           No servers shared yet. A share lets another organisation wait for your server to start
@@ -161,7 +147,7 @@ function Outgoing({
       {revoking === null ? null : (
         <RevokeShareDialog share={revoking} onClose={() => setRevoking(null)} />
       )}
-    </Card>
+    </Group>
   );
 }
 
@@ -172,6 +158,7 @@ export function SharedPage({ org }: { readonly org: string }) {
   return (
     <Page
       title="Shared servers"
+      scope="org"
       eyebrow={<ScopeLabel scope="org" name={name} />}
       up={metaOf({ page: "shared", org }).parent}
       width="form"

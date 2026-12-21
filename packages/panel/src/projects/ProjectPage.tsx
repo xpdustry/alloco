@@ -329,7 +329,7 @@ function ProjectView({
         />
       }
     >
-      <div key={tab} className="flex min-w-0 flex-1 flex-col gap-3 phone:gap-2">
+      <div key={tab} className="flex min-w-0 flex-1 flex-col gap-7 phone:gap-6">
         <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
       </div>
     </Page>

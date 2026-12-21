@@ -30,7 +30,7 @@ import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/rou
 import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { Pane, PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Icon } from "../ui/Icons.tsx";
 import {
@@ -678,8 +678,8 @@ export function ConsolePreview({
   const recent = lines.length > 100 ? lines.slice(-100) : lines;
   const from = recent === lines ? undefined : recent[0]?.seq;
   return (
-    <Card className="min-w-0 overflow-hidden">
-      <HeaderBar className="justify-between gap-1 pr-2 phone:pr-2">
+    <Pane className="min-w-0 overflow-hidden">
+      <PaneBar className="justify-between gap-1">
         <h2 aria-label={consoleOf(unit).label} className="min-w-0 flex-1 text-sm font-medium">
           <Link
             to={paths.server(org, unit.id, "console")}
@@ -699,7 +699,7 @@ export function ConsolePreview({
           <LogToggles look={look} />
           <PinToggle unit={unit} />
         </div>
-      </HeaderBar>
+      </PaneBar>
       {message === null ? null : (
         <div role="status" className="px-3 py-1 text-xs text-warning-foreground">
           {message}
@@ -728,7 +728,7 @@ export function ConsolePreview({
         />
       ) : null}
       <Announcements lines={lines} asked={asked} status={status} />
-    </Card>
+    </Pane>
   );
 }
 
@@ -890,6 +890,6 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   }
   return (
     // Use part of Page’s bottom padding for the log, retaining a small gutter.
-    <Card className="-mb-7 h-0 min-h-72 grow overflow-hidden">{content}</Card>
+    <Pane className="-mb-7 h-0 min-h-72 grow overflow-hidden">{content}</Pane>
   );
 }

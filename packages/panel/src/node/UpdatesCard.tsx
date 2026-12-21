@@ -18,10 +18,10 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Status = Schemas["SystemUpdateStatus"];
@@ -281,14 +281,13 @@ export function UpdatesCard() {
   const release = update.data === undefined ? null : offeredRelease(update.data);
   const running = update.data === undefined ? null : update.data.version;
   return (
-    <SettingsGroup
+    <Group
+      icon="download"
       title="Updates"
-      stack={release !== null && !following}
       actions={
         <>
           <GatedButton
             gate={gate}
-            size="sm"
             loading={check.isPending}
             disabled={following}
             onClick={() => check.mutate()}
@@ -303,12 +302,7 @@ export function UpdatesCard() {
             )}
           </GatedButton>
           {release === null || following ? null : (
-            <GatedButton
-              gate={gate}
-              size="sm"
-              variant="default"
-              onClick={() => setConfirming(release)}
-            >
+            <GatedButton gate={gate} variant="default" onClick={() => setConfirming(release)}>
               <Icon name="download" />
               Update to {release.version}
             </GatedButton>
@@ -362,6 +356,6 @@ export function UpdatesCard() {
           </p>
         </ConfirmDialog>
       )}
-    </SettingsGroup>
+    </Group>
   );
 }

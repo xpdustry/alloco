@@ -5,7 +5,7 @@ import { useEffect, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -263,14 +263,19 @@ function ActivityToolbar({
     Boolean,
   ).length;
   return (
-    <Disclosure.Root open={open} onOpenChange={setOpen} className="contents">
-      <HeaderBar className="@sm:px-4">
+    <Disclosure.Root
+      open={open}
+      onOpenChange={setOpen}
+      data-slot="group-head"
+      className="@container flex flex-col"
+    >
+      <div data-slot="group-toolbar" className="flex min-w-0 items-center gap-2">
         {showExtra ? null : (
           <>
             <QuickFilter
               label="Search activity"
               placeholder={source.projects === undefined ? "Search" : "Search activity"}
-              className="flex-1"
+              className="max-w-sm flex-1"
               value={search.input}
               onChange={search.changeSearch}
             />
@@ -286,10 +291,10 @@ function ActivityToolbar({
         {extra === undefined ? null : (
           <ExtraButton label={extra.label} active={showExtra} onClick={onExtra} />
         )}
-      </HeaderBar>
+      </div>
       {scope === "node" || showExtra ? null : (
         <Disclosure.Panel>
-          <div className="flex flex-col gap-2 border-b p-3 @sm:px-4 @2xl:flex-row @2xl:items-center @2xl:gap-4 phone:px-4 phone:py-2">
+          <div className="flex flex-col gap-2 pt-2 @2xl:flex-row @2xl:items-center @2xl:gap-4">
             <div
               className={cn(
                 "grid min-w-0 grid-cols-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col @sm:grid-cols-none @2xl:flex-1",
@@ -353,7 +358,9 @@ function ExtraButton({
           </>
         )}
       </Button>
-      {active ? <h2 className="ml-1 text-sm font-medium">{label}</h2> : null}
+      {active ? (
+        <h2 className="ml-1 text-base leading-6 font-heading font-semibold">{label}</h2>
+      ) : null}
     </>
   );
 }
@@ -368,7 +375,7 @@ function Activity(props: HistoryProps) {
     query.changeSearch("");
   };
   return (
-    <Card className="@container">
+    <section data-slot="group" aria-label="Activity" className="flex min-w-0 flex-col gap-3">
       <ActivityToolbar
         source={props}
         filters={filters}
@@ -377,29 +384,31 @@ function Activity(props: HistoryProps) {
         showExtra={showExtra}
         onExtra={() => setShowExtra(!showExtra)}
       />
-      {showExtra ? (
-        extra?.content
-      ) : (
-        <>
-          {extra?.notice === undefined ? null : (
-            <button
-              type="button"
-              className="touch-target flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40 pointer-coarse:min-h-11"
-              onClick={() => setShowExtra(true)}
+      <Card className="@container">
+        {showExtra ? (
+          extra?.content
+        ) : (
+          <>
+            {extra?.notice === undefined ? null : (
+              <button
+                type="button"
+                className="touch-target flex items-center gap-2 border-b px-4 py-2 text-left text-xs focus-ring hover:bg-accent/40 pointer-coarse:min-h-11"
+                onClick={() => setShowExtra(true)}
+              >
+                {extra.notice}
+                <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
+              </button>
+            )}
+            <div
+              aria-busy={query.pending}
+              className={cn(query.pending && "pointer-events-none opacity-50")}
             >
-              {extra.notice}
-              <ChevronRight aria-hidden className="ml-auto size-4 text-muted-foreground" />
-            </button>
-          )}
-          <div
-            aria-busy={query.pending}
-            className={cn(query.pending && "pointer-events-none opacity-50")}
-          >
-            <Events {...props} filters={filters} search={query.search} clear={clear} />
-          </div>
-        </>
-      )}
-    </Card>
+              <Events {...props} filters={filters} search={query.search} clear={clear} />
+            </div>
+          </>
+        )}
+      </Card>
+    </section>
   );
 }
 

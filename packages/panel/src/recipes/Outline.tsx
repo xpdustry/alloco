@@ -9,9 +9,9 @@ import { EXPOSURE_LABELS } from "../projects/portDraft.ts";
 import { fieldsOf, recipeExposure } from "../projects/recipeFacts.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
+import { Group as Shared } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import {
   fitsAt,
@@ -263,12 +263,15 @@ function AddRow({
 }
 
 function Group({
+  icon,
   title,
   count,
   lists = [],
   children,
 }: {
-  readonly title: string;
+  /** The first group's stand above the whole form, beside the way to its YAML. */
+  readonly icon?: IconName;
+  readonly title?: string;
   readonly count?: number;
   /** Lists the group shows: a problem with a whole list, such as a missing volume, shows here. */
   readonly lists?: ReadonlyArray<string>;
@@ -279,8 +282,7 @@ function Group({
     editor.problemsUnder([list]).filter((problem) => problem.path.length === 1),
   );
   return (
-    <Card>
-      <CardHeader title={title} count={count} />
+    <Shared {...(icon && title ? { icon, title } : { label: "Recipe" })} count={count}>
       <ul className="flex flex-col divide-y">
         {problems.map((problem) => (
           <li
@@ -294,7 +296,7 @@ function Group({
         ))}
         {children}
       </ul>
-    </Card>
+    </Shared>
   );
 }
 
@@ -499,7 +501,7 @@ function RecipeGroup({ open }: Opens) {
   const archs = listAt(root, ["architectures"]).map(String);
   const description = textAt(root, ["description"]);
   return (
-    <Group title="Recipe">
+    <Group>
       <Row
         label="Name"
         path={["name"]}
@@ -555,7 +557,7 @@ function VariablesGroup({ open }: Opens) {
   const { root, readOnly } = editor;
   const names = variableNamesOf(root);
   return (
-    <Group title="Variables" count={names.length} lists={["variables"]}>
+    <Group icon="braces" title="Variables" count={names.length} lists={["variables"]}>
       {names.map((name) => {
         const variable = mapAt(root, ["variables", name]);
         const help = textAt(variable, ["description"]);
@@ -629,7 +631,7 @@ function StorageGroup({ open }: Opens) {
     if (add !== null) open({ kind, index, added: add });
   };
   return (
-    <Group title="Ports and storage" lists={["ports", "volumes", "managedFiles"]}>
+    <Group icon="disk" title="Ports and storage" lists={["ports", "volumes", "managedFiles"]}>
       {ports.map((port, index) => {
         const exposure = recipeExposure(root, fieldsOf(port));
         return (
@@ -714,7 +716,12 @@ function InstallGroup({ open }: Opens) {
   const { root, readOnly } = useEditor();
   const steps = listAt(root, ["install"]);
   return (
-    <Group title="Install" count={steps.length} lists={["install", "update", "reinstall"]}>
+    <Group
+      icon="download"
+      title="Install"
+      count={steps.length}
+      lists={["install", "update", "reinstall"]}
+    >
       {steps.map((step, index) => {
         const kind = stepKindOf(step);
         return (
@@ -751,7 +758,7 @@ function KeptGroup() {
   const kept = keptOf(root);
   if (kept.length === 0) return null;
   return (
-    <Group title="Only in the YAML" count={kept.length}>
+    <Group icon="code" title="Only in the YAML" count={kept.length}>
       {kept.map((path) => (
         <Row
           key={keyOf(path)}

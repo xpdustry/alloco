@@ -14,13 +14,7 @@ export function EditSetting({
   readonly disabled?: boolean;
 }) {
   return (
-    <GatedButton
-      gate={gate}
-      disabled={disabled === true}
-      size="sm"
-      aria-label={label}
-      onClick={onClick}
-    >
+    <GatedButton gate={gate} disabled={disabled === true} aria-label={label} onClick={onClick}>
       <Icon name="edit" />
       Edit
     </GatedButton>

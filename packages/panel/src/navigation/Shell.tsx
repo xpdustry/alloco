@@ -407,7 +407,7 @@ function MobileLiveNotice() {
   const [last, setLast] = useState(live);
   if (cut && last !== live) setLast(live);
   return (
-    <Disclosure.Root open={cut && shown} className="shrink-0">
+    <Disclosure.Root open={cut && shown} className="shrink-0 tight:hidden">
       <Disclosure.Panel className="flex flex-col">
         {last.state === "live" ? null : <LivePill state={last.state} since={last.since} />}
       </Disclosure.Panel>

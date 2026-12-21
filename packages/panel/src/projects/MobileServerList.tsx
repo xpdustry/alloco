@@ -6,6 +6,7 @@ import { useSampleHistory } from "../api/events.ts";
 import { useConsoleShortcuts, type ConsoleShortcut } from "../console/useConsoleShortcuts.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { followGrowth } from "../ui/followGrowth.ts";
@@ -108,7 +109,7 @@ function MobileServerRow({
     >
       <div
         className={cn(
-          "relative flex min-h-12.25 min-w-0 items-center pl-4 transition-colors has-[[data-server-link]:active]:bg-accent/50 max-[23rem]:min-h-11 max-[23rem]:pl-3",
+          "relative flex min-h-12.25 min-w-0 items-center pl-4 transition-colors has-[[data-server-link]:active]:bg-accent/50 max-[23rem]:min-h-11",
           !consoles && "pr-1.5",
         )}
       >
@@ -172,16 +173,18 @@ export function MobileServerList({
 }) {
   const shortcuts = useConsoleShortcuts(org, units);
   return (
-    <ul className="divide-y divide-border/64 border-b border-border/64">
-      {units.map((unit, index) => (
-        <MobileServerRow
-          key={unit.id}
-          org={org}
-          unit={unit}
-          shortcut={shortcuts.at(index)}
-          consoles={shortcuts.visible}
-        />
-      ))}
-    </ul>
+    <Card>
+      <ul className="divide-y divide-border/64">
+        {units.map((unit, index) => (
+          <MobileServerRow
+            key={unit.id}
+            org={org}
+            unit={unit}
+            shortcut={shortcuts.at(index)}
+            consoles={shortcuts.visible}
+          />
+        ))}
+      </ul>
+    </Card>
   );
 }

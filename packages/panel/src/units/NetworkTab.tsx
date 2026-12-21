@@ -17,11 +17,11 @@ import {
 import { PortFields, useOrgPorts, type OrgPorts } from "../projects/PortFields.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -32,7 +32,6 @@ import { formatHostPort } from "./addressFormat.ts";
 import { useNodeAddresses } from "./DnsRecordList.tsx";
 import { certificateState, endpointsForPort, portAccess, portsForDomain } from "./domains.ts";
 import { DomainsCard } from "./DomainsCard.tsx";
-import { NetworkHeader } from "./NetworkHeader.tsx";
 import { ADDRESS_COLUMN } from "./networkTable.ts";
 import { LIVE_PORT, PortEditDialog } from "./PortEditDialog.tsx";
 import { isActive } from "./UnitState.tsx";
@@ -296,7 +295,7 @@ function PortRow({
   readonly onRemove: () => void;
 }) {
   return (
-    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 phone:[&_.copy-value]:my-0 phone:[&>td]:px-4">
+    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 phone:[&_.copy-value]:my-0 @max-xl:[&>td]:px-4">
       <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0">
         <AccessCell port={port} domains={domains} access={access} />
       </Td>
@@ -457,21 +456,26 @@ function Ports({
   const removing = ports.data?.ports.find((port) => port.id === removingId);
   const gate = org === undefined ? READING_ORG : write;
   return (
-    <Card className="@container min-w-0">
-      <NetworkHeader
-        title="Ports"
-        count={ports.data?.ports.length}
-        empty="Add a port for other servers in this project. Publish it for external access."
-        actions={
-          <GatedButton gate={gate} size="toolbar" onClick={() => setAdding(true)}>
-            <Icon name="plus" />
-            Add port
-          </GatedButton>
-        }
-      />
+    <Group
+      className="@container"
+      icon="plug"
+      title="Ports"
+      count={ports.data?.ports.length || undefined}
+      actions={
+        <GatedButton gate={gate} onClick={() => setAdding(true)}>
+          <Icon name="plus" />
+          Add port
+        </GatedButton>
+      }
+    >
       <Loaded query={ports} className="m-4">
         {({ ports: list }) =>
-          list.length === 0 ? null : (
+          list.length === 0 ? (
+            <p className="px-4 py-3.5 text-sm text-muted-foreground">
+              No ports yet. Add a port for other servers in this project. Publish it for external
+              access.
+            </p>
+          ) : (
             <SortedTable
               className="table-fixed text-xs @max-xl:block @max-xl:[&_tbody]:block @max-xl:[&_thead]:hidden"
               columns={[
@@ -526,7 +530,7 @@ function Ports({
           onClose={() => setEditing(null)}
         />
       ) : null}
-    </Card>
+    </Group>
   );
 }
 
@@ -548,9 +552,9 @@ export function NetworkTab({ unit }: { readonly unit: Unit }) {
   const write = useCapability({ action: "network.write", targets: { scope: `unit:${unit.id}` } });
   const org = useQuery(projectQuery(unit.projectId)).data?.project.organisationId;
   return (
-    <div className="flex flex-col gap-3 phone:gap-0">
+    <>
       <Ports unit={unit} org={org} write={write} />
       <DomainsCard unit={unit} org={org} write={write} />
-    </div>
+    </>
   );
 }

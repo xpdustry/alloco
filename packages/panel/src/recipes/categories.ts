@@ -5,9 +5,9 @@ export type Category = "game" | "database" | "web" | "auth" | "tooling";
 export type Filter = Category | "all";
 
 export const FILTERS: ReadonlyArray<{ readonly value: Filter; readonly label: string }> = [
-  { value: "all", label: "All" },
-  { value: "game", label: "Game" },
-  { value: "database", label: "Database" },
+  { value: "all", label: "All kinds" },
+  { value: "game", label: "Games" },
+  { value: "database", label: "Databases" },
   { value: "web", label: "Web" },
   { value: "auth", label: "Auth" },
   { value: "tooling", label: "Tooling" },

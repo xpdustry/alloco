@@ -11,7 +11,7 @@ import {
 } from "../api/system.ts";
 import { LogToggles, useLogLook } from "../console/LogView.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { Pane, PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
@@ -298,14 +298,14 @@ export function LogsTab() {
   const refreshing = logs.isFetching && !logs.isFetchingNextPage;
 
   return (
-    <Card>
-      <HeaderBar
+    <Pane>
+      <PaneBar
         ref={top}
-        className="sticky top-screen z-10 log-bar min-w-0 bg-card px-2.5 phone:flex-wrap phone:gap-y-1 phone:bg-background phone:px-4 phone:py-1.5"
+        className="sticky top-screen z-10 log-bar min-w-0 bg-card phone:flex-wrap phone:gap-y-1 phone:bg-background"
       >
         <form
           role="search"
-          className="min-w-0 flex-1 phone:basis-full desk:mr-auto desk:max-w-sm"
+          className="min-w-0 flex-1 phone:mr-1.5 phone:basis-full desk:mr-auto desk:max-w-sm"
           onSubmit={(event) => {
             event.preventDefault();
             search.run();
@@ -337,7 +337,7 @@ export function LogsTab() {
             />
           </Button>
         </Tooltip>
-      </HeaderBar>
+      </PaneBar>
       <Loaded query={logs} className="m-4">
         {(loaded) => (
           <Lines
@@ -354,6 +354,6 @@ export function LogsTab() {
           />
         )}
       </Loaded>
-    </Card>
+    </Pane>
   );
 }

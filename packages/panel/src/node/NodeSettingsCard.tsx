@@ -23,11 +23,11 @@ import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Input, Select } from "../ui/Field.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { SliderRow } from "../ui/ResourceSlider.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { parseAmount } from "../ui/sliderStops.ts";
 import { cores } from "../ui/Usage.tsx";
 import {
@@ -489,7 +489,7 @@ export function NodeSettingsCard() {
   const [started, setStarted] = useState<StartedUpdate | null>(null);
   if (!gate.allowed) return null;
   return (
-    <SettingsGroup title="Node settings" description="How alloco itself runs on this node.">
+    <Group icon="sliders" title="Node settings" description="How alloco itself runs on this node.">
       <Loaded query={read} className="m-4">
         {(settings) => (
           <NodeForm
@@ -499,6 +499,6 @@ export function NodeSettingsCard() {
           />
         )}
       </Loaded>
-    </SettingsGroup>
+    </Group>
   );
 }

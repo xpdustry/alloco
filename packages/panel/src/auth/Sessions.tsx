@@ -3,8 +3,8 @@ import { useQuery } from "@tanstack/react-query";
 import { sessionsQuery, useRevokeSession, useSignOut } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
@@ -103,11 +103,10 @@ function SessionList({ sessions }: { readonly sessions: ReadonlyArray<Session> }
 export function Sessions() {
   const sessions = useQuery(sessionsQuery);
   return (
-    <Card>
-      <CardHeader title="Sessions" count={sessions.data?.sessions.length} />
+    <Group icon="eye" title="Sessions" count={sessions.data?.sessions.length}>
       <Loaded query={sessions} className="m-4">
         {({ sessions: list }) => <SessionList sessions={list} />}
       </Loaded>
-    </Card>
+    </Group>
   );
 }

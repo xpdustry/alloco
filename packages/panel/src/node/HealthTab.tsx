@@ -15,14 +15,14 @@ import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -98,7 +98,17 @@ const RESTART_LABELS: Readonly<Record<Schemas["SystemUpdateStage"], string>> = {
   done: "Restarted alloco",
 };
 
-/** The health report is a snapshot. An update may have finished, or stopped, since then. */
+const updateLabel = (
+  { needsRecovery }: Schemas["SystemUpdateStatus"],
+  { kind, stage, targetVersion }: Schemas["SystemUpdateRecord"],
+) =>
+  kind === "restart"
+    ? needsRecovery
+      ? "Interrupted restart"
+      : RESTART_LABELS[stage]
+    : `${needsRecovery ? "Interrupted update to" : UPDATE_LABELS[stage]} ${targetVersion}`;
+
+/** The health report is a snapshot. An update may have moved on, or stopped, since then. */
 function UpdateCheck({ check }: { readonly check: Check }) {
   const update = useQuery(systemUpdateQuery);
   const status = update.data;
@@ -106,11 +116,6 @@ function UpdateCheck({ check }: { readonly check: Check }) {
   const record = status.record;
   const settled = record.stage === "done" || record.stage === "rolled_back";
   const restart = record.kind === "restart";
-  const label = restart
-    ? status.needsRecovery
-      ? "Interrupted restart"
-      : RESTART_LABELS[record.stage]
-    : `${status.needsRecovery ? "Interrupted update to" : UPDATE_LABELS[record.stage]} ${record.targetVersion}`;
   return (
     <li className="flex items-start gap-3 px-4 py-3">
       {status.needsRecovery ? (
@@ -120,7 +125,7 @@ function UpdateCheck({ check }: { readonly check: Check }) {
       )}
       <div className="min-w-0 flex-1 space-y-1 text-sm wrap-anywhere">
         <p className="flex flex-wrap items-baseline gap-x-2 font-medium">
-          <span>{label}</span>
+          <span>{updateLabel(status, record)}</span>
           <Time at={record.updatedAt} className="text-xs font-normal text-muted-foreground" />
         </p>
         {settled ? null : (
@@ -155,20 +160,13 @@ function Problem({ check }: { readonly check: Check }) {
           {check.title}
           <Observed check={check} />
         </p>
-        <p className="text-sm text-muted-foreground">{check.found}</p>
-        <p className="text-sm">{check.effect}</p>
+        <p className="text-sm text-muted-foreground">{check.effect}</p>
+        <p className="text-xs text-muted-foreground">{check.found}</p>
         <Fix fix={check.fix} />
       </div>
     </li>
   );
 }
-
-const passedWords = (passed: number, problems: number) => {
-  if (problems > 0) {
-    return passed === 1 ? "1 other check passed" : `${passed} other checks passed`;
-  }
-  return passed === 1 ? "1 check passed" : `All ${passed} checks passed`;
-};
 
 function CheckGroup({
   checks,
@@ -218,40 +216,95 @@ function CheckGroup({
   );
 }
 
+const countChecks = (count: number) => (count === 1 ? "1 check" : `${count} checks`);
+
+/** The answer first: whether anything is wrong, before what was checked. */
+function Verdict({
+  problems,
+  unknown,
+  passed,
+  ranAt,
+}: {
+  readonly problems: number;
+  readonly unknown: number;
+  readonly passed: number;
+  readonly ranAt: string | undefined;
+}) {
+  const [tone, icon, words] =
+    problems > 0
+      ? ([
+          "warn",
+          "alert",
+          `${countChecks(problems)} ${problems === 1 ? "needs" : "need"} a look`,
+        ] as const)
+      : unknown > 0
+        ? ([
+            "idle",
+            "history",
+            `${countChecks(unknown)} ${unknown === 1 ? "is" : "are"} out of date`,
+          ] as const)
+        : passed === 0
+          ? (["idle", "history", "Not checked yet"] as const)
+          : (["ok", "check", "Everything is fine"] as const);
+  return (
+    <div className="flex items-center gap-3 px-4 py-3.5">
+      <span
+        aria-hidden
+        className={cn(
+          "grid size-9 shrink-0 place-items-center rounded-lg [&_svg]:size-5",
+          tone === "warn" && "bg-warning-surface text-warning-foreground",
+          tone === "ok" && "bg-success/12 text-success-foreground",
+          tone === "idle" && "bg-muted text-muted-foreground",
+        )}
+      >
+        <Icon name={icon} />
+      </span>
+      <div className="min-w-0">
+        <p className="text-base font-semibold">{words}</p>
+        {ranAt === undefined ? null : (
+          <p className="text-xs text-muted-foreground">
+            {passed} of {problems + unknown + passed} passed, oldest result <Time at={ranAt} />
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * The report is a snapshot, and an update or a restart may have finished since: the last one's check
+ * then passes, so the verdict, the counts and the lists all say the same.
+ */
+const upToDate = (
+  checks: ReadonlyArray<Check>,
+  update: Schemas["SystemUpdateStatus"] | undefined,
+): ReadonlyArray<Check> => {
+  const record = update?.record;
+  if (!update || !record || record.stage !== "done" || update.needsRecovery) return checks;
+  return checks.map((check) =>
+    check.id === "last-update"
+      ? { ...check, status: "pass", found: updateLabel(update, record) }
+      : check,
+  );
+};
+
 function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
-  const recheck = useRecheckHealth();
-  const gate = useCapability({ action: "node.settings.update", targets: {} });
-  const problems = report.checks.filter(
+  const update = useQuery(systemUpdateQuery);
+  const checks = upToDate(report.checks, update.isError ? undefined : update.data);
+  const problems = checks.filter(
     (check) => check.status === "report" || check.status === "degraded",
   );
-  const unknown = report.checks.filter((check) => check.status === "unknown");
-  const passed = report.checks.filter((check) => check.status === "pass");
-  const ranAt = report.checks.map(observedAt).sort().at(0);
+  const unknown = checks.filter((check) => check.status === "unknown");
+  const passed = checks.filter((check) => check.status === "pass");
   return (
     <>
-      <HeaderBar className="flex-wrap px-4">
-        <h2 className="mr-auto text-sm font-medium">Health checks</h2>
-        <span className="text-xs text-muted-foreground max-sm:hidden">
-          {ranAt === undefined ? (
-            "Not checked yet"
-          ) : (
-            <>
-              Oldest result <Time at={ranAt} />
-            </>
-          )}
-        </span>
-        <GatedButton
-          gate={gate}
-          size="sm"
-          variant="outline"
-          loading={recheck.isPending}
-          onClick={() => recheck.mutate()}
-        >
-          <Icon name="restart" />
-          Run checks
-        </GatedButton>
-      </HeaderBar>
-      <ul className="divide-y divide-border/60">
+      <Verdict
+        problems={problems.length}
+        unknown={unknown.length}
+        passed={passed.length}
+        ranAt={report.checks.map(observedAt).sort().at(0)}
+      />
+      <ul className="divide-y divide-border/60 border-t border-border/60 empty:hidden">
         {problems.map((check) =>
           check.id === "last-update" ? (
             <UpdateCheck key={check.id} check={check} />
@@ -261,19 +314,32 @@ function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
         )}
         <CheckGroup
           checks={unknown}
-          label={
-            unknown.length === 1
-              ? "1 check needs refreshing"
-              : `${unknown.length} checks need refreshing`
-          }
+          label={`${countChecks(unknown.length)} to run again`}
           unknown
         />
-        <CheckGroup
-          checks={passed}
-          label={passedWords(passed.length, problems.length + unknown.length)}
-        />
+        <CheckGroup checks={passed} label={`${countChecks(passed.length)} passed`} />
       </ul>
     </>
+  );
+}
+
+function HealthGroup() {
+  const health = useQuery(nodeHealthQuery);
+  const recheck = useRecheckHealth();
+  const gate = useCapability({ action: "node.settings.update", targets: {} });
+  return (
+    <Group
+      icon="pulse"
+      title="Health"
+      actions={
+        <GatedButton gate={gate} loading={recheck.isPending} onClick={() => recheck.mutate()}>
+          <Icon name="restart" />
+          Run checks
+        </GatedButton>
+      }
+    >
+      <Loaded query={health}>{({ report }) => <Health report={report} />}</Loaded>
+    </Group>
   );
 }
 
@@ -306,29 +372,36 @@ function Facts({
   readonly detached: boolean;
 }) {
   const sync = syncOf(gateway, detached);
+  const behind =
+    !detached &&
+    gateway.desiredRevision !== null &&
+    gateway.desiredRevision !== gateway.appliedRevision;
   return (
     <>
-      <FieldRow label="State">
+      <FieldRow
+        label="State"
+        description={
+          gateway.lastAppliedAt === null ? (
+            "No configuration applied yet."
+          ) : (
+            <>
+              Revision {gateway.appliedRevision ?? "unknown"}, applied{" "}
+              <Time at={gateway.lastAppliedAt} />
+            </>
+          )
+        }
+      >
         <span className="inline-flex items-center gap-1.5 text-sm">
           <StatusDot tone={sync.tone} />
           {sync.label}
         </span>
       </FieldRow>
-      <FieldRow
-        label="Revision"
-        value={
-          <span className="tabular-nums">
-            {gateway.appliedRevision === null && gateway.desiredRevision === null
-              ? "None"
-              : `${gateway.appliedRevision ?? "None"} of ${gateway.desiredRevision ?? "None"}`}
-          </span>
-        }
-      />
-      <FieldRow
-        label="Last applied"
-        value={gateway.lastAppliedAt === null ? "Never" : <Time at={gateway.lastAppliedAt} />}
-      />
-      <FieldRow label="Failed pushes" value={detached ? "None" : gateway.failures} />
+      {behind ? (
+        <FieldRow label="Waiting to apply" value={`Revision ${gateway.desiredRevision}`} />
+      ) : null}
+      {detached || gateway.failures === 0 ? null : (
+        <FieldRow label="Failed pushes" value={gateway.failures} />
+      )}
     </>
   );
 }
@@ -384,15 +457,11 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const detached = detachedOf(gateway, container);
   return (
     <>
-      <SettingsGroup
+      <Group
+        icon="gateway"
         title="Gateway"
         actions={
-          <GatedButton
-            gate={gate}
-            size="sm"
-            loading={reconcile.isPending}
-            onClick={() => reconcile.mutate()}
-          >
+          <GatedButton gate={gate} loading={reconcile.isPending} onClick={() => reconcile.mutate()}>
             <Icon name="refresh" />
             Sync gateway
           </GatedButton>
@@ -402,43 +471,40 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
         {!detached && gateway.lastError === null ? null : (
           <WideRow>{detached ? <Detached /> : <LastError error={gateway.lastError} />}</WideRow>
         )}
-      </SettingsGroup>
+        <Addresses />
+      </Group>
       {manage ? <PanelHostname gateway={gateway} /> : null}
     </>
   );
 }
 
-function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
+function Addresses() {
+  const identity = useQuery(nodeIdentityQuery);
   return (
-    <FieldRow
-      className="border-t"
-      label="Public addresses"
-      description="Configured with ALLOCO_NODE_ADDRESSES."
-    >
-      {node.addresses.length === 0 ? (
-        <span className="text-sm text-muted-foreground">None</span>
-      ) : (
-        node.addresses.map((address) => (
-          <CopyableValue key={address} text={address} what="Public address" />
-        ))
+    <Loaded query={identity}>
+      {({ node }) => (
+        <FieldRow label="Public addresses" description="Configured with ALLOCO_NODE_ADDRESSES.">
+          {node.addresses.length === 0 ? (
+            <span className="text-sm text-muted-foreground">None</span>
+          ) : (
+            node.addresses.map((address) => (
+              <CopyableValue key={address} text={address} what="Public address" />
+            ))
+          )}
+        </FieldRow>
       )}
-    </FieldRow>
+    </Loaded>
   );
 }
 
 export function HealthTab() {
-  const health = useQuery(nodeHealthQuery);
-  const identity = useQuery(nodeIdentityQuery);
   const manage = useHoldsOnNode("node.settings");
   const gateway = useQuery({ ...gatewayQuery, enabled: manage });
   const system = useQuery(systemStatusQuery);
   return (
     <>
-      <Card>
-        <Capacity />
-        <Loaded query={health}>{({ report }) => <Health report={report} />}</Loaded>
-        <Loaded query={identity}>{({ node }) => <Addresses node={node} />}</Loaded>
-      </Card>
+      <HealthGroup />
+      <Capacity />
       {manage ? (
         <Loaded query={gateway}>{(status) => <Gateway gateway={status} />}</Loaded>
       ) : (

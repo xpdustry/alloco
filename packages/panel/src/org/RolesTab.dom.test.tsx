@@ -235,10 +235,8 @@ const nameField = () => {
   return field;
 };
 
-/** The card's heading with its count, as read. */
-const counted = () =>
-  [...document.querySelectorAll("h2")].find((each) => each.textContent?.startsWith("Roles"))
-    ?.textContent;
+/** How many roles there are, and how many of them the filter keeps, as read. */
+const counted = () => document.querySelector('p[role="status"]')?.textContent;
 
 /** What the list offers to find: the roles it still shows, by name. */
 const shown = () =>
@@ -381,7 +379,7 @@ describe("RolesTab", () => {
     await tab.fold("Viewer");
     await tab.find("restart");
     await until(() => expect(shown()).toEqual(["Owner", "Host", "Operator"]));
-    expect(counted()).toBe("Roles3 of 5");
+    expect(counted()).toBe("3 of 5 roles");
     for (const name of ["Owner", "Host", "Operator"]) {
       expect(disclosure(name)?.getAttribute("aria-expanded")).toBe("true");
       expect(listed(name).slice(0, 2)).toEqual([
@@ -402,7 +400,7 @@ describe("RolesTab", () => {
 
     await tab.find("");
     await until(() => expect(shown()).toHaveLength(5));
-    expect(counted()).toBe("Roles5");
+    expect(counted()).toBe("5 roles");
     expect(disclosure("Operator")?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure("Host")?.getAttribute("aria-expanded")).toBe("false");
     expect(disclosure("Viewer")?.getAttribute("aria-expanded")).toBe("true");
@@ -1028,7 +1026,7 @@ describe("RolesTab", () => {
     await tab.find("node viewer");
     await until(() => expect(shown()).toEqual(["Node Viewer"]));
     expect(headings()).toEqual(["Node roles"]);
-    expect(counted()).toBe("Roles1 of 7");
+    expect(counted()).toBe("1 of 7 roles");
     await tab.find("owner");
     await until(() => expect(shown()).toEqual(["Owner"]));
     expect(headings()).toEqual(["Organisation roles"]);

@@ -8,10 +8,24 @@ import { createQueryClient } from "../api/queryClient.ts";
 import { Capacity } from "./Capacity.tsx";
 
 it.each([
-  { cpuMillis: 0, memoryMiB: 0, diskMiB: 0, expected: ["< 0.25 cores", "< 256 MiB", "< 1 GiB"] },
-  { cpuMillis: 1000, memoryMiB: 2048, diskMiB: null, expected: ["≥ 1 core", "≥ 2 GiB", "Unknown"] },
+  {
+    cpuMillis: 0,
+    memoryMiB: 0,
+    diskMiB: 0,
+    expected: [
+      "FullLess than 0.25 cores left",
+      "FullLess than 256 MiB left",
+      "FullLess than 1 GiB left",
+    ],
+  },
+  {
+    cpuMillis: 1000,
+    memoryMiB: 2048,
+    diskMiB: null,
+    expected: ["1 core+Still free", "2 GiB+Still free", "UnknownThe node cannot tell right now."],
+  },
 ])(
-  "reports unreserved capacity as bounds for $cpuMillis millicores",
+  "says what is left, and what is full, for $cpuMillis millicores",
   async ({ cpuMillis, memoryMiB, diskMiB, expected }) => {
     const client = createQueryClient();
     client.setQueryDefaults(keys.nodeStatus, { staleTime: Infinity });

@@ -415,7 +415,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
           id: "organisation-budgets",
           status: "pass",
           found:
-            "Organisation budgets (2000m / 4000m CPU, 2048 / 7941 MiB memory, 102400 / 204800 MiB disk) fit within host capacity",
+            "Organisation budgets (2 of 4 cores, 2 GiB of 7.8 GiB memory, 100 GiB of 200 GiB disk) fit within host capacity",
           fix: null,
         });
 
@@ -425,7 +425,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         assert.deepInclude(cpuOver, {
           status: "report",
-          found: "CPU budgets 6000m exceed host 4000m",
+          found: "CPU budgets add up to 6 cores, 2 more than the host has",
         });
         assert.isNotNull(cpuOver.fix);
 
@@ -435,7 +435,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         assert.deepInclude(memoryOver, {
           status: "report",
-          found: "memory budgets 12288 MiB exceed host 7941 MiB",
+          found: "Memory budgets add up to 12 GiB, 4.2 GiB more than the host has",
         });
 
         const diskOver = organisationBudgets(
@@ -444,7 +444,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         assert.deepInclude(diskOver, {
           status: "report",
-          found: "disk budgets 256000 MiB exceed host 204800 MiB",
+          found: "Disk budgets add up to 250 GiB, 50 GiB more than the host has",
         });
 
         const bothCpuAndMemoryOver = organisationBudgets(
@@ -454,7 +454,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.deepInclude(bothCpuAndMemoryOver, {
           status: "report",
           found:
-            "CPU budgets 6000m exceed host 4000m; memory budgets 12288 MiB exceed host 7941 MiB",
+            "CPU budgets add up to 6 cores, 2 more than the host has. Memory budgets add up to 12 GiB, 4.2 GiB more than the host has",
         });
 
         const allOver = organisationBudgets(
@@ -464,7 +464,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.deepInclude(allOver, {
           status: "report",
           found:
-            "CPU budgets 6000m exceed host 4000m; memory budgets 12288 MiB exceed host 7941 MiB; disk budgets 256000 MiB exceed host 204800 MiB",
+            "CPU budgets add up to 6 cores, 2 more than the host has. Memory budgets add up to 12 GiB, 4.2 GiB more than the host has. Disk budgets add up to 250 GiB, 50 GiB more than the host has",
         });
 
         const unknown = organisationBudgets(
@@ -487,7 +487,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.deepInclude(open, {
           status: "pass",
           found:
-            "Organisation budgets (2000m / 4000m CPU plus 1 unlimited, 2048 / 7941 MiB memory plus 1 unlimited, 102400 / 204800 MiB disk) fit within host capacity",
+            "Organisation budgets (2 of 4 cores plus 1 unlimited, 2 GiB of 7.8 GiB memory plus 1 unlimited, 100 GiB of 200 GiB disk) fit within host capacity",
           effect:
             "Capped organisations together cannot reserve more than the host physically has; unlimited ones are bounded only by their servers' own limits.",
         });
@@ -502,7 +502,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         );
         assert.deepInclude(openOver, {
           status: "report",
-          found: "CPU budgets 6000m exceed host 4000m",
+          found: "CPU budgets add up to 6 cores, 2 more than the host has",
         });
       }),
   );
@@ -532,7 +532,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.deepInclude(over, {
           status: "report",
           found:
-            "CPU budgets 12000m exceed host 8000m; memory budgets 20480 MiB exceed host 16384 MiB",
+            "CPU budgets add up to 12 cores, 4 more than the host has. Memory budgets add up to 20 GiB, 4 GiB more than the host has",
         });
 
         const paper = yield* runningServer(scene, "paper");
@@ -547,7 +547,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         const diskOver = yield* budgetCheck;
         assert.deepInclude(diskOver, {
           status: "report",
-          found: "disk budgets 256000 MiB exceed host 204800 MiB",
+          found: "Disk budgets add up to 250 GiB, 50 GiB more than the host has",
         });
 
         // Deleting the second org removes its budgets from the sum.
@@ -561,7 +561,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         });
         const named = yield* budgetCheck;
         assert.strictEqual(named.status, "pass");
-        assert.include(named.found, "8000m / 8000m CPU plus 1 unlimited");
+        assert.include(named.found, "8 of 8 cores plus 1 unlimited");
         yield* orgs.delete(scene.admin, open.id);
 
         // Shrinking host capacity below the remaining org triggers the warning too.
@@ -570,7 +570,7 @@ layer(TestStore.platform, { buildPerTest: true })("lifecycle probe and metrics",
         assert.deepInclude(shrunk, {
           status: "report",
           found:
-            "CPU budgets 8000m exceed host 4000m; memory budgets 16384 MiB exceed host 8192 MiB",
+            "CPU budgets add up to 8 cores, 4 more than the host has. Memory budgets add up to 16 GiB, 8 GiB more than the host has",
         });
       }),
   );

@@ -21,10 +21,10 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { deleteSummary, deleteWords, recipeRunWords } from "./consequences.ts";
 
 type Unit = Schemas["Unit"];
@@ -139,7 +139,7 @@ export function Maintenance({ org, unit }: { readonly org: string; readonly unit
   return (
     <>
       {unit.recipeId === null ? null : (
-        <SettingsGroup title="Maintenance">
+        <Group icon="hammer" title="Maintenance">
           <FieldRow
             label="Update"
             description="Fetches the image again and runs the recipe’s update steps, if any."
@@ -158,16 +158,16 @@ export function Maintenance({ org, unit }: { readonly org: string; readonly unit
               Reinstall
             </GatedButton>
           </FieldRow>
-        </SettingsGroup>
+        </Group>
       )}
-      <SettingsGroup tone="danger">
+      <Group tone="danger">
         <FieldRow label={`Delete ${unit.name}`} description={deleteSummary(unit)}>
           <GatedButton gate={remove} variant="destructive" onClick={() => setAsking("delete")}>
             <Icon name="trash" />
             Delete server
           </GatedButton>
         </FieldRow>
-      </SettingsGroup>
+      </Group>
       {asking !== null && asking !== "delete" ? (
         <RecipeRunDialog unit={unit} verb={asking} onClose={close} />
       ) : null}

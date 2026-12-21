@@ -9,12 +9,14 @@ import { useNodeTabs } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { countOf } from "../ui/count.ts";
+import { ListCount } from "../ui/Count.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
+import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
@@ -90,7 +92,7 @@ const arrange = (
 };
 
 /** A section the filter leaves: everyone in it the filter keeps, and those of them listed so far. */
-interface Group {
+interface Listing {
   readonly section: Section;
   readonly people: ReadonlyArray<Person>;
   readonly listed: ReadonlyArray<Person>;
@@ -101,7 +103,7 @@ const groupsOf = (
   { found }: Arranged,
   filtering: boolean,
   limits: ReadonlyMap<string, number>,
-): ReadonlyArray<Group> =>
+): ReadonlyArray<Listing> =>
   found
     .filter(({ people }) => !filtering || people.length > 0)
     .map(({ section, people }) => ({
@@ -114,7 +116,8 @@ const sectionKey = (section: Section) => `section:${section.id}`;
 const personKey = (person: Person) => `person:${person.person.id}`;
 
 interface Props {
-  readonly title: ReactNode;
+  /** Left out where the page is named after this list. */
+  readonly title?: string;
   readonly target: Place;
   readonly query: UseQueryResult<Schemas["MembershipList"]>;
   readonly me: string | undefined;
@@ -175,23 +178,20 @@ export function WhoHasAccess({
       : arrange(list, target, filter, (section, nearest) =>
           folds.isOpen(section.id, section.id === nearest),
         );
+  const counted = arranged && countOf(arranged.matched, arranged.total);
   const groups = arranged === undefined ? [] : groupsOf(arranged, filtering, limits);
 
   return (
-    <Card className="@container">
-      <CardHeader
-        title={title}
-        count={
-          arranged === undefined
-            ? undefined
-            : filtering
-              ? `${arranged.matched} of ${arranged.total}`
-              : arranged.total
-        }
-        actions={actions}
-        // A project's or a server's has a third action: beside the title, it leaves no room on a phone.
-        stack={target.kind === "project" || target.kind === "unit"}
-      />
+    <Group
+      className="@container"
+      {...(title === undefined
+        ? {
+            label: "Members",
+            toolbar: counted && <ListCount {...counted} one="person" many="people" />,
+          }
+        : { title, icon: "users" as const, count: counted })}
+      actions={actions}
+    >
       <div ref={tools} className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
         <QuickFilter
           label="Find a person or role"
@@ -263,7 +263,7 @@ export function WhoHasAccess({
         }
       </Loaded>
       {target.kind === "node" ? null : <NodeAccessNote />}
-    </Card>
+    </Group>
   );
 }
 
@@ -286,7 +286,7 @@ function NodeAccessNote() {
 }
 
 interface ListProps {
-  readonly groups: ReadonlyArray<Group>;
+  readonly groups: ReadonlyArray<Listing>;
   readonly target: Place;
   readonly here: string;
   readonly names: Names;
@@ -442,11 +442,11 @@ function SectionGroup({
   onMore,
   ...props
 }: Omit<ListProps, "groups" | "isOpen" | "onMore"> & {
-  readonly group: Group;
+  readonly group: Listing;
   readonly open: boolean;
   /** Whether any section has someone in it. */
   readonly anyone: boolean;
-  readonly groups: ReadonlyArray<Group>;
+  readonly groups: ReadonlyArray<Listing>;
   readonly onMore: () => void;
 }) {
   const { section, people, listed } = group;
@@ -623,7 +623,7 @@ function Tallies({
   names,
 }: {
   readonly section: Section;
-  readonly groups: ReadonlyArray<Group>;
+  readonly groups: ReadonlyArray<Listing>;
   readonly target: Place;
   readonly names: Names;
 }) {

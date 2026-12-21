@@ -8,8 +8,8 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Verification = Schemas["OrgDomainVerification"];
@@ -105,13 +105,14 @@ export function DomainVerificationCard({ org }: { readonly org: string }) {
   const verification = useQuery({ ...orgDomainVerificationQuery(org), enabled: read.allowed });
   if (!read.allowed) return null;
   return (
-    <SettingsGroup
+    <Group
+      icon="shield"
       title="Domain verification"
       description="Verify a zone once to cover all its subdomains."
     >
       <Loaded query={verification} className="m-4">
         {(loaded) => <Body org={org} verification={loaded} />}
       </Loaded>
-    </SettingsGroup>
+    </Group>
   );
 }

@@ -72,7 +72,7 @@ export function AsYaml({ reason }: { readonly reason: string }) {
 }
 
 /** Why the last form edit was not made, with the way to make it in the YAML. */
-export function RefusedEdit({ className }: { readonly className?: string }) {
+export function RefusedEdit() {
   const editor = useEditor();
   if (editor.refused === null) return null;
   return (
@@ -80,7 +80,6 @@ export function RefusedEdit({ className }: { readonly className?: string }) {
       inline
       tone="danger"
       raised
-      className={className}
       actions={
         <Button size="sm" variant="ghost" onClick={editor.openYaml}>
           <Icon name="code" />

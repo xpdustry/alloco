@@ -309,10 +309,10 @@ export const holdRoute = async (
   return () => held.resolve();
 };
 
-/** A card's heading, whose name also holds the card's count when it shows one. */
+/** A group's heading, whose name also holds the group's count when it shows one. */
 export const cardHeading = (page: Page, title: string) =>
   page.getByRole("heading", { name: new RegExp(`^${title}(?: \\d+)?$`, "u") });
 
-/** A card by its heading. */
+/** A group by its heading: the title, its actions and its card. */
 export const card = (page: Page, title: string) =>
-  page.locator('[data-slot="card"]').filter({ has: cardHeading(page, title) });
+  page.locator('[data-slot="group"]').filter({ has: cardHeading(page, title) });

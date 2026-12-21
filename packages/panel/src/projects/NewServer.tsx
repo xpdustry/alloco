@@ -691,7 +691,7 @@ function LoadingSource({
       up={metaOf({ page: "new-server", org, project }).parent}
     >
       {wizard.missing ? (
-        <div className="flex flex-col items-start gap-3 phone:p-4">
+        <div className="flex flex-col items-start gap-3">
           {read.state === "failed" ? (
             <ProblemBanner
               className="self-stretch"
@@ -712,10 +712,7 @@ function LoadingSource({
           </Button>
         </div>
       ) : (
-        <span
-          role="status"
-          className="flex items-center gap-2 text-sm text-muted-foreground phone:p-4"
-        >
+        <span role="status" className="flex items-center gap-2 text-sm text-muted-foreground">
           <Spinner />
           Loading source…
         </span>

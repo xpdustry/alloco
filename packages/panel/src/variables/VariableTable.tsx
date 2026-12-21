@@ -164,7 +164,7 @@ export function VariableTable({
       {(row) => (
         <Tr
           key={`${row.owner.id}:${row.variable.key}`}
-          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:px-4 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
+          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-4 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
           <Td className={cn("@max-xl:min-w-0", !showSource && "@max-xl:col-span-2")}>
             <div

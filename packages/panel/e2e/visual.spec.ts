@@ -189,15 +189,16 @@ test("keeps local filters steady, clear targets separate, and 930px touch contro
     return;
   }
 
-  // A finger first at 930px: the input, not the width, sizes the row's controls.
+  // A finger first at 930px: the input, not the width, sizes the row's controls. They paint 36px, as in
+  // every group's head, and touch.spec checks their 44px hit areas.
   await page.setViewportSize({ width: 930, height: 840 });
   await page.goto(node.orgPath);
   await waitUntilSettled(page);
   const picker = page.getByRole("group", { name: "Project view" });
   const filter = page.locator("[data-quick-filter]");
   const menu = page.getByRole("button", { name: /Filter by state/u });
-  await expect(filter).toHaveCSS("height", "44px");
-  await expect(menu).toHaveCSS("height", "44px");
+  await expect(filter).toHaveCSS("height", "36px");
+  await expect(menu).toHaveCSS("height", "36px");
   const resting = await boxOf(picker);
   await menu.click();
   await page.getByRole("menuitem", { name: "Running", exact: true }).click();
@@ -529,7 +530,7 @@ test("lays out narrow volume details, aligns policy and copy targets, and expand
   await expect(details).toHaveAttribute("aria-expanded", "true");
   await waitUntilSettled(page);
   const expanded = await boxOf(row);
-  await page.mouse.click(expanded.x + 3, expanded.y + expanded.height - 4);
+  await page.mouse.click(expanded.x + 14, expanded.y + expanded.height - 4);
   await expect(details).toHaveAttribute("aria-expanded", "false");
   await waitUntilSettled(page);
 

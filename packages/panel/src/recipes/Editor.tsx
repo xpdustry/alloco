@@ -7,12 +7,13 @@ import { Component, useRef, useState, type ErrorInfo, type ReactNode } from "rea
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { GroupHead } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { countsOf, diffLines, finalNewlineChange } from "./diff.ts";
@@ -106,33 +107,41 @@ function OpenFile({ onRead }: { readonly onRead: (text: string) => void }) {
 }
 
 /** The raw file, opened on purpose. It replaces the form until it parses again. */
+/** Opens a file as the draft, and asks first when it would replace one. */
+function OpenDraft() {
+  const editor = useEditor();
+  const [replacing, setReplacing] = useState<string | null>(null);
+  return (
+    <>
+      <OpenFile
+        onRead={(text) =>
+          editor.draft.text.trim() === "" ? editor.setText(text) : setReplacing(text)
+        }
+      />
+      {replacing === null ? null : (
+        <ConfirmDialog
+          title="Replace this draft?"
+          pending={false}
+          confirmLabel="Replace draft"
+          cancelLabel="Keep editing"
+          onClose={() => setReplacing(null)}
+          onConfirm={() => {
+            editor.setText(replacing);
+            setReplacing(null);
+          }}
+        >
+          Opening this file replaces the YAML you have here.
+        </ConfirmDialog>
+      )}
+    </>
+  );
+}
+
 function RawYaml({ label }: { readonly label: string }) {
   const editor = useEditor();
   const problem = editor.draft.parseProblem;
-  const [replacing, setReplacing] = useState<string | null>(null);
   return (
     <Card className="phone:grow">
-      <CardHeader
-        title="YAML"
-        description={
-          editor.readOnly
-            ? undefined
-            : "Form edits rewrite the YAML. Only the comment at the top is kept."
-        }
-        actions={
-          editor.readOnly ? undefined : (
-            <>
-              {editor.created ? (
-                <OpenFile
-                  onRead={(text) =>
-                    editor.draft.text.trim() === "" ? editor.setText(text) : setReplacing(text)
-                  }
-                />
-              ) : null}
-            </>
-          )
-        }
-      />
       {editor.draft.yamlOnly === null || problem !== null ? null : (
         <p className="border-b px-4 py-2 text-xs text-muted-foreground">{editor.draft.yamlOnly}</p>
       )}
@@ -157,21 +166,6 @@ function RawYaml({ label }: { readonly label: string }) {
         readOnly={editor.readOnly}
         onChange={editor.setText}
       />
-      {replacing === null ? null : (
-        <ConfirmDialog
-          title="Replace this draft?"
-          pending={false}
-          confirmLabel="Replace draft"
-          cancelLabel="Keep editing"
-          onClose={() => setReplacing(null)}
-          onConfirm={() => {
-            editor.setText(replacing);
-            setReplacing(null);
-          }}
-        >
-          Opening this file replaces the YAML you have here.
-        </ConfirmDialog>
-      )}
     </Card>
   );
 }
@@ -181,7 +175,7 @@ function DocumentProblems() {
   const { documentProblems, draft } = useEditor();
   if (documentProblems.length === 0 || draft.parseProblem !== null) return null;
   return (
-    <Callout tone="danger" raised className="phone:mx-4">
+    <Callout tone="danger" raised>
       <ul className="flex flex-col gap-1">
         {documentProblems.map((problem) => (
           <li key={problem.message}>{problem.message}</li>
@@ -481,13 +475,12 @@ function Actions({
   const [discarding, setDiscarding] = useState(false);
   const toggle =
     editor.mode === "form" ? (
-      <Button size="sm" onClick={editor.openYaml}>
+      <Button onClick={editor.openYaml}>
         <Icon name="code" />
         YAML
       </Button>
     ) : (
       <Button
-        size="sm"
         disabled={!editor.formable}
         title={
           editor.draft.parseProblem !== null
@@ -505,13 +498,12 @@ function Actions({
     <>
       {toggle}
       {editor.dirty && onDiscard !== null ? (
-        <Button size="sm" variant="ghost" onClick={() => setDiscarding(true)}>
+        <Button variant="ghost" onClick={() => setDiscarding(true)}>
           Discard
         </Button>
       ) : null}
       {editor.dirty || editor.created ? (
         <Button
-          size="sm"
           variant="default"
           onClick={() => {
             editor.revealAll();
@@ -540,6 +532,9 @@ function Actions({
   );
 }
 
+const FORM_HEAD = { icon: "book", title: "Recipe" } as const;
+const YAML_HEAD = { icon: "code", title: "YAML" } as const;
+
 export function RecipeEditorView({
   editor,
   label,
@@ -555,12 +550,13 @@ export function RecipeEditorView({
   readonly onDiscard: (() => void) | null;
 }) {
   const [reviewing, setReviewing] = useState(false);
+  const yaml = editor.mode === "yaml";
   return (
     <EditorContext value={editor}>
       <div
         data-dockless={editor.mode === "yaml" || editor.created ? "" : undefined}
         className={cn(
-          "flex min-w-0 flex-col gap-4 phone:grow phone:pt-safe-3 desk:gap-6",
+          "flex min-w-0 flex-col gap-4 phone:grow desk:gap-7",
           editor.created && editor.mode === "form" && "phone:pb-safe-2",
         )}
         onKeyDown={(event) => {
@@ -570,24 +566,36 @@ export function RecipeEditorView({
           if (editor.dirty || editor.created) setReviewing(true);
         }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 phone:px-4">
-          <Status />
-          <div className="flex flex-wrap items-center justify-end gap-2">
-            <Actions onReview={() => setReviewing(true)} onDiscard={onDiscard} />
-          </div>
-        </div>
-        {notices === undefined ? null : (
-          <div className="flex flex-col gap-3 phone:px-4">{notices}</div>
-        )}
+        {notices === undefined ? null : <div className="flex flex-col gap-3">{notices}</div>}
         <DocumentProblems />
-        {editor.mode === "yaml" ? null : <RefusedEdit className="phone:mx-4" />}
-        {editor.mode === "yaml" ? (
-          <RawYaml label={label} />
-        ) : (
-          <FormBoundary onFail={editor.openYaml}>
-            <Outline slugFixed={!editor.created} />
-          </FormBoundary>
-        )}
+        {yaml ? null : <RefusedEdit />}
+        <section
+          aria-label={yaml ? "YAML" : "Recipe"}
+          className="@container/group flex min-w-0 flex-col gap-3 phone:grow"
+        >
+          <GroupHead
+            {...(yaml ? YAML_HEAD : FORM_HEAD)}
+            description={
+              yaml && !editor.readOnly
+                ? "Form edits rewrite the YAML. Only the comment at the top is kept."
+                : undefined
+            }
+            actions={
+              <>
+                <Status />
+                {yaml && editor.created && !editor.readOnly ? <OpenDraft /> : null}
+                <Actions onReview={() => setReviewing(true)} onDiscard={onDiscard} />
+              </>
+            }
+          />
+          {yaml ? (
+            <RawYaml label={label} />
+          ) : (
+            <FormBoundary onFail={editor.openYaml}>
+              <Outline slugFixed={!editor.created} />
+            </FormBoundary>
+          )}
+        </section>
         {reviewing ? <ReviewDialog saving={saving} onClose={() => setReviewing(false)} /> : null}
       </div>
     </EditorContext>

@@ -363,12 +363,12 @@ function ServerPane({
       <div
         className={
           mobile
-            ? "@container flex min-w-0 flex-1 flex-col"
-            : "@container flex min-w-0 flex-col gap-3"
+            ? "@container flex min-w-0 flex-1 flex-col gap-3"
+            : "@container flex min-w-0 flex-col gap-7"
         }
       >
         {mobile ? (
-          <div className="flex min-h-11 items-center justify-between gap-2 border-b px-4">
+          <div className="-my-2 flex min-h-11 items-center justify-between gap-2">
             <Subtitle unit={unit} network={gates.network.allowed} />
             <RangeSelect compact value={range} onChange={setRange} />
           </div>
@@ -394,7 +394,7 @@ function ServerPane({
             ? "contents"
             : tab === "console" || tab === "files"
               ? "flex h-0 min-h-0 grow flex-col"
-              : "@container flex min-w-0 flex-1 flex-col gap-2"
+              : "@container flex min-w-0 flex-1 flex-col gap-7 phone:gap-6"
         }
       >
         {TABS[tab]({ org, unit })}
@@ -481,8 +481,8 @@ function ServerView({
   }));
   return (
     <Page
+      pane={tab === "console" || tab === "files"}
       up={useUp(org, unit, tab, project?.name)}
-      width={tab === "console" || tab === "files" ? "full" : "content"}
       phone={{
         title: <ServerSwitch unit={unit} />,
         artwork: project === undefined ? null : { id: project.id, look: lookOf(project) },

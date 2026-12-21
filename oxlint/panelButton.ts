@@ -38,6 +38,8 @@ const overridesHeight = (value: string) =>
         /(?:^|:)!?(?:(?:min-|max-)?h|size)-/u.test(token),
     );
 
+const padsItself = (value: string) => /(?:^|[\s:])!?p[xytrblse]?-/u.test(value);
+
 export const panelButton = defineRule({
   meta: {
     type: "problem",
@@ -48,7 +50,7 @@ export const panelButton = defineRule({
       JSXOpeningElement(node) {
         if (node.name.type !== "JSXIdentifier") return;
         const name = node.name.name;
-        if (["QuickFilter", "ViewPicker", "HeaderBar"].includes(name)) {
+        if (["QuickFilter", "ViewPicker", "PaneBar"].includes(name)) {
           const classes = attribute(node, "className")?.value;
           if (
             classes &&
@@ -57,6 +59,13 @@ export const panelButton = defineRule({
             context.report({
               node: classes,
               message: `${name} owns its height and nested controls. Pass layout classes only.`,
+            });
+          }
+          if (name === "PaneBar" && classes && contains(classes, padsItself)) {
+            context.report({
+              node: classes,
+              message:
+                "PaneBar keeps its outer controls as far from the sides as from the top, on every pane. Remove the local padding.",
             });
           }
           return;

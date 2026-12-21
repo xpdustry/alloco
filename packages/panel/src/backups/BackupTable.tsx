@@ -116,7 +116,7 @@ function BackupRow({
   return (
     <Tr
       className={cn(
-        "relative @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-3 @max-2xl:py-2 phone:@max-2xl:gap-y-0 phone:@max-2xl:px-4 phone:@max-2xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
+        "relative @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-4 @max-2xl:py-2 phone:@max-2xl:gap-y-0 phone:@max-2xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
         state.tone === "danger" && "phone:bg-destructive/5",
       )}
     >

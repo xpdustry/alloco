@@ -111,7 +111,7 @@ test("keeps one dock from Fleet to a server, and steps aside for the command bar
   const project = main.getByRole("link", { name: /^survival\b/u });
   await expect(project.getByText("CPU", { exact: true })).toBeVisible({ timeout: 12000 });
   const icon = await boxOf(project.locator("> :first-child"));
-  expect(icon.x).toBe(16);
+  expect(icon.x).toBe(32);
 
   const dock = page.getByRole("navigation", { name: "Main", exact: true });
   const places = dock.getByRole("link");
@@ -409,9 +409,7 @@ test(
   },
 );
 
-test("keeps Fleet creation controls aligned and independently tappable @phone", async ({
-  page,
-}) => {
+test("keeps Fleet creation controls aligned @phone", async ({ page }) => {
   await openHome(page);
   const main = page.getByRole("main");
   const project = main.getByRole("button", { name: "New project", exact: true });
@@ -419,9 +417,9 @@ test("keeps Fleet creation controls aligned and independently tappable @phone", 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await atRest(page);
-    await expectCompactTarget(project);
-    await expectCompactTarget(server);
-    expect((await project.boundingBox())?.y).toBe((await server.boundingBox())?.y);
+    // touch.spec checks their 44px hit areas.
+    const [one, other] = [await boxOf(project), await boxOf(server)];
+    expect([one.y, one.height]).toEqual([other.y, other.height]);
   }
 });
 
@@ -485,7 +483,7 @@ test(
       await atRest(page);
       expect(
         await links.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height)),
-      ).toEqual([48, 48, 48]);
+      ).toEqual([52, 52, 52]);
     }
   },
 );

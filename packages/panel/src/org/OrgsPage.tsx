@@ -11,9 +11,9 @@ import { paths } from "../navigation/router.ts";
 import { metaOf } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Meter } from "../ui/Meter.tsx";
@@ -109,19 +109,20 @@ export function OrgsPage({ current }: { readonly current: string | null }) {
   const [fresh, setFresh] = useState<string | null>(null);
   return (
     <Page title="Organisations" up={metaOf({ page: "orgs" }).parent}>
-      <Card className="@container">
-        <CardHeader
-          title="Budgets"
-          count={orgs.data?.organisations.length}
-          actions={
-            create.allowed ? (
-              <Button size="sm" variant="default" onClick={() => setAdding(true)}>
-                <Icon name="plus" />
-                New organisation
-              </Button>
-            ) : undefined
-          }
-        />
+      <Group
+        className="@container"
+        icon="building"
+        title="Budgets"
+        count={orgs.data?.organisations.length}
+        actions={
+          create.allowed ? (
+            <Button variant="default" onClick={() => setAdding(true)}>
+              <Icon name="plus" />
+              New organisation
+            </Button>
+          ) : undefined
+        }
+      >
         <Loaded query={orgs} className="m-4">
           {({ organisations }) =>
             organisations.length === 0 ? (
@@ -142,7 +143,7 @@ export function OrgsPage({ current }: { readonly current: string | null }) {
             )
           }
         </Loaded>
-      </Card>
+      </Group>
       {adding ? (
         <NewOrgDialog onCreated={(made) => setFresh(made.id)} onClose={() => setAdding(false)} />
       ) : null}
