@@ -6,6 +6,7 @@ import { useSetKeyPatch } from "../api/storage.ts";
 import { Button } from "../ui/Button.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input, Select, Textarea } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 
@@ -144,9 +145,7 @@ function PatchForm({
       description="Applied on each start. Secret variables cannot be used here."
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} />
           <Button
             variant="default"
             disabled={!valid}

@@ -6,6 +6,7 @@ import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { FieldError } from "../ui/shadcn/field.tsx";
 import { positionOf } from "../ui/sliderStops.ts";
 import { StopRange } from "../ui/StopRange.tsx";
@@ -114,7 +115,7 @@ const reachOf = (tiers: Tiers) =>
     .map((view) => ({ view, span: kept(tiers, view.tier) * (view.period?.hours ?? 0) }))
     .toSorted((a, b) => b.span - a.span)[0]?.view;
 
-export const summaryOf = (tiers: Tiers) => {
+const summaryOf = (tiers: Tiers) => {
   const pace = paceOf(tiers);
   const reach = reachOf(tiers);
   if (pace?.every === undefined || reach === undefined) return "No scheduled backups";
@@ -129,24 +130,14 @@ const tierLine = (tier: Tier, label: string, keep: number) =>
     ? `Latest ${keep} ${keep === 1 ? "backup" : "backups"}`
     : `${label} for ${coverWords(tier, keep)}`;
 
-export const tierLines = (tiers: Tiers) =>
-  present(tiers).map(({ tier, label }) => tierLine(tier, label, kept(tiers, tier)));
-
-export function Glyph({ tiers }: { readonly tiers: Tiers }) {
-  const shown = present(tiers);
-  return (
-    <span aria-hidden className="flex h-1.5 w-14 shrink-0 gap-px overflow-hidden rounded-full">
-      {shown.map(({ tier, ink }) => (
-        <span
-          key={tier}
-          className={cn("h-full", ink)}
-          style={{ flex: Math.log1p(kept(tiers, tier)) }}
-        />
-      ))}
-      {shown.length === 0 ? <span className="h-full flex-1 bg-muted" /> : null}
-    </span>
+/** Every step of a policy in one sentence: how often, and for how long each is kept. */
+export const scheduleOf = (tiers: Tiers) => {
+  const [first, ...rest] = present(tiers).map(({ tier, label }) =>
+    tierLine(tier, label, kept(tiers, tier)),
   );
-}
+  if (first === undefined) return "No scheduled backups";
+  return [first, ...rest.map((line) => line.toLowerCase())].join(", ");
+};
 
 const withTier = (tiers: Tiers, tier: Tier, keep: number | null): Tiers =>
   Object.fromEntries(
@@ -378,15 +369,7 @@ function Lane({
           onType={onType}
           onSettle={onSettle}
         />
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          className="touch-target text-muted-foreground"
-          aria-label={`Remove ${view.label.toLowerCase()} tier`}
-          onClick={onRemove}
-        >
-          <Icon name="close" />
-        </Button>
+        <RemoveButton label={`Remove ${view.label.toLowerCase()} tier`} onClick={onRemove} />
       </span>
       {invalid ? (
         <FieldError id={note} className="w-full text-right text-xs sm:order-last">

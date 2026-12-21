@@ -27,10 +27,15 @@ function RunLogs({
 }) {
   const [logsOpen, setLogsOpen] = useState(false);
   if (!canReadLogs) return null;
-  if (!run.hasLogs) return <span className="text-muted-foreground">No saved logs</span>;
+  if (!run.hasLogs)
+    return (
+      <span className="justify-self-end text-xs whitespace-nowrap text-muted-foreground">
+        No saved logs
+      </span>
+    );
   return (
     <>
-      <Button size="toolbar" onClick={() => setLogsOpen(true)}>
+      <Button size="toolbar" className="justify-self-end" onClick={() => setLogsOpen(true)}>
         <Icon name="terminal" />
         Logs
       </Button>
@@ -60,16 +65,16 @@ function RunRow({
       </span>
     );
   return (
-    <li className="flex flex-col gap-1.5 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-4">
+    <li className="grid grid-cols-label-value items-center gap-x-4 gap-y-1 px-4 py-3 text-sm sm:grid-cols-run">
       <div className="flex min-w-0 flex-col gap-1">
-        <div className="flex flex-wrap items-center gap-2">
-          <Badge tone={view.tone}>{view.label}</Badge>
-        </div>
+        <Badge tone={view.tone} className="self-start">
+          {view.label}
+        </Badge>
         {view.detail === null ? null : (
           <p className="text-xs text-muted-foreground">{view.detail}</p>
         )}
       </div>
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground sm:justify-end">
+      <div className="col-span-2 row-start-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground sm:col-span-1 sm:col-start-2 sm:row-start-1 sm:justify-end">
         <span>
           Started <Time at={run.startedAt} />
         </span>
@@ -78,13 +83,14 @@ function RunRow({
         ) : (
           <>
             <span>Ran for {duration}</span>
-            <span>
+            {/* On a phone the start and the length say when it ended, on one line. */}
+            <span className="max-sm:hidden">
               Ended <Time at={run.exitedAt} />
             </span>
           </>
         )}
-        <RunLogs unit={unit} run={run} view={view} canReadLogs={canReadLogs} />
       </div>
+      <RunLogs unit={unit} run={run} view={view} canReadLogs={canReadLogs} />
     </li>
   );
 }

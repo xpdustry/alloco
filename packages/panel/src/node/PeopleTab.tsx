@@ -39,6 +39,7 @@ import type { Shown } from "../ui/count.ts";
 import { ListCount } from "../ui/Count.tsx";
 import { SortedTable, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
 import { Frozen } from "../ui/FormSurface.tsx";
@@ -120,9 +121,7 @@ function DialogFooter({
 }) {
   return (
     <>
-      <Button variant="ghost" disabled={pending} onClick={onClose}>
-        Cancel
-      </Button>
+      <DialogCancel disabled={pending} onClick={onClose} />
       <Button variant="default" type="submit" form={formId} loading={pending} disabled={!ready}>
         {label}
       </Button>
@@ -288,9 +287,7 @@ function NodeRoleDialog({ person, me, onClose }: AskProps) {
       dismissible={!pending}
       footer={
         <>
-          <Button variant="ghost" disabled={pending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={pending} onClick={onClose} />
           <Button
             variant="default"
             loading={pending}
@@ -524,13 +521,21 @@ function RowActions({
         variant="ghost"
         size="icon-sm"
         loading
+        className="ends-row"
         aria-label={`Saving changes to ${person.username}`}
       />
     );
   }
   // Nothing in it for whoever may do nothing to anyone here.
   if (entries.every((entry) => entry.disabled === true)) return null;
-  return <Menu label={`Actions for ${person.username}`} align="end" entries={entries} />;
+  return (
+    <Menu
+      label={`Actions for ${person.username}`}
+      align="end"
+      className="ends-row"
+      entries={entries}
+    />
+  );
 }
 
 /**
@@ -712,7 +717,7 @@ function PeopleTable({
       ]}
       rows={people}
       // The fold clips its rows, so a heading sticks to the fold and not under the screen's header.
-      className="phone:[&_td]:px-2 phone:[&_td:first-child]:pl-4 [&_th]:top-0 phone:[&_th]:px-2 phone:[&_th:first-child]:pl-4"
+      className="phone:[&_td]:pl-2 phone:[&_td:first-child]:pl-4 phone:[&_td:not(:last-child)]:pr-2 [&_th]:top-0 phone:[&_th]:pl-2 phone:[&_th:first-child]:pl-4 phone:[&_th:not(:last-child)]:pr-2"
       sortBy={PEOPLE_SORTS}
     >
       {(person) => (

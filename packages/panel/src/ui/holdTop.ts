@@ -1,0 +1,40 @@
+/** Further than a fold carries it in a frame: what came in came in all at once. */
+const LEAP_PX = 48;
+
+/**
+ * Keeps a centred dialog's top edge where it opened: it grows and shrinks at its foot, and rises
+ * only once there is no room left below. One that opens on a spinner is centred again on what loads.
+ */
+export const holdTop = (dialog: HTMLElement | null) => {
+  if (dialog === null) return;
+  let opened = 0;
+  let height = 0;
+  let margin = 0;
+  let loading = true;
+  const place = (smooth: boolean) => {
+    const now = dialog.offsetHeight;
+    const held = loading ? 0 : margin + (now - height) / 2;
+    if (loading) opened = now;
+    loading = dialog.querySelector("[data-slot=waiting]") !== null;
+    const room = Math.max(0, Number.parseFloat(getComputedStyle(dialog).maxHeight) - now);
+    height = now;
+    margin = Math.max(-room, Math.min(now - opened, room)) / 2;
+    dialog.style.marginTop = `${margin}px`;
+    const still = globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (smooth && held - margin > LEAP_PX && !still) {
+      dialog.animate(
+        { marginTop: [`${held}px`, `${margin}px`] },
+        { duration: 300, easing: "ease" },
+      );
+    }
+  };
+  const observer = new ResizeObserver(() => place(true));
+  observer.observe(dialog);
+  // A smaller window leaves less room, even to a dialog that keeps its size.
+  const onResize = () => place(false);
+  globalThis.addEventListener("resize", onResize);
+  return () => {
+    observer.disconnect();
+    globalThis.removeEventListener("resize", onResize);
+  };
+};

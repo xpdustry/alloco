@@ -15,6 +15,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { FileCode } from "./FileCode.tsx";
@@ -233,15 +234,12 @@ export function ManagedInspector({
           {mobile ? null : <span className="@max-xs:hidden">Edit</span>}
         </GatedButton>
         {mobile ? null : (
-          <GatedButton
+          <RemoveButton
             gate={write}
             size="toolbar-icon"
-            variant="ghost"
-            aria-label="Stop managing this file"
+            label="Stop managing this file"
             onClick={() => setAsking("remove")}
-          >
-            <Icon name="trash" />
-          </GatedButton>
+          />
         )}
       </FileHeader>
       <ManagedContent key={file.revision} unit={unit} file={file} volume={volume} view={view} />
@@ -321,15 +319,12 @@ export function KeysAside({
             <Icon name="edit" />
             Edit
           </GatedButton>
-          <GatedButton
+          <RemoveButton
             gate={write}
             size="toolbar-icon"
-            variant="ghost"
-            aria-label="Stop managing these keys"
+            label="Stop managing these keys"
             onClick={() => setAsking("remove")}
-          >
-            <Icon name="trash" />
-          </GatedButton>
+          />
         </div>
       </PaneBar>
       <ScrollArea className="flex-1">

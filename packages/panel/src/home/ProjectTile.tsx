@@ -275,7 +275,7 @@ export function ProjectTile({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="relative z-10 text-muted-foreground"
+              className="relative z-10 ends-row text-muted-foreground"
               aria-label={`Actions for ${project.name}`}
             />
           }
@@ -390,7 +390,7 @@ export function ProjectRow({
             <Button
               variant="ghost"
               size="icon-sm"
-              className="relative z-10 text-muted-foreground"
+              className="relative z-10 ends-row text-muted-foreground"
               aria-label={`Actions for ${project.name}`}
             />
           }

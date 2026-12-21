@@ -4,6 +4,7 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Checkbox, Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import {
   addArg,
   changeArg,
@@ -76,16 +77,7 @@ function ArgLine({
             checked={arg.secret}
             onCheckedChange={(secret) => onChange({ ...arg, secret })}
           />
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`Remove ${label}`}
-            className="text-muted-foreground hover:text-destructive"
-            {...REMOVE_MARK}
-            onClick={onRemove}
-          >
-            <Icon name="trash" />
-          </Button>
+          <RemoveButton label={`Remove ${label}`} {...REMOVE_MARK} onClick={onRemove} />
         </div>
       </div>
       {problem === null ? null : (

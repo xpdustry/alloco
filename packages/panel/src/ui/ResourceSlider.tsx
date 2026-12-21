@@ -275,7 +275,7 @@ function AmountInput({
         className="h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 desk:text-xs"
         onChange={(event) => onChange(event.target.value)}
       />
-      <span className="w-8 shrink-0 text-xs text-muted-foreground sm:w-9 phone:text-sm">
+      <span className="w-8 shrink-0 text-xs text-muted-foreground sm:w-9 phone:w-10.5 phone:text-sm">
         {unit}
       </span>
     </>

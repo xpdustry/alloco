@@ -143,7 +143,7 @@ function BackupRow({
       <Td className="@max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:mr-8 @max-2xl:text-right phone:@max-2xl:mr-9">
         <Badge tone={state.tone}>{state.label}</Badge>
       </Td>
-      <Td className="text-right @max-2xl:absolute @max-2xl:top-1 @max-2xl:right-2">
+      <Td className="text-right @max-2xl:absolute @max-2xl:top-1 @max-2xl:right-4 phone:@max-2xl:top-1.5">
         {actions(backup, expired)}
       </Td>
     </Tr>
@@ -168,7 +168,7 @@ export function BackupTable({
         { label: "Destination", className: "@max-2xl:sr-only @2xl:@max-4xl:px-2" },
         { label: "Size", end: true, className: "w-23 @4xl:w-26" },
         { label: "Status", className: "w-24 @4xl:w-26 @max-2xl:sr-only" },
-        { label: "Actions", hidden: true, className: "w-13 pointer-coarse:w-17 @max-2xl:sr-only" },
+        { label: "Actions", hidden: true, className: "w-14 pointer-coarse:w-17 @max-2xl:sr-only" },
       ]}
       rows={rows}
       sortBy={SORTS}

@@ -1,5 +1,5 @@
 import "./serverTable.css";
-import { ArrowDown, ArrowDownUp, ArrowUp, SquareTerminal } from "lucide-react";
+import { SquareTerminal } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistory } from "../api/events.ts";
@@ -7,6 +7,7 @@ import { useConsoleShortcuts, type ConsoleShortcut } from "../console/useConsole
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
+import { SortButton } from "../ui/DataTable.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { cardOf } from "./card.ts";
 import { RestartBadge } from "./RestartNeeded.tsx";
@@ -134,32 +135,16 @@ function SortHeader({
   readonly children: string;
 }) {
   const active = sort === id;
-  const Arrow = !active ? ArrowDownUp : ascending(id) ? ArrowUp : ArrowDown;
+  const direction = !active ? "none" : ascending(id) ? "ascending" : "descending";
   return (
-    <th
-      scope="col"
-      className={className}
-      aria-sort={active ? (ascending(id) ? "ascending" : "descending") : undefined}
-    >
+    <th scope="col" className={className} aria-sort={direction}>
       {narrowLabel ? <span className="@4xl:hidden">{children}</span> : null}
-      <button
-        type="button"
-        className={cn(
-          "group inline-flex h-9 cursor-pointer items-center gap-1 rounded-md focus-ring transition-colors hover:text-foreground",
-          active && "text-foreground",
-          narrowLabel && "@max-4xl:hidden",
-        )}
-        onClick={() => onSort(active ? null : id)}
-      >
-        {children}
-        <Arrow
-          aria-hidden
-          className={cn(
-            "size-3 shrink-0",
-            active ? "text-brand" : "opacity-60 group-hover:opacity-100",
-          )}
-        />
-      </button>
+      <SortButton
+        label={children}
+        direction={direction}
+        className={narrowLabel ? "@max-4xl:hidden" : undefined}
+        onToggle={() => onSort(active ? null : id)}
+      />
     </th>
   );
 }
@@ -191,16 +176,16 @@ export function ServerTable({
         data-has-console={showConsole ? "" : undefined}
         className="w-full table-fixed text-left text-xs tabular-nums"
       >
-        <thead className="border-b border-border/70 bg-muted/20 text-muted-foreground">
-          <tr className="*:font-medium @4xl:*:px-2.5 @4xl:*:first:pl-4 @4xl:*:last:pr-4">
-            <SortHeader id="name" sort={sort} onSort={onSort} className="@4xl:h-9">
+        <thead className="border-b border-border">
+          <tr className="@4xl:*:px-2.5 @4xl:*:first:pl-4 @4xl:*:last:pr-4">
+            <SortHeader id="name" sort={sort} onSort={onSort} className="column-head">
               Server
             </SortHeader>
             <SortHeader
               id="uptime"
               sort={sort}
               onSort={onSort}
-              className="@4xl:h-9 @4xl:w-40 @6xl:w-42"
+              className="column-head @4xl:w-40 @6xl:w-42"
             >
               Status
             </SortHeader>
@@ -209,17 +194,23 @@ export function ServerTable({
               sort={sort}
               onSort={onSort}
               narrowLabel
-              className="h-9 @max-4xl:sr-only @4xl:w-44 @5xl:w-56 @6xl:w-64"
+              className="column-head @max-4xl:sr-only @4xl:w-44 @5xl:w-56 @6xl:w-64"
             >
               Address
             </SortHeader>
             {METRICS.map(({ id, label, width }) => (
-              <SortHeader key={id} id={id} sort={sort} onSort={onSort} className={cn("h-9", width)}>
+              <SortHeader
+                key={id}
+                id={id}
+                sort={sort}
+                onSort={onSort}
+                className={cn("column-head", width)}
+              >
                 {label}
               </SortHeader>
             ))}
             {showConsole ? (
-              <th scope="col" className="h-9 @4xl:w-12 @4xl:pr-3 @4xl:pl-1.5">
+              <th scope="col" className="column-head @4xl:w-12 @4xl:pr-3 @4xl:pl-1.5">
                 <span className="sr-only">Console</span>
               </th>
             ) : null}

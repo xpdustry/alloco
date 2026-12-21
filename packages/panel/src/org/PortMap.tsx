@@ -129,7 +129,7 @@ function Legend({
   readonly complete: boolean;
 }) {
   return (
-    <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+    <ul className="grid grid-cols-legend items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground sm:flex">
       <li className="flex items-center gap-1.5">
         <Swatch className="bg-addr-port" />
         {own}
@@ -148,7 +148,7 @@ function Legend({
         <Swatch style={HATCH} />
         System ports
       </li>
-      <li className="ml-auto">Log scale by range size</li>
+      <li className="sm:ml-auto">Log scale by range size</li>
     </ul>
   );
 }

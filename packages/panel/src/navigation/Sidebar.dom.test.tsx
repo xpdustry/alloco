@@ -291,7 +291,7 @@ describe("Sidebar", () => {
     const sidebar = await mount(meWith(NODE_ADMIN), ["share.list"], false, [project]);
     await until(() => expect(sidebar.host.querySelector('a[href="/node/system"]')).not.toBeNull());
     const projectLink = () => sidebar.host.querySelector("[data-sidebar-project] a");
-    await until(() => expect(spoken(projectLink())).toBe("mail, no servers"));
+    await until(() => expect(spoken(projectLink())).toBe("mail"));
 
     const frame = sidebar.host.querySelector('[data-slot="sidebar"]');
     expect(frame?.getAttribute("data-collapsible")).toBe("icon");

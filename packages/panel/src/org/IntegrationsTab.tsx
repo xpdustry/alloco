@@ -612,7 +612,7 @@ function IntegrationItem({
   return (
     <li
       className={cn(
-        "flex items-start gap-3 px-4 py-3",
+        "flex items-center gap-3 px-4 py-3",
         (!integration.hasCredential || integration.discord?.stopped === true) && "bg-warning/6",
       )}
     >
@@ -685,9 +685,17 @@ function IntegrationItem({
         <Menu
           label={`Actions for ${integration.name}`}
           align="end"
+          className="ends-row"
           entries={[
-            { key: "edit", label: "Edit", onSelect: onEdit, ...refused },
-            { key: "remove", label: "Remove", onSelect: onRemove, danger: true, ...refused },
+            { key: "edit", label: "Edit", icon: "edit", onSelect: onEdit, ...refused },
+            {
+              key: "remove",
+              label: "Remove",
+              icon: "trash",
+              onSelect: onRemove,
+              danger: true,
+              ...refused,
+            },
           ]}
         />
       </span>

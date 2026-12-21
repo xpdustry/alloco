@@ -9,6 +9,7 @@ import { awaitOperation } from "../api/operations.ts";
 import { usePinned } from "../api/seen.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -188,9 +189,7 @@ export function SaveFooter({
   const busy = pending !== null;
   return (
     <>
-      <Button variant="ghost" disabled={busy} onClick={onClose}>
-        Cancel
-      </Button>
+      <DialogCancel disabled={busy} onClick={onClose} />
       {save.restarts && runsNow(unit) ? (
         <GatedButton
           gate={restartGate}

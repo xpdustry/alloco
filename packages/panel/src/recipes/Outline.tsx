@@ -193,7 +193,7 @@ function Row({
         )}
         onClick={onOpen}
       >
-        <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-baseline sm:gap-4">
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5 sm:flex-row sm:items-center sm:gap-4">
           <span
             className={cn(
               "shrink-0 text-sm sm:w-44 sm:truncate",

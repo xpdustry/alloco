@@ -13,6 +13,7 @@ import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { ServerTree } from "../units/ServerTree.tsx";
 import { pickGroups, toggled } from "../units/startOrder.ts";
@@ -247,16 +248,11 @@ function VariableLine({
             </Button>
           </Tooltip>
         ) : null}
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          className="text-muted-foreground hover:text-destructive"
-          aria-label={`Remove variable ${row.key.trim()}`.trimEnd()}
+        <RemoveButton
+          label={`Remove variable ${row.key.trim()}`.trimEnd()}
           {...REMOVE_MARK}
           onClick={onRemove}
-        >
-          <Icon name="trash" />
-        </Button>
+        />
       </div>
     </li>
   );

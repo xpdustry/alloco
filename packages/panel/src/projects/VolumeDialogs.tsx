@@ -19,6 +19,7 @@ import { ceilingIn, freeIn } from "../org/budget.ts";
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -177,9 +178,7 @@ export function NewVolume({
       description="The disk limit counts towards your organisation's disk budget."
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} />
           <Button
             variant="default"
             type="submit"
@@ -261,9 +260,7 @@ export function ResizeVolume({
       description="Increasing the limit counts towards your organisation's disk budget."
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} />
           <Button
             variant="default"
             type="submit"
@@ -415,9 +412,7 @@ export function MountVolumeDialog({
           />
         ) : (
           <>
-            <Button variant="ghost" onClick={onClose}>
-              Cancel
-            </Button>
+            <DialogCancel onClick={onClose} />
             {onCreateVolume === undefined ? null : (
               <Button variant="default" onClick={onCreateVolume}>
                 <Icon name="plus" />

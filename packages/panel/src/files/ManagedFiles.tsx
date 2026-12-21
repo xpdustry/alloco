@@ -16,6 +16,7 @@ import type { CodeHandle } from "../ui/CodeMirrorEditor.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Checkbox, Field, FormLabel, Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -171,9 +172,7 @@ function FileDialog({
       description="Alloco overwrites the whole file before each start, so changes made on disk are lost. Backups leave it out unless its volume includes managed files."
       footer={
         <>
-          <Button variant="ghost" disabled={pending} onClick={close}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={pending} onClick={close} />
           <Button
             variant="default"
             disabled={!valid || moved?.moved === true}

@@ -604,7 +604,7 @@ export function RecentActivity({
   readonly org: string;
 }) {
   if (entries.length === 0)
-    return <p className="py-2 text-sm text-muted-foreground">No activity yet</p>;
+    return <p className="px-4 py-3 text-sm text-muted-foreground">No activity yet</p>;
   const units = new Map([[unit.id, { name: unit.name, org }]]);
   return (
     <ol className="divide-y divide-border/60">
@@ -614,7 +614,14 @@ export function RecentActivity({
         const actor = actorDisplay(entry);
         const to = followUp(entry, units, unit.id);
         return (
-          <li key={entry.id} className="relative flex items-center gap-2.5 py-2">
+          <li
+            key={entry.id}
+            className={cn(
+              "relative flex items-center gap-2.5 px-4 py-2",
+              // On the row itself: painted by the link on top, it would grey out the words.
+              to !== null && "hover:bg-muted/40",
+            )}
+          >
             <span
               className={cn(
                 "flex size-7 shrink-0 items-center justify-center rounded-md ring-1 ring-inset",
@@ -637,7 +644,7 @@ export function RecentActivity({
               <Link
                 to={to}
                 aria-label={sentenceText(entry, units, unit.id)}
-                className="absolute inset-0 rounded-md focus-ring hover:bg-muted/20"
+                className="absolute inset-0 focus-ring-inset"
               />
             )}
           </li>

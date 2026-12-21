@@ -35,8 +35,6 @@ const mount = async (
   allow: (check: Schemas["Check"]) => boolean = () => true,
 ) => {
   const requested: Array<string> = [];
-  const writeText = vi.fn(async () => {});
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     requested.push(path);
@@ -68,18 +66,7 @@ const mount = async (
       expect(client.isFetching()).toBe(0);
     }),
   );
-  // An address appears a few reads after its details open.
-  const press = async (label: string) => {
-    const button = await act(() =>
-      vi.waitFor(() => {
-        const found = host.querySelector<HTMLButtonElement>(`button[aria-label^="${label}"]`);
-        if (found === null) throw new Error(`No button "${label}"`);
-        return found;
-      }),
-    );
-    await act(async () => button.click());
-  };
-  return { host, requested, writeText, press };
+  return { host };
 };
 
 describe("MobileServerList", () => {
@@ -135,21 +122,9 @@ describe("MobileServerList", () => {
     );
   });
 
-  it("reads and copies an address only once its details are open", async () => {
-    const { host, requested, writeText, press } = await mount([server("survival")]);
-    expect(requested.filter((path) => path !== "/v1/checks")).toEqual([]);
-    const details = host.querySelector('[aria-label="Details for survival"]');
-    expect(details?.getAttribute("aria-expanded")).toBe("false");
-    await press("Details for survival");
-    expect(details?.getAttribute("aria-expanded")).toBe("true");
-    expect(host.textContent).toContain("Up for");
-    await press("Copy survival, private to project");
-    expect(writeText).toHaveBeenCalledWith("survival");
-  });
-
-  it("keeps faults and pending restarts in sight, and the cause in the details", async () => {
+  it("keeps faults and pending restarts in sight, and leaves the rest to the server", async () => {
     const halted = server("backend", { observedState: "halted" });
-    const { host, press } = await mount([
+    const { host } = await mount([
       { ...halted, runtime: { ...halted.runtime, cause: "Exited with code 137" } },
       server("survival", {
         config: {
@@ -167,7 +142,6 @@ describe("MobileServerList", () => {
     expect(fault?.textContent).toContain("Off");
     expect(restart?.textContent).toContain("Restart needed");
     expect(host.textContent).not.toContain("Exited with code 137");
-    await press("Details for backend");
-    expect(fault?.textContent).toContain("Exited with code 137");
+    expect(host.querySelector("button")).toBeNull();
   });
 });

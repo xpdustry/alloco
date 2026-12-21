@@ -13,6 +13,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { Time } from "../ui/Time.tsx";
 import { ShareDialog } from "./ShareDialog.tsx";
 import { serverOf, sharesOf } from "./shares.ts";
@@ -56,11 +57,7 @@ export function RevokeButton({
   readonly onRevoke: () => void;
 }) {
   const gate = useCapability({ action: "share.revoke", targets: { resource: share.id } });
-  return (
-    <GatedButton gate={gate} size="sm" variant="outline" onClick={onRevoke}>
-      Revoke
-    </GatedButton>
-  );
+  return <RemoveButton gate={gate} label="Revoke share" onClick={onRevoke} />;
 }
 
 function ShareRow({ share, onRevoke }: { readonly share: Share; readonly onRevoke: () => void }) {

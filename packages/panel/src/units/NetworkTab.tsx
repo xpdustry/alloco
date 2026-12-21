@@ -20,6 +20,7 @@ import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -96,9 +97,7 @@ function AddPort({
       description="Ports are reachable by other servers in this project. Publish a port or attach a domain to expose it publicly."
       footer={
         <>
-          <Button variant="ghost" onClick={close}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={close} />
           <Button
             variant="default"
             disabled={problem !== null}
@@ -140,7 +139,15 @@ function PortActions({
   readonly onRemove: () => void;
 }) {
   if (removing) {
-    return <Button size="icon-sm" variant="ghost" aria-label="Removing port" loading />;
+    return (
+      <Button
+        size="icon-sm"
+        variant="ghost"
+        className="ends-row"
+        aria-label="Removing port"
+        loading
+      />
+    );
   }
   const locked =
     running && port.hostPort !== null && gate.allowed
@@ -167,6 +174,7 @@ function PortActions({
     <Menu
       label={`Actions for ${port.containerPort}/${port.protocol}`}
       align="end"
+      className="ends-row"
       entries={entries}
     />
   );
@@ -296,10 +304,10 @@ function PortRow({
 }) {
   return (
     <Tr className="copy-room @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 @max-xl:[&>td]:px-4">
-      <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0 pointer-coarse:py-0">
+      <Td className="py-1 @max-xl:flex @max-xl:h-auto @max-xl:min-w-0 @max-xl:items-center @max-xl:py-0 @max-xl:pr-0 pointer-coarse:py-0">
         <AccessCell port={port} domains={domains} access={access} />
       </Td>
-      <Td className="@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:h-auto @max-xl:min-w-0 @max-xl:pr-0">
+      <Td className="@max-xl:col-start-1 @max-xl:row-start-2 @max-xl:flex @max-xl:h-auto @max-xl:min-w-0 @max-xl:items-center @max-xl:pr-0">
         <div className="flex items-center gap-2">
           <ArrowRight
             aria-hidden
@@ -308,10 +316,10 @@ function PortRow({
           <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
         </div>
       </Td>
-      <Td className="@max-xl:col-start-2 @max-xl:row-start-2 @max-xl:h-auto @max-xl:text-right">
+      <Td className="@max-xl:col-start-2 @max-xl:row-start-2 @max-xl:flex @max-xl:h-auto @max-xl:items-center @max-xl:justify-end">
         <Badge tone={port.http ? "web" : "outline"}>{protocolOf(port)}</Badge>
       </Td>
-      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:h-auto desk:@max-xl:-my-1 phone:@max-xl:[&>button]:-mr-1">
+      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:flex @max-xl:h-auto @max-xl:items-center @max-xl:justify-end desk:@max-xl:-my-1">
         <PortActions
           port={port}
           running={isActive(unit.observedState)}

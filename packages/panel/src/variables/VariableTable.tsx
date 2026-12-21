@@ -126,7 +126,14 @@ function RowActions({
           onSelect: () => onAct({ kind: "remove", variable, override }),
         },
       ];
-  return <Menu label={`Actions for ${variable.key}`} align="end" entries={entries} />;
+  return (
+    <Menu
+      label={`Actions for ${variable.key}`}
+      align="end"
+      className="ends-row"
+      entries={entries}
+    />
+  );
 }
 
 const SORTS = {
@@ -196,7 +203,7 @@ export function VariableTable({
             </Td>
           ) : null}
           {writes !== null ? (
-            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2.5 phone:@max-xl:top-1 phone:@max-xl:right-4 desk:@max-xl:pointer-coarse:right-1">
+            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-4 phone:@max-xl:top-2.5">
               <RowActions
                 row={row}
                 inherited={showSource && row.source === "Project"}

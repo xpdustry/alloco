@@ -124,7 +124,7 @@ function ConfirmPowerStep({
       </SheetBody>
       <div className="flex shrink-0 gap-2 border-t px-4 pt-3 phone-sheet-bottom">
         <Button variant="outline" className="h-11 flex-1" onClick={onBack}>
-          Cancel
+          Back
         </Button>
         <Button
           variant="destructive"

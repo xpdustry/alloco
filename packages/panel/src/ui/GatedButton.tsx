@@ -10,14 +10,20 @@ export const denialOf = (gate: { readonly allowed: boolean; readonly reason: str
 export function GatedButton({
   gate,
   disabled,
+  tip,
+  wrapper,
   ...props
 }: ComponentProps<typeof Button> & {
   readonly gate: { readonly allowed: boolean; readonly reason: string | null };
+  /** What the button does, on hover, while nothing denies it. */
+  readonly tip?: string;
+  /** Places the button among its siblings where it has a `tip`. */
+  readonly wrapper?: string | undefined;
 }) {
   const reasonId = useId();
   const reason = denialOf(gate);
   return (
-    <Tooltip content={reason}>
+    <Tooltip content={reason ?? tip} className={wrapper}>
       <Button
         disabled={disabled === true || !gate.allowed}
         focusableWhenDisabled={reason !== null}

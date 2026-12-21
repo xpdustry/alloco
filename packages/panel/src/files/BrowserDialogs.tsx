@@ -16,6 +16,7 @@ import {
 import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { toast } from "../ui/Toaster.tsx";
@@ -78,9 +79,7 @@ function EntryNameDialog({
       dismissible={!pending}
       footer={
         <>
-          <Button variant="ghost" disabled={pending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={pending} onClick={onClose} />
           <Button variant="default" type="submit" form={formId} loading={pending} disabled={!ready}>
             {label}
           </Button>

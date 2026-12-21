@@ -490,6 +490,7 @@
       "excludeFiles": ["packages/panel/src/ui/**"],
       "rules": {
         "alloco/panel-button": "error",
+        "alloco/panel-remove": "error",
         "alloco/panel-surface": "error",
         "alloco/no-native-title-tooltip": "error",
         "alloco/no-raw-resize-observer": "error",

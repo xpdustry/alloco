@@ -4,7 +4,6 @@
  */
 import { Component, useRef, useState, type ErrorInfo, type ReactNode } from "react";
 
-import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Card } from "../ui/Card.tsx";
@@ -13,7 +12,7 @@ import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
-import { GroupHead } from "../ui/Group.tsx";
+import { GroupHead, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { countsOf, diffLines, finalNewlineChange } from "./diff.ts";
@@ -43,15 +42,16 @@ const plural = (count: number, one: string, many = `${one}s`) =>
 function Status() {
   const editor = useEditor();
   const count = editor.shownCount;
-  if (editor.readOnly) return <span className="text-xs text-muted-foreground">Read-only</span>;
+  if (editor.readOnly) return "Read-only";
   return (
-    <span
-      role="status"
-      className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground"
-    >
-      {editor.dirty ? (
-        <Badge tone="warning">{editor.created ? "Not saved yet" : "Unsaved changes"}</Badge>
-      ) : null}
+    <span role="status" className="flex min-w-0 flex-wrap items-center gap-x-2">
+      {editor.dirty || editor.created ? (
+        <span className="text-warning-foreground">
+          {editor.created ? "Not saved yet" : "Unsaved changes"}
+        </span>
+      ) : (
+        "Saved"
+      )}
       {editor.check === "checking" ? <span>Checking…</span> : null}
       {editor.check === "failed" ? (
         <span>Could not check with the node. It checks again when you save.</span>
@@ -93,9 +93,9 @@ function OpenFile({ onRead }: { readonly onRead: (text: string) => void }) {
           if (file) void read(file);
         }}
       />
-      <Button size="sm" onClick={() => input.current?.click()}>
+      <Button onClick={() => input.current?.click()}>
         <Icon name="upload" />
-        Open file
+        <Words rest="file">Open</Words>
       </Button>
       {error === null ? null : (
         <span role="alert" className="text-xs text-destructive-foreground">
@@ -364,7 +364,7 @@ function ReviewBody({ onShow }: { readonly onShow: () => void }) {
             ? "The YAML"
             : `The YAML: ${counts.added} added, ${counts.removed} removed`}
         </Disclosure.Trigger>
-        <Disclosure.Panel className="overflow-hidden">
+        <Disclosure.Panel>
           <div className="pt-2">
             {lines === null ? (
               <YamlDiff base={base} text={draft.text} />
@@ -477,7 +477,7 @@ function Actions({
     editor.mode === "form" ? (
       <Button onClick={editor.openYaml}>
         <Icon name="code" />
-        YAML
+        <span className="@max-sm/group:sr-only">YAML</span>
       </Button>
     ) : (
       <Button
@@ -490,7 +490,7 @@ function Actions({
         onClick={editor.openForm}
       >
         <Icon name="sliders" />
-        Form
+        <span className="@max-sm/group:sr-only">Form</span>
       </Button>
     );
   if (editor.readOnly) return toggle;
@@ -499,7 +499,8 @@ function Actions({
       {toggle}
       {editor.dirty && onDiscard !== null ? (
         <Button variant="ghost" onClick={() => setDiscarding(true)}>
-          Discard
+          <Icon name="undo" />
+          <span className="@max-sm/group:sr-only">Discard</span>
         </Button>
       ) : null}
       {editor.dirty || editor.created ? (
@@ -510,7 +511,7 @@ function Actions({
             onReview();
           }}
         >
-          {editor.created ? "Review and create" : "Review and save"}
+          <Words rest={editor.created ? "and create" : "and save"}>Review</Words>
         </Button>
       ) : null}
       {discarding && onDiscard !== null ? (
@@ -576,13 +577,15 @@ export function RecipeEditorView({
           <GroupHead
             {...(yaml ? YAML_HEAD : FORM_HEAD)}
             description={
-              yaml && !editor.readOnly
-                ? "Form edits rewrite the YAML. Only the comment at the top is kept."
-                : undefined
+              <>
+                <Status />
+                {yaml && !editor.readOnly ? (
+                  <p>Form edits rewrite the YAML. Only the comment at the top is kept.</p>
+                ) : null}
+              </>
             }
             actions={
               <>
-                <Status />
                 {yaml && editor.created && !editor.readOnly ? <OpenDraft /> : null}
                 <Actions onReview={() => setReviewing(true)} onDiscard={onDiscard} />
               </>
@@ -662,7 +665,7 @@ export function DraftNotice({
               />
               {plural(leftOut.length, "item", "items")} left out
             </Disclosure.Trigger>
-            <Disclosure.Panel className="overflow-hidden">
+            <Disclosure.Panel>
               <ul className="list-inside list-disc pt-1 text-xs wrap-anywhere text-muted-foreground">
                 {leftOut.map((item) => (
                   <li key={item}>{item}</li>

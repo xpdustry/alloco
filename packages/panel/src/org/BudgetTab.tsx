@@ -28,7 +28,7 @@ import {
 } from "./BudgetBars.tsx";
 import { BudgetFields } from "./BudgetFields.tsx";
 import { holdersOf, isOver, shortfallOf, suggestedStops } from "./budgetStop.ts";
-import { OverLimitPanel, useStopAndSave } from "./BudgetStops.tsx";
+import { BudgetFit, useStopAndSave, type StopOutcome } from "./BudgetStops.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import { PortRangesCard } from "./PortRanges.tsx";
 import {
@@ -69,7 +69,10 @@ const useStopToFit = (org: string, budget: Schemas["Budget"] | null) => {
     picked,
     stopping,
     shortfall:
-      usage === undefined || budget === null ? null : shortfallOf(usage.held, budget, stopping),
+      usage === undefined || budget === null
+        ? null
+        : // Within the limit nothing is stopped, whatever was picked before.
+          shortfallOf(usage.held, budget, over ? stopping : []),
     toggle: (id: string) =>
       setPicked(picked.includes(id) ? picked.filter((each) => each !== id) : [...picked, id]),
     suggest: () => {
@@ -111,6 +114,8 @@ const useSaveBudget = (
   };
 };
 
+const NOTHING_STOPPED: ReadonlyMap<string, StopOutcome> = new Map();
+
 function BudgetDialog({
   organisation,
   onClose,
@@ -119,7 +124,7 @@ function BudgetDialog({
   readonly onClose: () => void;
 }) {
   const edit = useEdit(organisation, (base) => draftOf(base.budget));
-  const budget = budgetOf(edit.value);
+  const budget = budgetOf(edit.value, edit.base.budget);
   const fit = useStopToFit(organisation.id, budget);
   const saving = useSaveBudget(organisation, fit, onClose);
   return (
@@ -130,7 +135,6 @@ function BudgetDialog({
       pending={saving.pending}
       ready={budget !== null && !edit.moved}
       error={saving.error}
-      side={fit.over ? "wide" : "center"}
       onSubmit={() => {
         if (budget !== null) saving.submit(budget, edit.revision);
       }}
@@ -138,17 +142,16 @@ function BudgetDialog({
     >
       <ChangedSince moved={edit.moved} onRestart={edit.restart} />
       <BudgetFields draft={edit.value} onChange={edit.set} />
-      {fit.shortfall === null || !fit.over ? null : (
-        <OverLimitPanel
-          holders={fit.holders}
-          gates={fit.gates}
-          picked={fit.picked}
-          shortfall={fit.shortfall}
-          outcomes={saving.outcomes ?? new Map()}
-          onPick={fit.toggle}
-          onSuggest={fit.suggest}
-        />
-      )}
+      <BudgetFit
+        over={fit.over}
+        holders={fit.holders}
+        gates={fit.gates}
+        picked={fit.picked}
+        shortfall={fit.shortfall}
+        outcomes={saving.outcomes ?? NOTHING_STOPPED}
+        onPick={fit.toggle}
+        onSuggest={fit.suggest}
+      />
     </FormDialog>
   );
 }

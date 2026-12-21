@@ -12,6 +12,7 @@ import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills, type Choice } from "../ui/Pills.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import {
   allowedWords,
   exposureOf,
@@ -205,18 +206,14 @@ export function PortFields({
           />
         </Labeled>
         {onRemove === undefined ? null : (
-          <Button
-            size="icon-sm"
-            variant="ghost"
-            className="ml-auto text-muted-foreground hover:text-destructive @max-sm/form:col-start-3 @max-sm/form:row-start-1"
-            aria-label={
+          <RemoveButton
+            className="ml-auto @max-sm/form:col-start-3 @max-sm/form:row-start-1"
+            label={
               portOf(value.container) === null ? "Remove port" : `Remove port ${value.container}`
             }
             {...REMOVE_MARK}
             onClick={onRemove}
-          >
-            <Icon name="trash" />
-          </Button>
+          />
         )}
       </div>
       {containerProblem === null ? null : (

@@ -212,6 +212,25 @@ describe("NodeSettingsCard", () => {
     expect(named("Header 2, value").type).toBe("password");
   });
 
+  it("goes on to the value at a separator typed after a name", async () => {
+    node({ settings: SETTINGS });
+    await mount();
+    await until(() => expect(hasButton("Add headers")).toBe(true));
+    await press(button("Add headers"));
+    await typed(named("Header 1, name"), "Authorization");
+    await typed(named("Header 1, name"), "Authorization:");
+    expect(named("Header 1, name").value).toBe("Authorization");
+    expect(document.activeElement).toBe(named("Header 1, value"));
+
+    // Pasted with its separator too: the token pasted next must not land in the name.
+    await press(button("Add header"));
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(paste, { clipboardData: { getData: () => "X-Token: " } });
+    await act(async () => named("Header 2, name").dispatchEvent(paste));
+    expect(named("Header 2, name").value).toBe("X-Token");
+    expect(document.activeElement).toBe(named("Header 2, value"));
+  });
+
   it("offers a small host's gateway no more than it has, keeping a larger limit saved", async () => {
     const small = {
       ...SETTINGS,

@@ -4,6 +4,7 @@ import { Accordion as AccordionPrimitive } from "@base-ui/react/accordion";
 import { ChevronDownIcon } from "lucide-react";
 
 import { cn } from "../cn.ts";
+import { unfoldArrivals } from "../unfold.ts";
 
 function Accordion({ className, ...props }: AccordionPrimitive.Root.Props) {
   return (
@@ -50,7 +51,11 @@ function AccordionTrigger({ className, children, ...props }: AccordionPrimitive.
 function AccordionContent({ className, children, ...props }: AccordionPrimitive.Panel.Props) {
   return (
     <AccordionPrimitive.Panel data-slot="accordion-content" {...props}>
-      <div className={cn(className)}>{children}</div>
+      <div>
+        <div ref={unfoldArrivals} data-slot="fold" className={cn("flow-root", className)}>
+          {children}
+        </div>
+      </div>
     </AccordionPrimitive.Panel>
   );
 }

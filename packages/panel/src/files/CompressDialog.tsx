@@ -4,8 +4,8 @@ import { useId, useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
 import { filesQuery } from "../api/files.ts";
-import { Button } from "../ui/Button.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import {
@@ -62,9 +62,7 @@ export function CompressDialog({
       description="Creates one archive in this folder. The server keeps running, and you can cancel any time."
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} />
           <GatedButton
             gate={{ allowed: running === null, reason: `${waitFor(running)}.` }}
             variant="default"

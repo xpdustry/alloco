@@ -1,0 +1,286 @@
+/**
+ * Folds and dialogs move calmly: what follows goes one way with the animation, from where it stood
+ * and back to it, and a dialog keeps its width and its top edge while its content changes.
+ */
+import { expect, type Locator, type Page } from "@playwright/test";
+
+import type { Schemas } from "../src/api/client.ts";
+import { isCompactViewport, patchJson, test, type WorkerNode } from "./harness.ts";
+import { motionOf, shiftsOf } from "./motion.ts";
+import { waitUntilSettled } from "./visualHelpers.ts";
+
+const TRIGGERS = "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled])";
+
+/** Once a dialog has finished coming in. */
+const shown = async (dialog: Locator) => {
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-slot="waiting"]')).toHaveCount(0);
+  await dialog.evaluate((each) => Promise.all(each.getAnimations().map((a) => a.finished)));
+};
+
+/** Opens and closes `trigger`, and what is folded inside it, and says what moved badly. */
+const checkFold = async (trigger: Locator, where: string, seen: Set<string>) => {
+  const name = await trigger.evaluate(
+    (button) => button.getAttribute("aria-label") ?? button.textContent?.trim().slice(0, 40) ?? "",
+  );
+  const label = `${where}: ${name}`;
+  const wasOpen = (await trigger.getAttribute("aria-expanded")) === "true";
+  if (wasOpen) await trigger.evaluate((button: HTMLElement) => button.click());
+  const opening = await motionOf(trigger);
+  expect
+    .soft(opening.issues, `${label} opening ${opening.path.map(Math.round).join(" ")}`)
+    .toEqual([]);
+  expect.soft(Math.abs(opening.travelled), `${label} unfolds something`).toBeGreaterThan(4);
+  const panel = await trigger.getAttribute("aria-controls");
+  if (panel !== null) await checkFolds(trigger.page().locator(`[id="${panel}"]`), label, seen);
+  const closing = await motionOf(trigger);
+  expect
+    .soft(closing.issues, `${label} closing ${closing.path.map(Math.round).join(" ")}`)
+    .toEqual([]);
+  expect.soft(opening.travelled + closing.travelled, `${label} ends where it began`).toBeCloseTo(0);
+};
+
+/** One fold of each kind under `root`: rows that look alike fold alike. */
+const checkFolds = async (root: Locator, where: string, seen: Set<string>) => {
+  const all = root.locator(TRIGGERS).filter({ visible: true });
+  const kinds = await all.evaluateAll((buttons) => buttons.map((button) => button.className));
+  for (const [index, kind] of kinds.entries()) {
+    if (seen.has(kind)) continue;
+    seen.add(kind);
+    await checkFold(all.nth(index), where, seen);
+  }
+};
+
+const under = (path: string, tabs: ReadonlyArray<string>) => [
+  path,
+  ...tabs.map((tab) => `${path}/${tab}`),
+];
+
+const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>>> = {
+  "the fleet, activity and recipes": (node) => [
+    node.orgPath,
+    `${node.orgPath}/history`,
+    "/recipes",
+    `/recipes/${node.recipe}`,
+  ],
+  "a project": (node) =>
+    under(node.projectPath, ["builds", "volumes", "variables", "network", "history"]),
+  "a server": (node) =>
+    under(node.paperPath, ["network", "backups", "variables", "volumes", "settings", "history"]),
+  "the settings": (node) => [
+    `${node.orgPath}/budget`,
+    `${node.orgPath}/roles`,
+    ...under("/node", ["roles", "system", "logs", "history"]),
+  ],
+};
+
+/** What the seed never shows: a repeated action, a failed check, crashed servers and alerts. */
+const showTrouble = async (page: Page) => {
+  await patchJson<{ entries: Array<Schemas["HistoryEntry"]> }>(page, "**/v1/history?*", (json) => {
+    const last = json.entries[0];
+    if (last === undefined) return;
+    const again = (n: number): Schemas["HistoryEntry"] => ({
+      ...last,
+      id: `${last.id.slice(0, -1)}${n}`,
+      actor: "token:tok_1",
+      actorName: { name: "agent", ownerName: "admin" },
+      verb: "secret.revealed",
+      detail: { key: "TOKEN" },
+      operationId: null,
+    });
+    json.entries.unshift(again(1), again(2), again(3));
+  });
+  await patchJson<Schemas["NodeHealthSnapshot"]>(page, "**/v1/node/health", ({ report }) => {
+    const [first] = report.checks;
+    if (first !== undefined)
+      Object.assign(first, { status: "report", fix: "Free some.\nTry again." });
+  });
+  await patchJson<{ units: Array<Schemas["Unit"]> }>(
+    page,
+    "**/v1/projects/*/units",
+    ({ units }) => {
+      for (const unit of units) unit.observedState = "halted";
+    },
+  );
+  await patchJson<Schemas["AlertList"]>(page, "**/v1/alerts?*", (json) => {
+    json.alerts = ["1", "2"].map((n) => ({
+      id: `alr_01m83gn9e8ef7bz15dxksj99s${n}`,
+      kind: "backup_failed",
+      severity: "warning",
+      scope: "node",
+      subject: "vol_01m83gn9e8ef7bz15dxksj99sa",
+      summary: `Backup ${n} failed.`,
+      detail: {},
+      occurrences: 1,
+      raisedAt: "2026-12-09T12:00:00.000Z",
+      lastRaisedAt: "2026-12-09T12:00:00.000Z",
+      acknowledgedAt: null,
+      acknowledgedBy: null,
+      resolvedAt: null,
+    }));
+  });
+};
+
+/** Two domains on the seeded map server, for `run` alone. */
+const withDomains = async (node: WorkerNode, run: () => Promise<void>) => {
+  const unit = `/v1/units/${node.map}`;
+  const port = await node.call<{ id: string }>("POST", `${unit}/ports`, {
+    containerPort: 8182,
+    protocol: "tcp",
+    http: true,
+  });
+  const names = ["one.example.org", "two.example.org"];
+  try {
+    for (const hostname of names)
+      await node.call("POST", `${unit}/domains`, { portId: port.id, hostname });
+    await run();
+  } finally {
+    const { domains } = await node.call<Schemas["DomainList"]>("GET", `${unit}/domains`);
+    for (const domain of domains.filter((each) => names.includes(each.hostname)))
+      await node.call("DELETE", `${unit}/domains/${domain.id}`);
+    await node.call("DELETE", `${unit}/ports/${port.id}`);
+  }
+};
+
+for (const motion of ["no-preference", "reduce"] as const) {
+  test.describe(motion === "reduce" ? "with reduced motion" : "in motion", () => {
+    test.use({ reducedMotion: motion });
+    test.beforeEach(async ({ page }) => {
+      if (isCompactViewport(page)) await page.setViewportSize({ width: 390, height: 844 });
+    });
+
+    for (const [area, screens] of Object.entries(AREAS)) {
+      test(`folds calmly on ${area}`, { tag: "@mobile" }, async ({ page, node }) => {
+        const seen = new Set<string>();
+        // Late enough to land in a fold that is still opening.
+        await page.route("**/v1/operations/*", async (route) => {
+          await new Promise((resolve) => setTimeout(resolve, 150));
+          await route.continue();
+        });
+        for (const path of screens(node)) {
+          await page.goto(path);
+          await waitUntilSettled(page);
+          await checkFolds(page.getByRole("main"), path, seen);
+          const operations = page.getByRole("button", { name: "Operations", exact: true });
+          if (!(await operations.isVisible())) continue;
+          await operations.click();
+          await waitUntilSettled(page);
+          await checkFolds(page.getByRole("main"), `${path} operations`, seen);
+        }
+      });
+    }
+
+    test("folds calmly when something is wrong", { tag: "@mobile" }, async ({ page, node }) => {
+      const seen = new Set<string>();
+      await showTrouble(page);
+      for (const path of [`${node.orgPath}/history`, "/node", node.orgPath]) {
+        await page.goto(path);
+        await waitUntilSettled(page);
+        await checkFolds(page.getByRole("main"), path, seen);
+      }
+      await page
+        .getByRole("button", { name: /alerts/iu })
+        .first()
+        .click();
+      await shown(page.getByRole("dialog"));
+      await checkFolds(page.getByRole("dialog"), "alerts", seen);
+    });
+
+    test("folds a domain calmly", { tag: "@mobile" }, async ({ page, node }) => {
+      await withDomains(node, async () => {
+        await page.goto(`${node.mapPath}/network`);
+        await waitUntilSettled(page);
+        await checkFolds(page.getByRole("main"), "domains", new Set());
+      });
+    });
+
+    test("keeps the budget dialog under the hand", { tag: "@mobile" }, async ({ page, node }) => {
+      await page.goto(`${node.orgPath}/budget`);
+      await page.getByRole("button", { name: "Edit budget" }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit budget" });
+      const cpu = dialog.getByRole("group", { name: "CPU" });
+      await shown(dialog);
+      if ((await cpu.getByRole("checkbox").getAttribute("aria-checked")) !== "true")
+        await cpu.getByRole("checkbox").click();
+      const steps = [
+        cpu.getByRole("checkbox"),
+        ...["0.25", "32", "0.25"].map((stop) =>
+          cpu.locator("button").filter({ hasText: new RegExp(`^${stop}$`, "u") }),
+        ),
+      ];
+      for (const step of steps) {
+        const { issues, travelled } = await motionOf(step, "dialog");
+        expect.soft([issues, travelled], "crossing the limit").toEqual([[], 0]);
+      }
+      const servers = dialog
+        .getByRole("group", { name: /new budget/u })
+        .getByRole("button")
+        .first();
+      for (const act of ["opening", "closing"])
+        expect.soft((await motionOf(servers, "dialog")).issues, `servers ${act}`).toEqual([]);
+    });
+
+    test("keeps a dialog in a window that shrinks", async ({ page, node }) => {
+      await page.setViewportSize({ width: 1230, height: 1060 });
+      await page.goto(`${node.orgPath}/budget`);
+      await page.getByRole("button", { name: "Edit budget" }).click();
+      const dialog = page.getByRole("dialog", { name: "Edit budget" });
+      await shown(dialog);
+      for (const height of [340, 700, 1060]) {
+        await page.setViewportSize({ width: 1230, height });
+        await waitUntilSettled(page);
+        const box = await dialog.boundingBox();
+        expect.soft(box?.y, `top at ${height}px`).toBeGreaterThanOrEqual(0);
+        expect
+          .soft((box?.y ?? 0) + (box?.height ?? 0), `foot at ${height}px`)
+          .toBeLessThanOrEqual(height);
+      }
+    });
+
+    test("keeps the sidebar's page in step", async ({ page, node }) => {
+      await page.goto(node.orgPath);
+      await waitUntilSettled(page);
+      const toggle = page.getByRole("button", { name: "Toggle Sidebar" }).first();
+      const [closing, opening] = [await motionOf(toggle, "page"), await motionOf(toggle, "page")];
+      expect.soft(closing.issues).toEqual([]);
+      expect.soft(opening.issues).toEqual([]);
+      expect(closing.travelled + opening.travelled).toBeCloseTo(0);
+    });
+  });
+}
+
+const DIALOGS: ReadonlyArray<readonly [name: string, path: (node: WorkerNode) => string]> = [
+  ["New build", (node) => `${node.projectPath}/builds`],
+  ["Add port", (node) => `${node.mapPath}/network`],
+  ["New token", () => "/account"],
+];
+
+for (const [name, path] of DIALOGS) {
+  test(`keeps the ${name} dialog in place while its content changes`, async ({ page, node }) => {
+    await page.goto(path(node));
+    await page.getByRole("button", { name, exact: true }).first().click();
+    const dialog = page.getByRole("dialog");
+    await shown(dialog);
+    await checkFolds(dialog, name, new Set());
+    const controls = dialog
+      .locator(`${TRIGGERS}, button[aria-pressed], [role=checkbox], [role=radio]`)
+      .filter({ visible: true });
+    expect(await controls.count()).toBeGreaterThan(0);
+    const count = Math.min(await controls.count(), 8);
+    for (let index = 0; index < count; index += 1) {
+      const control = controls.nth(index);
+      if ((await control.count()) === 0) break;
+      const said = `${name}: ${(await control.textContent()) ?? ""}`;
+      expect.soft((await motionOf(control, "dialog")).issues, said).toEqual([]);
+    }
+  });
+}
+
+test("ticks a box without moving its list", { tag: "@mobile" }, async ({ page, node }) => {
+  await page.goto(`${node.orgPath}/settings`);
+  await page.getByRole("button", { name: "Chosen recipes" }).click();
+  const recipes = page.getByRole("list", { name: "Recipes" }).getByRole("checkbox");
+  await expect(recipes.first()).toBeVisible();
+  for (const press of ["ticking", "unticking"])
+    expect.soft(await shiftsOf(recipes.first()), press).toEqual([]);
+});

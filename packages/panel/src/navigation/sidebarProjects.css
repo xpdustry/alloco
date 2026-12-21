@@ -20,9 +20,6 @@
     background-color: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
     color: var(--sidebar-accent-foreground);
   }
-  [data-sidebar-project]:is(:hover, :has(:focus-visible)) [data-project-count] {
-    display: none;
-  }
   /* Keep shortcuts focusable for reverse tabbing and dialog focus restoration. */
   [data-sidebar-project] [data-project-shortcuts] {
     display: flex;

@@ -30,7 +30,7 @@ import {
   sameDestination,
 } from "./destinationDraft.ts";
 import { DestinationFields } from "./DestinationFields.tsx";
-import { Glyph, keptTiers, LadderEditor, summaryOf, tierLines, type Tiers } from "./Ladder.tsx";
+import { keptTiers, LadderEditor, scheduleOf, type Tiers } from "./Ladder.tsx";
 import { policyDrafts } from "./policyDraft.ts";
 
 type Policy = Schemas["BackupPolicy"];
@@ -207,15 +207,9 @@ function PolicyDialog({
 function Summary({ policy }: { readonly policy: Policy }) {
   return (
     <div className="min-w-0 flex-1">
-      <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm">
-        <span className="min-w-0 font-medium wrap-anywhere">{policy.name}</span>
-        <span className="text-muted-foreground">{summaryOf(policy.tiers)}</span>
-      </div>
-      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <Glyph tiers={policy.tiers} />
-        {tierLines(policy.tiers).map((line) => (
-          <span key={line}>{line}</span>
-        ))}
+      <div className="text-sm font-medium wrap-anywhere">{policy.name}</div>
+      <div className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-0.5 text-xs text-muted-foreground">
+        <span className="text-pretty">{scheduleOf(policy.tiers)}</span>
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon
             name={policy.destination.kind === "local" ? "server" : "globe"}
@@ -358,10 +352,12 @@ export function BackupPolicies({ org }: { readonly org: string }) {
                   <Menu
                     label={`Actions for ${policy.name}`}
                     align="end"
+                    className="ends-row"
                     entries={[
                       {
                         key: "edit",
                         label: "Edit",
+                        icon: "edit",
                         disabled: !editing.allowed,
                         reason: editing.reason,
                         onSelect: () => setAsking({ kind: "edit", policy: policy.id }),
@@ -369,6 +365,7 @@ export function BackupPolicies({ org }: { readonly org: string }) {
                       {
                         key: "delete",
                         label: "Delete",
+                        icon: "trash",
                         danger: true,
                         disabled: !removing.allowed,
                         reason: removing.reason,

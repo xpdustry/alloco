@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
-import { Card, PaneBar } from "../ui/Card.tsx";
+import { Pane, PaneBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -91,7 +91,7 @@ export function NoVolumes({
   readonly onAsk: (asking: ManagePrompt) => void;
 }) {
   return (
-    <Card>
+    <Pane className="phone:border-b-0!">
       <EmptyState icon="archive" title="No volumes to browse">
         {emptyOf(readable, browsable)}
       </EmptyState>
@@ -117,7 +117,7 @@ export function NoVolumes({
           </GatedButton>
         </div>
       ) : null}
-    </Card>
+    </Pane>
   );
 }
 

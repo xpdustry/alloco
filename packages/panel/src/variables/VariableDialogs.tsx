@@ -15,10 +15,10 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { allOf } from "../org/gates.ts";
 import { recipeHintOf, type RecipeVariable } from "../projects/recipeFacts.ts";
-import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -413,9 +413,7 @@ function VariableDialog({
       description={appliesTo(owner, override)}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel onClick={onClose} />
           <GatedButton
             gate={gate}
             variant="default"

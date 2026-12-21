@@ -22,9 +22,12 @@ const PER_UNIT: Readonly<Record<BudgetKey, number>> = {
   diskMiB: MIB_PER_GIB,
 };
 
+/** Short enough to read in its field: 250000 MiB is 244.14 GiB. `storedIn` keeps what it stands for. */
 const shownIn = (budget: Budget, key: BudgetKey) => {
   const stored = budget[key];
-  return stored === null ? null : shownAmount(stored / PER_UNIT[key]);
+  if (stored === null) return null;
+  const amount = stored / PER_UNIT[key];
+  return String(Number(amount.toFixed(key === "cpuMillis" || amount < 10 ? 3 : 2)));
 };
 
 /** Caps field values so byte counts derived from MiB stay within Number.MAX_SAFE_INTEGER. */
@@ -41,8 +44,9 @@ const storedAmount = (typed: string, key: BudgetKey) => {
   return Number.isSafeInteger(stored) && stored <= MAX_STORED[key] ? stored : null;
 };
 
-const storedIn = (draft: BudgetDraft, key: BudgetKey) => {
+const storedIn = (draft: BudgetDraft, key: BudgetKey, saved: Budget | undefined) => {
   const typed = draft[key];
+  if (saved !== undefined && typed === shownIn(saved, key)) return saved[key];
   return typed === null ? null : (storedAmount(typed, key) ?? undefined);
 };
 
@@ -52,10 +56,11 @@ export const draftOf = (budget: Budget): BudgetDraft => ({
   diskMiB: shownIn(budget, "diskMiB"),
 });
 
-export const budgetOf = (draft: BudgetDraft): Budget | null => {
-  const cpuMillis = storedIn(draft, "cpuMillis");
-  const memoryMiB = storedIn(draft, "memoryMiB");
-  const diskMiB = storedIn(draft, "diskMiB");
+/** An amount left as `saved` shows it stays exactly what was saved. */
+export const budgetOf = (draft: BudgetDraft, saved?: Budget): Budget | null => {
+  const cpuMillis = storedIn(draft, "cpuMillis", saved);
+  const memoryMiB = storedIn(draft, "memoryMiB", saved);
+  const diskMiB = storedIn(draft, "diskMiB", saved);
   return cpuMillis === undefined || memoryMiB === undefined || diskMiB === undefined
     ? null
     : { cpuMillis, memoryMiB, diskMiB };

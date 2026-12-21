@@ -502,11 +502,11 @@ describe("New token", () => {
     const minted = await dialog.create();
     // Never is said out loud: the API takes no expiry left out.
     expect(minted).toHaveProperty("expiresAt", null);
-    await until(() =>
-      expect(document.body.textContent).toContain(
-        `${window.location.origin}/v1/mcp. Run alloco mcp setup --http --url ${window.location.origin}`,
-      ),
-    );
+    await until(() => {
+      const said = [...document.body.querySelectorAll("dd")].map((each) => each.textContent);
+      const { origin } = window.location;
+      expect(said).toEqual([`${origin}/v1/mcp`, `alloco mcp setup --http --url ${origin}`]);
+    });
     await act(async () => dialog.root.unmount());
   });
 
@@ -672,7 +672,7 @@ describe("New token", () => {
   ])("waits for the organisations before it picks where to start, %s", async (_, org) => {
     const orgs = Promise.withResolvers<void>();
     const dialog = await open({ org, node: NODE_VIEWER, orgsHeld: orgs.promise });
-    expect(document.body.textContent).toContain("Loading permissions…");
+    expect(document.body.querySelector("[role=dialog]")).toBeNull();
     await act(async () => orgs.resolve());
     // It opens read-only, on Viewer of the organisation it starts in.
     await until(() => expect(document.body.textContent).toContain("Viewer on xpdustry"));

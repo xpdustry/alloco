@@ -9,6 +9,9 @@ import {
   useState,
   useSyncExternalStore,
   type ClipboardEvent,
+  type MouseEvent,
+  type MouseEventHandler,
+  type PointerEventHandler,
   type ReactNode,
   type Ref,
 } from "react";
@@ -102,7 +105,8 @@ export function CopyTarget({
   readonly copied: boolean;
   readonly framed?: boolean;
   readonly disabled?: boolean;
-  readonly onClick: () => void;
+  readonly onPointerDown?: PointerEventHandler;
+  readonly onClick: MouseEventHandler;
   readonly className?: string | undefined;
   /** What it copies, or nothing beside a field that already shows it. */
   readonly children?: ReactNode;
@@ -132,8 +136,18 @@ export function CopyTarget({
 
 /** The glyph alone, inside a field that already shows the value it copies. */
 export function CopyBeside({ text, what }: { readonly text: string; readonly what: string }) {
-  const { copied, onClick } = useCopy(text, what);
-  return <CopyTarget aria-label={`Copy ${inSentence(what)}`} copied={copied} onClick={onClick} />;
+  const button = useRef<HTMLButtonElement>(null);
+  const { copied, onClick } = useCopy(text, what, () =>
+    button.current?.closest("[data-slot=input-group]")?.querySelector("input")?.select(),
+  );
+  return (
+    <CopyTarget
+      ref={button}
+      aria-label={`Copy ${inSentence(what)}`}
+      copied={copied}
+      onClick={onClick}
+    />
+  );
 }
 
 /** Keep each flag together if it fits. A flag longer than the cell can still break inside it. */
@@ -176,6 +190,45 @@ interface CopyValueProps {
 
 export function CopyValue({ long = "cut", ...props }: CopyValueProps) {
   return long === "unfold" ? <Unfolding {...props} /> : <Value {...props} long={long} />;
+}
+
+interface Point {
+  readonly x: number;
+  readonly y: number;
+}
+
+/** Whether a press was a drag over the text: someone who picks a part of it wants that part. */
+const picksPart = (press: MouseEvent, from: Point, value: HTMLElement | null) => {
+  const selection = window.getSelection();
+  return (
+    press.detail > 0 &&
+    Math.hypot(press.clientX - from.x, press.clientY - from.y) > 3 &&
+    value !== null &&
+    selection?.isCollapsed === false &&
+    selection.containsNode(value, true)
+  );
+};
+
+const selectWhole = (value: HTMLElement) => {
+  value.style.setProperty("-webkit-user-select", "text");
+  window.getSelection()?.selectAllChildren(value);
+};
+
+function ValueTip({
+  text,
+  note,
+}: {
+  readonly text: string | null;
+  readonly note?: string | undefined;
+}) {
+  return (
+    <TooltipContent className="flex-col items-start gap-0.5">
+      {text === null ? null : (
+        <span className="line-clamp-6 font-mono whitespace-pre-wrap">{text}</span>
+      )}
+      {note === undefined ? null : <span className="text-muted-foreground">{note}</span>}
+    </TooltipContent>
+  );
 }
 
 interface Fold {
@@ -222,7 +275,7 @@ function ValueText({
           id={id}
           data-slot="copy-text"
           onCopy={onCopy}
-          className="min-h-4 overflow-hidden wrap-anywhere whitespace-pre-wrap select-text"
+          className="overflow-hidden wrap-anywhere whitespace-pre-wrap select-text"
         >
           {whole}
         </span>
@@ -259,14 +312,14 @@ function Value({
   className,
 }: CopyValueProps & { readonly fold?: Fold }) {
   const value = useRef<HTMLSpanElement>(null);
+  const pressedAt = useRef<Point>({ x: 0, y: 0 });
   const [cut, setCut] = useState(false);
   // A press copies, so it selects nothing unless that fails and leaves copying to the person.
   const { copied, onClick } = useCopy(text, what, () => {
     // The value may have changed or been hidden during the clipboard request.
     if (value.current === null || (shown === text && value.current.textContent !== text)) return;
     fold?.onOpen();
-    value.current.style.setProperty("-webkit-user-select", "text");
-    window.getSelection()?.selectAllChildren(value.current);
+    selectWhole(value.current);
   });
   const valueId = useId();
   const wraps = long === "wrap" || long === "frame";
@@ -290,7 +343,12 @@ function Value({
             aria-description={note}
             copied={copied}
             framed={long === "frame"}
-            onClick={onClick}
+            onPointerDown={(press) => {
+              pressedAt.current = { x: press.clientX, y: press.clientY };
+            }}
+            onClick={(press) => {
+              if (!picksPart(press, pressedAt.current, value.current)) onClick();
+            }}
             className={className}
           />
         }
@@ -298,12 +356,7 @@ function Value({
         {icon}
         <ValueText ref={value} id={valueId} text={text} shown={shown} wraps={wraps} fold={fold} />
       </TooltipTrigger>
-      {tip ? (
-        <TooltipContent className="flex-col items-start gap-0.5">
-          {full ? <span className="line-clamp-6 font-mono whitespace-pre-wrap">{text}</span> : null}
-          {note === undefined ? null : <span className="text-muted-foreground">{note}</span>}
-        </TooltipContent>
-      ) : null}
+      {tip ? <ValueTip text={full ? text : null} note={note} /> : null}
     </Tooltip>
   );
 }

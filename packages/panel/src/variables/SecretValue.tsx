@@ -89,7 +89,7 @@ export function SecretValue({
     { strict: true },
   );
   return (
-    <span className="flex min-w-0 items-center gap-1 pointer-coarse:gap-3">
+    <span className="flex min-w-0 items-center gap-2.5 pointer-coarse:gap-3">
       {allowed.allowed ? (
         <RevealableSecret
           key={`${owner.kind}:${owner.id}:${variable.key}`}

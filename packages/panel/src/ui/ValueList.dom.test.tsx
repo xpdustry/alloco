@@ -64,6 +64,17 @@ describe("ValueList", () => {
     expect(await paste((await mount([])).inputs()[0], "8.8.8.8")).toBe(false);
   });
 
+  it("makes a row of each line dropped, which the input alone would run together", async () => {
+    const list = await mount(["1.1.1.1", ""]);
+    const input = list.inputs()[1];
+    if (input === undefined) throw new Error("no second row");
+    const coming = new Event("beforeinput", { bubbles: true, cancelable: true });
+    Object.assign(coming, { inputType: "insertFromDrop", data: "8.8.8.8\n8.8.4.4" });
+    await act(async () => input.dispatchEvent(coming));
+    await typed(input, "8.8.8.88.8.4.4");
+    expect(list.rows()).toEqual(["1.1.1.1", "8.8.8.8", "8.8.4.4"]);
+  });
+
   it("adds an empty row once and focuses it", async () => {
     const list = await mount(["1.1.1.1"]);
     await press(list.add());

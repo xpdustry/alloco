@@ -11,6 +11,7 @@ import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
 import { DISK_STOPS, parseAmount, stopsAround } from "../ui/sliderStops.ts";
 import {
@@ -185,18 +186,13 @@ function MountRow({
           ]}
           onChange={(mode) => onChange({ ...mount, mode })}
         />
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          className="text-muted-foreground hover:text-destructive"
-          aria-label={
+        <RemoveButton
+          label={
             mount.target.trim() === "" ? "Remove mount" : `Remove mount at ${mount.target.trim()}`
           }
           {...REMOVE_MARK}
           onClick={onRemove}
-        >
-          <Icon name="trash" />
-        </Button>
+        />
       </div>
       {mount.mode === "create" ? (
         <NewVolumeFields

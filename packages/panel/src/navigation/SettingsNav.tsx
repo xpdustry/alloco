@@ -18,16 +18,11 @@ import {
 } from "lucide-react";
 import { useEffect, useEffectEvent, useState, type ReactNode } from "react";
 
-import { rolesQuery } from "../api/auth.ts";
 import { useCapabilities } from "../api/capabilities.ts";
 import { orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { nodeIdentityQuery } from "../api/node.ts";
-import { membershipsQuery } from "../api/orgAdmin.ts";
-import { peopleQuery } from "../api/people.ts";
-import { orgSharesQuery } from "../api/shares.ts";
 import { ORG_TAB_LABELS, orgTabChecks } from "../org/tabs.ts";
-import { activeShares } from "../shares/shares.ts";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
@@ -274,35 +269,14 @@ export function ScopeLabel({
   );
 }
 
-/** What stands beside some rows: how many there are, once it is known. */
-const useAsides = (
-  groups: ReadonlyArray<SettingsScope> | null,
-  org: string,
-  open: boolean,
-): Partial<Record<ItemId, number>> => {
-  const has = (id: ItemId) =>
-    open && (groups ?? []).some((group) => group.items.some((item) => item.id === id));
-  const members = useQuery({ ...membershipsQuery(`org:${org}`), enabled: has("org.members") }).data;
-  const roles = useQuery({ ...rolesQuery(org), enabled: has("org.roles") }).data;
-  const shares = useQuery({ ...orgSharesQuery(org), enabled: has("org.shared") }).data;
-  const people = useQuery({ ...peopleQuery, enabled: has("node.people") }).data;
-  const counts: Partial<Record<ItemId, number>> = {};
-  if (members) counts["org.members"] = new Set(members.memberships.map((m) => m.person.id)).size;
-  if (roles) counts["org.roles"] = roles.roles.length;
-  if (shares) counts["org.shared"] = activeShares(shares.incoming).length;
-  if (people) counts["node.people"] = people.people.length;
-  return counts;
-};
-
 /**
- * What the sidebar and the hub list: the groups, once every permission is known, how many some rows
- * hold, and whose each group is. Counts and the node's name are read only while `open`.
+ * What the sidebar and the hub list: the groups, once every permission is known, and whose each one
+ * is. The node's name is read only while `open`.
  */
 export const useSettingsNav = (me: Schemas["Me"], org: string | null, open: boolean) => {
   const { groups: known, checking } = useOpenSettings(me, org);
   // Nothing until all of it is known, so no row shows and then moves.
   const groups = checking ? null : known;
-  const counts = useAsides(groups, org ?? "", open);
   const orgs = useQuery(orgsQuery).data?.organisations;
   const node = useQuery({ ...nodeIdentityQuery, enabled: open }).data?.node.name;
   const names: Readonly<Record<Scope, string | undefined>> = {
@@ -310,7 +284,7 @@ export const useSettingsNav = (me: Schemas["Me"], org: string | null, open: bool
     node,
     you: me.person.username,
   };
-  return { groups, counts, names };
+  return { groups, names };
 };
 
 /** A short screen can open Settings with its page's row below the fold. */
@@ -356,7 +330,7 @@ export function SettingsNav({
   /** Whether the node has a checked release to install. */
   readonly update: boolean;
 }) {
-  const { groups, counts, names } = useSettingsNav(me, org, open);
+  const { groups, names } = useSettingsNav(me, org, open);
   const list = useScrollEdges("y");
   // The row stays lit while Settings slides away.
   const [current, setCurrent] = useState(() => (inSettings(route) ? itemOf(me, route) : null));
@@ -399,10 +373,6 @@ export function SettingsNav({
                   <Item key={item.id} item={item} active={item.id === current}>
                     {item.id === "node.system" && update ? (
                       <span className="text-xs font-medium text-info-foreground">update</span>
-                    ) : (counts[item.id] ?? 0) > 0 ? (
-                      <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                        {counts[item.id]}
-                      </span>
                     ) : null}
                   </Item>
                 ))}

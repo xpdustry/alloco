@@ -1,5 +1,5 @@
 import { Permissions, Places } from "@alloco/contract/pure";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import { useMintToken, useUpdateToken } from "../api/auth.ts";
 import { type Capability, useCapabilities, useCapability } from "../api/capabilities.ts";
@@ -12,11 +12,13 @@ import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -226,16 +228,13 @@ function ScopeRow({
           </span>
         </button>
       </Tooltip>
-      <Button
-        variant="ghost"
+      <RemoveButton
         size="icon-xs"
-        aria-label={`Remove ${label}`}
+        className="absolute top-1.5 right-1.5"
+        label={`Remove ${label}`}
         disabled={pending}
-        className="absolute top-1.5 right-1.5 text-muted-foreground"
         onClick={onRemove}
-      >
-        <Icon name="close" />
-      </Button>
+      />
     </div>
   );
 }
@@ -569,14 +568,15 @@ const TONES: Readonly<Record<Status["tone"], string>> = {
 
 function TokenFooter({
   save,
-  cancel,
+  refusal,
   pending,
   status,
   onClose,
   onSave,
 }: {
   readonly save: string;
-  readonly cancel: string;
+  /** An agent that asked is told no: that is an answer, not a way out. */
+  readonly refusal: string | null;
   readonly pending: boolean;
   readonly status: Status;
   readonly onClose: () => void;
@@ -594,9 +594,13 @@ function TokenFooter({
         </span>
       </div>
       <div className="ml-auto flex items-center gap-2 max-sm:w-full max-sm:[&_button]:flex-1">
-        <Button variant="ghost" disabled={pending} onClick={onClose}>
-          {cancel}
-        </Button>
+        {refusal === null ? (
+          <DialogCancel disabled={pending} onClick={onClose} />
+        ) : (
+          <Button variant="ghost" disabled={pending} onClick={onClose}>
+            {refusal}
+          </Button>
+        )}
         <Button variant="default" loading={pending} disabled={!status.ready} onClick={onSave}>
           {save}
         </Button>
@@ -620,10 +624,10 @@ interface Asked {
 }
 
 const wordsOf = (token: Token | null, asked: Asked | undefined) => {
-  if (asked !== undefined) return { title: asked.title, save: "Approve", cancel: "Deny" };
+  if (asked !== undefined) return { title: asked.title, save: "Approve", refusal: "Deny" };
   return token === null
-    ? { title: "New token", save: "Create token", cancel: "Cancel" }
-    : { title: `Edit ${token.name}`, save: "Save changes", cancel: "Cancel" };
+    ? { title: "New token", save: "Create token", refusal: null }
+    : { title: `Edit ${token.name}`, save: "Save changes", refusal: null };
 };
 
 /**
@@ -969,7 +973,7 @@ export function TokenForm({
       footer={
         <TokenFooter
           save={words.save}
-          cancel={words.cancel}
+          refusal={words.refusal}
           pending={pending}
           status={status}
           onClose={asked?.onDeny ?? onClose}
@@ -1036,16 +1040,29 @@ function MintedDialog({
       <div className="flex flex-col gap-2">
         <p className="text-sm">Copy it now. It is shown only once.</p>
         <CopyValue text={secret} what="Token" long="frame" />
-        <p className="text-xs text-pretty text-muted-foreground">
-          For MCP over HTTP, use this token at <code>{window.location.origin}/v1/mcp</code>. Run{" "}
-          <code>alloco mcp setup --http --url {window.location.origin}</code> for client settings.
-        </p>
+        <dl className="flex flex-col gap-1 pt-1 text-xs text-muted-foreground">
+          <dt>For MCP over HTTP, use this token at</dt>
+          <dd>
+            <CopyValue text={`${window.location.origin}/v1/mcp`} what="MCP address" long="wrap" />
+          </dd>
+          <dt className="pt-1">For client settings, run</dt>
+          <dd>
+            <CopyValue
+              text={`alloco mcp setup --http --url ${window.location.origin}`}
+              what="Setup command"
+              long="wrap"
+            />
+          </dd>
+        </dl>
       </div>
     </Dialog>
   );
 }
 
-/** What a form shows while the permissions it opens with are still loading. */
+/** Longer than the permissions usually take: a form then opens once, not after another dialog. */
+const SLOW_MS = 400;
+
+/** What a form shows while the permissions it opens with take their time. */
 export function LoadingForm({
   title,
   onClose,
@@ -1053,9 +1070,18 @@ export function LoadingForm({
   readonly title: string;
   readonly onClose: () => void;
 }) {
+  const [slow, setSlow] = useState(false);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- a timer held while this waits: it goes when the form opens.
+  useEffect(() => {
+    const timer = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  if (!slow) return null;
   return (
     <Dialog open side="wide" onClose={onClose} title={title}>
-      <p className="text-sm text-muted-foreground">Loading permissions…</p>
+      <p data-slot="waiting" className="text-sm text-muted-foreground">
+        Loading permissions…
+      </p>
     </Dialog>
   );
 }

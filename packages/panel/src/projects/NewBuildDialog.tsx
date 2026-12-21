@@ -9,6 +9,7 @@ import { integrationsQuery } from "../api/orgAdmin.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -302,9 +303,7 @@ export function NewBuildDialog({
       dismissible={!create.isPending}
       footer={
         <>
-          <Button variant="ghost" disabled={create.isPending} onClick={onClose}>
-            Cancel
-          </Button>
+          <DialogCancel disabled={create.isPending} onClick={onClose} />
           <Button
             variant="default"
             type="submit"

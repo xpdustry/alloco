@@ -62,14 +62,22 @@ describe("budget drafts", () => {
 
   it("shows a 100-millicore budget as 0.1 cores and stores it back unchanged", () => {
     const budget = { cpuMillis: 100, memoryMiB: 0, diskMiB: 1 };
-    expect(draftOf(budget)).toEqual({ cpuMillis: "0.1", memoryMiB: "0", diskMiB: "0.000977" });
-    expect(budgetOf(draftOf(budget))).toEqual(budget);
+    expect(draftOf(budget)).toEqual({ cpuMillis: "0.1", memoryMiB: "0", diskMiB: "0.001" });
+    expect(budgetOf(draftOf(budget), budget)).toEqual(budget);
+  });
+
+  it("shows an odd amount short, and keeps it until another is typed", () => {
+    const budget = { cpuMillis: 1125, memoryMiB: 1500, diskMiB: 250_000 };
+    const draft = draftOf(budget);
+    expect(draft).toEqual({ cpuMillis: "1.125", memoryMiB: "1.465", diskMiB: "244.14" });
+    expect(budgetOf({ ...draft, cpuMillis: "2" }, budget)).toEqual({ ...budget, cpuMillis: 2000 });
+    expect(budgetOf({ ...draft, diskMiB: "244.1" }, budget)?.diskMiB).toBe(249_958);
   });
 
   it("round-trips every MiB and millicore amount exactly", () => {
     for (let amount = 0; amount <= 20_000; amount += 1) {
       const budget = { cpuMillis: amount, memoryMiB: amount, diskMiB: amount * 97 };
-      expect(budgetOf(draftOf(budget))).toEqual(budget);
+      expect(budgetOf(draftOf(budget), budget)).toEqual(budget);
     }
   });
 

@@ -35,7 +35,11 @@ test("keeps the Agent tokens title whole and starts a new token at its capped na
   await name.fill("x".repeat(80));
   await expect(name).toHaveValue("x".repeat(64));
   await expect(dialog.getByRole("button", { name: "Create token" })).toBeEnabled();
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  // A phone's sheet closes with the × in its header.
+  await dialog
+    .getByRole("button", { name: /^(?:Cancel|Close)$/u })
+    .last()
+    .click();
   await expect(dialog).toBeHidden();
 
   const tokens = card(page, "Agent tokens");

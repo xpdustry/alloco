@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { checkLabelOf, type RecipeVariable } from "../projects/recipeFacts.ts";
 import { Checkbox, Input, Select } from "../ui/Field.tsx";
+import { exactLabel } from "../ui/options.ts";
 
 /** Unticking stores `false`, or clears a variable without a default so a required one reads as unset. */
 const untickedOf = (variable: RecipeVariable) => (variable.defaultValue === null ? "" : "false");
@@ -78,7 +79,10 @@ export function RecipeValueInput({
           {...described}
           disabled={disabled}
           className="w-full min-w-0 font-mono"
-          options={(variable.options ?? []).map((option) => ({ value: option, label: option }))}
+          options={(variable.options ?? []).map((option) => ({
+            value: option,
+            label: exactLabel(option),
+          }))}
           value={value === "" ? (variable.defaultValue ?? "") : value}
           placeholder="Choose an option"
           onValueChange={onChange}

@@ -203,7 +203,14 @@ test("aligns server metrics as the table collapses and switches views without lo
     const values = paperRow.getByText(/^\d+%$/u).or(traffic);
     const leftEdges = (elements: Element[]) =>
       elements.map((el) => Math.round(el.getBoundingClientRect().left));
-    const expected = await labels.evaluateAll(leftEdges);
+    // A heading starts with its words: its hover paint reaches past them.
+    const expected = await labels.evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const words = document.createRange();
+        words.selectNodeContents(button);
+        return Math.round(words.getBoundingClientRect().left);
+      }),
+    );
     expect(expected).toHaveLength(3);
     expect(await values.evaluateAll(leftEdges), `Metric columns at ${width}px`).toEqual(expected);
   }
@@ -1339,7 +1346,7 @@ test("keeps a variable draft when a phone rotates @phone", async ({ page, node }
     await page.setViewportSize(portrait);
     await expect(value).toHaveValue("keep me");
     await value.clear();
-    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.getByRole("button", { name: "Close", exact: true }).click();
   }
 });
 
