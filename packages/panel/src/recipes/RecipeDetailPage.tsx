@@ -29,7 +29,7 @@ import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Field, Input, Textarea } from "../ui/Field.tsx";
+import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -41,6 +41,8 @@ import { Pills } from "../ui/Pills.tsx";
 import { FactLine, PendingFor, PendingHeader, ROUND } from "../ui/ScreenHeader.tsx";
 import { SectionNav } from "../ui/SectionNav.tsx";
 import { Time } from "../ui/Time.tsx";
+import { PairList } from "../ui/ValueList.tsx";
+import { firstOf } from "../ui/valueRows.ts";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
 import { DeployButton, DeployNotice, useDeploy } from "./Deploy.tsx";
 import { countsOf, diffLines, finalNewlineChange } from "./diff.ts";
@@ -51,13 +53,14 @@ import {
   editYaml,
   isBehind,
   MAX_NAME,
-  parseShareGroups,
   RECIPE_WRITE,
   revertOf,
   savedEdit,
-  shareGroupsText,
+  shareGroupRows,
+  shareGroupsIn,
   shortHash,
   slugProblemOf,
+  splitShareGroups,
   yamlUpdateOf,
   type CompareTo,
   type YamlEdit,
@@ -577,8 +580,8 @@ function DetailsDialog({
   const pinned = usePinned(recipe);
   const { base } = pinned;
   const [name, setName] = useState(recipe.name);
-  const [groups, setGroups] = useState(shareGroupsText(recipe.shareGroups));
-  const parsed = parseShareGroups(groups);
+  const [groups, setGroups] = useState(shareGroupRows(recipe.shareGroups));
+  const { groups: typed, problems } = shareGroupsIn(groups);
   const trimmed = name.trim();
   return (
     <FormDialog
@@ -586,18 +589,17 @@ function DetailsDialog({
       description="Changing the name or share groups does not modify the YAML or create a new revision."
       submitLabel="Save details"
       pending={update.isPending}
-      ready={trimmed !== "" && trimmed.length <= MAX_NAME && "groups" in parsed}
+      ready={trimmed !== "" && trimmed.length <= MAX_NAME && firstOf(problems) === null}
       error={update.error}
-      onSubmit={() => {
-        if (!("groups" in parsed)) return;
+      onSubmit={() =>
         update.mutate(
           {
             recipe: base.id,
-            update: { name: trimmed, shareGroups: [...parsed.groups], revision: pinned.revision },
+            update: { name: trimmed, shareGroups: typed, revision: pinned.revision },
           },
           { onSuccess: onClose },
-        );
-      }}
+        )
+      }
       onClose={onClose}
     >
       <Field label="Name" error={trimmed === "" ? "Enter a name for this recipe." : null}>
@@ -613,23 +615,22 @@ function DetailsDialog({
           />
         )}
       </Field>
-      <Field
-        label="Share groups"
-        hint="One name:gid entry per line."
-        error={"problem" in parsed ? parsed.problem : null}
-      >
+      <Field label="Share groups" hint="A name and the group ID (GID) it stands for.">
         {(id, hint) => (
-          <Textarea
+          <PairList
             id={id}
-            rows={4}
-            spellCheck={false}
             aria-describedby={hint}
-            aria-invalid={"problem" in parsed || undefined}
-            placeholder="games:1000"
-            className="font-mono"
-            value={groups}
-            onChange={(event) => setGroups(event.target.value)}
-          />
+            label="Share groups"
+            noun="group"
+            name={{ label: "Name", placeholder: "games" }}
+            value={{ label: "GID", placeholder: "1000" }}
+            split={splitShareGroups}
+            pairs={groups}
+            problems={problems}
+            onChange={setGroups}
+          >
+            {(input) => <Input {...input} inputMode="numeric" />}
+          </PairList>
         )}
       </Field>
     </FormDialog>

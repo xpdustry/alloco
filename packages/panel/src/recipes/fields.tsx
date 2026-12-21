@@ -4,6 +4,7 @@
  */
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { same } from "../api/seen.ts";
 import { PortExposure } from "../projects/PortExposure.tsx";
 import { fieldsOf, recipeExposure } from "../projects/recipeFacts.ts";
 import { Button } from "../ui/Button.tsx";
@@ -13,6 +14,7 @@ import { CodeArea } from "../ui/CodeArea.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
 import { Checkbox, Field, FormLabel, Input, Select, Textarea } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { ValueList } from "../ui/ValueList.tsx";
 import {
   argsOf,
   fitsAt,
@@ -777,7 +779,7 @@ const NO_DEFAULT = "unset";
 const OPTION_LINES =
   "An option here spans lines or is not text, so a list cannot show it as it is. Change the options and the default in the YAML.";
 
-/** Every option is one line of text: one per line, and a list to choose from, show it as it is. */
+/** Every option is one line of text: a row each, and a list to choose from, show it as it is. */
 const optionsFit = (variable: Json | undefined) =>
   listAt(variable, ["options"]).every((each) => typeof each === "string" && fitsControl(each));
 
@@ -843,6 +845,38 @@ function DefaultField({ name }: { readonly name: string }) {
   );
 }
 
+/** The options as rows, exactly as written: a space is one. An empty row lives only here. */
+function OptionRows({
+  id,
+  describedBy,
+  path,
+  saved,
+}: {
+  readonly id: string;
+  readonly describedBy: string | undefined;
+  readonly path: Path;
+  readonly saved: ReadonlyArray<string>;
+}) {
+  const editor = useEditor();
+  const [typed, setTyped] = useState(saved);
+  const kept = (rows: ReadonlyArray<string>) => rows.filter((row) => row !== "");
+  if (editor.readOnly) return <p className="font-mono text-sm">{saved.join(", ") || "None"}</p>;
+  return (
+    <ValueList
+      id={id}
+      aria-describedby={describedBy}
+      label="Options"
+      noun="option"
+      exact
+      values={same(kept(typed), saved) ? typed : saved}
+      onChange={(rows) => {
+        setTyped(rows);
+        if (!same(kept(rows), saved)) editor.change(path, listEdit(path, saved, kept(rows)));
+      }}
+    />
+  );
+}
+
 export function VariableFields({
   name,
   onRenamed,
@@ -861,7 +895,7 @@ export function VariableFields({
   const generated = isGenerated(variable);
   const options = listAt(variable, ["options"]).map(String);
   const optionsError = editor.problemAt(at("options"));
-  // One per line gives back only options of one line, as text.
+  // A row holds an option of one line, as text.
   const optionLines = editor.readOnly || optionsFit(variable);
   return (
     <Fields>
@@ -889,32 +923,12 @@ export function VariableFields({
       />
       {type === "choice" ? (
         <Slot path={at("options")}>
-          <Field
-            label="Options"
-            hint={optionLines ? "One per line." : undefined}
-            error={optionsError}
-          >
+          <Field label="Options" error={optionsError}>
             {(id, described) =>
-              !optionLines ? (
-                <AsYaml reason={OPTION_LINES} />
+              optionLines ? (
+                <OptionRows id={id} describedBy={described} path={at("options")} saved={options} />
               ) : (
-                <Textarea
-                  id={id}
-                  aria-describedby={described}
-                  aria-invalid={optionsError !== null || undefined}
-                  readOnly={editor.readOnly}
-                  className="field-sizing-content min-h-20"
-                  value={options.join("\n")}
-                  onChange={(event) => {
-                    const lines = event.target.value.split("\n");
-                    editor.change(
-                      at("options"),
-                      lines.every((line) => line === "")
-                        ? [remove(at("options"))]
-                        : listEdit(at("options"), options, lines),
-                    );
-                  }}
-                />
+                <AsYaml reason={OPTION_LINES} />
               )
             }
           </Field>

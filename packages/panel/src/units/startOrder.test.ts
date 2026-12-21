@@ -1,23 +1,23 @@
 import { describe, expect, it } from "vitest";
 
+import { projectRow, testUnit } from "../test/fixtures.ts";
 import {
-  choicesFor,
-  orderOptions,
-  outsideChoices,
+  foundIn,
   outsideLabel,
   outsideOrder,
+  pickedOf,
+  pickGroups,
   sameOrder,
   startsBefore,
   toggled,
+  toggledGroup,
   waitingOn,
-  type OrderedServer,
 } from "./startOrder.ts";
 
-const server = (
-  id: string,
-  startsAfter: ReadonlyArray<string> = [],
-  project = "games",
-): OrderedServer => ({ id, name: id, project, startsAfter });
+const server = (id: string, startsAfter: Array<string> = [], project = "games") => ({
+  ...testUnit({ id, name: id, startsAfter }),
+  project,
+});
 
 /** proxy waits for lobby, lobby for db; hub waits for proxy; cache stands alone. */
 const servers = [
@@ -44,31 +44,11 @@ describe("start order", () => {
     expect(startsBefore(servers, "cache")).toEqual([]);
   });
 
-  it("offers every other server by project, marking the ones that would loop", () => {
-    expect(choicesFor(servers, "lobby").map((choice) => [choice.server.id, choice.loops])).toEqual([
-      ["cache", false],
-      ["db", false],
-      ["proxy", true],
-      ["hub", true],
-    ]);
-  });
-
   it("toggles a pick and compares orders whatever their sequence", () => {
     expect(toggled(["db"], "cache")).toEqual(["db", "cache"]);
     expect(toggled(["db", "cache"], "db")).toEqual(["cache"]);
     expect(sameOrder(["db", "cache"], ["cache", "db"])).toBe(true);
     expect(sameOrder(["db"], ["db", "cache"])).toBe(false);
-  });
-
-  it("pins the original picks and keeps missing or unshared selections removable", () => {
-    const basis = server("lobby", ["db", "auth"]);
-    const options = (selected: string[]) =>
-      orderOptions(servers, basis, selected, new Set(["auth"]), new Map([["auth", "Auth"]]));
-    const initial = options(["db", "auth"]);
-    expect(initial.slice(0, 2).map((each) => each.name)).toEqual(["db", "Auth"]);
-    expect(options(["auth", "cache"])).toEqual(initial);
-    expect(options(["gone"]).at(-1)).toMatchObject({ id: "gone", loops: false });
-    expect(initial.find((each) => each.id === "proxy")?.loops).toBe(true);
   });
 
   it("keeps a server outside the organisation's list in the editor, so it can be unchecked", () => {
@@ -77,15 +57,68 @@ describe("start order", () => {
     expect(outsideOrder(servers, { id: "hub", startsAfter: ["proxy"] })).toEqual([]);
     expect(outsideLabel("auth", "Auth")).toBe("Auth");
     expect(outsideLabel("gone", undefined)).toBe("Shared or unavailable server (gone)");
-    expect(toggled(unit.startsAfter, "auth")).toEqual(["db", "gone", "lobby"]);
+  });
+});
+
+const rows = [
+  projectRow("data", [server("cache"), server("db")]),
+  projectRow("edge", [server("proxy", ["lobby"])]),
+  projectRow("games", [server("hub", ["proxy"]), server("lobby", ["db"])]),
+];
+const shared = [{ id: "auth", name: "keycloak", from: "Friends" }];
+const lobby = { id: "lobby", name: "lobby" };
+
+describe("the servers to pick from", () => {
+  const groups = pickGroups({ rows, unit: lobby, shared, keep: ["db", "gone"] });
+  const group = (id: string) => {
+    const found = groups.find((each) => each.id === id);
+    if (found === undefined) throw new Error(`no group ${id}`);
+    return found;
+  };
+
+  it("leaves out the server edited, blocks those waiting for it, and sets others' apart", () => {
+    expect(
+      groups.map((each) => [each.name, each.servers.map(({ id, blocked }) => [id, blocked])]),
+    ).toEqual([
+      [
+        "data",
+        [
+          ["cache", null],
+          ["db", null],
+        ],
+      ],
+      ["edge", [["proxy", "Already waits for lobby"]]],
+      ["games", [["hub", "Already waits for lobby"]]],
+      [
+        "Shared with this organisation",
+        [
+          ["gone", null],
+          ["auth", null],
+        ],
+      ],
+    ]);
   });
 
-  it("offers the servers shared with the organisation, each once, beside its own", () => {
-    const shared = ["auth", "db", "lobby"];
-    const unit = { id: "lobby", startsAfter: ["db", "auth", "gone"] };
-    expect(outsideChoices(servers, unit, shared)).toEqual(["auth", "gone"]);
-    expect(outsideChoices(servers, { id: "hub", startsAfter: [] }, shared)).toEqual(["auth"]);
-    expect(outsideLabel("auth", undefined, true)).toBe("Shared server (auth)");
-    expect(outsideLabel("auth", "Auth", true)).toBe("Auth");
+  it("finds all of a project named, else the servers named under theirs", () => {
+    const found = (search: string) =>
+      foundIn(groups, search).map((each) => [each.id, each.servers.map(({ id }) => id)]);
+    expect(found("DATA")).toEqual([["data", ["cache", "db"]]]);
+    expect(found("cac")).toEqual([["data", ["cache"]]]);
+    expect(found("data db")).toEqual([["data", ["db"]]]);
+    expect(found("friends")).toEqual([["shared", ["auth"]]]);
+    expect(found("nothing")).toEqual([]);
+    expect(foundIn(groups, " ")).toBe(groups);
+  });
+
+  it("picks and clears a project's servers, never a blocked one", () => {
+    const data = group("data");
+    expect(pickedOf(data, ["db"])).toEqual({ count: 1, all: false, some: true, none: false });
+    expect(toggledGroup(["auth", "db"], data)).toEqual(["auth", "cache", "db"]);
+    expect(pickedOf(data, ["cache", "db"])).toMatchObject({ all: true, some: false });
+    expect(toggledGroup(["auth", "cache", "db"], data)).toEqual(["auth"]);
+    expect(pickedOf(group("edge"), [])).toMatchObject({ all: false, none: true });
+    expect(toggledGroup([], group("edge"))).toEqual([]);
+    // A loop saved already can be taken out.
+    expect(toggledGroup(["proxy"], group("edge"))).toEqual([]);
   });
 });

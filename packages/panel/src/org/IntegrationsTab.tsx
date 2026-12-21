@@ -1,3 +1,4 @@
+import { DiscordIds } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -28,6 +29,8 @@ import { Menu } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { ValueList } from "../ui/ValueList.tsx";
+import { firstOf } from "../ui/valueRows.ts";
 import { brandOf, PROVIDER_BRANDS } from "./brands.ts";
 import { FormDialog } from "./FormDialog.tsx";
 import { allOf } from "./gates.ts";
@@ -173,7 +176,12 @@ const problemsOf = (draft: Draft) => draftProblems(draft, COPY[draft.kind].secre
 /** The first field problem, shown on the disabled submit button. */
 const blockedOf = (draft: Draft) => {
   const problems = problemsOf(draft);
-  return problems.username ?? problems.secret ?? problems.pingUsers ?? problems.pingRoles;
+  return (
+    problems.username ??
+    problems.secret ??
+    firstOf(problems.pingUsers) ??
+    firstOf(problems.pingRoles)
+  );
 };
 
 const PLACEHOLDERS: Readonly<Record<Kind, string>> = {
@@ -293,16 +301,18 @@ function IntegrationFields({
         <>
           <PingField
             label="Ping people"
-            hint="User IDs a new problem pings, separated by commas. In Discord, turn on Developer Mode, then right-click someone › Copy User ID."
-            error={problems.pingUsers}
-            value={draft.pingUsers}
+            noun="user ID"
+            hint="A new problem pings them. In Discord, turn on Developer Mode, then right-click someone › Copy User ID."
+            problems={problems.pingUsers}
+            values={draft.pingUsers}
             onChange={(pingUsers) => onChange({ ...draft, pingUsers })}
           />
           <PingField
             label="Ping roles"
-            hint="Role IDs, separated by commas, from the server's settings › Roles › Copy Role ID."
-            error={problems.pingRoles}
-            value={draft.pingRoles}
+            noun="role ID"
+            hint="In the server's settings › Roles, right-click a role › Copy Role ID."
+            problems={problems.pingRoles}
+            values={draft.pingRoles}
             onChange={(pingRoles) => onChange({ ...draft, pingRoles })}
           />
           <DiscordSends draft={draft} onChange={onChange} />
@@ -315,28 +325,25 @@ function IntegrationFields({
 function PingField({
   label,
   hint,
-  error,
-  value,
-  onChange,
+  ...list
 }: {
   readonly label: string;
+  readonly noun: string;
   readonly hint: string;
-  readonly error: string | null;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
+  readonly problems: ReadonlyArray<string | null>;
+  readonly values: ReadonlyArray<string>;
+  readonly onChange: (values: ReadonlyArray<string>) => void;
 }) {
   return (
-    <Field label={`${label} (optional)`} hint={hint} error={error}>
+    <Field label={`${label} (optional)`} hint={hint}>
       {(id, note) => (
-        <Input
+        <ValueList
           id={id}
-          autoComplete="off"
-          spellCheck={false}
           aria-describedby={note}
-          aria-invalid={error !== null}
-          className="font-mono"
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
+          label={label}
+          max={DiscordIds.MAX}
+          placeholder="1188000000000000010"
+          {...list}
         />
       )}
     </Field>

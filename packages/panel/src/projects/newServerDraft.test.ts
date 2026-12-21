@@ -110,7 +110,7 @@ describe("a new server's create request", () => {
       command: "exec web",
       workingDir: " /srv ",
       console: true,
-      tmpfs: "/var/cache/nginx\n\n/run/app",
+      tmpfs: ["/var/cache/nginx", "", "/run/app"],
       startsAfter: ["unt_db"],
     };
     expect(createOf(draft, NO_PORTS)).toMatchObject({

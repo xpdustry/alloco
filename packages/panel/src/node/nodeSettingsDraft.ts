@@ -3,6 +3,14 @@ import { NodeSettings } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import { shownAmount } from "../ui/sliderStops.ts";
+import {
+  filled,
+  firstOf,
+  isBlankPair,
+  type Pair,
+  type PairProblem,
+  splitLines,
+} from "../ui/valueRows.ts";
 
 type Settings = Schemas["NodeSettings"];
 type Edit = Omit<Schemas["NodeSettingsUpdate"], "revision">;
@@ -10,10 +18,10 @@ export type Level = Schemas["NodeLogLevel"];
 
 const BOUNDS = NodeSettings.NODE_SETTINGS_BOUNDS;
 
-/** What happens to the stored OTLP headers: kept, replaced by `text` once there is any, or removed. */
+/** What happens to the stored OTLP headers: kept, replaced by `rows` once one is filled, or removed. */
 export type Headers =
   | { readonly mode: "keep" }
-  | { readonly mode: "replace"; readonly text: string }
+  | { readonly mode: "replace"; readonly rows: ReadonlyArray<Pair> }
   | { readonly mode: "remove" };
 
 export interface Draft {
@@ -65,24 +73,62 @@ const HEADER_NAME = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/u;
 // oxlint-disable-next-line no-control-regex -- control characters are exactly what it refuses.
 const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f]/u;
 
-/** Mirrors the server: why the headers typed cannot be sent, by pair number, never by content. */
-export const headersProblem = (text: string): string | undefined => {
-  if (text.length > BOUNDS.otlpHeaders.maxLength) {
-    return `Headers must be at most ${BOUNDS.otlpHeaders.maxLength} characters.`;
+/**
+ * One pasted header, `Name=Value` or `Name: Value`. Without a name that could be one it is all value,
+ * as is a token that only ends in the "=" of its encoding.
+ */
+const headerIn = (text: string): Pair => {
+  const at = text.search(/[=:]/u);
+  const name = text.slice(0, Math.max(at, 0)).trim();
+  const value = text.slice(at + 1).trim();
+  const padded = text[at] === "=" && /^=*$/u.test(value);
+  return HEADER_NAME.test(name) && !padded ? { name, value } : { name: "", value: text };
+};
+
+/** The headers a pasted text holds, or `null` when it can only be a name. */
+export const splitHeaders = (text: string): ReadonlyArray<Pair> | null => {
+  // Commas stand between `Name=Value` pairs only: in a `Name: Value` line they are the value's.
+  const parts = filled(splitLines(text)).flatMap((line) =>
+    /^[^=]*:/u.test(line) ? [line] : filled(line.split(",")),
+  );
+  const [only = ""] = parts;
+  return parts.length === 0 || (parts.length === 1 && HEADER_NAME.test(only))
+    ? null
+    : parts.map(headerIn);
+};
+
+/** The headers as the node takes them, `Key=Value` pairs between commas. Empty rows are ignored. */
+const headersText = (rows: ReadonlyArray<Pair>) =>
+  rows
+    .filter((row) => !isBlankPair(row))
+    .map((row) => `${row.name.trim()}=${row.value.trim()}`)
+    .join(",");
+
+const headerProblem = ({ name, value }: Pair): PairProblem | null => {
+  if (name.trim() === "") return { field: "name", message: "Enter this header's name." };
+  if (!HEADER_NAME.test(name.trim())) {
+    return { field: "name", message: "This is not a valid header name." };
   }
-  const pairs = text
-    .split(",")
-    .map((pair) => pair.trim())
-    .filter((pair) => pair !== "");
-  if (pairs.length === 0) return "Enter at least one Key=Value pair.";
-  for (const [index, pair] of pairs.entries()) {
-    const at = pair.indexOf("=");
-    const key = at < 0 ? "" : pair.slice(0, at).trim();
-    if (key === "") return `Pair ${index + 1} is not Key=Value.`;
-    if (!HEADER_NAME.test(key)) return `Pair ${index + 1} has no valid header name.`;
-    if (CONTROL.test(pair.slice(at + 1))) return `Pair ${index + 1} holds a control character.`;
-  }
-  return undefined;
+  // The node reads a comma as the start of the next header.
+  if (value.includes(",")) return { field: "value", message: "A value cannot hold a comma." };
+  return CONTROL.test(value)
+    ? { field: "value", message: "This value holds a control character." }
+    : null;
+};
+
+/** Mirrors the server: why each header cannot be sent, never quoting it: it may be a secret. */
+export const headerProblems = (rows: ReadonlyArray<Pair>): ReadonlyArray<PairProblem | null> => {
+  const { maxLength } = BOUNDS.otlpHeaders;
+  return rows.map((row, index) => {
+    if (isBlankPair(row)) return null;
+    if (headersText(rows.slice(0, index + 1)).length > maxLength) {
+      return {
+        field: "value",
+        message: `Headers must be at most ${maxLength} characters in all.`,
+      };
+    }
+    return headerProblem(row);
+  });
 };
 
 /** Mirrors the server, never quoting the URL: it may hold a token. */
@@ -119,9 +165,9 @@ export const problemsOf = (draft: Draft): Problems => {
   const endpoint = draft.otlpEndpoint.trim();
   const url = endpoint === "" ? undefined : endpointProblem(endpoint);
   if (url !== undefined) problems.otlpEndpoint = url;
-  if (draft.headers.mode === "replace" && draft.headers.text.trim() !== "") {
-    const headers = headersProblem(draft.headers.text);
-    if (headers !== undefined) problems.headers = headers;
+  if (draft.headers.mode === "replace") {
+    const header = firstOf(headerProblems(draft.headers.rows));
+    if (header !== null) problems.headers = header.message;
   }
   const cores = Number(draft.gatewayCores.trim());
   const { minimum, maximum } = BOUNDS.gatewayCpuMillis;
@@ -155,14 +201,13 @@ export const editOf = (draft: Draft, settings: Settings): Edit => {
   const cpu = Math.round(Number(draft.gatewayCores) * 1000);
   // Whole MiB, as the gateway's limit is kept.
   const memory = Math.round(Number(draft.gatewayMemoryGiB) * 1024);
+  const otlpHeaders = draft.headers.mode === "replace" ? headersText(draft.headers.rows) : "";
   return {
     ...(draft.logLevel === settings.logLevel ? {} : { logLevel: draft.logLevel }),
     ...(keep === settings.keepSystemBackups ? {} : { keepSystemBackups: keep }),
     ...(nodeName === settings.nodeName ? {} : { nodeName }),
     ...(otlpEndpoint === settings.otlpEndpoint ? {} : { otlpEndpoint }),
-    ...(draft.headers.mode === "replace" && draft.headers.text.trim() !== ""
-      ? { otlpHeaders: draft.headers.text.trim() }
-      : {}),
+    ...(otlpHeaders === "" ? {} : { otlpHeaders }),
     ...(draft.headers.mode === "remove" && settings.hasOtlpHeaders ? { otlpHeaders: null } : {}),
     ...(cpu === settings.gatewayCpuMillis ? {} : { gatewayCpuMillis: cpu }),
     ...(memory === settings.gatewayMemoryMib ? {} : { gatewayMemoryMib: memory }),

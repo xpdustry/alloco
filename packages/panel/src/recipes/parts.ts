@@ -219,9 +219,9 @@ export const NEW_STEPS: Readonly<Record<StepKind, Json>> = {
 };
 
 // ---------------------------------------------------------------------------------------------
-// Lists typed as text: options one per line, a command as one line
+// Lists edited as a whole: options a row each, a command as one line
 
-/** A list typed as a whole, such as options one per line: an emptied list goes. */
+/** A list edited as a whole, such as options: an emptied list goes. */
 export const listEdit = (
   path: Path,
   before: ReadonlyArray<Json>,

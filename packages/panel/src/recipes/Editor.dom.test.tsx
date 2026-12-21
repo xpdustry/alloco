@@ -609,14 +609,30 @@ managedFiles:
     await mount(text, text);
     await press(button(/^MODE/u));
     await until(() => expect(dialog()).not.toBeNull());
-    const box = dialog()?.querySelector<HTMLTextAreaElement>(
-      '[data-path="variables.MODE.options"] textarea',
+    const options = dialog()?.querySelector('[data-path="variables.MODE.options"]');
+    // An empty row is only on screen: the YAML waits for what goes in it.
+    await press(
+      [...(options?.querySelectorAll("button") ?? [])].find(
+        (each) => each.textContent === "Add option",
+      ),
     );
-    if (!box) throw new Error("no options box");
-    await typed(box, "beta");
+    expect(options?.querySelectorAll("input")).toHaveLength(3);
+    expect(shown()).toBe(text);
+    await press(options?.querySelector('[aria-label="Remove option 1"]'));
     expect(shown()).toBe(
       "slug: s\nname: n\nvariables:\n  MODE:\n    type: choice\n    options: [ beta ]\n",
     );
+  });
+
+  it("keeps an option of one space while another is edited", async () => {
+    const text = `slug: s\nname: n\nvariables:\n  MODE:\n    type: choice\n    options: [" ", easy, "hard, really"]\n`;
+    await mount(text, text);
+    await press(button(/^MODE/u));
+    await until(() => expect(dialog()).not.toBeNull());
+    const easy = dialog()?.querySelector<HTMLInputElement>('[aria-label="Option 2"]');
+    if (!easy) throw new Error("no second option");
+    await typed(easy, "easier");
+    expect(shown()).toContain('options: [ " ", easier, "hard, really" ]');
   });
 
   it("edits a command written with a comment inside it", async () => {

@@ -8,8 +8,8 @@ import { answered, failureOf } from "../api/remote.ts";
 import { orgSharesQuery } from "../api/shares.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
-import { useOrgUnits } from "../projects/orgUnits.ts";
-import { sharedServers } from "../shares/shares.ts";
+import { type ProjectUnits, useOrgUnits } from "../projects/orgUnits.ts";
+import { type SharedServer, sharedServers } from "../shares/shares.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { FieldRow } from "../ui/FieldRow.tsx";
@@ -28,6 +28,7 @@ const useOrgServers = (org: string) => {
   const failure = failureOf([projectsRead, ...rows.map((row) => row.read)]);
   return {
     failure,
+    rows,
     loading:
       failure === null && (!answered(projectsRead) || rows.some((row) => row.units === undefined)),
     servers: rows.flatMap((row) =>
@@ -41,12 +42,12 @@ const useOrgServers = (org: string) => {
   };
 };
 
-const useSharedServers = (org: string): ReadonlyMap<string, string> => {
+const useSharedServers = (org: string): ReadonlyArray<SharedServer> => {
   const gate = useCapability({ action: "share.list", targets: { org } });
   const shares = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed });
   // oxlint-disable-next-line alloco/no-empty-query-fallback -- only labels a server as shared rather than outside; it stays listed and pickable either way.
   const incoming = gate.allowed ? (shares.data?.incoming ?? []) : [];
-  return new Map(sharedServers(incoming).map((server) => [server.id, server.name] as const));
+  return sharedServers(incoming);
 };
 
 const useOutsideNames = (ids: ReadonlyArray<string>): ReadonlyMap<string, string> => {
@@ -64,7 +65,6 @@ function ServerLinks({
   ids,
   servers,
   outsideNames,
-  shared,
   home,
   label,
 }: {
@@ -72,7 +72,6 @@ function ServerLinks({
   readonly ids: ReadonlyArray<string>;
   readonly servers: ReadonlyMap<string, OrderedServer>;
   readonly outsideNames: ReadonlyMap<string, string>;
-  readonly shared: ReadonlySet<string>;
   /** The project named by the page already, so only the others are. */
   readonly home: string | undefined;
   readonly label: string;
@@ -96,7 +95,7 @@ function ServerLinks({
                 size="sm"
                 className="h-auto max-w-full py-0.5 wrap-anywhere whitespace-normal"
               >
-                {outsideLabel(id, outsideNames.get(id), shared.has(id))}
+                {outsideLabel(id, outsideNames.get(id))}
               </Badge>
             ) : (
               <Link
@@ -123,17 +122,17 @@ function Loading() {
 
 export function StartOrderCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const update = useCapability({ action: "unit.update", targets: { unit: unit.id } });
-  const { servers, failure, loading } = useOrgServers(org);
-  const [editing, setEditing] = useState<ReadonlyArray<OrderedServer> | null>(null);
+  const { servers, rows, failure, loading } = useOrgServers(org);
+  const [editing, setEditing] = useState<ReadonlyArray<ProjectUnits> | null>(null);
   const byId = new Map(servers.map((server) => [server.id, server]));
   const before = startsBefore(servers, unit.id).map((server) => server.id);
-  const sharedNames = useSharedServers(org);
-  const shared = new Set(sharedNames.keys());
-  const unknown = outsideOrder(servers, unit).filter((id) => !shared.has(id));
+  const shared = useSharedServers(org);
+  const sharedNames = new Map(shared.map((server) => [server.id, server.name]));
+  const unknown = outsideOrder(servers, unit).filter((id) => !sharedNames.has(id));
   const readNames = useOutsideNames(loading || failure !== null ? [] : unknown);
   const outsideNames = new Map([...readNames, ...sharedNames]);
   const home = byId.get(unit.id)?.project;
-  const links = { org, servers: byId, outsideNames, shared, home };
+  const links = { org, servers: byId, outsideNames, home };
   return (
     <Group
       icon="order"
@@ -143,7 +142,7 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
           label="Edit start order"
           gate={update}
           disabled={loading || failure !== null}
-          onClick={() => setEditing(servers)}
+          onClick={() => setEditing(rows)}
         />
       }
     >
@@ -179,7 +178,7 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
       {editing !== null ? (
         <StartOrderDialog
           unit={unit}
-          servers={loading || failure !== null ? editing : servers}
+          rows={loading || failure !== null ? editing : rows}
           shared={shared}
           outsideNames={outsideNames}
           onClose={() => setEditing(null)}

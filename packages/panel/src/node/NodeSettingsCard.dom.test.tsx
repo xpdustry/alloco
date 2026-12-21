@@ -120,6 +120,12 @@ const input = (label: string) => {
   return field;
 };
 
+const named = (label: string) => {
+  const field = document.querySelector(`[aria-label="${label}"]`);
+  if (!(field instanceof HTMLInputElement)) throw new Error(`no input ${label} in: ${shown()}`);
+  return field;
+};
+
 let root: Root | null = null;
 
 const mount = async () => {
@@ -161,10 +167,11 @@ describe("NodeSettingsCard", () => {
     await typed(input("Gateway memory"), "2");
 
     await press(button("Add headers"));
-    await typed(input("OTLP headers"), SECRET);
-    expect(shown()).toContain("Pair 1 is not Key=Value.");
+    await typed(named("Header 1, value"), `Bearer ${SECRET}`);
+    expect(named("Header 1, value").type).toBe("password");
+    expect(shown()).toContain("Enter this header's name.");
     expect(shown()).not.toContain(SECRET);
-    await typed(input("OTLP headers"), `Authorization=Bearer ${SECRET}`);
+    await typed(named("Header 1, name"), "Authorization");
     await press(button("Save"));
     await until(() => expect(shown()).toContain("Saved, waiting for a restart"));
     await until(() => expect(button("Restart alloco").disabled).toBe(false));
@@ -179,6 +186,30 @@ describe("NodeSettingsCard", () => {
     await until(() => expect(shown()).toContain("sites drop traffic for a few seconds"));
     await press(button("Restart"));
     await until(() => expect(sent).toContain("restart"));
+  });
+
+  it("hides a header's value again when a paste replaces it, and what a keyboard inserts", async () => {
+    node({ settings: SETTINGS });
+    await mount();
+    await until(() => expect(hasButton("Add headers")).toBe(true));
+    await press(button("Add headers"));
+    await typed(named("Header 1, value"), "Bearer old");
+    await press(document.querySelector('[aria-label="Show the value of header 1"]'));
+    expect(named("Header 1, value").type).toBe("text");
+    const paste = new Event("paste", { bubbles: true, cancelable: true });
+    Object.assign(paste, {
+      clipboardData: { getData: () => `Authorization: Bearer ${SECRET}` },
+    });
+    await act(async () => named("Header 1, name").dispatchEvent(paste));
+    expect(named("Header 1, name").value).toBe("Authorization");
+    expect(named("Header 1, value").value).toBe(`Bearer ${SECRET}`);
+    expect(named("Header 1, value").type).toBe("password");
+
+    await press(button("Add header"));
+    await typed(named("Header 2, name"), `Bearer ${SECRET}`);
+    expect(named("Header 2, name").value).toBe("");
+    expect(named("Header 2, value").value).toBe(`Bearer ${SECRET}`);
+    expect(named("Header 2, value").type).toBe("password");
   });
 
   it("offers a small host's gateway no more than it has, keeping a larger limit saved", async () => {

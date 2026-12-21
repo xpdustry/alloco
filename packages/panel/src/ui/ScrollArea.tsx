@@ -1,5 +1,5 @@
 import { ScrollArea as Primitive } from "@base-ui/react/scroll-area";
-import type { ReactNode, RefObject, UIEventHandler } from "react";
+import type { CSSProperties, ReactNode, RefObject, UIEventHandler } from "react";
 
 import { cn } from "./cn.ts";
 import { ScrollBar } from "./shadcn/scroll-area.tsx";
@@ -27,6 +27,7 @@ export function ScrollArea({
   "aria-label": ariaLabel,
   "aria-live": ariaLive,
   tabIndex,
+  style,
   onScroll,
   children,
 }: {
@@ -38,12 +39,14 @@ export function ScrollArea({
   readonly "aria-label"?: string;
   readonly "aria-live"?: "off" | "polite" | "assertive";
   readonly tabIndex?: number;
+  readonly style?: CSSProperties;
   readonly onScroll?: UIEventHandler<HTMLDivElement> | undefined;
   readonly children: ReactNode;
 }) {
   return (
     <Primitive.Root
       data-slot="scroll-area"
+      style={style}
       className={cn("relative flex min-h-0 min-w-0 flex-col overflow-hidden", className)}
     >
       <Primitive.Viewport

@@ -1761,13 +1761,22 @@ test("reviews a Grafana preset, resets the new server form, and selects startup 
   const pick = page.getByRole("button", { name: "Choose servers to wait for" });
   await pick.click();
   const dialog = page.getByRole("dialog", { name: "Wait for" });
-  await dialog.getByRole("searchbox").fill("LOBBY");
+  const find = dialog.getByRole("textbox", { name: "Find a project or server" });
+  await find.fill("LOBBY");
   await dialog.getByRole("checkbox", { name: "lobby", exact: true }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
   const remove = page.getByRole("button", { name: "Remove survival / lobby" });
   await expect(remove).toBeVisible();
   await pick.click();
   await expect(dialog.getByRole("checkbox", { name: "lobby", exact: true })).toBeChecked();
+  // The list keeps its height whatever a search leaves, and Escape clears it before it closes.
+  const height = (await dialog.boundingBox())?.height;
+  await find.fill("no such server");
+  await expect(dialog.getByText("No matching servers.")).toBeVisible();
+  expect((await dialog.boundingBox())?.height).toBe(height);
+  await page.keyboard.press("Escape");
+  await expect(find).toHaveValue("");
+  await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await remove.click();
   await expect(remove).toHaveCount(0);

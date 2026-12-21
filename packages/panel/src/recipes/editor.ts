@@ -7,6 +7,7 @@ import { RecipeLimits } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import { seenIn, type SeenRevision } from "../api/seen.ts";
+import { filled, isBlankPair, type Pair, type PairProblem, splitLines } from "../ui/valueRows.ts";
 import { draftOf, edited, isRefusal, set, type Draft, type Obj } from "./draft.ts";
 
 type Recipe = Schemas["Recipe"];
@@ -129,23 +130,41 @@ export const baseOf = <R extends Summary>(
   to: CompareTo,
 ): R | undefined => (to === "latest" ? latest : previousOf(revisions, picked.number));
 
-export const parseShareGroups = (
-  text: string,
-): { readonly groups: ReadonlyArray<Schemas["ShareGroup"]> } | { readonly problem: string } => {
-  const groups: Array<Schemas["ShareGroup"]> = [];
-  for (const [index, raw] of text.split("\n").entries()) {
-    const line = raw.trim();
-    if (line === "") continue;
-    const match = /^([^:]{1,64}?)\s*:\s*(\d{1,10})$/u.exec(line);
-    const gid = Number(match?.[2]);
-    const name = match?.[1]?.trim() ?? "";
-    if (match === null || name === "" || gid < 1 || gid > 2_147_483_647) {
-      return { problem: `Line ${index + 1}: use name:gid format with a GID of 1 or higher.` };
-    }
-    groups.push({ name, gid });
-  }
-  return { groups };
+const MAX_GID = 2_147_483_647;
+
+const gidIn = (text: string) => {
+  const gid = Number(text.trim());
+  return /^\d+$/u.test(text.trim()) && gid >= 1 && gid <= MAX_GID ? gid : null;
 };
 
-export const shareGroupsText = (groups: ReadonlyArray<Schemas["ShareGroup"]>) =>
-  groups.map((group) => `${group.name}:${group.gid}`).join("\n");
+const shareGroupProblem = ({ name, value }: Pair): PairProblem | null => {
+  if (name.trim() === "") return { field: "name", message: "Enter this group's name." };
+  if (name.trim().length > MAX_NAME) {
+    return { field: "name", message: `Use a name of at most ${MAX_NAME} characters.` };
+  }
+  return gidIn(value) === null
+    ? { field: "value", message: "Enter a GID, a whole number of 1 or higher." }
+    : null;
+};
+
+/** The groups a pasted text holds, `name:gid` a line, or `null` when it is one name. */
+export const splitShareGroups = (text: string): ReadonlyArray<Pair> | null => {
+  const lines = filled(splitLines(text));
+  if (lines.length === 0 || (lines.length === 1 && !text.includes(":"))) return null;
+  return lines.map((line) => {
+    const [name = "", ...gid] = line.split(":");
+    return { name: name.trim(), value: gid.join(":").trim() };
+  });
+};
+
+/** The share groups typed, empty rows aside, and what is wrong with each row. */
+export const shareGroupsIn = (rows: ReadonlyArray<Pair>) => ({
+  groups: rows.flatMap((row): ReadonlyArray<Schemas["ShareGroup"]> => {
+    const gid = gidIn(row.value);
+    return isBlankPair(row) || gid === null ? [] : [{ name: row.name.trim(), gid }];
+  }),
+  problems: rows.map((row) => (isBlankPair(row) ? null : shareGroupProblem(row))),
+});
+
+export const shareGroupRows = (groups: ReadonlyArray<Schemas["ShareGroup"]>): ReadonlyArray<Pair> =>
+  groups.map((group) => ({ name: group.name, value: String(group.gid) }));

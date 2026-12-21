@@ -2,6 +2,7 @@ import { DiscordIds } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import type { Based, SeenRevision } from "../api/seen.ts";
+import { filled, firstOf, rowProblems } from "../ui/valueRows.ts";
 
 type Integration = Schemas["Integration"];
 export type Kind = Schemas["IntegrationKind"];
@@ -22,9 +23,9 @@ export interface Draft {
   /** What a Discord webhook sends besides problems. */
   readonly startsAndStops: boolean;
   readonly deploys: boolean;
-  /** The Discord IDs its problems ping, as typed: separated by spaces or commas. */
-  readonly pingUsers: string;
-  readonly pingRoles: string;
+  /** The Discord IDs its problems ping, a row each as typed. */
+  readonly pingUsers: ReadonlyArray<string>;
+  readonly pingRoles: ReadonlyArray<string>;
 }
 
 export const blankDraft = (kind: Kind): Draft => ({
@@ -36,8 +37,8 @@ export const blankDraft = (kind: Kind): Draft => ({
   secret: "",
   startsAndStops: false,
   deploys: false,
-  pingUsers: "",
-  pingRoles: "",
+  pingUsers: [],
+  pingRoles: [],
 });
 
 export const draftOf = (integration: Integration): Draft => ({
@@ -49,20 +50,21 @@ export const draftOf = (integration: Integration): Draft => ({
   secret: "",
   startsAndStops: integration.discord?.startsAndStops ?? false,
   deploys: integration.discord?.deploys ?? false,
-  pingUsers: integration.discord?.pingUsers.join(", ") ?? "",
-  pingRoles: integration.discord?.pingRoles.join(", ") ?? "",
+  pingUsers: integration.discord?.pingUsers ?? [],
+  pingRoles: integration.discord?.pingRoles ?? [],
 });
 
-const idsIn = (typed: string) => [...new Set(typed.split(/[\s,]+/u).filter((id) => id !== ""))];
+const idsIn = (rows: ReadonlyArray<string>) => [...new Set(filled(rows))];
 
-const pingProblem = (typed: string, who: "user" | "role") => {
-  const ids = idsIn(typed);
-  const wrong = ids.find((id) => !DiscordIds.isId(id));
-  if (wrong !== undefined) {
-    return `“${wrong.slice(0, 32)}” is not a ${who} ID. Use the number Discord's Copy ${who === "user" ? "User" : "Role"} ID gives.`;
-  }
-  return ids.length > DiscordIds.MAX ? `At most ${DiscordIds.MAX} ${who} IDs.` : null;
-};
+const pingProblems = (rows: ReadonlyArray<string>, who: "user" | "role") =>
+  rowProblems(
+    rows,
+    (id) =>
+      DiscordIds.isId(id)
+        ? null
+        : `“${id.slice(0, 32)}” is not a ${who} ID. Use the number Discord's Copy ${who === "user" ? "User" : "Role"} ID gives.`,
+    { noun: `${who} ID`, max: DiscordIds.MAX },
+  );
 
 /** What a Discord webhook sends and whom it pings, as the API takes it. */
 const discordOf = (draft: Draft) => ({
@@ -72,7 +74,7 @@ const discordOf = (draft: Draft) => ({
   pingRoles: idsIn(draft.pingRoles),
 });
 
-/** Whether two drafts send and ping alike, however their IDs are spaced. */
+/** Whether two drafts send and ping alike, empty rows aside. */
 const sendsAlike = (one: Draft, other: Draft) =>
   JSON.stringify(discordOf(one)) === JSON.stringify(discordOf(other));
 
@@ -104,8 +106,8 @@ const usernameSpaced = (draft: Draft) =>
 export const draftProblems = (draft: Draft, secretLabel: string) => ({
   username: usernameSpaced(draft) ? "The username cannot contain spaces." : null,
   secret: SPACE.test(draft.secret) ? `The ${lowerFirst(secretLabel)} cannot contain spaces.` : null,
-  pingUsers: pingProblem(draft.pingUsers, "user"),
-  pingRoles: pingProblem(draft.pingRoles, "role"),
+  pingUsers: pingProblems(draft.pingUsers, "user"),
+  pingRoles: pingProblems(draft.pingRoles, "role"),
 });
 
 export const isReady = (draft: Draft, mode: "create" | "edit") =>
@@ -113,8 +115,8 @@ export const isReady = (draft: Draft, mode: "create" | "edit") =>
   !tooLong(draft) &&
   !usernameSpaced(draft) &&
   !SPACE.test(draft.secret) &&
-  pingProblem(draft.pingUsers, "user") === null &&
-  pingProblem(draft.pingRoles, "role") === null &&
+  firstOf(pingProblems(draft.pingUsers, "user")) === null &&
+  firstOf(pingProblems(draft.pingRoles, "role")) === null &&
   (mode === "edit" || draft.secret !== "");
 
 /** Whether saving `draft` would change `integration`: a save with nothing new only bumps its revision. */

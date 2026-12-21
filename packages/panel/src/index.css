@@ -1050,6 +1050,15 @@
     margin-block: calc((1lh - 2.75rem) / 2);
   }
 }
+/* A list as tall as its `--rows`, up to 20rem, whichever of them are folded or filtered out. */
+@utility rows-height {
+  --row: 2.25rem;
+  height: clamp(8rem, calc(var(--rows) * var(--row) + 0.625rem), 20rem);
+  @media (pointer: coarse) {
+    --row: 2.75rem;
+  }
+}
+
 @utility touch-target {
   @media (pointer: coarse) {
     position: relative;

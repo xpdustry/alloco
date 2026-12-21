@@ -1,51 +1,50 @@
+import { DnsResolvers as Resolvers } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { domainSettingsQuery, useUpdateDomainSettings } from "../api/network.ts";
+import { ProblemError } from "../api/problem.ts";
 import { same, useEdit } from "../api/seen.ts";
-import { Input } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
+import { ValueList } from "../ui/ValueList.tsx";
+import { filled, firstOf, rowProblems } from "../ui/valueRows.ts";
 
-interface Draft {
-  readonly resolvers: string;
-}
+const rowsOf = (settings: Schemas["DomainSettings"]): ReadonlyArray<string> =>
+  settings.dnsResolvers;
 
-const draftOf = (settings: Schemas["DomainSettings"]): Draft => ({
-  resolvers: settings.dnsResolvers.join(", "),
-});
+const resolverProblem = (address: string) => {
+  const problem = Resolvers.problem(address);
+  if (problem !== undefined) return `${address} ${problem}.`;
+  return address.length > Resolvers.MAX_LENGTH
+    ? `Use at most ${Resolvers.MAX_LENGTH} characters.`
+    : null;
+};
 
-const resolversOf = (text: string) =>
-  text
-    .split(/[\s,]+/u)
-    .map((each) => each.trim())
-    .filter(Boolean);
+const resolverProblems = (rows: ReadonlyArray<string>) =>
+  filled(rows).length === 0
+    ? ["Enter at least one resolver address."]
+    : rowProblems(rows, resolverProblem, { noun: "resolver", max: Resolvers.MAX });
 
-const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/u;
-
-/** Whether `text` spells an IPv4 or IPv6 address (with any zone), as the node reads one. */
-const isAddress = (text: string) =>
-  IPV4.test(text) ||
-  (text.includes(":") && URL.canParse(`http://[${text.replace(/%[^%]+$/u, "")}]/`));
-
-/** Why the resolvers typed cannot be saved, naming the first that is not an address. */
-const resolversProblem = (resolvers: ReadonlyArray<string>) => {
-  if (resolvers.length === 0 || resolvers.length > 4) return "List one to four resolver addresses.";
-  const wrong = resolvers.find((each) => !isAddress(each));
-  return wrong === undefined ? null : `${wrong} is not an IP address.`;
+/** The node's refusal at the row it names, or `null` when it is about none of them. */
+const refusedAt = (rows: ReadonlyArray<string>, error: unknown) => {
+  if (!(error instanceof ProblemError) || error.code !== "invalid_domain") return null;
+  const { detail } = error;
+  const at = rows.findIndex((row) => row.trim() !== "" && detail?.startsWith(`${row.trim()} `));
+  return at === -1 ? null : rows.map((_, index) => (index === at ? detail : null));
 };
 
 function ResolversForm({ settings }: { readonly settings: Schemas["DomainSettings"] }) {
   const gate = useCapability({ action: "node.settings.update", targets: {} });
   const save = useUpdateDomainSettings();
-  const edit = useEdit(settings, draftOf);
-  const resolvers = resolversOf(edit.value.resolvers);
-  const problem = resolversProblem(resolvers);
+  const edit = useEdit(settings, rowsOf);
+  const resolvers = filled(edit.value);
   const dirty = !same(resolvers, edit.base.dnsResolvers);
-  const shown = dirty ? problem : null;
+  const refused = refusedAt(edit.value, save.error);
+  const problems = dirty ? (refused ?? resolverProblems(edit.value)) : [];
   return (
     <Group
       icon="search"
@@ -55,12 +54,13 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
       <SettingsForm
         name="Domain DNS checks"
         dirty={dirty}
-        problem={shown}
+        problem={firstOf(problems)}
         moved={edit.moved}
-        save={save}
+        // A refusal of one address is said at its row.
+        save={{ error: refused === null ? save.error : null, reset: save.reset }}
         onSave={() =>
           save.mutateAsync(
-            { revision: edit.revision, dnsResolvers: resolvers },
+            { revision: edit.revision, dnsResolvers: [...resolvers] },
             { onSuccess: edit.restart },
           )
         }
@@ -68,25 +68,29 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
       >
         <FieldRow
           label="Fallback DNS resolvers"
-          description="Enter one to four IP addresses to use when the zone’s nameservers are unreachable."
-          error={shown}
+          description="IP addresses asked in order when the zone’s nameservers are unreachable."
           value={
             gate.state === "denied" ? (
-              <span className="font-mono text-xs">{edit.value.resolvers}</span>
+              <span className="font-mono text-xs">{edit.value.join(", ")}</span>
             ) : undefined
           }
         >
           {(id, describedBy) => (
-            <Input
+            <ValueList
               id={id}
-              className="font-mono"
               aria-describedby={describedBy}
-              aria-invalid={shown !== null || undefined}
-              autoComplete="off"
-              spellCheck={false}
+              label="Fallback DNS resolvers"
+              noun="resolver"
+              max={Resolvers.MAX}
+              placeholder="1.1.1.1"
               disabled={!gate.allowed}
-              value={edit.value.resolvers}
-              onChange={(event) => edit.set({ resolvers: event.target.value })}
+              values={edit.value}
+              problems={problems}
+              onChange={(rows) => {
+                // What the node refused is no longer what is typed.
+                save.reset();
+                edit.set(rows);
+              }}
             />
           )}
         </FieldRow>

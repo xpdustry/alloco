@@ -9,6 +9,7 @@ import { Actor } from "./Access.ts";
 import { Cursor } from "./Events.ts";
 import * as Ids from "./Ids.ts";
 import * as DiscordIds from "./pure/DiscordIds.ts";
+import * as DnsResolvers from "./pure/DnsResolvers.ts";
 import { Name, Revision, listingChoices } from "./Scalars.ts";
 
 const Count = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
@@ -540,13 +541,12 @@ export const PanelHostname = Schema.Struct({
 });
 export type PanelHostname = typeof PanelHostname.Type;
 
-const DnsResolvers = Schema.Array(Schema.String.check(Schema.isMaxLength(45))).check(
-  Schema.isMinLength(1),
-  Schema.isMaxLength(4),
-);
+const ResolverList = Schema.Array(
+  Schema.String.check(Schema.isMaxLength(DnsResolvers.MAX_LENGTH)),
+).check(Schema.isMinLength(1), Schema.isMaxLength(DnsResolvers.MAX));
 
 export const DomainSettings = Schema.Struct({
-  dnsResolvers: DnsResolvers.annotate({
+  dnsResolvers: ResolverList.annotate({
     description:
       "IP addresses of the recursive resolvers a domain check falls back to, in order, when a zone's own nameservers cannot be asked. Never the host's own resolver. Any address a resolver can listen on is taken, a private one included; the unspecified address, a multicast address and the IPv4 broadcast address are refused.",
   }),
@@ -559,7 +559,7 @@ export type DomainSettings = typeof DomainSettings.Type;
 
 export const DomainSettingsUpdate = Schema.Struct({
   revision: Revision,
-  dnsResolvers: DnsResolvers,
+  dnsResolvers: ResolverList,
 }).annotate({ identifier: "DomainSettingsUpdate" });
 export type DomainSettingsUpdate = typeof DomainSettingsUpdate.Type;
 

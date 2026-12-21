@@ -2,11 +2,13 @@ import { Advanced } from "../projects/Advanced.tsx";
 import { DEFAULT_OWNER } from "../projects/volumeCap.ts";
 import { Callout } from "../ui/Callout.tsx";
 import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
+import { ValueList } from "../ui/ValueList.tsx";
+import { filled, firstOf } from "../ui/valueRows.ts";
 import {
   CAPABILITIES,
   CAPABILITY_ORDER,
   capabilitiesIn,
-  linesOf,
+  scratchProblems,
   startsAsRoot,
   userIn,
   type Capability,
@@ -19,15 +21,13 @@ export function TextArgs({
   label,
   value,
   onChange,
-  hint = ARGS_HINT,
 }: {
   readonly label: string;
   readonly value: string;
   readonly onChange: (value: string) => void;
-  readonly hint?: string;
 }) {
   return (
-    <Field label={label} className="sm:col-span-3" hint={hint}>
+    <Field label={label} className="sm:col-span-3" hint={ARGS_HINT}>
       {(id, describedBy) => (
         <Textarea
           autoCapitalize="off"
@@ -53,7 +53,7 @@ const summaryOf = (text: ProcessText) => {
     text.user.trim() === "" ? "image default user" : `UID ${text.user.trim()}`,
     ...(text.entrypoint.trim() === "" ? [] : ["entrypoint"]),
     ...(text.workingDir.trim() === "" ? [] : [text.workingDir.trim()]),
-    ...(linesOf(text.tmpfs).length === 0 ? [] : ["scratch paths"]),
+    ...(filled(text.tmpfs).length === 0 ? [] : ["scratch paths"]),
     ...(text.shmMiB.trim() === "" ? [] : [`${text.shmMiB.trim()} MiB shm`]),
     ...(capabilities.length === 0 ? [] : [capabilities.join(" ")]),
     ...(text.console ? ["console"] : []),
@@ -124,9 +124,10 @@ export function ProcessAdvanced({
   readonly defaultOpen?: boolean;
 }) {
   const badUser = text.user.trim() !== "" && userIn(text.user) === null;
+  const scratch = scratchProblems(text.tmpfs);
   return (
     <Advanced
-      invalid={badUser}
+      invalid={badUser || firstOf(scratch) !== null}
       className="sm:col-span-3"
       summary={summaryOf(text)}
       defaultOpen={defaultOpen}
@@ -167,12 +168,24 @@ export function ProcessAdvanced({
           />
         )}
       </Field>
-      <TextArgs
+      <Field
         label="Writable scratch paths"
-        hint="One path per line. The root filesystem is read-only; /tmp, /run, and /var/tmp are writable by default."
-        value={text.tmpfs}
-        onChange={(value) => patch({ tmpfs: value })}
-      />
+        className="sm:col-span-3"
+        hint="The root filesystem is read-only. /tmp, /run and /var/tmp are writable already."
+      >
+        {(id, hint) => (
+          <ValueList
+            id={id}
+            aria-describedby={hint}
+            label="Writable scratch paths"
+            noun="scratch path"
+            placeholder="/var/cache/app"
+            values={text.tmpfs}
+            problems={scratch}
+            onChange={(tmpfs) => patch({ tmpfs })}
+          />
+        )}
+      </Field>
       <Field
         label="Shared memory (/dev/shm, MiB)"
         className="sm:col-span-3"

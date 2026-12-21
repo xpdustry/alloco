@@ -74,7 +74,7 @@ describe("the process a server's edit sends", () => {
         user: "0",
         entrypoint: "/entrypoint.sh\n",
         workingDir: "",
-        tmpfs: "/run/app\n/var/www/tmp",
+        tmpfs: ["/run/app", "/var/www/tmp"],
         capAdd: ["SETGID", "CHOWN", "SETUID"],
         shmMiB: "256",
       }),
@@ -140,6 +140,6 @@ describe("an edit's problem", () => {
     expect(processEditProblem(odd, { ...shown, shmMiB: "1.5" }, 1024)).toMatch(/whole number/u);
     expect(processEditProblem(odd, { ...shown, shmMiB: "2048" }, 1024)).toMatch(/1024 MiB/u);
     expect(processEditProblem(odd, { ...shown, shmMiB: "" }, 1)).toBeNull();
-    expect(processEditProblem(odd, { ...shown, tmpfs: "run" }, 1024)).toMatch(/scratch path/u);
+    expect(processEditProblem(odd, { ...shown, tmpfs: ["run"] }, 1024)).toMatch(/scratch path/u);
   });
 });

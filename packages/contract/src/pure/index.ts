@@ -4,6 +4,7 @@ export * as Archives from "./Archives.ts";
 export * as BuiltInRoles from "./BuiltInRoles.ts";
 export * as Bytes from "./Bytes.ts";
 export * as DiscordIds from "./DiscordIds.ts";
+export * as DnsResolvers from "./DnsResolvers.ts";
 export * as DnsWarnings from "./DnsWarnings.ts";
 export * as FileMode from "./FileMode.ts";
 export * as HistoryVerbs from "./HistoryVerbs.ts";
