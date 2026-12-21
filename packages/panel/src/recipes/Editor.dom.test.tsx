@@ -174,6 +174,10 @@ describe("recipe editor", () => {
     const icon = (label: string) =>
       document.body.querySelector<HTMLInputElement>(`input[type="radio"][aria-label="${label}"]`);
     expect(icon("Suggested from the name")?.checked).toBe(true);
+    // The built-in recipes' marks are folded away until asked for.
+    expect(icon("Database")).not.toBeNull();
+    expect(icon("Valkey")).toBeNull();
+    await press(button(/^Built-in recipe icons$/u));
     await press(icon("Valkey"));
     expect(draftOf(shown()).root["icon"]).toBe("valkey");
     await press(icon("Suggested from the name"));

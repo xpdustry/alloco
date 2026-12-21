@@ -12,6 +12,7 @@ import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Checkbox, Field, FormLabel, Input, Select, Textarea } from "../ui/Field.tsx";
 import { IconRadio } from "../ui/IconRadio.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -348,6 +349,10 @@ const slugOf = (name: string) =>
     .replace(/^-+|-+$/gu, "")
     .slice(0, 63);
 
+const ICON_GRID = "grid grid-cols-6 gap-1 sm:grid-cols-8";
+const GLYPHS = RECIPE_ICONS.filter((each) => "glyph" in each.mark);
+const MARKS = RECIPE_ICONS.filter((each) => !("glyph" in each.mark));
+
 function IconField() {
   const editor = useEditor();
   const { root } = editor;
@@ -357,6 +362,18 @@ function IconField() {
   const icon = textAt(root, path);
   const picked = RECIPE_ICONS.find((each) => each.id === icon);
   const words = { slug: textAt(root, ["slug"]), name: textAt(root, ["name"]) };
+  const radio = (each: (typeof RECIPE_ICONS)[number]) => (
+    <IconRadio
+      key={each.id}
+      name={group}
+      label={each.label}
+      checked={each.id === icon}
+      onPick={() => editor.change(path, [set(path, each.id)])}
+      className="h-11"
+    >
+      <RecipeArtTile art={each} />
+    </IconRadio>
+  );
   const status =
     picked?.label ??
     (icon === ""
@@ -371,33 +388,37 @@ function IconField() {
         aria-label="Icon"
         aria-describedby={`${group}-status`}
         aria-invalid={error !== null || undefined}
-        className="grid grid-cols-6 gap-1 sm:grid-cols-8"
+        className="flex flex-col gap-1"
       >
-        <IconRadio
-          name={group}
-          label="Suggested from the name"
-          checked={!("icon" in root)}
-          onPick={() => editor.change(path, [set(path, undefined)])}
-          className="h-11"
-        >
-          {/* Dashed, since the same glyph is often in the list as a fixed choice. */}
-          <RecipeArtTile
-            art={suggestedArt(words)}
-            className="border border-dashed border-muted-foreground"
-          />
-        </IconRadio>
-        {RECIPE_ICONS.map((each) => (
+        <div className={ICON_GRID}>
           <IconRadio
-            key={each.id}
             name={group}
-            label={each.label}
-            checked={each.id === icon}
-            onPick={() => editor.change(path, [set(path, each.id)])}
+            label="Suggested from the name"
+            checked={!("icon" in root)}
+            onPick={() => editor.change(path, [set(path, undefined)])}
             className="h-11"
           >
-            <RecipeArtTile art={each} />
+            {/* Dashed, since the same glyph is often in the list as a fixed choice. */}
+            <RecipeArtTile
+              art={suggestedArt(words)}
+              className="border border-dashed border-muted-foreground"
+            />
           </IconRadio>
-        ))}
+          {GLYPHS.map(radio)}
+        </div>
+        {/* The built-in recipes' own marks: there for those recipes, folded away for the rest. */}
+        <Disclosure.Root defaultOpen={picked !== undefined && !GLYPHS.includes(picked)}>
+          <Disclosure.Trigger className="touch-target flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
+            <Icon
+              name="chevronRight"
+              className="size-3.5 duration-200 ease-panel in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+            />
+            Built-in recipe icons
+          </Disclosure.Trigger>
+          <Disclosure.Panel>
+            <div className={cn(ICON_GRID, "pt-1")}>{MARKS.map(radio)}</div>
+          </Disclosure.Panel>
+        </Disclosure.Root>
       </fieldset>
       <p
         id={`${group}-status`}
