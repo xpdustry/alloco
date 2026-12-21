@@ -170,7 +170,7 @@ pnpm build:cli
 ## Test
 
 ```sh
-pnpm check        # format, OpenAPI check, lint, typecheck, fallow, and unit tests
+pnpm check        # format, recipe schema check, lint, typecheck, fallow, and unit tests
 pnpm test         # unit tests
 pnpm test:deep    # crash sweeps, property tests, and model checks
 pnpm test:e2e     # Playwright panel smoke tests

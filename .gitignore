@@ -14,5 +14,5 @@ coverage/
 .alloco-data/
 test-results/
 playwright-report/
-# Written by `pnpm gen:api` (packages/panel/genApi.ts) from packages/contract/openapi.json.
+# Written by `pnpm gen:api` (packages/panel/genApi.ts) from the contract.
 packages/panel/src/api/schema.d.ts*
