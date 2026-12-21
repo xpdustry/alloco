@@ -259,25 +259,20 @@ function Mounts({
   readonly unit: Unit;
   readonly mounts: Schemas["UnitConfig"]["mounts"];
 }) {
-  const read = useCapability({
-    action: "config.read",
-    targets: { scope: `project:${unit.projectId}` },
-  });
   const edges = useScrollEdges("y");
+  // Whoever reads these settings opens the Volumes tab too.
   return (
     <SettingsCard
       title="Mounts"
       icon={HardDrive}
       actions={
-        read.allowed ? (
-          <Link
-            to={paths.server(org, unit.id, "volumes")}
-            className="inline-flex min-h-7 items-center gap-1 rounded px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground max-md:min-h-10"
-          >
-            Volumes
-            <ArrowUpRight aria-hidden className="size-3.5" />
-          </Link>
-        ) : null
+        <Link
+          to={paths.server(org, unit.id, "volumes")}
+          className="inline-flex min-h-7 items-center gap-1 rounded px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground max-md:min-h-10"
+        >
+          Volumes
+          <ArrowUpRight aria-hidden className="size-3.5" />
+        </Link>
       }
     >
       {mounts.length === 0 ? (

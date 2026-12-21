@@ -91,15 +91,18 @@ describe("access", () => {
     expect(viewerRoleOf("node")).toBe(BuiltInRoles.NODE_VIEWER_ROLE_ID);
   });
 
-  it("keeps project powers out of server grants", () => {
+  it("gives a server grant its own volumes and backups, and keeps project powers out of it", () => {
     for (const level of ["read", "write", "full"] as const) {
-      expect(permissionDetail("unit:u", "data", level)).not.toMatch(/backup|volume/iu);
+      expect(permissionDetail("unit:u", "data", level)).toMatch(/backups of its volumes/iu);
       expect(permissionDetail("project:p", "data", level)).toMatch(/backup/iu);
     }
     for (const role of BuiltInRoles.TENANT_ROLES) {
-      expect(roleSummaryOf(role.id, "unit:u")).not.toMatch(/backup|volume|build/iu);
+      expect(roleSummaryOf(role.id, "unit:u")).not.toMatch(/build|create servers/iu);
     }
-    expect(permissionDetail("unit:u", "config", "full")).not.toMatch(/build/iu);
+    expect(permissionDetail("unit:u", "config", "write")).toMatch(
+      /delete it if it runs a recipe/iu,
+    );
+    expect(permissionDetail("unit:u", "config", "full")).not.toMatch(/build|custom/iu);
     expect(permissionDetail("project:p", "config", "full")).toMatch(/build/iu);
     expect(permissionDetail("org:o", "config", "full")).toMatch(/secrets/iu);
   });

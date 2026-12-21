@@ -99,7 +99,7 @@ export const layer = HttpApiBuilder.group(
           engine
             .gated(
               principal,
-              [{ action: "backup.create", targets: { volume: params.volumeId } }],
+              backups.backupChecks(params.volumeId),
               backups.backup(principal, params.volumeId, query.kind ?? "manual"),
             )
             .pipe(concealed(params.volumeId)),

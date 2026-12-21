@@ -146,6 +146,8 @@ const ALERT_CHANGE = {
   refused: [by("stranger", 404), by("receiver", 404), by("member", 403), by("viewer", 403)],
 } as const;
 const SERVER_READ = { refused: [by("stranger", 404), by("receiver", 404)] } as const;
+/** A project's volumes or backups: whoever sees it gets those they reach, a member none. */
+const REACHED = SEEN;
 /** Someone else's own: whoever is not its person finds nothing, a member of Org A included. */
 const PERSONAL = { refused: by("member", 404) } as const;
 /** Holds nothing above the floors: what needs any read beyond them. */
@@ -400,7 +402,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   },
   "catalog.getNode": ANY_NODE,
   "catalog.getNodeHealth": NODE,
-  "storage.listVolumes": {},
+  "storage.listVolumes": REACHED,
   "storage.createVolume": {
     ...ADMINISTERS,
     request: body({ name: "x", capBytes: MiB, ownerUid: 1000, ownerGid: 1000 }),
@@ -529,7 +531,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ tiers: { daily: 2 }, revision: 1 }),
   },
   "backups.deleteBackupPolicy": ADMINISTERS,
-  "backups.listBackups": {},
+  "backups.listBackups": REACHED,
   "backups.getBackup": {},
   "backups.downloadBackup": WRITER,
   "backups.deleteBackup": ADMINISTERS,

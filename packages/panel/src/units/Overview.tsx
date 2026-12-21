@@ -14,7 +14,7 @@ import { useCapability } from "../api/capabilities.ts";
 import { metricsQuery, unitRunsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { historyQuery } from "../api/operations.ts";
-import { volumeUsageQuery } from "../api/storage.ts";
+import { useReadsMounts, volumeUsageQuery } from "../api/storage.ts";
 import { ConsolePreview } from "../console/ConsoleTab.tsx";
 import { useConsolePin } from "../console/LogView.tsx";
 import { RecentActivity } from "../history/Feed.tsx";
@@ -260,22 +260,16 @@ function WaitingAlert({ unit }: { readonly unit: Unit }) {
   );
 }
 
-/** Volumes belong to the project: someone invited to one server sees its mounts but not their usage. */
+/** Usage shows whole or not at all: a volume shared with a server the viewer cannot see is hidden. */
 const useDisk = (unit: Unit) => {
   const mounts = unit.config?.mounts ?? [];
-  const project = useCapability({
-    action: "config.read",
-    targets: { scope: `project:${unit.projectId}` },
-  });
+  const reads = useReadsMounts(unit);
   const usages = useQueries({
-    queries: mounts.map((mount) => ({
-      ...volumeUsageQuery(mount.volumeId),
-      enabled: project.allowed,
-    })),
+    queries: mounts.map((mount) => ({ ...volumeUsageQuery(mount.volumeId), enabled: reads })),
     combine: (results) =>
       results.map((result) => (result.isError ? undefined : result.data?.usage)),
   });
-  return project.allowed && unit.config !== null ? diskOf(usages) : null;
+  return reads ? diskOf(usages) : null;
 };
 
 function StatCard({

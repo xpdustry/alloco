@@ -6,6 +6,7 @@ import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { dataOf, remoteOf, type QueryResult } from "../api/remote.ts";
 import { useBackUpVolume, volumeUsageQuery } from "../api/storage.ts";
+import { useBackUpGate } from "../backups/backUpGates.ts";
 import { useManagedFilesSetting } from "../backups/ManagedFilesSetting.tsx";
 import { PolicyPicker } from "../backups/PolicyPicker.tsx";
 import { useVolumeTransfers } from "../backups/VolumeTransfers.tsx";
@@ -113,10 +114,7 @@ const serverEntries = (
 
 const useRowGates = (volume: Volume, server: Unit | undefined) => ({
   update: useCapability({ action: "volume.update", targets: { volume: volume.id } }),
-  backUp: useCapability({
-    action: "backup.create",
-    targets: { scope: `project:${volume.projectId}` },
-  }),
+  backUp: useBackUpGate(volume),
   remove: useCapability(
     server === undefined ? { action: "volume.delete", targets: { volume: volume.id } } : null,
   ),

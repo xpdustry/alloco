@@ -1924,7 +1924,11 @@ test(
     const form = page.getByRole("dialog", { name: "Create invite link" });
     await expect(form.getByLabel("Role", { exact: true })).toContainText("Viewer");
     await form.getByText("Permissions", { exact: true }).click();
-    await expect(form.getByText("Browse and download files", { exact: true })).toBeVisible();
+    await expect(
+      form.getByText("Browse and download files and list backups of its volumes", {
+        exact: true,
+      }),
+    ).toBeVisible();
     const response = page.waitForResponse(
       (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",
     );

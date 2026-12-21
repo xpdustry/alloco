@@ -122,6 +122,8 @@ interface Props {
   readonly listed?: (id: Permission) => boolean;
   /** Why a permission may not be ticked here, or `null`. One held can still be cleared. */
   readonly blocked?: (id: Permission) => string | null;
+  /** Granted on a server: each permission reads as what it does there. */
+  readonly onServer?: boolean;
   readonly className?: string;
 }
 
@@ -141,6 +143,7 @@ export function PermissionOutline({
   groups = GROUP_IDS,
   listed: worth = ALWAYS,
   blocked = NEVER,
+  onServer,
   className,
 }: Props) {
   const held = settled(given, elsewhere);
@@ -157,7 +160,7 @@ export function PermissionOutline({
   const [query, setQuery] = useState("");
   const [active, setActive] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const lines = linesOf(groups, listed, (group) => open.has(group), query);
+  const lines = linesOf(groups, listed, (group) => open.has(group), query, onServer);
   const shown = groups.filter((group) => inView(group, listed, "").length > 0);
   const unfolded = shown.every((group) => open.has(group));
   const stop = lines.find((line) => keyOf(line) === active) ?? lines[0];
@@ -253,11 +256,7 @@ export function PermissionOutline({
         </div>
       )}
       {lines.length === 0 ? (
-        <p className="px-4 py-6 text-center text-sm text-muted-foreground">
-          {query.trim() === ""
-            ? "Nothing to choose here."
-            : `No permission matches “${query.trim()}”.`}
-        </p>
+        <NothingListed query={query} />
       ) : (
         <div
           ref={root}
@@ -290,6 +289,16 @@ export function PermissionOutline({
         </p>
       )}
     </div>
+  );
+}
+
+/** What an outline with no row says: nothing to choose, or nothing that matches the filter. */
+function NothingListed({ query }: { readonly query: string }) {
+  const wanted = query.trim();
+  return (
+    <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+      {wanted === "" ? "Nothing to choose here." : `No permission matches “${wanted}”.`}
+    </p>
   );
 }
 

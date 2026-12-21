@@ -1,7 +1,7 @@
 import { BuiltInRoles, TokenExtension } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
-import { planExtension, repicked, slotOf } from "./extension.ts";
+import { type Change, comesWithPicked, planExtension, repicked, slotOf } from "./extension.ts";
 import type { TokenGrant } from "./grants.ts";
 
 const ORG = "org_01kbx6z1yq8wqz3y3m2v9n4t5c";
@@ -144,5 +144,50 @@ describe("repicked", () => {
   it("ticks what the one ticked includes, on its place only", () => {
     const none = new Set(plan.changes.map((change) => slotOf(change.addition)));
     expect([...repicked(plan.changes, none, send, true)]).toEqual([`console.read@org:${ORG}`]);
+  });
+});
+
+describe("comesWithPicked", () => {
+  const PROJECT = "prj_01kbx6z1yq8wqz3y3m2v9n4t5f";
+  const covering = (scope: string) =>
+    scope === `unit:${UNIT}` ? ["node", `org:${ORG}`, `project:${PROJECT}`, scope] : [scope];
+  const changesOf = (...add: ReadonlyArray<string>) =>
+    planExtension([], additions(...add), permissionsOfRole, covering).changes;
+  const find = (changes: ReadonlyArray<Change>, slot: string) => {
+    const found = changes.find((change) => slotOf(change.addition) === slot);
+    if (found === undefined) throw new Error(`no ${slot}`);
+    return found;
+  };
+
+  it("locks the second floor beside the first on its place, and unticks both together", () => {
+    const changes = changesOf(`power.read:${ORG}`, `network.read:${ORG}`);
+    const status = find(changes, `power.read@org:${ORG}`);
+    const addresses = find(changes, `network.read@org:${ORG}`);
+    // Either brings the other: the first ticked stands for both, and stays free to untick.
+    expect(comesWithPicked(changes, status, covering)).toBe(false);
+    expect(comesWithPicked(changes, addresses, covering)).toBe(true);
+    expect(comesWithPicked([addresses], status, covering)).toBe(true);
+    expect(comesWithPicked([addresses], addresses, covering)).toBe(false);
+    expect([...repicked(changes, new Set(), status, false)]).toEqual([
+      slotOf(status.addition),
+      slotOf(addresses.addition),
+    ]);
+  });
+
+  it("locks a server's floor while anything on a place holding it is ticked", () => {
+    const changes = changesOf(`files.read:${ORG}`, `power.read:${UNIT}`);
+    const files = find(changes, `files.read@org:${ORG}`);
+    const status = find(changes, `power.read@unit:${UNIT}`);
+    expect(comesWithPicked([files, status], status, covering)).toBe(true);
+    expect(comesWithPicked([status], status, covering)).toBe(false);
+    // A floor on the organisation sees it too, and so every server in it.
+    const floors = changesOf(`network.read:${ORG}`, `power.read:${UNIT}`);
+    expect(comesWithPicked(floors, find(floors, `power.read@unit:${UNIT}`), covering)).toBe(true);
+  });
+
+  it("locks by its own place alone where it cannot tell what holds it", () => {
+    const changes = changesOf(`files.read:${ORG}`, `power.read:${UNIT}`);
+    const status = find(changes, `power.read@unit:${UNIT}`);
+    expect(comesWithPicked(changes, status, (scope) => ["node", scope])).toBe(false);
   });
 });

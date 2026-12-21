@@ -1,4 +1,4 @@
-import { queryOptions, useMutation, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
@@ -13,6 +13,22 @@ export const volumesQuery = (project: string) =>
       signal,
     }),
   );
+
+/**
+ * Whether the caller reads every volume `unit` mounts: the node lists a project's volumes to whoever
+ * reads the project, or the settings of every server that uses each. `false` while it loads.
+ */
+export const useReadsMounts = (unit: Schemas["Unit"]) => {
+  const listed = useQuery({
+    ...volumesQuery(unit.projectId),
+    enabled: unit.config !== null,
+  }).data?.volumes;
+  const mounts = unit.config?.mounts ?? [];
+  return (
+    listed !== undefined &&
+    mounts.every((mount) => listed.some((volume) => volume.id === mount.volumeId))
+  );
+};
 
 export const volumeUsageQuery = (volume: string) =>
   queryOptions({

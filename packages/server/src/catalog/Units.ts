@@ -406,8 +406,18 @@ const DependantRow = Schema.Struct({
   project_id: Ids.ProjectId,
 });
 
-/** Rejects deletion if other live units depend on `located`; cross-project dependants are counted, not named. */
-export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (located: Located) {
+/** Names no dependant: for a check that runs with no caller to ask, long after the request. */
+export const seesNone: Sees = () => Effect.succeed(false);
+
+/**
+ * Rejects deletion if other live units depend on `located`. It names the dependants of its own
+ * project that `sees` allows and counts the rest: a server may be deleted by someone who holds
+ * nothing else in its project.
+ */
+export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (
+  located: Located,
+  sees: Sees,
+) {
   const sql = yield* SqlClient.SqlClient;
   const rows = yield* sql`
     SELECT d.unit_id, u.name, u.project_id FROM unit_dependency d
@@ -415,15 +425,15 @@ export const refuseDependants = Effect.fn("Units.refuseDependants")(function* (l
     WHERE d.starts_after_unit_id = ${located.unit.id} ORDER BY u.name
   `.pipe(Rows.all(DependantRow));
   if (rows.length === 0) return;
-  const named = Arr.map(
-    Arr.filter(rows, (row) => row.project_id === located.unit.projectId),
-    (row) => row.name,
-  );
-  const elsewhere = rows.length - named.length;
-  const who = [
-    ...named,
-    ...(elsewhere === 0 ? [] : [`${elsewhere} server${elsewhere === 1 ? "" : "s"} elsewhere`]),
-  ];
+  const named: Array<string> = [];
+  for (const row of rows) {
+    if (row.project_id === located.unit.projectId && (yield* sees(row.unit_id))) {
+      named.push(row.name);
+    }
+  }
+  const rest = rows.length - named.length;
+  const others = `${rest} ${named.length === 0 ? "" : "other "}server${rest === 1 ? "" : "s"}`;
+  const who = [...named, ...(rest === 0 ? [] : [others])];
   return yield* Invalid.make({
     code: "invalid_dependency",
     detail: `${Arr.join(who, ", ")} ${rows.length === 1 ? "starts" : "start"} after ${located.unit.name}. Change their start order first.`,

@@ -198,8 +198,12 @@ export const ResourceChangedEvent = committed("resource.changed", {
   description: "A resource was created or changed: refetch its snapshot if it sits in view.",
 });
 
-export const ResourceDeletedEvent = committed("resource.deleted", {}).annotate({
+export const ResourceDeletedEvent = committed("resource.deleted", {
+  volumeId: Schema.optionalKey(Ids.VolumeId),
+}).annotate({
   identifier: "ResourceDeletedEvent",
+  description:
+    "A resource was deleted: drop it from view. A backup's names the volume it held, as only those who list that volume's backups hear of it.",
 });
 
 export const RightsChangedEvent = committed("rights.changed", {}).annotate({

@@ -34,6 +34,8 @@ interface Spec {
    * server. `node` permissions are held on the node only, by a node role.
    */
   readonly reach?: Reach;
+  /** What it does held on a server, where that is less than `label` says. */
+  readonly onServer?: string;
 }
 
 const CATALOG = [
@@ -57,19 +59,20 @@ const CATALOG = [
     includes: ["files.read"],
     warns: "Can expose secrets.",
   },
+  // On a server, a volume is reached through every server that mounts it: one shared with a
+  // server the grant does not hold is the project's.
   {
     id: "backups.manage",
     group: "backups",
     label: "Restore and delete backups, set their schedule",
     includes: ["files.read"],
     warns: "Restoring stops the servers using the volume.",
-    reach: "project",
   },
   {
     id: "volumes.manage",
     group: "backups",
     label: "Create, resize and mount volumes",
-    reach: "project",
+    onServer: "Resize and mount its volumes",
   },
   { id: "volumes.delete", group: "backups", label: "Delete volumes", reach: "project" },
   { id: "settings.read", group: "settings", label: "View settings and builds" },
@@ -90,9 +93,9 @@ const CATALOG = [
     id: "servers.custom",
     group: "servers",
     label: "Run custom images and Git builds",
-    reach: "project",
+    onServer: "With Delete servers, delete it while it runs a custom image",
   },
-  { id: "servers.delete", group: "servers", label: "Delete servers", reach: "project" },
+  { id: "servers.delete", group: "servers", label: "Delete servers" },
   { id: "projects.manage", group: "servers", label: "Create and delete projects", reach: "org" },
   {
     id: "org.manage",
@@ -196,6 +199,8 @@ export interface Permission {
   readonly warns: string | null;
   readonly floor: boolean;
   readonly reach: Reach;
+  /** What it does held on a server: `label`, unless that says more. */
+  readonly onServer: string;
 }
 
 /** Checked as it is assigned: a permission includes only permissions the catalog names. */
@@ -211,6 +216,7 @@ export const PERMISSIONS: ReadonlyArray<Permission> = ENTRIES.map((spec) => ({
   warns: spec.warns ?? null,
   floor: spec.floor === true,
   reach: spec.reach ?? "unit",
+  onServer: spec.onServer ?? spec.label,
 }));
 
 export const PERMISSION_IDS: ReadonlyArray<PermissionId> = PERMISSIONS.map((each) => each.id);
@@ -223,6 +229,12 @@ export const permissionOf = (id: PermissionId): Permission => {
   const found = BY_ID.get(id);
   if (found === undefined) throw new Error(`Unknown permission ${id}`);
   return found;
+};
+
+/** What `id` does held on `scope`: on a server, what it does there, which may be less. */
+export const labelOn = (id: PermissionId, scope: string): string => {
+  const permission = permissionOf(id);
+  return scope.startsWith("unit:") ? permission.onServer : permission.label;
 };
 
 /** Everyone with any access to a place holds these there. */

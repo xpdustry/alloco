@@ -38,6 +38,7 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { BackupFilter, filterBackups, type BackupSelection } from "./BackupFilter.tsx";
+import { useBackUpGates } from "./backUpGates.ts";
 import { BackupTable } from "./BackupTable.tsx";
 import { destinationOf } from "./Policies.tsx";
 
@@ -408,6 +409,7 @@ function DeleteBackupDialog({
 
 type Pending = { readonly kind: "restore" | "delete"; readonly backup: Backup } | null;
 
+/** `ids` is known to whoever reads the server's settings, and they open its Volumes tab too. */
 function NoBackups({
   org,
   unit,
@@ -417,26 +419,20 @@ function NoBackups({
   readonly unit: Schemas["Unit"];
   readonly ids: ReadonlySet<string> | null;
 }) {
-  const read = useCapability({
-    action: "config.read",
-    targets: { scope: `project:${unit.projectId}` },
-  });
   if (ids?.size === 0) {
     return (
       <EmptyState
         icon="archive"
         title="No volumes to back up"
         action={
-          read.allowed ? (
-            <Button
-              size="sm"
-              render={<Link to={paths.server(org, unit.id, "volumes")} />}
-              nativeButton={false}
-            >
-              <Icon name="disk" />
-              Open Volumes
-            </Button>
-          ) : null
+          <Button
+            size="sm"
+            render={<Link to={paths.server(org, unit.id, "volumes")} />}
+            nativeButton={false}
+          >
+            <Icon name="disk" />
+            Open Volumes
+          </Button>
         }
       >
         Mount a volume to start taking backups.
@@ -446,10 +442,8 @@ function NoBackups({
   return (
     <EmptyState icon="archive" title="No backups yet">
       {ids === null
-        ? "This project has no backups."
-        : read.allowed
-          ? "Take a backup now or choose a schedule in Volumes."
-          : "There are no backups for this server’s volumes."}
+        ? "There are no backups here that you can see."
+        : "Take a backup now or choose a schedule in Volumes."}
     </EmptyState>
   );
 }
@@ -489,7 +483,7 @@ function Backups({
           ) : null}
         </h2>
         {rows.length > 0 ? <BackupFilter filter={filter} onChange={setSelection} /> : null}
-        <BackUpNow project={project} volumes={volumes} />
+        <BackUpNow volumes={volumes} />
       </HeaderBar>
       {filtered ? (
         <div className="border-b px-3 py-1 max-md:px-4 @md:hidden">
@@ -546,28 +540,24 @@ function Backups({
 const mountedIds = (unit: Schemas["Unit"]): ReadonlySet<string> | null =>
   unit.config === null ? null : new Set(unit.config.mounts.map((mount) => mount.volumeId));
 
-/** Backups hold a per-volume lock, so multi-volume servers prompt the user to pick one volume at a time. */
-function BackUpNow({
-  project,
-  volumes,
-}: {
-  readonly project: string;
-  readonly volumes: ReadonlyArray<Volume>;
-}) {
-  const create = useCapability({
-    action: "backup.create",
-    targets: { scope: `project:${project}` },
-  });
+/**
+ * Backups hold a per-volume lock, so multi-volume servers prompt the user to pick one volume at a
+ * time. A volume shared with a server the viewer lacks is backed up by whoever holds the project.
+ */
+function BackUpNow({ volumes }: { readonly volumes: ReadonlyArray<Volume> }) {
+  const gates = useBackUpGates(volumes);
   const backUp = useBackUpVolume();
-  const [only] = volumes;
-  if (only === undefined) return null;
-  if (volumes.length === 1 || !create.allowed)
+  const allowed = volumes.filter((_, index) => gates[index]?.allowed === true);
+  const [first] = volumes;
+  const [gate] = gates;
+  if (first === undefined || gate === undefined) return null;
+  if (volumes.length === 1 || allowed.length === 0)
     return (
       <GatedButton
-        gate={create}
+        gate={gate}
         size="toolbar"
         loading={backUp.isPending}
-        onClick={() => backUp.mutate(only.id)}
+        onClick={() => backUp.mutate(first.id)}
       >
         <Icon name="archive" className="@max-sm:hidden" />
         Back up now
@@ -581,7 +571,7 @@ function BackUpNow({
         <Icon name="chevronDown" />
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="w-auto max-w-(--available-width) min-w-44">
-        {volumes.map((volume) => (
+        {allowed.map((volume) => (
           <DropdownMenuItem key={volume.id} onClick={() => backUp.mutate(volume.id)}>
             <span className="truncate font-mono text-xs">{volume.name}</span>
           </DropdownMenuItem>
@@ -599,11 +589,8 @@ export function ServerBackups({
   readonly unit: Schemas["Unit"];
 }) {
   const ids = mountedIds(unit);
-  const read = useCapability({
-    action: "config.read",
-    targets: { scope: `project:${unit.projectId}` },
-  });
-  const canList = ids !== null && read.allowed;
+  // The node lists the volumes the viewer reaches: through the project, or through their servers.
+  const canList = ids !== null;
   const volumes = remoteOf(
     useQuery({ ...volumesQuery(unit.projectId), enabled: canList }),
     (data) => data.volumes.filter((volume) => ids?.has(volume.id) === true),

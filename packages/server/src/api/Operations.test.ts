@@ -1,17 +1,20 @@
-import { Access, History, Ids, Runtime } from "@alloco/contract";
+import { Access, Backups, History, Ids, Runtime } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import { SqlClient } from "effect/sql";
 
+import { Authenticator } from "#access/Authenticator.ts";
 import { NO_LEVELS } from "#access/PermissionMatrix.ts";
-import { ADMIN } from "#access/TestAccess.ts";
+import { ADMIN, PASSWORD } from "#access/TestAccess.ts";
 import { appendHistory } from "#lifecycle/reconciler/ReconcileRows.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
+import { OperationRunner } from "#ops/OperationRunner.ts";
 import { CommitCoordinator } from "#store/Commit.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
+  answers,
   answersProblem,
   bodyAs,
   Created,
@@ -140,6 +143,65 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const bob = yield* signIn(send, "bob");
         assert.isFalse((yield* read(bob)).operation.steps[0]?.hasLogs);
         yield* answersProblem(send.get(`${path}/log`, bob), 403);
+      }),
+    );
+
+    it.effect(
+      "shows whoever started an operation how it went, and its logs only while they read them",
+      withOperations(function* ({ send, cookie }) {
+        const membership = yield* inviteBob(
+          send,
+          cookie,
+          Access.NODE_SCOPE,
+          Access.NODE_OPERATOR_ROLE_ID,
+        );
+        const bob = yield* signIn(send, "bob");
+        const authenticator = yield* Authenticator;
+        const { principal } = yield* authenticator.login("bob", PASSWORD);
+        const started = yield* TestLifecycle.stuckOnNode(principal);
+        yield* TestLifecycle.recordWorkerLog(started, "reconciled the gateway");
+        const path = `/v1/operations/${started}`;
+        const read = (who: string) => send.get(path, who).pipe(bodyAs(Runtime.OperationSnapshot));
+        assert.isTrue((yield* read(bob)).operation.steps[0]?.hasLogs);
+        yield* answers(send.get(`${path}/log`, bob), 200);
+
+        yield* answers(send.delete(`/v1/memberships/${membership.id}`, cookie), 204);
+        // Having started it shows how it went, and nothing the node's own readers alone read.
+        const followed = yield* read(bob);
+        assert.strictEqual(followed.operation.state, "needs_attention");
+        assert.isFalse(followed.operation.steps[0]?.hasLogs);
+        yield* answersProblem(send.get(`${path}/log`, bob), 403);
+      }),
+    );
+
+    it.effect(
+      "keeps the logs of a deleted server's work for whoever reads its project",
+      withOperations(function* ({ send, cookie, admin, project, second }) {
+        const world = yield* makeVolume(send, cookie, project.id, "logs");
+        yield* TestLifecycle.prepare(admin, world.id);
+        yield* TestLifecycle.mount(second.id, world.id, "/logs");
+        // The volume's one server holds its work: a backup there is filed on it.
+        const backing = yield* send
+          .post(`/v1/volumes/${world.id}/backups`, cookie)
+          .pipe(bodyAs(Backups.OperationAccepted));
+        const operations = yield* OperationRunner;
+        yield* Effect.orDie(operations.awaitOperation(backing.operationId));
+        yield* TestLifecycle.recordWorkerLog(backing.operationId, "backed up the volume");
+        yield* inviteBob(send, cookie, Access.projectScope(project.id));
+        const bob = yield* signIn(send, "bob");
+        const path = `/v1/operations/${backing.operationId}`;
+        const read = (who: string) => send.get(path, who).pipe(bodyAs(Runtime.OperationSnapshot));
+        assert.strictEqual((yield* read(bob)).operation.scope, Access.unitScope(second.id));
+
+        const gone = yield* send
+          .delete(`/v1/units/${second.id}`, cookie)
+          .pipe(bodyAs(Backups.OperationAccepted));
+        yield* Effect.orDie(operations.awaitOperation(gone.operationId));
+        for (const who of [cookie, bob]) {
+          assert.isTrue((yield* read(who)).operation.steps[0]?.hasLogs);
+          const log = yield* send.get(`${path}/log`, who).pipe(bodyAs(Runtime.OperationLog));
+          assert.include(log.entries[0]?.output, "backed up the volume");
+        }
       }),
     );
 

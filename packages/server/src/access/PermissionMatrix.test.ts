@@ -723,42 +723,125 @@ describe("access/PermissionMatrix", () => {
     );
   });
 
-  it("checks scoped full actions on the project, not on the server", () => {
-    const serverOwner = person(holding([onPaper, OWNER]));
-    const projectOwner = person(holding([inGames, OWNER]));
-    const deletes = (subject: PermissionRules.Subject) =>
-      decide(subject, "unit.delete", { place: onPaper });
-    assert.deepStrictEqual(deletes(serverOwner).missing, [lacks("servers.delete", inGames)]);
-    assert.strictEqual(deletes(projectOwner).status, "allow");
-
-    const dataFull = { ...VIEWER, data: "full" } as const;
-    const volume = { place: inGames, mounters: [onPaper, onLobby] };
-    assert.strictEqual(
-      statusOf(person(holding([onPaper, dataFull])), "volume.delete", volume),
-      "deny",
-      "Data full on one mounter is not Data full on the project",
+  it("deletes a server for whoever may delete it there, or above it", () => {
+    const deletes = (subject: PermissionRules.Subject, customUnit = false) =>
+      decide(subject, "unit.delete", { place: onPaper, customUnit });
+    assert.deepStrictEqual(deletes(person(holding([onPaper, HOST]))), ALLOW);
+    assert.deepStrictEqual(deletes(person(holding([inGames, HOST]))), ALLOW);
+    assert.deepStrictEqual(deletes(person(holding([onLobby, OWNER], [onPaper, VIEWER]))).missing, [
+      lacks("servers.delete", onPaper),
+    ]);
+    assert.deepStrictEqual(
+      deletes(person(holding([onPaper, HOST])), true).missing,
+      [lacks("servers.custom", onPaper)],
+      "a server that runs no recipe takes Configuration full on it",
     );
-    assert.strictEqual(
-      statusOf(person(holding([inGames, dataFull])), "volume.delete", volume),
-      "allow",
+    assert.deepStrictEqual(deletes(person(holding([onPaper, OWNER])), true), ALLOW);
+  });
+
+  it("reaches a volume through its project, or through every server that mounts it", () => {
+    const dataFull = { ...VIEWER, data: "full" } as const;
+    const shared = { place: inGames, mounters: [onPaper, onLobby] };
+    const alone = { place: inGames, mounters: [onPaper] };
+    const unmounted = { place: inGames, mounters: [] };
+    const onBoth = person(holding([onPaper, HOST], [onLobby, HOST]));
+    const paperHost = person(holding([onPaper, HOST]));
+    const ACTIONS = [
+      "volume.update",
+      "volume.setBackupPolicy",
+      "backup.list",
+      "backup.create",
+      "backup.delete",
+      "backup.download",
+    ] as const;
+    const statuses = (subject: PermissionRules.Subject, facts: PermissionRules.Facts) =>
+      Arr.map(ACTIONS, (action) => statusOf(subject, action, facts));
+    const all = (status: "allow" | "deny") => Arr.map(ACTIONS, () => status);
+    assert.deepStrictEqual(statuses(paperHost, alone), all("allow"), "mounted by their server");
+    assert.deepStrictEqual(statuses(onBoth, shared), all("allow"), "mounted by both of theirs");
+    assert.deepStrictEqual(statuses(paperHost, shared), all("deny"), "shared with another");
+    assert.deepStrictEqual(statuses(paperHost, unmounted), all("deny"), "mounted by none");
+    assert.deepStrictEqual(statuses(person(holding([inGames, HOST])), shared), all("allow"));
+    assert.deepStrictEqual(
+      decide(person(holding([onPaper, OWNER])), "volume.delete", alone).missing,
+      [lacks("volumes.delete", inGames)],
+      "deleting is the project's: only a volume no server mounts goes",
     );
     assert.deepStrictEqual(
-      decide(person(holding([inGames, dataFull], [onPaper, OPERATOR])), "volume.restore", volume)
-        .missing,
-      [lacks("power.control", onLobby)],
-      "every mounter is stopped and started: Power write on each",
+      Arr.map(ACTIONS, (action) => statusOf(person(holding([onPaper, VIEWER])), action, alone)),
+      ["deny", "deny", "allow", "deny", "deny", "deny"],
+      "a Viewer on the server lists its backups, and nothing more",
     );
-    assert.strictEqual(
-      statusOf(person(holding([inGames, dataFull], [inGames, OPERATOR])), "volume.restore", volume),
-      "allow",
+    assert.deepStrictEqual(
+      decide(person(holding([inGames, VIEWER], [onPaper, HOST])), "volume.update", shared).missing,
+      [lacks("volumes.manage", onLobby)],
+      "asks for the least: the server that lacks it, when the caller sees every one",
     );
+    assert.deepStrictEqual(decide(paperHost, "volume.update", unmounted).missing, [
+      lacks("volumes.manage", inGames),
+    ]);
+    assert.deepStrictEqual(
+      decide(person(holding([onPaper, OWNER], [onLobby, OPERATOR])), "volume.restore", shared),
+      {
+        status: "deny",
+        reason: "Missing rights.",
+        missing: [lacks("backups.manage", onLobby)],
+        cause: "rights",
+      },
+    );
+    assert.deepStrictEqual(
+      statusOf(person(holding([onPaper, dataFull], [onLobby, OWNER])), "volume.restore", shared),
+      "deny",
+      "restoring also stops every server: Power write on each",
+    );
+    assert.deepStrictEqual(statusOf(onBoth, "volume.restore", shared), "allow");
     assert.strictEqual(
-      statusOf(person(holding([inGames, dataFull])), "volume.restore", {
-        place: inGames,
-        mounters: [],
-      }),
+      statusOf(person(holding([inGames, dataFull])), "volume.restore", unmounted),
       "allow",
       "a volume nobody mounts stops nobody",
+    );
+  });
+
+  it("names no server that shares a volume and that the caller cannot see", () => {
+    const shared = { place: inGames, mounters: [onPaper, onLobby] };
+    assert.deepStrictEqual(decide(person(holding([onPaper, HOST])), "volume.update", shared), {
+      status: "deny",
+      reason: "Missing rights. Another server uses this volume.",
+      missing: [lacks("volumes.manage", inGames)],
+      cause: "rights",
+    });
+    assert.deepStrictEqual(
+      decide(
+        token(holding([onPaper, HOST]), holding([onPaper, HOST], [onLobby, HOST])),
+        "volume.update",
+        shared,
+      ),
+      {
+        status: "deny",
+        reason:
+          "The token lacks the rights for this. It would need every other server that uses this volume too, or the project.",
+        missing: [lacks("volumes.manage", inGames)],
+        cause: "rights",
+      },
+      "nor offers its owner a project they hold only through its servers, nor says they can",
+    );
+  });
+
+  it("allows a token on a volume only what it and its owner both hold", () => {
+    const alone = { place: inGames, mounters: [onPaper] };
+    assert.deepStrictEqual(
+      decide(token(holding([onPaper, HOST]), holding([inGames, HOST])), "volume.update", alone),
+      ALLOW,
+      "the token through the server, its owner through the project",
+    );
+    assert.deepStrictEqual(
+      decide(token(holding([inGames, VIEWER]), holding([onPaper, HOST])), "volume.update", alone),
+      beyondToken([{ kind: "permission", permission: "volumes.manage", scope: `unit:${paper}` }]),
+      "its extension asks for the server, not the project",
+    );
+    assert.deepStrictEqual(
+      decide(token(holding([onPaper, HOST]), holding([onPaper, VIEWER])), "volume.update", alone),
+      beyondOwner([lacks("volumes.manage", onPaper)]),
     );
   });
 
@@ -815,15 +898,14 @@ describe("access/PermissionMatrix", () => {
     assert.deepStrictEqual(decide(agent, "power.restart", { place: onPaper }), ALLOW);
     assert.deepStrictEqual(
       decide(agent, "unit.delete", { place: onPaper }),
-      beyondToken([
-        { kind: "permission", permission: "servers.delete", scope: `project:${games}` },
-      ]),
+      beyondToken([{ kind: "permission", permission: "servers.delete", scope: `unit:${paper}` }]),
     );
     const reader = token(holding([inA, VIEWER]), owner);
     assert.deepStrictEqual(
       decide(reader, "volume.restore", { place: inGames, mounters: [onPaper, onLobby] }),
       beyondToken([
-        { kind: "permission", permission: "backups.manage", scope: `project:${games}` },
+        { kind: "permission", permission: "backups.manage", scope: `unit:${paper}` },
+        { kind: "permission", permission: "backups.manage", scope: `unit:${lobby}` },
         { kind: "permission", permission: "power.control", scope: `unit:${paper}` },
         { kind: "permission", permission: "power.control", scope: `unit:${lobby}` },
       ]),
@@ -1059,17 +1141,17 @@ describe("access/PermissionMatrix", () => {
       {
         status: "deny",
         reason:
-          "The token lacks the rights for this. Its owner can add them. Another server uses this volume.",
+          "The token lacks the rights for this. It would need every other server that uses this volume too, or the project.",
         missing: [lacks("backups.manage", inGames), lacks("power.control", onLobby)],
         cause: "rights",
-        extend: undefined,
       },
       "nor offers to extend a token onto it",
     );
     assert.deepStrictEqual(
       decide(agent, "volume.restore", volume).missing,
       [
-        lacks("backups.manage", inGames),
+        lacks("backups.manage", onPaper),
+        lacks("backups.manage", onLobby),
         lacks("power.control", onPaper),
         lacks("power.control", onLobby),
       ],
@@ -1140,7 +1222,7 @@ describe("access/PermissionMatrix", () => {
     const deletes = (subject: PermissionRules.Subject, customUnit: boolean) =>
       decide(subject, "unit.delete", { place: onPaper, customUnit });
     assert.strictEqual(deletes(host, false).status, "allow", "a recipe server");
-    assert.deepStrictEqual(deletes(host, true).missing, [lacks("servers.custom", inGames)]);
+    assert.deepStrictEqual(deletes(host, true).missing, [lacks("servers.custom", onPaper)]);
     assert.strictEqual(deletes(owner, true).status, "allow");
   });
 

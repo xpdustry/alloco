@@ -1,4 +1,4 @@
-import { Access, Catalog, Events, Ids, Runtime } from "@alloco/contract";
+import { Access, Backups, Catalog, Events, Ids, Runtime } from "@alloco/contract";
 import { assert, describe, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import type * as Cause from "effect/Cause";
@@ -1777,8 +1777,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const backup = yield* Ids.make("bak");
         const domain = yield* Ids.make("dom");
         const volume = yield* Ids.make("vol");
+        const build = yield* Ids.make("bld");
         const commits = yield* CommitCoordinator;
-        /** A backup, a backup deletion, a domain change, then a volume change anyone sees. */
+        /**
+         * A backup, a backup deletion, a domain change, a change to a volume no one reaches but
+         * whoever reads the project, then a build change anyone sees.
+         */
         const drafts = (now: number): ReadonlyArray<Events.EventDraft> => [
           {
             type: "backup.changed",
@@ -1804,13 +1808,20 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
             kind: "volume",
             now,
           }),
+          resourceChanged({
+            scope: projectScope,
+            resourceId: build,
+            revision: 1,
+            kind: "build",
+            now,
+          }),
         ];
         const announce = Effect.flatMap(Clock.currentTimeMillis, (now) =>
           commits.commit(Effect.succeed({ result: undefined, events: drafts(now) })),
         );
-        const untilVolume = Effect.gen(function* () {
+        const untilBuild = Effect.gen(function* () {
           const seen: Array<string> = [];
-          while (!Str.includes(volume)(seen.at(-1) ?? "")) {
+          while (!Str.includes(build)(seen.at(-1) ?? "")) {
             const next = yield* stream.next;
             seen.push(next);
           }
@@ -1819,9 +1830,13 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
 
         // Network never reads below Read: REST lists domains to every member, and so does SSE.
         yield* answers(send.get(`/v1/units/${first.id}/domains`, bob), 200);
-        yield* answersProblem(send.get(`/v1/projects/${project.id}/backups`, bob), 403);
+        // Bob reaches no volume: the project's backups list empty for him, as on the stream.
+        const listed = yield* send
+          .get(`/v1/projects/${project.id}/backups`, bob)
+          .pipe(bodyAs(Backups.BackupList));
+        assert.deepStrictEqual(listed.backups, []);
         yield* announce;
-        const hidden = yield* untilVolume;
+        const hidden = yield* untilBuild;
         assert.deepStrictEqual(hidden, ["domain.changed", "resource.changed"]);
 
         yield* send.patch(`/v1/memberships/${membership.id}`, cookie, {
@@ -1830,11 +1845,12 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
         const invalidated = yield* stream.next;
         assert.strictEqual(typeOf(invalidated), "capabilities.invalidated");
         yield* announce;
-        const shown = yield* untilVolume;
+        const shown = yield* untilBuild;
         assert.deepStrictEqual(shown, [
           "backup.changed",
           "resource.deleted",
           "domain.changed",
+          "resource.changed",
           "resource.changed",
         ]);
       }),

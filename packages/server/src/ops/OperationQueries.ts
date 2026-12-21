@@ -10,7 +10,7 @@ import { SqlClient, type SqlError, type Statement } from "effect/sql";
 
 import { Authorizer, type ReadFailure, type Seen, type Viewer } from "#access/Authorizer.ts";
 import type { Forbidden } from "#access/Errors.ts";
-import type * as PrincipalLoader from "#access/PrincipalLoader.ts";
+import * as PrincipalLoader from "#access/PrincipalLoader.ts";
 import { NotFound } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
@@ -36,12 +36,15 @@ interface Shape {
     principal: PrincipalLoader.Principal,
     filter: ListFilter,
   ) => Effect.Effect<Seen<Page<Runtime.Operation, Ids.OperationId>>, ReadFailure>;
-  /** Returns one operation if the caller can read its scope; otherwise fails with `NotFound`. */
+  /** Returns one operation if the caller started it or can read its scope; otherwise fails with `NotFound`. */
   readonly get: (
     principal: PrincipalLoader.Principal,
     operation: Ids.OperationId,
   ) => Effect.Effect<Seen<Runtime.Operation>, OneFailure>;
-  /** Returns worker step output after cursor `after` (`<step>:<attempt>`); requires `config.read` on scope. */
+  /**
+   * Returns worker step output after cursor `after` (`<step>:<attempt>`) to whoever reads the logs
+   * of the operation's scope: having started it is not enough.
+   */
   readonly log: (
     principal: PrincipalLoader.Principal,
     operation: Ids.OperationId,
@@ -73,29 +76,31 @@ const deletedProjectOrg = (project: Ids.ProjectId) =>
     ),
   );
 
-const readsProjectOperations = (
-  viewer: Viewer,
-  project: Ids.ProjectId,
-): Effect.Effect<boolean, SqlError.SqlError, SqlClient.SqlClient> =>
-  Effect.flatMap(deletedProjectOrg(project), (deleted) =>
-    allows(
+/**
+ * The live place a scope's operations are weighed on: a deleted server's project, a deleted
+ * project's organisation, and the place itself while it stands.
+ */
+const liveScopeOf = (
+  scope: Access.TenantScope,
+): Effect.Effect<Access.TenantScope, SqlError.SqlError, SqlClient.SqlClient> => {
+  const place = Access.parseScope(scope);
+  if (place.kind === "unit") {
+    return Effect.flatMap(deletedUnitProject(place.id), (deleted) =>
       Option.isSome(deleted)
-        ? viewer.decide({
-            action: "config.read",
-            targets: { scope: Access.orgScope(deleted.value.organisation_id) },
-          })
-        : viewer.decide({
-            action: "config.read",
-            targets: { scope: Access.projectScope(project) },
-          }),
-    ),
+        ? liveScopeOf(Access.projectScope(deleted.value.project_id))
+        : Effect.succeed(scope),
+    );
+  }
+  if (place.kind !== "project") return Effect.succeed(scope);
+  return Effect.map(deletedProjectOrg(place.id), (deleted) =>
+    Option.isSome(deleted) ? Access.orgScope(deleted.value.organisation_id) : scope,
   );
+};
 
 /**
  * Checks whether `viewer` may read operations on `scope`: `node.operations.read` for `"node"`,
- * `power.read` for live units (falling back to `config.read` on the parent project or organisation
- * for deleted units), and `config.read` for projects (falling back to the parent organisation once
- * deleted) and organisations.
+ * `power.read` for live units, and `config.read` for projects and organisations. A deleted unit's
+ * or project's are weighed on the live place above it.
  */
 export const readsOperationsOn = (
   viewer: Viewer,
@@ -106,19 +111,35 @@ export const readsOperationsOn = (
       ? allows(viewer.decide({ action: "node.operations.read", targets: {} }))
       : Effect.succeed(false);
   }
-  const place = Access.parseScope(scope);
-  if (place.kind === "project") {
-    return readsProjectOperations(viewer, place.id);
-  }
-  if (place.kind !== "unit") {
-    return allows(viewer.decide({ action: "config.read", targets: { scope } }));
-  }
-  return Effect.flatMap(deletedUnitProject(place.id), (deleted) =>
-    Option.isSome(deleted)
-      ? readsProjectOperations(viewer, deleted.value.project_id)
-      : allows(viewer.decide({ action: "power.read", targets: { unit: place.id } })),
-  );
+  return Effect.flatMap(liveScopeOf(scope), (live) => {
+    const place = Access.parseScope(live);
+    return allows(
+      place.kind === "unit"
+        ? viewer.decide({ action: "power.read", targets: { unit: place.id } })
+        : viewer.decide({ action: "config.read", targets: { scope: live } }),
+    );
+  });
 };
+
+/**
+ * Fails unless `viewer` reads the worker logs of operations on `scope`, which print what the place
+ * holds: reading the node's operations for the node's, and `config.read` on a tenant's place, which
+ * brings reading its operations with it. Having started an operation opens none of them. A deleted
+ * place's are weighed on the live one above it, as its operations are.
+ */
+const requireLogsOn = (viewer: Viewer, scope: string) =>
+  isTenantScope(scope)
+    ? Effect.flatMap(liveScopeOf(scope), (live) => viewer.require("config.read", { scope: live }))
+    : viewer.require("node.operations.read", {});
+
+const readsLogsOn = (viewer: Viewer, scope: string) =>
+  requireLogsOn(viewer, scope).pipe(
+    Effect.as(true),
+    Effect.catchTags({
+      Forbidden: () => Effect.succeed(false),
+      NotFound: () => Effect.succeed(false),
+    }),
+  );
 
 const allows = <E>(decision: Effect.Effect<Access.CapabilityDecision, E>) =>
   Effect.map(decision, (decided) => decided.status === "allow");
@@ -299,19 +320,13 @@ const problemOf = (operation: Journal.OperationRecord): Runtime.OperationProblem
 const describe = Effect.fn("OperationQueries.describe")(function* (
   viewer: Viewer,
   operation: Journal.OperationRecord,
-): Effect.fn.Return<Runtime.Operation, SqlError.SqlError> {
+): Effect.fn.Return<Runtime.Operation, SqlError.SqlError, SqlClient.SqlClient> {
   const outputs = outputsOf(operation);
   const logged = new Set<number>();
   for (const entry of outputs) {
     if (entry.output.trim() !== "") logged.add(entry.step);
   }
-  // Reading a unit's operation only takes power.read. Its logs also need config.read.
-  const readable =
-    logged.size > 0 &&
-    (!isTenantScope(operation.scope) ||
-      (yield* allows(
-        viewer.decide({ action: "config.read", targets: { scope: operation.scope } }),
-      )));
+  const readable = logged.size > 0 && (yield* readsLogsOn(viewer, operation.scope));
   return {
     id: operation.id,
     kind: operation.kind,
@@ -348,7 +363,11 @@ const make = Effect.gen(function* () {
     id: Ids.OperationId,
   ) {
     const operation = yield* readOperation(id);
-    if (!(yield* readsOperationsOn(viewer, operation.scope))) {
+    // Whoever started an operation follows how it goes, and no more: deleting a server, or the
+    // work on a volume several servers share, is filed on the project, which someone holding only
+    // those servers cannot read.
+    const own = operation.actor === PrincipalLoader.actorKey(viewer.actor);
+    if (!own && !(yield* readsOperationsOn(viewer, operation.scope))) {
       return yield* NotFound.make({ resource: id });
     }
     return operation;
@@ -377,9 +396,7 @@ const make = Effect.gen(function* () {
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const operation = yield* visibleOperation(viewer, id);
-        if (isTenantScope(operation.scope)) {
-          yield* viewer.require("config.read", { scope: operation.scope });
-        }
+        yield* requireLogsOn(viewer, operation.scope);
         const outputs = outputsOf(operation);
         const since = after === undefined ? undefined : parseOutputCursor(after);
         return {

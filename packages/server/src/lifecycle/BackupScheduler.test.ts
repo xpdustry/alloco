@@ -79,6 +79,7 @@ const fakeBackups = (script: Script) =>
         upload: unused,
         backup: unused,
         restore: unused,
+        backupChecks: unused,
         restoreChecks: unused,
         finishDeletions: unused,
         expireFailed: unused,

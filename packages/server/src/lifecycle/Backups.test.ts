@@ -1061,6 +1061,63 @@ layer(TestStore.platform, { buildPerTest: true })("Backups", (it) => {
       }),
   );
 
+  it.effect.each(["backup", "export", "scheduled", "restore"] as const)(
+    "a %s refuses a server mounting its volume read-only between its read and its commit",
+    (submitted) =>
+      onNode(function* (scene, backups) {
+        // One server writes to the volume: its work is filed on that server, until another mounts it.
+        yield* server(scene, "paper", "game");
+        const source = yield* takeBackup(scene);
+        const units = yield* Units;
+        const late = yield* units.create(scene.admin, scene.project.id, {
+          name: "late",
+          kind: "game",
+          limits: { cpuMillis: 500, memoryMiB: 512, pidsLimit: 256 },
+        });
+        const commits = yield* CommitCoordinator;
+        const holding = yield* Deferred.make<void>();
+        const release = yield* Deferred.make<void>();
+        const mounting = yield* Effect.forkChild(
+          commits.commit(
+            Effect.gen(function* () {
+              yield* Deferred.succeed(holding, undefined);
+              yield* Deferred.await(release);
+              yield* VolumeMounts.attachMount({
+                unitId: late.id,
+                volumeId: scene.volume.id,
+                target: "/data",
+                readOnly: true,
+                user: { uid: 1000, gid: 1000 },
+                shareGroupGid: null,
+              });
+              return { result: undefined };
+            }),
+          ),
+        );
+        yield* Deferred.await(holding);
+        const submitting = yield* Effect.forkChild(
+          submitted === "scheduled"
+            ? backups.scheduled(scene.volume.id)
+            : submitted === "restore"
+              ? backups.restore(scene.admin, source.id, { keepStopped: true })
+              : Effect.map(
+                  backups.backup(
+                    scene.admin,
+                    scene.volume.id,
+                    submitted === "export" ? "export" : "manual",
+                  ),
+                  (taken) => taken.operationId,
+                ),
+        );
+        yield* Effect.repeat(Effect.yieldNow, { times: 200 });
+        yield* Deferred.succeed(release, undefined);
+        yield* Fiber.join(mounting);
+        const refused = yield* Fiber.join(submitting).pipe(Effect.flip);
+        assert.include(refused, { _tag: "Conflict", code: "volume_in_use" });
+        assert.strictEqual(refused.message, "The servers using this volume changed. Try again.");
+      }),
+  );
+
   it.effect("refuses a policy whose bucket prefix overlaps another policy's", () =>
     onNode(function* (scene) {
       const integrations = yield* Integrations;

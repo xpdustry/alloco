@@ -228,7 +228,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
         assert.deepStrictEqual(
           restoring._tag === "Forbidden" ? extension(restoring.extendUrl)?.add : restoring._tag,
           [
-            { permission: "backups.manage", scope: Access.projectScope(games) },
+            { permission: "backups.manage", scope: Access.unitScope(paper) },
             { permission: "power.control", scope: Access.unitScope(paper) },
           ],
         );
@@ -544,13 +544,13 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           "a link only where its owner may do it",
         );
         assert.deepStrictEqual(asAgent.decisions[2]?.missing, [
-          { kind: "permission", permission: "backups.manage", scope: Access.projectScope(games) },
+          { kind: "permission", permission: "backups.manage", scope: Access.unitScope(paper) },
           { kind: "permission", permission: "power.control", scope: Access.unitScope(paper) },
         ]);
         assert.deepStrictEqual(
           extension(asAgent.decisions[2]?.extendUrl)?.add,
           [
-            { permission: "backups.manage", scope: Access.projectScope(games) },
+            { permission: "backups.manage", scope: Access.unitScope(paper) },
             { permission: "power.control", scope: Access.unitScope(paper) },
           ],
           "the same link a refused call carries",

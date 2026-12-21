@@ -48,6 +48,13 @@ export interface Viewer {
     action: A,
     targets: ActionTargets[A],
   ) => Effect.Effect<void, Forbidden | NotFound | SqlError.SqlError>;
+  /**
+   * Fails unless every one of `checks` allows, refused once for all of them as a change is: a
+   * read that takes several rights offers no link that would lift only some.
+   */
+  readonly requireAll: (
+    checks: Arr.NonEmptyReadonlyArray<Check>,
+  ) => Effect.Effect<void, Forbidden | NotFound | SqlError.SqlError>;
 }
 
 /** The page where a token's owner adds what `decision` found it lacks, when adding it would do. */
@@ -202,6 +209,15 @@ const viewerOn = (
 ): Viewer => {
   const onSnapshot = Effect.provideService(SqlClient.SqlClient, sql);
   const decide = (check: Access.Check) => onSnapshot(decisionOf(loaded, now)(check));
+  const requireAll = Effect.fn("Policy.requireAll")(function* (
+    checks: Arr.NonEmptyReadonlyArray<Access.Check>,
+  ) {
+    const { check, decision } = yield* onSnapshot(decideAll(loaded, now, checks));
+    if (decision.cause === "target") {
+      return yield* NotFound.make({ resource: yield* spelled(check.targets) });
+    }
+    if (decision.status === "deny") return yield* forbidden(loaded.actor, check.action, decision);
+  });
   const reach: Viewer["reach"] = (scope) =>
     Effect.map(onSnapshot(PrincipalLoader.resolvePlaces([scope])), (places) => {
       const place = places.get(scope);
@@ -219,12 +235,7 @@ const viewerOn = (
         reached === "none" ? NotFound.make({ resource: scope }) : Effect.void,
       ),
     decide: (check) => Effect.map(decide(check), (decision) => capability(loaded.actor, decision)),
-    require: Effect.fn("Policy.require")(function* (action, targets) {
-      const decision = yield* decide({ action, targets });
-      if (decision.cause === "target") {
-        return yield* NotFound.make({ resource: yield* spelled(targets) });
-      }
-      if (decision.status === "deny") return yield* forbidden(loaded.actor, action, decision);
-    }),
+    require: (action, targets) => requireAll([{ action, targets }]),
+    requireAll,
   };
 };

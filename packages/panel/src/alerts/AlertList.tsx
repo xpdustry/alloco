@@ -225,9 +225,7 @@ function BackupText({ fault }: { readonly fault: Fault }) {
   });
   const reason = op.data?.operation.error;
   const canListBackups = useCapability(
-    fault.project === null
-      ? null
-      : { action: "backup.list", targets: { scope: `project:${fault.project}` } },
+    volume === null ? null : { action: "backup.list", targets: { volume } },
   );
   const backups = useQuery({
     ...backupsQuery(fault.project ?? ""),

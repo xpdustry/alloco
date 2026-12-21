@@ -22,7 +22,6 @@ import { Link } from "../navigation/Link.tsx";
 import { useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/router.ts";
 import { AccessTab } from "../org/AccessTab.tsx";
-import { allOf } from "../org/gates.ts";
 import { Volumes } from "../projects/Volumes.tsx";
 import { useSaveAsRecipe } from "../recipes/saveAsRecipe.ts";
 import { cn } from "../ui/cn.ts";
@@ -92,21 +91,14 @@ const configGate = (unit: Unit): Capability =>
 
 const useTabGates = (unit: Unit): Readonly<Record<ServerTab, Capability>> => {
   const config = configGate(unit);
-  // Volumes belong to the project: someone invited to one server cannot list them.
-  const volumes = allOf([
-    config,
-    useCapability({ action: "config.read", targets: { scope: `project:${unit.projectId}` } }),
-  ]);
   return {
     overview: OPEN,
     console: useCapability({ action: "console.read", targets: { unit: unit.id } }),
     files: anyOf(useCapability({ action: "files.read", targets: { unit: unit.id } }), config),
-    backups: useCapability({
-      action: "backup.list",
-      targets: { scope: `project:${unit.projectId}` },
-    }),
+    // A volume is reached through every server that mounts it: the node lists what reaches.
+    backups: useCapability({ action: "files.read", targets: { unit: unit.id } }),
     variables: config,
-    volumes,
+    volumes: config,
     settings: config,
     network: useCapability({ action: "network.read", targets: { scope: `unit:${unit.id}` } }),
     access: useCapability({ action: "member.list", targets: { scope: `unit:${unit.id}` } }),

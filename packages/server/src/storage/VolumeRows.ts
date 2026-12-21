@@ -189,6 +189,26 @@ export const writersOf = (volume: Ids.VolumeId) => mountersOf(volume, true);
 
 export const affectedMountersOf = (volume: Ids.VolumeId) => mountersOf(volume, false);
 
+const MountingUnitRow = Schema.Struct({ unit_id: Ids.UnitId });
+
+/**
+ * Where the work on a volume is filed: its backups and restores, their history and events. On the
+ * one server that mounts it, whose own roles reach the volume and so must follow that work; on its
+ * project when no server or several do, since then only the project, or every server at once,
+ * reaches it. Its alerts stay the project's: they outlive any server that mounts it.
+ */
+export const workScopeOf = (volume: Ids.VolumeId, project: Ids.ProjectId) =>
+  SqlClient.SqlClient.use((sql) =>
+    sql`SELECT DISTINCT unit_id FROM mount WHERE volume_id = ${volume}`.pipe(
+      Rows.all(MountingUnitRow),
+      Effect.map(([only, ...rest]): Access.TenantScope =>
+        only !== undefined && rest.length === 0
+          ? Access.unitScope(only.unit_id)
+          : Access.projectScope(project),
+      ),
+    ),
+  );
+
 export const activeAllocation = (volume: Ids.VolumeId) =>
   SqlClient.SqlClient.use((sql) =>
     sql`

@@ -1,7 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { type Capability, deniedBecause, useCapability } from "../api/capabilities.ts";
+import {
+  ALLOWED,
+  type Capability,
+  deniedBecause,
+  useCapabilities,
+  useCapability,
+} from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { allOf } from "../org/gates.ts";
@@ -71,7 +77,7 @@ function ServerVolumeDialogs({
   project,
   server,
   allVolumes,
-  currentMounts,
+  offered,
   dialog,
   draft,
   onDraft,
@@ -87,7 +93,8 @@ function ServerVolumeDialogs({
   readonly project: string;
   readonly server: Unit;
   readonly allVolumes: ReadonlyArray<Volume>;
-  readonly currentMounts: ReadonlyArray<Schemas["UnitMount"]>;
+  /** The volumes the viewer may mount here. */
+  readonly offered: ReadonlyArray<Volume>;
   readonly dialog: MountDialogState;
   readonly draft: MountDraft;
   readonly onDraft: (draft: MountDraft) => void;
@@ -105,7 +112,7 @@ function ServerVolumeDialogs({
         <MountVolumeDialog
           org={org}
           server={server}
-          available={mountableVolumes(allVolumes, project, currentMounts)}
+          available={offered}
           totalVolumes={allVolumes.length}
           draft={draft}
           onDraft={onDraft}
@@ -132,20 +139,27 @@ function ServerVolumeDialogs({
   );
 }
 
+/**
+ * Mounting changes the volume too: the dialog offers the volumes the viewer may change, and a new
+ * one where they may create it in the project. Whoever creates volumes there changes them all.
+ */
 const useMountGates = (
   server: Unit,
-  project: string,
+  mountable: ReadonlyArray<Volume>,
+  createGate: Capability,
   volumes: { readonly isError: boolean; readonly data: unknown },
 ) => {
   const unitUpdate = useCapability({ action: "unit.update", targets: { unit: server.id } });
   const mountGate = mountGateOf(server.config, unitUpdate);
-  // Attaching also mutates the volume, requiring volume.update (Configuration write on the project).
-  const projectWrite = useCapability({
-    action: "config.write",
-    targets: { scope: `project:${project}` },
-  });
-  const addGate = allOf([mountGate, projectWrite, volumesGateOf(volumes)]);
-  return { mountGate, addGate, stuck: stuckOf(mountGate, addGate) };
+  const updates = useCapabilities(
+    mountable.map((volume) => ({ action: "volume.update", targets: { volume: volume.id } })),
+  );
+  const offered = createGate.allowed
+    ? mountable
+    : mountable.filter((_, index) => updates[index]?.allowed === true);
+  const attachGate = offered.length > 0 ? ALLOWED : createGate;
+  const addGate = allOf([mountGate, attachGate, volumesGateOf(volumes)]);
+  return { mountGate, addGate, offered, stuck: stuckOf(mountGate, addGate) };
 };
 
 interface Moving {
@@ -167,6 +181,21 @@ const mergeCreated = (
   return [...list, created];
 };
 
+/**
+ * The node lists a volume to whoever holds every server that uses it, or its project: the mounts say
+ * a shared one is there, so the list says why it is not.
+ */
+const sharedNote = (
+  mounts: ReadonlyArray<Schemas["UnitMount"]>,
+  listed: ReadonlyArray<Volume> | undefined,
+) => {
+  if (listed === undefined) return null;
+  const hidden = mounts.filter((mount) => !listed.some((volume) => volume.id === mount.volumeId));
+  if (hidden.length === 0) return null;
+  const names = hidden.map((mount) => mount.volumeName).join(", ");
+  return `${names} ${hidden.length === 1 ? "is" : "are"} also used by another server, so managing ${hidden.length === 1 ? "it" : "them"} takes the project.`;
+};
+
 function ServerVolumes({
   org,
   project,
@@ -179,7 +208,6 @@ function ServerVolumes({
   const query = useQuery(volumesQuery(project));
   const createGate = useCapability({ action: "volume.create", targets: { project } });
   const currentMounts = server.config?.mounts ?? [];
-  const { mountGate, addGate, stuck } = useMountGates(server, project, query);
   const [dialog, setDialog] = useState<MountDialogState>("closed");
   const [created, setCreated] = useState<Volume | null>(null);
   const [draft, setDraft] = useState(EMPTY_MOUNT_DRAFT);
@@ -187,6 +215,12 @@ function ServerVolumes({
   const [moving, setMoving] = useState<Moving | null>(null);
   const [changing, setChanging] = useState<Changing | null>(null);
   const allVolumes = mergeCreated(query.data?.volumes, created);
+  const { mountGate, addGate, offered, stuck } = useMountGates(
+    server,
+    mountableVolumes(allVolumes, project, currentMounts),
+    createGate,
+    query,
+  );
   const closeMount = () => {
     setDialog("closed");
     setCreated(null);
@@ -194,7 +228,7 @@ function ServerVolumes({
   };
   const openMount = () => {
     // Pin the suggested volume once. Live project updates can reorder the options.
-    const [first] = mountableVolumes(allVolumes, project, currentMounts);
+    const [first] = offered;
     setDraft({ ...EMPTY_MOUNT_DRAFT, volumeId: first?.id ?? "" });
     setDialog("mount");
   };
@@ -210,7 +244,9 @@ function ServerVolumes({
         org={org}
         query={query}
         server={server}
-        notice={stuck}
+        notice={[sharedNote(currentMounts, query.data?.volumes), stuck]
+          .filter((line) => line !== null)
+          .join(" ")}
         unitUpdate={mountGate}
         headerAction={action}
         onResize={setResizing}
@@ -225,7 +261,7 @@ function ServerVolumes({
         project={project}
         server={server}
         allVolumes={allVolumes}
-        currentMounts={currentMounts}
+        offered={offered}
         dialog={dialog}
         draft={draft}
         onDraft={setDraft}

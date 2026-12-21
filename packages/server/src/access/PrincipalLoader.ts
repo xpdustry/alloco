@@ -377,6 +377,8 @@ interface ResourceResolution {
   readonly altScope?: Access.Scope | undefined;
   readonly origin?: Access.Scope | undefined;
   readonly role?: Ids.RoleId | undefined;
+  /** The volume whose servers the call may be held through. */
+  readonly volume?: Ids.VolumeId | undefined;
 }
 
 const resolveMembershipUpdate = Effect.fn("PrincipalLoader.resolveMembershipUpdate")(function* (
@@ -446,6 +448,23 @@ const resolveInviteWithdraw = Effect.fn("PrincipalLoader.resolveInviteWithdraw")
     : { ...matched, alsoScopes: Arr.flatMap(found, (row) => row.additional_scopes_json) };
 });
 
+/** A backup is reached through its volume while that lives: a deleted volume mounts nothing. */
+const resolveBackup: ResourceResolver = (_targets, explicitScope, resource) =>
+  SqlClient.SqlClient.use(
+    (sql) => sql`
+      SELECT 'project:' || b.project_id AS scope, v.id AS volume
+      FROM backup b LEFT JOIN volume v ON v.id = b.volume_id AND v.deleted_at IS NULL
+      WHERE b.id = ${resource}
+    `,
+  ).pipe(
+    Rows.all(Schema.Struct({ scope: Access.Scope, volume: Schema.NullOr(Ids.VolumeId) })),
+    Effect.map((rows) => {
+      const matched = matchScope(rows, explicitScope);
+      const volume = rows[0]?.volume ?? undefined;
+      return matched === null ? null : { ...matched, volume };
+    }),
+  );
+
 type ResourceResolver = (
   targets: Access.Targets,
   explicitScope: Access.Scope | undefined,
@@ -473,6 +492,9 @@ const RESOURCE_RESOLVERS: Readonly<Partial<Record<Access.Action, ResourceResolve
     resolveInviteWithdraw(explicitScope, resource),
   "share.revoke": (_targets, explicitScope, resource) =>
     resolveShareRevoke(explicitScope, resource),
+  "backup.list": resolveBackup,
+  "backup.delete": resolveBackup,
+  "backup.download": resolveBackup,
 };
 
 /** Resolves resource-addressed mutations inside the caller's transaction so checks and writes stay consistent. */
@@ -484,7 +506,12 @@ const resolveResource = (
   const resource = targets.resource;
   const resolver = resource === undefined ? undefined : RESOURCE_RESOLVERS[action];
   return resolver === undefined || resource === undefined
-    ? Effect.succeed({ scope: explicitScope, origin: targets.origin, role: targets.role })
+    ? Effect.succeed({
+        scope: explicitScope,
+        origin: targets.origin,
+        role: targets.role,
+        volume: targets.volume,
+      })
     : resolver(targets, explicitScope, resource);
 };
 
@@ -649,12 +676,12 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   if (explicitScope === null) return undefined;
   const resolved = yield* resolveResource(action, targets, explicitScope);
   if (resolved === null) return undefined;
-  const { alsoScopes = [], altScope, origin, role: roleId, scope } = resolved;
+  const { alsoScopes = [], altScope, origin, role: roleId, scope, volume } = resolved;
   const role = roleId === undefined ? undefined : yield* roleOf(roleId);
   if (roleId !== undefined && role === undefined) return undefined;
   const wanted = yield* wantedOf(action, targets, scope, roleId, role, now);
   if (wanted === undefined) return undefined;
-  const mounters = yield* mountersOf(targets.volume);
+  const mounters = yield* mountersOf(volume);
   const letIn = LETS_IN.has(action) ? yield* heldBy(targets.resource) : [];
   const named = Arr.filter([scope, origin, ...alsoScopes], (held) => held !== undefined);
   const places = yield* resolvePlaces([

@@ -405,21 +405,48 @@ export const removeOnHost = (path: string) =>
     return Effect.asVoid(host.removePath(path.slice(0, at), path.slice(at + 1)));
   });
 
+/**
+ * An operation waiting on a person: a restart of `unitId`, or with `backingUp` a backup of that
+ * volume filed on `scope`, checked as a real one is.
+ */
 export const stuckOperation = Effect.fn("TestLifecycle.stuckOperation")(function* (
   principal: Principal,
   unitId: Ids.UnitId,
+  backingUp?: { readonly volume: Ids.VolumeId; readonly scope: Access.TenantScope },
 ) {
+  const operationRunner = yield* OperationRunner;
+  const steps = [{ tag: STUCK, input: null }];
+  const id = yield* backingUp === undefined
+    ? operationRunner.submit(
+        principal,
+        "power.restart",
+        { unit: unitId },
+        { kind: "test", scope: Access.unitScope(unitId), steps, locks: [Locks.unitLock(unitId)] },
+      )
+    : operationRunner.submit(
+        principal,
+        "backup.create",
+        { volume: backingUp.volume },
+        {
+          kind: "test",
+          scope: backingUp.scope,
+          steps,
+          locks: [Locks.volumeLock(backingUp.volume)],
+          requiredChecks: [{ action: "power.restart", targets: { unit: unitId } }],
+        },
+      );
+  yield* operationRunner.awaitOperation(id);
+  return id;
+});
+
+/** An operation waiting on a person, filed on the node as the node's own upkeep is. */
+export const stuckOnNode = Effect.fn("TestLifecycle.stuckOnNode")(function* (principal: Principal) {
   const operationRunner = yield* OperationRunner;
   const id = yield* operationRunner.submit(
     principal,
-    "power.restart",
-    { unit: unitId },
-    {
-      kind: "test",
-      scope: Access.unitScope(unitId),
-      steps: [{ tag: STUCK, input: null }],
-      locks: [Locks.unitLock(unitId)],
-    },
+    "gateway.reconcile",
+    {},
+    { kind: "test", scope: "node", steps: [{ tag: STUCK, input: null }] },
   );
   yield* operationRunner.awaitOperation(id);
   return id;

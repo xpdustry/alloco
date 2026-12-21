@@ -20,13 +20,15 @@ export const resourceDeleted = (event: {
   readonly scope: Events.EventScope;
   readonly resourceId: Ids.AnyId;
   readonly now: number;
+  /** The volume a deleted backup held: what decides who hears of it, once its row is gone. */
+  readonly volumeId?: Ids.VolumeId | undefined;
 }): Events.EventDraft => ({
   type: "resource.deleted",
   at: DateTime.makeUnsafe(event.now),
   scope: event.scope,
   resourceId: event.resourceId,
   revision: null,
-  data: {},
+  data: event.volumeId === undefined ? {} : { volumeId: event.volumeId },
 });
 
 export const alertChanged = (alert: {

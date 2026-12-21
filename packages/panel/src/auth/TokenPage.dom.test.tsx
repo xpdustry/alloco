@@ -193,6 +193,60 @@ describe("TokenPage", () => {
     await page.unmount();
   });
 
+  it("shows a permission on a server as what it does there, as it announces it", async () => {
+    const page = await open(link([`volumes.manage:${UNIT}`]));
+    await until(() => expect(page.button("Add 1 permission")).toBeDefined());
+    const shown = page.box("Resize and mount its volumes on Unknown server");
+    expect(shown).not.toBeNull();
+    expect(shown?.closest("li")?.textContent).toContain("Resize and mount its volumes");
+    expect(page.host.textContent).not.toContain("Create, resize and mount volumes");
+    await page.unmount();
+  });
+
+  it("keeps the floor ticked and locked while anything else on its place is", async () => {
+    const page = await open(link([`files.read:${ORG_ID}`, `power.read:${ORG_ID}`]));
+    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
+    const status = () => page.box("View status and usage on Unknown organisation");
+    const files = () => page.box("View files and backups on Unknown organisation");
+    expect(status()?.getAttribute("aria-checked")).toBe("true");
+    expect(
+      status()?.getAttribute("aria-disabled") ?? status()?.hasAttribute("data-disabled"),
+    ).toBeTruthy();
+    expect(status()?.closest("li")?.textContent).toContain("Comes with any access here");
+    await act(async () => status()?.click());
+    expect(status()?.getAttribute("aria-checked")).toBe("true");
+    expect(page.button("Add 2 permissions")).toBeDefined();
+    // Alone it sees the place, and may be left out.
+    await act(async () => files()?.click());
+    expect(page.button("Add 1 permission")).toBeDefined();
+    await act(async () => status()?.click());
+    expect(status()?.getAttribute("aria-checked")).toBe("false");
+    expect(page.button("Add permissions")?.disabled).toBe(true);
+    await page.unmount();
+  });
+
+  it("locks one floor beside the other, which either brings, and declines both at once", async () => {
+    const page = await open(link([`power.read:${ORG_ID}`, `network.read:${ORG_ID}`]));
+    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
+    const status = () => page.box("View status and usage on Unknown organisation");
+    const addresses = () => page.box("View addresses on Unknown organisation");
+    const locked = (box: HTMLElement | null) =>
+      box?.getAttribute("aria-disabled") ?? box?.hasAttribute("data-disabled");
+    expect(addresses()?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(addresses())).toBeTruthy();
+    expect(addresses()?.closest("li")?.textContent).toContain("Comes with any access here");
+    await act(async () => status()?.click());
+    expect(status()?.getAttribute("aria-checked")).toBe("false");
+    expect(addresses()?.getAttribute("aria-checked")).toBe("false");
+    expect(page.button("Add permissions")?.disabled).toBe(true);
+    // Either one alone grants both, and says so.
+    await act(async () => addresses()?.click());
+    expect(status()?.getAttribute("aria-checked")).toBe("true");
+    expect(locked(status())).toBeTruthy();
+    expect(page.button("Add 2 permissions")).toBeDefined();
+    await page.unmount();
+  });
+
   it("shows what comes with the one asked, and counts it", async () => {
     const page = await open(link([`console.send:${UNIT}`]));
     await until(() => expect(page.button("Add 2 permissions")).toBeDefined());

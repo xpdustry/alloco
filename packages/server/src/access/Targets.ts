@@ -11,6 +11,8 @@ type InTenant = { readonly scope: Access.TenantScope };
 export type RoleHome = Org | { readonly scope: typeof Access.NODE_SCOPE };
 type Role = { readonly role: Ids.RoleId };
 type Row<Id extends string> = { readonly resource: Id };
+/** A backup is reached through its volume while that lives, and through its project after. */
+type Backup = InTenant & Row<Ids.BackupId>;
 
 /**
  * Target shapes per action; mutators read target IDs from their `Authorized` proof so checked and
@@ -67,14 +69,16 @@ export type ActionTargets = {
   readonly "unit.delete": Unit;
   readonly "unit.forward": Unit;
   readonly "volume.create": Project;
+  readonly "volume.read": Volume;
   readonly "volume.update": Volume;
   readonly "volume.setBackupPolicy": Volume;
   readonly "volume.delete": Volume;
   readonly "volume.restore": Volume;
-  readonly "backup.list": InTenant;
-  readonly "backup.create": InTenant;
-  readonly "backup.delete": InTenant & Row<Ids.BackupId>;
-  readonly "backup.download": InTenant & Row<Ids.BackupId>;
+  /** All of a project's backups, a volume's, or one backup. */
+  readonly "backup.list": InTenant | Volume | Backup;
+  readonly "backup.create": Volume;
+  readonly "backup.delete": Backup;
+  readonly "backup.download": Backup;
   readonly "backupPolicy.update": Org;
   readonly "backupPolicy.delete": Org;
   readonly "build.list": Project;

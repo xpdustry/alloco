@@ -7,7 +7,7 @@ import * as FastCheck from "fast-check";
 
 import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PermissionRules from "./PermissionRules.ts";
-import { NODE, type Place, scopeOf } from "./Places.ts";
+import { NODE, type Place, projectOf, scopeOf } from "./Places.ts";
 
 const suffix = (index: number) => `${Str.repeat(25)("0")}${index}`;
 
@@ -28,6 +28,13 @@ const onLobby: Place = {
   org,
   project: games,
   unit: Ids.UnitId.make(`unt_${suffix(2)}`),
+};
+
+const onSite: Place = {
+  kind: "unit",
+  org,
+  project: web,
+  unit: Ids.UnitId.make(`unt_${suffix(3)}`),
 };
 
 const ACTIONS = Access.Action.literals;
@@ -94,17 +101,21 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "unit.create": ["config write project = servers.create"],
   "unit.custom": ["config full project = servers.custom"],
   "unit.update": ["config write target = settings.write"],
-  "unit.delete": ["config write project = servers.delete", "config full project = servers.custom"],
+  "unit.delete": ["config write target = servers.delete", "config full target = servers.custom"],
   "unit.forward": ["network write target = network.forward"],
   "volume.create": ["config write project = volumes.manage"],
-  "volume.update": ["config write project = volumes.manage"],
-  "volume.setBackupPolicy": ["data full project = backups.manage"],
+  "volume.read": ["config read target or mounters = settings.read"],
+  "volume.update": ["config write target or mounters = volumes.manage"],
+  "volume.setBackupPolicy": ["data full target or mounters = backups.manage"],
   "volume.delete": ["data full project = volumes.delete"],
-  "volume.restore": ["data full project = backups.manage", "power write mounters = power.control"],
-  "backup.list": ["data read target = files.read"],
-  "backup.create": ["data write target = files.write"],
-  "backup.delete": ["data full target = backups.manage"],
-  "backup.download": ["data write target = files.write"],
+  "volume.restore": [
+    "data full target or mounters = backups.manage",
+    "power write mounters = power.control",
+  ],
+  "backup.list": ["data read target or mounters = files.read"],
+  "backup.create": ["data write target or mounters = files.write"],
+  "backup.delete": ["data full target or mounters = backups.manage"],
+  "backup.download": ["data write target or mounters = files.write"],
   "backupPolicy.update": ["config full org = org.manage"],
   "backupPolicy.delete": ["config full org = org.manage"],
   "build.list": ["config read target = settings.read"],
@@ -195,6 +206,97 @@ const levelsBack = (held: ReadonlySet<Permissions.PermissionId>): Access.Levels 
   };
 };
 
+type Where = "target" | "project" | "mounters";
+
+/**
+ * What the actions a server's role now reaches took before it did: everything on the project or
+ * on the target, never through the servers that mount a volume.
+ */
+const BEFORE = {
+  "unit.delete": [["servers.delete", "project"]],
+  "volume.update": [["volumes.manage", "project"]],
+  "volume.setBackupPolicy": [["backups.manage", "project"]],
+  "volume.restore": [
+    ["backups.manage", "project"],
+    ["power.control", "mounters"],
+  ],
+  "backup.list": [["files.read", "target"]],
+  "backup.create": [["files.write", "target"]],
+  "backup.delete": [["backups.manage", "target"]],
+  "backup.download": [["files.write", "target"]],
+} satisfies Readonly<
+  Partial<Record<Access.Action, ReadonlyArray<readonly [Permissions.PermissionId, Where]>>>
+>;
+
+type Widened = keyof typeof BEFORE;
+const WIDENED = Arr.filter(ACTIONS, (action): action is Widened => action in BEFORE);
+
+const placesOf = (where: Where, facts: PermissionRules.Facts): ReadonlyArray<Place> => {
+  if (where === "mounters") return facts.mounters ?? [];
+  const project = facts.place === undefined ? undefined : projectOf(facts.place);
+  if (where === "project") return project === undefined ? [] : [project];
+  return facts.place === undefined ? [] : [facts.place];
+};
+
+/** Whether `holder` held all `action` took before, for a call `decide` finds a target for. */
+const heldBefore = (
+  holder: PermissionRules.Holder,
+  action: Widened,
+  facts: PermissionRules.Facts,
+) =>
+  Arr.every(
+    [
+      ...BEFORE[action],
+      ...(action === "unit.delete" && facts.customUnit === true
+        ? [["servers.custom", "project"] as const]
+        : []),
+    ],
+    ([permission, where]) =>
+      Arr.every(placesOf(where, facts), (place) =>
+        PermissionRules.holds(holder, permission, place),
+      ),
+  );
+
+const allowedBefore = (
+  subject: PermissionRules.Subject,
+  action: Widened,
+  facts: PermissionRules.Facts,
+) =>
+  subject.kind === "person"
+    ? heldBefore(subject.holder, action, facts)
+    : heldBefore(subject.own, action, facts) && heldBefore(subject.owner, action, facts);
+
+const PROJECT_OR_ABOVE: ReadonlyArray<Place> = [NODE, inA, inGames, inWeb];
+const SERVERS: ReadonlyArray<Place> = [onPaper, onLobby, onSite];
+
+const anyGrant = (places: ReadonlyArray<Place>): FastCheck.Arbitrary<PermissionRules.Grant> =>
+  FastCheck.record({
+    place: FastCheck.constantFrom(...places),
+    permissions: FastCheck.subarray([...Permissions.PERMISSION_IDS]).map(
+      (ids): ReadonlySet<Permissions.PermissionId> => Permissions.closed(ids),
+    ),
+  });
+
+const anyHolder = (places: ReadonlyArray<Place>): FastCheck.Arbitrary<PermissionRules.Holder> =>
+  FastCheck.record({ grants: FastCheck.array(anyGrant(places), { maxLength: 3 }) });
+
+const anySubject = (places: ReadonlyArray<Place>): FastCheck.Arbitrary<PermissionRules.Subject> =>
+  FastCheck.oneof(
+    FastCheck.record({ kind: FastCheck.constant("person"), holder: anyHolder(places) }),
+    FastCheck.record({
+      kind: FastCheck.constant("token"),
+      own: anyHolder(places),
+      owner: anyHolder(places),
+    }),
+  );
+
+/** A call on a project, or one of its servers, with any of its servers mounting the volume. */
+const anyFacts: FastCheck.Arbitrary<PermissionRules.Facts> = FastCheck.record({
+  place: FastCheck.constantFrom(inGames, onPaper, onLobby),
+  mounters: FastCheck.subarray([onPaper, onLobby]),
+  customUnit: FastCheck.boolean(),
+});
+
 describe("access/PermissionRules", () => {
   it("takes for every action the level it took, where it took it, by one permission", () => {
     for (const action of ACTIONS) {
@@ -202,10 +304,46 @@ describe("access/PermissionRules", () => {
         if (need.kind === "person") return "person";
         if (need.kind === "membership") return "member";
         const was = Arr.join(PermissionMatrix.WAS[need.permission], " ");
-        return `${was} ${WHERE.get(scopeOf(need.place))} = ${need.permission}`;
+        const where = WHERE.get(scopeOf(need.place));
+        const or = need.kind === "volume" ? " or mounters" : "";
+        return `${was} ${where}${or} = ${need.permission}`;
       });
       assert.deepStrictEqual(takes, TOOK[action], action);
     }
+  });
+
+  it("takes nothing from anyone: every call allowed before is allowed still", () => {
+    FastCheck.assert(
+      FastCheck.property(
+        anySubject([...PROJECT_OR_ABOVE, ...SERVERS]),
+        FastCheck.constantFrom(...WIDENED),
+        anyFacts,
+        (subject, action, facts) => {
+          const decision = PermissionRules.decide(subject, action, facts);
+          if (decision.cause === "target" || !allowedBefore(subject, action, facts)) return;
+          assert.strictEqual(decision.status, "allow", action);
+        },
+      ),
+      { numRuns: 5000 },
+    );
+  });
+
+  it("decides as before for whoever holds nothing below a project", () => {
+    FastCheck.assert(
+      FastCheck.property(
+        anySubject(PROJECT_OR_ABOVE),
+        FastCheck.constantFrom(...WIDENED),
+        anyFacts,
+        (subject, action, facts) => {
+          const decision = PermissionRules.decide(subject, action, facts);
+          if (decision.cause === "target") return;
+          const before = allowedBefore(subject, action, facts);
+          assert.strictEqual(decision.status, before ? "allow" : "deny", action);
+          assert.notInclude(decision.reason ?? "", "Another server", action);
+        },
+      ),
+      { numRuns: 5000 },
+    );
   });
 
   it("takes access to the node itself to hand out a role there, and full Access as it did", () => {
@@ -260,7 +398,7 @@ describe("access/PermissionRules", () => {
       // Handing out a role on the node takes a permission of its own there.
       Arr.flatMap([onPaper, NODE], (place) =>
         Arr.flatMap(PermissionRules.needsOf(action, { ...FACTS, place }) ?? [], (need) =>
-          need.kind === "permission" ? [need.permission] : [],
+          need.kind === "permission" || need.kind === "volume" ? [need.permission] : [],
         ),
       ),
     );
@@ -282,6 +420,46 @@ describe("access/PermissionRules", () => {
       );
       const onNodeOnly = places.length > 0 && Arr.every(places, (kind) => kind === "node");
       assert.strictEqual(permission.reach === "node", onNodeOnly, permission.id);
+    }
+  });
+
+  /**
+   * Reads the rules alone: no rule asks a permission below the place the catalog lets it be granted
+   * on, and the catalog offers none below where some rule asks it. It cannot see what a handler
+   * refuses on its own, as deleting a volume that is still mounted, so a reach this passes may still
+   * be one no call can use. The API tests walk the calls a server's roles reach to show they do.
+   */
+  it("reaches in the catalog the smallest place a rule asks each permission on", () => {
+    const RANK = ["unit", "project", "org", "node"] as const;
+    const calls: ReadonlyArray<PermissionRules.Facts> = [
+      { place: onPaper, origin: onPaper, customUnit: true },
+      { place: inGames, origin: inGames, mounters: [onPaper] },
+      { place: inA, origin: inA },
+      { place: NODE, origin: NODE },
+    ];
+    const kindsOf = (need: PermissionRules.Need) => {
+      if (need.kind === "volume")
+        return [need.place.kind, ...Arr.map(need.mounters, (m) => m.kind)];
+      return need.kind === "permission" ? [need.place.kind] : [];
+    };
+    for (const permission of Permissions.PERMISSIONS) {
+      const kinds = Arr.flatMap(ACTIONS, (action) =>
+        Arr.flatMap(calls, (facts) =>
+          Arr.flatMap(PermissionRules.needsOf(action, facts) ?? [], (need) =>
+            need.kind !== "membership" &&
+            need.kind !== "person" &&
+            need.permission === permission.id
+              ? kindsOf(need)
+              : [],
+          ),
+        ),
+      );
+      const smallest = Arr.findFirst(RANK, (kind) => Arr.contains(kinds, kind));
+      assert.strictEqual(
+        smallest._tag === "Some" ? smallest.value : "unit",
+        permission.reach,
+        permission.id,
+      );
     }
   });
 

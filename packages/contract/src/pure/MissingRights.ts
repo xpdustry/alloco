@@ -3,7 +3,7 @@
  * only its own advice: what to do about it, and where a token's owner adds it.
  * Imports only the catalog, so the panel can bundle this without the Effect runtime.
  */
-import { type PermissionId, permissionOf } from "./Permissions.ts";
+import { labelOn, type PermissionId } from "./Permissions.ts";
 
 /** `Access.MissingRight`, as the wire carries it. */
 export type MissingRight =
@@ -32,7 +32,7 @@ const placeOf = (scope: string): string => {
 export const describe = (right: MissingRight): string => {
   switch (right.kind) {
     case "permission":
-      return `“${permissionOf(right.permission).label}” on ${placeOf(right.scope)}`;
+      return `“${labelOn(right.permission, right.scope)}” on ${placeOf(right.scope)}`;
     case "membership":
       return `membership in ${placeOf(right.scope)}`;
     case "person":
