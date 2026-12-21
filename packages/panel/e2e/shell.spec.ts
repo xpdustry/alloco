@@ -235,3 +235,82 @@ test("lists in Settings only what a guest may open, and keeps every place in rea
   ).toHaveText(["Fleet", "Activity", "Recipes", "Settings"]);
   await context.close();
 });
+
+test.describe("with motion", () => {
+  test.use({ reducedMotion: "no-preference" });
+
+  /** Runs `act` with motion slowed down, then tells how the pane came in: "from the right", … */
+  const entrance = async (page: Page, title: string, act: () => Promise<unknown>) => {
+    const watched = page.evaluate(
+      (name) =>
+        new Promise<string>((resolve) => {
+          const end = performance.now() + 5_000;
+          // The one before is slowed down too.
+          for (const part of document.querySelectorAll("[data-screen-header] ~ *"))
+            for (const animation of part.getAnimations()) animation.finish();
+          const look = () => {
+            const pane = document.querySelector("[data-screen-header] ~ *:not(:empty)");
+            const shown = document.querySelector("main h1")?.textContent === name;
+            const { opacity, translate } = getComputedStyle(pane ?? document.body);
+            if (shown && opacity !== "1")
+              resolve(
+                translate === "none"
+                  ? "in place"
+                  : `from the ${translate.startsWith("-") ? "left" : "right"}`,
+              );
+            else if (performance.now() > end) resolve("still");
+            else requestAnimationFrame(look);
+          };
+          requestAnimationFrame(look);
+        }),
+      title,
+    );
+    await act();
+    return watched;
+  };
+
+  test("moves a phone's places by where they sit, and keeps up with quick taps @phone", async ({
+    page,
+    node,
+  }) => {
+    const main = page.getByRole("main");
+    const heading = (name: string) => page.getByRole("heading", { name, level: 1 });
+    const back = (to: string) => page.getByRole("link", { name: `Back to ${to}`, exact: true });
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Animation.enable");
+    await page.goto(node.orgPath);
+    await expect(heading("Fake Games")).toBeVisible();
+    // Slow enough to look at each entrance, and to tap in the middle of one.
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+    const survival = main.getByRole("link", { name: /^survival\b/u });
+    expect(await entrance(page, "survival", () => survival.click())).toBe("from the right");
+    const volumes = main.getByRole("link", { name: "Volumes" });
+    expect(await entrance(page, "survival", () => volumes.click())).toBe("in place");
+    expect(await entrance(page, "Fake Games", () => back("Fleet").click())).toBe("from the left");
+    const recipes = page.getByRole("navigation", { name: "Main" }).getByRole("link", {
+      name: "Recipes",
+    });
+    expect(await entrance(page, "Recipes", () => recipes.click())).toBe("in place");
+    // Opened for the first time, the loaded page takes over from its placeholder midway.
+    const { recipe } = await node.call<{ recipe: { name: string } }>(
+      "GET",
+      `/v1/recipes/${node.recipe}`,
+    );
+    const row = main.getByRole("link").filter({ hasText: recipe.name }).first();
+    expect(await entrance(page, recipe.name, () => row.click())).toBe("from the right");
+    const revisions = main.getByRole("link", { name: "Revisions" });
+    expect(await entrance(page, recipe.name, () => revisions.click())).toBe("in place");
+
+    await page.goto(`${node.paperPath}/files`);
+    const folder = main.getByRole("button", { name: "world", exact: true });
+    await expect(folder).toBeVisible();
+    await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.1 });
+    expect(await entrance(page, "paper", () => folder.click())).toBe("from the right");
+    expect(await entrance(page, "paper", () => page.goBack())).toBe("from the left");
+    // Mid-slide, the title passes behind the next Back rather than take its tap.
+    await back("survival").click();
+    await expect(heading("survival")).toBeFocused();
+    await back("Fleet").click();
+    await expect(heading("Fake Games")).toBeFocused();
+  });
+});

@@ -68,6 +68,11 @@ main:has([data-screen-header]) > [data-slot="scroll-area"] > [data-slot="scroll-
   flex-shrink: 0;
   gap: 0.5rem;
 }
+/* The title and the sections slide past them on the way in, without taking their taps. */
+[data-screen-bar] > a:first-child,
+[data-screen-actions] {
+  z-index: 1;
+}
 /* A labelled action, such as Deploy, is a pill as tall as the round ones. */
 [data-screen-actions] button {
   height: 2.25rem;

@@ -3076,6 +3076,34 @@ test("finds Fleet scrolled as it was left, through Up @phone", async ({ page }) 
     .toBeLessThanOrEqual(1);
 });
 
+test("opens at its top a screen that was left before it loaded @phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 240 });
+  await openHome(page);
+  await expect(page.getByRole("main").getByRole("link", { name: /^survival\b/u })).toBeVisible();
+  const held: Array<() => void> = [];
+  let holding = true;
+  await page.route("**/assets/*.js", async (route) => {
+    if (holding) await new Promise<void>((resolve) => held.push(resolve));
+    await route.continue();
+  });
+  const top = () => scroller(page).evaluate((view) => view.scrollTop);
+  await scroller(page).evaluate((view) => {
+    view.scrollTop = 80;
+  });
+  await page
+    .getByRole("navigation", { name: "Main" })
+    .getByRole("link", { name: "Activity" })
+    .click();
+  await expect(page).toHaveURL(/\/history$/u);
+  await page.goBack();
+  await expect.poll(top).toBeGreaterThan(0);
+  holding = false;
+  for (const release of held) release();
+  await page.goForward();
+  await expect(page.getByRole("heading", { name: "Activity", level: 1 })).toBeVisible();
+  expect(await top()).toBe(0);
+});
+
 test("asks before Back drops a managed file being written, and stays in step through two quick ones @mobile", async ({
   page,
 }) => {
