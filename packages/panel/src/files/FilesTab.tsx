@@ -322,12 +322,10 @@ const useLayout = (
   const covered = alone ? "hidden" : "@max-xl/files:hidden";
   return {
     alone,
-    card: cn(
-      treeShown && !alone ? "@xl/files:grid-cols-files" : "grid-cols-1",
-      // A phone's keys lie right on its keyboard.
-      alone && "border-b-0!",
-    ),
-    tree: cn(paned && covered, !treeShown && !alone && "@xl/files:hidden"),
+    // A phone's keys lie right on its keyboard.
+    card: alone ? "border-b-0!" : undefined,
+    treeState: !treeShown && !alone ? "closed" : "open",
+    tree: paned && covered,
     file: paned ? undefined : covered,
   };
 };
@@ -383,9 +381,9 @@ function Workspace({
     flushSync(toggleTree);
     card.current
       ?.querySelector<HTMLElement>(`[data-explorer-toggle="${treeShown ? "show" : "hide"}"]`)
-      ?.focus();
+      ?.focus({ preventScroll: true });
   };
-  const { alone, card: cardClass, tree, file } = useLayout(nav, treeShown);
+  const { alone, card: cardClass, treeState, tree, file } = useLayout(nav, treeShown);
   const pane: PaneProps = {
     unit,
     mounts,
@@ -407,47 +405,58 @@ function Workspace({
       <Pane
         ref={card}
         className={cn(
-          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden own-scroller desk:min-h-96",
+          "flex h-0 min-h-0 grow flex-row overflow-hidden own-scroller desk:min-h-96",
           cardClass,
         )}
       >
-        <div className={cn("flex min-h-0 min-w-0 flex-col @xl/files:border-r", tree)}>
-          <TreeHead
-            onReturn={() => nav.setPaned(true)}
-            needle={needle}
-            filters={
-              <Filters
-                notables={notable.notables}
-                filter={notable.filter}
-                onFilter={notable.setFilter}
-              />
-            }
-            actions={<ManageMenu folder={null} config={start} onAsk={onAsk} />}
-            dotted={dotted}
-            onNeedle={setNeedle}
-            onDotted={setDotted}
-            onFold={() => nav.setOpen(new Set())}
-            onHide={flipTree}
-          />
-          <Tree
-            unit={unit.id}
-            mounts={mounts}
-            open={nav.open}
-            view={dottedView(notable.view, dotted, needle)}
-            notables={notable.notables}
-            selected={nav.shown.path}
-            needle={needle.trim().toLowerCase()}
-            usage={readsUsage}
-            onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
-            onSelect={nav.pick}
-            onShowDotted={() => setDotted(true)}
-          />
+        <div
+          data-state={treeState}
+          className={cn(
+            "files-explorer flex min-h-0 min-w-0 flex-col @max-xl/files:flex-1 @xl/files:flex-none @xl/files:flex-row @xl/files:justify-end",
+            tree,
+          )}
+        >
+          <div
+            data-slot="explorer-inner"
+            className="flex min-h-0 min-w-0 flex-col @max-xl/files:flex-1 @xl/files:flex-none @xl/files:border-r"
+          >
+            <TreeHead
+              onReturn={() => nav.setPaned(true)}
+              needle={needle}
+              filters={
+                <Filters
+                  notables={notable.notables}
+                  filter={notable.filter}
+                  onFilter={notable.setFilter}
+                />
+              }
+              actions={<ManageMenu folder={null} config={start} onAsk={onAsk} />}
+              dotted={dotted}
+              onNeedle={setNeedle}
+              onDotted={setDotted}
+              onFold={() => nav.setOpen(new Set())}
+              onHide={flipTree}
+            />
+            <Tree
+              unit={unit.id}
+              mounts={mounts}
+              open={nav.open}
+              view={dottedView(notable.view, dotted, needle)}
+              notables={notable.notables}
+              selected={nav.shown.path}
+              needle={needle.trim().toLowerCase()}
+              usage={readsUsage}
+              onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
+              onSelect={nav.pick}
+              onShowDotted={() => setDotted(true)}
+            />
+          </div>
         </div>
         <div
           ref={nav.paneRef}
           // An open file edits down to the bottom edge.
           data-dockless={nav.paned && !(nav.shown.folder && nav.opening === null) ? "" : undefined}
-          className={cn("flex min-h-0 min-w-0 flex-col overflow-y-auto", file)}
+          className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto", file)}
         >
           <FolderViews>
             <FileScreen value={alone && nav.paned ? { onTree: () => nav.setPaned(false) } : null}>

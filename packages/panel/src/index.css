@@ -513,9 +513,38 @@
   );
   background-size: 1rem 1rem;
 }
-/* Files: the tree, then the pane. */
-@utility grid-cols-files {
-  grid-template-columns: clamp(14rem, 26%, 17rem) minmax(0, 1fr);
+/* Files: the collapsible explorer rail beside the pane on split widths. */
+@utility files-explorer {
+  --explorer-width: clamp(14rem, 26cqi, 17rem);
+
+  @container files (width >= 36rem) {
+    width: var(--explorer-width);
+    overflow: hidden;
+    visibility: visible;
+    transition:
+      width 250ms ease-out,
+      visibility 0s linear;
+
+    & > [data-slot="explorer-inner"] {
+      width: var(--explorer-width);
+    }
+
+    &[data-state="closed"] {
+      width: 0;
+      pointer-events: none;
+      visibility: hidden;
+      transition:
+        width 250ms ease-out,
+        visibility 0s linear 250ms;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    &[data-state="closed"] {
+      transition: none;
+    }
+  }
 }
 /* In narrow tables the column headers double as a compact sort bar. */
 /* What names the columns of a table or a list: one height everywhere, whether they sort or not. */
