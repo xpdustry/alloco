@@ -199,7 +199,7 @@ function ProjectHeader({
     >
       <header className="flex min-h-20 items-center gap-2 px-3 py-3 phone:pt-safe-3 desk:gap-3 desk:px-6 desk:py-4">
         {mobile ? (
-          <Link to={paths.home(org)} aria-label="Back to Fleet" className={GLASS}>
+          <Link to={paths.home(org)} up aria-label="Back to Fleet" className={GLASS}>
             <ChevronLeft aria-hidden className="size-5" />
           </Link>
         ) : customize === null ? (

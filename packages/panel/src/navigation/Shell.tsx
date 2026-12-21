@@ -6,6 +6,7 @@ import {
   Suspense,
   useDeferredValue,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -49,6 +50,7 @@ import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
+import { readEntry, writeEntry } from "./entryState.ts";
 import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
@@ -56,7 +58,16 @@ import { expandLink, shortLink, type ShortLink } from "./links.ts";
 import { MeContext, nodeTabsOf } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
-import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./router.ts";
+import {
+  currentEntry,
+  onLeave,
+  parseRoute,
+  paths,
+  resolvePath,
+  screenKey,
+  useRoutePath,
+  type Route,
+} from "./router.ts";
 import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
 import { useShell } from "./shell.ts";
 import { Sidebar } from "./Sidebar.tsx";
@@ -230,12 +241,6 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
 
 const sectionOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P]) => SECTIONS[page](route);
 
-/** Routes differing only by tab show the same screen: switching tabs keeps focus on the tab strip. */
-const screenKey = (route: Route) =>
-  Object.entries(route)
-    .filter(([key]) => key !== "tab")
-    .join("|");
-
 /** How far down Fleet, project, server a screen sits. */
 const depthOf = (page: Route["page"]) => (page === "server" ? 2 : page === "project" ? 1 : 0);
 
@@ -327,7 +332,7 @@ function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boo
   return crumb.to === undefined ? (
     <span className="truncate">{crumb.label}</span>
   ) : (
-    <BreadcrumbLink render={<Link to={crumb.to} />} className="truncate">
+    <BreadcrumbLink render={<Link to={crumb.to} up />} className="truncate">
       {crumb.label}
     </BreadcrumbLink>
   );
@@ -447,7 +452,7 @@ function TopBar({
           {org === null || name === undefined || !("org" in route) ? null : (
             <>
               <BreadcrumbItem className="hidden min-w-0 desk:inline-flex">
-                <BreadcrumbLink render={<Link to={paths.home(org)} />} className="truncate">
+                <BreadcrumbLink render={<Link up to={paths.home(org)} />} className="truncate">
                   {name}
                 </BreadcrumbLink>
               </BreadcrumbItem>
@@ -530,22 +535,63 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
   return link === null ? <Panel me={me} path={path} /> : <ResolveLink path={path} link={link} />;
 }
 
+/** Scrolls to `top`, waiting a second at most for content that is still loading to grow tall enough. */
+const restoreScroll = (view: HTMLElement, top: number) => {
+  view.scrollTop = top;
+  let frame = 0;
+  let tries = 60;
+  const retry = () => {
+    if (view.scrollTop >= top - 1 || --tries === 0) return;
+    view.scrollTop = top;
+    frame = requestAnimationFrame(retry);
+  };
+  const stop = () => cancelAnimationFrame(frame);
+  // Whoever scrolls first wins.
+  view.addEventListener("wheel", stop, { once: true, passive: true });
+  view.addEventListener("touchstart", stop, { once: true, passive: true });
+  if (top > 0) frame = requestAnimationFrame(retry);
+  return () => {
+    stop();
+    view.removeEventListener("wheel", stop);
+    view.removeEventListener("touchstart", stop);
+  };
+};
+
 /** Moves focus and scrolling from the outgoing screen to `shown`, which slides in on a phone. */
-const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: boolean) => {
+const useScreen = (
+  me: Schemas["Me"],
+  shown: Route,
+  shownPath: string,
+  leaving: boolean,
+  mobile: boolean,
+) => {
   const shownKey = screenKey(shown);
   const screen = useRef<HTMLDivElement>(null);
   const focusedKey = useRef(shownKey);
   const entered = useRef(shown.page);
   const viewport = useRef<HTMLDivElement>(null);
+  const readScroll = useEffectEvent((id: string) => readEntry(me, id, "scroll"));
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
   useLayoutEffect(() => {
     const focused = document.activeElement;
     if (leaving && focused instanceof HTMLElement && screen.current?.contains(focused) === true)
       focused.blur();
   }, [leaving]);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls to the top once the new screen commits, before it paints.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- remembers how far down each history entry was scrolled as the router leaves it, outside React.
+  useEffect(
+    () =>
+      onLeave((id) => {
+        if (viewport.current !== null) writeEntry(me, id, "scroll", viewport.current.scrollTop);
+      }),
+    [me],
+  );
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- once the new screen commits, before it paints: Back returns to where it was left, anything else starts at the top.
   useLayoutEffect(() => {
-    if (shownPath !== "" && viewport.current !== null) viewport.current.scrollTop = 0;
+    const view = viewport.current;
+    if (shownPath === "" || view === null) return;
+    const { id, kind } = currentEntry();
+    const saved = kind === "pop" ? readScroll(id) : 0;
+    return restoreScroll(view, typeof saved === "number" ? saved : 0);
   }, [shownPath]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
   useLayoutEffect(() => {
@@ -554,7 +600,9 @@ const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: bo
     focusedKey.current = shownKey;
     entered.current = shown.page;
     focusPageHeading(screen.current);
-    if (mobile && deeper !== 0) enterScreen(screen.current, Math.sign(deeper));
+    // Safari already slid an edge swipe's screen in: a second slide would replay it.
+    if (mobile && deeper !== 0 && !currentEntry().animated)
+      enterScreen(screen.current, Math.sign(deeper));
   }, [shownKey, focusedKey, shown.page, mobile]);
   return { screen, viewport };
 };
@@ -581,7 +629,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const pending = shownPath !== path;
   const shownKey = screenKey(shown);
   const leaving = shownKey !== screenKey(route);
-  const { screen, viewport } = useScreen(shown, shownPath, leaving, mobile);
+  const { screen, viewport } = useScreen(me, shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
       <SidebarProvider className="h-dvh overflow-hidden">

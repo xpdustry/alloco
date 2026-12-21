@@ -505,7 +505,7 @@ function ServerView({
             label="Server sections"
             items={items}
             value={tab}
-            onChange={(next) => navigate(paths.server(org, unit.id, next))}
+            onChange={(next) => navigate(paths.server(org, unit.id, next), { replace: true })}
             aside={tab === "overview" ? <TimeRange value={range} onChange={setRange} /> : null}
           />
           <RestartNotice unit={unit} mobile={false} onReview={openPower} />
@@ -573,7 +573,11 @@ export function ServerPage({
   return (
     <>
       {mobile && !last ? (
-        <Link to={paths.home(org)} className="flex h-12 items-center px-4 text-sm focus-ring-inset">
+        <Link
+          to={paths.home(org)}
+          up
+          className="flex h-12 items-center px-4 text-sm focus-ring-inset"
+        >
           ← Back to Fleet
         </Link>
       ) : null}

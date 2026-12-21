@@ -8,6 +8,7 @@ export function BackToRecipes() {
   return (
     <Link
       to={paths.recipes}
+      up
       aria-label="Back to recipes"
       className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
     >

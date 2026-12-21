@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { expandLink, panelHref, shortLink } from "./links.ts";
 import {
@@ -20,12 +20,13 @@ interface Entry {
 const makeFakeHost = (initialUrl: string, asyncPop = false) => {
   const entries: Entry[] = [{ url: initialUrl, state: null }];
   let cursor = 0;
-  const popListeners = new Set<() => void>();
+  const popListeners = new Set<(event: { readonly hasUAVisualTransition?: boolean }) => void>();
+  let swiped = false;
   const pendingPops: Array<() => void> = [];
 
   const currentUrl = () => new URL(entries[cursor]?.url ?? "/", "http://127.0.0.1");
   const dispatchPop = () => {
-    for (const listener of popListeners) listener();
+    for (const listener of popListeners) listener({ hasUAVisualTransition: swiped });
   };
 
   const host: RouterHost = {
@@ -53,11 +54,15 @@ const makeFakeHost = (initialUrl: string, asyncPop = false) => {
         cursor = entries.length - 1;
       },
       go(delta = 0) {
-        const next = cursor + delta;
-        if (next < 0 || next >= entries.length) return;
-        cursor = next;
-        if (asyncPop) pendingPops.push(dispatchPop);
-        else dispatchPop();
+        const land = () => {
+          const next = cursor + delta;
+          if (next < 0 || next >= entries.length) return;
+          cursor = next;
+          dispatchPop();
+        };
+        // A browser queues its steps, and each starts from where the one before it landed.
+        if (asyncPop) pendingPops.push(land);
+        else land();
       },
     },
     addEventListener(_type, listener) {
@@ -72,9 +77,21 @@ const makeFakeHost = (initialUrl: string, asyncPop = false) => {
         pendingPops.shift()?.();
       }
     },
+    /** Lands only the next queued step. */
+    landNext: () => pendingPops.shift()?.(),
+    /** The browser never lands the queued steps. */
+    dropPops: () => pendingPops.splice(0),
     browserPath: () => currentUrl().pathname,
     browserUrl: () => entries[cursor]?.url ?? "/",
     browserState: () => entries[cursor]?.state ?? null,
+    /** An edge swipe: the browser slides the page back itself. */
+    swipeBack: () => {
+      swiped = true;
+      host.history.go(-1);
+      swiped = false;
+    },
+    /** How many entries lie beneath the current one: 0 means Back leaves the panel. */
+    beneath: () => cursor,
   };
 };
 
@@ -195,6 +212,362 @@ describe("history router leave guard", () => {
   });
 });
 
+describe("a step undone while others are queued", () => {
+  const ORG = "/o/org_1";
+  const PROJECT = `${ORG}/projects/prj_1`;
+  const FILES = `${ORG}/servers/unt_1/files`;
+
+  const openFiles = () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
+    const fake = makeFakeHost(ORG, true);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(PROJECT);
+    router.navigate(FILES);
+    const settle = () => {
+      for (let turn = 0; turn < 5; turn += 1) {
+        fake.flushPops();
+        vi.advanceTimersByTime(1_000);
+      }
+    };
+    return { fake, router, settle };
+  };
+
+  it("closes the overlay and keeps the address in step through two quick Backs", () => {
+    const { fake, router, settle } = openFiles();
+    let closed = 0;
+    router.holdBack(() => {
+      closed += 1;
+    });
+    fake.host.history.go(-1);
+    fake.host.history.go(-1);
+    settle();
+    expect(closed).toBe(1);
+    expect(router.getSnapshot()).toBe(FILES);
+    expect(fake.browserPath()).toBe(FILES);
+  });
+
+  it("asks once about a draft through two quick Backs, then goes where the first one led", () => {
+    const { fake, router, settle } = openFiles();
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    fake.host.history.go(-1);
+    fake.host.history.go(-1);
+    settle();
+    expect(fake.browserPath()).toBe(FILES);
+    router.setBlocker(null);
+    blocker.run();
+    settle();
+    expect(router.getSnapshot()).toBe(PROJECT);
+    expect(fake.browserPath()).toBe(PROJECT);
+  });
+
+  it("leaves unguarded from the right entry while a held Back is still being undone", () => {
+    const { fake, router, settle } = openFiles();
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    fake.host.history.go(-1);
+    fake.landNext();
+    router.navigate("/orgs", { unguarded: true });
+    blocker.run();
+    settle();
+    expect(router.getSnapshot()).toBe("/orgs");
+    expect(fake.browserPath()).toBe("/orgs");
+    expect(fake.beneath()).toBe(3);
+    router.setBlocker(null);
+    fake.host.history.go(-1);
+    settle();
+    expect(router.getSnapshot()).toBe(FILES);
+  });
+
+  /** The browser drops every attempt to return to the page. */
+  const never = (fake: ReturnType<typeof makeFakeHost>) => {
+    for (let turn = 0; turn < 5; turn += 1) {
+      fake.dropPops();
+      vi.advanceTimersByTime(1_000);
+    }
+  };
+
+  it("keeps the page on top of a browser that never comes back, without asking again", () => {
+    const { fake, router, settle } = openFiles();
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    fake.host.history.go(-1);
+    fake.landNext();
+    blocker.clear();
+    never(fake);
+    expect(blocker.current()).toBeNull();
+    expect(router.getSnapshot()).toBe(FILES);
+    expect(fake.browserPath()).toBe(FILES);
+    router.setBlocker(null);
+    router.up(PROJECT);
+    settle();
+    expect(router.getSnapshot()).toBe(PROJECT);
+    expect(fake.browserPath()).toBe(PROJECT);
+  });
+
+  it("goes where a held step led after the browser never came back", () => {
+    const { fake, router, settle } = openFiles();
+    const beneath = fake.beneath();
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+    fake.host.history.go(-1);
+    fake.landNext();
+    never(fake);
+    router.setBlocker(null);
+    blocker.run();
+    settle();
+    expect(router.getSnapshot()).toBe(PROJECT);
+    expect(fake.browserPath()).toBe(PROJECT);
+    expect(fake.beneath()).toBe(beneath - 1);
+  });
+
+  it("keeps a navigation asked for while the browser fails to come back", () => {
+    const { fake, router, settle } = openFiles();
+    const release = router.holdBack(() => {});
+    fake.host.history.go(-1);
+    fake.landNext();
+    release();
+    router.navigate("/orgs", { unguarded: true });
+    never(fake);
+    settle();
+    expect(router.getSnapshot()).toBe("/orgs");
+    expect(fake.browserPath()).toBe("/orgs");
+  });
+
+  it("asks about the draft beneath once the one over it is discarded", () => {
+    const { fake, router, settle } = openFiles();
+    const file = makeBlocker();
+    const dialog = makeBlocker();
+    router.setBlocker(dialog.capture);
+    router.navigate("/orgs");
+    router.setBlocker(file.capture);
+    dialog.run();
+    settle();
+    expect(router.getSnapshot()).toBe(FILES);
+    expect(file.current()).not.toBeNull();
+    router.setBlocker(null);
+    file.run();
+    settle();
+    expect(router.getSnapshot()).toBe("/orgs");
+    expect(fake.browserPath()).toBe("/orgs");
+  });
+
+  it("resumes a held jump of several entries exactly once, however often it is let go", () => {
+    const { fake, router, settle } = openFiles();
+    router.navigate(`${FILES}?path=/data`);
+    let release = () => {};
+    router.setBlocker((proceed) => {
+      release = proceed;
+    });
+    fake.host.history.go(-2);
+    fake.landNext();
+    // The save lands before the browser is back on the draft's entry.
+    router.setBlocker(null);
+    release();
+    release();
+    settle();
+    expect(router.getSnapshot()).toBe(PROJECT);
+    expect(fake.browserPath()).toBe(PROJECT);
+
+    router.navigate(FILES);
+    router.setBlocker((proceed) => {
+      release = proceed;
+    });
+    router.up(PROJECT);
+    router.setBlocker(null);
+    release();
+    release();
+    settle();
+    expect(router.getSnapshot()).toBe(PROJECT);
+    expect(fake.beneath()).toBe(1);
+  });
+});
+
+describe("places in history", () => {
+  const ORG = "/o/org_1";
+  const PROJECT = `${ORG}/projects/prj_1`;
+  const SERVER = `${ORG}/servers/unt_1`;
+
+  it("keeps a screen's sections in one entry, so one Back leaves the screen", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(SERVER);
+    for (const tab of ["console", "files", "backups", "settings"])
+      router.navigate(`${SERVER}/${tab}`, { replace: true });
+    fake.host.history.go(-1);
+    expect(router.getSnapshot()).toBe(ORG);
+    expect(router.entry()).toMatchObject({ idx: 0, kind: "pop", animated: false });
+  });
+
+  it("goes Up by going back to the parent beneath, on the section it was left on", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(PROJECT);
+    router.navigate(`${PROJECT}/builds`, { replace: true });
+    router.navigate(`${SERVER}/console`);
+    router.up(PROJECT);
+    expect(router.getSnapshot()).toBe(`${PROJECT}/builds`);
+    expect(router.entry().kind).toBe("pop");
+    // Back from the project reaches Fleet, never the server Up left.
+    fake.host.history.go(-1);
+    expect(router.getSnapshot()).toBe(ORG);
+    fake.host.history.go(-1);
+    expect(router.getSnapshot()).toBe(ORG);
+  });
+
+  it("goes Up from a deep link in place, so Back then leaves the panel", () => {
+    const fake = makeFakeHost(`${SERVER}/console`);
+    const router = createHistoryRouter(fake.host);
+    router.up(PROJECT);
+    expect(router.getSnapshot()).toBe(PROJECT);
+    expect(fake.beneath()).toBe(0);
+    expect(router.entry()).toMatchObject({ idx: 0, kind: "pop", animated: false });
+  });
+
+  it("remembers the places beneath an entry through a reload, twenty at most", () => {
+    const fake = makeFakeHost(ORG);
+    const first = createHistoryRouter(fake.host);
+    for (let index = 0; index < 25; index += 1) first.navigate(`${SERVER}?n=${index}`);
+    first.navigate(SERVER);
+    const reloaded = createHistoryRouter(fake.host);
+    expect(reloaded.getSnapshot()).toBe(SERVER);
+    expect(fake.browserState()).toMatchObject({
+      idx: 26,
+      trail: Array.from({ length: 20 }, (_, index) => `${SERVER}?n=${index + 5}`),
+    });
+    // Fleet fell off the trail, so Up to it replaces.
+    reloaded.up(ORG);
+    expect(fake.beneath()).toBe(26);
+  });
+
+  it("switches roots: back to one beneath, pushed from Fleet, swapped from another root", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    router.switchRoot(`${ORG}/history`);
+    expect(fake.beneath()).toBe(1);
+    router.switchRoot("/recipes");
+    expect(fake.beneath()).toBe(1);
+    router.navigate("/node/recipes/rcp_1");
+    router.switchRoot(ORG);
+    expect(router.getSnapshot()).toBe(ORG);
+    expect(fake.beneath()).toBe(0);
+  });
+
+  it("closes an overlay on Back and stays, and Forward never reopens it", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(SERVER);
+    let closed = 0;
+    const release = router.holdBack(() => {
+      closed += 1;
+    });
+    fake.host.history.go(-1);
+    expect(closed).toBe(1);
+    expect(router.getSnapshot()).toBe(SERVER);
+    expect(fake.browserPath()).toBe(SERVER);
+    release();
+    fake.host.history.go(-1);
+    expect(router.getSnapshot()).toBe(ORG);
+    expect(closed).toBe(1);
+  });
+
+  it("says when the browser already animated the step back", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(SERVER);
+    fake.swipeBack();
+    expect(router.entry()).toMatchObject({ idx: 0, kind: "pop", animated: true });
+    router.navigate(SERVER);
+    expect(router.entry().animated).toBe(false);
+  });
+
+  it("names each screen kept in history, and tells which one is left", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    const left: Array<string> = [];
+    router.onLeave((id) => left.push(id));
+    const fleet = router.entry().id;
+    router.navigate(SERVER);
+    const server = router.entry().id;
+    router.navigate(`${SERVER}/files`, { replace: true });
+    expect(router.entry().id).toBe(server);
+    fake.host.history.go(-1);
+    expect(router.entry().id).toBe(fleet);
+    expect(left).toEqual([fleet, server, server]);
+    // Another load of the panel in this tab starts at the same index, and is another place.
+    expect(createHistoryRouter(makeFakeHost(ORG).host).entry().id).not.toBe(fleet);
+  });
+
+  it("keeps nothing of the screen Up takes the place of", () => {
+    const fake = makeFakeHost(SERVER);
+    const router = createHistoryRouter(fake.host);
+    const server = router.entry().id;
+    router.up(PROJECT);
+    expect(router.entry().id).not.toBe(server);
+  });
+
+  it("goes back Up to Fleet when it was opened at the root", () => {
+    const fake = makeFakeHost("/");
+    const router = createHistoryRouter(fake.host);
+    router.navigate(PROJECT);
+    router.up(ORG);
+    expect(fake.beneath()).toBe(0);
+    expect(router.getSnapshot()).toBe("/");
+    router.navigate(`${ORG}/history`);
+    router.switchRoot(ORG);
+    expect(fake.beneath()).toBe(0);
+    // Already there: nothing to stack.
+    router.switchRoot(ORG);
+    expect(fake.beneath()).toBe(0);
+  });
+
+  it("goes Up past an entry that was replaced after the ones above it", () => {
+    const fake = makeFakeHost(PROJECT);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(SERVER);
+    fake.host.history.go(-1);
+    router.up(ORG);
+    fake.host.history.go(1);
+    expect(router.getSnapshot()).toBe(SERVER);
+    router.up(PROJECT);
+    expect(router.getSnapshot()).toBe(PROJECT);
+  });
+
+  it("still goes Up past a replaced entry after a reload", () => {
+    const fake = makeFakeHost(PROJECT);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(SERVER);
+    fake.host.history.go(-1);
+    router.up(ORG);
+    fake.host.history.go(1);
+    const reloaded = createHistoryRouter(fake.host);
+    reloaded.up(PROJECT);
+    expect(reloaded.getSnapshot()).toBe(PROJECT);
+  });
+
+  it("goes Up once for a double tap", () => {
+    const fake = makeFakeHost(ORG, true);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(PROJECT);
+    router.navigate(SERVER);
+    router.up(PROJECT);
+    router.up(PROJECT);
+    fake.flushPops();
+    expect(router.getSnapshot()).toBe(PROJECT);
+  });
+
+  it("goes back to a section left just beneath instead of keeping it twice", () => {
+    const fake = makeFakeHost(ORG);
+    const router = createHistoryRouter(fake.host);
+    router.navigate(SERVER);
+    router.navigate(`${SERVER}/history`);
+    router.navigate(SERVER, { replace: true });
+    fake.host.history.go(-1);
+    expect(router.getSnapshot()).toBe(ORG);
+  });
+});
+
 describe("navigating by query alone", () => {
   const files = "/o/org_1/servers/unt_1/files";
 
@@ -245,7 +618,7 @@ describe("dropping a setup link's fragment", () => {
     router.getSnapshot();
     router.dropHash();
     expect(fake.browserUrl()).toBe("/bootstrap?view=review");
-    expect(fake.browserState()).toEqual({ idx: 0 });
+    expect(fake.browserState()).toMatchObject({ idx: 0, trail: [] });
   });
 
   it("numbers a fragment pasted into an open tab after the entry before it, so Back still works", () => {
@@ -257,10 +630,14 @@ describe("dropping a setup link's fragment", () => {
     fake.host.history.pushState(null, "", "/bootstrap?view=review#code=boot.new");
     router.dropHash();
     expect(fake.browserUrl()).toBe("/bootstrap?view=review");
-    expect(fake.browserState()).toEqual({ idx: 3 });
+    const beneath = ["/bootstrap?view=review", "/sign-in", "/bootstrap?view=review"];
+    expect(fake.browserState()).toMatchObject({ idx: 3, trail: beneath });
 
     router.navigate("/elsewhere");
-    expect(fake.browserState()).toEqual({ idx: 4 });
+    expect(fake.browserState()).toMatchObject({
+      idx: 4,
+      trail: [...beneath, "/bootstrap?view=review"],
+    });
     fake.host.history.go(-1);
     expect(router.getSnapshot()).toBe("/bootstrap?view=review");
     fake.host.history.go(-2);

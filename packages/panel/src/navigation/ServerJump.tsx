@@ -199,6 +199,7 @@ export function WorkspaceDock({
           className="focus-ring-inset"
           aria-current={active === "home" ? "page" : undefined}
           to={org === null ? "/" : paths.home(org)}
+          root
         >
           <Layers />
           Fleet
@@ -207,6 +208,7 @@ export function WorkspaceDock({
           className="focus-ring-inset"
           aria-current={active === "history" ? "page" : undefined}
           to={org === null ? "/" : paths.history(org)}
+          root
         >
           <Activity />
           Activity

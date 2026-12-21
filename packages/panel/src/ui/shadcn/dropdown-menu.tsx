@@ -2,10 +2,14 @@
 
 import { Menu as MenuPrimitive } from "@base-ui/react/menu";
 
+import { usePopupBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 
-function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
-  return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />;
+function DropdownMenu(props: MenuPrimitive.Root.Props) {
+  const back = usePopupBackClose<MenuPrimitive.Root.Actions, MenuPrimitive.Root.ChangeEventDetails>(
+    props,
+  );
+  return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} {...back} />;
 }
 
 function DropdownMenuTrigger({ ...props }: MenuPrimitive.Trigger.Props) {

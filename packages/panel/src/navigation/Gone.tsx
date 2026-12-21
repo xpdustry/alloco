@@ -33,6 +33,7 @@ export function Gone({
         </p>
         <Link
           to={back.to}
+          up
           className="mt-6 inline-flex min-h-10 items-center gap-2 rounded-lg bg-secondary px-4 text-sm font-medium focus-ring hover:bg-accent"
         >
           <ArrowLeft aria-hidden className="size-4" />

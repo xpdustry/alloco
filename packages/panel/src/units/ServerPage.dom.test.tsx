@@ -283,8 +283,9 @@ describe("ServerPage mobile Switchboard", () => {
 
   it("renders compact mobile header, top tabs, flat overview, and bottom dock", async () => {
     const { host } = await mountServer({ mobile: true, tab: "overview" });
-    const back = host.querySelector<HTMLAnchorElement>('a[aria-label="Back to fleet"]');
-    expect(back?.getAttribute("href")).toBe(panelHref(paths.home(ORG)));
+    // Up goes to the server's project, not past it to Fleet.
+    const back = host.querySelector<HTMLAnchorElement>('a[aria-label="Back to mindustry"]');
+    expect(back?.getAttribute("href")).toBe(panelHref(paths.project(ORG, PROJECT)));
     expect(host.querySelector('button[aria-label="Switch server, survival"]')).not.toBeNull();
     expect(host.textContent).toContain("mindustry");
     expect(host.textContent).toContain("Running");
@@ -502,7 +503,7 @@ describe("ServerPage mobile Switchboard", () => {
 
   it("preserves desktop layout when viewport is not mobile", async () => {
     const { host } = await mountServer({ mobile: false, tab: "overview" });
-    expect(host.querySelector('a[aria-label="Back to fleet"]')).toBeNull();
+    expect(host.querySelector('a[aria-label^="Back to"]')).toBeNull();
     expect(host.querySelector('[role="region"][aria-label="Server actions"]')).toBeNull();
     expect(host.querySelector('[role="group"][aria-label="Server actions"]')).not.toBeNull();
     const badge = host.querySelector<HTMLElement>('[data-slot="badge"]');

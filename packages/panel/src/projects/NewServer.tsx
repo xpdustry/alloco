@@ -663,6 +663,7 @@ function MobileWizardHeader({
     <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
       <Link
         to={paths.project(org, project)}
+        up
         aria-label="Back to project"
         className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
       >

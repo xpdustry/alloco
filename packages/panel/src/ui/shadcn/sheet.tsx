@@ -4,11 +4,13 @@ import { Dialog as SheetPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import * as React from "react";
 
+import { useBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 import { Button } from "./button.tsx";
 
 function Sheet({ ...props }: SheetPrimitive.Root.Props) {
-  return <SheetPrimitive.Root data-slot="sheet" {...props} />;
+  const actions = useBackClose<SheetPrimitive.Root.Actions>(props.open);
+  return <SheetPrimitive.Root data-slot="sheet" actionsRef={actions} {...props} />;
 }
 
 function SheetPortal({ ...props }: SheetPrimitive.Portal.Props) {

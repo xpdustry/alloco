@@ -1,10 +1,12 @@
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog";
 import * as React from "react";
 
+import { useBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 
 function AlertDialog({ ...props }: AlertDialogPrimitive.Root.Props) {
-  return <AlertDialogPrimitive.Root data-slot="alert-dialog" {...props} />;
+  const actions = useBackClose<AlertDialogPrimitive.Root.Actions>(props.open);
+  return <AlertDialogPrimitive.Root data-slot="alert-dialog" actionsRef={actions} {...props} />;
 }
 
 function AlertDialogPortal({ ...props }: AlertDialogPrimitive.Portal.Props) {

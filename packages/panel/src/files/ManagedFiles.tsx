@@ -8,6 +8,7 @@ import {
   usePreviewManagedFile,
   useUpdateManagedFile,
 } from "../api/storage.ts";
+import { useLeaveGuard } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
@@ -152,6 +153,7 @@ function FileDialog({
   readonly onClose: () => void;
 }) {
   const [discarding, setDiscarding] = useState(false);
+  const leave = useLeaveGuard(!same(draft, original));
   const close = () => {
     if (pending) return;
     if (same(draft, original)) onClose();
@@ -204,11 +206,17 @@ function FileDialog({
           onCheckedChange={(checked) => setDraft({ ...draft, executable: checked })}
         />
         <ProblemBanner error={error} />
-        {discarding ? (
+        {discarding || leave.asking ? (
           <DiscardDialog
             path={draft.target}
-            onKeep={() => setDiscarding(false)}
-            onDiscard={onClose}
+            onKeep={() => {
+              setDiscarding(false);
+              leave.keep();
+            }}
+            onDiscard={() => {
+              leave.discard();
+              onClose();
+            }}
           />
         ) : null}
       </div>

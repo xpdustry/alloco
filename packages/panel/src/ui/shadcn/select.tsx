@@ -3,9 +3,18 @@
 import { Select as SelectPrimitive } from "@base-ui/react/select";
 import { Check, ChevronDown, ChevronUp } from "lucide-react";
 
+import { usePopupBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 
-const Select = SelectPrimitive.Root;
+function Select<Value, Multiple extends boolean | undefined = false>(
+  props: SelectPrimitive.Root.Props<Value, Multiple>,
+) {
+  const back = usePopupBackClose<
+    SelectPrimitive.Root.Actions,
+    SelectPrimitive.Root.OpenChangeEventDetails
+  >(props);
+  return <SelectPrimitive.Root {...props} {...back} />;
+}
 
 function SelectTrigger({ className, children, ...props }: SelectPrimitive.Trigger.Props) {
   return (

@@ -2,10 +2,15 @@
 
 import { Popover as PopoverPrimitive } from "@base-ui/react/popover";
 
+import { usePopupBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 
-function Popover({ ...props }: PopoverPrimitive.Root.Props) {
-  return <PopoverPrimitive.Root data-slot="popover" {...props} />;
+function Popover(props: PopoverPrimitive.Root.Props) {
+  const back = usePopupBackClose<
+    PopoverPrimitive.Root.Actions,
+    PopoverPrimitive.Root.ChangeEventDetails
+  >(props);
+  return <PopoverPrimitive.Root data-slot="popover" {...props} {...back} />;
 }
 
 function PopoverTrigger({ ...props }: PopoverPrimitive.Trigger.Props) {

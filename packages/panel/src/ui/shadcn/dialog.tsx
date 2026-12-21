@@ -4,11 +4,13 @@ import { Dialog as DialogPrimitive } from "@base-ui/react/dialog";
 import { XIcon } from "lucide-react";
 import * as React from "react";
 
+import { useBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 import { Button } from "./button.tsx";
 
 function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />;
+  const actions = useBackClose<DialogPrimitive.Root.Actions>(props.open);
+  return <DialogPrimitive.Root data-slot="dialog" actionsRef={actions} {...props} />;
 }
 
 function DialogPortal({ ...props }: DialogPrimitive.Portal.Props) {

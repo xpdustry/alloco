@@ -168,7 +168,8 @@ test("keeps Fleet gutters and swaps the project dock for server actions @phone",
   const addresses = main.getByRole("list", { name: "Addresses" });
   await expect(addresses.getByRole("link", { name: "paper", exact: true })).toHaveCount(1);
   await expect(addresses.getByRole("button", { name: /^Copy paper:25565/u })).toBeVisible();
-  await page.goBack();
+  // Sections share one place in history, so More reopens from the section strip, not Back.
+  await tabs.getByRole("button", { name: "Network, more sections" }).click();
   await expect(extra).toBeVisible();
   await tabs.getByRole("button", { name: "Servers" }).click();
   await main.getByRole("link", { name: "paper", exact: true }).click();
@@ -2954,7 +2955,10 @@ test("compresses a selection beside the running server, and cancels one @mobile"
   await compress("second.slow");
   await tab(page, "Console");
   await expect(names).toBeHidden();
-  await page.goBack();
+  // A section swaps this place in history, so the folder is a step away, not Back.
+  await tab(page, "Files");
+  const folder = { name: path.slice("/data/".length), exact: true };
+  await page.getByRole("button", folder).or(page.getByRole("link", folder)).first().click();
   await expect(page.getByText("Compressing 2 items into second.slow.zip")).toBeVisible();
   if (isCompactViewport(page)) await page.getByRole("button", { name: "Show file tree" }).click();
   await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
@@ -2977,4 +2981,197 @@ test("compresses a selection beside the running server, and cancels one @mobile"
   expect(await node.status("GET", `/v1/units/${node.paper}`)).toBe(200);
   await page.goto("about:blank");
   await node.remove(path);
+});
+
+/** The screen's scroller. */
+const scroller = (page: Page) =>
+  page.getByRole("main").locator('[data-slot="scroll-area-viewport"]').first();
+
+test("keeps a server's sections in one place in history, so one Back leaves it @mobile", async ({
+  page,
+}) => {
+  await openHome(page);
+  await openPaper(page);
+  for (const name of ["Console", "Files", "Backups", "Settings"]) await tab(page, name);
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+});
+
+test("goes Up from a server's console to its project, and Back from there to Fleet @phone", async ({
+  page,
+}) => {
+  await openHome(page);
+  await openPaper(page);
+  await tab(page, "Console");
+  await page.getByRole("link", { name: "Back to survival", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "Fake Games" })).toBeVisible();
+});
+
+test("goes Up from a deep link in place, so Back then leaves the panel @phone", async ({
+  page,
+  node,
+}) => {
+  await page.goto("about:blank");
+  await page.goto(`${node.paperPath}/console`);
+  await page.getByRole("link", { name: "Back to survival", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL("about:blank");
+});
+
+test("closes a sheet on Back and keeps the page @mobile", async ({ page }) => {
+  // Android presses Back through CloseWatcher, which a test cannot do. This is a step through
+  // history, as Safari's swipe or a desktop's Back button takes, CloseWatcher or not.
+  await openHome(page);
+  await openPaper(page);
+  const phone = isCompactViewport(page);
+  const sheet = page.getByRole("dialog", {
+    name: phone ? "Jump to server" : "Search",
+    exact: true,
+  });
+  await (
+    phone
+      ? page.getByRole("button", { name: "Switch", exact: true })
+      : page.locator("header").getByRole("button", { name: /Search/u })
+  ).click();
+  await expect(sheet).toBeVisible();
+  await page.goBack();
+  await expect(sheet).toBeHidden();
+  await expect(page.getByRole("heading", { name: "paper" })).toBeVisible();
+  // Nothing was added to history: Forward goes nowhere, and Back now leaves.
+  await page.goForward();
+  await expect(sheet).toBeHidden();
+  await page.goBack();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+});
+
+test("finds Fleet as it was left: open projects through a return from elsewhere, scroll through Back @phone", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.goto("about:blank");
+  await openHome(page);
+  const main = page.getByRole("main");
+  const survival = main.getByRole("button", { name: /^survival\b/u });
+  if ((await survival.getAttribute("aria-expanded")) !== "true") await survival.click();
+  await expect(survival).toHaveAttribute("aria-expanded", "true");
+  // Back at a root leaves the panel; coming back finds the same project open.
+  await page.goBack();
+  await expect(page).toHaveURL("about:blank");
+  await page.goForward();
+  await expect(survival).toHaveAttribute("aria-expanded", "true");
+
+  const open = main.getByRole("link", { name: "Open survival", exact: true });
+  await open.scrollIntoViewIfNeeded();
+  const top = await scroller(page).evaluate((view) => {
+    view.scrollTop = Math.min(80, view.scrollHeight - view.clientHeight);
+    return view.scrollTop;
+  });
+  expect(top).toBeGreaterThan(0);
+  await open.click();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await expect.poll(() => scroller(page).evaluate((view) => view.scrollTop)).toBe(0);
+  // Fleet was opened at the root, and Up finds that place too.
+  await page.getByRole("link", { name: "Back to Fleet", exact: true }).click();
+  await expect(survival).toHaveAttribute("aria-expanded", "true");
+  await expect
+    .poll(async () => Math.abs((await scroller(page).evaluate((view) => view.scrollTop)) - top))
+    .toBeLessThanOrEqual(1);
+});
+
+test("asks before Back drops a managed file being written, and stays in step through two quick ones @mobile", async ({
+  page,
+}) => {
+  await openHome(page);
+  await openPaper(page);
+  await tab(page, "Files");
+  const files = page.url();
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: /New managed file/u }).click();
+  const target = page.getByRole("dialog", { name: "New managed file" }).getByLabel("File path");
+  await target.fill("/data/kept.properties");
+  const discard = page.getByRole("alertdialog");
+  const keep = discard.getByRole("button", { name: "Keep editing" });
+  await page.goBack();
+  await keep.click();
+  await expect(discard).toBeHidden();
+  await expect(target).toHaveValue("/data/kept.properties");
+  // Both steps are queued before the panel can undo the first.
+  await page.evaluate(() => {
+    history.back();
+    history.back();
+  });
+  await keep.click();
+  await expect(target).toHaveValue("/data/kept.properties");
+  await expect(page).toHaveURL(files);
+  await expect.poll(() => page.evaluate(() => history.state.idx)).toBe(2);
+  await expect(page.getByRole("heading", { name: "paper", includeHidden: true })).toBeAttached();
+});
+
+test("asks before leaving the panel with a managed file still being written @mobile", async ({
+  page,
+  node,
+}) => {
+  await page.goto("about:blank");
+  await page.goto(`${node.paperPath}/files`);
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("menuitem", { name: /New managed file/u }).click();
+  const target = page.getByRole("dialog", { name: "New managed file" }).getByLabel("File path");
+  await target.click();
+  await target.fill("/data/kept.properties");
+  const asked = page.waitForEvent("dialog");
+  // Dismissed, the browser stays, so this never settles as a navigation.
+  await page.evaluate(() => {
+    history.back();
+  });
+  const question = await asked;
+  expect(question.type()).toBe("beforeunload");
+  await question.dismiss();
+  await expect(target).toHaveValue("/data/kept.properties");
+  await expect(page).toHaveURL(/\/files$/u);
+});
+
+test("closes only the select open over a dialog on Back, keeping what was typed @mobile", async ({
+  page,
+  node,
+}) => {
+  await node.write("/data/logs/server.log", "line");
+  await openHome(page);
+  await openPaper(page);
+  await tab(page, "Files");
+  await page.getByRole("button", { name: "Actions for logs", exact: true }).click();
+  await page.getByRole("menuitem", { name: /Compress/u }).click();
+  const dialog = page.getByRole("dialog", { name: "Compress logs" });
+  const name = dialog.getByRole("textbox", { name: "Archive name" });
+  await name.fill("kept");
+  await dialog.getByRole("combobox", { name: "Archive format" }).click();
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.goBack();
+  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(name).toHaveValue("kept");
+  await page.goBack();
+  await expect(dialog).toBeHidden();
+  await expect(page).toHaveURL(/\/files/u);
+});
+
+test("starts the project at its top when Up takes a scrolled server's place @phone", async ({
+  page,
+  node,
+}) => {
+  await page.setViewportSize({ width: 390, height: 420 });
+  await page.goto(node.paperPath);
+  const top = () => scroller(page).evaluate((view) => view.scrollTop);
+  await expect(async () => {
+    await scroller(page).evaluate((view) => {
+      view.scrollTop = 60;
+    });
+    expect(await top()).toBe(60);
+  }).toPass();
+  await page.getByRole("link", { name: "Back to survival", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "survival" })).toBeVisible();
+  await expect.poll(top).toBe(0);
 });

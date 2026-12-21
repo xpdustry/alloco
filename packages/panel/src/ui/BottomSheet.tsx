@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { useShell } from "../navigation/shell.ts";
 import { autofocusIn } from "./autofocus.ts";
+import { useBackClose } from "./backClose.ts";
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.tsx";
@@ -90,9 +91,11 @@ export function BottomSheet({
   readonly children: ReactNode;
 }) {
   const popup = useRef<HTMLDivElement>(null);
+  const actions = useBackClose<Drawer.Root.Actions>(open);
   return (
     <Drawer.Root
       open={open}
+      actionsRef={actions}
       swipeDirection="down"
       disablePointerDismissal={!dismissible}
       onOpenChange={(next, details) => {

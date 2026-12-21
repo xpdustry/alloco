@@ -99,8 +99,9 @@ export function MobileServerHeader({
     <header className="@container/header sticky top-0 z-20 shrink-0 bg-background/95 backdrop-blur">
       <div className="flex min-h-13 items-center gap-1 pt-1 pr-3.5 pl-1.5">
         <Link
-          to={paths.home(org)}
-          aria-label="Back to fleet"
+          to={paths.project(org, unit.projectId)}
+          up
+          aria-label={`Back to ${projectName ?? "project"}`}
           className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring hover:text-foreground active:bg-accent"
         >
           <ChevronLeft className="size-5" aria-hidden />
@@ -193,6 +194,7 @@ export function MobileMorePane({
         {projectName === undefined ? null : (
           <Link
             to={paths.project(org, unit.projectId)}
+            up
             className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-sm font-medium text-muted-foreground focus-ring-inset hover:text-foreground active:bg-accent"
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground">

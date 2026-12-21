@@ -9,6 +9,7 @@ import * as React from "react";
 import { createPortal } from "react-dom";
 
 import { useShell } from "../../navigation/shell.ts";
+import { useBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 import { useFlag } from "../useFlag.ts";
 import { Button } from "./button.tsx";
@@ -136,10 +137,16 @@ function Sidebar({
 }) {
   const { isMobile, state, openMobile, setOpenMobile, swipeTarget } = useSidebar();
   const inset = variant === "floating" || variant === "inset";
+  const drawerActions = useBackClose<Drawer.Root.Actions>(isMobile && openMobile);
 
   if (isMobile) {
     return (
-      <Drawer.Root open={openMobile} onOpenChange={setOpenMobile} swipeDirection={side}>
+      <Drawer.Root
+        open={openMobile}
+        onOpenChange={setOpenMobile}
+        actionsRef={drawerActions}
+        swipeDirection={side}
+      >
         {/* Keep swipe-open on the trigger so the screen edge stays free for taps, scrolling and Back. */}
         {swipeTarget &&
           createPortal(

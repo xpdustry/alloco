@@ -121,19 +121,29 @@ function NavItem({
   icon: Glyph,
   label,
   active,
+  replace = false,
   count = 0,
 }: {
   readonly to: string;
   readonly icon: LucideIcon;
   readonly label: string;
   readonly active: boolean;
+  /** For a section of the screen already shown: it takes that place in history. */
+  readonly replace?: boolean;
   readonly count?: number;
 }) {
   const close = useClose();
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        render={<Link to={to} onClick={close} aria-current={active ? "page" : undefined} />}
+        render={
+          <Link
+            to={to}
+            replace={replace}
+            onClick={close}
+            aria-current={active ? "page" : undefined}
+          />
+        }
         isActive={active}
         tooltip={label}
       >
@@ -328,6 +338,7 @@ function OrgNav({ org, route }: { readonly org: string; readonly route: Route })
               icon={ORG_TAB_ICONS[tab]}
               label={ORG_TAB_LABELS[tab]}
               active={current === tab}
+              replace={route.page === "org" && route.org === org && route.role === null}
             />
           ))}
           <SharedItem org={org} route={route} />

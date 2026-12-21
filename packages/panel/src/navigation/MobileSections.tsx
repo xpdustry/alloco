@@ -19,10 +19,11 @@ export const useSectionNavigation = <Id extends string>(
   useEffect(() => {
     if (stale) replaceView("more", null);
   }, [stale]);
-  const openMore = () => navigate(path(tab) + "?more");
+  // Sections are one place in history: Back leaves the screen, not the last section.
+  const openMore = () => navigate(path(tab) + "?more", { replace: true });
   const select = (next: Id | "more") => {
     if (next === "more") openMore();
-    else if (moreOpen || next !== tab) navigate(path(next));
+    else if (moreOpen || next !== tab) navigate(path(next), { replace: true });
   };
   return { moreOpen, select };
 };
