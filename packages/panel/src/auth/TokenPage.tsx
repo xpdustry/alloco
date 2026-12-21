@@ -10,6 +10,7 @@ import { failureOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
@@ -22,7 +23,6 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import {
@@ -294,7 +294,7 @@ function PlaceChanges({
   readonly say: SayBringer;
   readonly onPick: (row: Row, picked: boolean) => void;
 }) {
-  const phone = useIsMobile();
+  const phone = useShell() === "phone";
   return (
     <div data-place={label} className="flex flex-col gap-2">
       <h4 className="text-sm font-medium wrap-anywhere">{label}</h4>
@@ -550,7 +550,7 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
           to={paths.account}
           className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
         >
-          <Icon name="chevronLeft" className="md:hidden" />
+          <Icon name="chevronLeft" className="desk:hidden" />
           Account
         </Link>
       }

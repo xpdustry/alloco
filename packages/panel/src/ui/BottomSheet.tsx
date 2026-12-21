@@ -1,16 +1,16 @@
 import { Drawer } from "@base-ui/react/drawer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useShell } from "../navigation/shell.ts";
 import { autofocusIn } from "./autofocus.ts";
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.tsx";
 import { ScrollArea } from "./ScrollArea.tsx";
-import { useIsMobile } from "./shadcn/sidebar.tsx";
 
 /** Choose the surface at open so rotating a phone preserves the draft, focus and scroll. */
 export const usePhoneSheet = (open: boolean) => {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const [surface, setSurface] = useState({ open, phone: mobile });
   // Keep the portal mounted through its exit and focus restoration as well.
   if (surface.open !== open) setSurface({ open, phone: open ? mobile : surface.phone });

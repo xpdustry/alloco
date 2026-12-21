@@ -19,7 +19,7 @@ export function NetworkHeader({
 }) {
   const [expanded, setExpanded] = useState(false);
   return (
-    <Disclosure.Root open={expanded} onOpenChange={setExpanded} className="max-md:bg-card/60">
+    <Disclosure.Root open={expanded} onOpenChange={setExpanded} className="phone:bg-card/60">
       <HeaderBar className={cn("flex-wrap justify-between", count === 0 && "border-b-0")}>
         <h2 className="flex items-center gap-2 text-sm font-medium">
           {count === 0 ? (
@@ -39,7 +39,7 @@ export function NetworkHeader({
       </HeaderBar>
       {count === 0 ? (
         <Disclosure.Panel>
-          <p className="px-3 pb-3 text-xs text-muted-foreground max-md:px-4">
+          <p className="px-3 pb-3 text-xs text-muted-foreground phone:px-4">
             <span>No {title.toLowerCase()} yet</span>. {empty}
           </p>
         </Disclosure.Panel>

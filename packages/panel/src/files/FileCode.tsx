@@ -25,10 +25,10 @@ export function FileCode({
       flush
       ref={view.ref}
       className={cn(
-        "h-auto flex-1 resize-none max-md:min-h-fit",
+        "h-auto flex-1 resize-none phone:min-h-fit",
         onChange === undefined
-          ? "max-md:[&_.cm-editor]:text-sm! max-md:[&_.cm-scroller]:leading-5!"
-          : "max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!",
+          ? "phone:[&_.cm-editor]:text-sm! phone:[&_.cm-scroller]:leading-5!"
+          : "phone:[&_.cm-editor]:text-base! phone:[&_.cm-scroller]:leading-6!",
       )}
       text={text}
       readOnly={onChange === undefined}

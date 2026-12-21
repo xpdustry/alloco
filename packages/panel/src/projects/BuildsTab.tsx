@@ -73,7 +73,7 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
     <li
       className={cn(
         // 10 px below the commit, so its 44 px copy target stays inside the card that clips the list.
-        "group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors max-md:px-4 max-md:py-2.5 @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide pointer-coarse:py-2.5",
+        "group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide pointer-coarse:py-2.5 phone:px-4 phone:py-2.5",
         highlight ?? "hover:bg-accent/40 has-focus-visible:bg-accent/40",
       )}
     >
@@ -89,7 +89,7 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
           </span>
         </Tooltip>
       </button>
-      <div className="min-w-0 truncate text-sm font-medium text-foreground max-md:font-semibold @max-4xl:col-start-2 @max-4xl:row-start-1">
+      <div className="min-w-0 truncate text-sm font-medium text-foreground @max-4xl:col-start-2 @max-4xl:row-start-1 phone:font-semibold">
         {sourceName(build.repository)}
         {path !== "Dockerfile" ? (
           <span className="ml-2 hidden font-mono text-xs font-normal text-muted-foreground @2xl:inline">
@@ -104,8 +104,8 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
         </span>
         {build.commit !== null ? (
           <>
-            <span className="shrink-0 md:@sm:hidden">{shortCommit(build.commit)}</span>
-            <span className="relative z-10 hidden shrink-0 md:@sm:inline-flex">
+            <span className="shrink-0 desk:@sm:hidden">{shortCommit(build.commit)}</span>
+            <span className="relative z-10 hidden shrink-0 desk:@sm:inline-flex">
               <CopyableValue
                 truncate
                 text={build.commit}

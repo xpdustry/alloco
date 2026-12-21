@@ -323,7 +323,7 @@ export function BudgetTab({ organisation }: { readonly organisation: Organisatio
   const order = (projects.data?.projects ?? NO_PROJECTS).map((project) => project.id);
   const inkOf = (project: string) => inkAt(Math.max(0, order.indexOf(project)));
   return (
-    <div className="flex flex-col gap-2 md:gap-5">
+    <div className="flex flex-col gap-2 desk:gap-5">
       <BudgetCard
         organisation={organisation}
         usageRead={usageRead}

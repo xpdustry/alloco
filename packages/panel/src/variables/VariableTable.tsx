@@ -43,13 +43,13 @@ function ValueCell({ row }: { readonly row: VariableRow }) {
   }
   if (!variable.value)
     return (
-      <span className="text-xs text-muted-foreground italic max-md:inline-flex max-md:min-h-9 max-md:items-center">
+      <span className="text-xs text-muted-foreground italic phone:inline-flex phone:min-h-9 phone:items-center">
         Empty
       </span>
     );
   return (
     <CopyableValue
-      className="max-md:text-muted-foreground"
+      className="phone:text-muted-foreground"
       text={variable.value}
       truncate
       what={`${variable.key} value`}
@@ -164,17 +164,17 @@ export function VariableTable({
       {(row) => (
         <Tr
           key={`${row.owner.id}:${row.variable.key}`}
-          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:px-4 max-md:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
+          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:px-4 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
           <Td className={cn("@max-xl:min-w-0", !showSource && "@max-xl:col-span-2")}>
             <div
               className={cn(
                 "flex min-w-0 items-center gap-2",
-                canEdit && !showSource && "@max-xl:me-8 max-md:@max-xl:me-10",
+                canEdit && !showSource && "@max-xl:me-8 phone:@max-xl:me-10",
               )}
             >
               <CopyableValue
-                className="min-w-0 max-md:font-semibold"
+                className="min-w-0 phone:font-semibold"
                 text={row.variable.key}
                 what={`${row.variable.key} name`}
                 truncate
@@ -189,14 +189,14 @@ export function VariableTable({
             <Td
               className={cn(
                 "@max-xl:col-start-2 @max-xl:row-start-1",
-                canEdit && "@max-xl:me-8 max-md:@max-xl:me-10",
+                canEdit && "@max-xl:me-8 phone:@max-xl:me-10",
               )}
             >
               <Source source={row.source} />
             </Td>
           ) : null}
           {writes !== null ? (
-            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2.5 max-md:@max-xl:top-1 max-md:@max-xl:right-4 md:@max-xl:pointer-coarse:right-1">
+            <Td className="text-right @max-xl:absolute @max-xl:top-1.5 @max-xl:right-2.5 phone:@max-xl:top-1 phone:@max-xl:right-4 desk:@max-xl:pointer-coarse:right-1">
               <RowActions
                 row={row}
                 inherited={showSource && row.source === "Project"}

@@ -97,7 +97,7 @@ export function CodeArea({
     <div
       className={cn(
         // Clipped, not hidden: a find bar sticks to the page that scrolls the editor on phones.
-        "@container relative flex h-128 min-h-24 flex-col overflow-hidden editor-paper font-mono text-xs leading-4 max-md:overflow-clip",
+        "@container relative flex h-128 min-h-24 flex-col overflow-hidden editor-paper font-mono text-xs leading-4 phone:overflow-clip",
         flush
           ? "rounded-none border-0 after:pointer-events-none after:absolute after:inset-0 after:z-10 after:ring-ring/35 after:ring-inset focus-within:after:ring-1 forced-colors:focus-within:after:outline-2 forced-colors:focus-within:after:-outline-offset-2 forced-colors:focus-within:after:outline-ring"
           : "rounded-lg border border-input focus-within:border-ring focus-within:ring-3 focus-within:ring-ring/35 forced-colors:focus-within:outline-2 forced-colors:focus-within:outline-ring",

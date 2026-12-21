@@ -306,7 +306,7 @@ function SelectionBar({
     <div
       role="group"
       aria-label="Selected items"
-      className="absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs max-md:in-[[data-panel-page]]:bg-background @lg:left-10 pointer-coarse:h-11.25"
+      className="absolute inset-x-0 top-0 z-20 flex h-9 items-center gap-x-1 border-b bg-card px-2 text-xs @lg:left-10 pointer-coarse:h-11.25 phone:in-[[data-panel-page]]:bg-background"
     >
       <span role="status" className="px-1 whitespace-nowrap tabular-nums">
         {count}
@@ -409,7 +409,7 @@ function FolderFooter({
   readonly toggle: ReactNode;
 }) {
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-t px-2 text-xs text-muted-foreground max-md:pl-3">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1 border-t px-2 text-xs text-muted-foreground phone:pl-3">
       <span className="px-1 tabular-nums">
         {count} {count === 1 ? "item" : "items"}
       </span>

@@ -191,7 +191,7 @@ export function MediaPreview({
   }
   const onFailed = () => setFailed(true);
   return (
-    <div className="flex min-h-0 flex-1 flex-col max-md:min-h-96">
+    <div className="flex min-h-0 flex-1 flex-col phone:min-h-96">
       {media.kind === "image" ? (
         <Picture src={src} name={name} onMeasured={setMeasured} onFailed={onFailed} />
       ) : (

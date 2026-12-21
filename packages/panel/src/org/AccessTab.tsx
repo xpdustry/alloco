@@ -49,7 +49,7 @@ function AccessList({ target }: { readonly target: Target }) {
   const me = useQuery(meQuery).data?.person.id;
   const [dialog, setDialog] = useState<"invite" | "add" | null>(null);
   return (
-    <div className="flex flex-col gap-2 md:gap-4">
+    <div className="flex flex-col gap-2 desk:gap-4">
       <WhoHasAccess
         title={
           <>

@@ -129,7 +129,7 @@ export function DomainDetails({
   readonly write: Capability;
 }) {
   return (
-    <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-background/50 p-3 text-xs wrap-anywhere max-md:rounded-none max-md:border-0 max-md:border-l-2 max-md:py-1 max-md:pr-0">
+    <div className="flex min-w-0 flex-col gap-3 rounded-lg border bg-background/50 p-3 text-xs wrap-anywhere phone:rounded-none phone:border-0 phone:border-l-2 phone:py-1 phone:pr-0">
       {domain.kind === "direct" ? (
         <>
           <ExpectedRecords domain={domain} />

@@ -21,6 +21,7 @@ import {
   useLeaveGuard,
   useSearchParam,
 } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -36,7 +37,6 @@ import { LoadMore } from "../ui/LoadMore.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { PageTabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { BackToRecipes } from "./BackToRecipes.tsx";
@@ -802,7 +802,7 @@ function RecipeDetail({
 }) {
   const gate = useCapability(RECIPE_WRITE);
   const deploy = useDeploy(org);
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const tab = tabOf(useSearchParam("tab"));
   const revisions = useInfiniteQuery(recipeRevisionsQuery(recipe.id));
   const [edit, setEdit] = useState<YamlEdit>(null);
@@ -882,7 +882,7 @@ function RecipeDetail({
       }
     >
       <NodeStream me={me} cursor={cursor} />
-      <div className="max-md:px-2.5 max-md:rule-below md:contents max-md:[&_[data-slot=tabs-list]]:w-full max-md:[&_[role=tab]]:flex-1 max-md:[&_[role=tab]]:after:bg-brand">
+      <div className="phone:px-2.5 phone:rule-below desk:contents phone:[&_[data-slot=tabs-list]]:w-full phone:[&_[role=tab]]:flex-1 phone:[&_[role=tab]]:after:bg-brand">
         <RecipeTabs
           tab={tab}
           dirty={edit !== null}
@@ -943,7 +943,7 @@ export function RecipeDetailPage({
   return (
     <>
       {!snapshot.data ? (
-        <div className="p-1.5 md:hidden">
+        <div className="p-1.5 desk:hidden">
           <BackToRecipes />
         </div>
       ) : null}

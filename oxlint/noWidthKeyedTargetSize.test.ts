@@ -16,6 +16,7 @@ describe("alloco/no-width-keyed-target-size", () => {
   rule.invalid("catches important sizes", '<SelectTrigger className="max-md:!h-10 max-md:h-9!" />');
   rule.invalid("catches every breakpoint", '<Button className="sm:h-8 max-lg:size-10" />');
   rule.invalid("catches arbitrary breakpoints", '<Button className="max-[50rem]:h-10" />');
+  rule.invalid("catches the shell", '<Button className="phone:h-11 desk:size-8" />');
   rule.invalid("catches interactive roles", '<div role="button" className="max-md:h-10" />');
   rule.invalid("catches reaching into links", '<nav className="max-md:[&_a]:min-h-11" />');
   rule.invalid("catches narrow widths", '<Button className="max-md:w-8 md:min-w-[40px]" />');

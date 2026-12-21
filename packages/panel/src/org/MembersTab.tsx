@@ -70,7 +70,7 @@ export function MembersTab({
   readonly role: string | null;
 }) {
   return (
-    <div className="flex flex-col gap-2 md:gap-5">
+    <div className="flex flex-col gap-2 desk:gap-5">
       <MembersCard org={org} me={me} role={role} />
       <InvitesCard home={org} />
     </div>

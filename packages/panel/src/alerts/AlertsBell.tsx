@@ -103,7 +103,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
         >
           <Bell />
           {count > 0 ? (
-            <span aria-hidden className="absolute top-0 right-0 grid md:-top-1 md:-right-1.5">
+            <span aria-hidden className="absolute top-0 right-0 grid desk:-top-1 desk:-right-1.5">
               {pulsing ? (
                 <span className="col-start-1 row-start-1 animate-ping rounded-full bg-attention/70 motion-reduce:hidden" />
               ) : null}

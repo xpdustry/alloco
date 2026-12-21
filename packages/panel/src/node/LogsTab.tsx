@@ -123,7 +123,7 @@ function LevelToggles({
     !(levels.length === 1 && levels[0] === level);
   const available = LOG_LEVELS.filter((level) => !isDisabled(level));
   return (
-    <div role="group" aria-label="Levels" className="flex shrink-0 toolbar-icons max-md:mr-auto">
+    <div role="group" aria-label="Levels" className="flex shrink-0 toolbar-icons phone:mr-auto">
       {LOG_LEVELS.map((level) => {
         const disabled = isDisabled(level);
         return (
@@ -246,7 +246,7 @@ function Lines({
         {groupLogDays(entries, now).map((group) => (
           <div key={group.key} className="relative">
             {group.heading === null ? null : (
-              <div className="sticky top-(--header-bar) z-5 flex h-7.5 items-center gap-2 border-b border-l-2 border-b-border border-l-muted-foreground/50 bg-secondary/90 pr-3 pl-2.5 text-2xs backdrop-blur-xs max-md:top-25">
+              <div className="sticky top-(--header-bar) z-5 flex h-7.5 items-center gap-2 border-b border-l-2 border-b-border border-l-muted-foreground/50 bg-secondary/90 pr-3 pl-2.5 text-2xs backdrop-blur-xs phone:top-25">
                 <Icon name="calendar" className="size-3.5 text-muted-foreground" />
                 <span className="font-semibold text-foreground">{group.heading.label}</span>
                 <span className="text-muted-foreground">{group.heading.date}</span>
@@ -301,11 +301,11 @@ export function LogsTab() {
     <Card>
       <HeaderBar
         ref={top}
-        className="sticky top-0 z-10 min-w-0 bg-card px-2.5 max-md:flex-wrap max-md:gap-y-1 max-md:px-4 max-md:py-1.5"
+        className="sticky top-0 z-10 min-w-0 bg-card px-2.5 phone:flex-wrap phone:gap-y-1 phone:px-4 phone:py-1.5"
       >
         <form
           role="search"
-          className="min-w-0 flex-1 max-md:basis-full md:mr-auto md:max-w-sm"
+          className="min-w-0 flex-1 phone:basis-full desk:mr-auto desk:max-w-sm"
           onSubmit={(event) => {
             event.preventDefault();
             search.run();

@@ -42,12 +42,7 @@ import {
 import { Button } from "../ui/shadcn/button.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
 import { Separator } from "../ui/shadcn/separator.tsx";
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-  useIsMobile,
-} from "../ui/shadcn/sidebar.tsx";
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
@@ -63,6 +58,7 @@ import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
 import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./router.ts";
 import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
+import { useShell } from "./shell.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
@@ -137,7 +133,7 @@ function OrgStream({ org }: { readonly org: string }) {
 
 function Root({ org }: { readonly org: string | null }) {
   const orgs = useQuery(orgsQuery);
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   // The organisation visited last shows before the list confirms it, and stays mounted once it does.
   if (org !== null && (orgs.data !== undefined || (mobile && orgs.isPending)))
     return <Home key={org} org={org} />;
@@ -281,10 +277,10 @@ function LivePill({
       ? undefined
       : `Disconnected ${formatRelative(new Date(since).toISOString(), now)}`;
   return (
-    <Tooltip content={detail} className="min-w-0 shrink max-md:shrink-0">
+    <Tooltip content={detail} className="min-w-0 shrink phone:shrink-0">
       <span
         role="status"
-        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
+        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 phone:w-full phone:justify-center phone:rounded-none phone:border-x-0 phone:border-t-0 desk:delay-1000"
       >
         <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
         <span className="truncate">{LIVENESS_WORDS[state]}</span>
@@ -417,7 +413,7 @@ function TopBar({
   readonly org: string | null;
   readonly pending: boolean;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const place = usePlaceCrumbs(route);
   const orgs = useQuery(orgsQuery);
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
@@ -436,7 +432,7 @@ function TopBar({
   return (
     <header
       data-chrome-bar=""
-      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl pointer-coarse:h-14"
+      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur pointer-coarse:h-14 desk:rounded-t-xl"
     >
       <title>{`${current} - alloco`}</title>
       <SidebarTrigger className="-ml-1" />
@@ -450,12 +446,12 @@ function TopBar({
         <BreadcrumbList className="flex-nowrap">
           {org === null || name === undefined || !("org" in route) ? null : (
             <>
-              <BreadcrumbItem className="hidden min-w-0 md:inline-flex">
+              <BreadcrumbItem className="hidden min-w-0 desk:inline-flex">
                 <BreadcrumbLink render={<Link to={paths.home(org)} />} className="truncate">
                   {name}
                 </BreadcrumbLink>
               </BreadcrumbItem>
-              <BreadcrumbSeparator className="hidden md:flex" />
+              <BreadcrumbSeparator className="hidden desk:flex" />
             </>
           )}
           {place.length === 0 ? (
@@ -465,9 +461,11 @@ function TopBar({
           ) : (
             place.map((crumb, index) => (
               <Fragment key={crumb.label}>
-                {index > 0 ? <BreadcrumbSeparator className="hidden md:flex" /> : null}
+                {index > 0 ? <BreadcrumbSeparator className="hidden desk:flex" /> : null}
                 <BreadcrumbItem
-                  className={index < place.length - 1 ? "hidden min-w-0 md:inline-flex" : "min-w-0"}
+                  className={
+                    index < place.length - 1 ? "hidden min-w-0 desk:inline-flex" : "min-w-0"
+                  }
                 >
                   <CrumbLabel crumb={crumb} last={index === place.length - 1} />
                 </BreadcrumbItem>
@@ -480,7 +478,7 @@ function TopBar({
       <Button
         variant="outline"
         size="sm"
-        className="hidden gap-2 pr-1 text-muted-foreground md:inline-flex"
+        className="hidden gap-2 pr-1 text-muted-foreground desk:inline-flex"
         aria-haspopup="dialog"
         aria-keyshortcuts="Control+k Meta+k"
         data-search-trigger=""
@@ -562,7 +560,7 @@ const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: bo
 };
 
 function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const shownPath = useDeferredValue(path);
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);

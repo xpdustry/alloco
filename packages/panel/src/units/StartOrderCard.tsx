@@ -151,7 +151,7 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
           onRetry={failure.retry}
         />
       ) : null}
-      <dl className="px-3 py-1 max-md:px-4" aria-busy={loading}>
+      <dl className="px-3 py-1 phone:px-4" aria-busy={loading}>
         <Setting label="Wait for">
           {loading && unknown.length > 0 ? (
             "Loading…"

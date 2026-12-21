@@ -10,6 +10,7 @@ import { Link } from "../navigation/Link.tsx";
 import { holdsOnNode } from "../navigation/me.ts";
 import { setPalette } from "../navigation/palette.ts";
 import { navigate, paths } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card, HeaderBar } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -19,7 +20,7 @@ import { Menu } from "../ui/Menu.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { SidebarTrigger, useIsMobile } from "../ui/shadcn/sidebar.tsx";
+import { SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { profileOf } from "./catalogue.ts";
 import { categoryOf, type Filter, FILTERS, filterRecipes } from "./categories.ts";
@@ -52,7 +53,7 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
         <div className="min-w-0">
           <Link
             to={paths.recipe(recipe.id)}
-            className="block truncate text-sm font-semibold outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset md:font-medium @max-xl:line-clamp-2 @max-xl:wrap-anywhere @max-xl:whitespace-normal"
+            className="block truncate text-sm font-semibold outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset @max-xl:line-clamp-2 @max-xl:wrap-anywhere @max-xl:whitespace-normal desk:font-medium"
           >
             {recipe.name}
           </Link>
@@ -65,12 +66,12 @@ function RecipeRow({ recipe, gate, deploy, onAsk }: Controls & { readonly recipe
           </span>
         </div>
       </div>
-      <span className="col-span-2 row-start-2 line-clamp-2 text-xs wrap-anywhere text-muted-foreground max-md:leading-4.5 @xl:@max-4xl:hidden @4xl:my-1">
+      <span className="col-span-2 row-start-2 line-clamp-2 text-xs wrap-anywhere text-muted-foreground @xl:@max-4xl:hidden @4xl:my-1 phone:leading-4.5">
         {description}
       </span>
       <RecipeResources
         profile={profile}
-        className="col-span-2 row-start-3 gap-x-4 max-md:justify-between @xl:@max-4xl:row-start-2 @xl:@max-4xl:pl-12 @4xl:gap-x-5"
+        className="col-span-2 row-start-3 gap-x-4 @xl:@max-4xl:row-start-2 @xl:@max-4xl:pl-12 @4xl:gap-x-5 phone:justify-between"
       />
       <div className="relative col-start-2 row-start-1 flex items-center justify-end gap-1 text-foreground @max-sm:gap-0">
         <DeployButton recipe={recipe} deploy={deploy} />
@@ -177,7 +178,7 @@ export function RecipesPage({
   readonly me: Schemas["Me"];
   readonly org: string | null;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const recipes = useQuery(recipesQuery);
   const write = useCapability(RECIPE_WRITE);
   const gate = holdsOnNode(me, "node.recipes") ? write : null;

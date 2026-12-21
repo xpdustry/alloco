@@ -4,6 +4,7 @@ import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { usePinned } from "../api/seen.ts";
 import { useDeleteKeyPatch, usePreviewManagedFile } from "../api/storage.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
@@ -16,7 +17,6 @@ import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { FileCode } from "./FileCode.tsx";
 import { FileMenu, useCodeView, type CodeView, type Pin } from "./FileMenu.tsx";
 import { FileHeader } from "./FilePath.tsx";
@@ -193,7 +193,7 @@ export function ManagedInspector({
   const pane = useRef<HTMLElement>(null);
   const [asking, setAsking] = useState<Inspecting>(null);
   const view = useCodeView();
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   // A phone header has no room for another button beside the path.
   const remove: ReadonlyArray<MenuEntry> = mobile
     ? [
@@ -305,7 +305,7 @@ export function KeysAside({
       aria-label="Managed keys"
       className="flex min-h-0 min-w-0 flex-col border-t xl:border-t-0 xl:border-l"
     >
-      <HeaderBar className="pr-2 pl-4 text-sm font-medium max-md:pr-2">
+      <HeaderBar className="pr-2 pl-4 text-sm font-medium phone:pr-2">
         <Icon name="key" className="text-muted-foreground" />
         Managed keys
         <Badge tone="neutral" className="tabular-nums">

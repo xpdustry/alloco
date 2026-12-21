@@ -322,7 +322,7 @@ function KeepBox({
       aria-label={`${view.label} backup count`}
       aria-invalid={invalid || undefined}
       aria-describedby={invalid ? note : undefined}
-      className="h-7 w-16 text-right font-mono tabular-nums md:text-xs"
+      className="h-7 w-16 text-right font-mono tabular-nums desk:text-xs"
       disabled={disabled}
       value={typed ?? String(keep)}
       onChange={(event) => onType(event.target.value)}

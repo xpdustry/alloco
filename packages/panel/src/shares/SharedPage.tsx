@@ -181,7 +181,7 @@ export function SharedPage({ org }: { readonly org: string }) {
         <Loaded query={shares}>
           {(overview) => (
             <div className="@container">
-              <div className="grid gap-2 md:gap-5 @3xl:grid-cols-2">
+              <div className="grid gap-2 @3xl:grid-cols-2 desk:gap-5">
                 <Incoming org={org} incoming={overview.incoming} />
                 <Outgoing org={org} outgoing={overview.outgoing} />
               </div>

@@ -17,7 +17,7 @@ function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
       <PopoverTrigger render={<Button variant="outline" aria-label="Node access" />}>
         <Icon name="shield" />
         <span>
-          <span className="max-md:hidden">Node </span>Access
+          <span className="phone:hidden">Node </span>Access
         </span>
       </PopoverTrigger>
       <PopoverContent align="end" className="overflow-y-auto px-3 py-1">

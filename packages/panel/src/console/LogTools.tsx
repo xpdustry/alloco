@@ -143,7 +143,7 @@ export function LogTools({
   const toggles = useDisplayed();
   const hide = search.query !== null && "@max-2xl/log:hidden";
   return (
-    <HeaderBar className="@container/log px-2 max-md:px-2">
+    <HeaderBar className="@container/log px-2 phone:px-2">
       <Toolbar className="min-h-0 min-w-0 flex-1">
         <div className={cn("mr-auto flex min-w-0 items-center gap-1", hide)}>{children}</div>
         <LogFind search={search} />

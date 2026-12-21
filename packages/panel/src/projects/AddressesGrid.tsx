@@ -61,7 +61,7 @@ function UnitRows({ org, unit }: { readonly org: string; readonly unit: Schemas[
             className="touch-pad flex min-w-0 items-center gap-2 hover:underline"
           >
             <KindTile unit={unit} size="sm" className="size-5 rounded [&_svg]:size-3" />
-            <span className="min-w-0 break-words md:truncate">{unit.name}</span>
+            <span className="min-w-0 break-words desk:truncate">{unit.name}</span>
           </Link>
         </Td>
         <Td className="text-right whitespace-nowrap tabular-nums">{address.port ?? ""}</Td>

@@ -221,7 +221,7 @@ function TextField({
               {...shared}
               className={cn(
                 "field-sizing-content min-h-16",
-                mono ? "font-mono md:text-xs" : "font-sans md:text-sm",
+                mono ? "font-mono desk:text-xs" : "font-sans desk:text-sm",
               )}
               onChange={(event) => write(event.target.value)}
             />
@@ -230,7 +230,7 @@ function TextField({
               {...shared}
               inputMode={number ? "numeric" : undefined}
               autoComplete="off"
-              className={cn(mono && "font-mono md:text-xs")}
+              className={cn(mono && "font-mono desk:text-xs")}
               onChange={(event) => write(event.target.value)}
             />
           );
@@ -426,7 +426,7 @@ function CommandField() {
               autoComplete="off"
               spellCheck={false}
               placeholder="java -jar server.jar"
-              className="font-mono md:text-xs"
+              className="font-mono desk:text-xs"
               value={typed ?? lineOf(args)}
               onChange={(event) => {
                 const text = event.target.value;
@@ -753,7 +753,7 @@ function VariableName({
             readOnly={editor.readOnly}
             autoComplete="off"
             spellCheck={false}
-            className="font-mono md:text-xs"
+            className="font-mono desk:text-xs"
             value={typed}
             onChange={(event) => setTyped(event.target.value.replace(/[^A-Za-z0-9_]/gu, "_"))}
             onBlur={commit}
@@ -1228,7 +1228,7 @@ export function StepFields({
                     describedBy={described}
                     label={`Script of ${name}`}
                     filename="install.sh"
-                    className="h-64 resize-y md:h-96"
+                    className="h-64 resize-y desk:h-96"
                     text={textAt(step, ["shell", "script"])}
                     revision={editor.revision}
                     readOnly={editor.readOnly}

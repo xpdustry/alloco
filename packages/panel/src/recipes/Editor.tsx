@@ -110,7 +110,7 @@ function RawYaml({ label }: { readonly label: string }) {
   const problem = editor.draft.parseProblem;
   const [replacing, setReplacing] = useState<string | null>(null);
   return (
-    <Card className="max-md:grow">
+    <Card className="phone:grow">
       <CardHeader
         title="YAML"
         description={
@@ -147,7 +147,7 @@ function RawYaml({ label }: { readonly label: string }) {
       )}
       <CodeArea
         flush
-        className="h-128 editor-plain max-md:grow md:h-160"
+        className="h-128 editor-plain phone:grow desk:h-160"
         label={label}
         describedBy={problem === null ? undefined : "recipe-yaml-problem"}
         filename="recipe.yaml"
@@ -180,7 +180,7 @@ function DocumentProblems() {
   const { documentProblems, draft } = useEditor();
   if (documentProblems.length === 0 || draft.parseProblem !== null) return null;
   return (
-    <Callout tone="danger" raised className="max-md:mx-4">
+    <Callout tone="danger" raised className="phone:mx-4">
       <ul className="flex flex-col gap-1">
         {documentProblems.map((problem) => (
           <li key={problem.message}>{problem.message}</li>
@@ -557,7 +557,7 @@ export function RecipeEditorView({
   return (
     <EditorContext value={editor}>
       <div
-        className="flex min-w-0 flex-col gap-4 max-md:grow max-md:pt-3 md:gap-6"
+        className="flex min-w-0 flex-col gap-4 phone:grow phone:pt-3 desk:gap-6"
         onKeyDown={(event) => {
           if (!isSaveShortcut(event) || editor.readOnly) return;
           event.preventDefault();
@@ -565,17 +565,17 @@ export function RecipeEditorView({
           if (editor.dirty || editor.created) setReviewing(true);
         }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 max-md:px-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 phone:px-4">
           <Status />
           <div className="flex flex-wrap items-center justify-end gap-2">
             <Actions onReview={() => setReviewing(true)} onDiscard={onDiscard} />
           </div>
         </div>
         {notices === undefined ? null : (
-          <div className="flex flex-col gap-3 max-md:px-4">{notices}</div>
+          <div className="flex flex-col gap-3 phone:px-4">{notices}</div>
         )}
         <DocumentProblems />
-        {editor.mode === "yaml" ? null : <RefusedEdit className="max-md:mx-4" />}
+        {editor.mode === "yaml" ? null : <RefusedEdit className="phone:mx-4" />}
         {editor.mode === "yaml" ? (
           <RawYaml label={label} />
         ) : (

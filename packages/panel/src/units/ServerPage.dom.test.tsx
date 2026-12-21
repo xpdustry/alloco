@@ -37,10 +37,11 @@ const makeUnit = (over: Partial<Unit> = {}): Unit =>
   });
 
 const stubMatchMedia = (mobile: boolean) => {
+  document.documentElement.dataset["shell"] = mobile ? "phone" : "desktop";
   vi.stubGlobal(
     "matchMedia",
     vi.fn((query: string) => ({
-      matches: query.includes("max-width: 767px") ? mobile : false,
+      matches: false,
       media: query,
       onchange: null,
       addEventListener: vi.fn(),

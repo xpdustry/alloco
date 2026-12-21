@@ -22,6 +22,7 @@ import {
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { MIN_PASSWORD } from "../auth/setup.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
+import { useShell } from "../navigation/shell.ts";
 import { FoldSection } from "../org/FoldSection.tsx";
 import { InviteDialog, InvitesCard } from "../org/Invites.tsx";
 import { NODE, namesOf, peopleAt } from "../org/nearest.ts";
@@ -46,7 +47,6 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
 import { Popover, PopoverTrigger, PopoverContent, PopoverTitle } from "../ui/shadcn/popover.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Person = Schemas["Person"];
@@ -695,19 +695,19 @@ function PeopleTable({
   readonly opened: ReadonlySet<string>;
   readonly onOpen: (person: string) => void;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   return (
     <SortedTable
       // Widths of their own, so the columns of both sections line up.
       columns={[
         "Person",
-        { label: "Node role", className: "w-1/4 max-md:hidden" },
+        { label: "Node role", className: "w-1/4 phone:hidden" },
         { label: "Added", className: "w-1/6 max-lg:hidden" },
         { label: "Sessions", end: true, className: "w-28" },
         { label: "Actions", hidden: true, className: "w-16" },
       ]}
       rows={people}
-      className="max-md:[&_td]:px-2 max-md:[&_td:first-child]:pl-4 max-md:[&_th]:px-2 max-md:[&_th:first-child]:pl-4"
+      className="phone:[&_td]:px-2 phone:[&_td:first-child]:pl-4 phone:[&_th]:px-2 phone:[&_th:first-child]:pl-4"
       sortBy={PEOPLE_SORTS}
     >
       {(person) => (
@@ -726,7 +726,7 @@ function PeopleTable({
                 </div>
               )}
             </Td>
-            <Td className="text-xs max-md:hidden">
+            <Td className="text-xs phone:hidden">
               {!mobile && <NodeRole person={person} roles={roles} />}
             </Td>
             <Td className="text-xs whitespace-nowrap text-muted-foreground max-lg:hidden">

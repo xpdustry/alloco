@@ -218,8 +218,8 @@ export function AcceptInvite() {
   const [code] = useState(codeOf);
   const accept = useAcceptInvite();
   return (
-    <div className="mx-auto w-full max-w-lg md:py-16">
-      <Card className="p-4 max-md:mobile-section sm:p-6">
+    <div className="mx-auto w-full max-w-lg desk:py-16">
+      <Card className="p-4 sm:p-6 phone:mobile-section">
         <Imprime className="-mx-4 -mt-4 mb-4 border-b sm:-mx-6 sm:-mt-6">
           <ScreenHeading standalone className="flex min-h-20 items-center px-4 text-xl sm:px-6">
             You're invited

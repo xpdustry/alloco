@@ -21,6 +21,7 @@ import { Gone } from "../navigation/Gone.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, SERVER_TABS, type ServerTab } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { Volumes } from "../projects/Volumes.tsx";
 import { useSaveAsRecipe } from "../recipes/saveAsRecipe.ts";
@@ -45,7 +46,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "../ui/shadcn/select.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { PageTabs, type TabItem } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Toolbar } from "../ui/Toolbar.tsx";
@@ -272,7 +272,7 @@ function RangeSelect({
         className={
           compact
             ? "h-8 w-auto shrink-0 border-0 bg-transparent px-1.5 text-xs text-muted-foreground shadow-none hover:text-foreground dark:bg-transparent"
-            : "w-17 text-xs md:text-xs"
+            : "w-17 text-xs desk:text-xs"
         }
       >
         <SelectValue />
@@ -288,43 +288,39 @@ function RangeSelect({
   );
 }
 
-function MoreMenu({ unit }: { readonly unit: Unit }) {
+function MoreMenu({ unit, onRename }: { readonly unit: Unit; readonly onRename: () => void }) {
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
   const saveAsRecipe = useSaveAsRecipe(unit.id);
-  const [renaming, setRenaming] = useState(false);
   if (!rename.allowed && !saveAsRecipe.allowed) return null;
   return (
-    <>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          render={
-            <Button
-              variant="outline"
-              size="toolbar-icon"
-              className="mx-0"
-              aria-label="More actions"
-            />
-          }
-        >
-          <MoreHorizontal />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent align="end" className="w-auto min-w-44">
-          {rename.allowed ? (
-            <DropdownMenuItem onClick={() => setRenaming(true)}>
-              <Pencil />
-              Rename
-            </DropdownMenuItem>
-          ) : null}
-          {saveAsRecipe.allowed ? (
-            <DropdownMenuItem onClick={() => navigate(paths.newRecipe({ unit: unit.id }))}>
-              <BookPlus />
-              Save as recipe
-            </DropdownMenuItem>
-          ) : null}
-        </DropdownMenuContent>
-      </DropdownMenu>
-      {renaming ? <RenameServerDialog unit={unit} onClose={() => setRenaming(false)} /> : null}
-    </>
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        render={
+          <Button
+            variant="outline"
+            size="toolbar-icon"
+            className="mx-0"
+            aria-label="More actions"
+          />
+        }
+      >
+        <MoreHorizontal />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="w-auto min-w-44">
+        {rename.allowed ? (
+          <DropdownMenuItem onClick={onRename}>
+            <Pencil />
+            Rename
+          </DropdownMenuItem>
+        ) : null}
+        {saveAsRecipe.allowed ? (
+          <DropdownMenuItem onClick={() => navigate(paths.newRecipe({ unit: unit.id }))}>
+            <BookPlus />
+            Save as recipe
+          </DropdownMenuItem>
+        ) : null}
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 
@@ -338,6 +334,7 @@ function ServerPane({
   mobile,
   moreOpen,
   select,
+  onRename,
 }: TabProps & {
   readonly tab: ServerTab;
   readonly gates: ReturnType<typeof useTabGates>;
@@ -346,10 +343,18 @@ function ServerPane({
   readonly mobile: boolean;
   readonly moreOpen: boolean;
   readonly select: (next: ServerTab) => void;
+  readonly onRename: () => void;
 }) {
   if (moreOpen)
     return (
-      <MobileMorePane org={org} unit={unit} currentTab={tab} gates={gates} onSelectTab={select} />
+      <MobileMorePane
+        org={org}
+        unit={unit}
+        currentTab={tab}
+        gates={gates}
+        onSelectTab={select}
+        onRename={onRename}
+      />
     );
   if (tab === "overview")
     return (
@@ -400,6 +405,39 @@ function ServerPane({
   );
 }
 
+type PowerPanel = "sheet" | "review" | null;
+
+/** Kept above both shells' menus, so a change of shell keeps an open dialog and its draft. */
+function ServerDialogs({
+  unit,
+  mobile,
+  power,
+  setPower,
+  renaming,
+  setRenaming,
+}: {
+  readonly unit: Unit;
+  readonly mobile: boolean;
+  readonly power: PowerPanel;
+  readonly setPower: (panel: PowerPanel) => void;
+  readonly renaming: boolean;
+  readonly setRenaming: (renaming: boolean) => void;
+}) {
+  return (
+    <>
+      {mobile || power === "sheet" ? (
+        <MobilePowerSheet
+          unit={unit}
+          open={power === "sheet"}
+          onOpenChange={(open) => setPower(open ? "sheet" : null)}
+        />
+      ) : null}
+      {power === "review" ? <RestartReview unit={unit} onClose={() => setPower(null)} /> : null}
+      {renaming ? <RenameServerDialog unit={unit} onClose={() => setRenaming(false)} /> : null}
+    </>
+  );
+}
+
 function ServerView({
   org,
   unit,
@@ -409,7 +447,7 @@ function ServerView({
   readonly unit: Unit;
   readonly tab: ServerTab;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const gates = useTabGates(unit);
   const [range, setRange] = useState<Range>("1h");
   // Backups used to live under Volumes: links there from people who only see backups land on them.
@@ -419,7 +457,8 @@ function ServerView({
     paths.server(org, unit.id, id),
   );
   const consoleOpen = !moreOpen && tab === "console" && shown(gates.console);
-  const [powerPanel, setPowerPanel] = useState<"sheet" | "review" | null>(null);
+  const [powerPanel, setPowerPanel] = useState<PowerPanel>(null);
+  const [renaming, setRenaming] = useState(false);
   const openPower = () => setPowerPanel(mobile ? "sheet" : "review");
   const composer = consoleOpen && consoleOf(unit).canType;
   const items: ReadonlyArray<TabItem<ServerTab>> = SERVER_TABS.filter((id) => shown(gates[id])).map(
@@ -455,7 +494,7 @@ function ServerView({
           <Toolbar className="gap-2">
             <ImageAction unit={unit} />
             <PowerControls unit={unit} onReview={openPower} />
-            <MoreMenu unit={unit} />
+            <MoreMenu unit={unit} onRename={() => setRenaming(true)} />
           </Toolbar>
         </div>
       }
@@ -483,6 +522,7 @@ function ServerView({
         mobile={mobile}
         moreOpen={moreOpen}
         select={select}
+        onRename={() => setRenaming(true)}
       />
       {mobile && !composer ? (
         <MobileServerDock
@@ -492,16 +532,14 @@ function ServerView({
           onPower={openPower}
         />
       ) : null}
-      {mobile || powerPanel === "sheet" ? (
-        <MobilePowerSheet
-          unit={unit}
-          open={powerPanel === "sheet"}
-          onOpenChange={(open) => setPowerPanel(open ? "sheet" : null)}
-        />
-      ) : null}
-      {powerPanel === "review" ? (
-        <RestartReview unit={unit} onClose={() => setPowerPanel(null)} />
-      ) : null}
+      <ServerDialogs
+        unit={unit}
+        mobile={mobile}
+        power={powerPanel}
+        setPower={setPowerPanel}
+        renaming={renaming}
+        setRenaming={setRenaming}
+      />
     </Page>
   );
 }
@@ -517,7 +555,7 @@ export function ServerPage({
 }) {
   const client = useQueryClient();
   const snapshot = useUnit(unit);
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const last = snapshot.data?.unit;
   const gone = (
     <Gone

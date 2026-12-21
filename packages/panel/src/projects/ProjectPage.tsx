@@ -12,6 +12,7 @@ import { HistoryList } from "../history/HistoryList.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { MobileSectionList, useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { useProjectPins, useTogglePin } from "../pins/pins.ts";
@@ -21,7 +22,6 @@ import { Loaded, Remote } from "../ui/Loaded.tsx";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { PageTabs } from "../ui/Tabs.tsx";
 import { isRunning } from "../units/UnitState.tsx";
@@ -195,9 +195,9 @@ function ProjectHeader({
   return (
     <Imprime
       project={{ id: project.id, look }}
-      className="shrink-0 border-b md:rounded-xl md:border-0 md:ring-1 md:ring-foreground/10"
+      className="shrink-0 border-b desk:rounded-xl desk:border-0 desk:ring-1 desk:ring-foreground/10"
     >
-      <header className="flex min-h-20 items-center gap-2 px-3 py-3 max-md:pt-safe-3 md:gap-3 md:px-6 md:py-4">
+      <header className="flex min-h-20 items-center gap-2 px-3 py-3 phone:pt-safe-3 desk:gap-3 desk:px-6 desk:py-4">
         {mobile ? (
           <Link to={paths.home(org)} aria-label="Back to Fleet" className={GLASS}>
             <ChevronLeft aria-hidden className="size-5" />
@@ -221,12 +221,12 @@ function ProjectHeader({
             <TooltipContent>Customize project</TooltipContent>
           </Tooltip>
         )}
-        <div className="mr-auto min-w-0 md:max-w-1/2">
-          <ScreenHeading className="flex min-w-0 items-center gap-1.5 text-xl leading-tight min-[23rem]:text-2xl md:text-3xl">
+        <div className="mr-auto min-w-0 desk:max-w-1/2">
+          <ScreenHeading className="flex min-w-0 items-center gap-1.5 text-xl leading-tight min-[23rem]:text-2xl desk:text-3xl">
             <span className="wrap-anywhere">{project.name}</span>
             {pinned ? <Pin role="img" aria-label="Pinned" className="size-3.5 shrink-0" /> : null}
           </ScreenHeading>
-          <div className="mt-1 flex min-h-4 items-center gap-2 text-xs text-foreground/85 tabular-nums md:min-h-5 md:text-sm">
+          <div className="mt-1 flex min-h-4 items-center gap-2 text-xs text-foreground/85 tabular-nums desk:min-h-5 desk:text-sm">
             {mobile ? (
               <span className="truncate">
                 <OrgName org={org} />
@@ -283,7 +283,7 @@ function ProjectView({
   readonly project: Project;
   readonly tab: ProjectTab;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
 
   const pins = useProjectPins();
   const togglePin = useTogglePin();
@@ -358,7 +358,7 @@ function ProjectView({
   return (
     <div
       data-panel-page=""
-      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col md:page-gap-3 md:px-6 md:pt-6 md:pb-12"
+      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col desk:page-gap-3 desk:px-6 desk:pt-6 desk:pb-12"
     >
       <ProjectHeader
         org={org}

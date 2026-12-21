@@ -87,8 +87,9 @@ const installSocketStub = () => {
 };
 
 const setMobileViewport = (mobile: boolean) => {
+  document.documentElement.dataset["shell"] = mobile ? "phone" : "desktop";
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query === "(max-width: 767px)" ? mobile : false,
+    matches: false,
     media: query,
     onchange: null,
     addEventListener: () => {},

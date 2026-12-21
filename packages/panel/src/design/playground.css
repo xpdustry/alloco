@@ -76,7 +76,8 @@ body {
     font-size: 0.6875rem;
   }
 }
-@media (width < 48rem) {
+/* The playground's phone layout follows the shell, as its components do. */
+:where([data-shell="phone"]) {
   #playground {
     gap: 0.875rem;
     padding-top: 0.875rem;

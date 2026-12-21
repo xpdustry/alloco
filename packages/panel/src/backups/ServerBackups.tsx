@@ -477,7 +477,7 @@ function Backups({
         <BackUpNow volumes={volumes} />
       </HeaderBar>
       {filtered ? (
-        <div className="border-b px-3 py-1 max-md:px-4 @md:hidden">
+        <div className="border-b px-3 py-1 @md:hidden phone:px-4">
           <button
             type="button"
             className="touch-target inline-flex h-6 max-w-full items-center gap-1 rounded-md bg-secondary px-2 text-xs focus-ring pointer-coarse:h-11"

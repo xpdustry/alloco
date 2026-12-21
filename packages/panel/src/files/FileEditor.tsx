@@ -581,7 +581,7 @@ function Editor({
   });
   return (
     <div
-      className="@container flex min-h-0 flex-1 flex-col max-md:overflow-y-auto [&>[role=alert]]:m-2"
+      className="@container flex min-h-0 flex-1 flex-col phone:overflow-y-auto [&>[role=alert]]:m-2"
       onKeyDown={(event) => {
         if (!isSaveShortcut(event)) return;
         // Ignore Ctrl+S bubbling from portalled dialogs (Save as, Discard, Compare).
@@ -839,7 +839,7 @@ export function FileEditor({
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
         {previewing ? null : (
-          <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
+          <span className="mr-2 hidden text-xs text-muted-foreground desk:@sm:inline-flex">
             <DataSize bytes={bytes} />
           </span>
         )}

@@ -29,8 +29,8 @@ import {
 import { cancelOperation } from "../api/operations.ts";
 import { describeProblem, ProblemError, problemText } from "../api/problem.ts";
 import { useMe } from "../navigation/me.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { nameOf } from "./download.ts";
 import { itemsOf } from "./listing.ts";
@@ -437,7 +437,7 @@ const label = (event: DragEvent, text: string) => {
 /** Makes an element drag `paths()`, the selection or itself; with a null `path` it stays put. */
 export const useDragSource = (path: string | null, paths: () => ReadonlyArray<string>) => {
   const { store, write } = useTransfers();
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const dragged = useTransferState((state) => path !== null && state.dragged.includes(path));
   const started = useRef(false);
   const end = () => {

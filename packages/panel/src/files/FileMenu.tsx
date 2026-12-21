@@ -1,11 +1,11 @@
 import { useRef, type RefObject } from "react";
 
 import { ViewToggle } from "../console/LogView.tsx";
+import { useShell } from "../navigation/shell.ts";
 import type { CodeHandle } from "../ui/CodeMirrorEditor.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { useFlag } from "../ui/useFlag.ts";
 
@@ -81,7 +81,7 @@ export function FileMenu({
   readonly text?: CodeView | null;
   readonly pin?: Pin | null | undefined;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const pinned: ReadonlyArray<MenuEntry> =
     pin === null || !mobile
       ? []

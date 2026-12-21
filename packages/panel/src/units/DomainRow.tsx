@@ -150,7 +150,7 @@ function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" |
         <div key={port.id} className="flex items-center gap-2">
           <ArrowRight
             aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground max-md:hidden"
+            className="size-3.5 shrink-0 text-muted-foreground phone:hidden"
           />
           <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
           {destinations.size > 1 ? (
@@ -246,7 +246,7 @@ export function DomainRow(props: RowProps) {
     <Disclosure.Root open={open} onOpenChange={setOpen} render={({ children }) => <>{children}</>}>
       <Tr
         className={cn(
-          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 max-md:@max-4xl:gap-y-1 max-md:@max-4xl:px-4 max-md:@max-4xl:py-1.5 max-md:[&_.copy-value]:my-0 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
+          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 phone:@max-4xl:gap-y-1 phone:@max-4xl:px-4 phone:@max-4xl:py-1.5 phone:[&_.copy-value]:my-0 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
           details && "border-b-0",
         )}
       >
@@ -299,7 +299,7 @@ export function DomainRow(props: RowProps) {
       </Tr>
       {notice !== null ? (
         <Tr className={cn("hover:bg-transparent @max-4xl:block", open && "border-b-0")}>
-          <Td colSpan={6} className="h-auto pb-3 max-md:px-4 @max-4xl:block @4xl:pt-2">
+          <Td colSpan={6} className="h-auto pb-3 @max-4xl:block @4xl:pt-2 phone:px-4">
             <Disclosure.Trigger
               className={cn(
                 "touch-target flex min-h-6 w-full items-start gap-1.5 rounded-sm text-left focus-ring hover:underline pointer-coarse:min-h-11 pointer-coarse:py-2",
@@ -315,7 +315,7 @@ export function DomainRow(props: RowProps) {
       <Disclosure.Panel
         render={(panel) => (
           <Tr className="hover:bg-transparent @max-4xl:block">
-            <Td colSpan={6} className="h-auto max-md:px-4 @max-4xl:block">
+            <Td colSpan={6} className="h-auto @max-4xl:block phone:px-4">
               <div {...panel} />
             </Td>
           </Tr>

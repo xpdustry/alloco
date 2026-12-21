@@ -1354,11 +1354,12 @@ test("keeps a variable draft when a phone rotates @phone", async ({ page, node }
       .getByRole("dialog", { name: "Add variable" })
       .getByLabel("Value", { exact: true });
     await value.fill("keep me");
+    // On its side, a phone keeps the phone's shell.
     await page.setViewportSize({ width: 844, height: 390 });
-    await expect(page.locator('[data-slot="sidebar-trigger"]').first()).toBeVisible();
+    await value.blur();
+    await expect(page.locator("html")).toHaveAttribute("data-shell", "phone");
     await expect(value).toHaveValue("keep me");
     await page.setViewportSize(portrait);
-    await expect(page.locator('[data-slot="sidebar-trigger"]')).toHaveCount(0);
     await expect(value).toHaveValue("keep me");
     await value.clear();
     await page.getByRole("button", { name: "Cancel", exact: true }).click();

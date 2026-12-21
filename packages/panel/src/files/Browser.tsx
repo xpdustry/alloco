@@ -4,6 +4,7 @@ import { useRef, useState, type ReactNode } from "react";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { filesQuery } from "../api/files.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
@@ -11,7 +12,6 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { Dialogs, type Pending } from "./BrowserDialogs.tsx";
 import { FolderPath } from "./FilePath.tsx";
@@ -116,7 +116,7 @@ export function Browser({
     entry.type === "directory"
       ? onNavigate(joinPath(path, entry.name))
       : onOpenFile(joinPath(path, entry.name), entry.size, entry.managed === "hidden");
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const nested = path !== root;
   return (
     <section
@@ -124,7 +124,7 @@ export function Browser({
       className="@container relative flex min-h-0 min-w-0 flex-1 flex-col"
       {...zone.target}
     >
-      <HeaderBar className="gap-1 px-2 max-md:gap-0 max-md:px-1">
+      <HeaderBar className="gap-1 px-2 phone:gap-0 phone:px-1">
         <FolderPath back={mobile ? null : back} root={root} path={path} onOpen={onNavigate} />
         <Tooltip content="Refresh folder">
           <Button

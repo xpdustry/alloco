@@ -19,7 +19,7 @@ export function OrgName({ org }: { readonly org: string }) {
   return (
     <span className="inline-flex min-w-0 items-center gap-1.5">
       <OrgMark id={org} name={name} size="sm" />
-      <span className="min-w-0 break-words md:truncate">{name}</span>
+      <span className="min-w-0 break-words desk:truncate">{name}</span>
     </span>
   );
 }

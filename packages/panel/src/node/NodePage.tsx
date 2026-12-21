@@ -21,10 +21,10 @@ import {
   useSectionNavigation,
 } from "../navigation/MobileSections.tsx";
 import { NODE_TAB_LABELS, paths, type NodeTab } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Stream } from "../navigation/Stream.tsx";
 import { RolesTab } from "../org/RolesTab.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { PageTabs } from "../ui/Tabs.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -70,7 +70,7 @@ function Facts({ node }: { readonly node: boolean }) {
       {!node || status === undefined ? null : (
         <>
           <span>alloco {status.version}</span>
-          <span className="max-md:hidden">
+          <span className="phone:hidden">
             Started <Time at={status.startedAt} />
           </span>
         </>
@@ -84,7 +84,7 @@ export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeT
   const health = useQuery({ ...nodeHealthQuery, enabled: node });
   const tabs = useNodeTabs();
   const shown = nodeTabFor(useMe(), tab) ?? "people";
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const secondary = (id: NodeTab) => tabs.length > 4 && (ACCESS_TABS.has(id) || id === "history");
   const extra = tabs.filter(secondary);
   const { moreOpen, select } = useSectionNavigation(shown, mobile && extra.length > 0, paths.node);

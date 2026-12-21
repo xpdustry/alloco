@@ -14,10 +14,10 @@ import {
 } from "../navigation/MobileSections.tsx";
 import { OrgMark } from "../navigation/OrgMark.tsx";
 import { paths, type OrgTab } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { PageTabs } from "../ui/Tabs.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
@@ -73,7 +73,7 @@ function OrgView({
   readonly tab: OrgTab;
 }) {
   const gates = useOrgTabGates(organisation.id);
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const path = (next: OrgTab) => paths.org(organisation.id, next, next === "members" ? role : null);
 
   const tabs = visibleTabs(gates).map((id) => ({ id, label: ORG_TAB_LABELS[id] }));

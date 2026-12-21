@@ -1,8 +1,9 @@
 import { Check, ChevronDown, ChevronRight, type LucideIcon } from "lucide-react";
-import { useDeferredValue } from "react";
+import { useDeferredValue, useEffect } from "react";
 
 import { cn } from "../ui/cn.ts";
-import { navigate, useSearchParam } from "./router.ts";
+import { navigate, replaceView, useSearchParam } from "./router.ts";
+import { useShell } from "./shell.ts";
 
 export const useSectionNavigation = <Id extends string>(
   tab: Id,
@@ -10,7 +11,14 @@ export const useSectionNavigation = <Id extends string>(
   path: (id: Id) => string,
 ) => {
   // Defer with the path in Shell so closing More never remounts the outgoing tab.
-  const moreOpen = useDeferredValue(useSearchParam("more") !== null) && mobile;
+  const more = useSearchParam("more") !== null;
+  const moreOpen = useDeferredValue(more) && mobile;
+  const desktop = useShell() === "desktop";
+  const stale = more && desktop;
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- a desktop shows the section itself: drops More from the address, or the next change to a phone would unmount that section and its draft.
+  useEffect(() => {
+    if (stale) replaceView("more", null);
+  }, [stale]);
   const openMore = () => navigate(path(tab) + "?more");
   const select = (next: Id | "more") => {
     if (next === "more") openMore();

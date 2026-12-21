@@ -26,7 +26,7 @@ export const NO_FIND: Find = {
 };
 
 // 16px on phones: iOS zooms the page into a smaller field.
-const FIELD = "h-8 px-2 font-mono text-base md:text-xs";
+const FIELD = "h-8 px-2 font-mono text-base desk:text-xs";
 
 function BarButton({
   label,
@@ -110,9 +110,9 @@ export function CodeFindBar({
       aria-label="Find in text"
       // Always sits above the editor's first lines so it never hides a selected match. Where the
       // page scrolls a tall editor (phones), it sticks to the top and matches scroll in below it.
-      className="order-first flex shrink-0 flex-col border-b bg-popover p-1.5 font-sans text-popover-foreground max-md:sticky max-md:top-0 max-md:z-10"
+      className="order-first flex shrink-0 flex-col border-b bg-popover p-1.5 font-sans text-popover-foreground phone:sticky phone:top-0 phone:z-10"
     >
-      <div className="flex flex-wrap items-center gap-1 max-md:gap-x-0">
+      <div className="flex flex-wrap items-center gap-1 phone:gap-x-0">
         <div className="relative min-w-0 flex-1 @max-md:basis-full">
           <Input
             key={focusKey}

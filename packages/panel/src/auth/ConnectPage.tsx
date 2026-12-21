@@ -154,7 +154,7 @@ export function ConnectPage({ org }: { readonly org: string | null }) {
           to={paths.account}
           className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
         >
-          <Icon name="chevronLeft" className="md:hidden" />
+          <Icon name="chevronLeft" className="desk:hidden" />
           Account
         </Link>
       }

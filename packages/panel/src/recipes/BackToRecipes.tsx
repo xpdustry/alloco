@@ -19,7 +19,7 @@ export function BackToRecipes() {
 /** A recipe page's phone header: back, then its title. */
 export function PhoneHeader({ title }: { readonly title: string }) {
   return (
-    <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1 md:hidden">
+    <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1 desk:hidden">
       <BackToRecipes />
       <ScreenHeading className="min-w-0 flex-1 text-base leading-5 font-semibold wrap-anywhere">
         {title}

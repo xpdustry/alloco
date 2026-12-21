@@ -135,7 +135,7 @@ function Chevron({
         event.stopPropagation();
         onToggle();
       }}
-      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground max-md:after:absolute max-md:after:-inset-2.5"
+      className="relative flex size-4 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:text-foreground phone:after:absolute phone:after:-inset-2.5"
     >
       <ChevronRight
         className={cn(

@@ -231,7 +231,7 @@ function ExpandableValue({ text, what, className }: ValueProps) {
         aria-describedby={id}
         onClick={() => setOpen(!open)}
         className={cn(
-          "touch-target flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted max-md:py-3 pointer-coarse:min-h-11",
+          "touch-target flex min-h-6 min-w-0 flex-1 items-center gap-1 rounded-md py-1 text-left font-mono text-xs focus-ring hover:bg-muted pointer-coarse:min-h-11 phone:py-3",
           className,
         )}
       >
@@ -264,7 +264,7 @@ function ExpandableValue({ text, what, className }: ValueProps) {
         text={text}
         what={what}
         fallback={selectFullValue}
-        className="max-md:pointer-fine:mr-0.5"
+        className="phone:pointer-fine:mr-0.5"
       />
     </>
   );

@@ -140,8 +140,8 @@ function DeleteGroup({ organisation }: { readonly organisation: Organisation }) 
 
 export function SettingsTab({ organisation }: { readonly organisation: Organisation }) {
   return (
-    <div className="@container flex flex-col gap-2 md:gap-5">
-      <div className="grid grid-cols-1 gap-2 md:gap-5 @3xl:grid-cols-2">
+    <div className="@container flex flex-col gap-2 desk:gap-5">
+      <div className="grid grid-cols-1 gap-2 @3xl:grid-cols-2 desk:gap-5">
         <NameGroup organisation={organisation} />
         <RecipePolicyCard organisation={organisation} />
         <DomainVerificationCard org={organisation.id} />

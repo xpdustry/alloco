@@ -192,12 +192,7 @@ describe("TokenPage", () => {
   });
 
   it("folds on a phone only a long page's groups, and none that warns", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      matches: true,
-      media: query,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    }));
+    document.documentElement.dataset["shell"] = "phone";
     const lists = (page: Awaited<ReturnType<typeof open>>) =>
       [...page.host.querySelectorAll("ul[aria-label]")].map((each) =>
         each.getAttribute("aria-label"),
@@ -215,6 +210,7 @@ describe("TokenPage", () => {
     await until(() => expect(long.button("Add 7 permissions")).toBeDefined());
     expect(lists(long)).toEqual(["Network"]);
     await long.unmount();
+    delete document.documentElement.dataset["shell"];
   });
 
   it("unticks what needs a permission with it, and ticks what one includes", async () => {

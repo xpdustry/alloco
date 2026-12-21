@@ -24,7 +24,7 @@ import { DiscardDialog } from "./DiscardDialog.tsx";
 
 type ManagedFile = Schemas["ManagedFile"];
 
-const EDITOR_STYLE = "h-80 max-md:[&_.cm-editor]:text-base! max-md:[&_.cm-scroller]:leading-6!";
+const EDITOR_STYLE = "h-80 phone:[&_.cm-editor]:text-base! phone:[&_.cm-scroller]:leading-6!";
 
 interface Draft {
   readonly target: string;

@@ -75,7 +75,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
           }
         }}
       >
-        <CardHeader title={title} description={description} className="max-md:py-1.5" />
+        <CardHeader title={title} description={description} className="phone:py-1.5" />
         <CardBody className="flex flex-col gap-4">
           <div className="flex flex-col gap-5">
             {keys.map((key) => {
@@ -83,7 +83,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
               const value = edit.value[key] ?? "";
               return (
                 <ResourceSlider
-                  className="max-md:sticky-resource"
+                  className="phone:sticky-resource"
                   key={key}
                   label={bound.label}
                   unit={bound.unit}
@@ -169,7 +169,7 @@ export function RunSettings() {
   const gate = useCapability({ action: "node.settings.update", targets: {} });
   const starts = useQuery({ ...startSettingsQuery, enabled: gate.allowed });
   return (
-    <div className="grid gap-2 md:gap-6 xl:grid-cols-2">
+    <div className="grid gap-2 xl:grid-cols-2 desk:gap-6">
       <Loaded query={builds}>{(settings) => <BuildForm settings={settings} />}</Loaded>
       {gate.allowed ? (
         <Loaded query={starts}>{(settings) => <StartForm settings={settings} />}</Loaded>

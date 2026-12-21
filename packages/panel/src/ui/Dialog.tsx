@@ -83,7 +83,7 @@ function Modal({
       {...useInitialFocus()}
       finalFocus={finalFocus}
       showCloseButton={dismissible !== false}
-      className={`flex max-h-11/12 flex-col max-md:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
+      className={`flex max-h-11/12 flex-col phone:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
       <DialogHeader className="pr-8">
         <DialogTitle className="leading-snug wrap-anywhere">{title}</DialogTitle>

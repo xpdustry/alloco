@@ -27,6 +27,7 @@ import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, HeaderBar } from "../ui/Card.tsx";
@@ -41,7 +42,6 @@ import {
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Input } from "../ui/shadcn/input.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
 import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
@@ -687,7 +687,7 @@ export function ConsolePreview({
   const from = recent === lines ? undefined : recent[0]?.seq;
   return (
     <Card className="min-w-0 overflow-hidden">
-      <HeaderBar className="justify-between gap-1 pr-2 max-md:pr-2">
+      <HeaderBar className="justify-between gap-1 pr-2 phone:pr-2">
         <h2 aria-label={consoleOf(unit).label} className="min-w-0 flex-1 text-sm font-medium">
           <Link
             to={paths.server(org, unit.id, "console")}
@@ -748,7 +748,7 @@ export const consoleNotice = (status: ConsoleStatus, notice: string | null, miss
 };
 
 const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean) => {
-  const isMobile = useIsMobile();
+  const isMobile = useShell() === "phone";
   const containerRef = useRef<HTMLDivElement>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const activeComposerFocus = isMobile && canType && composerFocused && live;

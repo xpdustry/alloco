@@ -17,6 +17,13 @@
 
 /* The panel is dark only: <html class="dark">. */
 @custom-variant dark (&:is(.dark *));
+/*
+ * The shell, picked on <html data-shell> before first paint (public/boot.js): phone chrome on a narrow
+ * screen or a phone on its side, the desktop sidebar otherwise. Content density reads the width
+ * (`sm:`, `lg:`, container queries) and target size reads the pointer, never the shell.
+ */
+@custom-variant phone (:where([data-shell="phone"]) &);
+@custom-variant desk (:where([data-shell="desktop"]) &);
 
 /*
  * The default theme, Deep Obsidian: study 9's layout of surfaces (shell, page, card, popover) on warm
@@ -438,14 +445,18 @@
   }
   & > thead > tr {
     /* Same height as an uncompacted header, rule included, so it lines up with a pane beside it. */
-    @apply flex h-9 items-center gap-1 border-b bg-card max-md:h-auto max-md:justify-between max-md:px-2 max-md:in-[[data-panel-page]]:bg-background;
+    @apply flex h-9 items-center gap-1 border-b bg-card phone:h-auto phone:justify-between phone:px-2 phone:in-[[data-panel-page]]:bg-background;
   }
   & > thead > tr::before {
-    @apply pl-3 text-xs text-muted-foreground max-md:hidden;
+    @apply pl-3 text-xs text-muted-foreground;
     content: "Sort by";
   }
+  /* A variant can't follow a pseudo-element in @apply. */
+  :where([data-shell="phone"]) & > thead > tr::before {
+    display: none;
+  }
   & th {
-    @apply flex h-full w-auto items-center px-2 after:hidden max-md:h-11;
+    @apply flex h-full w-auto items-center px-2 after:hidden phone:h-11;
   }
   & th button {
     @apply h-8 min-h-0 flex-row rounded-md;
@@ -606,7 +617,7 @@
   bottom: 1rem;
   width: min(22rem, calc(100vw - 2rem));
   /* Keep the phone's navigation and command bar tappable. */
-  @media (width < 48rem) {
+  @variant phone {
     bottom: calc(5rem + env(safe-area-inset-bottom));
   }
   /* The unsaved changes pill lifts it out of the way (dock.css). */
@@ -1063,7 +1074,7 @@
 }
 /* The section tabs sit 16px from what is above and below them, whatever the page's gap. */
 @utility page-tabs {
-  @media (width >= 48rem) {
+  @variant desk {
     height: 2rem;
     margin-block: var(--page-tab-margin, 0px);
     @media (pointer: coarse) {
@@ -1084,7 +1095,7 @@
 }
 
 @utility wizard-footer {
-  @apply sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm max-md:mobile-dock md:px-3 md:py-2.5 md:@md/wizard:px-5;
+  @apply sticky bottom-0 z-10 mt-auto flex flex-wrap items-center gap-x-3 gap-y-2 border-t bg-card px-4 shadow-sm phone:mobile-dock desk:px-3 desk:py-2.5 desk:@md/wizard:px-5;
   & > button {
     @apply touch-target;
   }
@@ -1092,7 +1103,7 @@
 
 @utility wizard-fields {
   container: form / inline-size;
-  @apply relative min-w-0 p-4 md:p-3 md:@md/wizard:p-5 max-md:[&_:focus]:scroll-mb-28 max-md:[&_textarea]:text-base;
+  @apply relative min-w-0 p-4 desk:p-3 desk:@md/wizard:p-5 phone:[&_:focus]:scroll-mb-28 phone:[&_textarea]:text-base;
 }
 
 /* The sheet ends at the visual viewport, including when a phone keyboard pans it. */
