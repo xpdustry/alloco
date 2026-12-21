@@ -13,6 +13,7 @@ const paper = {
   id: "unt_paper",
   name: "paper",
   observedState: "running" as const,
+  setup: null,
   config: {
     process: null,
     pinnedRecipeRevisionId: null,
@@ -68,8 +69,15 @@ describe("a delete's consequences", () => {
   it("names what goes and the volumes that stay", () => {
     expect(deleteWords(paper)).toEqual([
       "paper stops.",
-      "Deletes its ports, domains, variables and managed files.",
+      "Deletes its ports, domains, variables and managed file settings.",
       "world and maps are preserved with their data and backups.",
     ]);
+  });
+
+  it("does not promise the volumes of a server whose setup failed", () => {
+    const setup = { operationId: "op_1", state: "failed" as const, error: null, at: "" };
+    const words = deleteWords({ ...paper, setup });
+    expect(words.join(" ")).not.toContain("preserved");
+    expect(words).toContainEqual(expect.stringContaining("volumes made for it are deleted too"));
   });
 });

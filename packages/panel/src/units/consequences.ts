@@ -2,7 +2,7 @@ import type { RecipeVerb } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { isActive } from "./UnitState.tsx";
 
-type Unit = Pick<Schemas["Unit"], "id" | "name" | "observedState" | "config">;
+type Unit = Pick<Schemas["Unit"], "id" | "name" | "observedState" | "config" | "setup">;
 type Volume = Pick<Schemas["Volume"], "id" | "mounters">;
 
 const conjunction = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
@@ -59,15 +59,28 @@ export const recipeRunWords = (
   ];
 };
 
+const DELETED = "Deletes its ports, domains, variables and managed file settings.";
+
+/** A server whose setup never finished takes the volumes made for it along, as a failed create does. */
+const isUnfinished = ({ setup }: Pick<Unit, "setup">) => setup !== null && setup.state !== "done";
+
+const MADE_FOR_IT =
+  "Setup never finished, so volumes made for it are deleted too, unless another server or a backup uses them.";
+
+export const deleteSummary = (unit: Pick<Unit, "setup">) =>
+  `${DELETED} ${isUnfinished(unit) ? MADE_FOR_IT : "Its volumes are kept."}`;
+
 export const deleteWords = (unit: Unit): ReadonlyArray<string> => {
   const mounted = (unit.config?.mounts ?? []).map((mount) => mount.volumeName);
   return [
     isActive(unit.observedState) ? `${unit.name} stops.` : `The server is removed.`,
-    "Deletes its ports, domains, variables and managed files.",
-    ...(mounted.length === 0
-      ? []
-      : [
-          `${listed(mounted)} ${mounted.length === 1 ? "is" : "are"} preserved with ${mounted.length === 1 ? "its" : "their"} data and backups.`,
-        ]),
+    DELETED,
+    ...(isUnfinished(unit)
+      ? [MADE_FOR_IT]
+      : mounted.length === 0
+        ? []
+        : [
+            `${listed(mounted)} ${mounted.length === 1 ? "is" : "are"} preserved with ${mounted.length === 1 ? "its" : "their"} data and backups.`,
+          ]),
   ];
 };

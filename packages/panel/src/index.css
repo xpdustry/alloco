@@ -982,6 +982,14 @@
   --surface: var(--background);
   @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
 }
+/* A phone runs a settings screen's cards together, so each title stands a step above its rows. */
+@utility settings-titles {
+  @variant phone {
+    & [data-slot="card"] h2 {
+      @apply text-base font-semibold;
+    }
+  }
+}
 @utility node-settings {
   & [data-slot="card-header"] {
     @apply sticky top-screen z-10 rounded-none bg-background;

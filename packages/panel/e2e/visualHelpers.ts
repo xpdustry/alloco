@@ -93,7 +93,11 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
           );
     const mismatchedCards = visible('[data-slot="card"]').flatMap((card) => {
       const { borderRadius: radius, backgroundColor: bg } = getComputedStyle(card);
-      const bad = mobile ? radius !== "0px" || bg !== insetBg : radius === "0px" || bg === insetBg;
+      // A phone tints the group whose rows cannot be undone, in place of its ring.
+      const tinted = card.dataset["tone"] === "danger";
+      const bad = mobile
+        ? radius !== "0px" || (bg === insetBg) === tinted
+        : radius === "0px" || bg === insetBg;
       return bad ? [{ radius, bg, expectedBg: insetBg }] : [];
     });
     const mismatchedTableHeaders = mobile

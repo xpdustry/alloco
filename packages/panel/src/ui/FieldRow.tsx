@@ -84,6 +84,7 @@ export function FieldRow({
   const noteId = `${id}-note`;
   const failed = error !== undefined && error !== null;
   const noted = failed || hint !== undefined;
+  // A description keeps room to read before the value wraps; a bare name needs only its own.
   const described = description !== undefined;
   const describedBy =
     [described && aboutId, noted && noteId].filter((each) => each !== false).join(" ") || undefined;
@@ -105,7 +106,12 @@ export function FieldRow({
             : "flex-wrap justify-between",
         )}
       >
-        <div className={cn("flex min-w-0 flex-col gap-0.5", column ? "flex-1" : "grow basis-52")}>
+        <div
+          className={cn(
+            "flex min-w-0 flex-col gap-0.5",
+            column ? "flex-1" : described ? "grow basis-52" : "grow",
+          )}
+        >
           {labelled ? (
             <FieldLabel htmlFor={id} className={LABEL}>
               {label}

@@ -175,6 +175,8 @@ interface ValueProps {
   readonly what: string;
   readonly shown?: ReactNode;
   readonly hint?: ReactNode;
+  /** How `text` reads where it copies differently. Cut, it unfolds like plain text. */
+  readonly line?: string;
   readonly truncate?: boolean;
   readonly className?: string | undefined;
 }
@@ -189,6 +191,7 @@ export function CopyableValue(props: ValueProps) {
 }
 
 function MeasuredValue(props: ValueProps) {
+  const { text, line = text } = props;
   const [box, ref] = useState<HTMLSpanElement | null>(null);
   const clipped = useSyncExternalStore(
     (notify) => {
@@ -200,19 +203,17 @@ function MeasuredValue(props: ValueProps) {
     () => {
       const preview = box?.querySelector<HTMLElement>("[data-slot=copy-text]");
       // Compare with the whole slot so showing the extra controls cannot keep a fitting value clipped.
-      return (
-        !!box && !!preview && (preview.scrollWidth > box.clientWidth || /[\r\n]/u.test(props.text))
-      );
+      return !!box && !!preview && (preview.scrollWidth > box.clientWidth || /[\r\n]/u.test(line));
     },
   );
   return (
     <span ref={ref} className="inline-flex max-w-full min-w-0 items-center gap-1 align-middle">
-      {clipped ? <ExpandableValue {...props} /> : <CopyLabel {...props} />}
+      {clipped ? <ExpandableValue {...props} /> : <CopyLabel {...props} shown={line} />}
     </span>
   );
 }
 
-function ExpandableValue({ text, what, className }: ValueProps) {
+function ExpandableValue({ text, what, line = text, className }: ValueProps) {
   const [open, setOpen] = useState(false);
   const id = useId();
   const full = useRef<HTMLSpanElement>(null);
@@ -241,14 +242,21 @@ function ExpandableValue({ text, what, className }: ValueProps) {
             aria-hidden="true"
             className="absolute inset-x-0 top-0 truncate whitespace-pre select-none"
           >
-            {text}
+            {line}
           </span>
           <span
             ref={full}
             id={id}
+            // Selected whole, as when the clipboard is refused, it copies what the button would.
+            onCopy={(event) => {
+              const picked = window.getSelection()?.toString() ?? "";
+              if (line === text || picked.length < line.length) return;
+              event.preventDefault();
+              event.clipboardData.setData("text/plain", text);
+            }}
             className="min-h-4 overflow-hidden wrap-anywhere whitespace-pre-wrap select-text"
           >
-            {keepFlags(text)}
+            {keepFlags(line)}
           </span>
         </span>
         <ChevronDown

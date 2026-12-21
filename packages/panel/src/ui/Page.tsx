@@ -208,9 +208,8 @@ export function Page({ width = "content", children, ...header }: PageProps) {
             "@container/page flex w-full min-w-0 flex-1 flex-col desk:page-gap-6",
             width === "form" && [
               WIDTHS.form,
-              // A phone runs a form's cards together, so each title stands a step above its rows and well
-              // clear of the group before it.
-              "phone:gap-6 phone:[&_[data-slot=card]_h2]:text-base phone:[&_[data-slot=card]_h2]:font-semibold",
+              // A phone runs a form's cards together, so each stands well clear of the one before it.
+              "settings-titles phone:gap-6",
             ],
             // The phone's console and files run edge to edge.
             width === "content" && "phone:gap-2",

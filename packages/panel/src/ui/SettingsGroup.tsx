@@ -29,6 +29,7 @@ export function SettingsGroup({
 }) {
   return (
     <Card
+      data-tone={tone}
       className={cn(
         tone === "danger" && [
           "ring-destructive-border",

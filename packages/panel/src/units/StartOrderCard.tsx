@@ -1,5 +1,4 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { ListOrdered } from "lucide-react";
 import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -13,11 +12,13 @@ import { useOrgUnits } from "../projects/orgUnits.ts";
 import { sharedServers } from "../shares/shares.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { StartOrderDialog } from "./ChangeDialogs.tsx";
-import { EditSetting, Setting, SettingsCard } from "./Setting.tsx";
+import { EditSetting } from "./Setting.tsx";
 import { outsideOrder, outsideLabel, startsBefore, type OrderedServer } from "./startOrder.ts";
 
 type Unit = Schemas["Unit"];
@@ -116,6 +117,10 @@ function ServerLinks({
   );
 }
 
+function Loading() {
+  return <span className="text-muted-foreground">Loading…</span>;
+}
+
 export function StartOrderCard({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const update = useCapability({ action: "unit.update", targets: { unit: unit.id } });
   const { servers, failure, loading } = useOrgServers(org);
@@ -130,9 +135,8 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
   const home = byId.get(unit.id)?.project;
   const links = { org, servers: byId, outsideNames, shared, home };
   return (
-    <SettingsCard
+    <SettingsGroup
       title="Start order"
-      icon={ListOrdered}
       actions={
         <EditSetting
           label="Edit start order"
@@ -145,26 +149,32 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
       {failure !== null ? (
         <ProblemBanner
           raised={false}
-          className="m-3"
+          className="m-4"
           title="Could not load the organisation’s servers"
           error={failure.error}
           onRetry={failure.retry}
         />
       ) : null}
-      <dl className="px-3 py-1 phone:px-4" aria-busy={loading}>
-        <Setting label="Wait for">
-          {loading && unknown.length > 0 ? (
-            "Loading…"
-          ) : (
-            <ServerLinks {...links} label="Wait for" ids={unit.startsAfter} />
-          )}
-        </Setting>
+      <div aria-busy={loading}>
+        <FieldRow
+          label="Wait for"
+          value={
+            loading && unknown.length > 0 ? (
+              <Loading />
+            ) : (
+              <ServerLinks {...links} label="Wait for" ids={unit.startsAfter} />
+            )
+          }
+        />
         {failure !== null ? null : (
-          <Setting label="Starts before">
-            {loading ? "Loading…" : <ServerLinks {...links} label="Starts before" ids={before} />}
-          </Setting>
+          <FieldRow
+            label="Starts before"
+            value={
+              loading ? <Loading /> : <ServerLinks {...links} label="Starts before" ids={before} />
+            }
+          />
         )}
-      </dl>
+      </div>
       {editing !== null ? (
         <StartOrderDialog
           unit={unit}
@@ -174,6 +184,6 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
           onClose={() => setEditing(null)}
         />
       ) : null}
-    </SettingsCard>
+    </SettingsGroup>
   );
 }

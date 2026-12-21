@@ -1,5 +1,4 @@
 import { Bytes } from "@alloco/contract/pure";
-import { Activity, ArrowUpRight, Gauge, HardDrive, SquareTerminal } from "lucide-react";
 import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -8,63 +7,50 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
-import { Card, Detail } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { Button } from "../ui/Button.tsx";
+import { CopyableId, CopyableValue } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
-import { useScrollEdges } from "../ui/scrollEdges.ts";
+import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
+import { Icon } from "../ui/Icons.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
-import { shortDigest } from "./ImageCard.tsx";
 import { Maintenance } from "./Maintenance.tsx";
 import { RestartNotes } from "./RestartNeeded.tsx";
-import { EditSetting, Setting, SettingsCard, SettingTitle } from "./Setting.tsx";
+import { EditSetting } from "./Setting.tsx";
 import { StartOrderCard } from "./StartOrderCard.tsx";
 
 type Unit = Schemas["Unit"];
 
-function RuntimeId({ id, label }: { readonly id: string; readonly label: string }) {
-  return (
-    <CopyableValue
-      what={label}
-      text={id}
-      truncate
-      shown={
-        <span className="flex">
-          <span className="truncate">{id.slice(0, -8)}</span>
-          <span className="shrink-0">{id.slice(-8)}</span>
-        </span>
-      }
-    />
-  );
+function Default({ children }: { readonly children: string }) {
+  return <span className="text-sm text-muted-foreground">{children}</span>;
 }
 
 function Runtime({ unit }: { readonly unit: Unit }) {
   return (
-    <SettingsCard title="Runtime" icon={Activity}>
-      <dl className="px-3 py-1 phone:px-4">
-        <Setting label="Desired state">
-          {unit.wantedState === "running" ? "Running" : "Stopped"}
-        </Setting>
-        <Setting label="Last seen">
-          {unit.runtime.observedAt === null ? "Never" : <Time at={unit.runtime.observedAt} />}
-        </Setting>
-        <Setting label="Created">
-          <Time at={unit.createdAt} />
-        </Setting>
-        <Setting label="Server ID">
-          <RuntimeId id={unit.id} label="Server ID" />
-        </Setting>
-        <Setting label="Run ID">
-          {unit.runtime.runId === null ? (
+    <SettingsGroup title="Runtime">
+      <FieldRow
+        label="Desired state"
+        value={unit.wantedState === "running" ? "Running" : "Stopped"}
+      />
+      <FieldRow
+        label="Last seen"
+        value={unit.runtime.observedAt === null ? "Never" : <Time at={unit.runtime.observedAt} />}
+      />
+      <FieldRow label="Created" value={<Time at={unit.createdAt} />} />
+      <FieldRow label="Server ID" value={<CopyableId id={unit.id} what="Server ID" />} />
+      <FieldRow
+        label="Run ID"
+        value={
+          unit.runtime.runId === null ? (
             <Default>None</Default>
           ) : (
-            <RuntimeId id={unit.runtime.runId} label="Run ID" />
-          )}
-        </Setting>
-      </dl>
-    </SettingsCard>
+            <CopyableId id={unit.runtime.runId} what="Run ID" />
+          )
+        }
+      />
+    </SettingsGroup>
   );
 }
 
@@ -72,23 +58,19 @@ function Resources({ org, unit }: { readonly org: string; readonly unit: Unit })
   const write = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   const [editing, setEditing] = useState(false);
   return (
-    <Card className="grid grid-cols-label-value items-center gap-x-3 px-3 py-2 @xl:flex @xl:flex-row @xl:gap-x-5 @xl:py-3 phone:px-4">
-      <SettingTitle icon={Gauge}>Resources</SettingTitle>
-      <dl className="col-span-2 row-start-2 mt-2 grid min-w-0 flex-1 grid-cols-3 gap-x-2 border-t pt-2 @xl:mt-0 @xl:divide-x @xl:border-t-0 @xl:border-l @xl:pt-0 @xl:*:pl-4">
-        <Detail label="CPU">{cores(unit.limits.cpuMillis / 1000)}</Detail>
-        <Detail label="Memory">
-          <DataSize bytes={unit.limits.memoryMiB * Bytes.MiB} />
-        </Detail>
-        <Detail label="Processes">{unit.limits.pidsLimit}</Detail>
-      </dl>
-      <EditSetting label="Edit resources" gate={write} onClick={() => setEditing(true)} />
+    <SettingsGroup
+      title="Resources"
+      actions={<EditSetting label="Edit resources" gate={write} onClick={() => setEditing(true)} />}
+    >
+      <FieldRow label="CPU" value={cores(unit.limits.cpuMillis / 1000)} />
+      <FieldRow label="Memory" value={<DataSize bytes={unit.limits.memoryMiB * Bytes.MiB} />} />
+      <FieldRow
+        label="Processes"
+        value={<span className="tabular-nums">{unit.limits.pidsLimit}</span>}
+      />
       {editing ? <LimitsDialog org={org} unit={unit} onClose={() => setEditing(false)} /> : null}
-    </Card>
+    </SettingsGroup>
   );
-}
-
-function Default({ children }: { readonly children: string }) {
-  return <span className="text-muted-foreground">{children}</span>;
 }
 
 const shownArg = (arg: string) => (arg === "" || /[\s"\\]/u.test(arg) ? JSON.stringify(arg) : arg);
@@ -107,31 +89,34 @@ function Arguments({
     <CopyableValue
       what={label}
       text={args.join("\n")}
-      shown={shown.join(" ")}
+      line={shown.join(" ")}
       hint={<span className="font-mono whitespace-pre-line">{shown.join("\n")}</span>}
       truncate
     />
   );
 }
 
+/** A value of several parts keeps to the left once they wrap. */
+const PARTS = "flex min-w-0 flex-wrap items-center gap-x-2 text-sm";
+
 function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
   switch (check.type) {
     case "running":
-      return "Container running";
+      return <span className="text-sm">Container running</span>;
     case "docker":
-      return "Docker health check";
+      return <span className="text-sm">Docker health check</span>;
     case "console":
       return (
-        <>
-          <span className="mr-2">Console</span>
+        <span className={PARTS}>
+          <span>Console</span>
           <CopyableValue what="Console line" text={check.doneLine} truncate />
-        </>
+        </span>
       );
     case "tcp":
-      return `TCP port ${check.port}`;
+      return <span className="text-sm">TCP port {check.port}</span>;
     case "http":
       return (
-        <span className="flex min-w-0 flex-wrap items-center gap-x-2">
+        <span className={PARTS}>
           <span>HTTP port {check.port}</span>
           <CopyableValue what="Readiness path" text={check.path} truncate />
           <span className="text-muted-foreground">
@@ -144,75 +129,78 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
 
 function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }) {
   return (
-    <dl className="divide-y divide-border/60 px-3 py-1 pointer-coarse:*:min-h-11 phone:px-4 desk:@sm/settings:*:py-1.5">
-      <Setting label="Image">
+    <>
+      <FieldRow label="Image">
         <CopyableValue text={process.image} what="Image" truncate />
-      </Setting>
-      <Setting label="Pinned digest">
+      </FieldRow>
+      <FieldRow label="Pinned digest">
         <CopyableValue
           text={process.imageDigest}
           what="Image digest"
-          shown={
-            <>
-              <span className="@max-sm/settings:hidden">{shortDigest(process.imageDigest)}</span>
-              <span className="@sm/settings:hidden">{shortDigest(process.imageDigest, 6)}</span>
-            </>
-          }
+          line={process.imageDigest.slice(process.imageDigest.lastIndexOf("@") + 1)}
           truncate
         />
-      </Setting>
-      <Setting label="Command">
+      </FieldRow>
+      <FieldRow label="Command">
         <Arguments label="Command" args={process.cmd} />
-      </Setting>
-      <Setting label="Entrypoint">
+      </FieldRow>
+      <FieldRow label="Entrypoint">
         <Arguments label="Entrypoint" args={process.entrypoint} />
-      </Setting>
-      <Setting label="Workdir">
+      </FieldRow>
+      <FieldRow label="Workdir">
         {process.workingDir === null ? (
           <Default>Image default</Default>
         ) : (
           <CopyableValue text={process.workingDir} what="Working directory" truncate />
         )}
-      </Setting>
-      <Setting label="User (UID:GID)">
+      </FieldRow>
+      <FieldRow label="User (UID:GID)">
         <CopyableValue text={`${process.runsAs.uid}:${process.runsAs.gid}`} what="User" />
-      </Setting>
-      <Setting label="Shared memory">
-        {process.shmSizeBytes === null ? (
-          <Default>Default</Default>
-        ) : (
-          <DataSize bytes={process.shmSizeBytes} />
-        )}
-      </Setting>
-      <Setting label="Capabilities">
+      </FieldRow>
+      <FieldRow
+        label="Shared memory"
+        value={
+          process.shmSizeBytes === null ? (
+            <Default>Default</Default>
+          ) : (
+            <DataSize bytes={process.shmSizeBytes} />
+          )
+        }
+      />
+      <FieldRow label="Capabilities">
         {process.capAdd.length === 0 ? (
           <Default>None added</Default>
         ) : (
           <CopyableValue text={process.capAdd.join(" ")} what="Capabilities" />
         )}
-      </Setting>
-      <Setting label="Console input">
-        {process.console ? "Enabled" : <Default>Disabled</Default>}
-      </Setting>
-      <Setting label="Readiness">
+      </FieldRow>
+      <FieldRow
+        label="Console input"
+        value={process.console ? "Enabled" : <Default>Disabled</Default>}
+      />
+      <FieldRow label="Readiness">
         <Readiness check={process.readiness} />
-      </Setting>
+      </FieldRow>
       {process.stopGraceSeconds === null ? null : (
-        <Setting label="Stop timeout">{process.stopGraceSeconds} s</Setting>
+        <FieldRow label="Stop timeout" value={`${process.stopGraceSeconds} s`} />
       )}
       {process.tmpfs.length > 0 ? (
-        <Setting label="Scratch paths">
-          <ul className="min-w-0 flex-1">
+        <WideRow className="gap-1">
+          <span className="text-sm font-medium">Scratch paths</span>
+          <ul>
             {process.tmpfs.map((entry) => (
-              <li key={entry.path} className="flex min-w-0 items-center justify-between gap-2">
+              <li
+                key={entry.path}
+                className="flex min-h-8 min-w-0 items-center justify-between gap-3 text-sm pointer-coarse:min-h-11"
+              >
                 <CopyableValue text={entry.path} what="Scratch path" truncate />
                 <DataSize bytes={entry.sizeMiB * Bytes.MiB} />
               </li>
             ))}
           </ul>
-        </Setting>
+        </WideRow>
       ) : null}
-    </dl>
+    </>
   );
 }
 
@@ -229,9 +217,8 @@ function Process({
     useCapability({ action: "unit.custom", targets: { project: unit.projectId } }),
   ]);
   return (
-    <SettingsCard
+    <SettingsGroup
       title="Process"
-      icon={SquareTerminal}
       actions={
         unit.recipeId === null ? (
           <EditSetting label="Edit process" gate={write} onClick={() => setEditing(true)} />
@@ -246,7 +233,7 @@ function Process({
       {editing && unit.recipeId === null ? (
         <ProcessDialog unit={unit} process={process} onClose={() => setEditing(false)} />
       ) : null}
-    </SettingsCard>
+    </SettingsGroup>
   );
 }
 
@@ -259,81 +246,74 @@ function Mounts({
   readonly unit: Unit;
   readonly mounts: Schemas["UnitConfig"]["mounts"];
 }) {
-  const edges = useScrollEdges("y");
-  // Whoever reads these settings opens the Volumes tab too.
   return (
-    <SettingsCard
+    <SettingsGroup
       title="Mounts"
-      icon={HardDrive}
       actions={
-        <Link
-          to={paths.server(org, unit.id, "volumes")}
-          className="inline-flex min-h-7 items-center gap-1 rounded px-1 text-xs font-medium text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11"
+        // Whoever reads these settings opens the Volumes tab too.
+        <Button
+          size="sm"
+          nativeButton={false}
+          render={<Link to={paths.server(org, unit.id, "volumes")} />}
         >
+          <Icon name="disk" />
           Volumes
-          <ArrowUpRight aria-hidden className="size-3.5" />
-        </Link>
+        </Button>
       }
     >
       {mounts.length === 0 ? (
-        <p className="px-3 py-3 text-xs text-muted-foreground phone:px-4">No volumes mounted</p>
+        <WideRow className="text-sm text-muted-foreground">No volumes mounted</WideRow>
       ) : (
-        <ul
-          ref={edges.watch}
-          onScroll={edges.onScroll}
-          className={cn(
-            "max-h-56 divide-y divide-border/60 overflow-y-auto px-3 py-1 phone:px-4",
-            edges.fade,
-          )}
-        >
-          {mounts.map((mount) => (
-            <li
-              key={mount.volumeId}
-              className="flex min-w-0 items-center gap-2 py-1 text-xs pointer-coarse:min-h-11"
-            >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2">
-                <span className="min-w-0 font-medium wrap-anywhere">{mount.volumeName}</span>
-                <div className="flex min-w-0 text-muted-foreground">
-                  <CopyableValue text={mount.target} what="Mount path" truncate />
-                </div>
-              </div>
-              {mount.readOnly ? (
-                <Badge tone="outline" size="sm" className="shrink-0">
-                  Read-only
-                </Badge>
-              ) : null}
-            </li>
-          ))}
-        </ul>
+        mounts.map((mount) => (
+          <FieldRow
+            key={mount.volumeId}
+            label={
+              <>
+                {mount.volumeName}
+                {mount.readOnly ? (
+                  <Badge tone="outline" size="sm" className="ml-2 align-middle">
+                    Read-only
+                  </Badge>
+                ) : null}
+              </>
+            }
+          >
+            <CopyableValue text={mount.target} what="Mount path" truncate />
+          </FieldRow>
+        ))
       )}
-    </SettingsCard>
+    </SettingsGroup>
   );
 }
 
+/**
+ * Two columns under the server's tabs where both have room, one otherwise. What it runs with comes
+ * first; what grows as it loads comes last, so nothing pushes another group down.
+ */
 export function SettingsTab({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const process = unit.config?.process;
   return (
-    <div className="@container flex min-w-0 flex-col gap-3 phone:gap-0">
-      <RestartNotes unit={unit} />
-      <Resources org={org} unit={unit} />
-      <div className="grid min-w-0 items-start gap-3 @2xl:grid-cols-2 @4xl:grid-cols-5 phone:gap-0">
-        <div className="flex min-w-0 flex-col gap-3 @4xl:col-span-3 phone:gap-0">
+    <div className="@container mx-auto flex w-full min-w-0 flex-col gap-6 settings-titles phone:max-w-184">
+      <div className="flex flex-col gap-3 empty:hidden phone:px-4 phone:pt-4">
+        <RestartNotes unit={unit} />
+      </div>
+      <div className="grid min-w-0 items-start gap-6 desk:@4xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-6">
+          <Resources org={org} unit={unit} />
           {process ? (
             <Process unit={unit} process={process} />
           ) : (
-            <SettingsCard icon={SquareTerminal} title="Process">
-              <p className="p-3 text-xs text-muted-foreground phone:px-4">
+            <SettingsGroup title="Process">
+              <WideRow className="text-sm text-muted-foreground">
                 {unit.config === null
                   ? "You don’t have permission to view this server’s configuration."
                   : "No process configured"}
-              </p>
-            </SettingsCard>
+              </WideRow>
+            </SettingsGroup>
           )}
-          {process ? null : <Runtime unit={unit} />}
         </div>
-        <div className="flex min-w-0 flex-col gap-3 @4xl:col-span-2 phone:gap-0">
-          {/* From the steadiest to the one that grows as it loads, so none pushes another down. */}
-          {process ? <Runtime unit={unit} /> : null}
+        <div className="flex min-w-0 flex-col gap-6">
+          <Runtime unit={unit} />
           {unit.config === null ? null : (
             <Mounts org={org} unit={unit} mounts={unit.config.mounts} />
           )}

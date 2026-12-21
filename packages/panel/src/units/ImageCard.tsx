@@ -27,7 +27,7 @@ type Unit = Schemas["Unit"];
 type Process = Schemas["UnitProcess"];
 type Build = Schemas["Build"];
 
-export const shortDigest = (digest: string, prefix = 12) => {
+const shortDigest = (digest: string, prefix = 12) => {
   const at = digest.lastIndexOf("@");
   const bare = at === -1 ? digest : digest.slice(at + 1);
   const [algorithm, hash = bare] = bare.split(":");
