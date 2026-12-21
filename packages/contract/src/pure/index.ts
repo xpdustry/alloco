@@ -23,3 +23,4 @@ export * as TokenExtension from "./TokenExtension.ts";
 export * as TestTerminal from "./TestTerminal.ts";
 export * as VariableValues from "./VariableValues.ts";
 export * as DomainRouting from "./DomainRouting.ts";
+export * as Permissions from "./Permissions.ts";
