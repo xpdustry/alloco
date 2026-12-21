@@ -136,7 +136,7 @@ export function OffVolume({
 }) {
   return (
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <HeaderBar className="gap-1 px-2 max-md:gap-0 max-md:px-1">
+      <HeaderBar className="gap-1 px-2 phone:gap-0 phone:px-1">
         {back}
         <FilePath path={path} />
         <ManageMenu folder={path} config={config} onAsk={onAsk} />

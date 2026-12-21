@@ -17,6 +17,7 @@ import {
   Settings,
   Share2,
   ShieldCheck,
+  TriangleAlert,
   Users,
   Wallet,
   X,
@@ -74,10 +75,12 @@ import {
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
+import { isRunning, needsAttention } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
 import { holdsOnNode, nodeTabsOf } from "./me.ts";
 import { OrgMark } from "./OrgMark.tsx";
 import { navigate, paths, type OrgTab, type Route } from "./router.ts";
+import { inSettings, settingsEntry, SettingsNav } from "./SettingsNav.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
 
 const useClose = () => {
@@ -121,19 +124,29 @@ function NavItem({
   icon: Glyph,
   label,
   active,
+  replace = false,
   count = 0,
 }: {
   readonly to: string;
   readonly icon: LucideIcon;
   readonly label: string;
   readonly active: boolean;
+  /** For a section of the screen already shown: it takes that place in history. */
+  readonly replace?: boolean;
   readonly count?: number;
 }) {
   const close = useClose();
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        render={<Link to={to} onClick={close} aria-current={active ? "page" : undefined} />}
+        render={
+          <Link
+            to={to}
+            replace={replace}
+            onClick={close}
+            aria-current={active ? "page" : undefined}
+          />
+        }
         isActive={active}
         tooltip={label}
       >
@@ -149,13 +162,56 @@ function NavItem({
 const DIVIDED =
   "group-data-[collapsible=icon]:before:pointer-events-none group-data-[collapsible=icon]:before:absolute group-data-[collapsible=icon]:before:inset-x-2 group-data-[collapsible=icon]:before:top-0 group-data-[collapsible=icon]:before:h-px group-data-[collapsible=icon]:before:bg-sidebar-border/70";
 
+interface Health {
+  readonly running: number;
+  readonly down: number;
+  readonly total: number;
+}
+
+const healthOf = (units: ReadonlyArray<Schemas["Unit"]>): Health => ({
+  running: units.filter(isRunning).length,
+  down: units.filter(needsAttention).length,
+  total: units.length,
+});
+
+/** How many of a project's servers run. It warns when one went down by itself, not when it was stopped. */
+function ProjectHealth({ health: { running, down, total } }: { readonly health: Health }) {
+  const attention = down === 0 ? "" : `, ${down} ${down === 1 ? "needs" : "need"} attention`;
+  return (
+    <>
+      {/* Apart from the drawn count, which makes way for the row's shortcuts and for the rail. */}
+      <span className="sr-only">
+        {total === 0 ? ", no servers" : `, ${running} of ${total} running${attention}`}
+      </span>
+      <span
+        aria-hidden
+        data-project-count=""
+        className={cn(
+          "flex shrink-0 items-center gap-1 text-xs tabular-nums group-data-[collapsible=icon]:hidden",
+          down > 0 && "font-medium text-warning-foreground",
+        )}
+      >
+        {/* A fixed slot each, so the marks and counts line up down the list. */}
+        <span className="grid size-3 shrink-0 place-items-center">
+          {down > 0 ? (
+            <TriangleAlert className="size-3!" />
+          ) : total > 0 ? (
+            <StatusDot tone={running > 0 ? "ok" : "idle"} className="size-1.5" />
+          ) : null}
+        </span>
+        <span className="min-w-8">{total === 0 ? total : `${running}/${total}`}</span>
+      </span>
+    </>
+  );
+}
+
 const projectOf = (route: Route) =>
   route.page === "project" || route.page === "new-server" ? route.project : null;
 
 function ProjectItem({
   org,
   project,
-  units,
+  health,
   active,
   look,
   pinned,
@@ -163,7 +219,7 @@ function ProjectItem({
 }: {
   readonly org: string;
   readonly project: Schemas["Project"];
-  readonly units: number | undefined;
+  readonly health: Health | undefined;
   readonly active: boolean;
   readonly look: Look;
   readonly pinned: boolean;
@@ -194,15 +250,7 @@ function ProjectItem({
             />
           ) : null}
         </span>
-        {units === undefined ? null : (
-          <span
-            aria-hidden
-            data-project-count=""
-            className="shrink-0 text-xs tabular-nums group-data-[collapsible=icon]:hidden"
-          >
-            {units}
-          </span>
-        )}
+        {health === undefined ? null : <ProjectHealth health={health} />}
       </SidebarMenuButton>
       <ProjectMenu
         org={org}
@@ -231,13 +279,14 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
 }
 
 function OrganisationNav({ org, route }: { readonly org: string; readonly route: Route }) {
+  const { isMobile } = useSidebar();
   const read = remoteOf(useQuery(projectsQuery(org)), (data) => data.projects);
   const pins = useProjectPins();
   const togglePin = useTogglePin();
   const projects = pinnedFirst(answered(read) ? read.data : [], pins, (project) => project.id);
-  const counts = useQueries({
+  const healths = useQueries({
     queries: projects.map((project) => unitsQuery(project.id)),
-    combine: (results) => results.map((result) => result.data?.units.length),
+    combine: (results) => results.map((result) => result.data && healthOf(result.data.units)),
   });
   const create = useCapability({ action: "project.create", targets: { org } });
   const [adding, setAdding] = useState(false);
@@ -267,7 +316,7 @@ function OrganisationNav({ org, route }: { readonly org: string; readonly route:
                 key={project.id}
                 org={org}
                 project={project}
-                units={counts[index]}
+                health={healths[index]}
                 active={current === project.id}
                 look={lookOf(project)}
                 pinned={pins.includes(project.id)}
@@ -285,7 +334,7 @@ function OrganisationNav({ org, route }: { readonly org: string; readonly route:
         {adding ? <NewProjectDialog org={org} onClose={() => setAdding(false)} /> : null}
       </SidebarGroup>
       {/* The project list determines the position of every organisation link. */}
-      {read.state === "loading" ? null : <OrgNav org={org} route={route} />}
+      {isMobile && read.state !== "loading" ? <OrgNav org={org} route={route} /> : null}
     </>
   );
 }
@@ -328,6 +377,7 @@ function OrgNav({ org, route }: { readonly org: string; readonly route: Route })
               icon={ORG_TAB_ICONS[tab]}
               label={ORG_TAB_LABELS[tab]}
               active={current === tab}
+              replace={route.page === "org" && route.org === org && route.role === null}
             />
           ))}
           <SharedItem org={org} route={route} />
@@ -563,12 +613,41 @@ function NodeLink({ me, route }: { readonly me: Schemas["Me"]; readonly route: R
 }
 
 /** Reads the last check made by the node. Opening the sidebar never starts an update or a check. */
-function UpdateLink() {
+const useRelease = (enabled: boolean) => {
+  const status = useQuery({
+    ...systemUpdateQuery,
+    staleTime: 60_000,
+    refetchInterval: 300_000,
+    enabled,
+  });
+  return !enabled || !status.data || status.isError ? null : offeredRelease(status.data);
+};
+
+/** The way into Settings, which takes over the sidebar's slot, and whether an update waits there. */
+function SettingsLink({ to, update }: { readonly to: string; readonly update: boolean }) {
+  return (
+    <SidebarMenu>
+      <SidebarMenuItem>
+        <SidebarMenuButton
+          tooltip={update ? "Settings, 1 update" : "Settings"}
+          render={<Link to={to} />}
+        >
+          <span className="relative flex shrink-0">
+            <Settings />
+            {update ? (
+              <span className="absolute -top-0.5 -right-0.5 hidden size-2 rounded-full bg-info ring-2 ring-sidebar group-data-[collapsible=icon]:block" />
+            ) : null}
+          </span>
+          <span className="min-w-0 flex-1 truncate">Settings</span>
+          {update ? <span className="shrink-0 text-xs text-info-foreground">1 update</span> : null}
+        </SidebarMenuButton>
+      </SidebarMenuItem>
+    </SidebarMenu>
+  );
+}
+
+function UpdateLink({ release }: { readonly release: { readonly version: string } }) {
   const close = useClose();
-  const status = useQuery({ ...systemUpdateQuery, staleTime: 60_000, refetchInterval: 300_000 });
-  if (!status.data || status.isError) return null;
-  const release = offeredRelease(status.data);
-  if (!release) return null;
   return (
     <SidebarMenu>
       <SidebarMenuItem>
@@ -597,8 +676,9 @@ export function Sidebar({
   readonly route: Route;
 }) {
   const { isMobile, state, setOpenMobile } = useSidebar();
-  return (
-    <Frame variant="inset" collapsible="icon">
+  const release = useRelease(holdsOnNode(me, "node.settings"));
+  const app = (
+    <>
       {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
       <SidebarHeader>
         {isMobile ? (
@@ -656,11 +736,45 @@ export function Sidebar({
         </SidebarGroup>
         {org === null ? null : <OrganisationNav org={org} route={route} />}
       </NavScroll>
-      <SidebarFooter>
-        {holdsOnNode(me, "node.settings") ? <UpdateLink /> : null}
-        <NodeLink me={me} route={route} />
+      <SidebarFooter
+        className={cn(
+          !isMobile &&
+            "border-t border-transparent group-data-[state=expanded]:border-sidebar-border",
+        )}
+      >
+        {isMobile ? (
+          <>
+            {release === null ? null : <UpdateLink release={release} />}
+            <NodeLink me={me} route={route} />
+          </>
+        ) : (
+          <SettingsLink to={settingsEntry(me, org)} update={release !== null} />
+        )}
         <AccountMenu me={me} />
       </SidebarFooter>
+    </>
+  );
+  // The phone's drawer still lists every page itself.
+  if (isMobile) return <Frame variant="inset">{app}</Frame>;
+  const settings = inSettings(route);
+  return (
+    <Frame variant="inset" collapsible={settings ? "offcanvas" : "icon"}>
+      <div
+        data-sidebar-panel="app"
+        data-shown={settings ? undefined : ""}
+        inert={settings}
+        className="flex min-h-0 w-full flex-1 flex-col"
+      >
+        {app}
+      </div>
+      <div
+        data-sidebar-panel="settings"
+        data-shown={settings ? "" : undefined}
+        inert={!settings || state === "collapsed"}
+        className="absolute inset-y-2 left-2 z-1 flex w-60 flex-col rounded-xl bg-background shadow-sm ring-1 ring-foreground/6"
+      >
+        <SettingsNav me={me} org={org} route={route} open={settings} update={release !== null} />
+      </div>
     </Frame>
   );
 }

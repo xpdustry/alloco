@@ -787,7 +787,9 @@ test("phone forms meet the keyboard, reveal the focused field and dismiss by swi
   await expect(invite).toBeHidden();
 });
 
-test("keeps Jump and Search usable through rotation across the phone breakpoint @phone", async ({
+// A phone on its side keeps the phone's shell; a tablet-sized window crosses to the desktop's. The
+// shell holds while a field has focus, so each crossing happens with the field let go.
+test("keeps Jump and Search usable through a resize across shells @phone", async ({
   page,
   node,
 }) => {
@@ -805,21 +807,26 @@ test("keeps Jump and Search usable through rotation across the phone breakpoint 
   await checkTaskSurface(search);
   expect(await boxOf(input)).toEqual(before);
   await input.fill("paper");
-  await page.setViewportSize({ width: 844, height: 390 });
+  await input.blur();
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.locator("html")).toHaveAttribute("data-shell", "desktop");
   await expect(search).toHaveAttribute("data-slot", "sheet-content");
   await expect(input).toHaveValue("paper");
-  await expect(input).toBeFocused();
+  await input.focus();
   await expect(input).toHaveCSS("font-size", "16px");
   await expect(search.locator('[data-slot="input-group"]')).toHaveCSS("height", "44px");
   const list = await boxOf(search.locator('[data-slot="command-list"]'));
-  expect(list.y + list.height).toBeCloseTo(390, 0);
+  expect(list.y + list.height).toBeCloseTo(768, 0);
   await page.keyboard.press("Escape");
   await expect(desktop).toBeFocused();
 
   await desktop.click();
   await expect(search).toHaveAttribute("data-slot", "dialog-content");
   await expect(input).toBeFocused();
+  await input.blur();
   await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator("html")).toHaveAttribute("data-shell", "phone");
+  await input.focus();
   await setSimulatedKeyboardHeight(page, 420);
   await expect
     .poll(async () => {
@@ -837,8 +844,10 @@ test("keeps Jump and Search usable through rotation across the phone breakpoint 
   const field = local.getByRole("textbox");
   await expect(field).toBeFocused();
   await field.fill("paper");
-  await page.setViewportSize({ width: 844, height: 390 });
-  await expect(field).toBeFocused();
+  await field.blur();
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await expect(page.locator("html")).toHaveAttribute("data-shell", "desktop");
+  await field.focus();
   await expect(field).toHaveValue("paper");
   await field.press("Escape");
   await expect(field).toHaveValue("");

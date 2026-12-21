@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 
 import { consoleOf } from "../console/interactive.ts";
 import { useLogLook } from "../console/LogView.tsx";
+import { useShell } from "../navigation/shell.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
@@ -13,7 +14,6 @@ import { Icon } from "../ui/Icons.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Meter } from "../ui/Meter.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { cardOf } from "../units/card.ts";
 import { KindTile, StateBadge, StatePill, isRunning } from "../units/UnitState.tsx";
 import { projects, type Project, type Sample } from "./samples.ts";
@@ -45,7 +45,7 @@ export function Inspect({
   readonly close: () => void;
 }) {
   const { unit, cpu, memory } = sample;
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const { wrap } = useLogLook();
   const mode = consoleOf(unit);
   return (
@@ -221,7 +221,7 @@ export function Preview({
             ))}
           </CardBody>
         </Card>
-        <p className="hidden px-1 text-sm leading-relaxed text-muted-foreground md:block">
+        <p className="hidden px-1 text-sm leading-relaxed text-muted-foreground desk:block">
           Open a server to inspect its state. Try observability for a long name and a halted server,
           or auth for an empty project.
         </p>

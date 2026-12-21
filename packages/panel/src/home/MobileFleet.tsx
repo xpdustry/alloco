@@ -15,6 +15,7 @@ import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistories } from "../api/events.ts";
 import { answered, type RemoteData } from "../api/remote.ts";
+import { useEntryState } from "../navigation/entryState.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { lookOf, type Look } from "../projects/look.ts";
@@ -519,6 +520,9 @@ export function FleetLanding() {
 }
 
 /** Mounted once the servers are known, so the one that needs attention starts open and stays put. */
+
+const isIds = (saved: unknown): saved is ReadonlyArray<string> =>
+  Array.isArray(saved) && saved.every((id) => typeof id === "string");
 function FleetProjects({
   org,
   shown,
@@ -535,10 +539,15 @@ function FleetProjects({
   readonly pins: ReadonlyArray<string>;
   readonly onTogglePin: (project: string) => void;
 }) {
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => {
-    const urgent = shown.find(({ summary }) => summary.units.some(needsAttention));
-    return new Set(urgent === undefined ? [] : [urgent.summary.project.id]);
-  });
+  // Back to Fleet, or back from another site, finds the same projects open.
+  const [opened, setOpened] = useEntryState<ReadonlyArray<string>>(
+    "fleet:opened",
+    () => {
+      const urgent = shown.find(({ summary }) => summary.units.some(needsAttention));
+      return urgent === undefined ? [] : [urgent.summary.project.id];
+    },
+    isIds,
+  );
   // A filter opens the projects it matched a server in. Closing one lasts until the filter changes.
   const [closed, setClosed] = useState<{ readonly filter: string; readonly ids: Set<string> }>({
     filter,
@@ -564,11 +573,14 @@ function FleetProjects({
           <ProjectRow
             key={id}
             {...props}
-            expanded={matched ? !closed.ids.has(id) : opened.has(id)}
+            expanded={matched ? !closed.ids.has(id) : opened.includes(id)}
             onToggle={() => {
               if (matched)
                 setClosed({ filter, ids: closed.ids.symmetricDifference(new Set([id])) });
-              else setOpened(opened.symmetricDifference(new Set([id])));
+              else
+                setOpened(
+                  opened.includes(id) ? opened.filter((each) => each !== id) : [...opened, id],
+                );
             }}
           />
         );

@@ -17,7 +17,6 @@ import {
   Users,
   type LucideIcon,
 } from "lucide-react";
-import { useState } from "react";
 
 import { useCapability, type Capability } from "../api/capabilities.ts";
 import { useProject } from "../api/catalog.ts";
@@ -32,7 +31,6 @@ import { cn } from "../ui/cn.ts";
 import { ScreenHeading } from "../ui/Page.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { usePowerLock } from "./PowerControls.tsx";
-import { RenameServerDialog } from "./RenameServerDialog.tsx";
 import { restartLabel } from "./restart.ts";
 import { RestartNotice } from "./RestartNeeded.tsx";
 import { StatePill } from "./UnitState.tsx";
@@ -98,11 +96,12 @@ export function MobileServerHeader({
   const activePrimary: PrimaryMobileTab = moreOpen || isSecondaryServerTab(tab) ? "more" : tab;
 
   return (
-    <header className="@container/header sticky top-0 z-20 shrink-0 bg-background/95 backdrop-blur">
+    <header className="@container/header sticky top-0 z-20 shrink-0 bg-background/95 pt-safe backdrop-blur tight:hidden">
       <div className="flex min-h-13 items-center gap-1 pt-1 pr-3.5 pl-1.5">
         <Link
-          to={paths.home(org)}
-          aria-label="Back to fleet"
+          to={paths.project(org, unit.projectId)}
+          up
+          aria-label={`Back to ${projectName ?? "project"}`}
           className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring hover:text-foreground active:bg-accent"
         >
           <ChevronLeft className="size-5" aria-hidden />
@@ -146,17 +145,18 @@ export function MobileMorePane({
   currentTab,
   gates,
   onSelectTab,
+  onRename,
 }: {
   readonly org: string;
   readonly unit: Unit;
   readonly currentTab: ServerTab;
   readonly gates: Readonly<Record<ServerTab, Capability>>;
   readonly onSelectTab: (next: SecondaryServerTab) => void;
+  readonly onRename: () => void;
 }) {
   const rename = useCapability({ action: "unit.update", targets: { unit: unit.id } });
   const saveAsRecipe = useSaveAsRecipe(unit.id);
   const projectName = useProjectName(org, unit.projectId);
-  const [renaming, setRenaming] = useState(false);
   const permitted = SECONDARY_ITEMS.filter((item) => shown(gates[item.id]));
 
   return (
@@ -171,7 +171,7 @@ export function MobileMorePane({
         {rename.allowed ? (
           <button
             type="button"
-            onClick={() => setRenaming(true)}
+            onClick={onRename}
             className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-left text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground">
@@ -194,6 +194,7 @@ export function MobileMorePane({
         {projectName === undefined ? null : (
           <Link
             to={paths.project(org, unit.projectId)}
+            up
             className="flex min-h-13 w-full items-center gap-3 px-4 py-3 text-sm font-medium text-muted-foreground focus-ring-inset hover:text-foreground active:bg-accent"
           >
             <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/60 text-muted-foreground">
@@ -204,7 +205,6 @@ export function MobileMorePane({
           </Link>
         )}
       </div>
-      {renaming ? <RenameServerDialog unit={unit} onClose={() => setRenaming(false)} /> : null}
     </div>
   );
 }
@@ -261,7 +261,7 @@ export function MobileServerDock({
   const consoleLabel = consoleOf(unit).label;
 
   return (
-    <div className="sticky bottom-0 z-20 shrink-0 bg-background">
+    <div className="sticky bottom-0 z-20 shrink-0 bg-background in-data-keyboard:hidden">
       <RestartNotice unit={unit} mobile onReview={onPower} />
       <div
         role="region"

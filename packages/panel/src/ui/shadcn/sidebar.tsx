@@ -8,6 +8,8 @@ import { PanelLeftIcon } from "lucide-react";
 import * as React from "react";
 import { createPortal } from "react-dom";
 
+import { useShell } from "../../navigation/shell.ts";
+import { useBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 import { useFlag } from "../useFlag.ts";
 import { Button } from "./button.tsx";
@@ -35,17 +37,6 @@ type CustomProperties = React.CSSProperties & Record<`--${string}`, string>;
 
 const MOBILE_STYLE: CustomProperties = { "--sidebar-width": SIDEBAR_WIDTH_MOBILE };
 
-const MOBILE_QUERY = "(max-width: 767px)";
-
-const subscribeMobile = (onChange: () => void) => {
-  const query = window.matchMedia(MOBILE_QUERY);
-  query.addEventListener("change", onChange);
-  return () => query.removeEventListener("change", onChange);
-};
-
-export const useIsMobile = () =>
-  React.useSyncExternalStore(subscribeMobile, () => window.matchMedia(MOBILE_QUERY).matches);
-
 const useSidebar = () => {
   const context = React.useContext(SidebarContext);
   if (!context) {
@@ -55,21 +46,34 @@ const useSidebar = () => {
   return context;
 };
 
+/**
+ * While `drilled`, Settings holds the sidebar's slot: it opens whole whatever the rail was, and
+ * Ctrl+B slides it off-canvas rather than down to icons. The rail is as it was once it is left.
+ */
 function SidebarProvider({
   defaultOpen = true,
+  drilled = false,
   className,
   style,
   children,
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean;
+  drilled?: boolean;
 }) {
-  const isMobile = useIsMobile();
+  const isMobile = useShell() === "phone";
   const [swipeTarget, setSwipeTarget] = React.useState<HTMLSpanElement | null>(null);
   const [openMobile, setOpenMobile] = React.useState(false);
 
-  const [open, toggleDesktop] = useFlag("alloco_sidebar", defaultOpen);
-  const toggleSidebar = () => (isMobile ? setOpenMobile((open) => !open) : toggleDesktop());
+  const [railOpen, toggleRail] = useFlag("alloco_sidebar", defaultOpen);
+  const [away, setAway] = React.useState(false);
+  if (!drilled && away) setAway(false);
+  const open = drilled ? !away : railOpen;
+  const toggleSidebar = () => {
+    if (isMobile) setOpenMobile((open) => !open);
+    else if (drilled) setAway((away) => !away);
+    else toggleRail();
+  };
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for the window-wide ⌘B / Ctrl+B shortcut while the sidebar is mounted.
   React.useEffect(() => {
@@ -146,10 +150,16 @@ function Sidebar({
 }) {
   const { isMobile, state, openMobile, setOpenMobile, swipeTarget } = useSidebar();
   const inset = variant === "floating" || variant === "inset";
+  const drawerActions = useBackClose<Drawer.Root.Actions>(isMobile && openMobile);
 
   if (isMobile) {
     return (
-      <Drawer.Root open={openMobile} onOpenChange={setOpenMobile} swipeDirection={side}>
+      <Drawer.Root
+        open={openMobile}
+        onOpenChange={setOpenMobile}
+        actionsRef={drawerActions}
+        swipeDirection={side}
+      >
         {/* Keep swipe-open on the trigger so the screen edge stays free for taps, scrolling and Back. */}
         {swipeTarget &&
           createPortal(
@@ -163,7 +173,7 @@ function Sidebar({
           )}
         <Drawer.Portal>
           <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 phone-sidebar-backdrop" />
-          <Drawer.Viewport className="fixed inset-0 z-50 flex">
+          <Drawer.Viewport className="fixed inset-0 z-50 flex px-safe">
             <Drawer.Popup
               {...props}
               dir={dir}
@@ -189,7 +199,7 @@ function Sidebar({
   return (
     <div
       className={cn(
-        "group peer hidden text-sidebar-foreground md:block",
+        "group peer hidden text-sidebar-foreground desk:block",
         variant === "inset" ? "[--sidebar-rail-inset:1rem]" : "[--sidebar-rail-inset:0.5rem]",
       )}
       data-state={state}
@@ -213,7 +223,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "fixed inset-y-0 z-10 hidden h-svh w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out group-data-[state=collapsed]:delay-35 data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] motion-reduce:transition-none motion-reduce:delay-0 md:flex",
+          "absolute inset-y-0 z-10 hidden w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out group-data-[state=collapsed]:delay-35 data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] motion-reduce:transition-none motion-reduce:delay-0 desk:flex",
           variant === "inset"
             ? "overflow-clip p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))] group-data-[collapsible=icon]:px-0"
             : variant === "floating"
@@ -269,7 +279,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sidebar-inset"
       className={cn(
-        "relative flex w-full flex-1 flex-col bg-background md:peer-data-[variant=inset]:m-2 md:peer-data-[variant=inset]:ml-0 md:peer-data-[variant=inset]:rounded-xl md:peer-data-[variant=inset]:shadow-sm md:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2",
+        "relative flex w-full flex-1 flex-col bg-background desk:peer-data-[variant=inset]:m-2 desk:peer-data-[variant=inset]:ml-0 desk:peer-data-[variant=inset]:rounded-xl desk:peer-data-[variant=inset]:shadow-sm desk:peer-data-[variant=inset]:ring-1 desk:peer-data-[variant=inset]:ring-foreground/6 desk:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2",
         className,
       )}
       {...props}
@@ -340,7 +350,7 @@ function SidebarGroupLabel({
     props: mergeProps<"div">(
       {
         className: cn(
-          "flex h-8 shrink-0 items-center justify-between rounded-md pr-0.5 pl-2 text-xs font-medium text-sidebar-foreground/70 focus-ring-inset transition-[height,opacity] duration-250 ease-out group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:h-0 group-data-[collapsible=icon]:pl-6 group-data-[collapsible=icon]:opacity-0 motion-reduce:transition-none md:overflow-clip pointer-coarse:h-11 pointer-coarse:pr-1 [&>svg]:size-4 [&>svg]:shrink-0",
+          "flex h-8 shrink-0 items-center justify-between rounded-md pr-0.5 pl-2 text-xs font-medium text-sidebar-foreground/70 focus-ring-inset transition-[height,opacity] duration-250 ease-out group-data-[collapsible=icon]:pointer-events-none group-data-[collapsible=icon]:h-0 group-data-[collapsible=icon]:pl-6 group-data-[collapsible=icon]:opacity-0 motion-reduce:transition-none pointer-coarse:h-11 pointer-coarse:pr-1 desk:overflow-clip [&>svg]:size-4 [&>svg]:shrink-0",
           className,
         ),
       },
@@ -474,15 +484,11 @@ function SidebarMenuButton({
     };
   }
 
+  // Only the rail needs its names spelled out. An unseen tooltip would still take the next Escape.
   return (
-    <Tooltip>
+    <Tooltip disabled={state !== "collapsed" || isMobile}>
       {comp}
-      <TooltipContent
-        side="right"
-        align="center"
-        hidden={state !== "collapsed" || isMobile}
-        {...tooltip}
-      />
+      <TooltipContent side="right" align="center" {...tooltip} />
     </Tooltip>
   );
 }
@@ -503,7 +509,7 @@ function SidebarMenuAction({
         className: cn(
           "absolute top-1 right-1 flex aspect-square w-6 items-center justify-center rounded-md p-0 text-sidebar-foreground focus-ring-inset group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=lg]/menu-button:top-2 peer-data-[size=sm]/menu-button:top-0.5 after:absolute after:-inset-2.5 after:hidden hover:bg-sidebar-accent hover:text-sidebar-accent-foreground motion-safe:transition-transform pointer-coarse:top-1! pointer-coarse:right-1 pointer-coarse:size-9 pointer-coarse:after:-inset-1 pointer-coarse:after:block [&>svg]:size-4 [&>svg]:shrink-0",
           showOnHover &&
-            "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 peer-data-active/menu-button:text-sidebar-accent-foreground aria-expanded:opacity-100 md:pointer-fine:opacity-0",
+            "group-focus-within/menu-item:opacity-100 group-hover/menu-item:opacity-100 peer-data-active/menu-button:text-sidebar-accent-foreground aria-expanded:opacity-100 desk:pointer-fine:opacity-0",
           className,
         ),
       },

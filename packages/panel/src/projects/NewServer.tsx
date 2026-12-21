@@ -25,6 +25,7 @@ import { useSessionDraft } from "../drafts/sessionDraft.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useSearchParam } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { allOf as allGates } from "../org/gates.ts";
 import { profileOf } from "../recipes/catalogue.ts";
@@ -37,7 +38,6 @@ import { denialOf } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page, ScreenHeading } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { presetOf } from "./AppPresets.ts";
@@ -103,7 +103,7 @@ function StepBar({
   readonly reachable: number;
   readonly onPick: (step: number) => void;
 }) {
-  if (useIsMobile()) {
+  if (useShell() === "phone") {
     return <MobileStepBar steps={steps} current={current} reachable={reachable} onPick={onPick} />;
   }
   return (
@@ -171,7 +171,7 @@ function ResetForm({ onReset }: { readonly onReset: () => void }) {
         aria-label="Reset form"
         onClick={() => setResetting(true)}
       >
-        <Icon name="restart" className="max-md:hidden" /> Reset
+        <Icon name="restart" className="phone:hidden" /> Reset
       </Button>
       {resetting ? (
         <ConfirmDialog
@@ -304,7 +304,7 @@ function Footer({
       ) : null}
       {step === 0 ? null : (
         <Button
-          className="ml-auto max-md:flex-1"
+          className="ml-auto phone:flex-1"
           variant={last ? "brand" : "default"}
           disabled={blocker !== null}
           loading={last && creating}
@@ -663,6 +663,7 @@ function MobileWizardHeader({
     <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
       <Link
         to={paths.project(org, project)}
+        up
         aria-label="Back to project"
         className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg text-muted-foreground focus-ring active:bg-accent"
       >
@@ -701,10 +702,10 @@ function LoadingSource({
     <Page
       title="New server"
       eyebrow={<ProjectCrumb org={org} project={project} />}
-      compactHeader={useIsMobile() && <MobileWizardHeader org={org} project={project} />}
+      compactHeader={useShell() === "phone" && <MobileWizardHeader org={org} project={project} />}
     >
       {wizard.missing ? (
-        <div className="flex flex-col items-start gap-3 max-md:p-4">
+        <div className="flex flex-col items-start gap-3 phone:p-4">
           {read.state === "failed" ? (
             <ProblemBanner
               className="self-stretch"
@@ -727,7 +728,7 @@ function LoadingSource({
       ) : (
         <span
           role="status"
-          className="flex items-center gap-2 text-sm text-muted-foreground max-md:p-4"
+          className="flex items-center gap-2 text-sm text-muted-foreground phone:p-4"
         >
           <Spinner />
           Loading source…
@@ -804,7 +805,7 @@ function WizardProgress({
 }) {
   return (
     <>
-      <span className="text-xs text-muted-foreground tabular-nums max-md:last:pr-2">
+      <span className="text-xs text-muted-foreground tabular-nums phone:last:pr-2">
         Step {navigation.current + 1} of {navigation.steps.length}
       </span>
       {!wizard.git && isModified(wizard.draft) && resettable ? (
@@ -840,7 +841,7 @@ const submitGateOf = (
 ) => (sendsSecrets(draft, facts) ? allGates([gate, secrets]) : gate);
 
 export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const gate = useCapability({ action: "unit.create", targets: { project } });
   const custom = useCapability({ action: "unit.custom", targets: { project } });
   const secrets = useCapability({
@@ -894,7 +895,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
         )
       }
     >
-      <Card className="@container/wizard relative max-md:grow">
+      <Card className="@container/wizard relative phone:grow">
         <StepBar
           {...navigation}
           reachable={create.isPending || editor.create.isPending ? -1 : navigation.reachable}

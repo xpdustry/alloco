@@ -2,13 +2,20 @@
   position: fixed;
   pointer-events: none;
   z-index: 10;
-  bottom: calc(0.75rem + env(safe-area-inset-bottom));
+  bottom: calc(0.75rem + var(--safe-bottom));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   gap: 0.75rem;
   width: min(21.5rem, calc(100% - 2rem));
   height: 3.75rem;
+}
+/* Typing takes the whole frame. The dock keeps its place, for a closing sheet to hand focus back to. */
+[data-keyboard] [data-phone-dock] {
+  opacity: 0;
+}
+[data-keyboard] [data-phone-dock] > :is(button, [data-destinations]) {
+  pointer-events: none;
 }
 [data-phone-dock]:has(> button):not(:has([data-destinations] > :nth-child(3))) {
   max-width: 20.375rem;
@@ -141,16 +148,16 @@
   > main
   > [data-slot="scroll-area"]
   > [data-slot="scroll-area-viewport"] {
-  scroll-padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  scroll-padding-bottom: calc(5.5rem + var(--safe-bottom));
 }
 [data-slot="sidebar-inset"]:is(:has([data-phone-dock]), :has([data-unsaved-pill]:not([inert])))
   [data-screen] {
-  padding-bottom: calc(5.5rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(5.5rem + var(--safe-bottom));
 }
 
 /* The unsaved changes pill floats at the foot of the content, clear of the home indicator. */
 [data-unsaved-pill] {
-  bottom: calc(1.25rem + env(safe-area-inset-bottom));
+  bottom: calc(1.25rem + var(--safe-bottom));
   max-width: calc(100% - 1.5rem);
   box-shadow: 0 10px 28px #0009;
 }
@@ -159,8 +166,6 @@
   display: none;
 }
 /* Toasts rise above it where they share the bottom edge; on a phone they already clear the dock. */
-@media (width >= 48rem) {
-  body:has([data-unsaved-pill]:not([inert])) .toast-viewport {
-    bottom: calc(5.5rem + env(safe-area-inset-bottom));
-  }
+[data-shell="desktop"] body:has([data-unsaved-pill]:not([inert])) .toast-viewport {
+  bottom: calc(5.5rem + var(--kb, 0px) + var(--safe-bottom));
 }

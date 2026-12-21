@@ -16,7 +16,7 @@ export function Card({ className, ...props }: ComponentProps<typeof Primitive>) 
     <Primitive
       className={cn(
         "gap-0 overflow-clip py-0",
-        "max-md:in-[[data-panel-page]]:mobile-section",
+        "phone:in-[[data-panel-page]]:mobile-section",
         className,
       )}
       {...props}
@@ -30,7 +30,7 @@ export function HeaderBar({ className, ...props }: ComponentProps<"div">) {
     <div
       data-slot="header-bar"
       className={cn(
-        "flex header-bar shrink-0 items-center gap-2 border-b px-3 max-md:px-4 md:pointer-coarse:gap-y-3",
+        "flex header-bar shrink-0 items-center gap-2 border-b px-3 phone:px-4 desk:pointer-coarse:gap-y-3",
         className,
       )}
       {...props}

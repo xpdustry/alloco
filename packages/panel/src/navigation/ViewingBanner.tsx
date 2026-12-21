@@ -12,7 +12,7 @@ export function ViewingBanner() {
   return (
     <section
       aria-label="Viewing as someone else"
-      className="relative z-20 shrink-0 border-b border-info-border bg-info-surface pt-safe md:rounded-t-xl"
+      className="relative z-20 shrink-0 border-b border-info-border bg-info-surface pt-safe desk:rounded-t-xl"
     >
       <div className="flex min-h-10 items-center gap-2 px-4 py-1 text-sm">
         <Icon name="eye" className="size-4 shrink-0 text-info-foreground" />

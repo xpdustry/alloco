@@ -6,10 +6,10 @@ import { useSampleHistories } from "../api/events.ts";
 import { ATTENTION, type StateFilter } from "../home/fleetFilter.ts";
 import { StateMenu } from "../home/StateMenu.tsx";
 import { navigate, paths } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { cn } from "../ui/cn.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { useDisplayed } from "../ui/useDisplayed.ts";
 import { ViewPicker, useViewPreference } from "../ui/ViewPicker.tsx";
 import { useShownAddresses } from "../units/Addresses.tsx";
@@ -76,7 +76,7 @@ export function Fleet({
   readonly project: string;
   readonly units: ReadonlyArray<Schemas["Unit"]>;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const [fallback, alternate] = serverViews(units.length);
   const [layout, select] = useViewPreference(`alloco_server_view_${project}`, fallback, alternate);
   const viewPicker = useDisplayed();
@@ -112,9 +112,9 @@ export function Fleet({
   };
 
   return (
-    <section className="@container flex min-w-0 flex-col md:gap-2" aria-label="Servers">
+    <section className="@container flex min-w-0 flex-col desk:gap-2" aria-label="Servers">
       <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={rankBy} />
-      <div className="flex items-center gap-2 max-md:border-b max-md:px-4 max-md:py-1.5 max-[23rem]:px-3">
+      <div className="flex items-center gap-2 max-[23rem]:px-3 phone:border-b phone:px-4 phone:py-1.5">
         <ServerCount
           total={units.length}
           count={shown.length}
@@ -128,7 +128,7 @@ export function Fleet({
         <QuickFilter
           label="Filter by name or status"
           placeholder={mobile ? "Filter" : "Filter by name or status"}
-          className="flex-1 md:@3xl:max-w-60"
+          className="flex-1 desk:@3xl:max-w-60"
           value={query}
           onChange={filter}
           onOpenFirst={openFirst}
@@ -141,7 +141,7 @@ export function Fleet({
             alternative="table"
             value={layout}
             onChange={select}
-            className="hidden md:@xl:flex"
+            className="hidden desk:@xl:flex"
           />
         )}
       </div>
@@ -203,7 +203,7 @@ function ServerCount({
     <>
       <h2
         className={cn(
-          "mr-auto flex items-baseline gap-2 text-base font-heading tracking-heading max-[23rem]:sr-only md:text-lg md:@max-3xl:sr-only",
+          "mr-auto flex items-baseline gap-2 text-base font-heading tracking-heading max-[23rem]:sr-only desk:text-lg desk:@max-3xl:sr-only",
           hasTools && "max-[28rem]:sr-only",
         )}
       >

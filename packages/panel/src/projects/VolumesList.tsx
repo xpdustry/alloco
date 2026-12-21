@@ -269,7 +269,7 @@ function VolumeRow({
   return (
     <Disclosure.Root
       render={<li ref={row} />}
-      className="grid min-w-0 grid-cols-volume-phone items-center gap-x-3 px-3 pt-1 pb-3 text-xs max-md:px-4 @max-2xl:relative @max-2xl:isolate @max-2xl:select-none @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @2xl:transition-colors @2xl:hover:bg-accent/30 @4xl:gap-x-5"
+      className="grid min-w-0 grid-cols-volume-phone items-center gap-x-3 px-3 pt-1 pb-3 text-xs @max-2xl:relative @max-2xl:isolate @max-2xl:select-none @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @2xl:transition-colors @2xl:hover:bg-accent/30 @4xl:gap-x-5 phone:px-4"
       onOpenChange={(open) => {
         if (open && row.current) followGrowth(row.current);
       }}
@@ -390,7 +390,7 @@ export function VolumesList({
         {shown?.count === 0 ? null : headerAction}
       </HeaderBar>
       {notice ? (
-        <p className="border-b px-3 py-2 text-xs text-muted-foreground max-md:px-4">{notice}</p>
+        <p className="border-b px-3 py-2 text-xs text-muted-foreground phone:px-4">{notice}</p>
       ) : null}
       <Remote data={result} className="m-4" retrying={query.isFetching}>
         {({ count, rows }) =>

@@ -37,8 +37,8 @@ describe("usePlaceCrumbs", () => {
   });
 
   it("names the page of the node that shows, not one its viewer may not open", async () => {
-    expect(await crumbsAt("/node", ["node.read"])).toBe("Node / Health & gateway");
-    expect(await crumbsAt("/node", ["members.read"])).toBe("Node / People");
+    expect(await crumbsAt("/node", ["node.read"])).toBe("Settings / Node / Health & gateway");
+    expect(await crumbsAt("/node", ["members.read"])).toBe("Settings / Node / People");
     expect(await crumbsAt("/node", [])).toBe("");
   });
 });

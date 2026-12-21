@@ -27,6 +27,7 @@ import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole, type ConsoleStatus, type Hole } from "../api/console.ts";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths, useRoutePath, useSearchParam } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, HeaderBar } from "../ui/Card.tsx";
@@ -41,9 +42,9 @@ import {
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/shadcn/input-group.tsx";
 import { Input } from "../ui/shadcn/input.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Clock, dayHeading, Time, useNow } from "../ui/Time.tsx";
+import { useKeyboardOpen } from "../ui/viewport.ts";
 import { SavedLogs, type RunSummary } from "../units/RunLogsSheet.tsx";
 import { describeRun, linkedRunOf, type RunDescription, type RunLink } from "../units/runs.ts";
 import { isActive } from "../units/UnitState.tsx";
@@ -60,7 +61,6 @@ import { consoleOf } from "./interactive.ts";
 import { useLogSearch, useLogViewport, type LogSearch } from "./LogFind.tsx";
 import { LogTools } from "./LogTools.tsx";
 import { LogArea, LogToggles, useConsolePin, useLogLook, ViewToggle } from "./LogView.tsx";
-import { useMobileKeyboard } from "./mobileKeyboard.ts";
 import { repliesTo } from "./replies.ts";
 import { withRunMarks } from "./runMarks.ts";
 
@@ -279,7 +279,7 @@ function CommandShortcuts({
     <div
       role="toolbar"
       aria-label="Command shortcuts"
-      className="flex items-center gap-1.5 border-t border-border bg-card px-2.5 py-1"
+      className="console-shortcuts flex items-center gap-1.5 border-t border-border bg-card px-2.5 py-1"
     >
       <Button
         type="button"
@@ -443,7 +443,6 @@ function CommandBar({
   send,
   onSent,
   mobile = false,
-  keyboardInset = 0,
   showAccessory = false,
   chips = NO_CHIPS,
   onFocusChange,
@@ -455,7 +454,6 @@ function CommandBar({
   readonly send: (line: string) => boolean;
   readonly onSent: () => void;
   readonly mobile?: boolean;
-  readonly keyboardInset?: number;
   readonly showAccessory?: boolean;
   readonly chips?: ReadonlyArray<CommandChip>;
   readonly onFocusChange?: (focused: boolean) => void;
@@ -485,15 +483,9 @@ function CommandBar({
         ) : null}
         <form
           className={cn(
-            "flex flex-col gap-1.5 bg-background px-2.5",
+            "flex flex-col gap-1.5 bg-background px-2.5 pb-safe-2",
             accessoryVisible ? "pt-1" : "border-t border-border pt-2",
-            keyboardInset > 0 && "pb-2",
           )}
-          style={
-            keyboardInset > 0
-              ? undefined
-              : { paddingBottom: "calc(0.5rem + env(safe-area-inset-bottom, 0px))" }
-          }
           onSubmit={submit}
         >
           <div className="flex items-center gap-2">
@@ -687,7 +679,7 @@ export function ConsolePreview({
   const from = recent === lines ? undefined : recent[0]?.seq;
   return (
     <Card className="min-w-0 overflow-hidden">
-      <HeaderBar className="justify-between gap-1 pr-2 max-md:pr-2">
+      <HeaderBar className="justify-between gap-1 pr-2 phone:pr-2">
         <h2 aria-label={consoleOf(unit).label} className="min-w-0 flex-1 text-sm font-medium">
           <Link
             to={paths.server(org, unit.id, "console")}
@@ -748,32 +740,30 @@ export const consoleNotice = (status: ConsoleStatus, notice: string | null, miss
 };
 
 const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean) => {
-  const isMobile = useIsMobile();
-  const containerRef = useRef<HTMLDivElement>(null);
+  const isMobile = useShell() === "phone";
   const [composerFocused, setComposerFocused] = useState(false);
   const activeComposerFocus = isMobile && canType && composerFocused && live;
-  const keyboard = useMobileKeyboard(isMobile, containerRef, activeComposerFocus);
-  const accessoryVisible = activeComposerFocus && !keyboard.dismissed;
+  // Android's Back can close the keyboard and keep the focus: the shortcuts go until the next tap.
+  const keyboard = useKeyboardOpen();
+  const [wasOpen, setWasOpen] = useState(keyboard);
+  const [dismissed, setDismissed] = useState(false);
+  if (wasOpen !== keyboard) {
+    setWasOpen(keyboard);
+    setDismissed(!keyboard);
+  }
+  const accessoryVisible = activeComposerFocus && !dismissed;
   const recipes = useQuery({
     ...recipesQuery,
     enabled: isMobile && canType && unit.recipeId !== null,
     retry: false,
   });
   const chips = isMobile && canType ? chipsForRecipe(unit, recipes.data?.recipes) : NO_CHIPS;
-  const mobileStyle =
-    keyboard.inset > 0
-      ? { paddingBottom: `${keyboard.inset}px` }
-      : canType && !live
-        ? { paddingBottom: "env(safe-area-inset-bottom, 0px)" }
-        : undefined;
   return {
     isMobile,
-    containerRef,
     setComposerFocused,
-    keyboard,
+    clearDismissed: () => setDismissed(false),
     accessoryVisible,
     chips,
-    mobileStyle,
   };
 };
 
@@ -795,15 +785,8 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
   const message = consoleNotice(status, notice, logs.missing);
   const canType = consoleOf(unit).canType;
-  const {
-    isMobile,
-    containerRef,
-    setComposerFocused,
-    keyboard,
-    accessoryVisible,
-    chips,
-    mobileStyle,
-  } = useConsoleLayout(unit, canType, logs.opened === null);
+  const { isMobile, setComposerFocused, clearDismissed, accessoryVisible, chips } =
+    useConsoleLayout(unit, canType, logs.opened === null);
   const followLive = () => {
     search.change(null);
     setFollow(true);
@@ -871,7 +854,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
         </>
       )}
       {canType ? (
-        <div hidden={logs.opened !== null} className="shrink-0">
+        <div hidden={logs.opened !== null} className="shrink-0 tight:not-focus-within:hidden">
           <CommandBar
             key={unit.id}
             unit={unit.id}
@@ -880,11 +863,10 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
             send={send}
             onSent={() => setAsked(lines.at(-1)?.seq ?? -1)}
             mobile={isMobile}
-            keyboardInset={keyboard.inset}
             showAccessory={accessoryVisible}
             chips={chips}
             onFocusChange={setComposerFocused}
-            onInteract={keyboard.clearDismissed}
+            onInteract={clearDismissed}
           />
         </div>
       ) : null}
@@ -893,10 +875,11 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   if (isMobile) {
     return (
       <div
-        ref={containerRef}
         data-slot="console-mobile"
-        style={mobileStyle}
-        className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background"
+        className={cn(
+          "flex min-h-0 flex-1 flex-col overflow-hidden bg-background console-frame",
+          canType && logs.opened !== null && "phone-sheet-bottom",
+        )}
       >
         {content}
       </div>

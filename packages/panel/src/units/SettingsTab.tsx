@@ -43,7 +43,7 @@ function RuntimeId({ id, label }: { readonly id: string; readonly label: string 
 function Runtime({ unit }: { readonly unit: Unit }) {
   return (
     <SettingsCard title="Runtime" icon={Activity}>
-      <dl className="px-3 py-1 max-md:px-4">
+      <dl className="px-3 py-1 phone:px-4">
         <Setting label="Desired state">
           {unit.wantedState === "running" ? "Running" : "Stopped"}
         </Setting>
@@ -72,7 +72,7 @@ function Resources({ org, unit }: { readonly org: string; readonly unit: Unit })
   const write = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   const [editing, setEditing] = useState(false);
   return (
-    <Card className="grid grid-cols-label-value items-center gap-x-3 px-3 py-2 max-md:px-4 @xl:flex @xl:flex-row @xl:gap-x-5 @xl:py-3">
+    <Card className="grid grid-cols-label-value items-center gap-x-3 px-3 py-2 @xl:flex @xl:flex-row @xl:gap-x-5 @xl:py-3 phone:px-4">
       <SettingTitle icon={Gauge}>Resources</SettingTitle>
       <dl className="col-span-2 row-start-2 mt-2 grid min-w-0 flex-1 grid-cols-3 gap-x-2 border-t pt-2 @xl:mt-0 @xl:divide-x @xl:border-t-0 @xl:border-l @xl:pt-0 @xl:*:pl-4">
         <Detail label="CPU">{cores(unit.limits.cpuMillis / 1000)}</Detail>
@@ -144,7 +144,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
 
 function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }) {
   return (
-    <dl className="divide-y divide-border/60 px-3 py-1 max-md:px-4 md:@sm/settings:*:py-1.5 pointer-coarse:*:min-h-11">
+    <dl className="divide-y divide-border/60 px-3 py-1 pointer-coarse:*:min-h-11 phone:px-4 desk:@sm/settings:*:py-1.5">
       <Setting label="Image">
         <CopyableValue text={process.image} what="Image" truncate />
       </Setting>
@@ -276,13 +276,13 @@ function Mounts({
       }
     >
       {mounts.length === 0 ? (
-        <p className="px-3 py-3 text-xs text-muted-foreground max-md:px-4">No volumes mounted</p>
+        <p className="px-3 py-3 text-xs text-muted-foreground phone:px-4">No volumes mounted</p>
       ) : (
         <ul
           ref={edges.watch}
           onScroll={edges.onScroll}
           className={cn(
-            "max-h-56 divide-y divide-border/60 overflow-y-auto px-3 py-1 max-md:px-4",
+            "max-h-56 divide-y divide-border/60 overflow-y-auto px-3 py-1 phone:px-4",
             edges.fade,
           )}
         >
@@ -313,16 +313,16 @@ function Mounts({
 export function SettingsTab({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const process = unit.config?.process;
   return (
-    <div className="@container flex min-w-0 flex-col gap-3 max-md:gap-0">
+    <div className="@container flex min-w-0 flex-col gap-3 phone:gap-0">
       <RestartNotes unit={unit} />
       <Resources org={org} unit={unit} />
-      <div className="grid min-w-0 items-start gap-3 max-md:gap-0 @2xl:grid-cols-2 @4xl:grid-cols-5">
-        <div className="flex min-w-0 flex-col gap-3 max-md:gap-0 @4xl:col-span-3">
+      <div className="grid min-w-0 items-start gap-3 @2xl:grid-cols-2 @4xl:grid-cols-5 phone:gap-0">
+        <div className="flex min-w-0 flex-col gap-3 @4xl:col-span-3 phone:gap-0">
           {process ? (
             <Process unit={unit} process={process} />
           ) : (
             <SettingsCard icon={SquareTerminal} title="Process">
-              <p className="p-3 text-xs text-muted-foreground max-md:px-4">
+              <p className="p-3 text-xs text-muted-foreground phone:px-4">
                 {unit.config === null
                   ? "You don’t have permission to view this server’s configuration."
                   : "No process configured"}
@@ -331,7 +331,7 @@ export function SettingsTab({ org, unit }: { readonly org: string; readonly unit
           )}
           {process ? null : <Runtime unit={unit} />}
         </div>
-        <div className="flex min-w-0 flex-col gap-3 max-md:gap-0 @4xl:col-span-2">
+        <div className="flex min-w-0 flex-col gap-3 @4xl:col-span-2 phone:gap-0">
           {/* From the steadiest to the one that grows as it loads, so none pushes another down. */}
           {process ? <Runtime unit={unit} /> : null}
           {unit.config === null ? null : (

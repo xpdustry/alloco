@@ -26,6 +26,7 @@ import {
   useUpload,
 } from "../api/files.ts";
 import { problemText } from "../api/problem.ts";
+import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
@@ -37,7 +38,6 @@ import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { downloadAs, nameOf } from "./download.ts";
@@ -192,7 +192,7 @@ function SearchBar({
     setCurrent(null);
     setListed(true);
   };
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const jump = (index: number) => {
     const match = matches[index];
     if (match === undefined || search.data === undefined) return;
@@ -249,7 +249,7 @@ function SearchBar({
             spellCheck={false}
             autoComplete="off"
             maxLength={1024}
-            className="h-8 pr-9 pl-7 font-mono text-base placeholder:font-sans md:text-xs pointer-coarse:pr-11"
+            className="h-8 pr-9 pl-7 font-mono text-base placeholder:font-sans pointer-coarse:pr-11 desk:text-xs"
             value={text}
             onChange={(event) => setText(event.target.value.replaceAll(/[\r\n]/gu, ""))}
             onKeyDown={keyDown}
@@ -345,7 +345,7 @@ function SearchBar({
       <Disclosure.Panel>
         <ol
           aria-label="Matches"
-          className="max-h-48 overflow-y-auto border-t py-1 text-xs md:max-h-56"
+          className="max-h-48 overflow-y-auto border-t py-1 text-xs desk:max-h-56"
         >
           {matches.map((match, index) => (
             <li key={match.offset}>
@@ -593,8 +593,8 @@ function LargeFileTextBody({
           flush
           ref={code.ref}
           className={cn(
-            "h-auto flex-1 resize-none max-md:min-h-96",
-            "max-md:[&_.cm-editor]:text-sm! max-md:[&_.cm-scroller]:leading-5!",
+            "h-auto flex-1 resize-none phone:min-h-96",
+            "phone:[&_.cm-editor]:text-sm! phone:[&_.cm-scroller]:leading-5!",
           )}
           text=""
           readOnly
@@ -674,7 +674,7 @@ export function LargeFileViewer({
     <section aria-label={path} className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={onClose}>
         <span className="mr-2 flex items-center gap-2 text-xs text-muted-foreground">
-          <DataSize bytes={state.size} className="hidden md:@sm:inline" />
+          <DataSize bytes={state.size} className="hidden desk:@sm:inline" />
           <ReadOnlyBadge limit={limit} />
         </span>
         <FileMenu pin={pin} text={state.phase === "text" ? code : null} entries={menu} />

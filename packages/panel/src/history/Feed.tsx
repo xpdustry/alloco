@@ -234,7 +234,7 @@ function Facts({ entry }: { readonly entry: Entry }) {
   const actor = actorDisplay(entry);
   const at = new Date(entry.at);
   return (
-    <div className="col-start-2 flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground max-md:justify-between @xl:contents">
+    <div className="col-start-2 flex min-w-0 items-baseline gap-2 text-xs text-muted-foreground @xl:contents phone:justify-between">
       <span className="flex min-w-0 items-start gap-1.5 @xl:col-start-3 @xl:pt-1.5">
         <ActorMark actor={actor} />
         <span className="min-w-0 wrap-anywhere">
@@ -341,7 +341,7 @@ function Line({
         <Glyph aria-hidden />
       </span>
       <div className="min-w-0 @xl:pt-1">
-        <p className="text-sm leading-5 wrap-anywhere text-foreground max-md:text-pretty">
+        <p className="text-sm leading-5 wrap-anywhere text-foreground phone:text-pretty">
           <Sentence entry={entry} reading={reading} units={units} here={here} linked={linked} />
         </p>
         {note === null ? null : aside === undefined && typeof note === "string" ? (
@@ -623,7 +623,7 @@ export function RecentActivity({
               <Glyph className="size-3.5" aria-hidden />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="line-clamp-2 text-sm leading-5 wrap-anywhere max-md:text-pretty">
+              <p className="line-clamp-2 text-sm leading-5 wrap-anywhere phone:text-pretty">
                 <Sentence entry={entry} reading={reading} units={units} here={unit.id} />
               </p>
               <p className="truncate text-xs text-muted-foreground">

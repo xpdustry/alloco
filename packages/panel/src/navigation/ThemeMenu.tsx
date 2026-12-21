@@ -24,7 +24,7 @@ export function ThemeMenu({ children }: { readonly children?: ReactNode }) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label="Theme"
-                  className="touch-target max-md:w-full! max-md:justify-between max-md:pr-3 max-md:pl-1 md:pointer-coarse:mx-2"
+                  className="touch-target phone:w-full! phone:justify-between phone:pr-3 phone:pl-1 desk:pointer-coarse:mx-2"
                 />
               }
             />
@@ -35,7 +35,7 @@ export function ThemeMenu({ children }: { readonly children?: ReactNode }) {
         </TooltipTrigger>
         <TooltipContent>Theme</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="md:w-48">
+      <DropdownMenuContent align="end" className="desk:w-48">
         {palettes.map(({ value, label }) => (
           <DropdownMenuItem
             key={value}

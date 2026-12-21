@@ -7,6 +7,7 @@ import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import { useSampleHistories } from "../api/events.ts";
 import { answered } from "../api/remote.ts";
 import { navigate, paths } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
@@ -27,7 +28,6 @@ import {
   DropdownMenuLabel,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { ViewPicker, useViewPreference } from "../ui/ViewPicker.tsx";
 import { unitView } from "../units/UnitState.tsx";
@@ -418,7 +418,7 @@ function ProjectCount({
 }
 
 export function Home({ org }: { readonly org: string }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const orgName = useOrgName(org);
   const pins = useProjectPins();
   const togglePin = useTogglePin();
@@ -480,7 +480,7 @@ export function Home({ org }: { readonly org: string }) {
   ) : (
     <div
       data-panel-page
-      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8 md:gap-6 md:px-6 md:pt-6 md:pb-12"
+      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8 desk:gap-6 desk:px-6 desk:pt-6 desk:pb-12"
     >
       <FleetBanner orgName={orgName} status={projectsRead.state} all={all} />
       <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">

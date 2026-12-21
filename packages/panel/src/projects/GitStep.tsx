@@ -95,7 +95,7 @@ export function GitStep({
         {!editor.create.isSuccess ? (
           <Button
             variant="default"
-            className="ml-auto max-md:flex-1"
+            className="ml-auto phone:flex-1"
             form={editor.formId}
             type="submit"
             disabled={!editor.buildable}
@@ -104,7 +104,7 @@ export function GitStep({
             Start build
           </Button>
         ) : build && isDeployable(build) ? (
-          <Button variant="default" className="ml-auto max-md:flex-1" onClick={() => onPick(build)}>
+          <Button variant="default" className="ml-auto phone:flex-1" onClick={() => onPick(build)}>
             Use build
           </Button>
         ) : null}

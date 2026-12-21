@@ -83,7 +83,7 @@ function Modal({
       {...useInitialFocus()}
       finalFocus={finalFocus}
       showCloseButton={dismissible !== false}
-      className={`flex max-h-11/12 flex-col max-md:phone-dialog ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
+      className={`flex flex-col overflow-y-auto overscroll-contain ${WIDTHS[side === "wide" ? "wide" : "center"]}`}
     >
       <DialogHeader className="pr-8">
         <DialogTitle className="leading-snug wrap-anywhere">{title}</DialogTitle>
@@ -117,7 +117,7 @@ export function Dialog(props: DialogProps) {
           {props.children}
         </SheetBody>
         {props.footer == null ? null : (
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 pt-3 phone-sheet-bottom [&_button]:min-h-11">
+          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t px-4 pt-3 phone-sheet-bottom tight:not-focus-within:hidden [&_button]:min-h-11">
             {props.footer}
           </div>
         )}

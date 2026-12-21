@@ -296,7 +296,7 @@ function PortRow({
   readonly onRemove: () => void;
 }) {
   return (
-    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 max-md:@max-xl:gap-y-0 max-md:@max-xl:py-1 max-md:[&_.copy-value]:my-0 pointer-coarse:[&_.copy-value]:min-h-11 max-md:[&>td]:px-4">
+    <Tr className="@max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-y-1 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 phone:[&_.copy-value]:my-0 phone:[&>td]:px-4">
       <Td className="py-1 @max-xl:h-auto @max-xl:min-w-0 @max-xl:py-0 @max-xl:pr-0">
         <AccessCell port={port} domains={domains} access={access} />
       </Td>
@@ -304,7 +304,7 @@ function PortRow({
         <div className="flex items-center gap-2">
           <ArrowRight
             aria-hidden
-            className="size-3.5 shrink-0 text-muted-foreground max-md:hidden"
+            className="size-3.5 shrink-0 text-muted-foreground phone:hidden"
           />
           <AddressLine address={{ kind: "inside", text: `${unit.name}:${port.containerPort}` }} />
         </div>
@@ -312,7 +312,7 @@ function PortRow({
       <Td className="@max-xl:col-start-2 @max-xl:row-start-2 @max-xl:h-auto @max-xl:text-right">
         <Badge tone={port.http ? "web" : "outline"}>{protocolOf(port)}</Badge>
       </Td>
-      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:h-auto md:@max-xl:-my-1 max-md:@max-xl:[&>button]:-mr-1">
+      <Td className="text-right @max-xl:col-start-2 @max-xl:row-start-1 @max-xl:h-auto desk:@max-xl:-my-1 phone:@max-xl:[&>button]:-mr-1">
         <PortActions
           port={port}
           running={isActive(unit.observedState)}
@@ -548,7 +548,7 @@ export function NetworkTab({ unit }: { readonly unit: Unit }) {
   const write = useCapability({ action: "network.write", targets: { scope: `unit:${unit.id}` } });
   const org = useQuery(projectQuery(unit.projectId)).data?.project.organisationId;
   return (
-    <div className="flex flex-col gap-3 max-md:gap-0">
+    <div className="flex flex-col gap-3 phone:gap-0">
       <Ports unit={unit} org={org} write={write} />
       <DomainsCard unit={unit} org={org} write={write} />
     </div>

@@ -1,5 +1,6 @@
 import { useState } from "react";
 
+import { useShell } from "../navigation/shell.ts";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -7,7 +8,6 @@ import { Icon } from "../ui/Icons.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tabs } from "../ui/Tabs.tsx";
 import { applyPalette, palettes, usePalette } from "../ui/theme.ts";
 import { Toaster } from "../ui/Toaster.tsx";
@@ -55,7 +55,7 @@ export function Playground() {
   const [page, setPage] = useState<Page>(
     () => pages.find((p) => p.id === initial.get("page"))?.id ?? "preview",
   );
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const palette = usePalette();
   const showPhone = compare && !mobile;
   const src =

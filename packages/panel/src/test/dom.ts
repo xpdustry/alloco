@@ -61,9 +61,11 @@ export const typed = (input: HTMLInputElement | HTMLTextAreaElement, value: stri
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 
+/** Wears the phone's shell or the desktop's, as public/boot.js would pick it. */
 export const setMobile = (mobile: boolean) => {
+  document.documentElement.dataset["shell"] = mobile ? "phone" : "desktop";
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: mobile && query.includes("767px"),
+    matches: false,
     media: query,
     onchange: null,
     addEventListener: () => {},

@@ -56,7 +56,7 @@ function Created({ at, now }: { readonly at: string; readonly now: number }) {
       content={`${fullDate.format(Date.parse(at))} (${formatRelative(at, now)})`}
       className="cursor-help items-baseline gap-1.5 whitespace-nowrap tabular-nums @2xl:@max-4xl:flex-col @2xl:@max-4xl:gap-0"
     >
-      <span className="font-medium max-md:text-sm max-md:font-semibold @4xl:w-18">{day.label}</span>
+      <span className="font-medium @4xl:w-18 phone:text-sm phone:font-semibold">{day.label}</span>
       <Clock at={at} className="text-muted-foreground" />
     </Tooltip>
   );
@@ -116,11 +116,11 @@ function BackupRow({
   return (
     <Tr
       className={cn(
-        "relative @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-3 @max-2xl:py-2 max-md:@max-2xl:gap-y-0 max-md:@max-2xl:px-4 max-md:@max-2xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
-        state.tone === "danger" && "max-md:bg-destructive/5",
+        "relative @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-3 @max-2xl:py-2 phone:@max-2xl:gap-y-0 phone:@max-2xl:px-4 phone:@max-2xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
+        state.tone === "danger" && "phone:bg-destructive/5",
       )}
     >
-      <Td className="max-md:@max-2xl:flex max-md:@max-2xl:min-h-10 max-md:@max-2xl:items-center @2xl:@max-4xl:py-1.5">
+      <Td className="@2xl:@max-4xl:py-1.5 phone:@max-2xl:flex phone:@max-2xl:min-h-10 phone:@max-2xl:items-center">
         <Created at={backup.createdAt} now={now} />
       </Td>
       <Td className="py-1 @max-2xl:col-start-1 @max-2xl:row-start-2 @max-2xl:py-0">
@@ -145,7 +145,7 @@ function BackupRow({
       <Td className="text-right whitespace-nowrap text-muted-foreground @max-2xl:col-start-2 @max-2xl:row-start-2">
         {backup.sizeBytes === null ? "–" : <DataSize bytes={backup.sizeBytes} />}
       </Td>
-      <Td className="@max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:mr-8 @max-2xl:text-right max-md:@max-2xl:mr-9">
+      <Td className="@max-2xl:col-start-2 @max-2xl:row-start-1 @max-2xl:mr-8 @max-2xl:text-right phone:@max-2xl:mr-9">
         <Badge tone={state.tone}>{state.label}</Badge>
       </Td>
       <Td className="text-right @max-2xl:absolute @max-2xl:top-1 @max-2xl:right-2">

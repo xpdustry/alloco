@@ -163,7 +163,7 @@ function StopLabels({
           tabIndex={-1}
           disabled={disabled}
           className={cn(
-            "absolute top-0 flex -translate-x-1/2 items-center justify-center font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground max-md:text-xs pointer-coarse:size-11",
+            "absolute top-0 flex -translate-x-1/2 items-center justify-center font-mono text-2xs text-muted-foreground tabular-nums transition-colors hover:text-foreground pointer-coarse:size-11 phone:text-xs",
             span > 5 && index < span && (index % 2 === 1 || index === span - 1) && "max-sm:hidden",
             amount === stop && "text-foreground",
             freeAmount !== null && stop > freeAmount && "text-destructive",
@@ -271,10 +271,10 @@ function AmountInput({
         aria-describedby={note === null ? undefined : id + "-note"}
         aria-description={description}
         aria-invalid={note?.alarm === true || undefined}
-        className="h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 md:text-xs"
+        className="h-7 w-20 min-w-0 text-right font-mono tabular-nums placeholder:font-sans disabled:opacity-70 sm:w-24 desk:text-xs"
         onChange={(event) => onChange(event.target.value)}
       />
-      <span className="w-8 shrink-0 text-xs text-muted-foreground max-md:text-sm sm:w-9">
+      <span className="w-8 shrink-0 text-xs text-muted-foreground sm:w-9 phone:text-sm">
         {unit}
       </span>
     </>

@@ -20,7 +20,7 @@
  *   /node/recipes/:recipe                 one recipe: its outline, YAML and every revision
  *   /bootstrap  /invite?code=…            ways in, shown signed out too
  */
-import { useEffect, useState, useSyncExternalStore } from "react";
+import { useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
 
 import { panelHref } from "./links.ts";
 
@@ -251,6 +251,32 @@ export const homeOf = (scope: string, org: string | null = null) => {
   return kind === "unit" ? paths.server(org, id) : paths.home(org);
 };
 
+/** Routes differing only by tab are one screen: its sections share a place in history. */
+export const screenKey = (route: Route) =>
+  Object.entries(route)
+    .filter(([key]) => key !== "tab")
+    .join("|");
+
+/** Whether a location shows the screen `target` does. `/` is Fleet, of the organisation last visited. */
+const sameScreen = (target: string) => {
+  const wanted = parseRoute(pathOf(target));
+  return (location: string) => {
+    const route = parseRoute(pathOf(location));
+    return (
+      screenKey(route) === screenKey(wanted) || (wanted.page === "home" && route.page === "root")
+    );
+  };
+};
+
+/** Fleet, Activity and Recipes: the places the phone's dock switches between. */
+const isRoot = (route: Route) =>
+  route.page === "root" ||
+  route.page === "home" ||
+  route.page === "history" ||
+  route.page === "recipes";
+
+const isFleet = (route: Route) => route.page === "root" || route.page === "home";
+
 type Proceed = () => void;
 
 interface NavigateOptions {
@@ -263,9 +289,26 @@ interface NavigateOptions {
 }
 type Blocker = (proceed: Proceed) => void;
 
+/** How the current entry was reached: Back and Forward are a pop, and so is Up. */
+type NavigationKind = "push" | "replace" | "pop";
+
+/** How many in-app places beneath it an entry remembers. */
+const TRAIL = 20;
+
+/** How many times the router asks the browser to undo a step before it follows it instead. */
+const RETURNS = 3;
+
 interface HistoryEntry {
   readonly idx: number;
+  /** Names the screen kept here, for the state it is left in. An index comes back with a new page load. */
+  readonly id: string;
   readonly path?: string;
+  /** The in-app locations beneath this entry, nearest last, so Up can pop to one of them. */
+  readonly trail: ReadonlyArray<string>;
+}
+
+interface PopEvent {
+  readonly hasUAVisualTransition?: boolean;
 }
 
 export interface RouterHost {
@@ -280,8 +323,21 @@ export interface RouterHost {
     pushState: (data: unknown, unused: string, url?: string | URL | null) => void;
     go: (delta?: number) => void;
   };
-  addEventListener: (type: "popstate", listener: () => void) => void;
+  addEventListener: (type: "popstate", listener: (event: PopEvent) => void) => void;
 }
+
+const trailOf = (state: unknown): ReadonlyArray<string> => {
+  if (typeof state !== "object" || state === null || !("trail" in state)) return [];
+  const { trail } = state;
+  return Array.isArray(trail) ? trail.filter((place) => typeof place === "string") : [];
+};
+
+const newId = () => Math.random().toString(36).slice(2);
+
+const idOf = (state: unknown) =>
+  typeof state === "object" && state !== null && "id" in state && typeof state.id === "string"
+    ? state.id
+    : null;
 
 const indexOf = (state: unknown): number | null => {
   if (typeof state !== "object" || state === null || !("idx" in state)) return null;
@@ -307,12 +363,28 @@ export const searchOf = (location: string) => {
 
 export const createHistoryRouter = (host: RouterHost) => {
   const listeners = new Set<() => void>();
+  const leaving = new Set<(id: string) => void>();
+  /** Overlays Back closes before it leaves the page, latest last. */
+  const dismissers: Array<Proceed> = [];
   let blocker: Blocker | null = null;
   let currentLocation = locationOf(host);
   let currentIdx = 0;
+  let currentId = newId();
+  /** Where each entry seen by this page is now: one replaced since outdates the trails above it. */
+  const places = new Map<number, string>();
+  let currentTrail: ReadonlyArray<string> = [];
+  let currentKind: NavigationKind = "push";
+  /** Whether the browser already animated the step here, as Safari does for an edge swipe. */
+  let animated = false;
   let initialized = false;
-  let bouncing = false;
-  let replayAfterBounce: Proceed | null = null;
+  /** While the browser returns from a step the page undid: what waits for it to be back here. */
+  let returning: Array<Proceed> | null = null;
+  let returns = 0;
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  /** Whether a pop this router asked for is on its way, so a double tap goes up once. */
+  let popping = false;
+  /** What takes the place of the entry that pop lands on. */
+  let landing: string | null = null;
   /** Counts unguarded navigations: each voids whatever the guard held before it. */
   let voided = 0;
 
@@ -325,65 +397,180 @@ export const createHistoryRouter = (host: RouterHost) => {
   const write = (to: string, replace: boolean) => {
     const url = panelHref(to);
     const entry: HistoryEntry =
-      url === to ? { idx: currentIdx } : { idx: currentIdx, path: to.split(/[?#]/u, 1)[0] ?? "" };
+      url === to
+        ? { idx: currentIdx, id: currentId, trail: currentTrail }
+        : {
+            idx: currentIdx,
+            id: currentId,
+            path: to.split(/[?#]/u, 1)[0] ?? "",
+            trail: currentTrail,
+          };
     if (replace) host.history.replaceState(entry, "", url);
     else host.history.pushState(entry, "", url);
   };
 
-  const go = (to: string, options: { readonly replace?: boolean } = {}) => {
+  const leave = () => {
+    for (const listener of leaving) listener(currentId);
+  };
+
+  /**
+   * Brings the browser back to this entry, then runs what waited. Other steps can be queued ahead
+   * of ours, so it looks where the browser landed rather than trust the next pop to be its own.
+   * If the browser will not come back, the page is put on top of wherever it stands.
+   */
+  const returnHere = () => {
+    clearTimeout(recheck);
+    const at = indexOf(host.history.state);
+    if (at !== null && at !== currentIdx) {
+      if (returns < RETURNS) {
+        returning ??= [];
+        returns += 1;
+        recheck = setTimeout(returnHere, 1000);
+        host.history.go(currentIdx - at);
+        return;
+      }
+      // Forward of this entry, which stays below: the copy on top keeps a state of its own.
+      if (at > currentIdx) currentId = newId();
+      currentTrail = [...trailOf(host.history.state), readLocation()].slice(-TRAIL);
+      currentIdx = at + 1;
+      write(currentLocation, false);
+      places.set(currentIdx, currentLocation);
+    }
+    const waited = returning ?? [];
+    returning = null;
+    returns = 0;
+    for (const proceed of waited) proceed();
+  };
+
+  const whenHere = (proceed: Proceed) => {
+    if (returning === null) proceed();
+    else returning.push(proceed);
+  };
+
+  const goNow = (
+    to: string,
+    options: { readonly replace?: boolean; readonly kind?: NavigationKind },
+  ) => {
     ensureInitialized();
     if (to === currentLocation && to === readLocation()) return;
-    if (options.replace !== true) currentIdx += 1;
-    write(to, options.replace === true);
+    const replace = options.replace === true;
+    leave();
+    if (!replace || !sameScreen(to)(currentLocation)) currentId = newId();
+    if (!replace) {
+      currentTrail = [...currentTrail, currentLocation].slice(-TRAIL);
+      currentIdx += 1;
+    }
+    currentKind = options.kind ?? (replace ? "replace" : "push");
+    animated = false;
+    write(to, replace);
     currentLocation = readLocation();
+    places.set(currentIdx, currentLocation);
     notifyAll();
   };
+
+  const go = (to: string, options: Parameters<typeof goNow>[1] = {}) =>
+    whenHere(() => goNow(to, options));
 
   const hold = (activeBlocker: Blocker, proceed: Proceed) => {
     const since = voided;
+    let held = true;
     activeBlocker(() => {
-      if (since === voided) proceed();
+      if (!held || since !== voided) return;
+      held = false;
+      // What was let go can lie over something else unsaved, which gets its say too.
+      if (blocker !== null && blocker !== activeBlocker) hold(blocker, proceed);
+      else proceed();
     });
+  };
+
+  const popBy = (steps: number, land: string | null = null) => {
+    if (popping) return;
+    popping = true;
+    landing = land;
+    // A pop the browser drops must not hold up the next tap, nor claim a later one.
+    setTimeout(() => {
+      popping = false;
+      landing = null;
+    }, 1000);
+    host.history.go(-steps);
+  };
+
+  /** Goes back to the nearest place beneath this one that `match` accepts. */
+  const popTo = (match: (location: string) => boolean) => {
+    ensureInitialized();
+    const at = currentTrail.findLastIndex(match);
+    if (at < 0) return false;
+    popBy(currentTrail.length - at);
+    return true;
   };
 
   const holdPop = (nextIdx: number | null, activeBlocker: Blocker) => {
-    const delta = nextIdx === null ? 0 : nextIdx - currentIdx;
-    if (delta === 0) {
-      const targetHref = readHref();
+    const target = readLocation() + host.location.hash;
+    if (nextIdx === null || nextIdx === currentIdx) {
       write(currentLocation, false);
-      hold(activeBlocker, () => go(targetHref));
+      hold(activeBlocker, () => go(target));
       return;
     }
-    bouncing = true;
-    host.history.go(-delta);
-    hold(activeBlocker, () => {
-      const replay = () => host.history.go(delta);
-      if (bouncing) replayAfterBounce = replay;
-      else replay();
-    });
+    returnHere();
+    hold(activeBlocker, () =>
+      whenHere(() => {
+        // Counted once back here, which can be another entry than the one left.
+        if (nextIdx === currentIdx) goNow(target, {});
+        else host.history.go(nextIdx - currentIdx);
+      }),
+    );
   };
 
-  const onPopState = () => {
-    if (bouncing) {
-      bouncing = false;
-      const replay = replayAfterBounce;
-      replayAfterBounce = null;
-      replay?.();
-      return;
-    }
-    const nextLocation = readLocation();
+  /** Takes in the entry the browser stands on. */
+  const arrive = (moving: boolean) => {
+    const moved = readLocation() !== currentLocation;
+    if (moved) leave();
+    const { state } = host.history;
+    currentIdx = indexOf(state) ?? currentIdx;
+    currentId = idOf(state) ?? newId();
+    const trail = trailOf(state);
+    currentTrail = trail.map((place, at) => places.get(currentIdx - trail.length + at) ?? place);
+    // Kept for a reload, which forgets the places seen.
+    if (typeof state === "object" && currentTrail.some((place, at) => place !== trail[at]))
+      host.history.replaceState({ ...state, trail: currentTrail }, "", readHref());
+    currentLocation = readLocation();
+    places.set(currentIdx, currentLocation);
+    if (!moved) return;
+    currentKind = "pop";
+    animated = moving;
+    notifyAll();
+  };
+
+  const onPopState = (event: PopEvent) => {
+    popping = false;
+    const landed = landing;
+    landing = null;
     const nextIdx = indexOf(host.history.state);
-    if (nextLocation === currentLocation) {
-      if (nextIdx !== null) currentIdx = nextIdx;
+    if (returning !== null) {
+      if (nextIdx === null || nextIdx === currentIdx) returnHere();
+      else {
+        // A step queued before ours: let ours land before asking again.
+        clearTimeout(recheck);
+        recheck = setTimeout(returnHere, 250);
+      }
       return;
     }
-    if (blocker !== null) {
+    // Back closes the open overlay instead: undo the step and keep the page.
+    const dismiss = dismissers.at(-1);
+    if (dismiss !== undefined && nextIdx !== null && nextIdx !== currentIdx) {
+      returnHere();
+      dismiss();
+      return;
+    }
+    const moved = readLocation() !== currentLocation;
+    if (moved && blocker !== null) {
       holdPop(nextIdx, blocker);
       return;
     }
-    if (nextIdx !== null) currentIdx = nextIdx;
-    currentLocation = readLocation();
-    notifyAll();
+    // A fragment typed on this page: dropHash numbers its entry.
+    if (!moved && nextIdx === null) return;
+    arrive(event.hasUAVisualTransition === true);
+    if (landed !== null) goNow(landed, { replace: true, kind: "pop" });
   };
 
   const ensureInitialized = () => {
@@ -392,9 +579,12 @@ export const createHistoryRouter = (host: RouterHost) => {
     currentLocation = readLocation();
     const existing = indexOf(host.history.state);
     currentIdx = existing ?? 0;
+    currentId = idOf(host.history.state) ?? currentId;
+    currentTrail = trailOf(host.history.state);
     const href = readHref();
     if (existing === null || panelHref(href) !== href) write(href, true);
     currentLocation = readLocation();
+    places.set(currentIdx, currentLocation);
     host.addEventListener("popstate", onPopState);
   };
 
@@ -414,10 +604,64 @@ export const createHistoryRouter = (host: RouterHost) => {
     },
     guarded,
     navigate: (to: string, options: NavigateOptions = {}) => {
-      if (options.unguarded !== true) return guarded(() => go(to, options));
+      if (options.unguarded !== true)
+        return guarded(() =>
+          whenHere(() => {
+            // Swapping into the place just beneath would leave it twice: go back to it.
+            const twice = options.replace === true && currentTrail.at(-1) === to;
+            if (!twice || !popTo((place) => place === to)) goNow(to, options);
+          }),
+        );
       voided += 1;
-      replayAfterBounce = null;
+      returning?.splice(0);
       go(to, options);
+    },
+    /** Up to `parent`: back to it if it is beneath this place, else in its place, so Back never returns here. */
+    up: (parent: string) =>
+      guarded(() =>
+        whenHere(() => {
+          if (!popTo(sameScreen(parent))) goNow(parent, { replace: true, kind: "pop" });
+        }),
+      ),
+    /** Back to the nearest place beneath that isn't `within`, or `home` instead of a history that all is. */
+    leave: (within: (location: string) => boolean, home: string) =>
+      guarded(() =>
+        whenHere(() => {
+          if (popTo((place) => !within(place))) return;
+          if (currentTrail.length > 0) popBy(currentTrail.length, home);
+          else goNow(home, { replace: true, kind: "pop" });
+        }),
+      ),
+    /** A dock destination: back to it if it is beneath, else pushed from Fleet and swapped in from another root. */
+    switchRoot: (to: string) =>
+      guarded(() =>
+        whenHere(() => {
+          const already = sameScreen(to)(currentLocation);
+          if (!already && popTo(sameScreen(to))) return;
+          const here = parseRoute(pathOf(currentLocation));
+          goNow(to, { replace: already || (isRoot(here) && !isFleet(here)) });
+        }),
+      ),
+    /** The current entry's place in this tab's history, and how it was reached. `animated`: the browser moved it in. */
+    entry: () => {
+      ensureInitialized();
+      return { idx: currentIdx, id: currentId, kind: currentKind, animated };
+    },
+    /** Called before each navigation with the entry being left. */
+    onLeave: (listener: (id: string) => void) => {
+      leaving.add(listener);
+      return () => {
+        leaving.delete(listener);
+      };
+    },
+    /** Lets Back close an overlay instead of leaving the page beneath it. */
+    holdBack: (dismiss: Proceed) => {
+      ensureInitialized();
+      dismissers.push(dismiss);
+      return () => {
+        const at = dismissers.lastIndexOf(dismiss);
+        if (at >= 0) dismissers.splice(at, 1);
+      };
     },
     /** Reflect a view within the mounted page. The draft stays mounted, so no leave prompt. */
     replaceView: (name: string, value: string | null) => {
@@ -441,10 +685,16 @@ export const createHistoryRouter = (host: RouterHost) => {
     dropHash: () => {
       ensureInitialized();
       const { state } = host.history;
-      currentIdx = indexOf(state) ?? currentIdx + 1;
+      const known = indexOf(state);
+      // A stateless entry is new, one above the place the router last saw.
+      if (known === null) {
+        currentTrail = [...currentTrail, currentLocation].slice(-TRAIL);
+        currentId = newId();
+      }
+      currentIdx = known ?? currentIdx + 1;
       const kept = typeof state === "object" && state !== null ? state : {};
       host.history.replaceState(
-        { ...kept, idx: currentIdx } satisfies HistoryEntry,
+        { ...kept, idx: currentIdx, id: currentId, trail: currentTrail } satisfies HistoryEntry,
         "",
         `${host.location.pathname}${host.location.search}`,
       );
@@ -459,19 +709,32 @@ export const guarded = (proceed: Proceed) =>
 
 const warnBeforeUnload = (event: BeforeUnloadEvent) => event.preventDefault();
 
+/** Everything unsaved on the page, latest last: a dialog's draft can lie over a file's. */
+const guards: Array<Blocker> = [];
+
+const standGuard = () => {
+  browser?.setBlocker(guards.at(-1) ?? null);
+  if (guards.length > 0) globalThis.addEventListener("beforeunload", warnBeforeUnload);
+  else globalThis.removeEventListener("beforeunload", warnBeforeUnload);
+};
+
+const dropGuard = (guard: Blocker) => {
+  const at = guards.indexOf(guard);
+  if (at >= 0) guards.splice(at, 1);
+  standGuard();
+};
+
 /** Blocks in-app navigation, browser Back/Forward, guarded callbacks, and beforeunload while active. */
 export const useLeaveGuard = (active: boolean) => {
   const [pending, setPending] = useState<{ readonly proceed: Proceed } | null>(null);
+  const [guard] = useState(() => (proceed: Proceed) => setPending({ proceed }));
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- registers the page-wide leave guard and the browser's beforeunload prompt while work is unsaved.
   useEffect(() => {
-    if (!active || browser === null) return;
-    browser.setBlocker((proceed) => setPending({ proceed }));
-    globalThis.addEventListener("beforeunload", warnBeforeUnload);
-    return () => {
-      browser.setBlocker(null);
-      globalThis.removeEventListener("beforeunload", warnBeforeUnload);
-    };
-  }, [active]);
+    if (!active) return;
+    guards.push(guard);
+    standGuard();
+    return () => dropGuard(guard);
+  }, [active, guard]);
   return {
     asking: active && pending !== null,
     /** A navigation is held, even once nothing is left to guard: discard lets it go on. */
@@ -479,11 +742,11 @@ export const useLeaveGuard = (active: boolean) => {
     keep: () => setPending(null),
     discard: () => {
       const next = pending?.proceed;
-      browser?.setBlocker(null);
+      dropGuard(guard);
       setPending(null);
       next?.();
     },
-    release: () => browser?.setBlocker(null),
+    release: () => dropGuard(guard),
   };
 };
 
@@ -491,6 +754,70 @@ export const dropHash = () => browser?.dropHash();
 
 export const navigate = (to: string, options: NavigateOptions = {}) =>
   browser?.navigate(to, options);
+
+export const up = (parent: string) => browser?.up(parent);
+
+export const leave = (within: (location: string) => boolean, home: string) =>
+  browser?.leave(within, home);
+
+export const switchRoot = (to: string) => browser?.switchRoot(to);
+
+export const currentEntry = () =>
+  browser?.entry() ?? { idx: 0, id: "", kind: "push" as const, animated: false };
+
+export const onLeave = (listener: (id: string) => void) => browser?.onLeave(listener) ?? (() => {});
+
+/** Whether this Escape keydown is still being handled: its close request is Base UI's to answer. */
+let escaping = false;
+const markEscape = (event: KeyboardEvent) => {
+  if (event.key !== "Escape") return;
+  escaping = true;
+  setTimeout(() => {
+    escaping = false;
+  });
+};
+
+/**
+ * Closes on Android's Back with a CloseWatcher, leaving Escape to the overlay itself. A watcher ends
+ * with its first request, so another takes over: the overlay may ask first, and stay.
+ */
+const watchClose = (close: Proceed) => {
+  document.addEventListener("keydown", markEscape, true);
+  let watcher = new CloseWatcher();
+  const arm = () => {
+    watcher = new CloseWatcher();
+    watcher.addEventListener("close", onClose);
+  };
+  const onClose = () => {
+    if (!escaping) close();
+    arm();
+  };
+  watcher.addEventListener("close", onClose);
+  return () => {
+    watcher.destroy();
+    document.removeEventListener("keydown", markEscape, true);
+  };
+};
+
+/**
+ * Back closes an open sheet, dialog or menu and keeps the page. A CloseWatcher answers Android's Back
+ * where the browser has one; the router undoes any step through history, such as a desktop's Back
+ * button. No history entry is added, so Forward never reopens it.
+ */
+export const useBackDismiss = (open: boolean, onClose: () => void) => {
+  const close = useEffectEvent(onClose);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for the browser's Back while the overlay is open, outside React.
+  useEffect(() => {
+    if (!open) return;
+    const release = browser?.holdBack(() => close());
+    const unwatch =
+      typeof globalThis.CloseWatcher === "function" ? watchClose(() => close()) : undefined;
+    return () => {
+      release?.();
+      unwatch?.();
+    };
+  }, [open]);
+};
 
 export const replaceView = (name: string, value: string | null) =>
   browser?.replaceView(name, value);

@@ -14,6 +14,7 @@ globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 // cost.
 vi.resetModules();
 history.replaceState(null, "", "/");
+delete document.documentElement.dataset["shell"];
 document.body.replaceChildren();
 localStorage.clear();
 sessionStorage.clear();

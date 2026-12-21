@@ -296,7 +296,7 @@ function EditorActions({
 }) {
   const saving = savingOf(action);
   return (
-    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 border-t px-2">
+    <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-x-1.5 border-t px-2 tight:not-focus-within:hidden">
       {dirty ? (
         <div className="flex items-center gap-1">
           <span
@@ -581,7 +581,7 @@ function Editor({
   });
   return (
     <div
-      className="@container flex min-h-0 flex-1 flex-col max-md:overflow-y-auto [&>[role=alert]]:m-2"
+      className="@container flex min-h-0 flex-1 flex-col phone:overflow-y-auto [&>[role=alert]]:m-2"
       onKeyDown={(event) => {
         if (!isSaveShortcut(event)) return;
         // Ignore Ctrl+S bubbling from portalled dialogs (Save as, Discard, Compare).
@@ -839,7 +839,7 @@ export function FileEditor({
     <section aria-label={path} className="flex min-h-0 min-w-0 flex-1 flex-col">
       <FileHeader path={path} back={back} onClose={() => guarded(onClose)}>
         {previewing ? null : (
-          <span className="mr-2 hidden text-xs text-muted-foreground md:@sm:inline-flex">
+          <span className="mr-2 hidden text-xs text-muted-foreground desk:@sm:inline-flex">
             <DataSize bytes={bytes} />
           </span>
         )}

@@ -73,8 +73,8 @@ const answer = async (
 };
 
 /** What a screen reader reads: the text, without what is hidden from it. */
-const spoken = (element: Element) => {
-  const copy = element.cloneNode(true);
+const spoken = (element: Element | null) => {
+  const copy = element?.cloneNode(true);
   if (!(copy instanceof Element)) return "";
   for (const hidden of copy.querySelectorAll('[aria-hidden="true"]')) hidden.remove();
   return copy.textContent?.trim() ?? "";
@@ -131,6 +131,12 @@ const mount = async (
   };
 };
 
+const settings = (host: Element) =>
+  [...host.querySelectorAll('[data-sidebar-panel="settings"] a')].map((each) => each.textContent);
+
+const settingsLink = (host: Element) =>
+  host.querySelector('[data-sidebar-panel="app"] [data-slot="sidebar-footer"] a');
+
 describe("Sidebar", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -138,7 +144,7 @@ describe("Sidebar", () => {
     document.body.innerHTML = "";
   });
 
-  it("shows Fleet, Activity and Recipes to everyone, and Node only to whoever reads it", async () => {
+  it("shows Fleet, Activity and Recipes to everyone", async () => {
     const sidebar = await mount(meWith([]));
     const header = sidebar.host.querySelector('[data-slot="sidebar-header"]');
     expect(header?.querySelector('svg[aria-hidden="true"]')).not.toBeNull();
@@ -148,7 +154,6 @@ describe("Sidebar", () => {
     );
     const links = [...sidebar.host.querySelectorAll("a")].map((each) => each.textContent?.trim());
     expect(links).toEqual(expect.arrayContaining(["Fleet", "Activity", "Recipes"]));
-    expect(links).not.toContain("Node");
     await sidebar.unmount();
   });
 
@@ -199,37 +204,47 @@ describe("Sidebar", () => {
     await sidebar.unmount();
   });
 
-  it("links node admins to a checked release without offering it to viewers", async () => {
+  it("tells node admins of a checked release without offering it to viewers", async () => {
     const admin = await mount(meWith(NODE_ADMIN));
-    await until(() =>
-      expect(admin.host.querySelector('a[href="/node/system"]')?.textContent).toContain("1.2.3"),
-    );
+    await until(() => expect(settingsLink(admin.host)?.textContent).toBe("Settings1 update"));
+    expect(settings(admin.host)).toContain("Systemupdate");
     await admin.unmount();
     const viewer = await mount(meWith(["node.read"]));
-    expect(viewer.host.querySelector('a[href="/node/system"]')).toBeNull();
+    expect(settingsLink(viewer.host)?.textContent).toBe("Settings");
+    expect(settings(viewer.host)).toContain("System");
     await viewer.unmount();
   });
 
-  it("links the node's health just above the account for whoever reads the node", async () => {
-    const sidebar = await mount(meWith(["node.read"]));
-    const footer = sidebar.host.querySelector('[data-slot="sidebar-footer"]');
-    const node = footer?.querySelector<HTMLAnchorElement>('a[href="/node"]');
-    expect(node?.textContent?.trim()).toBe("Node");
-    // Node sits right above the account, and the account menu no longer repeats it.
+  it("opens Settings from just above the account, which no longer lists what moved there", async () => {
+    const sidebar = await mount(meWith(["node.read"]), ["member.list"]);
+    const app = sidebar.host.querySelector('[data-sidebar-panel="app"]');
+    const footer = app?.querySelector('[data-slot="sidebar-footer"]');
     const order = [...(footer?.querySelectorAll("a, button") ?? [])].map(
       (each) => each.getAttribute("aria-label") ?? each.textContent?.trim(),
     );
-    expect(order.slice(-2)).toEqual(["Node", "Account menu, phinner"]);
-    await sidebar.open("footer");
-    expect(sidebar.items()).toEqual(["Account & tokens", "Sign out"]);
+    expect(order).toEqual(["Settings", "Account menu, phinner"]);
+    const links = [...(app?.querySelectorAll("a") ?? [])].map((each) => each.textContent?.trim());
+    expect(links).toEqual(["Fleet", "Activity", "Recipes", "Settings"]);
     await sidebar.unmount();
   });
 
-  it("links the node's people for whoever only gives access to the node", async () => {
-    const sidebar = await mount(meWith(["members.read", "node.access"]));
-    const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/people"]');
-    expect(node?.textContent?.trim()).toBe("Node");
-    await sidebar.unmount();
+  it("lists in Settings only what the person may open", async () => {
+    const friend = await mount(meWith([]), ["member.list"]);
+    await until(() =>
+      expect(settings(friend.host)).toEqual(["General", "Members", "Account & tokens"]),
+    );
+    await friend.unmount();
+    const access = await mount(meWith(["members.read", "node.access"]), ["share.list"]);
+    await until(() =>
+      expect(settings(access.host)).toEqual([
+        "General",
+        "Shared servers",
+        "People",
+        "Roles",
+        "Account & tokens",
+      ]),
+    );
+    await access.unmount();
   });
 
   it("offers the same project shortcuts as the touch menu and reflects pins", async () => {
@@ -275,16 +290,12 @@ describe("Sidebar", () => {
     };
     const sidebar = await mount(meWith(NODE_ADMIN), ["share.list"], false, [project]);
     await until(() => expect(sidebar.host.querySelector('a[href="/node/system"]')).not.toBeNull());
-    await until(() =>
-      expect(sidebar.host.querySelector("[data-sidebar-project] a")).not.toBeNull(),
-    );
+    const projectLink = () => sidebar.host.querySelector("[data-sidebar-project] a");
+    await until(() => expect(spoken(projectLink())).toBe("mail, no servers"));
 
     const frame = sidebar.host.querySelector('[data-slot="sidebar"]');
     expect(frame?.getAttribute("data-collapsible")).toBe("icon");
 
-    const projectLink = sidebar.host.querySelector("[data-sidebar-project] a");
-    if (projectLink === null) throw new Error("project link missing");
-    expect(spoken(projectLink)).toBe("mail");
     expect(sidebar.trigger("header")?.getAttribute("aria-label")).toContain("xpdustry");
     expect(sidebar.trigger("footer")?.getAttribute("aria-label")).toContain("phinner");
     await sidebar.unmount();

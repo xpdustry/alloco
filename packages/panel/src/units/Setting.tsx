@@ -59,7 +59,7 @@ export function SettingsCard({
 }) {
   return (
     <Card className="@container/settings min-w-0">
-      <HeaderBar className="justify-between max-md:bg-card/60">
+      <HeaderBar className="justify-between phone:bg-card/60">
         <SettingTitle icon={icon}>{title}</SettingTitle>
         {actions}
       </HeaderBar>
@@ -76,7 +76,7 @@ export function Setting({
   readonly children: ReactNode;
 }) {
   return (
-    <div className="flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs max-md:items-center pointer-coarse:has-[:is(button,a)]:min-h-11 pointer-coarse:has-[:is(button,a)]:items-center">
+    <div className="flex min-h-8 min-w-0 items-start gap-2 py-1 text-xs pointer-coarse:has-[:is(button,a)]:min-h-11 pointer-coarse:has-[:is(button,a)]:items-center phone:items-center">
       <dt className="w-24 shrink-0 py-1 leading-4 text-muted-foreground @sm/settings:w-32">
         {label}
       </dt>

@@ -382,7 +382,7 @@ function SourceToolbar({
     reads: { custom },
   } = filter;
   return (
-    <div className="flex flex-wrap items-center gap-2 md:pointer-coarse:gap-y-3">
+    <div className="flex flex-wrap items-center gap-2 desk:pointer-coarse:gap-y-3">
       <QuickFilter
         label={custom.allowed ? "Find a source" : "Find a recipe"}
         value={query}

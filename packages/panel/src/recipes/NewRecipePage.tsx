@@ -10,12 +10,12 @@ import type { Schemas } from "../api/client.ts";
 import { recipeQuery, unitRecipeDraftQuery, useCreateRecipe } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths, useLeaveGuard, useSearchParam } from "../navigation/router.ts";
+import { useShell } from "../navigation/shell.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { PhoneHeader } from "./BackToRecipes.tsx";
 import { draftOf, textAt, type Draft } from "./draft.ts";
 import { copyYamlOf, creationOf, RECIPE_WRITE } from "./editor.ts";
@@ -70,7 +70,7 @@ const useStart = <T,>(
 function NewRecipe({ start }: { readonly start: Start }) {
   const gate = useCapability(RECIPE_WRITE);
   const create = useCreateRecipe();
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const [draft, setDraft] = useState<Draft>(() => draftOf(start.text));
   const creation = creationOf(draft.root);
   const editor = useRecipeEditor({
@@ -223,7 +223,7 @@ export function NewRecipePage() {
       <>
         <PhoneHeader title="New recipe" />
         <ProblemBanner
-          className="m-4 md:m-6"
+          className="m-4 desk:m-6"
           title="Could not check whether you may make recipes"
           error={gate.error}
           onRetry={gate.retry}

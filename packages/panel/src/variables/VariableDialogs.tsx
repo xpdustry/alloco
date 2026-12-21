@@ -236,7 +236,7 @@ function ValueField({
               data-autofocus={autoFocus || undefined}
               spellCheck={false}
               rows={1}
-              className="field-sizing-content max-h-40 min-h-8 py-1.5 text-sm md:text-sm"
+              className="field-sizing-content max-h-40 min-h-8 py-1.5 text-sm desk:text-sm"
               autoComplete="off"
               aria-describedby={note}
               aria-invalid={error !== null}

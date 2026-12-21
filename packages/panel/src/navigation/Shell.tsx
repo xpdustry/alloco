@@ -6,6 +6,7 @@ import {
   Suspense,
   useDeferredValue,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -42,18 +43,14 @@ import {
 import { Button } from "../ui/shadcn/button.tsx";
 import { Kbd } from "../ui/shadcn/kbd.tsx";
 import { Separator } from "../ui/shadcn/separator.tsx";
-import {
-  SidebarInset,
-  SidebarProvider,
-  SidebarTrigger,
-  useIsMobile,
-} from "../ui/shadcn/sidebar.tsx";
+import { SidebarInset, SidebarProvider, SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
+import { readEntry, writeEntry } from "./entryState.ts";
 import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
 import { Link } from "./Link.tsx";
@@ -61,8 +58,19 @@ import { expandLink, shortLink, type ShortLink } from "./links.ts";
 import { MeContext, nodeTabsOf } from "./me.ts";
 import { setPalette } from "./palette.ts";
 import { Palette } from "./Palette.tsx";
-import { parseRoute, paths, resolvePath, useRoutePath, type Route } from "./router.ts";
+import {
+  currentEntry,
+  onLeave,
+  parseRoute,
+  paths,
+  resolvePath,
+  screenKey,
+  useRoutePath,
+  type Route,
+} from "./router.ts";
 import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
+import { inSettings, settingsScopeLabel } from "./SettingsNav.tsx";
+import { useShell } from "./shell.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
@@ -137,7 +145,7 @@ function OrgStream({ org }: { readonly org: string }) {
 
 function Root({ org }: { readonly org: string | null }) {
   const orgs = useQuery(orgsQuery);
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   // The organisation visited last shows before the list confirms it, and stays mounted once it does.
   if (org !== null && (orgs.data !== undefined || (mobile && orgs.isPending)))
     return <Home key={org} org={org} />;
@@ -234,12 +242,6 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
 
 const sectionOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P]) => SECTIONS[page](route);
 
-/** Routes differing only by tab show the same screen: switching tabs keeps focus on the tab strip. */
-const screenKey = (route: Route) =>
-  Object.entries(route)
-    .filter(([key]) => key !== "tab")
-    .join("|");
-
 /** How far down Fleet, project, server a screen sits. */
 const depthOf = (page: Route["page"]) => (page === "server" ? 2 : page === "project" ? 1 : 0);
 
@@ -281,10 +283,10 @@ function LivePill({
       ? undefined
       : `Disconnected ${formatRelative(new Date(since).toISOString(), now)}`;
   return (
-    <Tooltip content={detail} className="min-w-0 shrink max-md:shrink-0">
+    <Tooltip content={detail} className="min-w-0 shrink phone:shrink-0">
       <span
         role="status"
-        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
+        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 phone:w-full phone:justify-center phone:rounded-none phone:border-x-0 phone:border-t-0 desk:delay-1000"
       >
         <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
         <span className="truncate">{LIVENESS_WORDS[state]}</span>
@@ -331,7 +333,7 @@ function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boo
   return crumb.to === undefined ? (
     <span className="truncate">{crumb.label}</span>
   ) : (
-    <BreadcrumbLink render={<Link to={crumb.to} />} className="truncate">
+    <BreadcrumbLink render={<Link to={crumb.to} up />} className="truncate">
       {crumb.label}
     </BreadcrumbLink>
   );
@@ -375,7 +377,7 @@ function MobileTopBar({
     <>
       <header
         data-chrome-bar=""
-        className="relative z-20 flex h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pointer-coarse:gap-2"
+        className="relative z-20 flex min-h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pt-safe pointer-coarse:gap-2 tight:hidden"
       >
         <title>{`${current} - alloco`}</title>
         <SidebarTrigger />
@@ -417,11 +419,12 @@ function TopBar({
   readonly org: string | null;
   readonly pending: boolean;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const place = usePlaceCrumbs(route);
   const orgs = useQuery(orgsQuery);
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
-  const current = place.at(-1)?.label ?? sectionOf(route.page, route);
+  const label = place.at(-1)?.label ?? sectionOf(route.page, route);
+  const current = inSettings(route) ? `${label} - ${settingsScopeLabel(route)}` : label;
   if (mobile)
     return (
       <MobileTopBar
@@ -436,7 +439,7 @@ function TopBar({
   return (
     <header
       data-chrome-bar=""
-      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur md:rounded-t-xl pointer-coarse:h-14"
+      className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur pointer-coarse:h-14 desk:rounded-t-xl"
     >
       <title>{`${current} - alloco`}</title>
       <SidebarTrigger className="-ml-1" />
@@ -448,14 +451,14 @@ function TopBar({
         className={cn("min-w-0 flex-1", route.page === "project" && orgs.isPending && "invisible")}
       >
         <BreadcrumbList className="flex-nowrap">
-          {org === null || name === undefined || !("org" in route) ? null : (
+          {org === null || name === undefined || !("org" in route) || inSettings(route) ? null : (
             <>
-              <BreadcrumbItem className="hidden min-w-0 md:inline-flex">
-                <BreadcrumbLink render={<Link to={paths.home(org)} />} className="truncate">
+              <BreadcrumbItem className="hidden min-w-0 desk:inline-flex">
+                <BreadcrumbLink render={<Link up to={paths.home(org)} />} className="truncate">
                   {name}
                 </BreadcrumbLink>
               </BreadcrumbItem>
-              <BreadcrumbSeparator className="hidden md:flex" />
+              <BreadcrumbSeparator className="hidden desk:flex" />
             </>
           )}
           {place.length === 0 ? (
@@ -465,9 +468,11 @@ function TopBar({
           ) : (
             place.map((crumb, index) => (
               <Fragment key={crumb.label}>
-                {index > 0 ? <BreadcrumbSeparator className="hidden md:flex" /> : null}
+                {index > 0 ? <BreadcrumbSeparator className="hidden desk:flex" /> : null}
                 <BreadcrumbItem
-                  className={index < place.length - 1 ? "hidden min-w-0 md:inline-flex" : "min-w-0"}
+                  className={
+                    index < place.length - 1 ? "hidden min-w-0 desk:inline-flex" : "min-w-0"
+                  }
                 >
                   <CrumbLabel crumb={crumb} last={index === place.length - 1} />
                 </BreadcrumbItem>
@@ -480,7 +485,7 @@ function TopBar({
       <Button
         variant="outline"
         size="sm"
-        className="hidden gap-2 pr-1 text-muted-foreground md:inline-flex"
+        className="hidden gap-2 pr-1 text-muted-foreground desk:inline-flex"
         aria-haspopup="dialog"
         aria-keyshortcuts="Control+k Meta+k"
         data-search-trigger=""
@@ -532,22 +537,63 @@ export function Shell({ me }: { readonly me: Schemas["Me"] }) {
   return link === null ? <Panel me={me} path={path} /> : <ResolveLink path={path} link={link} />;
 }
 
+/** Scrolls to `top`, waiting a second at most for content that is still loading to grow tall enough. */
+const restoreScroll = (view: HTMLElement, top: number) => {
+  view.scrollTop = top;
+  let frame = 0;
+  let tries = 60;
+  const retry = () => {
+    if (view.scrollTop >= top - 1 || --tries === 0) return;
+    view.scrollTop = top;
+    frame = requestAnimationFrame(retry);
+  };
+  const stop = () => cancelAnimationFrame(frame);
+  // Whoever scrolls first wins.
+  view.addEventListener("wheel", stop, { once: true, passive: true });
+  view.addEventListener("touchstart", stop, { once: true, passive: true });
+  if (top > 0) frame = requestAnimationFrame(retry);
+  return () => {
+    stop();
+    view.removeEventListener("wheel", stop);
+    view.removeEventListener("touchstart", stop);
+  };
+};
+
 /** Moves focus and scrolling from the outgoing screen to `shown`, which slides in on a phone. */
-const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: boolean) => {
+const useScreen = (
+  me: Schemas["Me"],
+  shown: Route,
+  shownPath: string,
+  leaving: boolean,
+  mobile: boolean,
+) => {
   const shownKey = screenKey(shown);
   const screen = useRef<HTMLDivElement>(null);
   const focusedKey = useRef(shownKey);
   const entered = useRef(shown.page);
   const viewport = useRef<HTMLDivElement>(null);
+  const readScroll = useEffectEvent((id: string) => readEntry(me, id, "scroll"));
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
   useLayoutEffect(() => {
     const focused = document.activeElement;
     if (leaving && focused instanceof HTMLElement && screen.current?.contains(focused) === true)
       focused.blur();
   }, [leaving]);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- scrolls to the top once the new screen commits, before it paints.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- remembers how far down each history entry was scrolled as the router leaves it, outside React.
+  useEffect(
+    () =>
+      onLeave((id) => {
+        if (viewport.current !== null) writeEntry(me, id, "scroll", viewport.current.scrollTop);
+      }),
+    [me],
+  );
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- once the new screen commits, before it paints: Back returns to where it was left, anything else starts at the top.
   useLayoutEffect(() => {
-    if (shownPath !== "" && viewport.current !== null) viewport.current.scrollTop = 0;
+    const view = viewport.current;
+    if (shownPath === "" || view === null) return;
+    const { id, kind } = currentEntry();
+    const saved = kind === "pop" ? readScroll(id) : 0;
+    return restoreScroll(view, typeof saved === "number" ? saved : 0);
   }, [shownPath]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
   useLayoutEffect(() => {
@@ -556,13 +602,15 @@ const useScreen = (shown: Route, shownPath: string, leaving: boolean, mobile: bo
     focusedKey.current = shownKey;
     entered.current = shown.page;
     focusPageHeading(screen.current);
-    if (mobile && deeper !== 0) enterScreen(screen.current, Math.sign(deeper));
+    // Safari already slid an edge swipe's screen in: a second slide would replay it.
+    if (mobile && deeper !== 0 && !currentEntry().animated)
+      enterScreen(screen.current, Math.sign(deeper));
   }, [shownKey, focusedKey, shown.page, mobile]);
   return { screen, viewport };
 };
 
 function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const shownPath = useDeferredValue(path);
   const route = parseRoute(path);
   const shown = parseRoute(shownPath);
@@ -583,10 +631,13 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const pending = shownPath !== path;
   const shownKey = screenKey(shown);
   const leaving = shownKey !== screenKey(route);
-  const { screen, viewport } = useScreen(shown, shownPath, leaving, mobile);
+  const { screen, viewport } = useScreen(me, shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
-      <SidebarProvider className="h-dvh overflow-hidden">
+      <SidebarProvider
+        drilled={inSettings(route)}
+        className="visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe"
+      >
         <SkipLink />
         <Stream key="me" scope="me" cursor={me.cursor} />
         {org === null ? null : <OrgStream key={org} org={org} />}

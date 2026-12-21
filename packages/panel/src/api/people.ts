@@ -1,6 +1,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 
 import { navigate, paths } from "../navigation/router.ts";
+import { reopen } from "./auth.ts";
 import { api, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 
@@ -57,8 +58,8 @@ export const useViewAs = () => {
     {
       inline: true,
       after: async () => {
+        await reopen(client);
         navigate("/");
-        await client.refetchQueries({ queryKey: keys.me, exact: true });
       },
     },
   );

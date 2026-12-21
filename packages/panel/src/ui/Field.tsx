@@ -25,7 +25,7 @@ export { Input } from "./shadcn/input.tsx";
 export function Textarea({ className, ...props }: ComponentProps<"textarea">) {
   return (
     <TextareaPrimitive
-      className={cn("field-sizing-fixed min-h-24 font-mono text-base md:text-xs", className)}
+      className={cn("field-sizing-fixed min-h-24 font-mono text-base desk:text-xs", className)}
       {...props}
     />
   );
@@ -140,7 +140,7 @@ export function FormLabel({
   readonly htmlFor?: string;
   readonly children: ReactNode;
 }) {
-  const caption = "min-w-0 text-xs text-muted-foreground max-md:text-sm max-md:text-foreground/90";
+  const caption = "min-w-0 text-xs text-muted-foreground phone:text-sm phone:text-foreground/90";
   if (htmlFor === undefined) return <span className={cn(caption, "font-medium")}>{children}</span>;
   return (
     <FieldLabel htmlFor={htmlFor} className={caption}>

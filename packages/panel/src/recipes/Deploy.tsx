@@ -53,14 +53,14 @@ export type Deploy = ReturnType<typeof useDeploy>;
 export function DeployNotice({ deploy }: { readonly deploy: Deploy }) {
   if (deploy.org === null)
     return (
-      <Link className="text-sm underline max-md:px-4 max-md:py-2" to={paths.orgs}>
+      <Link className="text-sm underline phone:px-4 phone:py-2" to={paths.orgs}>
         Choose an organisation to deploy a recipe
       </Link>
     );
   if (!deploy.retry) return null;
   return (
     <ProblemBanner
-      className="max-md:mx-4"
+      className="phone:mx-4"
       title="Could not check deployment access"
       error={deploy.error}
       onRetry={deploy.retry}
@@ -128,14 +128,14 @@ function Action({
       <DropdownMenuTrigger render={<Button {...props} />}>
         Deploy <Icon name="chevronDown" />
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-auto max-w-72 min-w-48 max-md:min-w-64">
+      <DropdownMenuContent align="end" className="w-auto max-w-72 min-w-48 phone:min-w-64">
         <DropdownMenuGroup>
-          <DropdownMenuLabel className="wrap-anywhere max-md:px-3 max-md:py-2">
+          <DropdownMenuLabel className="wrap-anywhere phone:px-3 phone:py-2">
             {name ? `Deploy in ${name}` : "Choose a project"}
           </DropdownMenuLabel>
           {projects.map((project) => (
             <DropdownMenuItem
-              className="max-md:px-3"
+              className="phone:px-3"
               key={project.id}
               onClick={() => pick(project.id)}
             >

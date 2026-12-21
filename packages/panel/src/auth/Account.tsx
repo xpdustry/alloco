@@ -1,4 +1,6 @@
 import type { Schemas } from "../api/client.ts";
+import { ScopeLabel } from "../navigation/SettingsNav.tsx";
+import { useShell } from "../navigation/shell.ts";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -17,7 +19,7 @@ function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
       <PopoverTrigger render={<Button variant="outline" aria-label="Node access" />}>
         <Icon name="shield" />
         <span>
-          <span className="max-md:hidden">Node </span>Access
+          <span className="phone:hidden">Node </span>Access
         </span>
       </PopoverTrigger>
       <PopoverContent align="end" className="overflow-y-auto px-3 py-1">
@@ -38,17 +40,26 @@ function NodeAccess({ held }: { readonly held: Schemas["Me"]["node"] }) {
 }
 
 export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | null }) {
+  const heading =
+    useShell() === "phone"
+      ? {
+          title: me.person.username,
+          icon: (
+            <Avatar aria-hidden size="lg">
+              <AvatarFallback className="text-base font-semibold">
+                {me.person.username.charAt(0).toUpperCase()}
+              </AvatarFallback>
+            </Avatar>
+          ),
+        }
+      : {
+          eyebrow: <ScopeLabel scope="you" name={me.person.username} />,
+          title: "Account & tokens",
+        };
   return (
     <Page
       headerClassName="flex-row items-center justify-between"
-      title={me.person.username}
-      icon={
-        <Avatar aria-hidden size="lg">
-          <AvatarFallback className="text-base font-semibold">
-            {me.person.username.charAt(0).toUpperCase()}
-          </AvatarFallback>
-        </Avatar>
-      }
+      {...heading}
       description={<CopyableId id={me.person.id} what="Person ID" />}
       actions={<NodeAccess held={me.node} />}
     >

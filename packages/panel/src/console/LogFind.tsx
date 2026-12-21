@@ -189,7 +189,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
       </Hint>
       {open ? (
         <div
-          className="flex min-w-0 flex-1 items-center gap-0.5 max-md:gap-0 @2xl/log:max-w-96 pointer-coarse:gap-0"
+          className="flex min-w-0 flex-1 items-center gap-0.5 @2xl/log:max-w-96 pointer-coarse:gap-0 phone:gap-0"
           role="search"
           aria-label="Log search"
         >
@@ -239,7 +239,7 @@ export function LogFind({ search }: { readonly search: LogSearch }) {
               </Tooltip>
             );
           })}
-          <Tooltip content="Close search (Esc)" className="ml-0.5 max-md:ml-0 pointer-coarse:ml-0">
+          <Tooltip content="Close search (Esc)" className="ml-0.5 pointer-coarse:ml-0 phone:ml-0">
             <Button size="toolbar-icon" variant="ghost" aria-label="Close search" onClick={close}>
               <X />
             </Button>

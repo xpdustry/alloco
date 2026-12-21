@@ -14,8 +14,11 @@ const CONTROL_NAME =
 /** A descendant selector reaching into the controls inside, such as `[&_button]` or `[&_a]`. */
 const REACHES_CONTROLS =
   /\[[^\]]*(?:[&_>~+]a(?![\w-])|button|input|select|textarea|copy-value|role=|data-slot=(?:input|select|button|dropdown-menu-item|tabs-list))/u;
-/** Viewport breakpoints, named or arbitrary. `@md` and `@max-md` follow a container, which is layout. */
-const BREAKPOINT = /^(?:max-)?(?:sm|md|lg|xl|2xl)$|^(?:min|max)-\[[^\]]+\]$/u;
+/**
+ * Viewport breakpoints, named or arbitrary, and the shell (`phone:`, `desk:`), which an iPad
+ * shares with a desktop. `@md` and `@max-md` follow a container, which is layout.
+ */
+const BREAKPOINT = /^(?:max-)?(?:sm|md|lg|xl|2xl)$|^(?:min|max)-\[[^\]]+\]$|^(?:phone|desk)$/u;
 const TARGET_SIZE =
   /^!?-?(?:min-h|h|size|min-w|w)-(?!full$|auto$|fit$|min$|max$|screen$|px$|\d+\/\d+$)/u;
 /** Widths past a fingertip are layout: `md:w-60` sizes a column, not a target. */

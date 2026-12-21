@@ -1,16 +1,17 @@
 import { Drawer } from "@base-ui/react/drawer";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { useShell } from "../navigation/shell.ts";
 import { autofocusIn } from "./autofocus.ts";
+import { useBackClose } from "./backClose.ts";
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { Icon } from "./Icons.tsx";
 import { ScrollArea } from "./ScrollArea.tsx";
-import { useIsMobile } from "./shadcn/sidebar.tsx";
 
 /** Choose the surface at open so rotating a phone preserves the draft, focus and scroll. */
 export const usePhoneSheet = (open: boolean) => {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const [surface, setSurface] = useState({ open, phone: mobile });
   // Keep the portal mounted through its exit and focus restoration as well.
   if (surface.open !== open) setSurface({ open, phone: open ? mobile : surface.phone });
@@ -90,9 +91,11 @@ export function BottomSheet({
   readonly children: ReactNode;
 }) {
   const popup = useRef<HTMLDivElement>(null);
+  const actions = useBackClose<Drawer.Root.Actions>(open);
   return (
     <Drawer.Root
       open={open}
+      actionsRef={actions}
       swipeDirection="down"
       disablePointerDismissal={!dismissible}
       onOpenChange={(next, details) => {
@@ -133,7 +136,7 @@ export function BottomSheet({
           >
             <header
               data-base-ui-swipe-ignore={dismissible ? undefined : ""}
-              className="shrink-0 touch-none px-4 pt-2 select-none"
+              className="shrink-0 touch-none px-4 pt-2 select-none tight:not-focus-within:hidden"
             >
               <div
                 aria-hidden
@@ -161,7 +164,10 @@ export function BottomSheet({
             </header>
             <Drawer.Content
               data-base-ui-swipe-ignore=""
-              className="flex min-h-0 flex-auto flex-col"
+              className={cn(
+                "flex min-h-0 flex-auto",
+                size === "search" ? "search-body" : "flex-col",
+              )}
             >
               {children}
             </Drawer.Content>

@@ -639,7 +639,7 @@ function IntegrationItem({
               User <CopyableValue text={integration.username} what="Username" />
             </span>
           )}
-          <span className="inline-flex gap-1 text-xs md:hidden">
+          <span className="inline-flex gap-1 text-xs desk:hidden">
             Updated <Time at={integration.updatedAt} />
           </span>
         </div>
@@ -671,7 +671,7 @@ function IntegrationItem({
         )}
       </div>
       <span className="flex shrink-0 items-center gap-2">
-        <span className="hidden gap-1 text-xs text-muted-foreground md:inline-flex">
+        <span className="hidden gap-1 text-xs text-muted-foreground desk:inline-flex">
           Updated <Time at={integration.updatedAt} />
         </span>
         <Menu

@@ -43,6 +43,17 @@ export const meQuery = queryOptions({
   staleTime: 60_000,
 });
 
+/**
+ * Closes the panel until this tab knows whose eyes it has now. Kept open, its pages would go on
+ * asking as the last person, and be refused.
+ */
+export const reopen = async (client: QueryClient) => {
+  const opened = client.resetQueries({ queryKey: keys.me, exact: true });
+  forgetConsoles();
+  client.removeQueries({ predicate: (query) => query.queryHash !== hashKey(keys.me) });
+  await opened;
+};
+
 /** How often to ask again past the hour, should this device's clock run ahead of the node's. */
 const PAST_END_MS = 15_000;
 

@@ -209,7 +209,7 @@ function Aside({
   return (
     <span
       className={cn(
-        "min-w-0 font-mono text-2xs text-muted-foreground max-md:line-clamp-2 sm:flex-1",
+        "min-w-0 font-mono text-2xs text-muted-foreground sm:flex-1 phone:line-clamp-2",
         className,
         !onPhones && "max-sm:hidden",
       )}

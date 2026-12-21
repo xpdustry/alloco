@@ -87,8 +87,9 @@ const installSocketStub = () => {
 };
 
 const setMobileViewport = (mobile: boolean) => {
+  document.documentElement.dataset["shell"] = mobile ? "phone" : "desktop";
   vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: query === "(max-width: 767px)" ? mobile : false,
+    matches: false,
     media: query,
     onchange: null,
     addEventListener: () => {},
@@ -99,29 +100,11 @@ const setMobileViewport = (mobile: boolean) => {
   }));
 };
 
-class FakeVisualViewport extends EventTarget {
-  height: number;
-  width: number;
-  offsetTop = 0;
-  offsetLeft = 0;
-  pageTop = 0;
-  pageLeft = 0;
-  scale = 1;
-
-  constructor(width: number, height: number) {
-    super();
-    this.width = width;
-    this.height = height;
-  }
-
-  resizeTo(height: number, offsetTop = 0, scale = 1) {
-    this.height = height;
-    this.offsetTop = offsetTop;
-    this.scale = scale;
-    this.dispatchEvent(new Event("resize"));
-    this.dispatchEvent(new Event("scroll"));
-  }
-}
+/** What ui/viewport.ts writes as a soft keyboard opens and closes. */
+const setKeyboard = (open: boolean) => {
+  if (open) document.documentElement.dataset["keyboard"] = "open";
+  else delete document.documentElement.dataset["keyboard"];
+};
 
 const installFetchStub = ({
   allowWrite = true,
@@ -241,54 +224,6 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     expect(desktop.host.querySelector('[data-slot="console-mobile"]')).toBeNull();
   });
 
-  it("lifts the mobile console above the soft keyboard via visualViewport without double-lifting", async () => {
-    setMobileViewport(true);
-    installFetchStub();
-    installSocketStub();
-    const vv = new FakeVisualViewport(390, 844);
-    vi.stubGlobal("visualViewport", vv);
-    vi.stubGlobal("innerHeight", 844);
-    const scrollTo = vi.fn();
-    vi.stubGlobal("scrollTo", scrollTo);
-
-    const { host } = await mountConsole(<ConsoleTab unit={makeUnit("unt_kb")} />);
-    const container = host.querySelector<HTMLDivElement>('[data-slot="console-mobile"]');
-    expect(container).not.toBeNull();
-    if (container === null) return;
-
-    Object.defineProperty(container, "clientHeight", { configurable: true, value: 740 });
-    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 104, 390, 740));
-
-    const input = host.querySelector<HTMLInputElement>('input[aria-label="Command"]');
-    expect(input).not.toBeNull();
-    await act(async () => {
-      input?.focus();
-    });
-
-    await act(async () => {
-      vv.resizeTo(544, 0, 1);
-    });
-    expect(container.style.paddingBottom).toBe("300px");
-
-    // Resets visual viewport scroll shift so top tabs stay in view on iOS Safari.
-    await act(async () => {
-      vv.resizeTo(544, 40, 1);
-    });
-    expect(scrollTo).toHaveBeenCalledWith(0, 0);
-
-    // Pinch zoom ignores lift calculation.
-    await act(async () => {
-      vv.resizeTo(544, 0, 1.5);
-    });
-    expect(container.style.paddingBottom).toBe("");
-
-    // Closing the keyboard clears the bottom inset.
-    await act(async () => {
-      vv.resizeTo(844, 0, 1);
-    });
-    expect(container.style.paddingBottom).toBe("");
-  });
-
   it("shows history prev/next accessory on focus and quick-fill chips only for known game recipes without sending", async () => {
     setMobileViewport(true);
     const sockets = installSocketStub();
@@ -356,30 +291,21 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     setMobileViewport(true);
     installSocketStub();
     installFetchStub();
-    const vv = new FakeVisualViewport(390, 844);
-    vi.stubGlobal("visualViewport", vv);
-    vi.stubGlobal("innerHeight", 844);
 
     recordComposerSent("unt_dismiss", "status");
     const { host } = await mountConsole(<ConsoleTab unit={makeUnit("unt_dismiss")} />);
-    const container = host.querySelector<HTMLDivElement>('[data-slot="console-mobile"]');
-    expect(container).not.toBeNull();
-    if (container === null) return;
-    Object.defineProperty(container, "clientHeight", { configurable: true, value: 740 });
-    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 104, 390, 740));
-
     const input = host.querySelector<HTMLInputElement>('input[aria-label="Command"]');
     await act(async () => {
       input?.focus();
     });
     await act(async () => {
-      vv.resizeTo(544, 0, 1);
+      setKeyboard(true);
     });
     expect(host.querySelector('[aria-label="Command shortcuts"]')).not.toBeNull();
 
     // Keyboard closes while input remains focused (e.g. Android Back button): accessory hides cleanly.
     await act(async () => {
-      vv.resizeTo(844, 0, 1);
+      setKeyboard(false);
     });
     expect(host.querySelector('[aria-label="Command shortcuts"]')).toBeNull();
 
@@ -462,19 +388,11 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     setMobileViewport(true);
     installSocketStub();
     installFetchStub();
-    const vv = new FakeVisualViewport(390, 844);
-    vi.stubGlobal("visualViewport", vv);
-    vi.stubGlobal("innerHeight", 844);
 
     const { host } = await mountConsole(<ConsoleTab unit={makeUnit("unt_scroll")} />);
-    const container = host.querySelector<HTMLDivElement>('[data-slot="console-mobile"]');
     const viewport = host.querySelector<HTMLDivElement>('[role="log"]');
-    expect(container).not.toBeNull();
     expect(viewport).not.toBeNull();
-    if (container === null || viewport === null) return;
-
-    Object.defineProperty(container, "clientHeight", { configurable: true, value: 740 });
-    vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 104, 390, 740));
+    if (viewport === null) return;
 
     let clientHeight = 600;
     Object.defineProperty(viewport, "scrollHeight", { configurable: true, get: () => 1200 });
@@ -489,7 +407,7 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     await act(async () => {
       input?.focus();
       clientHeight = 300;
-      vv.resizeTo(544, 0, 1);
+      setKeyboard(true);
       viewport.dispatchEvent(new Event("scroll", { bubbles: true }));
     });
     expect(viewport.scrollTop).toBe(1200);
@@ -505,7 +423,7 @@ describe("ConsoleTab mobile layout and keyboard behaviour", () => {
     // Closing the keyboard while reading older lines preserves scrollTop.
     await act(async () => {
       clientHeight = 600;
-      vv.resizeTo(844, 0, 1);
+      setKeyboard(false);
     });
     expect(viewport.scrollTop).toBe(120);
     expect(host.textContent).toContain("Jump to latest");

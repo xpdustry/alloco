@@ -13,6 +13,7 @@ import { announce } from "./Announcer.tsx";
 import { Button } from "./Button.tsx";
 import { cn } from "./cn.ts";
 import { ConfirmDialog } from "./ConfirmDialog.tsx";
+import { revealFocus } from "./viewport.ts";
 
 interface Unsaved {
   /** Whether the form holds changes it has not saved. The pill shows only while one does. */
@@ -58,6 +59,8 @@ let edited: HTMLElement | null = null;
 
 const onInput = (event: SyntheticEvent) => {
   if (event.target instanceof HTMLElement) edited = event.target;
+  // Tells the shell this form's changes are the pill's to ask about.
+  event.currentTarget.setAttribute("data-unsaved", "");
 };
 
 /**
@@ -120,9 +123,11 @@ export function UnsavedPill() {
   const open = current !== null;
   const leave = useLeaveGuard(open);
   const { pill, onFocus } = useFocusReturn(open);
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells a screen reader once that the page now holds unsaved changes.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells a screen reader once that the page now holds unsaved changes, and keeps the pill off the field being typed in.
   useEffect(() => {
-    if (open) announce("Unsaved changes");
+    if (!open) return;
+    announce("Unsaved changes");
+    revealFocus();
   }, [open]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- a save that lands lets the navigation that waited for it go on.
   useEffect(() => {
@@ -164,7 +169,7 @@ export function UnsavedPill() {
           onFocus={onFocus}
           className={cn(
             "absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-foreground/15 bg-popover py-1 pr-1 pl-3 text-sm text-popover-foreground",
-            "transition duration-200 ease-out motion-reduce:transition-none starting:translate-y-4 starting:opacity-0",
+            "transition duration-200 ease-out motion-reduce:transition-none starting:translate-y-4 starting:opacity-0 tight:not-focus-within:hidden",
             !open && "pointer-events-none translate-y-4 opacity-0",
           )}
         >

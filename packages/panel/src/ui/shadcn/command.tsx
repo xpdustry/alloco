@@ -15,7 +15,7 @@ function Command({ className, ...props }: React.ComponentProps<typeof CommandPri
     <CommandPrimitive
       data-slot="command"
       className={cn(
-        "flex min-h-0 w-full flex-col overflow-hidden rounded-xl! bg-popover p-1 text-popover-foreground in-data-[slot=sheet-content]:flex-1 in-data-[slot=sheet-content]:rounded-none! in-data-[slot=sheet-content]:px-3 in-data-[slot=sheet-content]:pb-0",
+        "flex min-h-0 w-full flex-col overflow-hidden rounded-xl! bg-popover p-1 text-popover-foreground in-data-[slot=sheet-content]:search-body in-data-[slot=sheet-content]:flex-1 in-data-[slot=sheet-content]:rounded-none! in-data-[slot=sheet-content]:px-3 in-data-[slot=sheet-content]:pb-0",
         className,
       )}
       {...props}
@@ -60,7 +60,7 @@ function CommandDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         finalFocus={finalFocus}
-        className="top-1/3 flex max-h-3/5 translate-y-0 overflow-hidden rounded-xl! p-0 max-md:phone-dialog max-md:-translate-y-1/2"
+        className="flex translate-y-0 overflow-hidden rounded-xl! p-0 visible-palette"
         showCloseButton={false}
       >
         <DialogHeader className="sr-only">
@@ -83,7 +83,7 @@ function CommandInput({
         <CommandPrimitive.Input
           data-slot="input-group-control"
           className={cn(
-            "h-full min-w-0 flex-1 pr-2 text-base outline-hidden disabled:cursor-not-allowed disabled:opacity-50 in-data-[slot=sheet-content]:min-h-11 md:in-data-[slot=dialog-content]:text-sm",
+            "h-full min-w-0 flex-1 pr-2 text-base outline-hidden disabled:cursor-not-allowed disabled:opacity-50 in-data-[slot=sheet-content]:min-h-11 desk:in-data-[slot=dialog-content]:text-sm",
             className,
           )}
           {...props}

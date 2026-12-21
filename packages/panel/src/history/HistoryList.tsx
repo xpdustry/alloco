@@ -181,7 +181,7 @@ function Events({
               <EmptyState icon="history" title="No activity yet" />
             );
           return (
-            <div className="p-3 max-md:px-4 @sm:p-4">
+            <div className="p-3 @sm:p-4 phone:px-4">
               <Feed
                 // A search shows its hits, none of them inside a closed group.
                 entries={filters.group && search === "" ? collapse(rows, edge) : rows}
@@ -289,7 +289,7 @@ function ActivityToolbar({
       </HeaderBar>
       {scope === "node" || showExtra ? null : (
         <Disclosure.Panel>
-          <div className="flex flex-col gap-2 border-b p-3 max-md:px-4 max-md:py-2 @sm:px-4 @2xl:flex-row @2xl:items-center @2xl:gap-4">
+          <div className="flex flex-col gap-2 border-b p-3 @sm:px-4 @2xl:flex-row @2xl:items-center @2xl:gap-4 phone:px-4 phone:py-2">
             <div
               className={cn(
                 "grid min-w-0 grid-cols-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col @sm:grid-cols-none @2xl:flex-1",
@@ -302,7 +302,7 @@ function ActivityToolbar({
               <Checkbox
                 label="Group related events"
                 checked={filters.group}
-                className="py-1.5 max-md:py-3"
+                className="py-1.5 phone:py-3"
                 onCheckedChange={(group) => setFilters({ ...filters, group })}
               />
               <Button

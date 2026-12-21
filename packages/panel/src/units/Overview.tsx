@@ -366,7 +366,7 @@ const sentOf = (sample: Sample | undefined) => {
 };
 
 /** On a phone, tall enough for a finger. */
-const CHART = "h-11 md:h-8 md:@xl:h-10";
+const CHART = "h-11 desk:h-8 desk:@xl:h-10";
 
 /** What a card's chart area says while it has nothing to draw. */
 function Quiet({ children }: { readonly children: ReactNode }) {

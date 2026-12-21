@@ -12,13 +12,11 @@ import {
   useReadsMounts,
   volumesQuery,
 } from "../api/storage.ts";
-import { useMobileKeyboard } from "../console/mobileKeyboard.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { useFilePins, useTogglePin } from "../pins/pins.ts";
 import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { useFlag } from "../ui/useFlag.ts";
 import { FolderViews } from "./FolderEntries.tsx";
@@ -336,7 +334,7 @@ function Workspace({
       <Card
         ref={card}
         className={cn(
-          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden md:min-h-96",
+          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden desk:min-h-96",
           treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
         )}
       >
@@ -473,10 +471,6 @@ const mountsOf = (
     : { state: "loaded", data: [] };
 
 export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
-  const mobile = useIsMobile();
-  const workspace = useRef<HTMLDivElement>(null);
-  const [focused, setFocused] = useState(false);
-  const { inset } = useMobileKeyboard(mobile, workspace, focused);
   const files = useCapability({ action: "files.read", targets: { unit: unit.id } });
   const browsable = asksFor(files);
   const roots = mountsOf(useQuery({ ...fileRootsQuery(unit.id), enabled: browsable }), browsable);
@@ -494,15 +488,7 @@ export function FilesTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const [asking, setAsking] = useState<ManagePrompt>(null);
   const link: FileLink = { path: useSearchParam("path"), file: useSearchParam("file") };
   return (
-    <div
-      ref={workspace}
-      className="@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 md:-mb-7"
-      style={inset ? { paddingBottom: inset } : undefined}
-      onFocus={(event) =>
-        setFocused(event.target.isContentEditable || event.target instanceof HTMLInputElement)
-      }
-      onBlur={() => setFocused(false)}
-    >
+    <div className="@container/files flex min-h-0 min-w-0 flex-1 flex-col gap-3 desk:-mb-7">
       <Unread kept={notable.kept} />
       {roots.state === "failed" ? (
         <ProblemBanner

@@ -43,16 +43,16 @@ function Kpi({
       onClick={onClick}
       // oxlint-disable-next-line alloco/no-width-keyed-target-size -- a wide tile lays its reading out in a row and grows to 56px; it never shrinks the target.
       className={cn(
-        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-md:rounded-none max-md:first:pl-4 max-md:last:pr-4 max-md:last:text-right max-[23rem]:py-1 max-[23rem]:first:pl-3 max-[23rem]:last:pr-3 md:@xl:px-4 md:@5xl:min-h-14 md:@5xl:flex-row md:@5xl:items-center md:@5xl:gap-3 max-md:last:[&>span:first-child]:justify-end",
+        "group flex min-w-0 cursor-pointer flex-col gap-1 rounded-lg px-2 py-2 text-left focus-ring transition-colors hover:bg-muted/50 max-[23rem]:py-1 max-[23rem]:first:pl-3 max-[23rem]:last:pr-3 phone:rounded-none phone:first:pl-4 phone:last:pr-4 phone:last:text-right desk:@xl:px-4 desk:@5xl:min-h-14 desk:@5xl:flex-row desk:@5xl:items-center desk:@5xl:gap-3 phone:last:[&>span:first-child]:justify-end",
         active && "bg-muted hover:bg-muted",
       )}
     >
-      <span className="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground md:@5xl:w-auto md:@5xl:shrink-0">
+      <span className="flex w-full items-center gap-1.5 text-xs font-medium text-muted-foreground desk:@5xl:w-auto desk:@5xl:shrink-0">
         {label}
         {coverage === null ? null : (
           <span className="text-2xs tabular-nums">
             {coverage}
-            <span className="hidden md:@lg:inline @5xl:hidden"> reporting</span>
+            <span className="hidden @5xl:hidden desk:@lg:inline"> reporting</span>
           </span>
         )}
         <Arrow
@@ -71,7 +71,7 @@ function Kpi({
         {coverage === null ? null : <span className="sr-only">{coverage} reporting, </span>}
         <span
           className={cn(
-            "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap md:@xs:text-sm @sm:text-sm md:@md:text-lg",
+            "shrink-0 text-xs font-semibold tracking-tight whitespace-nowrap @sm:text-sm desk:@xs:text-sm desk:@md:text-lg",
             label === "Network" ? "@5xl:min-w-26" : "@5xl:min-w-12",
             valueClassName,
           )}
@@ -107,7 +107,7 @@ export function PulseStrip({
     <div
       role="group"
       aria-label="Sort servers"
-      className="grid grid-cols-3 max-md:divide-x max-md:border-b max-md:bg-card/50 md:gap-1 md:rounded-xl md:bg-card md:p-1 md:ring-1 md:ring-foreground/10"
+      className="grid grid-cols-3 phone:divide-x phone:border-b phone:bg-card/50 desk:gap-1 desk:rounded-xl desk:bg-card desk:p-1 desk:ring-1 desk:ring-foreground/10"
     >
       <Kpi
         label="CPU"

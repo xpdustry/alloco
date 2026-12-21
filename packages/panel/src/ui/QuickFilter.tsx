@@ -91,7 +91,7 @@ export function QuickFilter({
         align="inline-end"
         className={cn(
           "w-8 shrink-0 justify-center p-0 has-[>button]:mr-0 has-[>kbd]:mr-0",
-          value === "" ? "max-md:hidden" : "pointer-coarse:w-11",
+          value === "" ? "phone:hidden" : "pointer-coarse:w-11",
         )}
       >
         {value === "" ? (

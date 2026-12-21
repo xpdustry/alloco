@@ -29,7 +29,7 @@ export function SettingsGroup({
         tone === "danger" && [
           "ring-destructive-border",
           // A phone's full-width sections drop the ring, so frame the group and tint it instead.
-          "max-md:in-[[data-panel-page]]:border-y max-md:in-[[data-panel-page]]:border-destructive-border max-md:in-[[data-panel-page]]:bg-destructive-surface",
+          "phone:in-[[data-panel-page]]:border-y phone:in-[[data-panel-page]]:border-destructive-border phone:in-[[data-panel-page]]:bg-destructive-surface",
         ],
         className,
       )}

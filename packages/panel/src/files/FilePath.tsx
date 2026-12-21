@@ -1,11 +1,11 @@
 import type { ReactNode } from "react";
 
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { nameOf } from "./download.ts";
 import { crumbsOf } from "./listing.ts";
@@ -41,8 +41,8 @@ export function FilePath({ path }: { readonly path: string }) {
         truncate
         shown={
           // Only the directory shrinks, until the name alone is wider than the header.
-          <span className="flex min-w-0 max-md:flex-col">
-            <span className="min-w-0 truncate text-muted-foreground max-md:text-2xs">
+          <span className="flex min-w-0 phone:flex-col">
+            <span className="min-w-0 truncate text-muted-foreground phone:text-2xs">
               {path.slice(0, -name.length)}
             </span>
             <span data-slot="file-name" className="max-w-full shrink-0">
@@ -66,14 +66,14 @@ export function FileHeader({
   readonly onClose: () => void;
   readonly children: ReactNode;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const close = (
     <Button size="toolbar-icon" variant="ghost" aria-label="Close file" onClick={onClose}>
       <Icon name={mobile ? "chevronLeft" : "close"} />
     </Button>
   );
   return (
-    <HeaderBar className="@container gap-1 px-2 max-md:gap-0 max-md:px-1">
+    <HeaderBar className="@container gap-1 px-2 phone:gap-0 phone:px-1 tight:not-focus-within:hidden">
       {mobile ? close : back}
       <FilePath path={path} />
       <div className="flex shrink-0 toolbar-icons">
@@ -95,7 +95,7 @@ export function FolderPath({
   readonly path: string;
   readonly onOpen: (path: string) => void;
 }) {
-  const mobile = useIsMobile();
+  const mobile = useShell() === "phone";
   const steps = crumbsOf(root, path);
   const current = steps.at(-1);
   const rootLink = { part: root, to: root };
@@ -133,7 +133,7 @@ export function FolderPath({
   return (
     <nav
       aria-label="Folder path"
-      className="flex min-w-0 flex-1 items-center gap-1 font-mono text-xs max-md:pl-1"
+      className="flex min-w-0 flex-1 items-center gap-1 font-mono text-xs phone:pl-1"
     >
       {back}
       {current === undefined ? null : (

@@ -430,17 +430,17 @@ export function CodeMirrorEditor(props: Props) {
     return mount(parent);
   }, []);
 
-  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the current match in view when the phone keyboard resizes the viewport.
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- keep the caret or the current match in view when the phone keyboard resizes the viewport.
   useEffect(() => {
     const viewport = window.visualViewport;
-    if (!open || !viewport) return;
+    if (!viewport) return;
     let frame = 0;
     const resize = () => {
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         const editor = view.current;
         const range = editor?.state.selection.main;
-        if (editor && range && !range.empty)
+        if (editor && range && (editor.hasFocus || (open && !range.empty)))
           editor.dispatch({ effects: reveal(range.from, range.to) });
       });
     };

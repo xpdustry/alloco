@@ -25,7 +25,7 @@ const context = (browser: Browser, palette: Palette, size: Viewports["desktop"],
       hasTouch: phone,
     })
     .then(async (ctx) => {
-      // Stored as the panel's theme menu stores it; public/theme.js applies it before first paint.
+      // Stored as the panel's theme menu stores it; public/boot.js applies it before first paint.
       await ctx.addInitScript((theme) => localStorage.setItem("alloco_theme", theme), palette);
       return ctx;
     });
