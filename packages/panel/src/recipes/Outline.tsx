@@ -115,6 +115,8 @@ const pathOfSheet = (sheet: Sheet): Path => {
   }
 };
 
+const ABOUT = new Set(["slug", "name", "icon", "description", "notes", "kind"]);
+
 /** Which sheet holds a field, so a problem can open it. Null: the form does not show it. */
 export const sheetOf = (path: Path): Sheet | null => {
   const [head, second] = path;
@@ -129,8 +131,7 @@ export const sheetOf = (path: Path): Sheet | null => {
   if (head === "readiness") return { kind: "ready" };
   if (head === "runtime") return { kind: "container" };
   if (head === "limits" || head === "architectures") return { kind: "resources" };
-  if (head === "slug" || head === "name" || head === "description" || head === "kind")
-    return { kind: "about" };
+  if (ABOUT.has(String(head))) return { kind: "about" };
   return null;
 };
 
@@ -499,12 +500,13 @@ function RecipeGroup({ open }: Opens) {
   const cmd = listAt(root, ["runtime", "cmd"]);
   const archs = listAt(root, ["architectures"]).map(String);
   const description = textAt(root, ["description"]);
+  const notes = textAt(root, ["notes"]).trim();
   return (
     <Group>
       <Row
         label="Name"
         path={["name"]}
-        rows={[["slug"], ["kind"], ["description"]]}
+        rows={[["slug"], ["icon"], ["kind"], ["description"]]}
         value={
           textAt(root, ["name"]) || <span className="text-muted-foreground">Not named yet</span>
         }
@@ -516,6 +518,14 @@ function RecipeGroup({ open }: Opens) {
         }
         onOpen={() => open({ kind: "about" })}
       />
+      {notes === "" ? null : (
+        <Row
+          label="Notes"
+          path={["notes"]}
+          value={<span className="whitespace-pre-line">{notes}</span>}
+          onOpen={() => open({ kind: "about" })}
+        />
+      )}
       <Row
         label="Container"
         path={["runtime"]}

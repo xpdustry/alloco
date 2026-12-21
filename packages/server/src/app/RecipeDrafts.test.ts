@@ -362,13 +362,14 @@ readiness: { type: tcp, port: 5432 }
     ),
   );
 
-  it.effect("keeps a recipe server's stop signal and fixed values in its draft", () =>
+  it.effect("keeps a recipe server's icon, stop signal and fixed values in its draft", () =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
         const yaml = `
 slug: db
 name: Database
+icon: postgresql
 kind: app
 runtime:
   image: ${NAMED}
@@ -385,6 +386,7 @@ runtime:
         );
         const parsed = Parser.parse(draft.yaml);
         if (Result.isFailure(parsed)) return assert.fail(draft.yaml);
+        assert.strictEqual(parsed.success.recipe.icon, "postgresql");
         assert.strictEqual(parsed.success.recipe.runtime.stopSignal, "SIGINT");
         assert.deepStrictEqual(parsed.success.recipe.runtime.env, { HOME: "/var/lib/postgresql" });
         assert.isTrue(parsed.success.recipe.runtime.ipv4Only, "it still listens on IPv4 only");

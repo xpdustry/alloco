@@ -168,6 +168,22 @@ describe("recipe editor", () => {
     ).toBe("32");
   });
 
+  it("writes the icon picked, and takes it out again for the suggested one", async () => {
+    await mount(RECIPE, RECIPE);
+    await press(button(/^Name/u));
+    const icon = (label: string) =>
+      document.body.querySelector<HTMLInputElement>(`input[type="radio"][aria-label="${label}"]`);
+    expect(icon("Suggested from the name")?.checked).toBe(true);
+    // The built-in recipes' marks are folded away until asked for.
+    expect(icon("Database")).not.toBeNull();
+    expect(icon("Valkey")).toBeNull();
+    await press(button(/^Built-in recipe icons$/u));
+    await press(icon("Valkey"));
+    expect(draftOf(shown()).root["icon"]).toBe("valkey");
+    await press(icon("Suggested from the name"));
+    expect(draftOf(shown()).root).not.toHaveProperty("icon");
+  });
+
   it("reviews a changed script line by line", async () => {
     await mount(RECIPE, RECIPE.replace("echo two", "echo three\n        echo four"));
     await press(button(/^Review and save$/u));

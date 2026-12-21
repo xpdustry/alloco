@@ -2,6 +2,12 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$ref": "#/$defs/Recipe",
   "$defs": {
+    "LookName": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9 -]{0,31}$",
+      "title": "Icon",
+      "description": "The name of one of the panel's own icons, such as `paper` or `database`. Left out, or a name the panel does not have, it is suggested from the recipe's name."
+    },
     "Name": {
       "type": "string",
       "pattern": "^\\S[\\s\\S]*\\S$|^\\S$|^$",
@@ -232,9 +238,18 @@
           "maxLength": 64,
           "title": "Name"
         },
+        "icon": {
+          "$ref": "#/$defs/LookName"
+        },
         "description": {
           "type": "string",
-          "title": "Description"
+          "title": "Description",
+          "description": "What the software is, in a sentence or two."
+        },
+        "notes": {
+          "type": "string",
+          "title": "Notes",
+          "description": "What whoever creates a server should know before and after it starts, one note per line."
         },
         "kind": {
           "type": "string",

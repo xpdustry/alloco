@@ -1501,12 +1501,17 @@ const recipeYaml = (
   slug: string,
   name: string,
   extra: ReadonlyArray<string> = [],
-  options: { readonly console?: boolean; readonly description?: string } = {},
+  options: {
+    readonly console?: boolean;
+    readonly description?: string;
+    readonly notes?: string;
+  } = {},
 ) =>
   [
     `slug: ${slug}`,
     `name: ${name}`,
     ...(options.description === undefined ? [] : [`description: ${options.description}`]),
+    ...(options.notes === undefined ? [] : [`notes: ${options.notes}`]),
     "runtime:",
     "  image: registry.example/paper@sha256:fake",
     "  user: { uid: 1000, gid: 1000 }",
@@ -1630,7 +1635,7 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
       "  - { name: udp, containerPort: 6567, protocol: udp }",
       "install: []",
     ],
-    { description: "Example game relay" },
+    { description: "Example game relay", notes: "Open the relay port first" },
   );
   await page.goto("/recipes");
   const main = page.getByRole("main");
@@ -1713,8 +1718,8 @@ test("imports a recipe, inspects its defaults, and deploys a saved revision", as
     await main.getByRole("button", { name: `Deploy ${name}` }).click();
     await expect(main.getByRole("heading", { level: 2, name: "Basics" })).toBeVisible();
     await expect(main.getByText(name, { exact: true })).toBeVisible();
-    // What the recipe asks of its owner first is in its description: Basics shows it.
-    await expect(main.getByText("Example game relay", { exact: true })).toBeVisible();
+    // What the recipe says to know before and after it starts is in its notes: Basics shows them.
+    await expect(main.getByText("Open the relay port first", { exact: true })).toBeVisible();
   } finally {
     await node.call("DELETE", `/v1/recipes/${id}`);
   }

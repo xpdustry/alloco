@@ -16,9 +16,14 @@ import { ContainerGid, ContainerUid } from "./Runtime.ts";
 import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
 /** The panel owns the list of icons and colours, so a new one needs no change here. */
-const LookId = Schema.String.check(Schema.isPattern(/^[a-z][a-z0-9 -]{0,31}$/u));
+export const LookName = Schema.String.check(
+  Schema.isPattern(/^[a-z][a-z0-9 -]{0,31}$/u, {
+    message:
+      "must be lowercase letters, digits, spaces and dashes, starting with a letter, at most 32 long",
+  }),
+).annotate({ identifier: "LookName" });
 
-export const ProjectLook = Schema.Struct({ icon: LookId, color: LookId }).annotate({
+export const ProjectLook = Schema.Struct({ icon: LookName, color: LookName }).annotate({
   identifier: "ProjectLook",
   description: "The icon and colour a project was given, by their names in the panel.",
 });

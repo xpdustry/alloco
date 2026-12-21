@@ -10,6 +10,7 @@ import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input } from "../ui/Field.tsx";
+import { IconRadio } from "../ui/IconRadio.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -17,9 +18,6 @@ import { COLOURS, suggestedLook, type Look, searchGlyphs } from "./look.ts";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 
 /** Focus draws an outline so it sits outside the checked ring instead of replacing it. */
-const RING =
-  "peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:outline-3 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-ring/35";
-
 const SWATCH_RING =
   "peer-checked:ring-2 peer-checked:ring-foreground peer-focus-visible:outline-3 peer-focus-visible:outline-offset-4 peer-focus-visible:outline-ring/35";
 
@@ -179,26 +177,15 @@ function Appearance({
           className="grid grid-cols-5 gap-1 p-1 min-[360px]:grid-cols-6 min-[420px]:grid-cols-8"
         >
           {found.map(({ id, glyph: Glyph }) => (
-            <Tooltip key={id} content={id.charAt(0).toUpperCase() + id.slice(1)}>
-              <label className="relative h-9 w-full pointer-coarse:h-11">
-                <input
-                  type="radio"
-                  name={`${group}-icon`}
-                  aria-label={id}
-                  className="peer sr-only"
-                  checked={draft.icon === id}
-                  onChange={() => setDraft({ ...draft, icon: id })}
-                />
-                <span
-                  className={cn(
-                    "flex size-full cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors peer-checked:bg-muted peer-checked:text-foreground hover:bg-muted hover:text-foreground [&_svg]:size-4",
-                    RING,
-                  )}
-                >
-                  <Glyph aria-hidden />
-                </span>
-              </label>
-            </Tooltip>
+            <IconRadio
+              key={id}
+              name={`${group}-icon`}
+              label={id.charAt(0).toUpperCase() + id.slice(1)}
+              checked={draft.icon === id}
+              onPick={() => setDraft({ ...draft, icon: id })}
+            >
+              <Glyph aria-hidden className="size-4" />
+            </IconRadio>
           ))}
         </div>
       )}

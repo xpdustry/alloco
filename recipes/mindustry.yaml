@@ -4,7 +4,8 @@
 # The server runs its arguments as console commands, comma-separated.
 slug: mindustry
 name: Mindustry
-description: Mindustry dedicated server, from the official GitHub releases.
+icon: mindustry
+description: Dedicated server for Mindustry, a factory-building and tower-defence game. Keeps a shared multiplayer world running for your group.
 runtime:
   image: eclipse-temurin:21-jre
   user: { uid: 1000, gid: 1000 }

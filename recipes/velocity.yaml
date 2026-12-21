@@ -5,7 +5,12 @@
 # the proxy (paper-global.yml, proxies.velocity.secret). An update fetches the latest 4.x build.
 slug: velocity
 name: Velocity
-description: Velocity 4, a Minecraft proxy that joins several Paper servers behind one address. Publish only the proxy and list the servers in velocity.toml. On each Paper server, set the forwarding secret in paper-global.yml and online-mode=false in server.properties.
+icon: velocity
+description: Connect several Minecraft servers behind one address with Velocity 4. Players can move between lobbies and game modes without reconnecting.
+notes: |
+  Expose only Velocity to the public and keep your Paper servers private, so players cannot bypass the proxy.
+  Add your Paper servers to velocity.toml so Velocity knows where to send players.
+  On each Paper server, put the forwarding secret in paper-global.yml under proxies.velocity.secret and set online-mode=false in server.properties.
 runtime:
   image: eclipse-temurin:25-jre
   user: { uid: 1000, gid: 1000 }

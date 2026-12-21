@@ -3,7 +3,8 @@
 # reached by a dump and restore into a new server.
 slug: postgresql
 name: PostgreSQL
-description: PostgreSQL 18, a database for servers in the same project.
+icon: postgresql
+description: An open-source SQL database for web apps, APIs and game backends. This recipe runs PostgreSQL 18.
 kind: app
 runtime:
   image: postgres:18

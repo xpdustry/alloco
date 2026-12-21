@@ -100,7 +100,9 @@ export const variableSummaryOf = (variable: Json | undefined) => {
 const FIELD_LABELS: Readonly<Record<string, string>> = {
   slug: "ID",
   name: "Name",
+  icon: "Icon",
   description: "Description",
+  notes: "Notes",
   kind: "Kind",
   version: "Version label",
   architectures: "Runs on",

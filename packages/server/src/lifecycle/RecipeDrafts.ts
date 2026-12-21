@@ -14,6 +14,7 @@ import * as Yaml from "yaml";
 
 import type { Viewer } from "#access/Policy.ts";
 import * as Environment from "#catalog/Environment.ts";
+import { recipeAt } from "#catalog/RecipeRevisions.ts";
 import { fetchUnit, selectPorts } from "#catalog/UnitRows.ts";
 import * as Parser from "#recipe-format/Parser.ts";
 import { fetchVolume } from "#storage/VolumeRows.ts";
@@ -218,6 +219,15 @@ const processOf = (unit: Catalog.Unit) => {
       );
 };
 
+/** The icon of the recipe the server runs, if that recipe names one and still parses. */
+const iconOf = (revision: Ids.RecipeRevisionId | null) =>
+  revision === null
+    ? Effect.void
+    : recipeAt(revision).pipe(
+        Effect.map((recipe) => recipe.icon),
+        Effect.catchTags({ RecipeInvalid: () => Effect.void }),
+      );
+
 /**
  * A draft recipe from `unit`, for a viewer who may read its configuration. Refuses a server that
  * runs a build of this node: its image exists nowhere else.
@@ -230,7 +240,8 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
   yield* viewer.require("config.read", { scope: Access.unitScope(unitId) });
   const { unit } = yield* fetchUnit(unitId);
   const process = yield* processOf(unit);
-  const { before } = yield* recordedProcess(unitId);
+  const { before, from } = yield* recordedProcess(unitId);
+  const icon = yield* iconOf(from);
   const environment = yield* Environment.read(unitId);
   const ports = yield* selectPorts(unitId);
   const mounts = unit.config?.mounts ?? [];
@@ -244,6 +255,7 @@ export const draftOf = Effect.fn("RecipeDrafts.draftOf")(function* (
   const recipe = {
     slug: slugOf(unit.name),
     name: unit.name,
+    ...(icon === undefined ? {} : { icon }),
     kind: unit.kind,
     runtime: runtimeOf(process, before ?? undefined),
     limits: unit.limits,

@@ -55,11 +55,67 @@ SOFTWARE.
 ## Simple Icons
 
 `src/ui/BrandIcons.tsx` carries the marks of Cloudflare, Discord, Git, GitHub, GitLab, Codeberg, Docker, the
-Open Containers Initiative, MinIO and Backblaze as drawn by Simple Icons 16.41.0
+Open Containers Initiative, MinIO, Backblaze, MariaDB, PostgreSQL and Uptime Kuma as drawn by Simple Icons 16.41.0
 (https://simpleicons.org, https://github.com/simple-icons/simple-icons), released under CC0 1.0
 Universal. The Git logo is by Jason Long, licensed under CC BY 3.0
 (https://creativecommons.org/licenses/by/3.0/). The marks are trademarks of their owners and name
-the service an integration connects to; they imply no endorsement.
+the service an integration connects to or the software a recipe runs; they imply no endorsement.
+
+## PaperMC logos
+
+`src/recipes/marks/papermc.svg` and `src/recipes/marks/velocity.svg` are the official logos of PaperMC
+and Velocity from https://assets.papermc.io/brand/, the second with its blank margin cropped. They
+are not under this repository's licence but under PaperMC's own terms
+(https://docs.papermc.io/misc/assets), which allow showing them for Paper and Velocity in server
+selectors and the like, but not altered, and Paper's not sold as part of another product without
+permission. Keep the files as they are.
+
+## Game icons
+
+These are the games' own icons, only made smaller. They name the game a recipe runs, imply no
+endorsement, and are not under this repository's licence:
+
+- `src/recipes/marks/mindustry.webp` is `core/assets/icons/icon.png` of Mindustry
+  (https://github.com/Anuken/Mindustry), by Anuken, under GPL-3.0
+  (https://www.gnu.org/licenses/gpl-3.0.html).
+- `src/recipes/marks/terraria.webp` is copyright and a trademark of Re-Logic.
+- `src/recipes/marks/satisfactory.webp` is copyright and a trademark of Coffee Stain Studios.
+
+## Valkey logo
+
+Valkey's mark in `src/ui/BrandIcons.tsx` is `static/img/Valkey-logo.svg` of the valkey.io website
+(https://github.com/valkey-io/valkey-io.github.io), scaled to a 24 px grid. Valkey is a trademark of
+LF Projects, LLC.
+
+```
+Copyright 2024 Linux Foundation or its affiliates. All Rights Reserved.
+
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+    1. Redistributions of source code must retain the above copyright notice,
+       this list of conditions and the following disclaimer.
+
+    2. Redistributions in binary form must reproduce the above copyright
+       notice, this list of conditions and the following disclaimer in the
+       documentation and/or other materials provided with the distribution.
+
+    3. Neither the name of Django nor the names of its contributors may be used
+       to endorse or promote products derived from this software without
+       specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
 
 ## Fonts
 

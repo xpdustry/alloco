@@ -100,6 +100,8 @@ WORKDIR /app
 COPY --from=server --chmod=u=rwX,go=rX /app/packages/server/dist packages/server/dist
 COPY --chmod=u=rwX,go=rX recipes recipes
 COPY --from=panel /app/packages/panel/dist packages/panel/dist
+# The licences of what the panel bundles ask to travel with it.
+COPY --chmod=u=rwX,go=rX packages/panel/THIRD_PARTY.md packages/panel/THIRD_PARTY.md
 
 ARG ALLOCO_VERSION
 LABEL org.opencontainers.image.title="alloco" \

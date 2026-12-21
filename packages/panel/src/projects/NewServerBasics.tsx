@@ -3,7 +3,9 @@ import { Permissions } from "@alloco/contract/pure";
 import type { Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { ceilingIn, freeIn } from "../org/budget.ts";
+import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Checkbox, Field, Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
@@ -230,7 +232,7 @@ export function BasicsStep({
   usage,
   recipeVariables,
   recipeKind,
-  recipeDescription,
+  recipeNotes = [],
   build,
   secrets,
   onCustomize,
@@ -241,8 +243,8 @@ export function BasicsStep({
   readonly usage: Schemas["OrganisationUsage"] | undefined;
   readonly recipeVariables: ReadonlyArray<RecipeVariable>;
   readonly recipeKind: RecipeFacts["kind"] | undefined;
-  /** The picked recipe's description: what to do first, and what it does not do here. */
-  readonly recipeDescription?: string | undefined;
+  /** What the picked recipe says to know before and after the server starts. */
+  readonly recipeNotes?: ReadonlyArray<string> | undefined;
   readonly build: Schemas["Build"] | undefined;
   readonly secrets?: Capability | undefined;
   readonly onCustomize: () => void;
@@ -250,10 +252,10 @@ export function BasicsStep({
   const recipe = fromRecipe(draft);
   return (
     <div className="grid gap-4 sm:grid-cols-3">
-      {recipe && recipeDescription ? (
-        <p className="text-sm wrap-anywhere text-muted-foreground sm:col-span-3">
-          {recipeDescription}
-        </p>
+      {recipe && recipeNotes.length > 0 ? (
+        <Callout tone="info" title="Good to know" className="sm:col-span-3">
+          <BulletList lines={recipeNotes} />
+        </Callout>
       ) : null}
       {draft.source === "image" ? <ImageField draft={draft} set={set} /> : null}
       <Field

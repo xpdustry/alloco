@@ -2,7 +2,7 @@
  * The recipe form's fields. They read plain values from the draft and write small edits into its
  * text. Limits, help and defaults come from the format's JSON Schema; the words are ours.
  */
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 import { same } from "../api/seen.ts";
 import { PortExposure } from "../projects/PortExposure.tsx";
@@ -12,7 +12,9 @@ import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Checkbox, Field, FormLabel, Input, Select, Textarea } from "../ui/Field.tsx";
+import { IconRadio } from "../ui/IconRadio.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { exactLabel } from "../ui/options.ts";
 import { ValueList } from "../ui/ValueList.tsx";
@@ -32,6 +34,7 @@ import {
   type Json,
   type Path,
 } from "./draft.ts";
+import { RECIPE_ICONS, suggestedArt } from "./icons.ts";
 import { fieldIdOf, useEditor } from "./model.ts";
 import {
   declaredPortsOf,
@@ -52,6 +55,7 @@ import {
   variableTypeOf,
   type ReadinessType,
 } from "./parts.ts";
+import { RecipeArtTile } from "./RecipeIcon.tsx";
 import { boundsAt, choicesAt, defaultAt, helpAt } from "./schema.ts";
 import { KIND_LABELS, kindOf, READINESS_LABELS, stepNameOf, TYPE_LABELS } from "./words.ts";
 
@@ -345,6 +349,90 @@ const slugOf = (name: string) =>
     .replace(/^-+|-+$/gu, "")
     .slice(0, 63);
 
+const ICON_GRID = "grid grid-cols-6 gap-1 sm:grid-cols-8";
+const GLYPHS = RECIPE_ICONS.filter((each) => "glyph" in each.mark);
+const MARKS = RECIPE_ICONS.filter((each) => !("glyph" in each.mark));
+
+function IconField() {
+  const editor = useEditor();
+  const { root } = editor;
+  const group = useId();
+  const path = ["icon"];
+  const error = editor.problemAt(path);
+  const icon = textAt(root, path);
+  const picked = RECIPE_ICONS.find((each) => each.id === icon);
+  const words = { slug: textAt(root, ["slug"]), name: textAt(root, ["name"]) };
+  const radio = (each: (typeof RECIPE_ICONS)[number]) => (
+    <IconRadio
+      key={each.id}
+      name={group}
+      label={each.label}
+      checked={each.id === icon}
+      onPick={() => editor.change(path, [set(path, each.id)])}
+      className="h-11"
+    >
+      <RecipeArtTile art={each} />
+    </IconRadio>
+  );
+  const status =
+    picked?.label ??
+    (icon === ""
+      ? "Suggested from the name"
+      : `The panel has no icon named "${icon}", so it shows the suggested one.`);
+  return (
+    <Slot path={path}>
+      <FormLabel>Icon</FormLabel>
+      <fieldset
+        disabled={editor.readOnly}
+        role="radiogroup"
+        aria-label="Icon"
+        aria-describedby={`${group}-status`}
+        aria-invalid={error !== null || undefined}
+        className="flex flex-col gap-1"
+      >
+        <div className={ICON_GRID}>
+          <IconRadio
+            name={group}
+            label="Suggested from the name"
+            checked={!("icon" in root)}
+            onPick={() => editor.change(path, [set(path, undefined)])}
+            className="h-11"
+          >
+            {/* Dashed, since the same glyph is often in the list as a fixed choice. */}
+            <RecipeArtTile
+              art={suggestedArt(words)}
+              className="border border-dashed border-muted-foreground"
+            />
+          </IconRadio>
+          {GLYPHS.map(radio)}
+        </div>
+        {/* The built-in recipes' own marks: there for those recipes, folded away for the rest. */}
+        <Disclosure.Root defaultOpen={picked !== undefined && !GLYPHS.includes(picked)}>
+          <Disclosure.Trigger className="touch-target flex min-h-9 items-center gap-1.5 self-start rounded-sm text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
+            <Icon
+              name="chevronRight"
+              className="size-3.5 duration-200 ease-panel in-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+            />
+            Built-in recipe icons
+          </Disclosure.Trigger>
+          <Disclosure.Panel>
+            <div className={cn(ICON_GRID, "pt-1")}>{MARKS.map(radio)}</div>
+          </Disclosure.Panel>
+        </Disclosure.Root>
+      </fieldset>
+      <p
+        id={`${group}-status`}
+        className={cn(
+          "text-xs wrap-anywhere",
+          error === null ? "text-muted-foreground" : "text-destructive-foreground",
+        )}
+      >
+        {error ?? status}
+      </p>
+    </Slot>
+  );
+}
+
 export function AboutFields({ slugFixed }: { readonly slugFixed: boolean }) {
   const editor = useEditor();
   const { root } = editor;
@@ -379,6 +467,7 @@ export function AboutFields({ slugFixed }: { readonly slugFixed: boolean }) {
           }
         />
       </div>
+      <IconField />
       <ChoiceField
         path={["kind"]}
         label="Kind"
@@ -395,7 +484,15 @@ export function AboutFields({ slugFixed }: { readonly slugFixed: boolean }) {
         optional
         path={["description"]}
         label="Description"
-        placeholder="What does this recipe install?"
+        placeholder="What is it, and what is it for?"
+      />
+      <TextField
+        multiline
+        optional
+        path={["notes"]}
+        label="Notes"
+        hint="One per line. Shown to whoever creates a server from this recipe."
+        placeholder="What should people know before and after it starts?"
       />
     </Fields>
   );
