@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 
 import * as Framing from "./Framing.ts";
 import * as Handlers from "./Handlers.ts";
+import * as Skills from "./Skills.ts";
 import { tools } from "./Tools.ts";
 
 const INSTRUCTIONS = [
@@ -18,10 +19,12 @@ const INSTRUCTIONS = [
   "Any member can check capacity with alloco_node_status. The full alloco_node_health report requires `node.read`.",
   "Find role IDs with alloco_roles_list. For an existing account, use alloco_people_list and alloco_member_grant. Otherwise alloco_invite_create returns a code shown only once.",
   "Both the token and its owner need permission. On denial, check missing. If given an extendUrl, ask the owner to review it and wait for approval before retrying. Use alloco_token_extend_url to request specific permissions in advance.",
+  `Read ${Skills.DEPLOY_GITHUB_ACTION_URI} when setting up GitHub Actions deploys with the Alloco action.`,
 ].join("\n");
 
-/** Supported stateful MCP protocol revisions, ordered newest first. */
+/** Supported MCP protocol revisions, ordered newest first. */
 const PROTOCOLS = [
+  McpProtocol.v2026_07_28,
   McpProtocol.v2025_11_25,
   McpProtocol.v2025_06_18,
   McpProtocol.v2025_03_26,
@@ -30,7 +33,10 @@ const PROTOCOLS = [
 
 /** Resolve relative links against the node the client used. */
 const registrations = (api: Handlers.V1, origin: string | Effect.Effect<string>) =>
-  McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api, origin)));
+  Layer.merge(
+    McpServer.toolkit(tools).pipe(Layer.provide(Handlers.layer(api, origin))),
+    Skills.layer,
+  );
 
 const SERVER = {
   name: "alloco",
@@ -59,6 +65,7 @@ export const http = (options: {
     ...SERVER,
     path: options.path,
     allowSessionTermination: true,
+    allowSubscriptions: false,
     maxSessions: options.maxSessions,
     registrations: registrations(options.api, options.origin),
   });

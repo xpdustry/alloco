@@ -4,6 +4,7 @@
  * `/v1` so tool calls go through the usual permission checks.
  */
 import { Api } from "@alloco/contract";
+import * as McpProtocol from "effect/ai/McpProtocol";
 import * as ByteSize from "effect/ByteSize";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -20,6 +21,7 @@ import {
 import { HttpApiClient } from "effect/http-api";
 import * as Option from "effect/Option";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 import { Authenticator } from "#access/Authenticator.ts";
 import { Domains } from "#catalog/Domains.ts";
@@ -43,8 +45,30 @@ const BODY_LIMIT = ByteSize.mebibytes(2);
 /** An `initialize` opens a session, which Effect keeps with its payload. */
 const OPENING_LIMIT = ByteSize.kibibytes(64);
 const SESSION_HEADER = "mcp-session-id";
+const VERSION_HEADER = "mcp-protocol-version";
+const STATELESS_VERSION = McpProtocol.v2026_07_28.protocolVersion;
 /** Never a session's ID: Effect answers it as it answers any session it does not know. */
 const NO_SESSION = "none";
+
+const StatelessEnvelope = Schema.fromJsonString(
+  Schema.Struct({
+    method: Schema.String,
+    params: Schema.Struct({
+      _meta: Schema.Struct({
+        "mcp.protocolVersion": Schema.Literal(STATELESS_VERSION),
+      }),
+    }),
+  }),
+);
+const decodeStatelessEnvelope = Schema.decodeUnknownOption(StatelessEnvelope);
+const decoder = new TextDecoder();
+
+/** Confirmed stateless `2026-07-28` request, never a stateful `initialize` that opens a session. */
+const isConfirmedStateless = (bytes: ArrayBuffer): boolean =>
+  Option.exists(
+    decodeStatelessEnvelope(decoder.decode(bytes)),
+    ({ method }) => method !== "initialize",
+  );
 
 const unauthenticated = HttpServerResponse.setHeader(
   problemResponse(401, "unauthenticated", "Sign in or use a valid token"),
@@ -63,14 +87,27 @@ const tooLarge = (limit: ByteSize.ByteSize) =>
 /** Reads a POST's body whole under its cap, so Effect reads it from memory; the refusal if it can't. */
 const bodyRefusal = Effect.fnUntraced(function* (request: HttpServerRequest.HttpServerRequest) {
   if (request.method !== "POST") return Option.none<HttpServerResponse.HttpServerResponse>();
-  const limit = request.headers[SESSION_HEADER] === undefined ? OPENING_LIMIT : BODY_LIMIT;
+  const stateless = request.headers[VERSION_HEADER] === STATELESS_VERSION;
+  const sessionless = request.headers[SESSION_HEADER] === undefined;
+  const limit = !stateless && sessionless ? OPENING_LIMIT : BODY_LIMIT;
   if (Number(request.headers["content-length"] ?? "0") > limit) {
     return Option.some(tooLarge(limit));
   }
   const read = yield* Effect.result(
     Effect.provideService(request.arrayBuffer, HttpIncomingMessage.MaxBodySize, limit),
   );
-  if (read._tag === "Success") return Option.none<HttpServerResponse.HttpServerResponse>();
+  if (read._tag === "Success") {
+    // A stateful `initialize` can still arrive with a `2026-07-28` header; hold it to 64 KiB too.
+    if (
+      stateless &&
+      sessionless &&
+      read.success.byteLength > OPENING_LIMIT &&
+      !isConfirmedStateless(read.success)
+    ) {
+      return Option.some(tooLarge(OPENING_LIMIT));
+    }
+    return Option.none<HttpServerResponse.HttpServerResponse>();
+  }
   const reason = read.failure.reason;
   return Option.some(
     reason._tag === "RequestParseError" && reason.reason === "BodyTooLarge"

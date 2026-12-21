@@ -40,6 +40,7 @@ RUN pnpm build:panel
 
 FROM workspace AS server
 COPY packages/server packages/server
+COPY .agents/skills .agents/skills
 
 # Stamp the build's version into `@alloco/contract` before bundling, so runtime `/v1/healthz`, the
 # CLI, and image metadata always match. The image digest is unknown until push, so installer and
