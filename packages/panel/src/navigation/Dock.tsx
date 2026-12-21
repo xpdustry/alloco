@@ -34,7 +34,7 @@ const destinationsOf = (org: string | null, waiting: boolean): ReadonlyArray<Des
 ];
 
 /** Tells the pill's highlight where to stand (dock.css). */
-export const placeOf = (
+const placeOf = (
   at: number,
   count: number,
 ): CSSProperties & Readonly<Record<"--at" | "--count", number>> => ({

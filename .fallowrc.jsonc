@@ -8,8 +8,6 @@
     "packages/panel/public/boot.js",
     // Moves classes and hooks to the shell: `node packages/panel/scripts/shellVariants.ts`.
     "packages/panel/scripts/shellVariants.ts",
-    // Development-only panel entry served by Vite at /design.html.
-    "packages/panel/src/design/main.tsx",
     "packages/server/src/app/Boot.ts",
     "packages/server/src/app/Cli.ts",
     "packages/server/src/app/Launch.ts",

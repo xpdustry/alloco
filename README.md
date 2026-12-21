@@ -167,12 +167,6 @@ pnpm build:gateway
 pnpm build:cli
 ```
 
-## Panel design
-
-Run `pnpm dev:panel` and open [the component playground](http://127.0.0.1:5173/design.html).
-It uses local examples and needs no running node. See [packages/panel/AGENTS.md](packages/panel/AGENTS.md)
-for panel components, guidelines, and automated UI checks.
-
 ## Test
 
 ```sh
