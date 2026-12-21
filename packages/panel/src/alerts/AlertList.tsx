@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   Archive,
   Clock,
+  HardDrive,
   OctagonX,
   Play,
   ShieldX,
@@ -42,6 +43,7 @@ import {
 const GROUP_ICONS: Readonly<Record<FaultGroup, LucideIcon>> = {
   halted: OctagonX,
   failed: OctagonX,
+  full: HardDrive,
   timeout: Clock,
 };
 
@@ -50,6 +52,7 @@ const TILES: Readonly<Record<FaultKind, { readonly icon: LucideIcon; readonly la
   crash: { icon: OctagonX, label: "Halted" },
   backup: { icon: Archive, label: "Backup failed" },
   certificate: { icon: ShieldX, label: "Certificate failed" },
+  volume: { icon: HardDrive, label: "Volume nearly full" },
   timeout: { icon: Clock, label: "Soft timeout" },
   operation: { icon: TriangleAlert, label: "Needs attention" },
 };
@@ -286,6 +289,13 @@ function Explanation({ fault, kind }: { readonly fault: Fault; readonly kind: Fa
       return <BackupText fault={fault} />;
     case "certificate":
       return <CertificateText fault={fault} />;
+    case "volume":
+      return (
+        <>
+          Close to its disk or file limit. Once it is full, servers using it can fail to save or
+          stop. Delete files or raise the limit, and this clears within a few minutes.
+        </>
+      );
     case "timeout":
       return <TimeoutText fault={fault} />;
     case "operation":
@@ -320,7 +330,7 @@ function Primary({
     return <Action org={org} unit={unit} name={fault.subject} onNavigate={onNavigate} />;
   }
   const to =
-    kind === "backup"
+    kind === "backup" || kind === "volume"
       ? fault.project === null
         ? null
         : paths.project(org, fault.project, "volumes")
@@ -356,6 +366,7 @@ function Drawer({
 const TONES: Readonly<Record<FaultGroup, string>> = {
   halted: "bg-destructive/15 text-destructive-foreground",
   failed: "bg-destructive/15 text-destructive-foreground",
+  full: "bg-warning/15 text-warning",
   timeout: "bg-warning/15 text-warning",
 };
 
