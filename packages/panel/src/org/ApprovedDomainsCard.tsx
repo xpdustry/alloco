@@ -6,13 +6,15 @@ import { type Capability, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { orgDomainVerificationQuery, useSetOrgDomainVerification } from "../api/network.ts";
 import { usePinned } from "../api/seen.ts";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input } from "../ui/Field.tsx";
+import { WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { entryProblem } from "./approvedDomains.ts";
+import { FormDialog } from "./FormDialog.tsx";
 
 type Verification = Schemas["OrgDomainVerification"];
 type Pinned = ReturnType<typeof usePinned<Verification>>;
@@ -38,14 +40,14 @@ const useSave = (org: string, pinned: Pinned) => {
   };
 };
 
-function AddForm({
+function ApproveDialog({
   org,
   pinned,
-  gate,
+  onClose,
 }: {
   readonly org: string;
   readonly pinned: Pinned;
-  readonly gate: Capability;
+  readonly onClose: () => void;
 }) {
   const set = useSave(org, pinned);
   const approved = pinned.base.approvedDomains;
@@ -53,45 +55,36 @@ function AddForm({
   const entry = ApprovedDomains.normalize(typed);
   const problem = entryProblem(typed, approved);
   return (
-    <form
-      className="flex flex-col gap-2"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (entry === "" || problem !== null) return;
-        set.save([...approved, entry], () => setTyped(""));
-      }}
+    <FormDialog
+      title="Approve a domain"
+      submitLabel="Approve"
+      pending={set.isPending}
+      ready={entry !== "" && problem === null}
+      error={set.error}
+      onSubmit={() => set.save([...approved, entry], onClose)}
+      onClose={onClose}
     >
       <Field
-        label="Approve a domain"
+        label="Domain"
         hint="Use example.org for that name alone or *.example.org for its subdomains."
         error={problem}
       >
         {(id, hint) => (
-          <div className="flex gap-2">
-            <Input
-              id={id}
-              className="min-w-0 flex-1 font-mono"
-              aria-describedby={hint}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="*.example.org"
-              value={typed}
-              onChange={(event) => setTyped(event.target.value)}
-            />
-            <GatedButton
-              gate={gate}
-              type="submit"
-              className="text-foreground"
-              loading={set.isPending}
-              disabled={entry === "" || problem !== null}
-            >
-              Approve
-            </GatedButton>
-          </div>
+          <Input
+            id={id}
+            data-autofocus
+            className="font-mono"
+            aria-describedby={hint}
+            aria-invalid={problem !== null || undefined}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="*.example.org"
+            value={typed}
+            onChange={(event) => setTyped(event.target.value)}
+          />
         )}
       </Field>
-      <ProblemBanner error={set.error} />
-    </form>
+    </FormDialog>
   );
 }
 
@@ -112,13 +105,16 @@ function Entries({
     setAsking(entry);
   };
   if (approved.length === 0) {
-    return <p className="text-xs text-muted-foreground">No approved domains yet.</p>;
+    return <WideRow className="text-sm text-muted-foreground">No approved domains yet.</WideRow>;
   }
   return (
     <>
       <ul aria-label="Approved domains" className="divide-y">
         {approved.map((entry) => (
-          <li key={entry} className="flex items-center gap-3 py-2 pointer-coarse:py-1.5">
+          <li
+            key={entry}
+            className="flex min-h-11 items-center gap-3 px-4 py-2 pointer-coarse:py-1.5"
+          >
             <span className="min-w-0 flex-1 font-mono text-xs break-all">{entry}</span>
             {gate.state === "denied" ? null : (
               <GatedButton
@@ -159,18 +155,22 @@ function Approved({
   org,
   verification,
   gate,
+  approving,
+  onClose,
 }: {
   readonly org: string;
   readonly verification: Verification;
   readonly gate: Capability;
+  readonly approving: boolean;
+  readonly onClose: () => void;
 }) {
   const pinned = usePinned(verification);
   if (pinned.moved) pinned.rebase(verification);
   return (
-    <CardBody className="flex flex-col gap-4">
+    <>
       <Entries org={org} pinned={pinned} gate={gate} />
-      {gate.state === "denied" ? null : <AddForm org={org} pinned={pinned} gate={gate} />}
-    </CardBody>
+      {approving ? <ApproveDialog org={org} pinned={pinned} onClose={onClose} /> : null}
+    </>
   );
 }
 
@@ -179,16 +179,32 @@ export function ApprovedDomainsCard({ org }: { readonly org: string }) {
   const read = useCapability({ action: "network.read", targets: { scope: `org:${org}` } });
   const gate = useCapability({ action: "org.setDomainVerification", targets: { org } });
   const verification = useQuery({ ...orgDomainVerificationQuery(org), enabled: read.allowed });
+  const [approving, setApproving] = useState(false);
   if (!read.allowed) return null;
   return (
-    <Card>
-      <CardHeader
-        title="Approved domains"
-        description="A node admin can approve domains to skip TXT verification."
-      />
+    <SettingsGroup
+      title="Approved domains"
+      description="A node admin can approve domains to skip TXT verification."
+      actions={
+        gate.state === "denied" ? undefined : (
+          <GatedButton gate={gate} size="sm" onClick={() => setApproving(true)}>
+            <Icon name="plus" />
+            Approve a domain
+          </GatedButton>
+        )
+      }
+    >
       <Loaded query={verification} className="m-4">
-        {(loaded) => <Approved org={org} verification={loaded} gate={gate} />}
+        {(loaded) => (
+          <Approved
+            org={org}
+            verification={loaded}
+            gate={gate}
+            approving={approving}
+            onClose={() => setApproving(false)}
+          />
+        )}
       </Loaded>
-    </Card>
+    </SettingsGroup>
   );
 }

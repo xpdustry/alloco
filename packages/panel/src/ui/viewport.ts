@@ -42,14 +42,18 @@ const root = () => document.documentElement;
 const keyboardOpen = () => root().dataset["keyboard"] !== undefined;
 
 /**
- * Scrolls the focused field into what a keyboard leaves of its scroller, clear of the scroller's
- * `scroll-padding`. An editor follows its own caret.
+ * Scrolls the focused field clear of what floats over its scroller (its `scroll-padding`). An editor
+ * follows its own caret.
  */
 export const revealFocus = () => {
-  if (!keyboardOpen()) return;
   const field = document.activeElement;
   if (field instanceof HTMLElement && field !== document.body && !field.isContentEditable)
     field.scrollIntoView({ block: "nearest", inline: "nearest" });
+};
+
+/** Only a keyboard moves what was tapped: anything else on screen is already where it was pressed. */
+const revealTyping = () => {
+  if (keyboardOpen()) revealFocus();
 };
 
 const write = (frame: VisibleFrame | null) => {
@@ -88,14 +92,14 @@ export const watchViewport = () => {
     // The panel scrolls inside its frame, never the document: undo what iOS scrolls to reach a field.
     if (globalThis.scrollY !== 0 && !zoomed) globalThis.scrollTo(0, 0);
     const height = frame?.keyboard ? frame.height : 0;
-    if (height !== last) revealFocus();
+    if (height !== last) revealTyping();
     last = height;
   };
   update();
   view.addEventListener("resize", update);
   view.addEventListener("scroll", update);
   globalThis.addEventListener("scroll", update, { passive: true });
-  document.addEventListener("focusin", () => requestAnimationFrame(revealFocus));
+  document.addEventListener("focusin", () => requestAnimationFrame(revealTyping));
 };
 
 const subscribe = (onChange: () => void) => {

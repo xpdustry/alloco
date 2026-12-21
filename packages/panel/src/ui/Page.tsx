@@ -140,7 +140,7 @@ interface PageProps {
   readonly artwork?: "workspace" | Artwork;
   /** The screen above, for the phone's back button. */
   readonly up?: Up | null;
-  /** The page's sections, as a `SectionNav`, or `null` where the desktop's sidebar lists them. */
+  /** The page's sections, as a `SectionNav`. Settings has none: the sidebar and the hub list its pages. */
   readonly nav?: ReactNode;
   readonly width?: keyof typeof WIDTHS;
   /** Where the phone's shorter header differs: a one-line `meta`, and at most two round `actions`. */
@@ -188,8 +188,7 @@ function PhoneHeader({
  */
 export function Page({ width = "content", children, ...header }: PageProps) {
   const mobile = useShell() === "phone";
-  const { nav } = header;
-  const column = cn("mx-auto w-full min-w-0", WIDTHS[nav === undefined ? width : "content"]);
+  const column = cn("mx-auto w-full min-w-0", WIDTHS[header.nav === undefined ? width : "content"]);
   return (
     <div
       data-panel-page=""
@@ -202,14 +201,19 @@ export function Page({ width = "content", children, ...header }: PageProps) {
           <DeskHeader {...header} />
         </div>
       )}
-      {mobile || nav === undefined || nav === null ? null : <div className={column}>{nav}</div>}
+      {mobile || header.nav === undefined ? null : <div className={column}>{header.nav}</div>}
       <div className={cn(column, "flex flex-1 flex-col", width === "full" && WIDTHS.full)}>
         <div
           className={cn(
             "@container/page flex w-full min-w-0 flex-1 flex-col desk:page-gap-6",
-            width === "form" && WIDTHS.form,
+            width === "form" && [
+              WIDTHS.form,
+              // A phone runs a form's cards together, so each title stands a step above its rows and well
+              // clear of the group before it.
+              "phone:gap-6 phone:[&_[data-slot=card]_h2]:text-base phone:[&_[data-slot=card]_h2]:font-semibold",
+            ],
             // The phone's console and files run edge to edge.
-            width !== "full" && "phone:gap-2",
+            width === "content" && "phone:gap-2",
           )}
         >
           {children}

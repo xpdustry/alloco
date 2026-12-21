@@ -9,15 +9,19 @@ import { cn } from "./cn.ts";
  */
 export function SettingsGroup({
   title,
+  count,
   description,
   actions,
+  stack,
   tone,
   className,
   children,
 }: {
   readonly title?: ReactNode;
+  readonly count?: ReactNode;
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
+  readonly stack?: boolean;
   /** Rings a group whose rows cannot be undone. */
   readonly tone?: "danger";
   readonly className?: string | undefined;
@@ -35,7 +39,13 @@ export function SettingsGroup({
       )}
     >
       {title === undefined ? null : (
-        <CardHeader title={title} description={description} actions={actions} />
+        <CardHeader
+          title={title}
+          count={count}
+          description={description}
+          actions={actions}
+          {...(stack === undefined ? {} : { stack })}
+        />
       )}
       <div className="flex flex-col">{children}</div>
     </Card>

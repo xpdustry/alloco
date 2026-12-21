@@ -1045,13 +1045,14 @@ test("reaches every permitted section by its chip at 320px, in place @phone", as
   }
 });
 
-test("node settings keep the section and current resource in view @phone", async ({ page }) => {
+test("node settings keep the section in view, and nothing under it sticks @phone", async ({
+  page,
+}) => {
   await page.goto("/node/system");
   const main = page.getByRole("main");
   const viewport = main.locator('[data-slot="scroll-area-viewport"]').first();
   const builds = main.getByRole("heading", { name: "Builds" });
   const memory = main.getByText("Memory", { exact: true });
-  const disk = main.getByText("Disk", { exact: true });
   await expect(memory).toBeVisible();
   await waitUntilSettled(page);
   // The sections stick below the screen's own header.
@@ -1071,12 +1072,7 @@ test("node settings keep the section and current resource in view @phone", async
     el.scrollTop += 32;
   });
   expect(await boxOf(builds)).toEqual(heading);
-  expect(await boxOf(memory)).toEqual(field);
-  await viewport.evaluate((el) => {
-    el.scrollTop += 140;
-  });
-  expect((await boxOf(memory)).y).toBeLessThan(top);
-  expect((await boxOf(disk)).y).toBeCloseTo(field.y, 0);
+  expect((await boxOf(memory)).y).toBeCloseTo(field.y - 32, 0);
 });
 
 test("the panel offers a standalone install from a deep link @phone", async ({ page }) => {

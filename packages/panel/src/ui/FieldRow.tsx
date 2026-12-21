@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from "react";
+import { useId, type ComponentProps, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { FieldLabel } from "./shadcn/field.tsx";
@@ -8,28 +8,76 @@ type Control = (id: string, describedBy: string | undefined) => ReactNode;
 
 const LABEL = "text-sm font-medium wrap-anywhere";
 
+/** A row whose content takes its full width: a slider, a list, or a form's notices. Gone while empty. */
+export function WideRow({ className, ...props }: ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="field-row"
+      className={cn(
+        "flex flex-col gap-3 px-4 py-3.5 empty:hidden [[data-slot=field-row]+&]:border-t",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
+
+interface NoteProps {
+  /** A note under the control. `error` takes its place while there is one. */
+  readonly hint?: ReactNode;
+  readonly error?: string | null | undefined;
+  /** A button about the control, under it and after its note. */
+  readonly action?: ReactNode;
+}
+
+function Note({ id, hint, error, action }: NoteProps & { readonly id: string }) {
+  const failed = error !== undefined && error !== null;
+  const note =
+    failed || hint !== undefined ? (
+      <p
+        id={id}
+        className={
+          failed ? "text-xs wrap-anywhere text-destructive" : "text-xs text-muted-foreground"
+        }
+      >
+        {failed ? error : hint}
+      </p>
+    ) : null;
+  if (action === undefined) return note;
+  return (
+    <div className="flex items-start justify-between gap-3">
+      <div className="min-w-0 pt-1.5">{note}</div>
+      {action}
+    </div>
+  );
+}
+
 /**
  * A setting on one line: its name and what it does on the left, its control on the right. When the
  * row itself is narrow (a phone, a half-width card), the control drops below the name.
  *
  * Pass a function for an input, select or textarea: the name labels it and it fills an 18rem column.
- * Pass plain content for a value, a checkbox or buttons that name themselves.
+ * With `inline` it keeps its size beside the name instead, for a switch. Pass plain content for a
+ * value, a checkbox or buttons that name themselves.
  */
 export function FieldRow({
   label,
   description,
   hint,
   error,
+  action,
+  value,
+  inline = false,
   className,
   children,
-}: {
+}: NoteProps & {
   readonly label: ReactNode;
   readonly description?: ReactNode;
-  /** A note under the control. `error` takes its place while there is one. */
-  readonly hint?: ReactNode;
-  readonly error?: string | null;
+  /** Shown instead of the control to someone who may see the setting but not change it. */
+  readonly value?: ReactNode;
+  readonly inline?: boolean;
   readonly className?: string | undefined;
-  readonly children: Control | ReactNode;
+  readonly children?: Control | ReactNode;
 }) {
   const id = useId();
   const aboutId = `${id}-about`;
@@ -39,7 +87,9 @@ export function FieldRow({
   const described = description !== undefined;
   const describedBy =
     [described && aboutId, noted && noteId].filter((each) => each !== false).join(" ") || undefined;
-  const labelled = typeof children === "function";
+  const content = value === undefined ? children : <span className="text-sm">{value}</span>;
+  const labelled = typeof content === "function";
+  const column = labelled && !inline;
   return (
     <div
       data-slot="field-row"
@@ -50,12 +100,12 @@ export function FieldRow({
         className={cn(
           "flex min-h-14 items-center gap-x-6 gap-y-2.5 px-4 py-2.5",
           // A control takes the row's width below its name; a value or a button wraps only when it must.
-          labelled
+          column
             ? "@max-lg/row:flex-col @max-lg/row:items-stretch @max-lg/row:py-3.5"
             : "flex-wrap justify-between",
         )}
       >
-        <div className={cn("flex min-w-0 flex-col gap-0.5", labelled ? "flex-1" : "grow basis-52")}>
+        <div className={cn("flex min-w-0 flex-col gap-0.5", column ? "flex-1" : "grow basis-52")}>
           {labelled ? (
             <FieldLabel htmlFor={id} className={LABEL}>
               {label}
@@ -73,27 +123,19 @@ export function FieldRow({
         <div
           className={cn(
             "flex min-w-0 flex-col gap-1.5",
-            labelled
+            column
               ? "w-72 max-w-1/2 @max-lg/row:w-full @max-lg/row:max-w-full"
               : "max-w-full items-end",
           )}
         >
           {labelled ? (
-            children(id, describedBy)
+            content(id, describedBy)
           ) : (
-            <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2">
-              {children}
+            <div className="flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 wrap-anywhere">
+              {content}
             </div>
           )}
-          {failed ? (
-            <p id={noteId} className="text-xs wrap-anywhere text-destructive">
-              {error}
-            </p>
-          ) : hint === undefined ? null : (
-            <p id={noteId} className="text-xs text-muted-foreground">
-              {hint}
-            </p>
-          )}
+          <Note id={noteId} error={error} hint={hint} action={action} />
         </div>
       </div>
     </div>

@@ -131,7 +131,7 @@ export function AddMemberButton({
   const grant = useCapability({ action: "member.grant", targets: { scope } });
   if (!useHoldsOnNode("members.read")) return null;
   return (
-    <GatedButton gate={grant} size="toolbar" onClick={onClick}>
+    <GatedButton gate={grant} size="sm" onClick={onClick}>
       <UserPlus aria-hidden />
       <span className="sr-only @[340px]:not-sr-only">Add member</span>
     </GatedButton>

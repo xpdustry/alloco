@@ -38,6 +38,12 @@ export const samePolicy = (a: Policy, b: Policy) =>
 export const ONLY_RECIPES =
   "Blocks custom images, app presets and Git builds for everyone here, node admins included. Servers already running one keep running and can still be deleted.";
 
+export const allowedCount = ({ allowedRecipeIds: chosen }: Policy) => {
+  if (chosen === null) return "All";
+  if (chosen.length === 0) return "None";
+  return chosen.length === 1 ? "1 recipe" : `${chosen.length} recipes`;
+};
+
 /** One line on which recipes new servers may run. */
 export const allowedWords = (policy: Policy, names: ReadonlyMap<string, string>): string => {
   const chosen = policy.allowedRecipeIds;

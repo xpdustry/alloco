@@ -13,6 +13,7 @@ import { cn } from "../ui/cn.ts";
 import { CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
+import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -978,35 +979,37 @@ export function TokenForm({
         />
       }
     >
-      <div className="grid grid-cols-1 gap-3 pb-2 md:gap-4">
-        {asked?.notice}
-        <TokenBasics
-          token={token}
-          name={name}
-          expiry={expiry}
-          pending={pending}
-          onName={setName}
-          onExpiry={setExpiry}
-        />
-        <TokenAccess
-          token={token}
-          kind={kind}
-          asked={asked !== undefined}
-          directory={directory}
-          origin={origin.drafts}
-          unsure={origin.unsure === true}
-          drafts={drafts}
-          until={token?.expiresAt ?? expiresAt}
-          pending={pending}
-          onKind={(next) => {
-            if (next === "read") setDrafts(origin.drafts);
-            setKind(next);
-          }}
-          onDrafts={setDrafts}
-        />
-        <ProblemBanner error={directory.failure?.error ?? null} />
-        <FormProblem error={error} />
-      </div>
+      <Frozen pending={pending}>
+        <div className="grid grid-cols-1 gap-3 pb-2 md:gap-4">
+          {asked?.notice}
+          <TokenBasics
+            token={token}
+            name={name}
+            expiry={expiry}
+            pending={pending}
+            onName={setName}
+            onExpiry={setExpiry}
+          />
+          <TokenAccess
+            token={token}
+            kind={kind}
+            asked={asked !== undefined}
+            directory={directory}
+            origin={origin.drafts}
+            unsure={origin.unsure === true}
+            drafts={drafts}
+            until={token?.expiresAt ?? expiresAt}
+            pending={pending}
+            onKind={(next) => {
+              if (next === "read") setDrafts(origin.drafts);
+              setKind(next);
+            }}
+            onDrafts={setDrafts}
+          />
+          <ProblemBanner error={directory.failure?.error ?? null} />
+          <FormProblem error={error} />
+        </div>
+      </Frozen>
     </Dialog>
   );
 }

@@ -4,12 +4,11 @@ import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { domainSettingsQuery, useUpdateDomainSettings } from "../api/network.ts";
 import { same, useEdit } from "../api/seen.ts";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
-import { ChangedSince } from "../ui/ChangedSince.tsx";
-import { Field, Input } from "../ui/Field.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
+import { Input } from "../ui/Field.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 
 interface Draft {
   readonly resolvers: string;
@@ -45,63 +44,53 @@ function ResolversForm({ settings }: { readonly settings: Schemas["DomainSetting
   const edit = useEdit(settings, draftOf);
   const resolvers = resolversOf(edit.value.resolvers);
   const problem = resolversProblem(resolvers);
-  const changed = !edit.moved && !same(edit.value, draftOf(edit.base));
-  const shown = same(edit.value, draftOf(edit.base)) ? null : problem;
+  const dirty = !same(resolvers, edit.base.dnsResolvers);
+  const shown = dirty ? problem : null;
   return (
-    <Card>
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (problem !== null || !changed) return;
-          save.mutate(
+    <SettingsGroup
+      title="Domain DNS checks"
+      description="Approve domains in organisation settings to skip TXT verification."
+    >
+      <SettingsForm
+        name="Domain DNS checks"
+        dirty={dirty}
+        problem={shown}
+        moved={edit.moved}
+        save={save}
+        onSave={() =>
+          save.mutateAsync(
             { revision: edit.revision, dnsResolvers: resolvers },
             { onSuccess: edit.restart },
-          );
-        }}
+          )
+        }
+        onReset={edit.restart}
       >
-        <CardHeader
-          title="Domain DNS checks"
-          description="Approve domains in organisation settings to skip TXT verification."
-        />
-        <CardBody className="flex flex-col gap-4">
-          <Field
-            label="Fallback DNS resolvers"
-            hint="Enter one to four IP addresses to use when the zone’s nameservers are unreachable."
-            error={shown}
-            className="max-w-md"
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                className="font-mono"
-                aria-describedby={hint}
-                aria-invalid={shown !== null || undefined}
-                autoComplete="off"
-                spellCheck={false}
-                disabled={!gate.allowed}
-                value={edit.value.resolvers}
-                onChange={(event) => edit.set({ resolvers: event.target.value })}
-              />
-            )}
-          </Field>
-          <ChangedSince moved={edit.moved} onRestart={edit.restart} />
-          <ProblemBanner error={save.error} />
-        </CardBody>
-        {gate.state === "denied" ? null : (
-          <div className="flex justify-end border-t bg-muted/30 px-4 py-3">
-            <GatedButton
-              gate={gate}
-              type="submit"
-              variant="default"
-              loading={save.isPending}
-              disabled={!changed || problem !== null}
-            >
-              Save
-            </GatedButton>
-          </div>
-        )}
-      </form>
-    </Card>
+        <FieldRow
+          label="Fallback DNS resolvers"
+          description="Enter one to four IP addresses to use when the zone’s nameservers are unreachable."
+          error={shown}
+          value={
+            gate.state === "denied" ? (
+              <span className="font-mono text-xs">{edit.value.resolvers}</span>
+            ) : undefined
+          }
+        >
+          {(id, describedBy) => (
+            <Input
+              id={id}
+              className="font-mono"
+              aria-describedby={describedBy}
+              aria-invalid={shown !== null || undefined}
+              autoComplete="off"
+              spellCheck={false}
+              disabled={!gate.allowed}
+              value={edit.value.resolvers}
+              onChange={(event) => edit.set({ resolvers: event.target.value })}
+            />
+          )}
+        </FieldRow>
+      </SettingsForm>
+    </SettingsGroup>
   );
 }
 

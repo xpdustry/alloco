@@ -6,18 +6,15 @@ import { useDeleteOrg, useRenameOrg } from "../api/orgAdmin.ts";
 import { useEdit } from "../api/seen.ts";
 import { BackupPolicies } from "../backups/Policies.tsx";
 import { navigate } from "../navigation/router.ts";
-import { announce } from "../ui/Announcer.tsx";
-import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { Input } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
 import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
-import { useUnsaved } from "../ui/UnsavedPill.tsx";
 import { ApprovedDomainsCard } from "./ApprovedDomainsCard.tsx";
 import { DomainVerificationCard } from "./DomainVerificationCard.tsx";
 import { RecipePolicyCard } from "./RecipePolicy.tsx";
@@ -34,51 +31,36 @@ function NameGroup({ organisation }: { readonly organisation: Organisation }) {
   const edit = useEdit(organisation, nameOf);
   const name = edit.value;
   const trimmed = name.trim();
-  const changed =
-    gate.allowed &&
-    trimmed !== "" &&
-    trimmed !== edit.base.name &&
-    trimmed.length <= MAX_NAME &&
-    !edit.moved;
-  const save = () => {
-    if (changed) {
-      rename.mutate({ name: trimmed, revision: edit.revision }, { onSuccess: edit.restart });
-    }
-  };
-  const reset = () => {
-    edit.restart();
-    rename.reset();
-  };
-  const { onInput } = useUnsaved({
-    dirty: trimmed !== edit.base.name,
-    save,
-    reset,
-    saving: rename.isPending,
-    blocked: !changed,
-  });
+  const problem = trimmed === "" ? "Enter a name." : null;
   return (
     <SettingsGroup title="Organisation">
-      <form
-        onInput={onInput}
-        onSubmit={(event) => {
-          event.preventDefault();
-          // The row shows the problem as it happens; Enter is when to say it out loud.
-          if (trimmed === "") announce("Enter a name.");
-          save();
-        }}
+      <SettingsForm
+        name="Organisation"
+        dirty={trimmed !== edit.base.name}
+        problem={problem}
+        moved={edit.moved}
+        save={rename}
+        onSave={() =>
+          rename.mutateAsync(
+            { name: trimmed, revision: edit.revision },
+            { onSuccess: edit.restart },
+          )
+        }
+        onReset={edit.restart}
       >
         <FieldRow
           label="Name"
           description="Shown to members and in invites."
-          error={trimmed === "" ? "Enter a name." : null}
+          error={problem}
+          value={gate.state === "denied" ? edit.base.name : undefined}
         >
           {(id, describedBy) => (
             <Input
               id={id}
               maxLength={MAX_NAME}
               aria-describedby={describedBy}
-              aria-invalid={trimmed === ""}
-              disabled={!gate.allowed || rename.isPending}
+              aria-invalid={problem !== null}
+              disabled={!gate.allowed}
               value={name}
               onChange={(event) => edit.set(event.target.value)}
             />
@@ -94,11 +76,7 @@ function NameGroup({ organisation }: { readonly organisation: Organisation }) {
             <Time at={organisation.createdAt} />
           </span>
         </FieldRow>
-        <div className="flex flex-col gap-3 border-t px-4 pt-3 pb-4 empty:hidden">
-          <ChangedSince moved={edit.moved} onRestart={reset} />
-          <ProblemBanner error={rename.error} />
-        </div>
-      </form>
+      </SettingsForm>
     </SettingsGroup>
   );
 }
@@ -140,15 +118,13 @@ function DeleteGroup({ organisation }: { readonly organisation: Organisation }) 
 
 export function SettingsTab({ organisation }: { readonly organisation: Organisation }) {
   return (
-    <div className="@container flex flex-col gap-2 desk:gap-5">
-      <div className="grid grid-cols-1 gap-2 @3xl:grid-cols-2 desk:gap-5">
-        <NameGroup organisation={organisation} />
-        <RecipePolicyCard organisation={organisation} />
-        <DomainVerificationCard org={organisation.id} />
-        <ApprovedDomainsCard org={organisation.id} />
-      </div>
+    <>
+      <NameGroup organisation={organisation} />
+      <RecipePolicyCard organisation={organisation} />
+      <DomainVerificationCard org={organisation.id} />
+      <ApprovedDomainsCard org={organisation.id} />
       <BackupPolicies org={organisation.id} />
       <DeleteGroup organisation={organisation} />
-    </div>
+    </>
   );
 }

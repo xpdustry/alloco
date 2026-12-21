@@ -991,12 +991,6 @@
     @apply relative top-auto z-0;
   }
 }
-/* Keep the field and its value together just under the Builds or Starts heading. */
-@utility sticky-resource {
-  & > :first-child {
-    @apply sticky top-screen-bar z-9 -my-2 bg-background py-2;
-  }
-}
 /* Opaque as what it sits on: a sticky column that rows scroll under, on a card or on the page. */
 @utility surface-fill {
   background-color: var(--surface, var(--card));
@@ -1099,7 +1093,7 @@
  */
 @layer utilities {
   @media (pointer: coarse) {
-    :is(.header-bar, [data-chrome-bar])
+    :is(.header-bar, [data-chrome-bar], [data-slot="card-action"])
       :is(
         [data-slot="button"]:not([data-compact-control]),
         [data-slot="select-trigger"]:not([data-compact-control]),
@@ -1116,7 +1110,7 @@
   --page-tab-margin: calc(1rem - var(--page-gap));
   gap: var(--page-gap);
 }
-/* What sticks inside a screen stops below its header (ui/screenHeader.css), or below a card's own bar. */
+/* What sticks inside a screen stops below its header (ui/screenHeader.css). */
 @utility top-screen {
   top: var(--screen-top, 0px);
 }
@@ -1126,9 +1120,6 @@
 /* A pane that scrolls on its own: the screen's header never reaches into it. */
 @utility own-scroller {
   --screen-top: 0px;
-}
-@utility top-screen-bar {
-  top: calc(var(--screen-top, 0px) + var(--header-bar));
 }
 /* The node's log toolbar, which takes two rows on a phone. Its day headings stop right below it. */
 @utility log-bar {

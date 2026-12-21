@@ -18,6 +18,7 @@ import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
 import { SettingsGroup } from "../ui/SettingsGroup.tsx";
+import { Switch } from "../ui/shadcn/switch.tsx";
 import { parseAmount, shownAmount } from "../ui/sliderStops.ts";
 import { toast } from "../ui/Toaster.tsx";
 import { unitView, StateBadge, StatePill } from "../units/UnitState.tsx";
@@ -208,8 +209,15 @@ function SettingsRows() {
           />
         )}
       </FieldRow>
-      <FieldRow label="Alerts" description="Tell the project's members when it stops.">
-        <Checkbox label="Watch" checked={watched} onCheckedChange={setWatched} />
+      <FieldRow inline label="Alerts" description="Tell the project's members when it stops.">
+        {(id, describedBy) => (
+          <Switch
+            id={id}
+            aria-describedby={describedBy}
+            checked={watched}
+            onCheckedChange={setWatched}
+          />
+        )}
       </FieldRow>
       <FieldRow label="Created">
         <span className="text-muted-foreground">10 Aug 2026</span>

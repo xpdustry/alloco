@@ -56,14 +56,25 @@ const mount = async (allowed: ReadonlyArray<string>) => {
     );
   });
   await until(() => expect(host.textContent).toContain("nightly"));
-  const row = host.querySelector<HTMLButtonElement>("button[aria-expanded]");
-  await act(async () => row?.click());
   const button = (name: string) =>
-    [...host.querySelectorAll("button")].find((each) => each.textContent?.trim() === name);
+    [...document.body.querySelectorAll("button")].find(
+      (each) => each.textContent?.trim() === name || each.getAttribute("aria-label") === name,
+    );
+  /** What the policy's menu offers, by whether it can be picked. */
+  const menu = async () => {
+    await act(async () => button("Actions for nightly")?.click());
+    return Object.fromEntries(
+      [...document.body.querySelectorAll('[role="menuitem"]')].map((each) => [
+        // A denied entry's reason follows its name.
+        /^(?:Edit|Delete)/u.exec(each.textContent ?? "")?.[0],
+        each.getAttribute("aria-disabled") !== "true",
+      ]),
+    );
+  };
   return {
     asked,
     button,
-    name: () => host.querySelector<HTMLInputElement>('input[type="text"], input:not([type])'),
+    menu,
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -78,7 +89,7 @@ describe("BackupPolicies", () => {
 
   it("asks the node about each thing it offers, by the action that does it", async () => {
     const page = await mount(["org.update", "backupPolicy.update", "backupPolicy.delete"]);
-    await until(() => expect(page.name()?.disabled).toBe(false));
+    await until(() => expect(page.button("New policy")?.disabled).toBe(false));
     expect(page.asked.map((check) => [check.action, check.targets])).toEqual(
       expect.arrayContaining([
         ["org.update", { org: ORG }],
@@ -86,25 +97,21 @@ describe("BackupPolicies", () => {
         ["backupPolicy.delete", { org: ORG }],
       ]),
     );
-    expect(page.button("New policy")?.disabled).toBe(false);
-    expect(page.button("Delete")).toBeDefined();
+    expect(await page.menu()).toEqual({ Edit: true, Delete: true });
     await page.unmount();
   });
 
-  it("opens a policy read-only for whoever may create one but not change it", async () => {
+  it("shows a policy without actions to whoever may create one but not change it", async () => {
     const page = await mount(["org.update"]);
     await until(() => expect(page.button("New policy")?.disabled).toBe(false));
-    expect(page.name()?.disabled).toBe(true);
-    expect(page.button("Save")).toBeUndefined();
-    expect(page.button("Delete")).toBeUndefined();
+    await until(() => expect(page.button("Actions for nightly")).toBeUndefined());
     await page.unmount();
   });
 
   it("offers no delete to whoever may only change a policy", async () => {
     const page = await mount(["backupPolicy.update"]);
-    await until(() => expect(page.name()?.disabled).toBe(false));
-    expect(page.button("Save")).toBeDefined();
-    expect(page.button("Delete")).toBeUndefined();
+    await until(() => expect(page.button("New policy")).toBeUndefined());
+    expect(await page.menu()).toEqual({ Edit: true, Delete: false });
     await page.unmount();
   });
 });

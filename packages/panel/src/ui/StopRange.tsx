@@ -45,7 +45,7 @@ export function StopRange({
   stops,
   valueText,
   amount,
-  disabled,
+  disabled = false,
   uncapped,
   onPreview,
   onPickIndex,
@@ -57,7 +57,7 @@ export function StopRange({
   readonly stops: ReadonlyArray<number>;
   readonly valueText: string;
   readonly amount: number | null;
-  readonly disabled: boolean;
+  readonly disabled?: boolean;
   readonly uncapped?: boolean;
   readonly onPreview: (stop: number | null) => void;
   readonly onPickIndex: (index: number) => void;

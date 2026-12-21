@@ -14,13 +14,14 @@ import {
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
+import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Status = Schemas["SystemUpdateStatus"];
@@ -245,25 +246,22 @@ function Body({
   readonly progress: UpdateProgress | undefined;
 }) {
   return (
-    <CardBody className="flex flex-col gap-4">
-      {status.supported ? null : (
-        <Callout icon="info" title="Updating from the panel is off">
-          {status.unsupportedReason}
-        </Callout>
-      )}
-      <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3 max-lg:[&>div:last-child]:col-span-2">
-        <Detail label="Running version" mono>
-          {status.version}
-        </Detail>
-        <Detail label="Latest release">
-          <LatestRelease status={status} />
-        </Detail>
-        <Detail label="Last update or restart">
-          <LastUpdate status={status} />
-        </Detail>
-      </dl>
-      <UpdateState status={status} started={started} progress={progress} />
-    </CardBody>
+    <>
+      <FieldRow
+        label="Running version"
+        value={<span className="font-mono text-xs">{status.version}</span>}
+      />
+      <FieldRow label="Latest release" value={<LatestRelease status={status} />} />
+      <FieldRow label="Last update or restart" value={<LastUpdate status={status} />} />
+      <WideRow>
+        {status.supported ? null : (
+          <Callout icon="info" title="Updating from the panel is off">
+            {status.unsupportedReason}
+          </Callout>
+        )}
+        <UpdateState status={status} started={started} progress={progress} />
+      </WideRow>
+    </>
   );
 }
 
@@ -283,42 +281,41 @@ export function UpdatesCard() {
   const release = update.data === undefined ? null : offeredRelease(update.data);
   const running = update.data === undefined ? null : update.data.version;
   return (
-    <Card>
-      <CardHeader
-        title="Updates"
-        stack={release !== null && !following}
-        actions={
-          <>
+    <SettingsGroup
+      title="Updates"
+      stack={release !== null && !following}
+      actions={
+        <>
+          <GatedButton
+            gate={gate}
+            size="sm"
+            loading={check.isPending}
+            disabled={following}
+            onClick={() => check.mutate()}
+          >
+            <Icon name="refresh" />
+            {release && !following ? (
+              <span>
+                Check<span className="max-lg:sr-only"> for updates</span>
+              </span>
+            ) : (
+              "Check for updates"
+            )}
+          </GatedButton>
+          {release === null || following ? null : (
             <GatedButton
               gate={gate}
               size="sm"
-              loading={check.isPending}
-              disabled={following}
-              onClick={() => check.mutate()}
+              variant="default"
+              onClick={() => setConfirming(release)}
             >
-              <Icon name="refresh" />
-              {release && !following ? (
-                <span>
-                  Check<span className="max-lg:sr-only"> for updates</span>
-                </span>
-              ) : (
-                "Check for updates"
-              )}
+              <Icon name="download" />
+              Update to {release.version}
             </GatedButton>
-            {release === null || following ? null : (
-              <GatedButton
-                gate={gate}
-                size="sm"
-                variant="default"
-                onClick={() => setConfirming(release)}
-              >
-                <Icon name="download" />
-                Update to {release.version}
-              </GatedButton>
-            )}
-          </>
-        }
-      />
+          )}
+        </>
+      }
+    >
       {check.error === null ? null : (
         <ProblemBanner
           className="mx-4 mt-4"
@@ -365,6 +362,6 @@ export function UpdatesCard() {
           </p>
         </ConfirmDialog>
       )}
-    </Card>
+    </SettingsGroup>
   );
 }

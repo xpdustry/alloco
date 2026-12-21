@@ -20,6 +20,9 @@ import { SystemTab } from "./SystemTab.tsx";
 
 const NO_UNITS: UnitNames = new Map();
 
+/** The log takes the whole width and the feed reads at the content's; the rest is settings. */
+const WIDTHS: Partial<Record<NodeTab, "full" | "content">> = { logs: "full", history: "content" };
+
 const TABS: Readonly<Record<NodeTab, (me: string) => ReactNode>> = {
   health: () => <HealthTab />,
   people: (me) => <PeopleTab me={me} />,
@@ -53,10 +56,9 @@ export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeT
       title={NODE_TAB_LABELS[shown]}
       eyebrow={scope}
       description={<Facts node={node} />}
-      width={shown === "logs" ? "full" : "content"}
+      width={WIDTHS[shown] ?? "form"}
       phone={{ meta: scope }}
       up={metaOf({ page: "node", tab }).parent}
-      nav={null}
     >
       {health.data === undefined || !node ? null : (
         <Stream key="node" scope="node" cursor={health.data.cursor} />

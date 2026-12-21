@@ -174,6 +174,7 @@ export function SharedPage({ org }: { readonly org: string }) {
       title="Shared servers"
       eyebrow={<ScopeLabel scope="org" name={name} />}
       up={metaOf({ page: "shared", org }).parent}
+      width="form"
     >
       {gate.state === "denied" ? (
         <EmptyState icon="lock" title="Only members can view this organisation's shares" />
@@ -186,12 +187,10 @@ export function SharedPage({ org }: { readonly org: string }) {
       ) : (
         <Loaded query={shares}>
           {(overview) => (
-            <div className="@container">
-              <div className="grid gap-2 @3xl:grid-cols-2 desk:gap-5">
-                <Incoming org={org} incoming={overview.incoming} />
-                <Outgoing org={org} outgoing={overview.outgoing} />
-              </div>
-            </div>
+            <>
+              <Incoming org={org} incoming={overview.incoming} />
+              <Outgoing org={org} outgoing={overview.outgoing} />
+            </>
           )}
         </Loaded>
       )}

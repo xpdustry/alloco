@@ -72,7 +72,6 @@ export function BottomSheet({
   afterClose,
   finalFocus,
   description,
-  confirmClose,
   dismissible = true,
   closeLabel = "Close",
   size = "content",
@@ -84,7 +83,6 @@ export function BottomSheet({
   readonly afterClose?: () => void;
   readonly finalFocus?: (() => HTMLElement | boolean) | undefined;
   readonly description?: string;
-  readonly confirmClose?: (() => void) | undefined;
   readonly dismissible?: boolean;
   readonly closeLabel?: string;
   readonly size?: "content" | "search";
@@ -100,12 +98,8 @@ export function BottomSheet({
       disablePointerDismissal={!dismissible}
       onOpenChange={(next, details) => {
         if (next) return;
-        if (!dismissible || confirmClose) {
-          details.cancel();
-          if (dismissible) confirmClose?.();
-          return;
-        }
-        onClose();
+        if (dismissible) onClose();
+        else details.cancel();
       }}
       onOpenChangeComplete={(next) => {
         if (!next) afterClose?.();

@@ -2,9 +2,9 @@ import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { type Capability, useCapability } from "../api/capabilities.ts";
+import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import { useEdit } from "../api/seen.ts";
+import { same, useEdit } from "../api/seen.ts";
 import {
   nodeSettingsQuery,
   type StartedUpdate,
@@ -18,17 +18,16 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
-import { ChangedSince } from "../ui/ChangedSince.tsx";
-import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
-import { Field, Input, Select } from "../ui/Field.tsx";
+import { Input, Select } from "../ui/Field.tsx";
+import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { ResourceSlider } from "../ui/ResourceSlider.tsx";
+import { SliderRow } from "../ui/ResourceSlider.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { parseAmount } from "../ui/sliderStops.ts";
 import { cores } from "../ui/Usage.tsx";
 import {
@@ -57,29 +56,6 @@ const LEVELS: ReadonlyArray<{ readonly value: Level; readonly label: string }> =
   { value: "trace", label: "Trace" },
 ];
 
-function Section({
-  title,
-  hint,
-  wide = false,
-  children,
-}: {
-  readonly title: string;
-  readonly hint: string;
-  /** Two columns at most, for fields whose labels carry a badge. */
-  readonly wide?: boolean;
-  readonly children: ReactNode;
-}) {
-  return (
-    <section className="flex flex-col gap-3">
-      <header>
-        <h3 className="text-sm font-medium">{title}</h3>
-        <p className="text-xs text-muted-foreground">{hint}</p>
-      </header>
-      <div className={cn("grid gap-4 md:grid-cols-2", !wide && "xl:grid-cols-3")}>{children}</div>
-    </section>
-  );
-}
-
 /** A field's label, marked while its saved value waits for a restart. */
 function Label({ text, waiting }: { readonly text: string; readonly waiting: boolean }) {
   return (
@@ -101,65 +77,55 @@ function Waiting({ waiting, text }: { readonly waiting: boolean; readonly text: 
 }
 
 /** The write-only headers: what is stored, and replacing or removing it. */
-function HeadersField({
+function HeadersRow({
   settings,
   draft,
   error,
-  disabled,
   waiting,
   onChange,
 }: {
   readonly settings: Settings;
   readonly draft: Draft["headers"];
   readonly error: string | undefined;
-  readonly disabled: boolean;
   readonly waiting: boolean;
   readonly onChange: (headers: Draft["headers"]) => void;
 }) {
   const stored = settings.hasOtlpHeaders;
   if (draft.mode === "replace") {
     return (
-      <Field
+      <FieldRow
         label={<Label text={stored ? "New OTLP headers" : "OTLP headers"} waiting={waiting} />}
-        hint="Key=Value pairs, separated by commas. Stored encrypted and never shown again."
+        description="Key=Value pairs, separated by commas. Stored encrypted and never shown again."
         error={error ?? null}
+        action={
+          <Button variant="ghost" size="sm" onClick={() => onChange({ mode: "keep" })}>
+            {stored ? "Keep current" : "Cancel"}
+          </Button>
+        }
       >
-        {(id, hint) => (
-          <div className="flex items-start gap-2">
-            <div className="min-w-0 flex-1">
-              <PasswordInput
-                id={id}
-                data-autofocus
-                autoComplete="off"
-                spellCheck={false}
-                aria-describedby={hint}
-                aria-invalid={error !== undefined}
-                className="font-mono"
-                toggleSubject="headers"
-                placeholder="Authorization=Bearer …"
-                disabled={disabled}
-                value={draft.text}
-                onChange={(event) => onChange({ mode: "replace", text: event.target.value })}
-              />
-            </div>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => onChange({ mode: "keep" })}
-            >
-              {stored ? "Keep current" : "Cancel"}
-            </Button>
-          </div>
+        {(id, describedBy) => (
+          <PasswordInput
+            id={id}
+            data-autofocus
+            autoComplete="off"
+            spellCheck={false}
+            aria-describedby={describedBy}
+            aria-invalid={error !== undefined}
+            className="font-mono"
+            toggleSubject="headers"
+            placeholder="Authorization=Bearer …"
+            value={draft.text}
+            onChange={(event) => onChange({ mode: "replace", text: event.target.value })}
+          />
         )}
-      </Field>
+      </FieldRow>
     );
   }
   const removing = draft.mode === "remove";
   return (
-    <Field
+    <FieldRow
       label={<Label text="OTLP headers" waiting={waiting} />}
-      hint={
+      description={
         removing
           ? "Removed when you save."
           : stored
@@ -167,65 +133,49 @@ function HeadersField({
             : "Optional, such as a collector's API key."
       }
     >
-      {() => (
-        <div className="flex min-h-9 flex-wrap items-center gap-x-3 gap-y-1">
-          {stored && !removing ? (
-            <span className="inline-flex items-center gap-1 text-sm">
-              <Icon name="lock" className="size-3" />
-              Headers stored
-            </span>
-          ) : (
-            <span className="text-sm text-muted-foreground">
-              {removing ? "Headers will be removed" : "None"}
-            </span>
-          )}
-          <span className="inline-flex gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={disabled}
-              onClick={() => onChange({ mode: "replace", text: "" })}
-            >
-              {stored ? "Replace" : "Add headers"}
-            </Button>
-            {stored ? (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={disabled}
-                onClick={() => onChange(removing ? { mode: "keep" } : { mode: "remove" })}
-              >
-                {removing ? "Undo" : "Remove"}
-              </Button>
-            ) : null}
-          </span>
-        </div>
+      {stored && !removing ? (
+        <span className="inline-flex items-center gap-1 text-sm">
+          <Icon name="lock" className="size-3" />
+          Headers stored
+        </span>
+      ) : (
+        <span className="text-sm text-muted-foreground">
+          {removing ? "Headers will be removed" : "None"}
+        </span>
       )}
-    </Field>
+      <Button size="sm" onClick={() => onChange({ mode: "replace", text: "" })}>
+        {stored ? "Replace" : "Add headers"}
+      </Button>
+      {stored ? (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => onChange(removing ? { mode: "keep" } : { mode: "remove" })}
+        >
+          {removing ? "Undo" : "Remove"}
+        </Button>
+      ) : null}
+    </FieldRow>
   );
 }
 
-function SettingsForm({
+function NodeForm({
   settings,
-  gate,
   onSaved,
+  restart,
 }: {
   readonly settings: Settings;
-  readonly gate: Capability;
   /** A save makes how the last restart went old news. */
   readonly onSaved: () => void;
+  readonly restart: ReactNode;
 }) {
   const save = useUpdateNodeSettings();
   const edit = useEdit(settings, draftOf);
   const draft = edit.value;
   const set = (patch: Partial<Draft>) => edit.set({ ...draft, ...patch });
   const problems = problemsOf(draft);
-  const invalid = Object.keys(problems).length > 0;
-  const changes = invalid ? {} : editOf(draft, edit.base);
-  const changed = Object.keys(changes).length > 0;
-  const disabled = !gate.allowed;
+  const [problem = null] = Object.values(problems);
+  const changes = problem === null ? editOf(draft, edit.base) : null;
   const waiting = new Set(settings.pendingRestart);
   const { host } = settings;
   const hostCores = host === null ? null : host.cpuMillis / 1000;
@@ -236,169 +186,148 @@ function SettingsForm({
       ? ", less than the gateway may use"
       : "";
   return (
-    <form
-      className="flex flex-col"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (!invalid && changed) {
-          save.mutate(
-            { ...changes, revision: edit.revision },
-            {
-              onSuccess: () => {
-                edit.restart();
-                onSaved();
-              },
+    <SettingsForm
+      name="Node settings"
+      dirty={changes === null ? !same(draft, draftOf(edit.base)) : Object.keys(changes).length > 0}
+      problem={problem}
+      moved={edit.moved}
+      save={save}
+      onSave={() => {
+        if (changes === null) return undefined;
+        return save.mutateAsync(
+          { ...changes, revision: edit.revision },
+          {
+            onSuccess: () => {
+              edit.restart();
+              onSaved();
             },
-          );
-        }
+          },
+        );
       }}
+      onReset={edit.restart}
     >
-      <CardBody className="flex flex-col gap-6">
-        <Section title="Applies now" hint="Changes take effect as soon as you save.">
-          <Field label="Log level" hint="The least severe line alloco logs and exports.">
-            {(id, hint) => (
-              <Select
-                id={id}
-                aria-describedby={hint}
-                options={LEVELS}
-                value={draft.logLevel}
-                disabled={disabled}
-                onValueChange={(value) => {
-                  const level = LEVELS.find((each) => each.value === value);
-                  if (level !== undefined) set({ logLevel: level.value });
-                }}
-              />
-            )}
-          </Field>
-          <Field
-            label="Database backups kept"
-            hint="Scheduled backups of alloco.db. Manual ones stay until deleted."
-            error={problems.keepSystemBackups ?? null}
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                inputMode="numeric"
-                aria-describedby={hint}
-                aria-invalid={problems.keepSystemBackups !== undefined}
-                disabled={disabled}
-                value={draft.keepSystemBackups}
-                onChange={(event) => set({ keepSystemBackups: event.target.value })}
-              />
-            )}
-          </Field>
-          <Field
-            label="Node name"
-            hint={`Leave empty to use the host's name, ${settings.hostName}.`}
-            error={problems.nodeName ?? null}
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                autoComplete="off"
-                spellCheck={false}
-                placeholder={settings.hostName}
-                aria-describedby={hint}
-                aria-invalid={problems.nodeName !== undefined}
-                disabled={disabled}
-                value={draft.nodeName}
-                onChange={(event) => set({ nodeName: event.target.value })}
-              />
-            )}
-          </Field>
-        </Section>
-        <Section
-          wide
-          title="Applies on restart"
-          hint="Saved changes wait for a restart of alloco. New gateway limits recreate the gateway then, which drops traffic for a few seconds."
-        >
-          <Field
-            label={<Label text="OTLP endpoint" waiting={waiting.has("otlpEndpoint")} />}
-            hint="Where alloco exports traces, metrics and logs. Leave empty to export nothing."
-            error={problems.otlpEndpoint ?? null}
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                type="url"
-                autoComplete="off"
-                spellCheck={false}
-                placeholder="https://otel.example.com:4318"
-                className="font-mono"
-                aria-describedby={hint}
-                aria-invalid={problems.otlpEndpoint !== undefined}
-                disabled={disabled}
-                value={draft.otlpEndpoint}
-                onChange={(event) => set({ otlpEndpoint: event.target.value })}
-              />
-            )}
-          </Field>
-          <HeadersField
-            settings={settings}
-            draft={draft.headers}
-            error={problems.headers}
-            disabled={disabled}
-            waiting={waiting.has("otlpHeaders")}
-            onChange={(headers) => set({ headers })}
+      <FieldRow
+        label="Node name"
+        description={`Leave empty to use the host's name, ${settings.hostName}.`}
+        error={problems.nodeName ?? null}
+      >
+        {(id, describedBy) => (
+          <Input
+            id={id}
+            autoComplete="off"
+            spellCheck={false}
+            placeholder={settings.hostName}
+            aria-describedby={describedBy}
+            aria-invalid={problems.nodeName !== undefined}
+            value={draft.nodeName}
+            onChange={(event) => set({ nodeName: event.target.value })}
           />
-          <ResourceSlider
-            label="Gateway CPU"
-            unit="cores"
-            stops={stopsWithin(GATEWAY_CPU_STOPS, hostCores)}
-            available={null}
-            value={draft.gatewayCores}
-            disabled={disabled}
-            error={problems.gatewayCores ?? null}
-            hint={
-              <Waiting
-                waiting={waiting.has("gatewayCpuMillis")}
-                text={
-                  host === null
-                    ? "How much CPU the gateway may use."
-                    : `This host has ${cores(host.cpuMillis / 1000)}${beyond(draft.gatewayCores, hostCores)}.`
-                }
-              />
+        )}
+      </FieldRow>
+      <FieldRow label="Log level" description="The least severe line alloco logs and exports.">
+        {(id, describedBy) => (
+          <Select
+            id={id}
+            aria-describedby={describedBy}
+            options={LEVELS}
+            value={draft.logLevel}
+            onValueChange={(value) => {
+              const level = LEVELS.find((each) => each.value === value);
+              if (level !== undefined) set({ logLevel: level.value });
+            }}
+          />
+        )}
+      </FieldRow>
+      <FieldRow
+        label="Database backups kept"
+        description="Scheduled backups of alloco.db. Manual ones stay until deleted."
+        error={problems.keepSystemBackups ?? null}
+      >
+        {(id, describedBy) => (
+          <Input
+            id={id}
+            inputMode="numeric"
+            aria-describedby={describedBy}
+            aria-invalid={problems.keepSystemBackups !== undefined}
+            value={draft.keepSystemBackups}
+            onChange={(event) => set({ keepSystemBackups: event.target.value })}
+          />
+        )}
+      </FieldRow>
+      <WideRow className="gap-0.5 bg-muted/30">
+        <h3 className="text-sm font-medium">Applies on restart</h3>
+        <p className="text-xs text-pretty text-muted-foreground">
+          What you save here waits for a restart of alloco. New gateway limits recreate the gateway
+          then, which drops traffic for a few seconds.
+        </p>
+      </WideRow>
+      {restart}
+      <FieldRow
+        label={<Label text="OTLP endpoint" waiting={waiting.has("otlpEndpoint")} />}
+        description="Where alloco exports traces, metrics and logs. Leave empty to export nothing."
+        error={problems.otlpEndpoint ?? null}
+      >
+        {(id, describedBy) => (
+          <Input
+            id={id}
+            type="url"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="https://otel.example.com:4318"
+            className="font-mono"
+            aria-describedby={describedBy}
+            aria-invalid={problems.otlpEndpoint !== undefined}
+            value={draft.otlpEndpoint}
+            onChange={(event) => set({ otlpEndpoint: event.target.value })}
+          />
+        )}
+      </FieldRow>
+      <HeadersRow
+        settings={settings}
+        draft={draft.headers}
+        error={problems.headers}
+        waiting={waiting.has("otlpHeaders")}
+        onChange={(headers) => set({ headers })}
+      />
+      <SliderRow
+        label="Gateway CPU"
+        unit="cores"
+        stops={stopsWithin(GATEWAY_CPU_STOPS, hostCores)}
+        available={null}
+        value={draft.gatewayCores}
+        error={problems.gatewayCores ?? null}
+        hint={
+          <Waiting
+            waiting={waiting.has("gatewayCpuMillis")}
+            text={
+              host === null
+                ? "How much CPU the gateway may use."
+                : `This host has ${cores(host.cpuMillis / 1000)}${beyond(draft.gatewayCores, hostCores)}.`
             }
-            onChange={(gatewayCores) => set({ gatewayCores })}
           />
-          <ResourceSlider
-            label="Gateway memory"
-            unit="GiB"
-            stops={stopsWithin(GATEWAY_MEMORY_STOPS, hostGiB)}
-            available={null}
-            value={draft.gatewayMemoryGiB}
-            disabled={disabled}
-            error={problems.gatewayMemoryGiB ?? null}
-            hint={
-              <Waiting
-                waiting={waiting.has("gatewayMemoryMib")}
-                text={
-                  host === null
-                    ? "How much memory the gateway may use."
-                    : `This host has ${Bytes.format(host.memoryMib * Bytes.MiB)}${beyond(draft.gatewayMemoryGiB, hostGiB)}.`
-                }
-              />
+        }
+        onChange={(gatewayCores) => set({ gatewayCores })}
+      />
+      <SliderRow
+        label="Gateway memory"
+        unit="GiB"
+        stops={stopsWithin(GATEWAY_MEMORY_STOPS, hostGiB)}
+        available={null}
+        value={draft.gatewayMemoryGiB}
+        error={problems.gatewayMemoryGiB ?? null}
+        hint={
+          <Waiting
+            waiting={waiting.has("gatewayMemoryMib")}
+            text={
+              host === null
+                ? "How much memory the gateway may use."
+                : `This host has ${Bytes.format(host.memoryMib * Bytes.MiB)}${beyond(draft.gatewayMemoryGiB, hostGiB)}.`
             }
-            onChange={(gatewayMemoryGiB) => set({ gatewayMemoryGiB })}
           />
-        </Section>
-        <ChangedSince moved={edit.moved} onRestart={edit.restart} />
-        <ProblemBanner error={save.error} />
-      </CardBody>
-      {gate.state === "denied" ? null : (
-        <div className="flex flex-wrap items-center justify-end gap-3 border-t bg-muted/30 px-4 py-3">
-          <GatedButton
-            gate={gate}
-            type="submit"
-            variant="default"
-            loading={save.isPending}
-            disabled={invalid || !changed || edit.moved}
-          >
-            Save
-          </GatedButton>
-        </div>
-      )}
-    </form>
+        }
+        onChange={(gatewayMemoryGiB) => set({ gatewayMemoryGiB })}
+      />
+    </SettingsForm>
   );
 }
 
@@ -449,8 +378,9 @@ function Restart({
 }) {
   const progress = useUpdateProgress(started).data;
   const running = started !== null && (progress === undefined || progress.kind === "working");
+  if (started === null && settings.pendingRestart.length === 0) return null;
   return (
-    <div className="flex flex-col gap-2 px-4 pt-4 empty:hidden">
+    <WideRow>
       {running ? (
         <Callout tone="info" busy>
           {progress?.kind === "working" && progress.label !== ""
@@ -464,7 +394,7 @@ function Restart({
           <PendingRestart settings={settings} onStarted={onStarted} />
         </>
       )}
-    </div>
+    </WideRow>
   );
 }
 
@@ -559,16 +489,16 @@ export function NodeSettingsCard() {
   const [started, setStarted] = useState<StartedUpdate | null>(null);
   if (!gate.allowed) return null;
   return (
-    <Card>
-      <CardHeader title="Node settings" description="How alloco itself runs on this node." />
+    <SettingsGroup title="Node settings" description="How alloco itself runs on this node.">
       <Loaded query={read} className="m-4">
         {(settings) => (
-          <>
-            <Restart settings={settings} started={started} onStarted={setStarted} />
-            <SettingsForm settings={settings} gate={gate} onSaved={() => setStarted(null)} />
-          </>
+          <NodeForm
+            settings={settings}
+            onSaved={() => setStarted(null)}
+            restart={<Restart settings={settings} started={started} onStarted={setStarted} />}
+          />
         )}
       </Loaded>
-    </Card>
+    </SettingsGroup>
   );
 }

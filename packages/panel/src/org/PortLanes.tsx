@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { Fragment, useRef } from "react";
 
 import { Button } from "../ui/Button.tsx";
 import { Input } from "../ui/Field.tsx";
@@ -13,7 +13,7 @@ import {
   putBack,
   spanOf,
   splitLane,
-  strandedPorts,
+  strandedBy,
   type Lane,
   type LaneProblem,
   type Neighbour,
@@ -31,7 +31,11 @@ function ErrorWithFix({
   readonly onAction: () => void;
 }) {
   return (
-    <p role="alert" className="flex flex-wrap items-center gap-x-2 text-xs text-destructive">
+    <p
+      role="alert"
+      tabIndex={-1}
+      className="flex flex-wrap items-center gap-x-2 text-xs text-destructive outline-none"
+    >
       {message}
       {action === null ? null : (
         <Button variant="link" size="xs" className="h-auto p-0" onClick={onAction}>
@@ -108,12 +112,41 @@ function LaneFix({
   );
 }
 
+const portsWords = (ports: ReadonlyArray<number>) =>
+  ports.length > 5
+    ? `${ports.slice(0, 5).join(", ")} and ${ports.length - 5} more`
+    : ports.join(", ");
+
+type Stranded = ReturnType<typeof strandedBy>[number];
+
+function StillInUse({
+  stranded: { ports, was },
+  onRestore,
+}: {
+  readonly stranded: Stranded;
+  readonly onRestore: () => void;
+}) {
+  return (
+    <ErrorWithFix
+      message={
+        ports.length === 1
+          ? `Port ${portsWords(ports)} is still in use.`
+          : `Ports still in use: ${portsWords(ports)}.`
+      }
+      action={was === null ? null : `Restore ${rangeLabel(was)}`}
+      onAction={onRestore}
+    />
+  );
+}
+
 function LaneRow({
   lane,
   index,
   lanes,
   neighbours,
   used,
+  stranded,
+  onRestore,
   onLane,
   onSplit,
   onRemove,
@@ -123,12 +156,16 @@ function LaneRow({
   readonly lanes: ReadonlyArray<Lane>;
   readonly neighbours: ReadonlyArray<Neighbour>;
   readonly used: ReadonlyArray<number>;
+  /** Ports still in use that this lane held before the edit. */
+  readonly stranded: Stranded | undefined;
+  readonly onRestore: (stranded: Stranded) => void;
   readonly onLane: (lane: Lane) => void;
   readonly onSplit: () => void;
   readonly onRemove: () => void;
 }) {
   const span = spanOf(lane);
   const problem = laneProblem(lanes, index, neighbours);
+  const invalid = problem !== null || stranded !== undefined;
   const named = span === null ? `range ${index + 1}` : rangeLabel(span);
   return (
     <li className="flex flex-col gap-1.5 px-4 py-2.5" data-lane={index + 1}>
@@ -138,7 +175,7 @@ function LaneRow({
           <PortBox
             label={`Start port of ${named}`}
             value={lane.from}
-            invalid={problem !== null}
+            invalid={invalid}
             onChange={(from) => onLane({ ...lane, from })}
           />
           to
@@ -146,7 +183,7 @@ function LaneRow({
             label={`End port of ${named}`}
             value={lane.to}
             placeholder={lane.from.trim()}
-            invalid={problem !== null}
+            invalid={invalid}
             onChange={(to) => onLane({ ...lane, to })}
           />
         </span>
@@ -173,15 +210,34 @@ function LaneRow({
           </Button>
         </span>
       </div>
-      <LaneFix problem={problem} onFix={(fix) => onLane(laneOf(fix, lane.key))} />
+      {problem === null && stranded !== undefined ? (
+        <StillInUse stranded={stranded} onRestore={() => onRestore(stranded)} />
+      ) : (
+        <LaneFix problem={problem} onFix={(fix) => onLane(laneOf(fix, lane.key))} />
+      )}
     </li>
   );
 }
 
-const portsWords = (ports: ReadonlyArray<number>) =>
-  ports.length > 5
-    ? `${ports.slice(0, 5).join(", ")} and ${ports.length - 5} more`
-    : ports.join(", ");
+/** A range taken out while its ports are still in use, in the place it had. */
+function RemovedRow({
+  stranded,
+  onRestore,
+}: {
+  readonly stranded: Stranded;
+  readonly onRestore: (stranded: Stranded) => void;
+}) {
+  return (
+    <li className="flex flex-wrap items-center gap-x-3 gap-y-0.5 px-4 py-2.5">
+      {stranded.was === null ? null : (
+        <span className="font-mono text-xs text-muted-foreground line-through">
+          {rangeLabel(stranded.was)}
+        </span>
+      )}
+      <StillInUse stranded={stranded} onRestore={() => onRestore(stranded)} />
+    </li>
+  );
+}
 
 export function PortLanes({
   lanes,
@@ -197,7 +253,17 @@ export function PortLanes({
   readonly onLanes: (lanes: ReadonlyArray<Lane>) => void;
 }) {
   const list = useRef<HTMLOListElement>(null);
-  const stranded = strandedPorts(lanes, used);
+  const stranded = strandedBy(lanes, original, used);
+  const removed = stranded.filter(({ key }) => !lanes.some((lane) => lane.key === key));
+  const restore = ({ ports }: Stranded) => onLanes(putBack(lanes, original, ports));
+  /** Removed rows that stood before the lane at `index`; -1 for those after them all. */
+  const removedAt = (index: number) =>
+    removed
+      .filter(
+        ({ key }) =>
+          lanes.findIndex((lane) => lane.key > key && lane.key < original.length) === index,
+      )
+      .map((each) => <RemovedRow key={each.key} stranded={each} onRestore={restore} />);
   const spans = lanes.flatMap((lane) => {
     const span = spanOf(lane);
     return span === null ? [] : [span];
@@ -208,7 +274,9 @@ export function PortLanes({
   const append = (from: string, to: string) => {
     onLanes([...lanes, { key: nextKey(lanes, original), from, to }]);
     requestAnimationFrame(() => {
-      const first = list.current?.lastElementChild?.querySelector("input");
+      const first = [...(list.current?.querySelectorAll("[data-lane]") ?? [])]
+        .at(-1)
+        ?.querySelector("input");
       first?.focus();
       first?.select();
     });
@@ -217,35 +285,33 @@ export function PortLanes({
     onLanes(lanes.flatMap((lane) => (lane.key === key ? next : [lane])));
   return (
     <div className="flex flex-col">
-      {lanes.length === 0 ? (
+      {lanes.length === 0 && removed.length === 0 ? (
         <p className="px-4 py-3 text-sm text-muted-foreground">
           No port ranges assigned. Servers in this organisation cannot publish public ports.
         </p>
       ) : (
         <ol ref={list} aria-label="Port range draft" className="divide-y divide-border/60">
           {lanes.map((lane, index) => (
-            <LaneRow
-              key={lane.key}
-              lane={lane}
-              index={index}
-              lanes={lanes}
-              neighbours={neighbours}
-              used={used}
-              onLane={(next) => replace(lane.key, [next])}
-              onSplit={() => replace(lane.key, splitLane(lane, nextKey(lanes, original)))}
-              onRemove={() => replace(lane.key, [])}
-            />
+            <Fragment key={lane.key}>
+              {removedAt(index)}
+              <LaneRow
+                lane={lane}
+                index={index}
+                lanes={lanes}
+                neighbours={neighbours}
+                used={used}
+                stranded={stranded.find(({ key }) => key === lane.key)}
+                onRestore={restore}
+                onLane={(next) => replace(lane.key, [next])}
+                onSplit={() => replace(lane.key, splitLane(lane, nextKey(lanes, original)))}
+                onRemove={() => replace(lane.key, [])}
+              />
+            </Fragment>
           ))}
+          {removedAt(-1)}
         </ol>
       )}
       <div className="flex flex-col gap-2 px-4 py-2.5">
-        {stranded.length > 0 ? (
-          <ErrorWithFix
-            message={`Ports still in use: ${portsWords(stranded)}.`}
-            action="Restore ranges"
-            onAction={() => onLanes(putBack(lanes, original, stranded))}
-          />
-        ) : null}
         <div className="flex flex-wrap gap-2">
           <Button
             variant="ghost"

@@ -97,7 +97,7 @@ describe("useAction", () => {
       node.send,
       {
         invalidates: () => [["units", "unt_1"]],
-        leave: () =>
+        landed: () =>
           order.push(
             `left with ${String(client.getQueryState(["units", "unt_1"])?.isInvalidated)}`,
           ),
@@ -122,7 +122,7 @@ describe("useAction", () => {
     const probe = await mount(
       node.send,
       {
-        leave: (_, unit, cache) => {
+        landed: (_, unit, cache) => {
           dropListed(cache, ["units", "project"], "units", unit);
           shown.push(cache.getQueryData(list));
         },

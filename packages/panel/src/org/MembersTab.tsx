@@ -22,7 +22,7 @@ function MembersActions({
   return (
     <>
       <AddMemberButton scope={`org:${org}`} onClick={() => onOpen("add")} />
-      <GatedButton gate={invite} size="toolbar" variant="default" onClick={() => onOpen("invite")}>
+      <GatedButton gate={invite} size="sm" variant="default" onClick={() => onOpen("invite")}>
         <Icon name="plus" />
         Invite
       </GatedButton>
@@ -70,9 +70,9 @@ export function MembersTab({
   readonly role: string | null;
 }) {
   return (
-    <div className="flex flex-col gap-2 desk:gap-5">
+    <>
       <MembersCard org={org} me={me} role={role} />
       <InvitesCard home={org} />
-    </div>
+    </>
   );
 }

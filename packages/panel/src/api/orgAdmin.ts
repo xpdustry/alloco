@@ -1,7 +1,8 @@
 /** Role and membership mutations invalidate capability checks immediately ahead of SSE rights.changed. */
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, type QueryClient, queryOptions } from "@tanstack/react-query";
 
 import { showing } from "../navigation/router.ts";
+import { orgQuery } from "./catalog.ts";
 import { api, dropListed, read, readQuery, send, useAction, type Schemas } from "./client.ts";
 import { keys, roots } from "./keys.ts";
 import type { Based } from "./seen.ts";
@@ -12,6 +13,19 @@ export const useCreateOrg = () =>
     { inline: true, success: "Organisation created", invalidates: () => [roots.orgs] },
   );
 
+/**
+ * Shows the organisation as the node answered it, without waiting for the next read: another form on
+ * its page may be about to save on the revision this one just moved.
+ */
+const showSaved = (
+  saved: Schemas["Organisation"] | undefined,
+  _variables: unknown,
+  client: QueryClient,
+) => {
+  if (saved === undefined) return;
+  client.setQueryData(orgQuery(saved.id).queryKey, (was) => was && { ...was, organisation: saved });
+};
+
 export const useRenameOrg = (org: string) =>
   useAction(
     (update: Based<Schemas["OrganisationUpdate"]>) =>
@@ -21,7 +35,12 @@ export const useRenameOrg = (org: string) =>
           body: update,
         }),
       ),
-    { inline: true, success: "Organisation renamed", invalidates: () => [roots.orgs] },
+    {
+      inline: true,
+      success: "Organisation renamed",
+      landed: showSaved,
+      invalidates: () => [roots.orgs],
+    },
   );
 
 export const useDeleteOrg = (org: string, leave: () => void) =>
@@ -30,7 +49,7 @@ export const useDeleteOrg = (org: string, leave: () => void) =>
     success: "Organisation deleted",
     deletes: () => org,
     invalidates: () => [keys.orgs],
-    leave: (_answer, _, client) => {
+    landed: (_answer, _, client) => {
       dropListed(client, keys.orgs, "organisations", org);
       if (showing(org)) leave();
     },
@@ -71,6 +90,7 @@ export const useSetRecipePolicy = (org: string) =>
     {
       inline: true,
       success: "Recipe policy saved",
+      landed: showSaved,
       invalidates: () => [roots.orgs, roots.recipes, roots.checks],
     },
   );
@@ -365,7 +385,7 @@ export const useDeleteRecipe = (leave?: () => void) =>
       success: "Recipe deleted",
       deletes: (recipe) => recipe,
       invalidates: () => [keys.recipes],
-      leave: (_answer, recipe, client) => {
+      landed: (_answer, recipe, client) => {
         dropListed(client, keys.recipes, "recipes", recipe);
         if (showing(recipe)) leave?.();
       },

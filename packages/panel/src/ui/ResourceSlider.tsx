@@ -4,6 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 
 import { cn } from "./cn.ts";
 import { Checkbox, FormLabel, Input } from "./Field.tsx";
+import { WideRow } from "./FieldRow.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "./shadcn/popover.tsx";
 import { overSpan, shownAmount, sliderView, type SliderView } from "./sliderStops.ts";
 import { StopRange } from "./StopRange.tsx";
@@ -406,5 +407,20 @@ export function ResourceSlider({
       <div data-budget="unlimited">{parts.unlimited}</div>
       <div data-budget="note">{parts.note}</div>
     </div>
+  );
+}
+
+/** A limit in a settings group: the rail takes the whole row, under the row's own kind of name. */
+export function SliderRow({ error, ...props }: Omit<ResourceSliderProps, "className">) {
+  return (
+    <WideRow className="py-2.5">
+      <ResourceSlider
+        // On touch the stops keep their 44px targets, but sit under the rail and reach into the row's padding.
+        className="pointer-coarse:[&_[data-slot=resource-stops]]:h-6 pointer-coarse:[&_[data-slot=resource-stops]_button]:items-start [&_label]:text-sm [&_label]:font-medium [&_label]:text-foreground"
+        // Without a problem there is no line kept for one: nothing above it moves when it appears.
+        error={error ?? undefined}
+        {...props}
+      />
+    </WideRow>
   );
 }

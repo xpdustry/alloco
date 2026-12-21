@@ -15,12 +15,14 @@ import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardBody, CardHeader, Detail, HeaderBar } from "../ui/Card.tsx";
+import { Card, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -240,7 +242,7 @@ function Health({ report }: { readonly report: Schemas["NodeHealthReport"] }) {
         </span>
         <GatedButton
           gate={gate}
-          size="toolbar"
+          size="sm"
           variant="outline"
           loading={recheck.isPending}
           onClick={() => recheck.mutate()}
@@ -305,25 +307,29 @@ function Facts({
 }) {
   const sync = syncOf(gateway, detached);
   return (
-    <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-      <Detail label="State">
-        <span className="inline-flex items-center gap-1.5">
+    <>
+      <FieldRow label="State">
+        <span className="inline-flex items-center gap-1.5 text-sm">
           <StatusDot tone={sync.tone} />
           {sync.label}
         </span>
-      </Detail>
-      <Detail label="Revision">
-        {gateway.appliedRevision === null && gateway.desiredRevision === null
-          ? "None"
-          : `${gateway.appliedRevision ?? "None"} of ${gateway.desiredRevision ?? "None"}`}
-      </Detail>
-      <Detail label="Last applied">
-        {gateway.lastAppliedAt === null ? "Never" : <Time at={gateway.lastAppliedAt} />}
-      </Detail>
-      <Detail label="Failed pushes">
-        {detached ? <span className="text-muted-foreground">None</span> : gateway.failures}
-      </Detail>
-    </dl>
+      </FieldRow>
+      <FieldRow
+        label="Revision"
+        value={
+          <span className="tabular-nums">
+            {gateway.appliedRevision === null && gateway.desiredRevision === null
+              ? "None"
+              : `${gateway.appliedRevision ?? "None"} of ${gateway.desiredRevision ?? "None"}`}
+          </span>
+        }
+      />
+      <FieldRow
+        label="Last applied"
+        value={gateway.lastAppliedAt === null ? "Never" : <Time at={gateway.lastAppliedAt} />}
+      />
+      <FieldRow label="Failed pushes" value={detached ? "None" : gateway.failures} />
+    </>
   );
 }
 
@@ -363,13 +369,10 @@ function LastError({ error }: { readonly error: Schemas["GatewayStatus"]["lastEr
 
 function Detached() {
   return (
-    <p className="flex gap-2 border-l-2 border-border pl-3 text-xs leading-relaxed text-muted-foreground">
-      <Icon name="info" className="mt-0.5 shrink-0" />
-      <span>
-        This node does not manage a Caddy container, and no external Caddy instance responded on the
-        admin socket. Routes for servers and the panel will sync once a gateway is reachable.
-      </span>
-    </p>
+    <Callout inline>
+      This node does not manage a Caddy container, and no external Caddy instance responded on the
+      admin socket. Routes for servers and the panel will sync once a gateway is reachable.
+    </Callout>
   );
 }
 
@@ -380,13 +383,13 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const manage = useHoldsOnNode("node.settings");
   const detached = detachedOf(gateway, container);
   return (
-    <Card>
-      <CardHeader
+    <>
+      <SettingsGroup
         title="Gateway"
         actions={
           <GatedButton
             gate={gate}
-            size="toolbar"
+            size="sm"
             loading={reconcile.isPending}
             onClick={() => reconcile.mutate()}
           >
@@ -394,37 +397,32 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
             Sync gateway
           </GatedButton>
         }
-      />
-      <CardBody className="flex flex-col gap-5">
+      >
         <Facts gateway={gateway} detached={detached} />
-        {detached ? <Detached /> : <LastError error={gateway.lastError} />}
-      </CardBody>
-      {manage ? (
-        <PanelHostname
-          key={`${gateway.panelHostname ?? ""} ${gateway.panelDnsIntegrationId ?? ""} ${gateway.panelOriginLock}`}
-          gateway={gateway}
-        />
-      ) : null}
-    </Card>
+        {!detached && gateway.lastError === null ? null : (
+          <WideRow>{detached ? <Detached /> : <LastError error={gateway.lastError} />}</WideRow>
+        )}
+      </SettingsGroup>
+      {manage ? <PanelHostname gateway={gateway} /> : null}
+    </>
   );
 }
 
 function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
   return (
-    <div className="flex flex-wrap items-start gap-x-4 gap-y-1 border-t px-4 py-2 text-xs pointer-coarse:py-3">
-      <Tooltip content="Configured with ALLOCO_NODE_ADDRESSES">
-        <span className="inline-flex min-h-6 items-center text-muted-foreground pointer-coarse:min-h-11">
-          Public addresses
-        </span>
-      </Tooltip>
-      <div className="flex min-w-0 flex-1 flex-wrap gap-x-3">
-        {node.addresses.length === 0
-          ? "None configured"
-          : node.addresses.map((address) => (
-              <CopyableValue key={address} text={address} what="Public address" />
-            ))}
-      </div>
-    </div>
+    <FieldRow
+      className="border-t"
+      label="Public addresses"
+      description="Configured with ALLOCO_NODE_ADDRESSES."
+    >
+      {node.addresses.length === 0 ? (
+        <span className="text-sm text-muted-foreground">None</span>
+      ) : (
+        node.addresses.map((address) => (
+          <CopyableValue key={address} text={address} what="Public address" />
+        ))
+      )}
+    </FieldRow>
   );
 }
 

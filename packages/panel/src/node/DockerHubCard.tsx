@@ -7,13 +7,14 @@ import { useEdit, usePinned } from "../api/seen.ts";
 import { dockerHubQuery, useUpdateDockerHub } from "../api/system.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { FormDialog } from "../org/FormDialog.tsx";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input } from "../ui/Field.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 
 type Credential = Schemas["DockerHubCredential"];
 
@@ -170,63 +171,58 @@ function Account({
   const [open, setOpen] = useState<"edit" | "remove" | null>(null);
   const set = credential.username !== null;
   return (
-    <Card>
-      <CardHeader
-        title="Docker Hub"
-        description="Used for docker.io pulls when the organisation has no matching registry."
-        actions={
-          <span className="inline-flex gap-2">
-            {set ? (
-              <GatedButton
-                gate={gate}
-                size="toolbar"
-                variant="ghost"
-                onClick={() => setOpen("remove")}
-              >
-                Remove
-              </GatedButton>
-            ) : null}
-            <GatedButton
-              gate={gate}
-              size="toolbar"
-              variant={set ? "outline" : "default"}
-              onClick={() => setOpen("edit")}
-            >
-              <Icon name={set ? "edit" : "plus"} />
-              {set ? "Edit" : "Add account"}
+    <SettingsGroup
+      title="Docker Hub"
+      description="Used for docker.io pulls when the organisation has no matching registry."
+      actions={
+        <span className="inline-flex gap-2">
+          {set ? (
+            <GatedButton gate={gate} size="sm" variant="ghost" onClick={() => setOpen("remove")}>
+              Remove
             </GatedButton>
-          </span>
+          ) : null}
+          <GatedButton gate={gate} size="sm" onClick={() => setOpen("edit")}>
+            <Icon name={set ? "edit" : "plus"} />
+            {set ? "Edit" : "Add account"}
+          </GatedButton>
+        </span>
+      }
+    >
+      <FieldRow
+        label="Username"
+        value={
+          credential.username === null ? (
+            <span className="text-muted-foreground">Anonymous pulls</span>
+          ) : (
+            <span className="font-mono text-xs">{credential.username}</span>
+          )
         }
       />
-      <CardBody>
-        <dl className="grid grid-cols-2 gap-3">
-          <Detail label="Username" mono={set}>
-            {credential.username ?? <span className="text-muted-foreground">Anonymous pulls</span>}
-          </Detail>
-          {set ? (
-            <Detail label="Access token">
-              {credential.hasCredential ? (
-                <span className="inline-flex items-center gap-1">
-                  <Icon name="lock" className="size-3" />
-                  Token stored
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1.5 text-warning">
-                  <Icon name="alert" />
-                  Missing token. Pulls are anonymous until one is added.
-                </span>
-              )}
-            </Detail>
-          ) : null}
-        </dl>
-      </CardBody>
+      {set ? (
+        <FieldRow
+          label="Access token"
+          value={
+            credential.hasCredential ? (
+              <span className="inline-flex items-center gap-1">
+                <Icon name="lock" className="size-3" />
+                Token stored
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-warning">
+                <Icon name="alert" />
+                Missing token. Pulls are anonymous until one is added.
+              </span>
+            )
+          }
+        />
+      ) : null}
       {open === "edit" ? (
         <CredentialDialog credential={credential} gate={gate} onClose={() => setOpen(null)} />
       ) : null}
       {open === "remove" ? (
         <RemoveDialog credential={credential} onClose={() => setOpen(null)} />
       ) : null}
-    </Card>
+    </SettingsGroup>
   );
 }
 

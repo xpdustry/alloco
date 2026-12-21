@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-import { useApprovePairing, useDenyPairing, usePreviewPairing } from "../api/auth.ts";
+import { eyesOf, useApprovePairing, useDenyPairing, usePreviewPairing } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
 import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
@@ -37,8 +37,19 @@ function CodeProblem({ error }: { readonly error: unknown }) {
   );
 }
 
+/**
+ * What was typed of a code still to be answered, so leaving the page does not lose it. Never stored,
+ * and only given back to who typed it: somebody else can sign in on the same tab.
+ */
+let typed = { by: "", code: "" };
+
+const keepCode = (by: string, code: string) => {
+  typed = { by, code };
+};
+
 function CodeForm({ onFound }: { readonly onFound: (request: Request) => void }) {
-  const [code, setCode] = useState("");
+  const me = eyesOf(useMe());
+  const [code, setCode] = useState(() => (typed.by === me ? typed.code : ""));
   const preview = usePreviewPairing();
   return (
     <Card>
@@ -51,9 +62,9 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            const typed = code.trim();
-            preview.mutate(typed, {
-              onSuccess: (found) => onFound({ code: typed, preview: found }),
+            const asked = code.trim();
+            preview.mutate(asked, {
+              onSuccess: (found) => onFound({ code: asked, preview: found }),
             });
           }}
         >
@@ -69,7 +80,10 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
                 maxLength={32}
                 placeholder="XXXX-XXXX"
                 value={code}
-                onChange={(event) => setCode(event.target.value)}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  keepCode(me, event.target.value);
+                }}
               />
             )}
           </Field>
@@ -121,7 +135,13 @@ function ApproveDialog({
       asked={{
         title,
         notice: <Notice preview={preview} />,
-        onDeny: () => deny.mutate(code, { onSuccess: onClose }),
+        onDeny: () =>
+          deny.mutate(code, {
+            onSuccess: () => {
+              keepCode("", "");
+              onClose();
+            },
+          }),
       }}
       start={start}
       directory={directory}
@@ -178,6 +198,7 @@ export function ConnectPage({ org }: { readonly org: string | null }) {
           org={org}
           request={request}
           onApproved={(token) => {
+            keepCode("", "");
             setRequest(null);
             setConnected(token);
           }}

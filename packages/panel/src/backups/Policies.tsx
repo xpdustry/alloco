@@ -1,30 +1,26 @@
 import { useQuery } from "@tanstack/react-query";
-import { useRef, useState, type ReactNode } from "react";
+import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
-import { usePinnedOrNone, type SeenRevision } from "../api/seen.ts";
+import { usePinnedOrNone } from "../api/seen.ts";
 import {
   policiesQuery,
   useCreateBackupPolicy,
   useDeleteBackupPolicy,
   useUpdateBackupPolicy,
 } from "../api/storage.ts";
-import { Badge } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
-import { Callout } from "../ui/Callout.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
+import { FormDialog } from "../org/FormDialog.tsx";
+import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
+import { Menu } from "../ui/Menu.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import {
   type DestinationDraft,
   destinationDraftOf,
@@ -53,13 +49,6 @@ interface Draft {
   readonly destination: DestinationDraft;
 }
 
-/** What a policy is saved with. */
-interface Saved {
-  readonly name: string;
-  readonly tiers: Tiers;
-  readonly destination: Destination;
-}
-
 const sameTiers = (a: Tiers, b: Tiers) => JSON.stringify(a) === JSON.stringify(b);
 
 /** The contract's `Name`: trimmed, 1 to 64 characters. */
@@ -74,95 +63,10 @@ const nameProblem = (name: string, others: ReadonlyArray<Policy>) => {
     : null;
 };
 
-function Facts({
-  label,
-  className,
-  children,
-}: {
-  readonly label: string;
-  readonly className?: string;
-  readonly children: ReactNode;
-}) {
-  return (
-    <div className={cn("flex flex-col gap-1", className)}>
-      <span className="text-xs text-muted-foreground">{label}</span>
-      <span className="text-sm font-medium">{children}</span>
-    </div>
-  );
-}
-
 const changedFrom = (initial: Draft, draft: Draft) =>
   draft.name.trim() !== initial.name ||
   !sameTiers(draft.tiers, initial.tiers) ||
   !sameDestination(draft.destination, initial.destination);
-
-function StaleDraft({
-  stale,
-  onRestart,
-}: {
-  readonly stale: boolean;
-  readonly onRestart: () => void;
-}) {
-  if (!stale) return null;
-  return (
-    <Callout
-      inline
-      tone="warning"
-      actions={
-        <Button size="sm" variant="ghost" onClick={onRestart}>
-          Reload latest
-        </Button>
-      }
-    >
-      This policy was updated while you were editing. Reload the latest version before saving.
-    </Callout>
-  );
-}
-
-const readyToSave = (check: {
-  readonly problem: string | null;
-  readonly changed: boolean;
-  readonly ladderValid: boolean;
-  readonly stale: boolean;
-}) => check.problem === null && check.changed && check.ladderValid && !check.stale;
-
-function EditorActions({
-  isNew,
-  ready,
-  pending,
-  onCancel,
-  onDelete,
-}: {
-  readonly isNew: boolean;
-  readonly ready: boolean;
-  readonly pending: boolean;
-  readonly onCancel: () => void;
-  readonly onDelete: (() => void) | null;
-}) {
-  return (
-    <div className="flex items-center gap-2 border-t border-border pt-4">
-      {onDelete === null ? null : (
-        <Button variant="destructive" size="sm" className="touch-target" onClick={onDelete}>
-          <Icon name="trash" />
-          Delete
-        </Button>
-      )}
-      <Button variant="ghost" size="sm" className="touch-target ml-auto" onClick={onCancel}>
-        {isNew ? "Discard" : "Cancel"}
-      </Button>
-      <Button
-        variant="default"
-        size="sm"
-        type="submit"
-        className="touch-target"
-        disabled={!ready}
-        loading={pending}
-      >
-        {isNew ? "Create policy" : "Save"}
-      </Button>
-    </div>
-  );
-}
 
 /** Restores any sessionStorage draft and pins the revision it started from so concurrent saves trigger a conflict. */
 const useStoredDraft = (org: string, target: string, initial: Draft, policy: Policy | null) => {
@@ -200,34 +104,31 @@ const useStoredDraft = (org: string, target: string, initial: Draft, policy: Pol
   return { draft, base, round, ladderValid, setLadderValid, edit, restart };
 };
 
-function Editor({
+/** A policy's name, retention and destination: a new one's, or `policy`'s. */
+function PolicyDialog({
   org,
-  target,
-  initial,
   policy,
   others,
-  isNew,
-  canEdit,
-  save,
-  onSave,
-  onCancel,
-  onDelete,
+  onClose,
 }: {
   readonly org: string;
-  readonly target: string;
-  readonly initial: Draft;
   readonly policy: Policy | null;
   readonly others: ReadonlyArray<Policy>;
-  readonly isNew: boolean;
-  readonly canEdit: boolean;
-  readonly save: { readonly isPending: boolean; readonly error: unknown };
-  readonly onSave: (saved: Saved, revision: SeenRevision | null) => void;
-  readonly onCancel: () => void;
-  readonly onDelete: (() => void) | null;
+  readonly onClose: () => void;
 }) {
+  const create = useCreateBackupPolicy(org);
+  const update = useUpdateBackupPolicy();
+  const isNew = policy === null;
+  const initial: Draft = isNew
+    ? { name: "", tiers: NEW_TIERS, destination: LOCAL_DRAFT }
+    : {
+        name: policy.name,
+        tiers: keptTiers(policy.tiers),
+        destination: destinationDraftOf(policy.destination),
+      };
   const { draft, base, round, ladderValid, setLadderValid, edit, restart } = useStoredDraft(
     org,
-    target,
+    policy?.id ?? NEW,
     initial,
     policy,
   );
@@ -235,29 +136,46 @@ function Editor({
   const shownProblem = draft.name === initial.name ? null : problem;
   const stale = policy !== null && base !== policy.revision;
   const destination = destinationIn(draft.destination);
-  const ready = readyToSave({
-    problem: problem ?? destinationProblem(draft.destination),
-    changed: isNew || changedFrom(initial, draft),
-    ladderValid,
-    stale,
-  });
+  const submit = () => {
+    if (destination === null) return;
+    const saved = { name: draft.name.trim(), tiers: draft.tiers };
+    if (policy === null) {
+      create.mutate({ ...saved, destination }, { onSuccess: onClose });
+      return;
+    }
+    if (base === null) return;
+    const moved = !sameDestination(destinationDraftOf(destination), initial.destination);
+    update.mutate(
+      {
+        policy: policy.id,
+        update: { ...saved, revision: base, ...(moved ? { destination } : {}) },
+      },
+      { onSuccess: onClose },
+    );
+  };
   return (
-    <form
-      className="flex flex-col gap-4 px-4 pt-1 pb-4"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (ready && destination !== null) {
-          onSave({ name: draft.name.trim(), tiers: draft.tiers, destination }, base);
-        }
-      }}
+    <FormDialog
+      title={isNew ? "New backup policy" : `Edit ${policy.name}`}
+      submitLabel={isNew ? "Create policy" : "Save"}
+      side="wide"
+      pending={create.isPending || update.isPending}
+      ready={
+        problem === null &&
+        destinationProblem(draft.destination) === null &&
+        (isNew || changedFrom(initial, draft)) &&
+        ladderValid &&
+        !stale
+      }
+      error={create.error ?? update.error}
+      onSubmit={submit}
+      onClose={onClose}
     >
-      <StaleDraft stale={stale} onRestart={restart} />
+      <ChangedSince moved={stale} onRestart={restart} />
       <Field label="Name" className="sm:max-w-sm" error={shownProblem}>
         {(id, note) => (
           <Input
             id={id}
-            autoFocus={isNew}
-            disabled={!canEdit}
+            data-autofocus={isNew || undefined}
             value={draft.name}
             maxLength={MAX_NAME}
             // An emptied name would otherwise read as the one it replaces.
@@ -271,113 +189,18 @@ function Editor({
       <LadderEditor
         key={round}
         tiers={draft.tiers}
-        disabled={!canEdit}
         onChange={(tiers) => edit({ ...draft, tiers })}
         onValidChange={setLadderValid}
       />
       <div className="border-t border-border pt-4">
-        {canEdit ? (
-          <DestinationFields
-            org={org}
-            draft={draft.destination}
-            initial={initial.destination}
-            onChange={(next) => edit({ ...draft, destination: next })}
-          />
-        ) : (
-          <Facts label="Destination">
-            {policy === null ? "This node" : destinationOf(policy.destination)}
-          </Facts>
-        )}
-      </div>
-      <ProblemBanner error={save.error} />
-      {canEdit ? (
-        <EditorActions
-          isNew={isNew}
-          ready={ready}
-          pending={save.isPending}
-          onCancel={onCancel}
-          onDelete={onDelete}
+        <DestinationFields
+          org={org}
+          draft={draft.destination}
+          initial={initial.destination}
+          onChange={(next) => edit({ ...draft, destination: next })}
         />
-      ) : null}
-    </form>
-  );
-}
-
-function NewPolicy({
-  org,
-  others,
-  onClose,
-}: {
-  readonly org: string;
-  readonly others: ReadonlyArray<Policy>;
-  readonly onClose: () => void;
-}) {
-  const create = useCreateBackupPolicy(org);
-  return (
-    <li className="bg-muted/25 pt-3">
-      <Editor
-        org={org}
-        target={NEW}
-        initial={{ name: "", tiers: NEW_TIERS, destination: LOCAL_DRAFT }}
-        policy={null}
-        others={others}
-        isNew
-        canEdit
-        save={create}
-        onSave={(saved) => create.mutate(saved, { onSuccess: onClose })}
-        onCancel={onClose}
-        onDelete={null}
-      />
-    </li>
-  );
-}
-
-function PolicyEditor({
-  org,
-  policy,
-  others,
-  canEdit,
-  onClose,
-  onDelete,
-}: {
-  readonly org: string;
-  readonly policy: Policy;
-  readonly others: ReadonlyArray<Policy>;
-  readonly canEdit: boolean;
-  readonly onClose: () => void;
-  readonly onDelete: (() => void) | null;
-}) {
-  const update = useUpdateBackupPolicy();
-  const initial: Draft = {
-    name: policy.name,
-    tiers: keptTiers(policy.tiers),
-    destination: destinationDraftOf(policy.destination),
-  };
-  return (
-    <Editor
-      org={org}
-      target={policy.id}
-      initial={initial}
-      policy={policy}
-      others={others}
-      isNew={false}
-      canEdit={canEdit}
-      save={update}
-      onSave={({ name, tiers, destination }, revision) => {
-        const moved = !sameDestination(destinationDraftOf(destination), initial.destination);
-        if (revision !== null) {
-          update.mutate(
-            {
-              policy: policy.id,
-              update: { name, tiers, revision, ...(moved ? { destination } : {}) },
-            },
-            { onSuccess: onClose },
-          );
-        }
-      }}
-      onCancel={onClose}
-      onDelete={onDelete}
-    />
+      </div>
+    </FormDialog>
   );
 }
 
@@ -389,20 +212,10 @@ function Summary({ policy }: { readonly policy: Policy }) {
         <span className="text-muted-foreground">{summaryOf(policy.tiers)}</span>
       </div>
       <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        <Tooltip
-          content={
-            <span className="flex flex-col">
-              {tierLines(policy.tiers).map((line) => (
-                <span key={line}>{line}</span>
-              ))}
-            </span>
-          }
-        >
-          <span className="flex items-center gap-1.5">
-            <Glyph tiers={policy.tiers} />
-            <span className="sr-only">{tierLines(policy.tiers).join(". ")}</span>
-          </span>
-        </Tooltip>
+        <Glyph tiers={policy.tiers} />
+        {tierLines(policy.tiers).map((line) => (
+          <span key={line}>{line}</span>
+        ))}
         <span className="flex min-w-0 items-center gap-1.5">
           <Icon
             name={policy.destination.kind === "local" ? "server" : "globe"}
@@ -415,73 +228,15 @@ function Summary({ policy }: { readonly policy: Policy }) {
   );
 }
 
-function PolicyRow({
-  org,
-  policy,
-  others,
-  open,
-  canEdit,
-  onOpenChange,
-  onDelete,
-}: {
-  readonly org: string;
-  readonly policy: Policy;
-  readonly others: ReadonlyArray<Policy>;
-  readonly open: boolean;
-  readonly canEdit: boolean;
-  readonly onOpenChange: (next: boolean) => void;
-  readonly onDelete: (() => void) | null;
-}) {
-  const trigger = useRef<HTMLButtonElement>(null);
-  return (
-    <Disclosure.Root
-      render={<li />}
-      open={open}
-      onOpenChange={onOpenChange}
-      className={cn(open && "bg-muted/25")}
-    >
-      <Disclosure.Trigger
-        ref={trigger}
-        className="flex w-full items-center gap-3 px-4 py-3 text-left focus-ring-inset transition-colors hover:bg-accent/40"
-      >
-        <Summary policy={policy} />
-        <Icon
-          name="chevronDown"
-          className={cn(
-            "shrink-0 text-muted-foreground motion-safe:transition-transform",
-            open && "rotate-180",
-          )}
-        />
-      </Disclosure.Trigger>
-      <Disclosure.Panel>
-        <PolicyEditor
-          org={org}
-          policy={policy}
-          others={others}
-          canEdit={canEdit}
-          onClose={() => {
-            if (trigger.current?.getAttribute("aria-expanded") !== "true") return;
-            trigger.current.focus({ preventScroll: true });
-            onOpenChange(false);
-          }}
-          onDelete={onDelete}
-        />
-      </Disclosure.Panel>
-    </Disclosure.Root>
-  );
-}
-
 const NONE = "";
 
 function DeletePolicyDialog({
   policy,
   others,
-  onDeleted,
   onClose,
 }: {
   readonly policy: Policy;
   readonly others: ReadonlyArray<Policy>;
-  readonly onDeleted: () => void;
   readonly onClose: () => void;
 }) {
   const remove = useDeleteBackupPolicy();
@@ -497,7 +252,7 @@ function DeletePolicyDialog({
       onConfirm={() =>
         remove.mutate(
           { policy: policy.id, replacement: target === undefined ? null : target.id },
-          { onSuccess: onDeleted },
+          { onSuccess: onClose },
         )
       }
     >
@@ -524,107 +279,119 @@ function DeletePolicyDialog({
   );
 }
 
+type Asking =
+  | { readonly kind: "new" }
+  | { readonly kind: "edit" | "delete"; readonly policy: string };
+
+/** A reload brings back the dialog whose draft it kept. */
+const draftIn = (org: string): Asking | null => {
+  const target = policyDrafts.read(org)?.target;
+  if (target === undefined) return null;
+  return target === NEW ? { kind: "new" } : { kind: "edit", policy: target };
+};
+
+/** Finds the policy in the live list, so a change made elsewhere reaches an open edit. */
+function AskDialog({
+  org,
+  asking,
+  list,
+  onClose,
+}: {
+  readonly org: string;
+  readonly asking: Asking;
+  readonly list: ReadonlyArray<Policy>;
+  readonly onClose: () => void;
+}) {
+  if (asking.kind === "new") {
+    return <PolicyDialog org={org} policy={null} others={list} onClose={onClose} />;
+  }
+  const policy = list.find((each) => each.id === asking.policy);
+  if (policy === undefined) return null;
+  const others = list.filter((each) => each !== policy);
+  return asking.kind === "edit" ? (
+    <PolicyDialog org={org} policy={policy} others={others} onClose={onClose} />
+  ) : (
+    <DeletePolicyDialog policy={policy} others={others} onClose={onClose} />
+  );
+}
+
 export function BackupPolicies({ org }: { readonly org: string }) {
   const policies = useQuery(policiesQuery(org));
   const creating = useCapability({ action: "org.update", targets: { org } });
   const editing = useCapability({ action: "backupPolicy.update", targets: { org } });
   const removing = useCapability({ action: "backupPolicy.delete", targets: { org } });
-  const [open, setOpen] = useState<string | null>(() => {
-    const target = policyDrafts.read(org)?.target;
-    return target === undefined || target === NEW ? null : target;
-  });
-  const [fresh, setFresh] = useState(() => policyDrafts.read(org)?.target === NEW);
-  const drop = (target: string | null) => {
-    if (target !== null && policyDrafts.read(org)?.target === target) policyDrafts.write(org, null);
-  };
-  const openRow = (policy: string | null) => {
-    drop(open);
-    setOpen(policy);
-  };
-  const [deleting, setDeleting] = useState<Policy | null>(null);
+  const [asking, setAsking] = useState(() => draftIn(org));
   const read = remoteOf(policies, (data) => data.policies);
   const list = dataOf(read);
-  const othersOf = (policy: Policy) => (list ?? []).filter((other) => other.id !== policy.id);
-  const add = (
-    <GatedButton
-      gate={creating}
-      size="sm"
-      className="touch-target"
-      disabled={fresh}
-      onClick={() => {
-        openRow(null);
-        setFresh(true);
-      }}
-    >
-      <Icon name="plus" />
-      New policy
-    </GatedButton>
-  );
+  const readOnly = editing.state === "denied" && removing.state === "denied";
+  const add =
+    creating.state === "denied" ? undefined : (
+      <GatedButton gate={creating} size="sm" onClick={() => setAsking({ kind: "new" })}>
+        <Icon name="plus" />
+        New policy
+      </GatedButton>
+    );
   return (
-    <Card>
-      <CardHeader
-        title={
-          <span className="flex items-center gap-2">
-            Backup policies
-            {list === undefined ? null : <Badge className="tabular-nums">{list.length}</Badge>}
-          </span>
-        }
-        description="Shared across all volumes in this organisation. Automatic pruning only removes scheduled backups."
-        actions={add}
-      />
+    <SettingsGroup
+      title="Backup policies"
+      count={list?.length}
+      description="Shared across all volumes in this organisation. Automatic pruning only removes scheduled backups."
+      actions={add}
+    >
       <Remote
         data={read}
         retrying={policies.isFetching}
         className="m-4"
         empty={
-          fresh ? undefined : (
-            <EmptyState icon="history" title="No backup policies" action={add}>
-              Create a policy to back up volumes on a schedule and automatically prune old backups.
-            </EmptyState>
-          )
+          <EmptyState icon="history" title="No backup policies">
+            Create a policy to back up volumes on a schedule and automatically prune old backups.
+          </EmptyState>
         }
       >
         {(list) => (
           <ul className="divide-y divide-border/60">
-            {fresh ? (
-              <NewPolicy
-                org={org}
-                others={list}
-                onClose={() => {
-                  drop(NEW);
-                  setFresh(false);
-                }}
-              />
-            ) : null}
             {list.map((policy) => (
-              <PolicyRow
-                key={policy.id}
-                org={org}
-                policy={policy}
-                others={othersOf(policy)}
-                open={open === policy.id}
-                canEdit={editing.allowed}
-                onOpenChange={(next) => {
-                  if (next) openRow(policy.id);
-                  else if (open === policy.id) openRow(null);
-                }}
-                onDelete={removing.allowed ? () => setDeleting(policy) : null}
-              />
+              <li key={policy.id} className="flex items-center gap-3 px-4 py-3">
+                <Summary policy={policy} />
+                {readOnly ? null : (
+                  <Menu
+                    label={`Actions for ${policy.name}`}
+                    align="end"
+                    entries={[
+                      {
+                        key: "edit",
+                        label: "Edit",
+                        disabled: !editing.allowed,
+                        reason: editing.reason,
+                        onSelect: () => setAsking({ kind: "edit", policy: policy.id }),
+                      },
+                      {
+                        key: "delete",
+                        label: "Delete",
+                        danger: true,
+                        disabled: !removing.allowed,
+                        reason: removing.reason,
+                        onSelect: () => setAsking({ kind: "delete", policy: policy.id }),
+                      },
+                    ]}
+                  />
+                )}
+              </li>
             ))}
           </ul>
         )}
       </Remote>
-      {deleting === null ? null : (
-        <DeletePolicyDialog
-          policy={deleting}
-          others={othersOf(deleting)}
-          onDeleted={() => {
-            setDeleting(null);
-            openRow(null);
+      {asking === null || list === undefined ? null : (
+        <AskDialog
+          org={org}
+          asking={asking}
+          list={list}
+          onClose={() => {
+            policyDrafts.write(org, null);
+            setAsking(null);
           }}
-          onClose={() => setDeleting(null)}
         />
       )}
-    </Card>
+    </SettingsGroup>
   );
 }

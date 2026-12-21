@@ -205,18 +205,6 @@ const isSettings = (place: string) => inSettings(parseRoute(pathOf(place))) || i
 
 const TYPED =
   "input:not([type=range],[type=checkbox],[type=radio]),textarea,[contenteditable=true]";
-const FILTER = "[data-quick-filter],[role=search]";
-
-/** What `event` may have changed on the page and Escape could lose, filters aside. */
-const editedBy = ({ type, target }: Event) => {
-  if (!(target instanceof Element) || target.closest("main") === null) return null;
-  const form = target.closest("form");
-  if (target.closest(FILTER) !== null || (form?.querySelector(FILTER) ?? null) !== null)
-    return null;
-  if (type === "input") return form ?? target;
-  // Sliders and selects change without an input event, so pressing one in a form counts.
-  return target.closest(TYPED) === null ? form : null;
-};
 
 /**
  * Escape leaves Settings once nothing nearer wants it: a filter or an open popup keeps it to itself,
@@ -227,16 +215,6 @@ const useEscape = (active: boolean, leave: () => void) => {
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for Escape on the window, after the page, while Settings is open.
   useEffect(() => {
     if (!active) return;
-    // The settings-pages layer removes this: until every form uses useUnsaved, Escape stays on an edited page.
-    const edited = new Set<Element>();
-    const onEdit = (event: Event) => {
-      if (event instanceof KeyboardEvent && ["Escape", "Tab", "Shift"].includes(event.key)) return;
-      const at = editedBy(event);
-      if (at !== null) edited.add(at);
-    };
-    const atRisk = () =>
-      document.querySelector("[data-unsaved-pill]:not([inert])") === null &&
-      [...edited].some((at) => at.isConnected && at.closest("[data-unsaved]") === null);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat)
         return;
@@ -244,15 +222,10 @@ const useEscape = (active: boolean, leave: () => void) => {
       event.preventDefault();
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.matches(TYPED)) focused.blur();
-      else if (!atRisk()) onEscape();
+      else onEscape();
     };
-    const edits = ["input", "pointerdown", "keydown"];
-    for (const type of edits) globalThis.addEventListener(type, onEdit, true);
     globalThis.addEventListener("keydown", onKey);
-    return () => {
-      for (const type of edits) globalThis.removeEventListener(type, onEdit, true);
-      globalThis.removeEventListener("keydown", onKey);
-    };
+    return () => globalThis.removeEventListener("keydown", onKey);
   }, [active]);
 };
 

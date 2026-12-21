@@ -4,6 +4,7 @@ import { expect, type Page } from "@playwright/test";
 import { test } from "./harness.ts";
 
 const rail = (page: Page) => page.getByRole("navigation", { name: "Settings" });
+/** Settings in the app's sidebar, not a server's own Settings tab. */
 const entry = (page: Page) =>
   page.locator('[data-sidebar-panel="app"]').getByRole("link", { name: /^Settings/u });
 
@@ -84,31 +85,85 @@ test("asks before Escape drops unsaved settings", async ({ page, node }) => {
   await expect(page).toHaveURL(/\/servers\//u);
 });
 
-test("keeps edits Escape could lose in forms that don't ask yet", async ({ page }) => {
+test("keeps every form's edits until they are saved or discarded, across a change of shell", async ({
+  page,
+}) => {
   await page.goto("/node/system");
   const main = page.getByRole("main");
-  const name = main.getByLabel("Node name");
-  await name.fill("renamed");
-  await name.press("Escape");
-  await expect(name).not.toBeFocused();
-  await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
-  await expect(page).toHaveURL(/\/node\/system$/u);
-  await expect(name).toHaveValue("renamed");
-  // A select changes without an input event.
-  await page.reload();
-  const level = main.getByLabel("Log level");
-  await level.click();
+  const pill = page.getByRole("region", { name: "Unsaved changes" });
+  // A select and a slider change without an input event.
+  await main.getByLabel("Log level").click();
   await page.getByRole("option", { name: /debug/iu }).click();
-  await expect(level).toContainText(/debug/iu);
+  const starts = main.getByRole("slider", { name: "Starts at once" });
+  await starts.press("ArrowRight");
+  await expect(pill.getByRole("button", { name: /^Show/u })).toHaveCount(2);
+  const { width, height } = page.viewportSize() ?? { width: 1280, height: 800 };
+  await page.setViewportSize({ width: 390, height });
+  await expect(page.locator("html")).toHaveAttribute("data-shell", "phone");
+  await page.setViewportSize({ width, height });
+  await expect(rail(page)).toBeVisible();
   await page.keyboard.press("Escape");
-  await page.waitForTimeout(300);
+  const asks = page.getByRole("alertdialog");
+  await asks.getByRole("button", { name: "Keep editing" }).click();
+  await rail(page).getByRole("link", { name: "Logs", exact: true }).click();
+  await asks.getByRole("button", { name: "Keep editing" }).click();
   await expect(page).toHaveURL(/\/node\/system$/u);
-  await expect(level).toContainText(/debug/iu);
-  await page.reload();
-  await expect(level).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(rail(page)).toBeHidden();
+  await expect(main.getByLabel("Log level")).toContainText(/debug/iu);
+  await pill.getByRole("button", { name: "Discard" }).click();
+  await expect(pill).toHaveCount(0);
+  await expect(main.getByLabel("Log level")).toContainText(/info/iu);
+});
+
+test("saves two forms that share a revision, and holds a leave until both land @mobile", async ({
+  page,
+  node,
+}) => {
+  const read = async () =>
+    (
+      await node.call<{ organisation: { name: string; recipePolicy: { recipesOnly: boolean } } }>(
+        "GET",
+        `/v1/orgs/${node.org}`,
+      )
+    ).organisation;
+  const { name } = await read();
+  await page.goto(`${node.orgPath}/settings`);
+  const main = page.getByRole("main");
+  const field = main.getByLabel("Name", { exact: true });
+  const only = main.getByRole("switch", { name: "Only run recipes" });
+  try {
+    await field.fill(`${name} two`);
+    await only.click();
+    const sent = Promise.withResolvers<void>();
+    await page.route("**/recipe-policy", async (route) => {
+      await sent.promise;
+      await route.continue();
+    });
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    // Neither can change once Save is pressed: what lands is what was there.
+    await expect(page.locator("form[inert]")).toHaveCount(1);
+    await expect(page.locator("form[inert]")).toContainText("Only run recipes");
+    await page
+      .getByRole("button", { name: "Leave Settings" })
+      .or(page.getByRole("link", { name: /^Back to/u }))
+      .click();
+    await expect(page.getByRole("alertdialog")).toHaveCount(0);
+    await expect(page).toHaveURL(/\/o\/[^/]+\/settings$/u);
+    sent.resolve();
+    await expect(page).not.toHaveURL(/\/o\/[^/]+\/settings$/u);
+    await page.unroute("**/recipe-policy");
+    await page.goto(`${node.orgPath}/settings`);
+    await expect(field).toHaveValue(`${name} two`);
+    expect(await read()).toMatchObject({
+      name: `${name} two`,
+      recipePolicy: { recipesOnly: true },
+    });
+  } finally {
+    if ((await read()).recipePolicy.recipesOnly) await only.click();
+    await field.fill(name);
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.locator("[data-unsaved-pill]")).toHaveCount(0);
+  }
+  expect(await read()).toMatchObject({ name, recipePolicy: { recipesOnly: false } });
 });
 
 test("leaves no page of Settings beneath a deep link it was opened from", async ({ page }) => {

@@ -12,7 +12,8 @@ const expectProblem = async (field: Locator, problem: string) => {
   await expect(field).toHaveAttribute("aria-invalid", "true");
   const note = await field.getAttribute("aria-describedby");
   expect(note).not.toBeNull();
-  await expect(field.page().locator(`[id="${note}"]`)).toHaveText(problem);
+  // A settings row describes its field first and keeps the problem last.
+  await expect(field.page().locator(`[id="${note?.split(" ").at(-1)}"]`)).toHaveText(problem);
 };
 
 const noSideScroll = (page: Page) =>
@@ -32,14 +33,16 @@ test("validates backup policy edits and keeps a longest-named policy inside a ph
   });
   try {
     await page.goto(`${node.orgPath}/settings`);
-    const row = page.getByRole("button", { name: new RegExp(`^${longest}`, "u") });
+    const row = page.getByRole("listitem").filter({ hasText: longest });
     await row.scrollIntoViewIfNeeded();
     expect(await row.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
     await noSideScroll(page);
 
-    await page.getByRole("button", { name: /^nightly\b/u }).click();
-    const daily = page.getByRole("textbox", { name: "Daily backup count" });
-    const form = page.locator("form").filter({ has: daily });
+    const actions = page.getByRole("button", { name: "Actions for nightly" });
+    await actions.click();
+    await page.getByRole("menuitem", { name: "Edit" }).click();
+    const form = page.getByRole("dialog", { name: "Edit nightly" });
+    const daily = form.getByRole("textbox", { name: "Daily backup count" });
     const save = form.getByRole("button", { name: "Save", exact: true });
 
     await daily.fill("0");
@@ -58,7 +61,8 @@ test("validates backup policy edits and keeps a longest-named policy inside a ph
     await expect(name).toHaveAttribute("maxlength", "64");
     await noSideScroll(page);
     await form.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(page.getByRole("button", { name: /^nightly\b/u })).toBeFocused();
+    await expect(form).toHaveCount(0);
+    await expect(actions).toBeFocused();
   } finally {
     await node.call("DELETE", `/v1/backup-policies/${id}`);
   }
@@ -69,28 +73,29 @@ test("checks the panel hostname, DNS resolvers, and new person username before s
 }) => {
   await page.goto("/node");
   const hostname = page.getByRole("textbox", { name: "Panel hostname" });
-  const gateway = page.locator("form").filter({ has: hostname });
+  const save = page.getByRole("button", { name: "Save", exact: true });
   await hostname.fill("not a host");
   await expectProblem(hostname, "Use a full hostname, such as panel.example.org.");
-  await expect(gateway.getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect(save).toBeDisabled();
   // Zones are looked for only once the hostname could be one.
-  await expect(gateway.getByText("Cloudflare integration")).toHaveCount(0);
+  await expect(page.getByRole("main").getByText("Cloudflare integration")).toHaveCount(0);
   await hostname.fill("panel.example.org");
   await expect(hostname).not.toHaveAttribute("aria-invalid");
-  await expect(gateway.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(save).toBeEnabled();
   await hostname.fill("");
+  await expect(save).toHaveCount(0);
 
   const resolvers = page.getByRole("textbox", { name: "Fallback DNS resolvers" });
-  const dns = page.locator("form").filter({ has: resolvers });
   await resolvers.fill("");
   await expectProblem(resolvers, "List one to four resolver addresses.");
   await resolvers.fill("1.1.1.1, dns.example");
   await expectProblem(resolvers, "dns.example is not an IP address.");
-  await expect(dns.getByRole("button", { name: "Save" })).toBeDisabled();
+  await expect(save).toBeDisabled();
   await resolvers.fill("1.1.1.1, 2606:4700:4700::1111");
   await expect(resolvers).not.toHaveAttribute("aria-invalid");
-  await expect(dns.getByRole("button", { name: "Save" })).toBeEnabled();
+  await expect(save).toBeEnabled();
   await noSideScroll(page);
+  await page.getByRole("button", { name: "Discard" }).click();
 
   await page.goto("/node/people");
   await page.getByRole("button", { name: "Add person" }).click();
