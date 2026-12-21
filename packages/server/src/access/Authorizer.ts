@@ -116,7 +116,16 @@ interface Shape {
     targets: ActionTargets[A],
     options?: RunOptions,
   ) => Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, RunFailure>;
-  /** Commits database state for an external change already authorized via `authorize` or `watch`. */
+  /**
+   * As `authorize`, decided in a read snapshot and committing nothing: for a side effect that must
+   * not wait on the disk, as a command stopping a server whose disk is full.
+   */
+  readonly vouch: <A extends Access.Action>(
+    principal: PrincipalLoader.Principal,
+    action: A,
+    targets: ActionTargets[A],
+  ) => Effect.Effect<Authorized<A, ActionTargets[A], PrincipalLoader.Caller>, ReadFailure<Refusal>>;
+  /** Commits database state for an external change already authorized via `authorize`, `vouch` or `watch`. */
   readonly record: <A extends Access.Action, R, E>(
     proof: Authorized<A, ActionTargets[A], PrincipalLoader.Caller>,
     body: Body<A, R, E>,
@@ -266,11 +275,20 @@ const make = Effect.gen(function* () {
     principal: PrincipalLoader.Principal,
     body: (loaded: PrincipalLoader.Loaded, now: number) => Effect.Effect<A, E, SqlClient.SqlClient>,
   ) =>
-    Effect.flatMap(Clock.currentTimeMillis, (now) =>
-      readDb.snapshotRead(
-        events.bootEpoch,
+    // The clock is read in the snapshot: a credential expiring while it waits for one is expired.
+    readDb.snapshotRead(
+      events.bootEpoch,
+      Effect.flatMap(Clock.currentTimeMillis, (now) =>
         Effect.flatMap(PrincipalLoader.loadSubject(principal, now), (loaded) => body(loaded, now)),
       ),
+    );
+
+  const vouch: Shape["vouch"] = (principal, action, targets) =>
+    Effect.map(
+      readAs(principal, (loaded, now) =>
+        Effect.as(decided(loaded, now, [{ action, targets }]), mint(loaded.actor, action, targets)),
+      ),
+      ({ value }) => value,
     );
 
   const watch: Shape["watch"] = (principal, body) =>
@@ -325,6 +343,7 @@ const make = Effect.gen(function* () {
     run,
     runNeeding,
     authorize,
+    vouch,
     record,
     runSystem,
     admits,

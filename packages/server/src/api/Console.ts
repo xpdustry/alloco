@@ -48,9 +48,9 @@ export const layer = HttpApiBuilder.group(
     return handlers
       .handle("sendConsoleCommand", ({ params, payload }) =>
         call((principal) =>
-          // Write to stdin only after authorization commits because stdin cannot be rolled back.
+          // Decided without a commit: someone may be stopping a server because the disk is full.
           Effect.flatMap(
-            authorizer.authorize(principal, "console.write", { unit: params.unitId }),
+            authorizer.vouch(principal, "console.write", { unit: params.unitId }),
             (proof) =>
               Effect.map(
                 broker.write(params.unitId, payload.command, sends.file(proof, payload.command)),
