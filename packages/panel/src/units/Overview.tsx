@@ -720,15 +720,20 @@ function Usage({
   const fresh = useRecent(latest === undefined ? null : latest.sample.sampledAt);
   const current = fresh ? latest : undefined;
   const end = current === undefined ? now : Date.parse(current.sample.sampledAt);
-  const readings = data === undefined ? [] : readingsOf(data);
-  const points = pointsOf(readings, range, end, LAG_MS + 10_000);
   const { seconds, words, points: count } = RANGES[range];
+  const marginMs = LAG_MS + 10_000;
+  const plotEnd = range === "1m" ? end : alignedEnd(range, end);
+  const readings =
+    data === undefined
+      ? []
+      : readingsOf(data, plotEnd - seconds * 1000 - (range === "1m" ? marginMs : 0));
+  const points = pointsOf(readings, range, end, marginMs);
   const plot: Plot = {
     seconds,
     stepMs: range === "1m" ? (newest?.intervalMs ?? 2000) : (seconds * 1000) / count,
     words,
     plotted: Object.values(points).some(hasPoints),
-    end: range === "1m" ? end : alignedEnd(range, end),
+    end: plotEnd,
     live: range === "1m" && current !== undefined,
     stamp: stampOf(range),
   };

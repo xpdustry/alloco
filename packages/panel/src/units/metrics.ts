@@ -54,26 +54,56 @@ interface Reading {
 const MINUTE_MS = 60_000;
 const NANOS_PER_MINUTE = 60_000_000_000;
 
-const sampleReadings = (samples: ReadonlyArray<Sample>): ReadonlyArray<Reading> => {
-  const rx = rates(samples, (each) => each.rxBytesTotal);
-  const tx = rates(samples, (each) => each.txBytesTotal);
-  const read = rates(samples, (each) => each.readBytesTotal);
-  const write = rates(samples, (each) => each.writtenBytesTotal);
-  return samples.map((sample, index) => {
-    const end = Date.parse(sample.sampledAt);
-    return {
+const sampleTimeCache = new WeakMap<Sample, number>();
+
+const sampleTimeOf = (sample: Sample): number => {
+  let time = sampleTimeCache.get(sample);
+  if (time === undefined) {
+    time = Date.parse(sample.sampledAt);
+    sampleTimeCache.set(sample, time);
+  }
+  return time;
+};
+
+const sampleReadings = (
+  samples: ReadonlyArray<Sample>,
+  from = Number.NEGATIVE_INFINITY,
+): ReadonlyArray<Reading> => {
+  let startIndex = 0;
+  if (Number.isFinite(from)) {
+    // Live 1m charts only need the last ~35 samples; scanning from the tail avoids touching all 1,800.
+    startIndex = samples.length;
+    while (startIndex > 0) {
+      const candidate = samples[startIndex - 1];
+      if (candidate === undefined || sampleTimeOf(candidate) < from) break;
+      startIndex -= 1;
+    }
+  }
+  const result: Array<Reading> = [];
+  for (let index = startIndex; index < samples.length; index += 1) {
+    const sample = samples[index];
+    if (sample === undefined) continue;
+    const end = sampleTimeOf(sample);
+    const previous = index > 0 ? samples[index - 1] : undefined;
+    const seconds = previous === undefined ? 0 : (end - sampleTimeOf(previous)) / 1000;
+    const rateOf = (pick: (each: Sample) => number) =>
+      previous === undefined || previous.runId !== sample.runId || seconds <= 0
+        ? null
+        : Math.max(0, (pick(sample) - pick(previous)) / seconds);
+    result.push({
       start: end - sample.intervalMs,
       end,
       values: {
         cpuCores: sample.cpuCores,
         memoryBytes: sample.memoryBytes,
-        rx: rx[index] ?? null,
-        tx: tx[index] ?? null,
-        read: read[index] ?? null,
-        write: write[index] ?? null,
+        rx: rateOf((each) => each.rxBytesTotal),
+        tx: rateOf((each) => each.txBytesTotal),
+        read: rateOf((each) => each.readBytesTotal),
+        write: rateOf((each) => each.writtenBytesTotal),
       },
-    };
-  });
+    });
+  }
+  return result;
 };
 
 const rollupReading = (rollup: Rollup): Reading => {
@@ -92,18 +122,41 @@ const rollupReading = (rollup: Rollup): Reading => {
   };
 };
 
+const rollupReadingsCache = new WeakMap<ReadonlyArray<Rollup>, ReadonlyArray<Reading>>();
+
+const cachedRollups = (rollups: ReadonlyArray<Rollup>): ReadonlyArray<Reading> => {
+  let parsed = rollupReadingsCache.get(rollups);
+  if (parsed === undefined) {
+    parsed = rollups.map(rollupReading);
+    rollupReadingsCache.set(rollups, parsed);
+  }
+  return parsed;
+};
+
 /** Uses 2 s samples where available and clips the overlapping 1 min rollup at the oldest sample boundary to avoid double-counting. */
-export const readingsOf = (metrics: {
-  readonly samples: ReadonlyArray<Sample>;
-  readonly rollups: ReadonlyArray<Rollup>;
-}): ReadonlyArray<Reading> => {
-  const live = sampleReadings(metrics.samples);
-  const since = live[0]?.start ?? Number.POSITIVE_INFINITY;
-  const before = metrics.rollups
-    .map(rollupReading)
-    .filter((reading) => reading.start < since)
-    .map((reading) => (reading.end > since ? { ...reading, end: since } : reading));
-  return [...before, ...live];
+export const readingsOf = (
+  metrics: {
+    readonly samples: ReadonlyArray<Sample>;
+    readonly rollups: ReadonlyArray<Rollup>;
+  },
+  /** Optional lower bound (epoch ms): drops readings ending before `from` to avoid scanning 7 d of rollups on short ranges. */
+  from = Number.NEGATIVE_INFINITY,
+): ReadonlyArray<Reading> => {
+  const live = sampleReadings(metrics.samples, from);
+  const firstSample = metrics.samples[0];
+  const since =
+    firstSample === undefined
+      ? Number.POSITIVE_INFINITY
+      : sampleTimeOf(firstSample) - firstSample.intervalMs;
+  if (metrics.rollups.length === 0 || since <= from) return live;
+  const parsedRollups = cachedRollups(metrics.rollups);
+  const before: Array<Reading> = [];
+  for (const reading of parsedRollups) {
+    if (reading.end <= from) continue;
+    if (reading.start >= since) continue;
+    before.push(reading.end > since ? { ...reading, end: since } : reading);
+  }
+  return before.length === 0 ? live : [...before, ...live];
 };
 
 interface Tally {
@@ -151,6 +204,7 @@ export const windowOf = (
   const from = end - seconds * 1000;
   const buckets = tallies(points);
   for (const reading of readings) {
+    if (reading.end <= from || reading.start >= end) continue;
     const first = Math.max(0, Math.floor((reading.start - from) / step));
     const last = Math.min(points - 1, Math.ceil((reading.end - from) / step) - 1);
     for (let index = first; index <= last; index += 1) {

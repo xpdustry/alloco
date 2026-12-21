@@ -175,6 +175,15 @@ export const grouped = (faults: ReadonlyArray<Fault>) =>
 export const unseen = (faults: ReadonlyArray<Fault>) =>
   faults.filter((fault) => fault.alert === null || fault.alert.acknowledgedAt === null).length;
 
+const isUrgent = (fault: Fault) => fault.group === "halted" && fault.alert?.acknowledgedAt === null;
+
 /** Whether the bell should pulse: a halted server nobody has acknowledged yet. */
-export const urgent = (faults: ReadonlyArray<Fault>) =>
-  faults.some((fault) => fault.group === "halted" && fault.alert?.acknowledgedAt === null);
+export const urgent = (faults: ReadonlyArray<Fault>) => faults.some(isUrgent);
+
+/** Changes whenever a new unacknowledged halted server appears, so a finite ping replays for it. */
+export const urgentKey = (faults: ReadonlyArray<Fault>) =>
+  faults
+    .filter(isUrgent)
+    .map((fault) => fault.key)
+    .toSorted()
+    .join(",");

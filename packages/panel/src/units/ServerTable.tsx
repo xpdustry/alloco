@@ -38,6 +38,23 @@ function ConsoleCell({ shortcut }: { readonly shortcut: ConsoleShortcut | undefi
   );
 }
 
+function ServerMetricsCells({ unit }: { readonly unit: Unit }) {
+  const live = liveOf(unit, useSampleHistory(unit.id));
+  return (
+    <>
+      <td data-cell="cpu">
+        <Meter metric="cpu" unit={unit} live={live} compact />
+      </td>
+      <td data-cell="memory">
+        <Meter metric="memory" unit={unit} live={live} compact />
+      </td>
+      <td data-cell="network">
+        <NetworkRate name={unit.name} rate={live.rate} inTable />
+      </td>
+    </>
+  );
+}
+
 function ServerRow({
   org,
   unit,
@@ -51,7 +68,6 @@ function ServerRow({
 }) {
   const view = cardOf(unit);
   const off = view.tone === "idle";
-  const live = liveOf(unit, useSampleHistory(unit.id));
   const restart = unit.config?.pendingRestart === true;
   return (
     <tr
@@ -97,17 +113,7 @@ function ServerRow({
         <ServerAddress org={org} unit={unit} />
       </td>
       {view.note === null ? (
-        <>
-          <td data-cell="cpu">
-            <Meter metric="cpu" unit={unit} live={live} compact />
-          </td>
-          <td data-cell="memory">
-            <Meter metric="memory" unit={unit} live={live} compact />
-          </td>
-          <td data-cell="network">
-            <NetworkRate name={unit.name} rate={live.rate} inTable />
-          </td>
-        </>
+        <ServerMetricsCells unit={unit} />
       ) : (
         <td colSpan={3} data-cell="note">
           <ServerNote note={view.note} />

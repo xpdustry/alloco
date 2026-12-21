@@ -78,50 +78,130 @@ export const appendSample = (
   return [...history.slice(1 - HISTORY), sample];
 };
 
-/** Replaced immutably on each sample so multi-server aggregations read a consistent snapshot. */
+/** Replaced immutably on each flush so multi-server aggregations read a consistent snapshot. */
 let latest: ReadonlyMap<string, Sample> = new Map();
 let histories: ReadonlyMap<string, ReadonlyArray<Sample>> = new Map();
 const latestListeners = new Set<() => void>();
+const unitListeners = new Map<string, Set<() => void>>();
 
 const expiries = new Map<string, ReturnType<typeof setTimeout>>();
+
+const notifyUnits = (units: Iterable<string>) => {
+  const notified = new Set<() => void>();
+  for (const unit of units) {
+    const listeners = unitListeners.get(unit);
+    if (listeners === undefined) continue;
+    for (const notify of listeners) {
+      if (notified.has(notify)) continue;
+      notified.add(notify);
+      notify();
+    }
+  }
+  for (const notify of latestListeners) {
+    if (!notified.has(notify)) notify();
+  }
+};
 
 // Expire the live views together, using arrival time so clock skew cannot hide fresh readings.
 // The unit's historical metrics remain in the query cache.
 const expireSample = (unit: string) => {
   expiries.delete(unit);
+  if (!latest.has(unit) && !histories.has(unit)) return;
   const remaining = new Map(latest);
   const runs = new Map(histories);
   remaining.delete(unit);
   runs.delete(unit);
   latest = remaining;
   histories = runs;
-  for (const notify of latestListeners) notify();
+  notifyUnits([unit]);
 };
 
-const pushSample = (client: QueryClient, unit: string, sample: Sample) => {
-  const previous = histories.get(unit) ?? NO_HISTORY;
-  const next = appendSample(previous, sample);
-  if (next === previous) return;
-  clearTimeout(expiries.get(unit));
-  expiries.set(
-    unit,
-    setTimeout(() => expireSample(unit), STALE_MS),
-  );
-  latest = new Map(latest).set(unit, sample);
-  histories = new Map(histories).set(unit, next);
-  for (const notify of latestListeners) notify();
-  client.setQueryData(keys.metrics(unit), (old: Schemas["UnitMetricsSnapshot"] | undefined) =>
-    old === undefined
-      ? old
-      : {
-          ...old,
-          metrics: {
-            ...old.metrics,
-            samples: [...old.metrics.samples.slice(1 - SAMPLE_WINDOW), sample],
-          },
-        },
-  );
+interface PendingUnit {
+  client: QueryClient;
+  readonly samples: Array<Sample>;
+}
+
+/** Coalesces one server-side 2 s sampling burst across all units into a single store update. */
+const METRICS_BATCH_MS = 250;
+const pending = new Map<string, PendingUnit>();
+let batchTimer: ReturnType<typeof setTimeout> | undefined;
+
+const mergeMetricsSamples = (
+  existing: ReadonlyArray<Sample>,
+  incoming: ReadonlyArray<Sample>,
+): ReadonlyArray<Sample> => {
+  const last = existing.at(-1);
+  const cutoff = last === undefined ? Number.NEGATIVE_INFINITY : Date.parse(last.sampledAt);
+  const fresh = incoming.filter((sample) => Date.parse(sample.sampledAt) > cutoff);
+  return fresh.length === 0 ? existing : [...existing, ...fresh].slice(-SAMPLE_WINDOW);
 };
+
+const commitSamples = (entries: ReadonlyArray<readonly [string, PendingUnit]>) => {
+  let nextLatest: Map<string, Sample> | undefined;
+  let nextHistories: Map<string, ReadonlyArray<Sample>> | undefined;
+  const changed: Array<string> = [];
+
+  for (const [unit, { client, samples }] of entries) {
+    const previous = histories.get(unit) ?? NO_HISTORY;
+    let next = previous;
+    const accepted: Array<Sample> = [];
+    for (const sample of samples) {
+      const updated = appendSample(next, sample);
+      if (updated === next) continue;
+      next = updated;
+      accepted.push(sample);
+    }
+    if (accepted.length === 0) continue;
+    const newest = accepted.at(-1);
+    if (newest === undefined) continue;
+    clearTimeout(expiries.get(unit));
+    expiries.set(
+      unit,
+      setTimeout(() => expireSample(unit), STALE_MS),
+    );
+    nextLatest ??= new Map(latest);
+    nextHistories ??= new Map(histories);
+    nextLatest.set(unit, newest);
+    nextHistories.set(unit, next);
+    changed.push(unit);
+    client.setQueryData(keys.metrics(unit), (old: Schemas["UnitMetricsSnapshot"] | undefined) => {
+      if (old === undefined) return old;
+      const merged = mergeMetricsSamples(old.metrics.samples, accepted);
+      return merged === old.metrics.samples
+        ? old
+        : { ...old, metrics: { ...old.metrics, samples: merged } };
+    });
+  }
+
+  if (nextLatest === undefined || nextHistories === undefined) return;
+  latest = nextLatest;
+  histories = nextHistories;
+  notifyUnits(changed);
+};
+
+const flushPending = () => {
+  batchTimer = undefined;
+  if (pending.size === 0) return;
+  const entries = [...pending.entries()];
+  pending.clear();
+  commitSamples(entries);
+};
+
+const enqueueSample = (client: QueryClient, unit: string, sample: Sample) => {
+  let entry = pending.get(unit);
+  if (entry === undefined) {
+    entry = { client, samples: [sample] };
+    pending.set(unit, entry);
+  } else {
+    entry.client = client;
+    entry.samples.push(sample);
+    if (entry.samples.length > HISTORY) entry.samples.splice(0, entry.samples.length - HISTORY);
+  }
+  if (batchTimer === undefined) batchTimer = setTimeout(flushPending, METRICS_BATCH_MS);
+};
+
+const pushSample = (client: QueryClient, unit: string, sample: Sample) =>
+  commitSamples([[unit, { client, samples: [sample] }]]);
 
 /** A list loading its next page: refreshing it now would cancel that page and lose the click. */
 const paging = (query: Query) =>
@@ -432,13 +512,40 @@ export const useAwaitedStream = (scope: string, state: "connecting" | "down") =>
   }, [scope, state]);
 };
 
+const subscribeUnits = (key: string) => (listener: () => void) => {
+  if (key === "") return () => {};
+  const ids = key.split("\0");
+  for (const id of ids) {
+    let set = unitListeners.get(id);
+    if (set === undefined) {
+      set = new Set();
+      unitListeners.set(id, set);
+    }
+    set.add(listener);
+  }
+  return () => {
+    for (const id of ids) {
+      const set = unitListeners.get(id);
+      if (set === undefined) continue;
+      set.delete(listener);
+      if (set.size === 0) unitListeners.delete(id);
+    }
+  };
+};
+
 export const useLatestSamples = () => useSyncExternalStore(subscribeLatest, () => latest);
 
 /** The latest samples of each unit's current run, oldest first. */
 export const useSampleHistory = (unit: string) =>
-  useSyncExternalStore(subscribeLatest, () => histories.get(unit) ?? NO_HISTORY);
+  useSyncExternalStore(subscribeUnits(unit), () => histories.get(unit) ?? NO_HISTORY);
 
-export const useSampleHistories = () => useSyncExternalStore(subscribeLatest, () => histories);
+/** Subscribes only to the named units and returns the shared histories map. */
+export const useUnitsSampleHistories = (units: ReadonlyArray<string>) => {
+  const key = units.join("\0");
+  return useSyncExternalStore(subscribeUnits(key), () => histories);
+};
+
+export const getSampleHistories = () => histories;
 
 const RETRY_MS = [1000, 2000, 5000, 10_000, 30_000];
 
@@ -493,7 +600,9 @@ export const connect = (
   const onMessage = (message: MessageEvent<string>) => {
     if (message.lastEventId !== "") cursor = message.lastEventId;
     const parsed = parseJson(message.data);
-    if (isEvent(parsed)) applyEvent(client, parsed.type, parsed);
+    if (!isEvent(parsed)) return;
+    if (parsed.type === "unit.metrics") enqueueSample(client, parsed.resourceId, parsed.data);
+    else applyEvent(client, parsed.type, parsed);
   };
 
   let dropped = false;

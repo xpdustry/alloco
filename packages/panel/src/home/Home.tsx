@@ -5,7 +5,6 @@ import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from
 import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
-import { useSampleHistories } from "../api/events.ts";
 import { answered } from "../api/remote.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { useShell } from "../navigation/shell.ts";
@@ -426,8 +425,7 @@ export function Home({ org }: { readonly org: string }) {
   const { projects, projectsRead, rows, createProject, allowed, revealed } = useFleet(org);
   const openDialog = useShellDialog();
   const addProject = () => openDialog({ kind: "new-project", org });
-  const samples = useSampleHistories();
-  const all = rows.map((row) => summarise(row.project, row.read, samples));
+  const all = rows.map((row) => summarise(row.project, row.read));
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
   const [query, setQuery] = useState("");
   const [state, setState] = useState<StateFilter | null>(null);

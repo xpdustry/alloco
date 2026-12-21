@@ -152,6 +152,9 @@
   --animate-grace-in: grace-in 0s 120ms forwards;
   --animate-grace-spin: grace-in 0s 120ms forwards, spin 1s linear infinite;
 
+  /* Short attention burst for urgent alerts so the bell does not animate at 60 fps indefinitely. */
+  --animate-alert-ping: ping 1s cubic-bezier(0, 0, 0.2, 1) 3 forwards;
+
   /* What just arrived glows, then fades. Without motion it only glows, until the mark goes. */
   --animate-landed: landed 4s ease-in;
 

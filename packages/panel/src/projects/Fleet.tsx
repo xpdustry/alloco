@@ -2,7 +2,7 @@ import { TriangleAlert } from "lucide-react";
 import { useState, type ComponentProps } from "react";
 
 import type { Schemas } from "../api/client.ts";
-import { useSampleHistories } from "../api/events.ts";
+import { getSampleHistories, useUnitsSampleHistories } from "../api/events.ts";
 import { ATTENTION, type StateFilter } from "../home/fleetFilter.ts";
 import { StateMenu } from "../home/StateMenu.tsx";
 import { navigate, paths } from "../navigation/router.ts";
@@ -81,7 +81,6 @@ export function Fleet({
   const [fallback, alternate] = serverViews(units.length);
   const [layout, select] = useViewPreference(`alloco_server_view_${project}`, fallback, alternate);
   const viewPicker = useDisplayed();
-  const histories = useSampleHistories();
   const addresses = useShownAddresses(units);
   // Keep the chosen order stable while readings update.
   const [order, setOrder] = useState<Order | null>(null);
@@ -92,7 +91,9 @@ export function Fleet({
         ? null
         : {
             key: next,
-            rank: new Map(sortedBy(units, histories, next).map((unit, index) => [unit.id, index])),
+            rank: new Map(
+              sortedBy(units, getSampleHistories(), next).map((unit, index) => [unit.id, index]),
+            ),
           },
     );
   };
@@ -114,7 +115,7 @@ export function Fleet({
 
   return (
     <section className="@container flex min-w-0 flex-col gap-6 desk:gap-7" aria-label="Servers">
-      <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={rankBy} />
+      <ProjectPulseStrip units={units} sort={sort} onSort={rankBy} />
       <div className="@container/group flex min-w-0 flex-col gap-3">
         <GroupHead
           icon="server"
@@ -176,6 +177,19 @@ export function Fleet({
       </div>
     </section>
   );
+}
+
+function ProjectPulseStrip({
+  units,
+  sort,
+  onSort,
+}: {
+  readonly units: ReadonlyArray<Schemas["Unit"]>;
+  readonly sort: SortKey | null;
+  readonly onSort: (next: SortKey | null) => void;
+}) {
+  const histories = useUnitsSampleHistories(units.map((unit) => unit.id));
+  return <PulseStrip pulse={pulseOf(units, histories)} sort={sort} onSort={onSort} />;
 }
 
 function Servers({

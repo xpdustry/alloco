@@ -53,7 +53,7 @@ function Tile({
   return (
     <ProjectTile
       org={ORG}
-      summary={summarise(shown, { state: "loaded", data: UNITS }, new Map())}
+      summary={summarise(shown, { state: "loaded", data: UNITS })}
       needle=""
       only={undefined}
       look={lookOf(shown)}

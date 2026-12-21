@@ -81,6 +81,11 @@ export class Clock {
     this.movedAt = time;
   }
 
+  /** Whether the y axis is currently easing toward a new ceiling. */
+  rescaling(time: number) {
+    return time - this.scaleAt < RESCALE_MS;
+  }
+
   private ceilingAt(to: number, time: number) {
     const progress = (time - this.scaleAt) / RESCALE_MS;
     return progress >= 1 ? to : this.scaleFrom + (to - this.scaleFrom) * ease(progress);

@@ -105,29 +105,107 @@ const useReducedMotion = () =>
     () => false,
   );
 
-/** The line moves a few pixels a second: about 30 frames a second is as smooth and costs less. */
-const FRAME_MS = 30;
+/**
+ * Steady drift moves ~4.5 px/s on a 1m card (~1 px every 220 ms), so 4 fps keeps motion aligned
+ * with pixel steps without burning a core on 33–60 fps SVG updates. Brief y-axis rescales (300 ms)
+ * step up to ~33 fps.
+ */
+const DRIFT_MS = 250;
+const RESCALE_FRAME_MS = 30;
 
-const ticks = new Set<(time: number) => void>();
+interface FrameEntry {
+  readonly tick: (time: number) => boolean;
+  readonly shown: () => void;
+}
+
+const entries = new Set<FrameEntry>();
+let timer: ReturnType<typeof setTimeout> | undefined;
 let frame = 0;
 let lastFrame = 0;
+let visibilityBound = false;
 
-const loop = (time: number) => {
-  frame = requestAnimationFrame(loop);
-  if (time - lastFrame < FRAME_MS) return;
-  lastFrame = time;
-  for (const tick of ticks) tick(time);
-};
+const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
-/** One frame loop for every mounted chart, running only while one of them is moving. */
-const onFrame = (tick: (time: number) => void) => {
-  ticks.add(tick);
-  if (frame === 0) frame = requestAnimationFrame(loop);
-  return () => {
-    ticks.delete(tick);
-    if (ticks.size > 0) return;
+const stopLoop = () => {
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    timer = undefined;
+  }
+  if (frame !== 0) {
     cancelAnimationFrame(frame);
     frame = 0;
+  }
+};
+
+const scheduleNext = (fast: boolean) => {
+  if (entries.size === 0 || isHidden()) return;
+  if (fast) {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    if (frame === 0) frame = requestAnimationFrame(onRaf);
+    return;
+  }
+  if (timer === undefined && frame === 0) timer = setTimeout(onTimeout, DRIFT_MS);
+};
+
+/** Promotes the shared loop from drift cadence to rAF immediately when a chart begins rescaling. */
+const wakeFast = () => scheduleNext(true);
+
+const stepAll = (time: number) => {
+  let fast = false;
+  for (const entry of entries) {
+    if (entry.tick(time)) fast = true;
+  }
+  scheduleNext(fast);
+};
+
+const onRaf = (time: number) => {
+  frame = 0;
+  if (entries.size === 0 || isHidden()) return;
+  if (time - lastFrame < RESCALE_FRAME_MS) {
+    frame = requestAnimationFrame(onRaf);
+    return;
+  }
+  lastFrame = time;
+  stepAll(time);
+};
+
+const onTimeout = () => {
+  timer = undefined;
+  if (entries.size === 0 || isHidden()) return;
+  const time = performance.now();
+  lastFrame = time;
+  stepAll(time);
+};
+
+const onVisibility = () => {
+  if (isHidden()) {
+    stopLoop();
+    return;
+  }
+  for (const entry of entries) entry.shown();
+  stepAll(performance.now());
+};
+
+/** One shared loop for every mounted chart, running only while visible and on screen. */
+const onFrame = (entry: FrameEntry) => {
+  const first = entries.size === 0;
+  entries.add(entry);
+  if (first && !visibilityBound && typeof document !== "undefined") {
+    visibilityBound = true;
+    document.addEventListener("visibilitychange", onVisibility);
+  }
+  scheduleNext(false);
+  return () => {
+    entries.delete(entry);
+    if (entries.size > 0) return;
+    stopLoop();
+    if (visibilityBound && typeof document !== "undefined") {
+      visibilityBound = false;
+      document.removeEventListener("visibilitychange", onVisibility);
+    }
   };
 };
 
@@ -293,7 +371,7 @@ function Tip({ hover, stamp }: { readonly hover: Hover; readonly stamp: (at: num
 const useFrames = (
   target: RefObject<HTMLElement | null>,
   on: boolean,
-  tick: (time: number) => void,
+  tick: (time: number) => boolean,
   shown: () => void,
 ) => {
   const latest = useRef({ tick, shown });
@@ -305,13 +383,16 @@ const useFrames = (
   useEffect(() => {
     const element = target.current;
     if (element === null || !on) return;
-    const run = (time: number) => latest.current.tick(time);
-    let stop: (() => void) | null = onFrame(run);
-    const seen = new IntersectionObserver(([entry]) => {
-      const visible = entry?.isIntersecting ?? true;
+    const entry: FrameEntry = {
+      tick: (time) => latest.current.tick(time),
+      shown: () => latest.current.shown(),
+    };
+    let stop: (() => void) | null = onFrame(entry);
+    const seen = new IntersectionObserver(([entryRecord]) => {
+      const visible = entryRecord?.isIntersecting ?? true;
       if (visible && stop === null) {
         latest.current.shown();
-        stop = onFrame(run);
+        stop = onFrame(entry);
       } else if (!visible && stop !== null) {
         stop();
         stop = null;
@@ -569,11 +650,18 @@ export function Sparkline({
     hoverOf(element, props.current, clock.edge(props.current), aim),
   );
 
+  const lastTransform = useRef("");
+
   const place = (time: number) => {
     const element = layer.current;
-    if (element === null) return;
+    if (element === null) return false;
     clock.advance(props.current, time);
-    element.style.transform = clock.transform(props.current, time);
+    const next = clock.transform(props.current, time);
+    if (next !== lastTransform.current) {
+      lastTransform.current = next;
+      element.style.transform = next;
+    }
+    return clock.rescaling(time);
   };
 
   // The transform is only ever written here and by the frame loop, never by a render, so a redraw
@@ -584,7 +672,7 @@ export function Sparkline({
     clock.sample(moving, end);
     if (max !== props.current.max && moving) clock.rescale(props.current.max, time);
     props.current = geometry;
-    place(time);
+    if (place(time) && moving) wakeFast();
     // A moving chart's readout follows the frame loop: its clock differs on every commit, so
     // refreshing it here would commit again without end.
     if (!moving) refresh();
@@ -594,8 +682,9 @@ export function Sparkline({
     root,
     moving,
     (time) => {
-      place(time);
+      const fast = place(time);
       refresh();
+      return fast;
     },
     () => clock.jump(),
   );
