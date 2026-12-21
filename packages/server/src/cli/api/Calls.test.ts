@@ -1,4 +1,5 @@
 import { Errors } from "@alloco/contract";
+import { TokenExtension } from "@alloco/contract/pure";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
@@ -67,6 +68,7 @@ describe("cli/api/Calls", () => {
         "  missing: “Manage node settings, alerts, updates and backups” (node.settings) on the node",
         "  missing: membership in the node",
         "  missing: a person signed in, not a token",
+        "  hint: Ask the token's owner to sign in and do this. Tokens cannot perform this action.",
       ]);
       const busy = yield* refused(Errors.Busy.make({ locks: ["unit:unt_x", "vol:vol_y"] }));
       assert.strictEqual(busy.code, EXIT.conflict);
@@ -86,6 +88,40 @@ describe("cli/api/Calls", () => {
       assert.include(json.out[0] ?? "", '"hint": "read the redacted status instead"');
       const other = yield* refused(Errors.Busy.make({ locks: [] }), false, hints);
       assert.notInclude(other.err.join("\n"), "hint");
+    }),
+  );
+
+  it.effect("says who can lift a refusal that carries no link, before the command's own hint", () =>
+    Effect.gen(function* () {
+      const own = "read the redacted status instead";
+      const problem = Errors.Forbidden.make({
+        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
+      });
+      const byToken =
+        "No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask someone who holds “Invite, change and remove members” there to give them to the owner first.";
+      const human = yield* refused(problem, false, { 403: own });
+      assert.deepStrictEqual(human.err.slice(2), [`  hint: ${byToken}`, `  hint: ${own}`]);
+      const json = yield* parsed((yield* refused(problem, true, { 403: own })).out[0]);
+      assert.nestedPropertyVal(json, "error.hint", `${byToken}\n${own}`);
+      const person = yield* refused(problem).pipe(
+        Effect.provideService(Settings.Resolved, { caller: "person" }),
+      );
+      assert.deepStrictEqual(person.err.slice(2), [
+        "  hint: Ask someone who holds “Invite, change and remove members” there to give them to you.",
+      ]);
+      const wide = yield* refused(
+        Errors.Forbidden.make({
+          missing: Array.from({ length: TokenExtension.MAX_ADDITIONS + 1 }, (_, index) => ({
+            kind: "permission" as const,
+            permission: "power.control" as const,
+            scope: `unit:unt_${String(index).padStart(26, "0")}` as const,
+          })),
+        }),
+      );
+      assert.match(
+        wide.err.at(-1) ?? "",
+        /^ {2}hint: That is more than one approval link carries/u,
+      );
     }),
   );
 

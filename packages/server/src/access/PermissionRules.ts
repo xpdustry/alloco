@@ -290,7 +290,11 @@ export interface Facts {
   readonly altPlace?: Place | undefined;
   readonly origin?: Place | undefined;
   readonly mounters?: ReadonlyArray<Place> | undefined;
-  /** Grants the action hands out: checked against the actor's ceiling, on places the actor must see. */
+  /**
+   * Grants the action hands out: checked against the actor's ceiling, on places the actor must see.
+   * For an edit of a role or a token, only what it adds; none at all when it adds nothing, since a
+   * grant of no permission still brings its floor.
+   */
   readonly handed?: ReadonlyArray<Grant> | undefined;
   /**
    * What the person the action lets in as holds: checked against the actor's ceiling. The call

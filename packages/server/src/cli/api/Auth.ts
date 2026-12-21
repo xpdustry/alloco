@@ -225,15 +225,32 @@ export const auth = Command.make("auth").pipe(
 const target = <T>(name: string, schema: Schema.Codec<T, unknown>) =>
   Args.flag(name, schema, `Target ${name} ID`).pipe(Flag.optional);
 
-/** `links` are each decision's `extendUrl` as a person can open it; the wire keeps it as it came. */
-const showDecision = (links: ReadonlyArray<string | null>) =>
+/** What ends a denial in text; the wire keeps the decision as it came. */
+interface Next {
+  /** Its `extendUrl` as a person can open it. */
+  readonly link: string | null;
+  /** What to do where no link would. */
+  readonly advice: string;
+}
+
+const nextOf = Effect.fn("Auth.nextOf")(function* (decision: Access.CapabilityDecision) {
+  const { extendUrl, missing } = decision;
+  const next: Next =
+    extendUrl === null
+      ? { link: null, advice: yield* Credentials.adviceOn(missing) }
+      : { link: yield* Credentials.absoluteLink(extendUrl), advice: "" };
+  return next;
+});
+
+const showDecision = (nexts: ReadonlyArray<Next>) =>
   Render.answer(Access.CheckResult, (result) =>
     Arr.flatMap(result.decisions, (decision, index) => {
-      const link = links[index] ?? null;
+      const { advice, link } = nexts[index] ?? { advice: "", link: null };
       return [
         `${decision.status}${decision.reason === null ? "" : `: ${decision.reason}`}`,
         ...Arr.map(decision.missing, (right) => `  missing: ${MissingRights.spell(right)}`),
         ...(link === null ? [] : ["  the token's owner can add it at:", link]),
+        ...(advice === "" ? [] : [`  hint: ${advice}`]),
       ];
     }),
   );
@@ -267,13 +284,8 @@ export const check = Command.make(
       const result = yield* Calls.call(
         api.access.check({ payload: { checks: [{ action, targets }] } }),
       );
-      const links = yield* Effect.forEach(
-        result.decisions,
-        ({ extendUrl }) =>
-          extendUrl === null ? Effect.succeed(null) : Credentials.absoluteLink(extendUrl),
-        { concurrency: 1 },
-      );
-      yield* showDecision(links)(result);
+      const nexts = yield* Effect.forEach(result.decisions, nextOf, { concurrency: 1 });
+      yield* showDecision(nexts)(result);
       const status = result.decisions[0]?.status ?? "deny";
       if (status !== "allow") return yield* CliExit.make({ code: DECISION_EXIT[status] });
     }),

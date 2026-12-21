@@ -115,7 +115,7 @@ const backupRestore = Command.make(
     ).pipe(Effect.flatMap(showRestored(backup))),
 ).pipe(
   Command.withDescription(
-    "Stop servers using the volume, take a safety backup and restore the files. Unless you pass --keep-stopped, request a restart without waiting for readiness",
+    "Stop servers using the volume, take a safety backup and restore the files. Unless you pass --keep-stopped, request a restart without waiting for readiness. A backup that includes managed files requires secrets.manage on the project",
   ),
 );
 
@@ -151,7 +151,7 @@ const backupDownload = Command.make(
   ({ backup, out }) => download(backup, out),
 ).pipe(
   Command.withDescription(
-    "Download a finished backup's archive. S3 backups were verified by size and ETag when uploaded, not read back",
+    "Download a finished backup's archive. S3 backups were verified by size and ETag when uploaded, not read back. One that includes managed files requires secrets.manage on the project",
   ),
 );
 
@@ -341,7 +341,7 @@ const policyDelete = Command.make(
 );
 
 const policyCommand = Command.make("policy").pipe(
-  Command.withDescription("Manage an organisation's backup policies"),
+  Command.withDescription("Manage an organisation's backup policies (org.manage to change them)"),
   Command.withSubcommands([policyList, policyCreate, policyUpdate, policyDelete]),
 );
 

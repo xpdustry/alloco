@@ -541,7 +541,7 @@ export const definitions = [
     success: Files.FileListing,
   }),
   tool("alloco_files_read", READS, {
-    description: `Read up to ${MAX_TEXT_CHARS} bytes from a file in a mounted volume. Returns the octal mode and UTF-8 text or base64 (see \`encoding\`). For a managed file, this reads the rendered copy on disk. Literal files require \`settings.read\`, templates \`settings.write\`. Only set \`includeSecrets\` if the task requires the rendered secret. To inspect the source without expanding variables, use alloco_managed_file_get.`,
+    description: `Read up to ${MAX_TEXT_CHARS} bytes from a file in a mounted volume. Returns the octal mode and UTF-8 text or base64 (see \`encoding\`). For a managed file, this reads the rendered copy on disk. Literal files require \`settings.read\`, templates \`secrets.manage\`. Only set \`includeSecrets\` if the task requires the rendered secret. To inspect the source without expanding variables, use alloco_managed_file_get.`,
     parameters: Schema.Struct({
       ...PathParams,
       includeSecrets: Schema.optionalKey(Schema.Boolean).annotate({
@@ -589,7 +589,7 @@ export const definitions = [
     ),
   }),
   tool("alloco_files_edit", CHANGES, {
-    description: `Manage live files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: ${WAITS} Its \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write; manage declarative config files written before every start with alloco_managed_files_edit (archives exclude managed paths, and moving or deleting a managed path in a volume requires \`settings.write\`).`,
+    description: `Manage live files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: ${WAITS} Its \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write; manage declarative config files written before every start with alloco_managed_files_edit (archives exclude managed paths; moving or deleting a managed path in a volume requires \`settings.write\`, and moving one what reading it does too).`,
     parameters: awaitable({ ...UnitParams, edit: FilesEdit }),
     success: started(Schema.NullOr(Backups.OperationAccepted)),
   }),
@@ -605,7 +605,7 @@ export const definitions = [
     success: Runtime.ManagedFile,
   }),
   tool("alloco_managed_files_edit", CHANGES, {
-    description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (restart a running unit with alloco_unit_power). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\`. \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_ORG\`, \`ALLOCO_PROJECT\`, \`ALLOCO_SERVER\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), or nothing for an unset variable the unit's recipe declares with no default, generated value or requirement, \`\\{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Outside volumes, files are mounted read-only and require memory-backed storage when they contain secrets. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs \`settings.write\` on the unit.`,
+    description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (restart a running unit with alloco_unit_power). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\`. \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_ORG\`, \`ALLOCO_PROJECT\`, \`ALLOCO_SERVER\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), or nothing for an unset variable the unit's recipe declares with no default, generated value or requirement, \`\\{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Outside volumes, files are mounted read-only and require memory-backed storage when they contain secrets. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs \`settings.write\` on the unit, and \`secrets.manage\` too where \`content\` names a secret variable.`,
     parameters: Schema.Struct({ ...UnitParams, edit: ManagedFilesEdit }),
     success: changed(Schema.NullOr(ManagedFileSummary)),
   }),
@@ -643,7 +643,7 @@ export const definitions = [
     success: Schema.Struct({ variables: SafeVariables }),
   }),
   tool("alloco_variables_edit", CHANGES, {
-    description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start. Returns the variables, secret values null.`,
+    description: `Set or remove environment variables, all or nothing. ${SCOPE} Each edit names the \`revision\` it read (null to create); if any changed since, returns \`stale_revision\` without changes. Units see changes on their next start. Returns the variables, secret values null. Needs \`settings.write\` where they are set for plain variables, \`secrets.manage\` for secrets, and both to turn one into the other.`,
     parameters: Schema.Struct({ ...VariableScope, ...Catalog.VariableEdits.fields }),
     success: changed(SafeVariables),
   }),
@@ -675,7 +675,7 @@ export const definitions = [
     success: Schema.Struct({ integrations: Gateway.IntegrationList.fields.integrations }),
   }),
   tool("alloco_integrations_edit", CHANGES, {
-    description: `Create, update, test or delete one of an organisation's integrations per call. Returns the integration (null on delete).`,
+    description: `Create, update, test or delete one of an organisation's integrations per call. Returns the integration (null on delete). Needs \`org.manage\` on the organisation, and \`settings.read\` there too to create a Discord one or change its webhook or notifications.`,
     parameters: Schema.Struct({ orgId: OrgId, edit: IntegrationsEdit }),
     success: changed(Schema.NullOr(Gateway.Integration)),
   }).annotate(Tool.OpenWorld, true),
@@ -740,7 +740,7 @@ export const definitions = [
     success: started(Backups.OperationAccepted),
   }),
   tool("alloco_backup_restore", CHANGES, {
-    description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require \`settings.write\` on the project. An \`uploaded\` backup is an archive a person supplied, not a copy alloco took. Returns \`operationId\`. ${WAITS}`,
+    description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require \`secrets.manage\` on the project. An \`uploaded\` backup is an archive a person supplied, not a copy alloco took. Returns \`operationId\`. ${WAITS}`,
     parameters: awaitable({ backupId: BackupId, ...Backups.RestoreRequest.fields }),
     success: started(Backups.OperationAccepted),
   }),
@@ -879,7 +879,7 @@ export const definitions = [
   }),
   tool("alloco_role_update", CHANGES, {
     description:
-      "Replace a custom organisation role's name and permissions for every holder. Send the whole set, and its current `revision` from alloco_roles_list. You may give only what you hold wherever the role is held.",
+      "Replace a custom organisation role's name and permissions for every holder. Send the whole set, and its current `revision` from alloco_roles_list. You may add only what you hold wherever the role is held; what it holds already can stay, held by you or not.",
     parameters: Schema.Struct({ ...RoleParams, ...Access.RoleUpdate.fields }),
     success: changed(Access.Role),
   }),
@@ -907,7 +907,7 @@ export const definitions = [
   }),
   tool("alloco_capabilities_check", READS, {
     description:
-      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a permission on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs `members.manage` (`node.access` on the node) and every permission the role gives on each scope. Node-wide actions take a permission on `node`: `node.read` for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; `node.orgs` for `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`; `node.recipes` for `recipe.write`, `system.builds.update`; `node.settings` for `node.settings.update`, `node.alerts.update`, `gateway.reconcile`, `org.setDomainVerification`, `system.update`; `node.orgs.delete` for `org.delete`. `person.*` takes `members.read`, `people.manage` or `people.impersonate` on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
+      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a permission on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs `members.manage` (`node.access` on the node) and every permission the role gives on each scope. `role.update` needs `roles.manage` (`node.access` on the node) and, wherever the role is held, only the permissions the edit adds. Node-wide actions take a permission on `node`: `node.read` for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; `node.orgs` for `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`; `node.recipes` for `recipe.write`, `system.builds.update`; `node.settings` for `node.settings.update`, `node.alerts.update`, `gateway.reconcile`, `org.setDomainVerification`, `system.update`; `node.orgs.delete` for `org.delete`. `person.*` takes `members.read`, `people.manage` or `people.impersonate` on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
     parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
     success: Access.CheckResult,
   }),

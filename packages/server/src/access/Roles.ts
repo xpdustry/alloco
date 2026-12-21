@@ -58,7 +58,7 @@ interface Shape {
     source: Ids.RoleId,
     name: string,
   ) => Effect.Effect<Access.Role, RunFailure<Conflict | NotFound | Invalid>>;
-  /** Updates a custom role; the caller must hold what it gives on every scope where it is held. */
+  /** Updates a custom role; the caller must hold what the edit adds on every scope where it is held. */
   readonly update: (
     principal: PrincipalLoader.Principal,
     home: Home,

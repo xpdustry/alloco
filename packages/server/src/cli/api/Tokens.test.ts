@@ -378,4 +378,27 @@ describe("cli/api check", () => {
       assert.nestedPropertyVal(printed, "decisions[0].extendUrl", link);
     }),
   );
+
+  it.effect("says who can lift a denial no link would, in text alone", () =>
+    Effect.gen(function* () {
+      const decisions = [
+        {
+          status: "deny",
+          reason: "The token's owner lacks the rights for this.",
+          missing: [{ kind: "permission", permission: "node.orgs", scope: "node" }],
+          extendUrl: null,
+        },
+      ];
+      const fake = node(() => ({ status: 200, json: { cursor: CURSOR, decisions } }));
+      const ran = yield* alloco(["check", "org.create"], fake);
+      assert.strictEqual(ran.code, EXIT.denied);
+      assert.match(
+        ran.out.at(-1) ?? "",
+        /^ {2}hint: No approval link can add these here\..*someone who holds “Give and change access to the node” on the node to give them to the owner first\.$/u,
+      );
+      const json = yield* alloco(["check", "org.create", "--json"], fake);
+      const printed = yield* parsed(json.out[0]);
+      assert.deepNestedPropertyVal(printed, "decisions", decisions);
+    }),
+  );
 });

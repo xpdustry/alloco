@@ -1,6 +1,7 @@
 import { assert, describe, it } from "vitest";
 
 import * as MissingRights from "./MissingRights.ts";
+import { MAX_ADDITIONS } from "./TokenExtension.ts";
 
 const RIGHTS: ReadonlyArray<MissingRights.MissingRight> = [
   { kind: "permission", permission: "power.control", scope: "unit:unt_k7m4t9" },
@@ -40,5 +41,38 @@ describe("MissingRights", () => {
       MissingRights.sentence(RIGHTS.slice(3)),
       "Missing membership in project prj_k7m4t9, “Manage node settings, alerts, updates and backups” on the node and a person signed in, not a token.",
     );
+  });
+
+  it("says who lifts a refusal no link does, to a token and to a person", () => {
+    const [inside, , , , onNode, person] = RIGHTS;
+    if (inside === undefined || onNode === undefined || person === undefined) {
+      return assert.fail("no rights");
+    }
+    const { advice } = MissingRights;
+    assert.strictEqual(advice([], "token"), "");
+    assert.strictEqual(
+      advice([inside], "token"),
+      "No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask someone who holds “Invite, change and remove members” there to give them to the owner first.",
+    );
+    assert.strictEqual(
+      advice([inside], "person"),
+      "Ask someone who holds “Invite, change and remove members” there to give them to you.",
+    );
+    assert.strictEqual(
+      advice([onNode], "person"),
+      "Ask someone who holds “Give and change access to the node” on the node to give them to you.",
+    );
+    assert.strictEqual(
+      advice([inside, onNode], "person"),
+      "Ask someone who holds “Invite, change and remove members” there, and someone who holds “Give and change access to the node” on the node, to give them to you.",
+    );
+    assert.match(
+      advice([inside, person], "token"),
+      /^Ask the token's owner to sign in and do this\./u,
+    );
+    const many = Array.from({ length: MAX_ADDITIONS + 1 }, () => inside);
+    assert.match(advice(many, "token"), /^That is more than one approval link carries/u);
+    assert.notInclude(advice(many.slice(1), "token"), "more than one approval link");
+    assert.notInclude(advice(many, "person"), "link", "a person has no token to add to");
   });
 });

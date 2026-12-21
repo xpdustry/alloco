@@ -794,7 +794,7 @@ export const TokenUpdate = Schema.Struct({
   .annotate({
     identifier: "TokenUpdate",
     description:
-      "Rename an active token or replace its grants within the owner's permissions. Tokens that follow their owner can only be renamed.",
+      "Rename an active token or replace its grants. Each grant added must be within the owner's permissions; those it already holds can stay, and give nothing its owner no longer holds. Tokens that follow their owner can only be renamed.",
   });
 export type TokenUpdate = typeof TokenUpdate.Type;
 

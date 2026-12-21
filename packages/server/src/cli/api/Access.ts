@@ -272,7 +272,7 @@ const roleUpdate = Command.make(
     role: roleId,
     node: nodeFlag,
     name: Args.name("New role name").pipe(Flag.optional),
-    add: permissionsFlag("add", "A permission to add"),
+    add: permissionsFlag("add", "A permission to add, which you hold wherever the role is held"),
     remove: permissionsFlag("remove", "A permission to take away, with any held that includes it"),
     revision: Args.revision,
   },
@@ -293,7 +293,11 @@ const roleUpdate = Command.make(
               : api.access.updateRole({ params: { orgId: home, roleId: role }, payload });
           }),
         ).pipe(Effect.flatMap(showRole)),
-).pipe(Command.withDescription("Rename a role, or add and take away permissions"));
+).pipe(
+  Command.withDescription(
+    "Rename a role, or add and take away permissions; what it holds already can stay, held by you or not",
+  ),
+);
 
 const roleDelete = Command.make("delete", { role: roleId, node: nodeFlag }, ({ role, node }) =>
   Calls.send((api) =>

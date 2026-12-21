@@ -274,7 +274,7 @@ const integrationTest = Command.make("test", { integration: integrationId }, ({ 
 
 export const integration = Command.make("integration").pipe(
   Command.withDescription(
-    "Manage an organisation's Cloudflare, Git, S3, registry and Discord integrations; credentials come from a file, stdin, or the environment",
+    "Manage an organisation's Cloudflare, Git, S3, registry and Discord integrations; credentials come from a file, stdin, or the environment (org.manage to change or test them; settings.read on the organisation too to say what Discord gets)",
   ),
   Command.withSubcommands([
     integrationList,

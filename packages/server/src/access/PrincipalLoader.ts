@@ -84,6 +84,11 @@ const PlaceRow = Schema.Struct({
   unit: Schema.NullOr(Ids.UnitId),
 });
 const PermissionGrantRow = Schema.Struct({ scope: Access.Scope, permission: Access.Permission });
+const TokenGrantRow = Schema.Struct({
+  scope: Access.Scope,
+  role_id: Schema.NullOr(Ids.RoleId),
+  permission: Schema.NullOr(Access.Permission),
+});
 const RoleRow = Schema.Struct({
   id: Ids.RoleId,
   organisation_id: Schema.NullOr(Ids.OrgId),
@@ -555,6 +560,50 @@ const grantsWanted = Effect.fn("PrincipalLoader.grantsWanted")(function* (
   return wanted;
 });
 
+/**
+ * The grants of `asked` that `token` does not hold already, each told by its place and its role or
+ * permission: another role in place of one held is new. What it keeps hands nothing out, so it is
+ * left out whole: its place may be gone, or beyond what the owner holds now, where it gives nothing.
+ */
+const newTo = Effect.fn("PrincipalLoader.newTo")(function* (
+  token: string,
+  asked: ReadonlyArray<Access.TokenGrant>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const stored = yield* sql`
+    SELECT scope, role_id, permission FROM token_grant WHERE token_id = ${token}
+  `.pipe(Rows.all(TokenGrantRow));
+  return Arr.filter(
+    asked,
+    (grant) =>
+      !Arr.some(
+        stored,
+        (row) =>
+          row.scope === grant.scope &&
+          ("roleId" in grant ? row.role_id === grant.roleId : row.permission === grant.permission),
+      ),
+  );
+});
+
+/**
+ * What an edit adds to `role` on every place it is held. Keeping what it holds, or taking some
+ * away, hands nothing out: an edit that adds nothing wants nothing, not even the floor.
+ */
+const addedTo = Effect.fn("PrincipalLoader.addedTo")(function* (
+  roleId: Ids.RoleId,
+  role: StoredRole,
+  asked: ReadonlyArray<Access.Permission>,
+  now: number,
+) {
+  const added = new Set(
+    Arr.filter([...Permissions.closed(asked)], (id) => !role.permissions.has(id)),
+  );
+  if (added.size === 0) return [];
+  const scopes = yield* heldOn(roleId, now);
+  return Arr.map(scopes, (scope): Wanted => ({ scope, role, permissions: added }));
+});
+
+/** What the action hands out: for an edit of a role or a token, only what it adds. */
 const wantedOf = Effect.fn("PrincipalLoader.wantedOf")(function* (
   action: Access.Action,
   targets: Access.Targets,
@@ -563,15 +612,15 @@ const wantedOf = Effect.fn("PrincipalLoader.wantedOf")(function* (
   role: StoredRole | undefined,
   now: number,
 ) {
-  if (targets.grants !== undefined) return yield* grantsWanted(targets.grants);
+  if (targets.grants !== undefined) {
+    const kept = action === "token.update" ? targets.resource : undefined;
+    return yield* grantsWanted(
+      kept === undefined ? targets.grants : yield* newTo(kept, targets.grants),
+    );
+  }
   if (role === undefined || roleId === undefined) return [];
   if (action === "role.update") {
-    const permissions =
-      targets.permissions === undefined
-        ? role.permissions
-        : Permissions.closed(targets.permissions);
-    const scopes = yield* heldOn(roleId, now);
-    return Arr.map(scopes, (held): Wanted => ({ scope: held, role, permissions }));
+    return yield* addedTo(roleId, role, targets.permissions ?? [], now);
   }
   return scope === undefined ? [] : [{ scope, role, permissions: role.permissions }];
 });

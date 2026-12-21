@@ -180,6 +180,25 @@ describe("cli/api/Credentials", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
+  it.effect("advises a person on their own access, and a token on its owner's", () =>
+    Effect.gen(function* () {
+      const { env } = yield* withStore();
+      yield* Credentials.write({
+        server: STORED,
+        credential: { kind: "session", secret: "s3cret" },
+      }).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnvRecord(env))));
+      const advised = (flags: { readonly token?: string }) =>
+        Effect.andThen(
+          resolved(env, flags),
+          Credentials.adviceOn([{ kind: "permission", permission: "node.orgs", scope: "node" }]),
+        ).pipe(Effect.provideService(Settings.Resolved, {}));
+      const person = yield* advised({});
+      const token = yield* advised({ token: "tok" });
+      assert.match(person, /to give them to you\.$/u);
+      assert.match(token, /to give them to the owner first\.$/u);
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("leaves the note out of a refused auth login, about a password, not the login", () =>
     Effect.gen(function* () {
       const { env } = yield* withStore();

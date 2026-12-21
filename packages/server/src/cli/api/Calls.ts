@@ -41,6 +41,7 @@ const decodeIssues = Schema.decodeUnknownOption(
 /** `link` is the problem's `extendUrl` as a person can open it; the wire keeps it as it came. */
 const detailLines = (
   problem: Readonly<Record<string, unknown>>,
+  missing: ReadonlyArray<Access.MissingRight>,
   link: string | undefined,
 ): ReadonlyArray<string> => {
   const lines: Array<string> = [];
@@ -57,9 +58,8 @@ const detailLines = (
   text("service", "service");
   const retryAfter = problem["retryAfterSeconds"];
   if (Predicate.isNumber(retryAfter)) lines.push(`  retry after: ${retryAfter}s`);
-  const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
   for (const right of missing) lines.push(`  missing: ${MissingRights.spell(right)}`);
-  if (link !== undefined && link !== "") {
+  if (link !== undefined) {
     lines.push("  the token's owner can add it at:", link);
   }
   const locks = Option.getOrElse(decodeLocks(problem["locks"]), () => []);
@@ -70,37 +70,44 @@ const detailLines = (
 /** One line of advice for a refusal, by HTTP status, from the command that made the call. */
 export type Hints = Readonly<Record<number, string>>;
 
-const fromProblem = (
+/** `hints` as the wire carries them: one string, each on its own line. */
+const onWire = (hints: ReadonlyArray<unknown>) => {
+  const given = Arr.filter(Arr.filter(hints, Predicate.isString), (hint) => hint !== "");
+  return given.length === 0 ? {} : { hint: Arr.join(given, "\n") };
+};
+
+const fromProblem = Effect.fn("Calls.fromProblem")(function* (
   problem: Readonly<Record<string, unknown>> & { readonly status: number; readonly title: string },
-  hints: Hints = {},
-  link?: string,
-): Refusal => {
-  const hint = hints[problem.status];
-  return {
+  hints: Hints,
+) {
+  const extendUrl = problem["extendUrl"];
+  const link =
+    Predicate.isString(extendUrl) && extendUrl !== ""
+      ? yield* Credentials.absoluteLink(extendUrl)
+      : undefined;
+  const missing = Option.getOrElse(decodeMissing(problem["missing"]), () => []);
+  const advice = link === undefined ? yield* Credentials.adviceOn(missing) : "";
+  const given = Arr.filter([advice, hints[problem.status] ?? ""], (hint) => hint !== "");
+  const refusal: Refusal = {
     code: ofStatus(problem.status),
-    wire: hint === undefined ? problem : { ...problem, hint },
+    wire: { ...problem, ...onWire(given) },
     lines: [
       `error: ${problem.title} (${problem.status})`,
-      ...detailLines(problem, link),
-      ...(hint === undefined ? [] : [`  hint: ${hint}`]),
+      ...detailLines(problem, missing, link),
+      ...Arr.map(given, (hint) => `  hint: ${hint}`),
     ],
   };
-};
+  return refusal;
+});
 
 export const refusalOf = Effect.fn("Calls.refusalOf")(function* (error: unknown, hints: Hints) {
   const refused = yield* Refusals.read(error);
   switch (refused._tag) {
-    case "problem": {
-      const extendUrl = refused.problem["extendUrl"];
-      const link = Predicate.isString(extendUrl)
-        ? yield* Credentials.absoluteLink(extendUrl)
-        : undefined;
-      return fromProblem(
+    case "problem":
+      return yield* fromProblem(
         { ...refused.problem, status: refused.status, title: refused.title },
         hints,
-        link,
       );
-    }
     case "status": {
       const refusal: Refusal = {
         code: ofStatus(refused.status),
@@ -441,10 +448,18 @@ export const ended = Effect.fn("Calls.ended")(function* (
   const problem = operation.problem;
   if (problem !== null) {
     const wire = yield* Effect.orDie(encodeProblem(problem));
-    const refusal = fromProblem({ ...wire, status: problem.status, title: problem.title });
+    const refusal = yield* fromProblem(
+      { ...wire, status: problem.status, title: problem.title },
+      {},
+    );
     return yield* refuseWith({
       ...refusal,
-      wire: { ...refusal.wire, operationId, ...handles, ...advice },
+      wire: {
+        ...refusal.wire,
+        operationId,
+        ...handles,
+        ...onWire([refusal.wire["hint"], hint]),
+      },
       lines: [
         ...refusal.lines,
         `  operation: ${operationId}`,

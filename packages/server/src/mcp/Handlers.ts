@@ -10,7 +10,7 @@ import {
   Refusals,
   Runtime,
 } from "@alloco/contract";
-import { MissingRights, Permissions, Printable, TokenExtension } from "@alloco/contract/pure";
+import { MissingRights, Printable, TokenExtension } from "@alloco/contract/pure";
 import type { Tool } from "effect/ai";
 import * as Arr from "effect/Array";
 import * as Context from "effect/Context";
@@ -82,39 +82,16 @@ const hintOf = (status: number, problem: Readonly<Record<string, unknown>>) => {
 
 const decodeMissing = Schema.decodeUnknownOption(Schema.Array(Access.MissingRight));
 
-const permissionsIn = (missing: ReadonlyArray<Access.MissingRight>) =>
-  missing.filter((right) => right.kind === "permission").length;
-
-const holderOf = (permission: Permissions.PermissionId) =>
-  `someone who holds “${Permissions.permissionOf(permission).label}”`;
-
-/** Who gives a person what they lack: whoever manages members there, or access to the node. */
-const whoGives = (missing: ReadonlyArray<Access.MissingRight>) => {
-  const placed = missing.filter((right) => right.kind !== "person");
-  const onNode = placed.some((right) => right.scope === "node");
-  const inside = placed.some((right) => right.scope !== "node");
-  const node = `${holderOf("node.access")} on the node`;
-  const there = `${holderOf("members.manage")} there`;
-  if (onNode && inside) return `${there}, and ${node},`;
-  return onNode ? node : there;
-};
-
 /** What a 403 that names missing rights tells the agent to do about them. */
 const missingHint = (
   missing: ReadonlyArray<Access.MissingRight>,
   extendUrl: string | undefined,
 ) => {
-  const lacks = MissingRights.sentence(missing);
-  if (extendUrl !== undefined) {
-    return `${lacks} Send the token's owner \`extendUrl\` to review the request. Retry only after they approve it.`;
-  }
-  if (missing.some((right) => right.kind === "person")) {
-    return `${lacks} Ask the token's owner to sign in and do this. Tokens cannot perform this action.`;
-  }
-  if (permissionsIn(missing) > TokenExtension.MAX_ADDITIONS) {
-    return `${lacks} That is more than one approval link carries, whether or not the token's owner holds them. Ask for fewer places or permissions in one call, or ask the owner to edit the token.`;
-  }
-  return `${lacks} No approval link can add these here. If the token's owner holds them, the owner can add them to the token on their Account page. If not, ask ${whoGives(missing)} to give them to the owner first.`;
+  const next =
+    extendUrl === undefined
+      ? MissingRights.advice(missing, "token")
+      : "Send the token's owner `extendUrl` to review the request. Retry only after they approve it.";
+  return `${MissingRights.sentence(missing)} ${next}`;
 };
 
 const refused = (status: number, title: string, problem: Readonly<Record<string, unknown>>) => {
