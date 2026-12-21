@@ -738,6 +738,26 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
 
     it.effect(
+      "sends a command the store cannot file, and files the next",
+      withConsole(function* (scene) {
+        const failpoints = yield* Failpoints;
+        const post = answers(
+          scene.send.post(`/v1/units/${scene.unit.id}/console/commands`, scene.cookie, {
+            command: "stop",
+          }),
+          200,
+        );
+        yield* failpoints.arm("sqliteFull", 100);
+        yield* post;
+        yield* expectStdin(scene, "stop\n");
+        assert.isEmpty(yield* senders(scene));
+        yield* failpoints.disarm("sqliteFull");
+        yield* post;
+        assert.deepStrictEqual(yield* senders(scene), [`${ADMIN.username} stop`]);
+      }),
+    );
+
+    it.effect(
       "needs console.send to send and console.read to read, and hides other organisations",
       withConsole(function* (scene, world) {
         const base = `/v1/units/${scene.unit.id}/console`;
