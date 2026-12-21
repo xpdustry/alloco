@@ -90,7 +90,7 @@ const operationList = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "List visible operations, newest first (--node lists the node's own, with Node read)",
+    "List visible operations, newest first (--node lists the node's own, with node.read)",
   ),
 );
 
@@ -228,7 +228,7 @@ const historyList = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "List activity entries of an organisation, project, unit or the node, newest first (the node's own need Node read)",
+    "List activity entries of an organisation, project, unit or the node, newest first (the node's own need node.read)",
   ),
 );
 

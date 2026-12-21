@@ -2,12 +2,12 @@
  * Backup records and the operations that create and restore them.
  *
  * Records belong to a project and outlive the servers and volumes they came from: a backup can be
- * restored into any volume of the project. Downloading the archive takes Data write on the project.
+ * restored into any volume of the project. Downloading the archive takes `files.write` on the project.
  * - A backup locks the volume and every writer until its copy is taken.
- * - A restore locks the target volume and every mounter for its whole run. It requires Data full
- *   on the project plus Power write on each mounter (writable or read-only); recovery checks
+ * - A restore locks the target volume and every mounter for its whole run. It requires `backups.manage`
+ *   on the project plus `power.control` on each mounter (writable or read-only); recovery checks
  *   these again.
- * - Restoring a backup that includes managed files also requires Config write on the project, and
+ * - Restoring a backup that includes managed files also requires `settings.write` on the project, and
  *   downloading one requires revealing secrets.
  *
  * An upload stores an archive someone sent as an `uploaded` backup on this node, restored like
@@ -297,7 +297,7 @@ const restartsOf = (units: ReadonlyArray<Ids.UnitId>): ReadonlyArray<Check> =>
 
 /**
  * Extra checks for a backup that includes managed files: its bytes may contain rendered secrets
- * of any server in the project, so it requires Config write on the project (the right that
+ * of any server in the project, so it requires `settings.write` on the project (the right that
  * allows revealing them).
  */
 const revealOf = (row: Row): ReadonlyArray<Check> =>
@@ -687,8 +687,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     const { row, org } = yield* owned(backup);
     const scope = Access.projectScope(row.project_id);
     // The archive goes to the caller in plaintext, so its managed files take `secret.reveal`
-    // (which no token has). Both are decided at once: a link to add the one is no use without
-    // the other.
+    // too. Both are decided at once: a link that adds one to a token is no use without the other.
     yield* authorizer.read(principal, (viewer) =>
       viewer.requireAll([
         { action: "backup.download", targets: { scope, resource: backup } },

@@ -1925,9 +1925,7 @@ test(
     await expect(form.getByLabel("Role", { exact: true })).toContainText("Viewer");
     await form.getByText("Permissions", { exact: true }).click();
     await expect(
-      form.getByText("Browse and download files and list backups of its volumes", {
-        exact: true,
-      }),
+      form.getByRole("treeitem", { name: "View files and backups", exact: true }),
     ).toBeVisible();
     const response = page.waitForResponse(
       (res) => pathOf(res.url()) === "/v1/invites" && res.request().method() === "POST",

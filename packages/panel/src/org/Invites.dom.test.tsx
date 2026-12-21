@@ -28,7 +28,6 @@ const DEFAULT_ROLES: ReadonlyArray<Schemas["Role"]> = BuiltInRoles.TENANT_ROLES.
   builtIn: true,
   revision: 1,
   holders: 0,
-  levels: role.levels,
   permissions: [...role.permissions],
 }));
 
@@ -286,7 +285,7 @@ describe("multi-scope invites UI", () => {
     const view = await mount(<InviteDialog home={ORG} onClose={() => undefined} />, {
       decide: (check) =>
         check.action === "invite.create" && check.targets.scope === `project:${P2}`
-          ? deny("Requires Access write on Beta.")
+          ? deny("Requires Invite, change and remove members on Beta.")
           : allow(),
     });
     await until(() => expect(view.button("Projects & servers")).toBeDefined());
@@ -300,7 +299,7 @@ describe("multi-scope invites UI", () => {
     await act(async () => view.checkbox("Beta")?.click());
     await until(() =>
       expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(
-        "Beta: Requires Access write on Beta.",
+        "Beta: Requires Invite, change and remove members on Beta.",
       ),
     );
     expect(isDisabled(view.button("Create invite link"))).toBe(true);
@@ -313,7 +312,7 @@ describe("multi-scope invites UI", () => {
       if (check.action === "invite.create") {
         return check.targets.scope === `project:${P1}` || check.targets.scope === `project:${P2}`
           ? allow()
-          : deny("Requires Access write on this organisation.");
+          : deny("Requires Invite, change and remove members on this organisation.");
       }
       return allow();
     };

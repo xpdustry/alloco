@@ -187,7 +187,7 @@ interface Shape {
   /**
    * Renders the draft `content` as the unit's next start would, writing nothing. Secrets are never
    * decrypted: each shows as `Templates.SECRET_MASK`. A project's variable is as unknown as a typo
-   * to a caller without Config read on the project.
+   * to a caller without `settings.read` on the project.
    */
   readonly preview: (
     principal: Principal,

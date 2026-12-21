@@ -12,21 +12,10 @@ const PERSON = "per_01m83gn9e8ef7bz15dxksj99sv";
 const MEMBERSHIP = "mem_01m83gn9e8ef7bz15dxksj99sv";
 const AT = "2026-11-23T10:00:00.000Z";
 
-const LEVELS = {
-  console: "none",
-  power: "read",
-  data: "none",
-  config: "none",
-  network: "read",
-  access: "none",
-  node: "write",
-};
-
 const nodeRole = {
   id: ROLE,
   organisationId: null,
   name: "Deployer",
-  levels: LEVELS,
   permissions: ["node.read", "node.orgs", "node.recipes", "node.operate"],
   builtIn: false,
   revision: 2,
@@ -67,10 +56,21 @@ describe("cli/api role --node", () => {
       const listed = yield* alloco(["role", "list", "--node"], fake);
       assert.strictEqual(listed.code, EXIT.ok);
       assert.include(listed.out.join("\n"), "Deployer");
-      assert.include(listed.out[0] ?? "", "NODE");
+      assert.include(listed.out[0] ?? "", "PERMISSIONS");
+      assert.include(listed.out[1] ?? "", "node.read, node.orgs, node.recipes, node.operate");
 
       const created = yield* alloco(
-        ["role", "create", "--node", "--name", "Deployer", "--level", "node=write"],
+        [
+          "role",
+          "create",
+          "--node",
+          "--name",
+          "Deployer",
+          "--permission",
+          "node.orgs",
+          "--permission",
+          "node.recipes",
+        ],
         fake,
       );
       assert.strictEqual(created.code, EXIT.ok);
@@ -80,23 +80,34 @@ describe("cli/api role --node", () => {
       );
       assert.strictEqual(duplicated.code, EXIT.ok);
       const updated = yield* alloco(
-        ["role", "update", ROLE, "--node", "--level", "access=full"],
+        [
+          "role",
+          "update",
+          ROLE,
+          "--node",
+          "--add",
+          "node.access",
+          "--remove",
+          "node.read",
+          "--add",
+          "node.operate",
+        ],
         fake,
       );
       assert.strictEqual(updated.code, EXIT.ok);
       const deleted = yield* alloco(["role", "delete", ROLE, "--node"], fake);
       assert.strictEqual(deleted.code, EXIT.ok);
 
-      const none = Object.fromEntries(Object.keys(LEVELS).map((key) => [key, "none"]));
       assert.deepStrictEqual(sent(fake.sent), [
         ["GET", NODE_ROLES, undefined],
-        ["POST", NODE_ROLES, { name: "Deployer", levels: { ...none, node: "write" } }],
+        ["POST", NODE_ROLES, { name: "Deployer", permissions: ["node.orgs", "node.recipes"] }],
         ["POST", `${NODE_ROLES}/${Access.NODE_ADMIN_ROLE_ID}/duplicate`, { name: "Copy" }],
         ["GET", NODE_ROLES, undefined],
         [
           "PATCH",
           `${NODE_ROLES}/${ROLE}`,
-          { name: "Deployer", levels: { ...LEVELS, access: "full" }, revision: 2 },
+          // Taking node.read away takes all that includes it; what is added comes after.
+          { name: "Deployer", permissions: ["node.access", "node.operate"], revision: 2 },
         ],
         ["DELETE", `${NODE_ROLES}/${ROLE}`, undefined],
       ]);

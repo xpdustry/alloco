@@ -16,11 +16,11 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { roleNameOf } from "./grid.ts";
 import { InviteDialog, InvitesCard } from "./Invites.tsx";
 import { PersonLabel } from "./MemberRow.tsx";
 import { type Holder, peopleWithAccess } from "./members.ts";
 import { RoleBadge } from "./RoleAccess.tsx";
+import { roleNameOf } from "./roles.ts";
 
 interface Place {
   readonly org: string;

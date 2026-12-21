@@ -6,7 +6,10 @@ import type { Permission } from "./outline.ts";
 import { PermissionOutline } from "./PermissionOutline.tsx";
 
 /** The outline on its own, holding what it is told and what it last sent. */
-const mount = async (start: ReadonlyArray<Permission> = []) => {
+const mount = async (
+  start: ReadonlyArray<Permission> = [],
+  blocked: (id: Permission) => string | null = () => null,
+) => {
   const sent: Array<ReadonlyArray<Permission>> = [];
   function Harness() {
     const [held, setHeld] = useState<ReadonlySet<Permission>>(() => new Set(start));
@@ -14,6 +17,7 @@ const mount = async (start: ReadonlyArray<Permission> = []) => {
       <PermissionOutline
         label="Permissions"
         held={held}
+        blocked={blocked}
         onChange={(next) => {
           sent.push([...next].toSorted());
           setHeld(next);
@@ -88,6 +92,39 @@ describe("PermissionOutline", () => {
     expect(document.activeElement).toBe(outline.row("Files"));
     await outline.press(" ");
     expect(outline.last()).toEqual(["files.read", "files.write"]);
+  });
+
+  it("clears a group's box once all it may change is held, a locked row left as it is", async () => {
+    const outline = await mount([], (id) => (id === "console.send" ? "Above your access." : null));
+    const box = () => outline.row("Console")?.querySelector("button");
+    await act(async () => box()?.click());
+    expect(outline.last()).toEqual(["console.read"]);
+    // Still only some of the group, and saying so: the locked row was not given.
+    expect(outline.row("Console")?.getAttribute("aria-label")).toBe("Console, 1 of 2");
+    expect(outline.row("Console")?.getAttribute("aria-checked")).toBe("mixed");
+    await act(async () => box()?.click());
+    expect(outline.last()).toEqual([]);
+    await act(async () => box()?.click());
+    expect(outline.last()).toEqual(["console.read"]);
+  });
+
+  it("does nothing when a group's box has no row it may change", async () => {
+    const outline = await mount([], (id) =>
+      id.startsWith("console.") ? "Above your access." : null,
+    );
+    await act(async () => outline.row("Console")?.querySelector("button")?.click());
+    expect(outline.sent).toEqual([]);
+  });
+
+  it("clears under a filter only the rows on show that may change", async () => {
+    const outline = await mount(["members.read", "shares.manage"], (id) =>
+      id === "members.manage" ? "Above your access." : null,
+    );
+    await outline.filter("members");
+    // On show: members.read, held, and members.manage, locked. All that may change is held.
+    expect(outline.row("Access")?.getAttribute("aria-label")).toBe("Access, 1 of 2");
+    await act(async () => outline.row("Access")?.querySelector("button")?.click());
+    expect(outline.last()).toEqual(["shares.manage"]);
   });
 
   it("keeps keys on the focused row after a filter change", async () => {

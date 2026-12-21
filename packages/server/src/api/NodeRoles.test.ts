@@ -3,6 +3,7 @@
  * `/v1/me` says a credential holds there.
  */
 import { Access, type Ids, System } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
@@ -22,18 +23,8 @@ import {
   withAdmin,
 } from "./TestHttp.ts";
 
-const NONE: Access.Levels = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
-const AUDITOR: Access.Levels = { ...NONE, power: "read", network: "read", node: "read" };
-/** What `AUDITOR` holds on the node: Node read, and the floor that holding anything there brings. */
+const AUDITOR: ReadonlyArray<Access.Permission> = ["node.read"];
+/** What `AUDITOR` holds on the node: `node.read`, and the floor that holding anything there brings. */
 const AUDITS: ReadonlyArray<Access.Permission> = ["power.read", "network.read", "node.read"];
 
 const asRole = (
@@ -88,9 +79,9 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
 
       const auditor = yield* asRole(send, "/v1/node/roles", cookie, {
         name: "Auditor",
-        levels: AUDITOR,
+        permissions: AUDITOR,
       });
-      assert.deepInclude(auditor, { organisationId: null, builtIn: false, levels: AUDITOR });
+      assert.deepInclude(auditor, { organisationId: null, builtIn: false, permissions: AUDITOR });
       const copy = yield* asRole(
         send,
         `/v1/node/roles/${Access.NODE_VIEWER_ROLE_ID}/duplicate`,
@@ -105,7 +96,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       assert.deepStrictEqual((yield* meOf(send, { cookie: bobCookie })).node, AUDITS);
       yield* answers(send.get("/v1/node/health", bobCookie), 200);
       yield* answersProblem(
-        send.post("/v1/node/roles", bobCookie, { name: "Mine", levels: AUDITOR }),
+        send.post("/v1/node/roles", bobCookie, { name: "Mine", permissions: AUDITOR }),
         403,
       );
 
@@ -113,10 +104,10 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
         send,
         `/v1/node/roles/${auditor.id}`,
         cookie,
-        { name: "Auditor", levels: { ...AUDITOR, node: "none" }, revision: auditor.revision },
+        { name: "Auditor", permissions: [], revision: auditor.revision },
         "PATCH",
       );
-      assert.strictEqual(edited.levels.node, "none");
+      assert.deepStrictEqual(edited.permissions, []);
       yield* answersProblem(send.get("/v1/node/health", bobCookie), 403);
 
       const inUse = yield* refused(send.delete(`/v1/node/roles/${auditor.id}`, cookie), 409);
@@ -137,15 +128,27 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
   );
 
   it.effect(
-    "keeps the Node level and the node's roles out of an organisation's",
+    "keeps the node's permissions and the node's roles out of an organisation's",
     withAdmin(function* ({ send, cookie }, { org }) {
-      const own = yield* asRole(send, `/v1/orgs/${org}/roles`, cookie, {
-        name: "Reach",
-        levels: { ...NONE, power: "read", network: "read", node: "full" },
-      });
-      assert.deepStrictEqual(own.levels, { ...NONE, power: "read", network: "read" });
+      const reach = yield* refused(
+        send.post(`/v1/orgs/${org}/roles`, cookie, {
+          name: "Reach",
+          permissions: ["files.read", "node.settings", "people.read"],
+        }),
+        422,
+      );
+      assert.strictEqual(reach.code, "invalid_role");
+      assert.include(reach.detail, "node.read, node.settings, people.read");
+      yield* answersProblem(
+        send.post(`/v1/orgs/${org}/roles`, cookie, { name: "Odd", permissions: ["files.burn"] }),
+        400,
+      );
       const listed = yield* rolesAt(send, `/v1/orgs/${org}/roles`, cookie);
-      assert.isTrue(Arr.every(listed.roles, (role) => role.levels.node === "none"));
+      assert.isFalse(
+        Arr.some(listed.roles, (role) =>
+          Arr.some(role.permissions, (id) => Permissions.NODE_ONLY.has(id)),
+        ),
+      );
       assert.notInclude(
         Arr.map(listed.roles, (role) => role.id),
         Access.NODE_ADMIN_ROLE_ID,
@@ -213,7 +216,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       assert.deepStrictEqual((yield* meOf(send, { cookie: nora })).node, NODE_ADMIN);
       yield* answers(send.get("/v1/node/health", nora), 200);
       yield* answers(send.get(`/v1/orgs/${org}`, nora), 200);
-      yield* asRole(send, "/v1/node/roles", nora, { name: "Hers", levels: AUDITOR });
+      yield* asRole(send, "/v1/node/roles", nora, { name: "Hers", permissions: AUDITOR });
 
       // The new admin hands the same on, to someone who has an account already.
       const olga = yield* createPerson(send, cookie, "olga");
@@ -248,7 +251,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       // Whoever hands out node roles hands out no more than they hold.
       const steward = yield* asRole(send, "/v1/node/roles", cookie, {
         name: "Steward",
-        levels: { ...NONE, power: "read", network: "read", access: "full" },
+        permissions: ["shares.manage", "roles.manage", "people.impersonate", "node.access"],
       });
       const sam = yield* createPerson(send, cookie, "sam");
       yield* grantNode(send, cookie, sam.id, steward.id);
@@ -264,7 +267,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       // node's own in no organisation.
       const local = yield* asRole(send, `/v1/orgs/${org}/roles`, cookie, {
         name: "Local",
-        levels: { ...NONE, power: "read", network: "read" },
+        permissions: [],
       });
       yield* answersProblem(inviteTo(send, cookie, Access.NODE_SCOPE, local.id), 404);
       yield* answersProblem(

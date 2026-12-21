@@ -119,9 +119,19 @@ describe("cli/api/Usage", () => {
       assert.include(ran.err.join("\n"), "error: one argument too many");
       assert.notInclude(ran.err.join("\n"), "s3cr3t");
       assert.notInclude(ran.err.join("\n"), "hunter2");
-      const pair = yield* alloco(["role", "create", "--name", "Console", "--level", "hunter2"]);
+      const pair = yield* alloco([
+        "backup",
+        "policy",
+        "create",
+        "--org",
+        "org_k7m4t9",
+        "--name",
+        "nightly",
+        "--keep",
+        "hunter2",
+      ]);
       assert.notInclude(pair.err.join("\n"), "hunter2");
-      assert.include(pair.err.join("\n"), "invalid --level: expected KEY=VALUE");
+      assert.include(pair.err.join("\n"), "invalid --keep: expected KEY=VALUE");
       const typo = yield* alloco(["unti", "list"]);
       assert.notInclude(typo.err.join("\n"), "unti");
       assert.include(typo.err.join("\n"), "did you mean unit?");

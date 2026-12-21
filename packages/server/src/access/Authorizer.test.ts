@@ -283,6 +283,38 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
     ),
   );
 
+  it.effect("says what every denied check lacks in its reason, not only the first", () =>
+    TestAccess.world((world) =>
+      Effect.gen(function* () {
+        const authorizer = yield* Authorizer;
+        const { games, lena, paper, lobby } = yield* scene(world);
+        // The token sees paper alone, so lobby's use of the shared volume is all it may be told.
+        const agent = yield* TestAccess.agent(lena, [
+          { scope: Access.unitScope(paper), roleId: Access.VIEWER_ROLE_ID },
+        ]);
+        const shared = yield* TestAccess.volume(games, "shared", [paper, lobby]);
+        const refused = yield* Effect.flip(
+          authorizer.authorize(
+            agent,
+            "power.restart",
+            { unit: paper },
+            { additionalChecks: [{ action: "backup.create", targets: { volume: shared } }] },
+          ),
+        );
+        assert.strictEqual(refused._tag, "Forbidden");
+        if (refused._tag !== "Forbidden") return;
+        assert.strictEqual(
+          refused.reason,
+          "The token lacks the rights for this. Its owner can add them. Another server uses this volume.",
+        );
+        assert.deepStrictEqual(extension(refused.extendUrl)?.add, [
+          { permission: "power.control", scope: Access.unitScope(paper) },
+          { permission: "files.write", scope: Access.projectScope(games) },
+        ]);
+      }),
+    ),
+  );
+
   it.effect("refuses a token beyond its owner without a link, and hides what it cannot see", () =>
     TestAccess.world((world) =>
       Effect.gen(function* () {

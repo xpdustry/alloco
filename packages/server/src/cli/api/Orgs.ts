@@ -98,7 +98,7 @@ const orgCreate = Command.make(
         payload: { name, budget: { cpuMillis, memoryMiB, diskMiB } },
       }),
     ).pipe(Effect.flatMap(showOrgChanged)),
-).pipe(Command.withDescription("Create an organisation with a resource budget (Node write)"));
+).pipe(Command.withDescription("Create an organisation with a resource budget (node.orgs)"));
 
 const orgRevision = (api: Client.V1, org: Ids.OrgId) =>
   Effect.map(
@@ -119,7 +119,7 @@ const orgBudget = Command.make(
           payload: { cpuMillis, memoryMiB, diskMiB, revision: based },
         }),
     ).pipe(Effect.flatMap(showOrgChanged)),
-).pipe(Command.withDescription("Update an organisation's resource budget (Node write)"));
+).pipe(Command.withDescription("Update an organisation's resource budget (node.orgs)"));
 
 const orgRename = Command.make(
   "rename",
@@ -142,7 +142,7 @@ const orgDelete = Command.make("delete", { org: Args.org }, ({ org }) =>
   ),
 ).pipe(
   Command.withDescription(
-    "Delete an organisation without projects, backup policies, or integrations (Node full)",
+    "Delete an organisation without projects, backup policies, or integrations (node.orgs.delete)",
   ),
 );
 
@@ -237,7 +237,7 @@ const orgRecipePolicy = Command.make(
         ).pipe(Effect.flatMap(showOrgChanged)),
 ).pipe(
   Command.withDescription(
-    "Show an organisation's recipe policy, or change what its servers may run (Node write)",
+    "Show an organisation's recipe policy, or change what its servers may run (node.orgs)",
   ),
 );
 
@@ -307,7 +307,7 @@ const rangeAdd = Command.make(
       Effect.flatMap(showRange),
     ),
 ).pipe(
-  Command.withDescription("Let an organisation publish another range of public ports (Node write)"),
+  Command.withDescription("Let an organisation publish another range of public ports (node.orgs)"),
 );
 
 const rangeSet = Command.make(
@@ -329,7 +329,7 @@ const rangeSet = Command.make(
     ).pipe(Effect.flatMap(showOrgChanged)),
 ).pipe(
   Command.withDescription(
-    "Replace all of an organisation's port ranges; published ports must stay inside them (Node write)",
+    "Replace all of an organisation's port ranges; published ports must stay inside them (node.orgs)",
   ),
 );
 
@@ -344,7 +344,7 @@ const rangeRelease = Command.make(
         api.access.releasePortRange({ params: { orgId, rangeId: range } }),
       ),
     ).pipe(Effect.andThen(Render.done(`released ${range}`, { rangeId: range }))),
-).pipe(Command.withDescription("Take a port range back from an organisation (Node write)"));
+).pipe(Command.withDescription("Take a port range back from an organisation (node.orgs)"));
 
 const portRanges = Command.make("port-range").pipe(
   Command.withDescription("Manage the public port ranges an organisation may publish on"),

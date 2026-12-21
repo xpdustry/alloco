@@ -5,6 +5,7 @@
 import * as NodeCrypto from "node:crypto";
 import * as NodeSqlite from "node:sqlite";
 
+import { BuiltInRoles } from "@alloco/contract/pure";
 import { assert, layer } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -21,6 +22,9 @@ const decodeHostnames = Schema.decodeUnknownEffect(HostnamesJson);
 const through = (last: number) => Array.from({ length: last }, (_, index) => index + 1);
 
 const { builtThrough } = TestStore;
+
+/** A list of IDs as SQLite's JSON spells it, with no space. */
+const listed = (ids: ReadonlyArray<string>) => `[${ids.map((id) => `"${id}"`).join(",")}]`;
 
 const withFile = <A>(file: string, use: (db: NodeSqlite.DatabaseSync) => A) => {
   const db = new NodeSqlite.DatabaseSync(file);
@@ -838,33 +842,30 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           [],
         );
         assert.deepStrictEqual<unknown>(
-          rowsOf(
-            file,
-            `SELECT id, organisation_id, name, console_level, power_level, data_level,
-               configuration_level, network_level, access_level, node_level
-             FROM role ORDER BY id`,
-          ),
+          rowsOf(file, `SELECT id, organisation_id, name, permissions_json FROM role ORDER BY id`),
           [
-            ["01", "Owner", "write", "write", "full", "full", "write", "write", "none"],
-            ["02", "Operator", "write", "write", "write", "read", "read", "read", "none"],
-            ["03", "Viewer", "read", "read", "read", "read", "read", "read", "none"],
-            ["04", "Host", "write", "write", "full", "write", "write", "read", "none"],
-            ["05", "Node Admin", "write", "write", "full", "full", "write", "full", "full"],
-            ["06", "Node Operator", "none", "read", "none", "none", "read", "none", "write"],
-            ["07", "Node Viewer", "none", "read", "none", "none", "read", "none", "read"],
-            ["09", "ops", "read", "write", "read", "read", "read", "none", "none"],
-          ].map(([suffix, name, console, power, data, config, network, access, node]) => ({
-            id: `rol_${"0".repeat(24)}${suffix}`,
-            organisation_id: suffix === "09" ? "org_00000000000000000000000001" : null,
-            name,
-            console_level: console,
-            power_level: power,
-            data_level: data,
-            configuration_level: config,
-            network_level: network,
-            access_level: access,
-            node_level: node,
+            ...[...BuiltInRoles.ALL_ROLES]
+              .sort((one, other) => one.id.localeCompare(other.id))
+              .map((role) => ({ ...role, organisation: null })),
+            {
+              id: `rol_${"0".repeat(24)}09`,
+              name: "ops",
+              organisation: "org_00000000000000000000000001",
+              permissions: [
+                "console.read",
+                "power.control",
+                "power.update",
+                "files.read",
+                "settings.read",
+              ],
+            },
+          ].map((role) => ({
+            id: role.id,
+            organisation_id: role.organisation,
+            name: role.name,
+            permissions_json: listed(role.permissions),
           })),
+          "every role holds, by name, what its levels held: migration 29 turned them",
         );
         const violations = withFile(file, (db) => db.prepare("PRAGMA foreign_key_check").all());
         assert.deepStrictEqual(violations, []);
@@ -915,11 +916,10 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
           assert.throws(
             () =>
               db.exec(
-                `INSERT INTO role (id, organisation_id, name, console_level, power_level,
-                   data_level, configuration_level, network_level, access_level, node_level,
-                   created_at, updated_at)
+                `INSERT INTO role (id, organisation_id, name, permissions_json, created_at,
+                   updated_at)
                  VALUES ('rol_00000000000000000000000010', 'org_00000000000000000000000001',
-                   'climber', 'none', 'none', 'none', 'none', 'none', 'none', 'read', 7, 7)`,
+                   'climber', '["node.read"]', 7, 7)`,
               ),
             /CHECK/u,
             "an organisation's role holds nothing on the node",

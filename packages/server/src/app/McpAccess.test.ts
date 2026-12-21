@@ -180,19 +180,19 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
       const [created] = yield* call("alloco_role_create", {
         orgId,
         name: "Reader",
-        levels: viewer.levels,
+        permissions: viewer.permissions,
       }).pipe(changed(Access.Role));
       const [{ result }] = yield* call("alloco_role_duplicate", {
         orgId,
         roleId: created.result.id,
         name: "Copy",
       }).pipe(changed(Access.Role));
-      assert.deepStrictEqual(result.levels, viewer.levels);
+      assert.deepStrictEqual(result.permissions, viewer.permissions);
       const edit = {
         orgId,
         roleId: result.id,
         name: "Support",
-        levels: result.levels,
+        permissions: result.permissions,
         revision: result.revision,
       };
       const [updated] = yield* call("alloco_role_update", edit).pipe(changed(Access.Role));

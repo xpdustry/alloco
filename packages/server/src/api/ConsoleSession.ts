@@ -5,6 +5,7 @@
  * overflow, and guarantees no frame is sent after a closing signal arrives.
  */
 import { Console } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import type * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as Deferred from "effect/Deferred";
@@ -74,7 +75,7 @@ const textEncoder = new TextEncoder();
 type Refusal = Extract<Console.ConsoleServerFrame, { readonly type: "error" }>["code"];
 
 const MESSAGES: Readonly<Record<Refusal, string>> = {
-  forbidden: "Sending to this console needs console write.",
+  forbidden: `Sending to this console needs “${Permissions.permissionOf("console.send").label}”.`,
   not_attached: "The server is not running, so its console takes nothing.",
   write_failed: "The server's console did not take the command.",
   invalid_frame: `Send {"type":"command","line":"…"}, one line of at most ${Console.MAX_COMMAND_CHARS} characters.`,

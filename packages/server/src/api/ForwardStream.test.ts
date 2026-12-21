@@ -523,7 +523,7 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
       ),
     );
 
-    it.effect("ends the token's forward when its owner loses Network write", () =>
+    it.effect("ends the token's forward when its owner loses network.forward", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const at = yield* scene(world);
@@ -555,7 +555,7 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
       ),
     );
 
-    it.effect("needs Network write on the server, and names it when missing", () =>
+    it.effect("needs network.forward on the server, and names it when missing", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const at = yield* scene(world);

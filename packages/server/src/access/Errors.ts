@@ -14,7 +14,7 @@ export class Forbidden extends Schema.TaggedError<Forbidden>()("Forbidden", {
   extendUrl: ExtendUrl,
 }) {}
 
-/** Caller attempted to grant a permission level higher than they hold on the target scope. */
+/** Caller attempted to grant a permission they do not hold on the target scope. */
 export class GrantCeilingExceeded extends Schema.TaggedError<GrantCeilingExceeded>()(
   "GrantCeilingExceeded",
   {

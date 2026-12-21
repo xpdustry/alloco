@@ -372,32 +372,24 @@ const organisationCase = (
     } satisfies Stale;
   });
 
-const LEVELS = {
-  console: "read",
-  power: "read",
-  data: "read",
-  config: "read",
-  network: "read",
-  access: "none",
-  node: "none",
-} as const;
+const HELPER: ReadonlyArray<Access.Permission> = ["console.read", "files.read", "settings.read"];
 
 /** A custom role in `roles` that someone else renamed after it was read. */
 const staleRole = Effect.fn("Preconditions.staleRole")(function* (
   stage: Stage,
   roles: string,
-  levels: Access.Levels,
+  permissions: ReadonlyArray<Access.Permission>,
 ) {
   const made = yield* theirs(
     stage,
     roles,
-    { method: "POST", json: { name: "Helper", levels } },
+    { method: "POST", json: { name: "Helper", permissions } },
     Access.Role,
   );
   const url = `${roles}/${made.id}`;
   const edit = (name: string): Request => ({
     method: "PATCH",
-    json: { name, levels, revision: made.revision },
+    json: { name, permissions, revision: made.revision },
   });
   yield* theirs(stage, url, edit("Theirs"), Access.Role);
   const read = reading(stage, roles, Access.RoleList, (list) =>
@@ -455,9 +447,9 @@ const STALE: Readonly<
     { recipesOnly: true, allowedRecipeIds: null },
     { recipesOnly: false, allowedRecipeIds: [] },
   ),
-  "access.updateRole": (stage: Stage) => staleRole(stage, `/v1/orgs/${stage.org}/roles`, LEVELS),
+  "access.updateRole": (stage: Stage) => staleRole(stage, `/v1/orgs/${stage.org}/roles`, HELPER),
   "access.updateNodeRole": (stage: Stage) =>
-    staleRole(stage, "/v1/node/roles", { ...LEVELS, node: "read" }),
+    staleRole(stage, "/v1/node/roles", [...HELPER, "node.read"]),
   "catalog.updateProject": Effect.fn("Preconditions.staleUpdateProject")(function* (stage: Stage) {
     const url = `/v1/projects/${stage.project.id}`;
     const rename = (name: string): Request => ({

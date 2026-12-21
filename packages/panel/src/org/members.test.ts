@@ -2,8 +2,8 @@ import { BuiltInRoles } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
-import { permissionDetail, roleSummaryOf, viewerRoleOf } from "./grid.ts";
 import { peopleWithAccess, visibleInvites } from "./members.ts";
+import { roleSummaryOf, viewerRoleOf } from "./roles.ts";
 
 const grant = (username: string, scope: string, roleId: string): Schemas["Membership"] => ({
   id: username + scope,
@@ -91,19 +91,9 @@ describe("access", () => {
     expect(viewerRoleOf("node")).toBe(BuiltInRoles.NODE_VIEWER_ROLE_ID);
   });
 
-  it("gives a server grant its own volumes and backups, and keeps project powers out of it", () => {
-    for (const level of ["read", "write", "full"] as const) {
-      expect(permissionDetail("unit:u", "data", level)).toMatch(/backups of its volumes/iu);
-      expect(permissionDetail("project:p", "data", level)).toMatch(/backup/iu);
-    }
+  it("keeps project powers out of what a built-in role says it does on a server", () => {
     for (const role of BuiltInRoles.TENANT_ROLES) {
       expect(roleSummaryOf(role.id, "unit:u")).not.toMatch(/build|create servers/iu);
     }
-    expect(permissionDetail("unit:u", "config", "write")).toMatch(
-      /delete it if it runs a recipe/iu,
-    );
-    expect(permissionDetail("unit:u", "config", "full")).not.toMatch(/build|custom/iu);
-    expect(permissionDetail("project:p", "config", "full")).toMatch(/build/iu);
-    expect(permissionDetail("org:o", "config", "full")).toMatch(/secrets/iu);
   });
 });

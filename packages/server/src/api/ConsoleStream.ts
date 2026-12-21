@@ -45,7 +45,7 @@ export const layer = HttpRouter.use(
         ({ expiresAt }): ConsoleSession.Standing => ({ expiresAt }),
       );
 
-    /** Console write is weighed as each command is sent, against the rights held then. */
+    /** `console.send` is weighed as each command is sent, against the rights held then. */
     const sending = (principal: Principal, unit: Ids.UnitId) =>
       Effect.map(
         authorizer.watch(principal, (viewer) =>

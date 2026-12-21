@@ -222,7 +222,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
 
     it.effect(
-      "refuses commands once console write is revoked, and keeps streaming",
+      "refuses commands once console.send is taken away, and keeps streaming",
       withConsole(function* (scene, world) {
         const membership = yield* inviteBob(
           scene.send,
@@ -238,7 +238,11 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
           roleId: Access.VIEWER_ROLE_ID,
         });
         yield* client.say({ type: "command", line: "op bob" });
-        yield* expectNext(client, { type: "error", code: "forbidden" });
+        yield* expectNext(client, {
+          type: "error",
+          code: "forbidden",
+          message: "Sending to this console needs “Send console commands”.",
+        });
         yield* expectStdin(scene, "");
 
         yield* printLine(scene, "still here");
@@ -444,7 +448,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
       ),
     );
 
-    it.effect("stops a replay mid-way once console read is revoked", () =>
+    it.effect("stops a replay mid-way once console.read is taken away", () =>
       TestLifecycle.world((world) =>
         Effect.gen(function* () {
           const scene = yield* attached(world, PRINTED);
@@ -603,7 +607,7 @@ layer(TestStore.platform, { buildPerTest: true })("console", (it) => {
     );
 
     it.effect(
-      "needs console write to send and read to read, and hides other organisations",
+      "needs console.send to send and console.read to read, and hides other organisations",
       withConsole(function* (scene, world) {
         const base = `/v1/units/${scene.unit.id}/console`;
         yield* inviteBob(scene.send, scene.cookie, Access.orgScope(world.org));

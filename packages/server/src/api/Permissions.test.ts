@@ -22,7 +22,6 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as Tuple from "effect/Tuple";
 
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import { ADMIN, NOWHERE } from "#access/TestAccess.ts";
 import * as TestBuilds from "#builds/TestBuilds.ts";
 import { recipeYaml } from "#catalog/TestRecipes.ts";
@@ -152,9 +151,9 @@ const REACHED = SEEN;
 const PERSONAL = { refused: by("member", 404) } as const;
 /** Holds nothing above the floors: what needs any read beyond them. */
 const MEMBER = by("member", 403);
-/** Holds Viewer, every category at Read: what needs Console, Power or Data write. */
+/** Holds Viewer, every view permission: what needs sending commands, power or editing files. */
 const WRITER = { refused: by("viewer", 403) } as const;
-/** Holds Operator: what needs Configuration write, Network write, Access write or any Full. */
+/** Holds Operator: what needs editing settings, the network, members or anything weightier. */
 const ADMINISTERS = { refused: by("operator", 403) } as const;
 /** A person's own account: no token acts on it, whatever it holds. */
 const HUMAN = by("token", 403);
@@ -178,7 +177,7 @@ const RECIPES = { untenanted: "recipes are the node's catalog, not an organisati
 const RECIPE_READ = { ...RECIPES, refused: SIGNED_IN } as const;
 const RECIPE_WRITE = { ...RECIPES, refused: ADMIN_ONLY } as const;
 
-const LEVELS = { ...NO_LEVELS, power: "read" };
+const SEES: ReadonlyArray<Access.Permission> = [];
 
 const body = (json: unknown) => (): Request => ({ json });
 const bytes = { bytes: new TextEncoder().encode("hi") } satisfies Request;
@@ -281,15 +280,15 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
     request: body({ ranges: [{ fromPort: 31_000, toPort: 31_010 }], revision: 1 }),
   },
   "access.listRoles": {},
-  "access.createRole": { ...ADMINISTERS, request: body({ name: "x", levels: LEVELS }) },
+  "access.createRole": { ...ADMINISTERS, request: body({ name: "x", permissions: SEES }) },
   "access.duplicateRole": { ...ADMINISTERS, request: body({ name: "x" }) },
   "access.updateRole": {
     ...ADMINISTERS,
-    request: body({ name: "x", levels: LEVELS, revision: 1 }),
+    request: body({ name: "x", permissions: SEES, revision: 1 }),
   },
   "access.deleteRole": ADMINISTERS,
   "access.listNodeRoles": NODE,
-  "access.createNodeRole": { ...NODE, request: body({ name: "x", levels: LEVELS }) },
+  "access.createNodeRole": { ...NODE, request: body({ name: "x", permissions: SEES }) },
   "access.duplicateNodeRole": {
     ...NODE,
     params: (ids) => ({ roleId: ids.nodeRoleId }),
@@ -298,7 +297,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "access.updateNodeRole": {
     ...NODE,
     params: (ids) => ({ roleId: ids.nodeRoleId }),
-    request: body({ name: "x", levels: LEVELS, revision: 1 }),
+    request: body({ name: "x", permissions: SEES, revision: 1 }),
   },
   "access.deleteNodeRole": { ...NODE, params: (ids) => ({ roleId: ids.nodeRoleId }) },
   "access.listMemberships": { query: (ids) => `?scope=org:${ids.orgId}` },
@@ -459,7 +458,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "alerts.resolveAlert": ALERT_CHANGE,
   "console.sendConsoleCommand": { ...WRITER, request: body({ command: "list" }) },
   "console.readConsoleOutput": {},
-  // A command reads the unit's secrets: Operator, without Configuration write, is refused.
+  // A command reads the unit's secrets: Operator, without settings.write, is refused.
   "console.execInUnit": { ...REVEAL, request: body({ cmd: ["true"] }) },
   "gateway.listIntegrations": SEEN,
   "gateway.createIntegration": {
@@ -782,11 +781,11 @@ const orgA = Effect.fn("Permissions.orgA")(function* (
   }).pipe(bodyAs(Catalog.UnitPort));
   const role = yield* post(`/v1/orgs/${orgId}/roles`, {
     name: "Watcher",
-    levels: LEVELS,
+    permissions: SEES,
   }).pipe(bodyAs(Access.Role));
   const nodeRole = yield* post("/v1/node/roles", {
     name: "Watcher",
-    levels: { ...LEVELS, node: "read" },
+    permissions: ["node.read"],
   }).pipe(bodyAs(Access.Role));
   const carol = yield* post("/v1/people", {
     username: "carol",
@@ -1032,7 +1031,7 @@ layer(TestStore.platform, { buildPerTest: true })("api permissions", (it) => {
       for (const id of [ids.fileId, ids.roleId]) {
         assert.strictEqual((yield* parentOf(id, viewer)).status, 200, id);
       }
-      // A role of Power read alone keeps the Network floor, but reads neither files nor roles:
+      // A role of nothing but the floor sees the place, but reads neither files nor roles:
       // those parents are as missing to it as no ID.
       const member = yield* holding(send, cookie, "dave", org, ids.roleId);
       for (const id of [run, ids.domainId]) {

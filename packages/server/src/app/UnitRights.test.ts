@@ -156,7 +156,7 @@ const concealed = Effect.fn("concealed")(function* <R>(
 });
 
 layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
-  it.effect("starts a created unit only with Power write on its project", () =>
+  it.effect("starts a created unit only with power.control on its project", () =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
@@ -166,15 +166,15 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
             cookie: node.cookie,
             json: {
               name: "Builder",
-              levels: {
-                console: "none",
-                power: "none",
-                data: "none",
-                config: "full",
-                network: "none",
-                access: "none",
-                node: "none",
-              },
+              permissions: [
+                "volumes.manage",
+                "settings.write",
+                "servers.create",
+                "servers.custom",
+                "servers.delete",
+                "projects.manage",
+                "org.manage",
+              ],
             },
           })
           .pipe(Effect.flatMap((sent) => as(Access.Role)(sent.json)));
@@ -200,7 +200,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
             scope: Access.projectScope(node.project.id),
           },
         ]);
-        assert.isDefined(started.extendUrl, "its owner holds Power write there");
+        assert.isDefined(started.extendUrl, "its owner holds power.control there");
         const stopped = yield* app("lobby", false);
         const stoppedBody = yield* jsonText(stopped.json);
         assert.strictEqual(stopped.status, 201, stoppedBody);

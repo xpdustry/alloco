@@ -15,31 +15,6 @@ import type * as IdPrefixes from "./pure/IdPrefixes.ts";
 import * as Permissions from "./pure/Permissions.ts";
 import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
-export const Category = Schema.Literals([
-  "console",
-  "power",
-  "data",
-  "config",
-  "network",
-  "access",
-  "node",
-])
-  .annotate({
-    identifier: "Category",
-    description:
-      "`node` is the node itself (its health, settings, updates, organisations and recipes) and is only ever held on the `node` scope.",
-  })
-  .pipe(listingChoices);
-export type Category = typeof Category.Type;
-
-export const Level = Schema.Literals(["none", "read", "write", "full"])
-  .annotate({
-    identifier: "Level",
-    description: "Each level includes the ones below it.",
-  })
-  .pipe(listingChoices);
-export type Level = typeof Level.Type;
-
 export const Permission = Schema.Literals(Permissions.PERMISSION_IDS)
   .annotate({
     identifier: "Permission",
@@ -48,17 +23,6 @@ export const Permission = Schema.Literals(Permissions.PERMISSION_IDS)
   })
   .pipe(listingChoices);
 export type Permission = typeof Permission.Type;
-
-export const Levels = Schema.Struct({
-  console: Level,
-  power: Level,
-  data: Level,
-  config: Level,
-  network: Level,
-  access: Level,
-  node: Level,
-}).annotate({ identifier: "Levels", description: "One level per category: what a role gives." });
-export type Levels = typeof Levels.Type;
 
 /** Built-in roles use fixed IDs on every node so grants can reference them without a lookup. */
 export const OWNER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.OWNER_ROLE_ID);
@@ -72,13 +36,13 @@ export const NODE_VIEWER_ROLE_ID = Ids.RoleId.make(BuiltInRoles.NODE_VIEWER_ROLE
 interface BuiltInRole {
   readonly id: Ids.RoleId;
   readonly name: string;
-  readonly levels: Levels;
+  readonly permissions: ReadonlyArray<Permission>;
 }
 
 export const BUILT_IN_ROLES: ReadonlyArray<BuiltInRole> = BuiltInRoles.ALL_ROLES.map((role) => ({
   id: Ids.RoleId.make(role.id),
   name: role.name,
-  levels: role.levels,
+  permissions: role.permissions,
 }));
 
 /** A place inside an organisation: all a share or a recipe policy can name. */
@@ -370,10 +334,9 @@ export const Role = Schema.Struct({
   id: Ids.RoleId,
   organisationId: Schema.NullOr(Ids.OrgId),
   name: Name,
-  levels: Levels,
   permissions: Schema.Array(Permission).annotate({
     description:
-      "What `levels` come to: every permission the role holds, each with all it includes, in catalog order. Read-only: a role is edited by its levels.",
+      "Every permission the role holds, each with all it includes, in catalog order. The floor permissions (`power.read`, `network.read`) come with any role and are never listed.",
   }),
   builtIn: Schema.Boolean,
   revision: Revision,
@@ -381,7 +344,7 @@ export const Role = Schema.Struct({
 }).annotate({
   identifier: "Role",
   description:
-    "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role with a Node level, it is held on `node` only. `holders` counts memberships and token grants.",
+    "Built-in roles cannot be edited, only duplicated. A role with no organisation that is not built in is the node's own: like any role holding a permission of the node, it is held on `node` only. `holders` counts memberships and token grants.",
 });
 export type Role = typeof Role.Type;
 
@@ -513,7 +476,9 @@ export const Targets = Schema.Struct({
   scope: Schema.optionalKey(Scope),
   origin: Schema.optionalKey(Scope),
   role: Schema.optionalKey(Ids.RoleId),
-  levels: Schema.optionalKey(Levels),
+  permissions: Schema.optionalKey(Schema.Array(Permission)).annotate({
+    description: "With `role.update`: what the role would hold.",
+  }),
   grants: Schema.Array(TokenGrant).pipe(Schema.optionalKey),
   resource: Schema.optionalKey(Ids.AnyId),
 }).annotate({ identifier: "Targets" });
@@ -667,7 +632,12 @@ export const OrganisationSnapshot = Schema.Struct({
   organisation: Organisation,
 }).annotate({ identifier: "OrganisationSnapshot" });
 
-export const RoleInput = Schema.Struct({ name: Name, levels: Levels }).annotate({
+const RolePermissions = Schema.Array(Permission).annotate({
+  description:
+    "What the role holds. Each permission brings what it includes; the floor permissions come with any role. A role of an organisation holds no permission of the node.",
+});
+
+export const RoleInput = Schema.Struct({ name: Name, permissions: RolePermissions }).annotate({
   identifier: "RoleInput",
 });
 
@@ -677,7 +647,7 @@ export const RoleDuplicate = Schema.Struct({ name: Name }).annotate({
 
 export const RoleUpdate = Schema.Struct({
   name: Name,
-  levels: Levels,
+  permissions: RolePermissions,
   revision: Revision,
 }).annotate({ identifier: "RoleUpdate" });
 

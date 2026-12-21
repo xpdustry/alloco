@@ -8,23 +8,29 @@ import { Icon, type IconName } from "../ui/Icons.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import {
+  beyondOf,
   brought,
   countIn,
+  droppedFrom,
   GROUP_IDS,
   type GroupId,
   inView,
+  isFloor,
   type Line,
   linesOf,
   type Permission,
   type PermissionLine,
+  type Picked,
+  pickedOn,
+  quoted,
   settled,
   stateOf,
-  ticked,
+  tallyOf,
   type TickState,
-  unticked,
 } from "./outline.ts";
 
-const ICONS: Readonly<Record<GroupId, IconName>> = {
+/** Each group's glyph. */
+const GROUP_ICONS: Readonly<Record<GroupId, IconName>> = {
   console: "terminal",
   power: "power",
   files: "file",
@@ -55,10 +61,13 @@ function Tick({ state, locked = false }: { readonly state: TickState; readonly l
   );
 }
 
-/** Read-only: held or not. */
-function Mark({ held }: { readonly held: boolean }) {
+/** Read-only: held or not, and quieter where it comes with any access. */
+function Mark({ held, comes }: { readonly held: boolean; readonly comes: boolean }) {
   return held ? (
-    <Check aria-hidden className="size-3.5 text-success" />
+    <Check
+      aria-hidden
+      className={cn("size-3.5", comes ? "text-muted-foreground/60" : "text-success")}
+    />
   ) : (
     <Minus aria-hidden className="size-3 text-muted-foreground/40" />
   );
@@ -115,8 +124,23 @@ interface Props {
    * cannot read: the floor comes with it.
    */
   readonly elsewhere?: boolean;
-  /** Left out, the outline only reports what `held` holds. */
-  readonly onChange?: ((held: ReadonlySet<Permission>) => void) | undefined;
+  /**
+   * Left out, the outline only reports what `held` holds. `along` is what came with a tick
+   * unchosen, for the owner to hand back as `along`.
+   */
+  readonly onChange?:
+    | ((held: ReadonlySet<Permission>, along: ReadonlySet<Permission>) => void)
+    | undefined;
+  /**
+   * What of `held` came along with a tick, unchosen: unticking what brought it takes it away too.
+   * Left out, everything held counts as chosen.
+   */
+  readonly along?: ReadonlySet<Permission>;
+  /**
+   * How the permissions any access brings show: as rows (the default), or, where they come with
+   * whatever is held, as no row at all and counted nowhere, `noted` once under the outline.
+   */
+  readonly floor?: "rows" | "hidden" | "noted";
   readonly groups?: ReadonlyArray<GroupId>;
   /** Whether a permission is worth listing here at all: one held is always listed. */
   readonly listed?: (id: Permission) => boolean;
@@ -124,10 +148,24 @@ interface Props {
   readonly blocked?: (id: Permission) => string | null;
   /** Granted on a server: each permission reads as what it does there. */
   readonly onServer?: boolean;
+  /** Read-only: list only what is held. Each group still counts out of all it lists. */
+  readonly heldOnly?: boolean;
+  /** Read-only: a filter from outside. Only the rows it matches show, in open groups. */
+  readonly query?: string;
   readonly className?: string;
 }
 
 const ALWAYS = () => true;
+const NONE: ReadonlySet<Permission> = new Set();
+
+/** What the outline says once, instead of a row each, of the permissions any access brings. */
+export const FLOOR_NOTE = "Any access includes viewing status, usage and addresses.";
+
+/** Of what `listed` lists, only what is held: the floor wherever it comes. */
+const holding =
+  (listed: (id: Permission) => boolean, held: ReadonlySet<Permission>, elsewhere: boolean) =>
+  (id: Permission) =>
+    listed(id) && (held.has(id) || brought(held, id, elsewhere));
 const NEVER = () => null;
 
 /**
@@ -140,14 +178,19 @@ export function PermissionOutline({
   held: given,
   elsewhere = false,
   onChange,
+  along = NONE,
+  floor = "rows",
   groups = GROUP_IDS,
   listed: worth = ALWAYS,
   blocked = NEVER,
   onServer,
+  heldOnly = false,
+  query: outside,
   className,
 }: Props) {
   const held = settled(given, elsewhere);
-  const listed = (id: Permission) => given.has(id) || worth(id);
+  const listed = (id: Permission) =>
+    (floor === "rows" || !isFloor(id)) && (given.has(id) || worth(id));
   const [open, setOpen] = useState<ReadonlySet<GroupId>>(
     () =>
       new Set(
@@ -157,10 +200,12 @@ export function PermissionOutline({
         }),
       ),
   );
-  const [query, setQuery] = useState("");
+  const [typed, setQuery] = useState("");
+  const query = outside ?? typed;
+  const drawn = heldOnly ? holding(listed, held, elsewhere) : listed;
   const [active, setActive] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
-  const lines = linesOf(groups, listed, (group) => open.has(group), query, onServer);
+  const lines = linesOf(groups, drawn, (group) => open.has(group), query, onServer);
   const shown = groups.filter((group) => inView(group, listed, "").length > 0);
   const unfolded = shown.every((group) => open.has(group));
   const stop = lines.find((line) => keyOf(line) === active) ?? lines[0];
@@ -173,24 +218,25 @@ export function PermissionOutline({
   const may = (id: Permission) =>
     !brought(held, id, elsewhere) && (held.has(id) || blocked(id) === null);
   const countOf = (group: GroupId) => countIn(group, held, listed, query, elsewhere);
+  const send = (next: Picked) => onChange?.(next.held, next.along);
   const toggle = (id: Permission) => {
     if (onChange === undefined || !may(id)) return;
-    onChange(held.has(id) ? unticked(held, id, elsewhere) : ticked(held, id, elsewhere));
+    const change = held.has(id) ? droppedFrom : pickedOn;
+    send(change(held, [id], along, elsewhere));
   };
-  // Under a filter, a group's box reaches the rows on show and nothing else.
-  const setGroup = (group: GroupId, on: boolean) => {
+  // A group's box reaches the rows on show that may change, and nothing else: it clears once all
+  // of those are held, so a locked row in the group never leaves it ticking forever. With none,
+  // it changes nothing and so says nothing.
+  const tickGroup = (group: GroupId) => {
     if (onChange === undefined) return;
     const ids = inView(group, listed, query).filter(may);
-    onChange(
-      ids.reduce(
-        (sum, id) => (on ? ticked(sum, id, elsewhere) : unticked(sum, id, elsewhere)),
-        held,
-      ),
-    );
+    if (ids.length === 0) return;
+    const change = ids.every((id) => held.has(id)) ? droppedFrom : pickedOn;
+    send(change(held, ids, along, elsewhere));
   };
   const tick = (line: Line) => {
     if (line.kind === "permission") toggle(line.id);
-    else setGroup(line.id, stateOf(countOf(line.id)) !== "on");
+    else tickGroup(line.id);
   };
   const focus = (line: Line | undefined) => {
     if (line === undefined) return;
@@ -226,34 +272,16 @@ export function PermissionOutline({
     move();
   };
 
-  const count = shown.reduce(
-    (sum, group) => {
-      const each = countIn(group, held, listed, "", elsewhere);
-      return { held: sum.held + each.held, total: sum.total + each.total };
-    },
-    { held: 0, total: 0 },
-  );
+  const count = tallyOf(held, listed, elsewhere, groups);
   return (
     <div className={cn("flex min-w-0 flex-col rounded-lg border", className)}>
       {onChange === undefined ? null : (
-        <div className="flex items-center gap-2 border-b p-2">
-          <QuickFilter
-            label="Filter permissions"
-            className="min-w-0 flex-1"
-            value={query}
-            onChange={setQuery}
-          />
-          <Tooltip content={unfolded ? "Fold all" : "Unfold all"}>
-            <Button
-              variant="ghost"
-              size="toolbar-icon"
-              aria-label={unfolded ? "Fold all" : "Unfold all"}
-              onClick={() => setOpen(unfolded ? new Set() : new Set(shown))}
-            >
-              {unfolded ? <ChevronsDownUp /> : <ChevronsUpDown />}
-            </Button>
-          </Tooltip>
-        </div>
+        <Toolbar
+          query={query}
+          unfolded={unfolded}
+          onQuery={setQuery}
+          onFoldAll={() => setOpen(unfolded ? new Set() : new Set(shown))}
+        />
       )}
       {lines.length === 0 ? (
         <NothingListed query={query} />
@@ -274,6 +302,7 @@ export function PermissionOutline({
               elsewhere={elsewhere}
               count={line.kind === "group" ? countOf(line.id) : undefined}
               blocked={blocked}
+              listed={listed}
               editable={onChange !== undefined}
               focusable={stop !== undefined && keyOf(stop) === keyOf(line)}
               onFocus={() => setActive(keyOf(line))}
@@ -283,11 +312,44 @@ export function PermissionOutline({
           ))}
         </div>
       )}
+      {floor === "noted" ? (
+        <p className="px-3 pb-2 text-xs text-muted-foreground">{FLOOR_NOTE}</p>
+      ) : null}
       {onChange === undefined ? null : (
         <p className="border-t px-3 py-2 text-xs text-muted-foreground tabular-nums">
           <span className="text-foreground">{count.held}</span> of {count.total} permissions
         </p>
       )}
+    </div>
+  );
+}
+
+/** An editable outline's filter, and the button that folds or unfolds every group. */
+function Toolbar({
+  query,
+  unfolded,
+  onQuery,
+  onFoldAll,
+}: {
+  readonly query: string;
+  readonly unfolded: boolean;
+  readonly onQuery: (query: string) => void;
+  readonly onFoldAll: () => void;
+}) {
+  const fold = unfolded ? "Fold all" : "Unfold all";
+  return (
+    <div className="flex items-center gap-2 border-b p-2">
+      <QuickFilter
+        label="Filter permissions"
+        className="min-w-0 flex-1"
+        value={query}
+        onChange={onQuery}
+      />
+      <Tooltip content={fold}>
+        <Button variant="ghost" size="toolbar-icon" aria-label={fold} onClick={onFoldAll}>
+          {unfolded ? <ChevronsDownUp /> : <ChevronsUpDown />}
+        </Button>
+      </Tooltip>
     </div>
   );
 }
@@ -308,6 +370,7 @@ interface RowProps {
   /** A group's count, among the rows it shows. */
   readonly count: { readonly held: number; readonly total: number } | undefined;
   readonly blocked: (id: Permission) => string | null;
+  readonly listed: (id: Permission) => boolean;
   readonly editable: boolean;
   readonly focusable: boolean;
   readonly onFocus: () => void;
@@ -380,7 +443,7 @@ function GroupRow({
       ) : null}
       <Lead>
         <Icon
-          name={ICONS[line.id]}
+          name={GROUP_ICONS[line.id]}
           className={cn(
             "size-4",
             state === "off" ? "text-muted-foreground/60" : "text-muted-foreground",
@@ -406,6 +469,7 @@ function PermissionRow({
   held,
   elsewhere,
   blocked,
+  listed,
   editable,
   focusable,
   onFocus,
@@ -432,15 +496,20 @@ function PermissionRow({
       {editable ? <span aria-hidden className="w-6 shrink-0" /> : null}
       <Rails line={line} />
       <Lead>
-        {editable ? <Tick state={on ? "on" : "off"} locked={!tickable} /> : <Mark held={on} />}
+        {editable ? (
+          <Tick state={on ? "on" : "off"} locked={!tickable} />
+        ) : (
+          <Mark held={on} comes={comes} />
+        )}
       </Lead>
       <PermissionText
         entry={entry}
         on={on}
-        comes={comes && editable}
+        comes={comes}
         off={off}
         warned={entry.warns !== null && (editable || on) && !off}
         reason={reason}
+        beyond={editable ? beyondOf(line.id, listed) : []}
       />
     </div>
   );
@@ -464,6 +533,7 @@ function PermissionText({
   off,
   warned,
   reason,
+  beyond,
 }: {
   readonly entry: Permissions.Permission;
   readonly on: boolean;
@@ -472,15 +542,40 @@ function PermissionText({
   readonly off: boolean;
   readonly warned: boolean;
   readonly reason: string | null;
+  /** What it brings from other groups, out of sight while its own is open. */
+  readonly beyond: ReadonlyArray<Permissions.Permission>;
 }) {
   return (
     <span className={cn(TEXT, "flex flex-1 flex-wrap items-baseline gap-x-2 pl-1")}>
-      <span className={cn(!on && "text-foreground/70", off && "text-muted-foreground")}>
+      <span className={cn(!on && "text-foreground/70", (off || comes) && "text-muted-foreground")}>
         {entry.label}
       </span>
       {comes ? <LockNote>Comes with any access here</LockNote> : null}
       {warned ? <span className="text-xs text-warning-foreground">{entry.warns}</span> : null}
-      {reason === null ? null : <LockNote>{reason}</LockNote>}
+      {off ? null : <Beyond entries={beyond} />}
+      {reason === null ? null : on ? (
+        // Held, yet not this person's to give: theirs to clear, so it reads as a problem, not a lock.
+        <span className="flex items-center gap-1 text-xs text-warning-foreground">
+          <Icon name="alert" className="size-3 shrink-0" />
+          {reason}
+        </span>
+      ) : (
+        <LockNote>{reason}</LockNote>
+      )}
+    </span>
+  );
+}
+
+/** What a permission brings from other groups, with what those warn of. */
+function Beyond({ entries }: { readonly entries: ReadonlyArray<Permissions.Permission> }) {
+  if (entries.length === 0) return null;
+  const warns = entries.flatMap((each) => (each.warns === null ? [] : [each.warns]));
+  return (
+    <span className="basis-full text-xs text-muted-foreground">
+      Also gives {quoted(entries.map((each) => each.label))}.
+      {warns.length === 0 ? null : (
+        <span className="text-warning-foreground"> {warns.join(" ")}</span>
+      )}
     </span>
   );
 }

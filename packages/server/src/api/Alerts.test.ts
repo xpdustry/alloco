@@ -251,7 +251,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
         yield* answersProblem(act(hidden, "resolve", bob), 404);
       }
       yield* check(idsOf("state=open"), (actual) => assert.lengthOf(actual, 5));
-      // Reading it is not enough to change it: that takes Power write where it is filed.
+      // Reading it is not enough to change it: that takes power.control where it is filed.
       for (const verb of ["acknowledge", "resolve"] as const) {
         const sent = yield* act(theirs, verb, bob);
         assert.strictEqual(sent.status, 403);
@@ -293,7 +293,7 @@ layer(TestStore.platform, { buildPerTest: true })("alert routes", (it) => {
       yield* check(select`SELECT acknowledged_at FROM alert WHERE id = ${late}`, (actual) =>
         assert.deepStrictEqual(actual, [[null]], "the refusal changed nothing"),
       );
-      // An alert about the node is not the token's to read without Node read.
+      // An alert about the node is not the token's to read without node.read.
       yield* answersProblem(asAgent(node, "resolve"), 404);
       yield* check(idsOf("state=open"), (actual) => assert.include(actual, node));
     }),

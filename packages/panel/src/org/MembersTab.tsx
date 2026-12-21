@@ -19,11 +19,11 @@ import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { FormDialog } from "./FormDialog.tsx";
-import { viewerRoleOf } from "./grid.ts";
 import { InviteDialog, InvitesCard, useOrgInviteGate } from "./Invites.tsx";
 import { MemberRow, RemoveMemberDialog } from "./MemberRow.tsx";
 import { holdersOf, peopleWithAccess, type Holder } from "./members.ts";
 import { PlaceAndRole, roleOptions, useRoles } from "./RoleFields.tsx";
+import { viewerRoleOf } from "./roles.ts";
 
 type Membership = Schemas["Membership"];
 type Role = Schemas["Role"];

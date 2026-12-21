@@ -1,13 +1,11 @@
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import { Command, Flag } from "effect/cli";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
-import * as Record from "effect/Record";
 import * as Redacted from "effect/Redacted";
 import * as Schema from "effect/Schema";
-import * as Str from "effect/String";
-import * as Struct from "effect/Struct";
 
 import * as Args from "./Args.ts";
 import * as Calls from "./Calls.ts";
@@ -101,40 +99,39 @@ export const member = Command.make("member").pipe(
   Command.withSubcommands([memberList, memberGrant, memberUpdate, memberRemove]),
 );
 
-const CATEGORIES = Struct.keys(Access.Levels.fields);
-
 const roleRow = (role: Access.Role) => [
   role.id,
   role.name,
-  ...Arr.map(CATEGORIES, (category) => role.levels[category]),
   String(role.holders),
   role.builtIn ? "built-in" : String(role.revision),
+  role.permissions.length === 0 ? "-" : Arr.join(role.permissions, ", "),
 ];
 
-const ROLE_HEADERS = [
-  "ROLE",
-  "NAME",
-  ...Arr.map(CATEGORIES, Str.toUpperCase),
-  "HOLDERS",
-  "REVISION",
-];
+const ROLE_HEADERS = ["ROLE", "NAME", "HOLDERS", "REVISION", "PERMISSIONS"];
 
 const showRoles = Render.answer(Access.RoleList, (list) =>
   Render.table(ROLE_HEADERS, Arr.map(list.roles, roleRow)),
 );
 const showRole = Render.answer(Access.Role, (role) => Render.table(ROLE_HEADERS, [roleRow(role)]));
 
-const levels = Args.pairs(
-  "level",
-  "CATEGORY=LEVEL",
-  `A category's level, one of ${Arr.join(Access.Level.literals, ", ")}; categories: ${Arr.join(CATEGORIES, ", ")}`,
-  Schema.String,
-  Access.Levels.mapFields(Struct.map(Schema.optionalKey)),
-);
+const PERMISSION_HELP = `one of ${Arr.join(Permissions.PERMISSION_IDS, ", ")}; each brings what it includes, and node.*, people.* and node.access are for the node's own roles only`;
 
-const NO_LEVELS = Record.fromIterableWith(CATEGORIES, (category) => [category, "none"] as const);
+const permissionsFlag = (name: string, description: string) =>
+  Flag.String(name).pipe(
+    Flag.withMetavar("PERMISSION"),
+    Flag.withDescription(`${description}: ${PERMISSION_HELP} (repeatable)`),
+    Flag.atLeast(0),
+    Flag.mapEffect((given) =>
+      Effect.forEach(given, Args.parse(Access.Permission, `--${name}`), { concurrency: 1 }),
+    ),
+  );
 
-const decodeLevels = Args.parse(Access.Levels);
+/** `held` without `removed` and whatever includes it: nothing is kept that would bring it back. */
+const without = (
+  held: ReadonlyArray<Access.Permission>,
+  removed: ReadonlyArray<Access.Permission>,
+) =>
+  Arr.filter(held, (each) => Arr.every(removed, (gone) => !Permissions.closed([each]).has(gone)));
 
 const roleId = Args.argument("role", Ids.RoleId, "Role ID (rol_...)");
 
@@ -198,21 +195,24 @@ const roleList = Command.make("list", homeFlags, (given) =>
 
 const roleCreate = Command.make(
   "create",
-  { ...homeFlags, name: Args.name("Role name"), levels },
-  ({ name, levels: given, ...where }) =>
+  {
+    ...homeFlags,
+    name: Args.name("Role name"),
+    permissions: permissionsFlag("permission", "A permission the role holds"),
+  },
+  ({ name, permissions, ...where }) =>
     Effect.gen(function* () {
       const home = yield* homeOf(where);
-      const levels = yield* decodeLevels({ ...NO_LEVELS, ...Option.getOrElse(given, () => ({})) });
       const created = yield* Calls.send((api) =>
         home === Access.NODE_SCOPE
-          ? api.access.createNodeRole({ payload: { name, levels } })
-          : api.access.createRole({ params: { orgId: home }, payload: { name, levels } }),
+          ? api.access.createNodeRole({ payload: { name, permissions } })
+          : api.access.createRole({ params: { orgId: home }, payload: { name, permissions } }),
       );
       return yield* showRole(created);
     }),
 ).pipe(
   Command.withDescription(
-    "Create a role in an organisation, or on the node (--node); categories left out get none",
+    "Create a role in an organisation, or on the node (--node), holding the permissions given; with none it only sees where it is held",
   ),
 );
 
@@ -258,19 +258,20 @@ const roleUpdate = Command.make(
     role: roleId,
     node: nodeFlag,
     name: Args.name("New role name").pipe(Flag.optional),
-    levels,
+    add: permissionsFlag("add", "A permission to add"),
+    remove: permissionsFlag("remove", "A permission to take away, with any held that includes it"),
     revision: Args.revision,
   },
-  ({ role, node, name, levels: given, revision }) =>
-    Option.isNone(name) && Option.isNone(given)
-      ? usage("pass --name, --level, or both")
+  ({ role, node, name, add, remove, revision }) =>
+    Option.isNone(name) && add.length === 0 && remove.length === 0
+      ? usage("pass --name, --add or --remove")
       : Calls.send((api) =>
           Effect.gen(function* () {
             const home = yield* roleHome(api, role, node);
             const current = yield* roleOf(api, home, role);
             const payload = {
               name: Option.getOrElse(name, () => current.name),
-              levels: { ...current.levels, ...Option.getOrElse(given, () => ({})) },
+              permissions: [...without(current.permissions, remove), ...add],
               revision: Option.getOrElse(revision, () => current.revision),
             };
             return yield* home === Access.NODE_SCOPE
@@ -278,7 +279,7 @@ const roleUpdate = Command.make(
               : api.access.updateRole({ params: { orgId: home, roleId: role }, payload });
           }),
         ).pipe(Effect.flatMap(showRole)),
-).pipe(Command.withDescription("Rename a role or change some of its levels"));
+).pipe(Command.withDescription("Rename a role, or add and take away permissions"));
 
 const roleDelete = Command.make("delete", { role: roleId, node: nodeFlag }, ({ role, node }) =>
   Calls.send((api) =>

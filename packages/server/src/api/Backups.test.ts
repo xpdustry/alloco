@@ -6,7 +6,6 @@ import * as Schema from "effect/Schema";
 import { SqlClient } from "effect/sql";
 
 import { Authenticator } from "#access/Authenticator.ts";
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import * as TestAccess from "#access/TestAccess.ts";
 import { Backups as BackupsService } from "#lifecycle/Backups.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
@@ -235,7 +234,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
     );
 
     it.effect(
-      "lets a data-write role back up without reading config, gated on the engine",
+      "lets a role with files.write back up without settings.read, gated on the engine",
       withSeed(
         function* ({ send, cookie, project }, { admin, org }) {
           const volume = yield* makeVolume(send, cookie, project.id, "world");
@@ -245,7 +244,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
           const role = yield* send
             .post(`/v1/orgs/${org}/roles`, cookie, {
               name: "Archivist",
-              levels: { ...NO_LEVELS, data: "write" },
+              permissions: ["files.read", "files.write"],
             })
             .pipe(bodyAs(Access.Role));
           yield* inviteBob(send, cookie, Access.projectScope(project.id), role.id);

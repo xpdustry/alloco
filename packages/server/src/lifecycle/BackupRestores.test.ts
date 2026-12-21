@@ -609,59 +609,55 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
     }),
   );
 
-  it.effect("restores only with Data full on the project and Power write on every mounter", () =>
-    onNode(function* (scene, backups) {
-      const paper = yield* server(scene, "paper", "game");
-      const viewer = yield* server(scene, "viewer", "app", { readOnly: true });
-      const record = yield* takeBackup(scene);
-      const roles = yield* Roles;
-      const archivist = yield* roles.create(scene.admin, scene.org, {
-        name: "Archivist",
-        levels: {
-          console: "none",
-          power: "read",
-          data: "full",
-          config: "read",
-          network: "none",
-          access: "none",
-          node: "none",
-        },
-      });
-      const pia = yield* TestAccess.join(
-        scene.admin,
-        "pia",
-        Access.projectScope(scene.project.id),
-        archivist.id,
-      );
-      const memberships = yield* Memberships;
-      const operateAs = Effect.fn("operateAs")(function* (unit: Ids.UnitId) {
-        const invite = yield* memberships.createInvite(scene.admin, {
-          scope: Access.unitScope(unit),
-          role: Access.OPERATOR_ROLE_ID,
+  it.effect(
+    "restores only with backups.manage on the project and power.control on every mounter",
+    () =>
+      onNode(function* (scene, backups) {
+        const paper = yield* server(scene, "paper", "game");
+        const viewer = yield* server(scene, "viewer", "app", { readOnly: true });
+        const record = yield* takeBackup(scene);
+        const roles = yield* Roles;
+        const archivist = yield* roles.create(scene.admin, scene.org, {
+          name: "Archivist",
+          permissions: ["files.write", "backups.manage", "volumes.delete", "settings.read"],
         });
-        yield* memberships.acceptInvite(Redacted.make(invite.code), {
-          kind: "existing",
-          principal: pia.principal,
+        const pia = yield* TestAccess.join(
+          scene.admin,
+          "pia",
+          Access.projectScope(scene.project.id),
+          archivist.id,
+        );
+        const memberships = yield* Memberships;
+        const operateAs = Effect.fn("operateAs")(function* (unit: Ids.UnitId) {
+          const invite = yield* memberships.createInvite(scene.admin, {
+            scope: Access.unitScope(unit),
+            role: Access.OPERATOR_ROLE_ID,
+          });
+          yield* memberships.acceptInvite(Redacted.make(invite.code), {
+            kind: "existing",
+            principal: pia.principal,
+          });
         });
-      });
-      yield* operateAs(paper);
-      const operator = yield* TestAccess.join(
-        scene.admin,
-        "otto",
-        Access.orgScope(scene.org),
-        Access.OPERATOR_ROLE_ID,
-      );
-      const refusals = yield* Effect.forEach(
-        [pia.principal, operator.principal],
-        (principal) =>
-          TestAccess.refusal(backups.restore(principal, record.id, { keepStopped: true })),
-        { concurrency: 1 },
-      );
-      assert.deepStrictEqual(refusals, ["Forbidden", "Forbidden"]);
-      yield* operateAs(viewer);
-      const restored = yield* ran(backups.restore(pia.principal, record.id, { keepStopped: true }));
-      assert.strictEqual(restored.state, "done");
-    }),
+        yield* operateAs(paper);
+        const operator = yield* TestAccess.join(
+          scene.admin,
+          "otto",
+          Access.orgScope(scene.org),
+          Access.OPERATOR_ROLE_ID,
+        );
+        const refusals = yield* Effect.forEach(
+          [pia.principal, operator.principal],
+          (principal) =>
+            TestAccess.refusal(backups.restore(principal, record.id, { keepStopped: true })),
+          { concurrency: 1 },
+        );
+        assert.deepStrictEqual(refusals, ["Forbidden", "Forbidden"]);
+        yield* operateAs(viewer);
+        const restored = yield* ran(
+          backups.restore(pia.principal, record.id, { keepStopped: true }),
+        );
+        assert.strictEqual(restored.state, "done");
+      }),
   );
 
   it.effect("refuses a restored volume whose directory no longer carries its quota project", () =>
@@ -810,15 +806,14 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         const roles = yield* Roles;
         const archivist = yield* roles.create(scene.admin, scene.org, {
           name: "Archivist",
-          levels: {
-            console: "none",
-            power: "write",
-            data: "full",
-            config: "read",
-            network: "none",
-            access: "none",
-            node: "none",
-          },
+          permissions: [
+            "power.control",
+            "power.update",
+            "files.write",
+            "backups.manage",
+            "volumes.delete",
+            "settings.read",
+          ],
         });
         const pia = yield* TestAccess.join(
           scene.admin,

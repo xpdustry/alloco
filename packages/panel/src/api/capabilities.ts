@@ -62,7 +62,13 @@ const decide = (check: Check, signal: AbortSignal) =>
  */
 export type Capability =
   | { readonly state: "allowed"; readonly allowed: true; readonly reason: null }
-  | { readonly state: "denied"; readonly allowed: false; readonly reason: string }
+  | {
+      readonly state: "denied";
+      readonly allowed: false;
+      readonly reason: string;
+      /** What the node named as missing, for a screen that says where once instead of per row. */
+      readonly missing?: ReadonlyArray<Decision["missing"][number]>;
+    }
   | { readonly state: "checking"; readonly allowed: false; readonly reason: string }
   | {
       readonly state: "failed";
@@ -94,10 +100,12 @@ const failed = (error: unknown, retry: () => void): Capability => ({
   retry,
 });
 
-const denied = (decision: Decision): Capability =>
-  deniedBecause(
-    MissingRights.sentence(decision.missing) || decision.reason || "Permission denied.",
-  );
+const denied = (decision: Decision): Capability => ({
+  state: "denied",
+  allowed: false,
+  reason: MissingRights.sentence(decision.missing) || decision.reason || "Permission denied.",
+  missing: decision.missing,
+});
 
 const DECISIONS: Readonly<Record<Decision["status"], (decision: Decision) => Capability>> = {
   allow: () => ALLOWED,

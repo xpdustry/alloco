@@ -7,7 +7,6 @@ import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
-import { NO_LEVELS } from "#access/PermissionMatrix.ts";
 import * as TestLifecycle from "#lifecycle/TestLifecycle.ts";
 import * as TestStore from "#store/TestStore.ts";
 
@@ -252,7 +251,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         const role = yield* send
           .post(`/v1/orgs/${world.org}/roles`, cookie, {
             name: "Data steward",
-            levels: { ...NO_LEVELS, power: "read", data: "write" },
+            permissions: ["files.read", "files.write"],
           })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.orgScope(world.org), role.id);

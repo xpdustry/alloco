@@ -23,7 +23,12 @@ const NIGHTLY: Schemas["BackupPolicy"] = {
 const decision = (allowed: boolean): Schemas["CapabilityDecision"] =>
   allowed
     ? { status: "allow", reason: null, missing: [], extendUrl: null }
-    : { status: "deny", reason: "Requires Configuration full.", missing: [], extendUrl: null };
+    : {
+        status: "deny",
+        reason: "Requires Rename the organisation, set backup policies.",
+        missing: [],
+        extendUrl: null,
+      };
 
 /** A node with one policy, allowing exactly the `allowed` actions on the organisation. */
 const mount = async (allowed: ReadonlyArray<string>) => {

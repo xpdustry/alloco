@@ -135,7 +135,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
   });
 
   it.effect(
-    "reads Node Health with Node read, a token's within its owner's",
+    "reads Node Health with node.read, a token's within its owner's",
     withAdmin(function* ({ send, cookie }, { org }) {
       const tokenOf = (owner: string, grants: ReadonlyArray<Access.TokenGrant>) =>
         send
@@ -157,7 +157,7 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       yield* answersProblem(send.get("/v1/node/health", bob), 403);
       const theirs = yield* tokenOf(bob, []);
       const theirRefusal = yield* forbidden(send("/v1/node/health", { bearer: theirs.secret }));
-      assert.isUndefined(theirRefusal.extendUrl, "Bob holds no Node read to hand on");
+      assert.isUndefined(theirRefusal.extendUrl, "Bob holds no node.read to hand on");
     }),
   );
 

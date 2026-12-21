@@ -136,7 +136,7 @@ const CONFLICT: Readonly<Record<Schemas["ConflictCode"], string>> = {
   integration_in_use: "This integration is still in use. Remove what uses it first.",
   key_patch_conflict: "This file's managed keys changed since you loaded it. Reload and try again.",
   last_node_admin:
-    "At least one active person must keep full Node and Access permission on the node. Grant it to someone else first.",
+    "At least one active person must keep every Node and Access permission on the node. Give someone else Node Admin first.",
   managed_file_conflict: "A managed file already exists at that path.",
   name_taken: "That name is already in use.",
   node_disk_full: "Not enough disk space on the node. Free up space and try again.",
@@ -207,6 +207,7 @@ const VALIDATION: Readonly<Record<Schemas["ValidationCode"], string>> = {
   invalid_limits: "Resource limits are out of range.",
   invalid_node_settings: "These node settings cannot be saved.",
   invalid_recipe: "This recipe is not valid.",
+  invalid_role: "An organisation's role cannot hold a permission of the node.",
   invalid_share: "Invalid share target or receiving organisation.",
   invalid_token_grants: "This token follows your account: it has no grants to change.",
   invalid_unit: "Invalid server settings.",

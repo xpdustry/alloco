@@ -10,7 +10,6 @@ import { SqlClient, type SqlError } from "effect/sql";
 import * as Rows from "#store/Rows.ts";
 
 import { Unauthenticated } from "./Errors.ts";
-import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PermissionRules from "./PermissionRules.ts";
 import { NODE, type Place } from "./Places.ts";
 
@@ -52,35 +51,18 @@ export interface Loaded {
   readonly viewing: Viewing | null;
 }
 
-export const LEVEL_COLUMNS = {
-  console_level: Access.Level,
-  power_level: Access.Level,
-  data_level: Access.Level,
-  configuration_level: Access.Level,
-  network_level: Access.Level,
-  access_level: Access.Level,
-  node_level: Access.Level,
+/** The permissions a stored role holds: what a role row carries in place of its name. */
+export const PERMISSION_COLUMNS = {
+  permissions_json: Schema.fromJsonString(Schema.Array(Access.Permission)),
 };
 
-/** `LEVEL_COLUMNS` as a select list, each qualified by the `role` table's alias. */
-export const levelColumns = (alias: string) =>
-  Arr.join(
-    Arr.map(Object.keys(LEVEL_COLUMNS), (column) => `${alias}.${column}`),
-    ", ",
-  );
-
-type LevelRow = Schema.Struct<typeof LEVEL_COLUMNS>["Type"];
-
-export const levelsOf = (row: LevelRow): Access.Levels =>
-  PermissionMatrix.clampLevels({
-    console: row.console_level,
-    power: row.power_level,
-    data: row.data_level,
-    config: row.configuration_level,
-    network: row.network_level,
-    access: row.access_level,
-    node: row.node_level,
-  });
+/**
+ * What a stored role holds, each permission with all it includes: stored roles are closed as they
+ * are written, and closing them again on the way in keeps them so if a permission later comes to
+ * include another.
+ */
+export const permissionsOf = (row: Schema.Struct<typeof PERMISSION_COLUMNS>["Type"]) =>
+  Permissions.closed(row.permissions_json);
 
 const SqliteBoolean = Schema.Literals([0, 1]);
 
@@ -94,7 +76,7 @@ const HolderRow = Schema.Struct({
   viewing_person_id: Schema.NullOr(Ids.PersonId),
   viewing_until: Schema.NullOr(Schema.Int),
 });
-const GrantRow = Schema.Struct({ scope: Access.Scope, ...LEVEL_COLUMNS });
+const GrantRow = Schema.Struct({ scope: Access.Scope, ...PERMISSION_COLUMNS });
 const PlaceRow = Schema.Struct({
   scope: Schema.String,
   org: Schema.NullOr(Ids.OrgId),
@@ -105,7 +87,7 @@ const PermissionGrantRow = Schema.Struct({ scope: Access.Scope, permission: Acce
 const RoleRow = Schema.Struct({
   id: Ids.RoleId,
   organisation_id: Schema.NullOr(Ids.OrgId),
-  ...LEVEL_COLUMNS,
+  ...PERMISSION_COLUMNS,
 });
 const ScopeRow = Schema.Struct({ scope: Access.Scope });
 const InviteScopesRow = Schema.Struct({
@@ -160,7 +142,7 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
 ) {
   const sql = yield* SqlClient.SqlClient;
   const roles = yield* sql`
-    SELECT held.scope, ${sql.literal(levelColumns("r"))}
+    SELECT held.scope, r.permissions_json
     FROM ${sql(holder.table)} AS held
     JOIN role r ON r.id = held.role_id AND r.deleted_at IS NULL
     WHERE held.${sql(holder.column)} = ${id}
@@ -172,13 +154,9 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
           SELECT scope, permission FROM token_grant
           WHERE token_id = ${id} AND permission IS NOT NULL
         `.pipe(Rows.all(PermissionGrantRow));
-  // A role's levels turn into its permissions here, once; a token's permissions on one place are
-  // one grant there, each with all it includes.
+  // A token's permissions on one place are one grant there, each with all it includes.
   const held = [
-    ...Arr.map(roles, (row) => ({
-      scope: row.scope,
-      permissions: PermissionMatrix.permissionsOf(levelsOf(row)),
-    })),
+    ...Arr.map(roles, (row) => ({ scope: row.scope, permissions: permissionsOf(row) })),
     ...Arr.map(Arr.dedupe(Arr.map(granted, (row) => row.scope)), (scope) => ({
       scope,
       permissions: Permissions.closed(
@@ -297,7 +275,6 @@ export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
 interface StoredRole {
   readonly org: Ids.OrgId | null;
   readonly builtIn: boolean;
-  readonly levels: Access.Levels;
   readonly permissions: ReadonlySet<Permissions.PermissionId>;
 }
 
@@ -307,7 +284,7 @@ export const isBuiltIn = (role: Ids.RoleId) =>
 const roleOf = (id: Ids.RoleId) =>
   SqlClient.SqlClient.use(
     (sql) => sql`
-      SELECT r.id, r.organisation_id, ${sql.literal(levelColumns("r"))}
+      SELECT r.id, r.organisation_id, r.permissions_json
       FROM role r WHERE r.id = ${id} AND r.deleted_at IS NULL
     `,
   ).pipe(
@@ -315,15 +292,11 @@ const roleOf = (id: Ids.RoleId) =>
     Effect.map(
       Option.match({
         onNone: (): StoredRole | undefined => undefined,
-        onSome: (row) => {
-          const levels = levelsOf(row);
-          return {
-            org: row.organisation_id,
-            builtIn: isBuiltIn(row.id),
-            levels,
-            permissions: PermissionMatrix.permissionsOf(levels),
-          };
-        },
+        onSome: (row) => ({
+          org: row.organisation_id,
+          builtIn: isBuiltIn(row.id),
+          permissions: permissionsOf(row),
+        }),
       }),
     ),
   );
@@ -527,12 +500,13 @@ const mountersOf = (volume: Ids.VolumeId | undefined) =>
 
 /**
  * Where a role may be held. On the node: the built-in roles and the node's own. Inside an
- * organisation: its own roles and the built-in ones, none of which may carry a Node level.
+ * organisation: its own roles and the built-in ones that hold nothing of the node.
  */
-const usableOn = (role: StoredRole, place: Place) =>
-  place.kind === "node"
-    ? role.org === null
-    : role.levels.node === "none" && (role.org === null ? role.builtIn : role.org === place.org);
+const usableOn = (role: StoredRole, place: Place) => {
+  if (place.kind === "node") return role.org === null;
+  if (role.org !== null) return role.org === place.org;
+  return role.builtIn && !Arr.some([...role.permissions], (id) => Permissions.NODE_ONLY.has(id));
+};
 
 interface Wanted {
   readonly scope: Access.Scope;
@@ -593,9 +567,9 @@ const wantedOf = Effect.fn("PrincipalLoader.wantedOf")(function* (
   if (role === undefined || roleId === undefined) return [];
   if (action === "role.update") {
     const permissions =
-      targets.levels === undefined
+      targets.permissions === undefined
         ? role.permissions
-        : PermissionMatrix.permissionsOf(PermissionMatrix.clampLevels(targets.levels));
+        : Permissions.closed(targets.permissions);
     const scopes = yield* heldOn(roleId, now);
     return Arr.map(scopes, (held): Wanted => ({ scope: held, role, permissions }));
   }

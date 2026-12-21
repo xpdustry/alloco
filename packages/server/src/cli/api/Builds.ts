@@ -412,7 +412,7 @@ const showSettings = Render.answer(System.RevisedBuildSettings, (settings) =>
 
 const settingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getBuildSettings(), showSettings),
-).pipe(Command.withDescription("Show what each build gets (Node read)"));
+).pipe(Command.withDescription("Show what each build gets (node.read)"));
 
 const mib = (name: string, description: string) =>
   Args.count(name, description).pipe(
@@ -453,12 +453,14 @@ const settingsSet = Command.make(
       yield* showSettings(saved);
     }),
 ).pipe(
-  Command.withDescription("Change what each build gets; unset flags keep their value (Node write)"),
+  Command.withDescription(
+    "Change what each build gets; unset flags keep their value (node.recipes)",
+  ),
 );
 
 const settings = Command.make("settings").pipe(
   Command.withDescription(
-    "Read and change node-wide build limits (Node read, Node write to change)",
+    "Read and change node-wide build limits (node.read, node.recipes to change)",
   ),
   Command.withSubcommands([settingsGet, settingsSet]),
 );

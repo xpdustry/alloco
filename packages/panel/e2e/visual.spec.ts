@@ -217,64 +217,74 @@ test("keeps local filters steady, clear targets separate, and 930px touch contro
   await checkQuickFilter(page, `${node.projectPath}/new`);
 });
 
-test("aligns role holders, keeps actions independent, and scrolls the reference sheet @mobile", async ({
+test("lists roles, keeps a long name and its button in its row, and unfolds and opens a role @mobile", async ({
   page,
   node,
   isMobile,
 }) => {
-  const name = "QA".padEnd(64, "x");
+  const name = "QA".padEnd(60, "x");
   await patchJson<{ roles: Schemas["Role"][] }>(page, "**/v1/orgs/*/roles", (json) => {
     const viewer = json.roles.find((role) => role.name === "Viewer");
     if (!viewer) throw new Error("Missing Viewer");
-    json.roles.push({
-      ...viewer,
-      id: "rol_00000000000000000000000029",
-      name,
-      builtIn: false,
-      holders: 0,
-    });
-  });
-  await page.setViewportSize(isMobile ? { width: 320, height: 710 } : { width: 1160, height: 840 });
-  await page.goto(`${node.orgPath}/roles`);
-  const toggle = page.getByRole("button", { name: `Permissions for ${name}` });
-  await expect(toggle).toBeVisible();
-  await waitUntilSettled(page);
-  const holders = page.locator("[data-role-holders]:visible");
-  if (isMobile) await expect(holders).toHaveCount(0);
-  else {
-    const columns = await holders.evaluateAll((items) =>
-      items.map((el) => el.getBoundingClientRect().left),
+    // Eleven roles: the four built in, the long name, and six more.
+    const extra = ["Builder", "Caretaker", "Deployer", "Keeper", "Moderator", "Watcher"];
+    json.roles.push(
+      ...[name, ...extra].map((each, index) => ({
+        ...viewer,
+        id: `rol_000000000000000000000000${30 + index}`,
+        name: each,
+        builtIn: false,
+        holders: 0,
+      })),
     );
-    expect(columns.length).toBeGreaterThan(1);
-    expect(Math.max(...columns) - Math.min(...columns)).toBeLessThan(1);
+  });
+  const width = isMobile ? 390 : 1160;
+  await page.setViewportSize({ width, height: 844 });
+  await page.goto(`${node.orgPath}/roles`);
+  const roles = page.getByRole("list", { name: "Roles" }).getByRole("listitem");
+  await expect(roles).toHaveCount(11);
+  await waitUntilSettled(page);
+  // Patched in, the node holds no such role, so it is not the viewer's to edit: Details, its label
+  // shown at any width.
+  const open = page.getByRole("button", { name: `Details of ${name}` });
+  await expect(open).toHaveText("Details");
+  const item = roles.filter({ has: open });
+  const fold = item.getByRole("button", { expanded: false });
+  await expect(fold).toContainText(name);
+  // Every row fits the screen, and the long name wraps inside its own rather than running out.
+  for (const each of await roles.all()) {
+    const box = await boxOf(each);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
   }
-  const menu = page.getByRole("button", { name: `Actions for ${name}` });
-  await menu.click();
+  expect(
+    await fold.evaluate((button) =>
+      Math.max(
+        ...[...button.querySelectorAll("span")].map((span) => span.scrollWidth - span.clientWidth),
+      ),
+    ),
+  ).toBeLessThanOrEqual(0);
+  expect((await boxOf(open)).x + (await boxOf(open)).width).toBeLessThanOrEqual(width);
+  await assertCleanLayout(page, "roles listed");
+
+  await fold.click();
+  await expect(item.getByRole("button", { expanded: true })).toBeFocused();
+  await expect(item.getByRole("tree", { name: `What ${name} gives` })).toBeVisible();
+  await expect(item.getByRole("treeitem", { name: /^Console, / })).toBeVisible();
+  await expect(item.getByRole("treeitem").filter({ hasText: "Send console commands" })).toHaveCount(
+    0,
+  );
+  await assertCleanLayout(page, "a role unfolded");
+
+  await open.click();
+  const sheet = page.getByRole("dialog", { name });
+  await expect(
+    sheet.getByText("Saved changes apply at once to everyone with this role."),
+  ).toBeVisible();
+  await sheet.getByRole("button", { name: `Actions for ${name}` }).click();
   await expect(page.getByRole("menuitem", { name: "Rename" })).toBeVisible();
   await page.keyboard.press("Escape");
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await toggle.press("Enter");
-  await expect(toggle).toHaveAttribute("aria-expanded", "true");
-  await expect(
-    page.getByText("Changes apply immediately to everyone with this role."),
-  ).toBeVisible();
-  const label = toggle.getByText(name, { exact: true });
-  expect(await label.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
-  await toggle.press("Space");
-  await expect(toggle).toHaveAttribute("aria-expanded", "false");
-  await assertCleanLayout(page, "mixed roles");
-
-  if (isCompactViewport(page)) {
-    await page.setViewportSize({ width: 320, height: 568 });
-    await page.getByRole("button", { name: "Permission levels reference" }).tap();
-    const sheet = page.getByRole("dialog", { name: "Permission levels" });
-    const body = sheet.locator('[data-slot="scroll-area-viewport"]');
-    await expect(body).toBeFocused();
-    const viewport = await boxOf(body);
-    expect(viewport.y + viewport.height).toBe(568);
-    await page.keyboard.press("PageDown");
-    await expect.poll(() => body.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
-  }
+  await expect(sheet.getByRole("tree", { name: `Permissions for ${name}` })).toBeVisible();
+  await assertCleanLayout(page, "a role open");
 });
 
 test("pending settings keep one review row and stable server controls @mobile", async ({

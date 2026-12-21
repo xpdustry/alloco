@@ -4,8 +4,8 @@ import { rolesQuery } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
 import { Field, Select } from "../ui/Field.tsx";
 import type { Options } from "../ui/options.ts";
-import { type RoleHome, roleGroupsOf, roleSummaryOf } from "./grid.ts";
 import { roleIcon } from "./RoleAccess.tsx";
+import { type RoleHome, roleGroupsOf, roleSummaryOf } from "./roles.ts";
 import { useScopeOptions } from "./ScopeName.tsx";
 
 type Role = Schemas["Role"];

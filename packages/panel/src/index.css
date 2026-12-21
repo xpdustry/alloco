@@ -899,6 +899,10 @@
     @apply sticky top-(--header-bar) z-10 -my-2 bg-background py-2;
   }
 }
+/* Opaque as what it sits on: a sticky column that rows scroll under, on a card or on the page. */
+@utility surface-fill {
+  background-color: var(--surface, var(--card));
+}
 /* What an editor sits on: a card, unless an ancestor says otherwise. */
 @layer components {
   [data-slot="dialog-content"],

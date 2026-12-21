@@ -240,19 +240,11 @@ describe("cli/api payloads", () => {
   it.effect("maps flags onto each group's payload", () =>
     Effect.gen(function* () {
       yield* expectWrite(
-        `role create --org ${ORG} --name Console --level console=write`,
+        `role create --org ${ORG} --name Console --permission console.send`,
         `POST /v1/orgs/${ORG}/roles`,
         {
           name: "Console",
-          levels: {
-            console: "write",
-            power: "none",
-            data: "none",
-            config: "none",
-            network: "none",
-            access: "none",
-            node: "none",
-          },
+          permissions: ["console.send"],
         },
       );
       yield* expectWrite(

@@ -1,11 +1,10 @@
 import { Access, Ids } from "@alloco/contract";
-import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
+import { Permissions } from "@alloco/contract/pure";
 import { assert, describe, it } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as FastCheck from "fast-check";
 
-import * as PermissionMatrix from "./PermissionMatrix.ts";
 import * as PermissionRules from "./PermissionRules.ts";
 import { NODE, type Place, projectOf, scopeOf } from "./Places.ts";
 
@@ -38,7 +37,6 @@ const onSite: Place = {
 };
 
 const ACTIONS = Access.Action.literals;
-const LEVELS = Access.Level.literals;
 
 /** A call on a custom server, moving from another project, on a volume another server mounts. */
 const FACTS = { place: onPaper, origin: inWeb, mounters: [onLobby], customUnit: true };
@@ -53,38 +51,36 @@ const WHERE = new Map<string, string>([
 ]);
 
 /**
- * What every action took when roles held levels, a category, a level and where, and the permission
- * that now stands for it. Frozen as the evaluator moved to permissions: stored roles are still
- * levels, so a change on the left changes who may do what today, and one on the right who may once
- * roles hold permissions.
+ * What every action takes, where, by one permission. Frozen: a change here changes who may do
+ * what, and is made on purpose.
  */
 const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
-  "node.settings.update": ["node full node = node.settings"],
-  "node.health.read": ["node read node = node.read"],
-  "node.operations.read": ["node read node = node.read"],
-  "node.alerts.update": ["node write node = node.operate"],
-  "recipe.write": ["node write node = node.recipes"],
-  "org.create": ["node write node = node.orgs"],
+  "node.settings.update": ["node = node.settings"],
+  "node.health.read": ["node = node.read"],
+  "node.operations.read": ["node = node.read"],
+  "node.alerts.update": ["node = node.operate"],
+  "recipe.write": ["node = node.recipes"],
+  "org.create": ["node = node.orgs"],
   "org.read": ["member"],
-  "org.update": ["config full org = org.manage"],
-  "org.delete": ["node full node = node.orgs.delete"],
-  "org.setBudget": ["node write node = node.orgs"],
-  "org.addPortRange": ["node write node = node.orgs"],
-  "org.releasePortRange": ["node write node = node.orgs"],
-  "org.setPortRanges": ["node write node = node.orgs"],
-  "org.setRecipePolicy": ["node write node = node.orgs"],
-  "org.setDomainVerification": ["node full node = node.settings"],
-  "role.list": ["access read org = members.read"],
-  "role.create": ["access write org = roles.manage"],
-  "role.update": ["access write org = roles.manage"],
-  "role.delete": ["access write org = roles.manage"],
-  "member.list": ["access read target = members.read"],
-  "member.grant": ["access write target = members.manage"],
-  "member.update": ["access write target = members.manage", "access write origin = members.manage"],
-  "member.remove": ["access write target = members.manage"],
-  "invite.list": ["access read target = members.read"],
-  "invite.create": ["access write target = members.manage"],
-  "invite.withdraw": ["access write target = members.manage"],
+  "org.update": ["org = org.manage"],
+  "org.delete": ["node = node.orgs.delete"],
+  "org.setBudget": ["node = node.orgs"],
+  "org.addPortRange": ["node = node.orgs"],
+  "org.releasePortRange": ["node = node.orgs"],
+  "org.setPortRanges": ["node = node.orgs"],
+  "org.setRecipePolicy": ["node = node.orgs"],
+  "org.setDomainVerification": ["node = node.settings"],
+  "role.list": ["org = members.read"],
+  "role.create": ["org = roles.manage"],
+  "role.update": ["org = roles.manage"],
+  "role.delete": ["org = roles.manage"],
+  "member.list": ["target = members.read"],
+  "member.grant": ["target = members.manage"],
+  "member.update": ["target = members.manage", "origin = members.manage"],
+  "member.remove": ["target = members.manage"],
+  "invite.list": ["target = members.read"],
+  "invite.create": ["target = members.manage"],
+  "invite.withdraw": ["target = members.manage"],
   "invite.accept": ["person"],
   "session.revoke": ["person"],
   "pin.update": ["person"],
@@ -93,72 +89,65 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "token.update": ["person"],
   "token.revoke": ["person"],
   "share.list": ["member"],
-  "share.create": ["access write target = shares.manage"],
-  "share.revoke": ["access write target = shares.manage"],
-  "project.create": ["config full org = projects.manage"],
-  "project.update": ["config write target = settings.write"],
-  "project.delete": ["config full org = projects.manage"],
-  "unit.create": ["config write project = servers.create"],
-  "unit.custom": ["config full project = servers.custom"],
-  "unit.update": ["config write target = settings.write"],
-  "unit.delete": ["config write target = servers.delete", "config full target = servers.custom"],
-  "unit.forward": ["network write target = network.forward"],
-  "volume.create": ["config write project = volumes.manage"],
-  "volume.read": ["config read target or mounters = settings.read"],
-  "volume.update": ["config write target or mounters = volumes.manage"],
-  "volume.setBackupPolicy": ["data full target or mounters = backups.manage"],
-  "volume.delete": ["data full project = volumes.delete"],
-  "volume.restore": [
-    "data full target or mounters = backups.manage",
-    "power write mounters = power.control",
-  ],
-  "backup.list": ["data read target or mounters = files.read"],
-  "backup.create": ["data write target or mounters = files.write"],
-  "backup.delete": ["data full target or mounters = backups.manage"],
-  "backup.download": ["data write target or mounters = files.write"],
-  "backupPolicy.update": ["config full org = org.manage"],
-  "backupPolicy.delete": ["config full org = org.manage"],
-  "build.list": ["config read target = settings.read"],
-  "build.create": ["config full project = servers.custom"],
-  "build.cancel": ["config full project = servers.custom"],
-  "console.read": ["console read target = console.read"],
-  "console.write": ["console write target = console.send"],
-  "console.exec": [
-    "console write target = console.send",
-    "data write target = files.write",
-    "config write target = settings.write",
-  ],
-  "power.read": ["power read target = power.read"],
-  "power.start": ["power write target = power.control"],
-  "power.stop": ["power write target = power.control"],
-  "power.restart": ["power write target = power.control"],
-  "power.redeploy": ["power write target = power.update"],
-  "power.update": ["power write target = power.update"],
-  "power.startNew": ["power write project = power.control"],
-  "alert.update": ["power write target = power.control"],
-  "files.read": ["data read target = files.read"],
-  "files.write": ["data write target = files.write"],
-  "files.remove": ["data write target = files.write"],
-  "files.saveAndRestart": ["data write target = files.write", "power write target = power.control"],
-  "config.read": ["config read target = settings.read"],
-  "config.write": ["config write target = settings.write"],
-  "secret.reveal": ["config write target = settings.write"],
-  "network.read": ["network read target = network.read"],
-  "network.write": ["network write target = network.manage"],
-  "gateway.reconcile": ["node write node = node.operate"],
-  "access.read": ["access read target = members.read"],
-  "person.list": ["access read node = people.read"],
-  "person.create": ["access write node = people.manage"],
-  "person.update": ["access write node = people.manage"],
-  "person.resetPassword": ["person", "access full node = people.impersonate"],
-  "person.view": ["person", "access full node = people.impersonate"],
-  "person.revokeSessions": ["access write node = people.manage"],
-  "system.read": ["node read node = node.read"],
-  "system.update": ["node full node = node.settings"],
-  "system.builds.read": ["node read node = node.read"],
-  "system.builds.update": ["node write node = node.recipes"],
-  "systemBackup.create": ["node full node = node.settings"],
-  "systemBackup.delete": ["node full node = node.settings"],
+  "share.create": ["target = shares.manage"],
+  "share.revoke": ["target = shares.manage"],
+  "project.create": ["org = projects.manage"],
+  "project.update": ["target = settings.write"],
+  "project.delete": ["org = projects.manage"],
+  "unit.create": ["project = servers.create"],
+  "unit.custom": ["project = servers.custom"],
+  "unit.update": ["target = settings.write"],
+  "unit.delete": ["target = servers.delete", "target = servers.custom"],
+  "unit.forward": ["target = network.forward"],
+  "volume.create": ["project = volumes.manage"],
+  "volume.read": ["target or mounters = settings.read"],
+  "volume.update": ["target or mounters = volumes.manage"],
+  "volume.setBackupPolicy": ["target or mounters = backups.manage"],
+  "volume.delete": ["project = volumes.delete"],
+  "volume.restore": ["target or mounters = backups.manage", "mounters = power.control"],
+  "backup.list": ["target or mounters = files.read"],
+  "backup.create": ["target or mounters = files.write"],
+  "backup.delete": ["target or mounters = backups.manage"],
+  "backup.download": ["target or mounters = files.write"],
+  "backupPolicy.update": ["org = org.manage"],
+  "backupPolicy.delete": ["org = org.manage"],
+  "build.list": ["target = settings.read"],
+  "build.create": ["project = servers.custom"],
+  "build.cancel": ["project = servers.custom"],
+  "console.read": ["target = console.read"],
+  "console.write": ["target = console.send"],
+  "console.exec": ["target = console.send", "target = files.write", "target = settings.write"],
+  "power.read": ["target = power.read"],
+  "power.start": ["target = power.control"],
+  "power.stop": ["target = power.control"],
+  "power.restart": ["target = power.control"],
+  "power.redeploy": ["target = power.update"],
+  "power.update": ["target = power.update"],
+  "power.startNew": ["project = power.control"],
+  "alert.update": ["target = power.control"],
+  "files.read": ["target = files.read"],
+  "files.write": ["target = files.write"],
+  "files.remove": ["target = files.write"],
+  "files.saveAndRestart": ["target = files.write", "target = power.control"],
+  "config.read": ["target = settings.read"],
+  "config.write": ["target = settings.write"],
+  "secret.reveal": ["target = settings.write"],
+  "network.read": ["target = network.read"],
+  "network.write": ["target = network.manage"],
+  "gateway.reconcile": ["node = node.operate"],
+  "access.read": ["target = members.read"],
+  "person.list": ["node = people.read"],
+  "person.create": ["node = people.manage"],
+  "person.update": ["node = people.manage"],
+  "person.resetPassword": ["person", "node = people.impersonate"],
+  "person.view": ["person", "node = people.impersonate"],
+  "person.revokeSessions": ["node = people.manage"],
+  "system.read": ["node = node.read"],
+  "system.update": ["node = node.settings"],
+  "system.builds.read": ["node = node.read"],
+  "system.builds.update": ["node = node.recipes"],
+  "systemBackup.create": ["node = node.settings"],
+  "systemBackup.delete": ["node = node.settings"],
 };
 
 /** Handing out a role on the node, or taking one back, takes more than it does in an organisation. */
@@ -172,39 +161,6 @@ const GRANTS_ON_NODE: ReadonlyArray<Access.Action> = [
   "invite.create",
   "invite.withdraw",
 ];
-
-const anyLevel = FastCheck.constantFrom(...LEVELS);
-const anyLevels: FastCheck.Arbitrary<Access.Levels> = FastCheck.record({
-  console: anyLevel,
-  power: anyLevel,
-  data: anyLevel,
-  config: anyLevel,
-  network: anyLevel,
-  access: anyLevel,
-  node: anyLevel,
-});
-
-/** The levels `held` comes back to: in each category, the highest whose permissions it all holds. */
-const levelsBack = (held: ReadonlySet<Permissions.PermissionId>): Access.Levels => {
-  const holds = (id: Permissions.PermissionId) => held.has(id) || Permissions.FLOOR.includes(id);
-  const back = (category: Access.Category) =>
-    Arr.reduce(LEVELS, "none" satisfies Access.Level, (most: Access.Level, level) => {
-      const own = Arr.filter(Permissions.PERMISSION_IDS, (id) => {
-        const [was, at] = PermissionMatrix.WAS[id];
-        return was === category && at === level;
-      });
-      return own.length > 0 && Arr.every(own, holds) ? level : most;
-    });
-  return {
-    console: back("console"),
-    power: back("power"),
-    data: back("data"),
-    config: back("config"),
-    network: back("network"),
-    access: back("access"),
-    node: back("node"),
-  };
-};
 
 type Where = "target" | "project" | "mounters";
 
@@ -298,15 +254,14 @@ const anyFacts: FastCheck.Arbitrary<PermissionRules.Facts> = FastCheck.record({
 });
 
 describe("access/PermissionRules", () => {
-  it("takes for every action the level it took, where it took it, by one permission", () => {
+  it("takes for every action one permission, where it takes it", () => {
     for (const action of ACTIONS) {
       const takes = Arr.map(PermissionRules.needsOf(action, FACTS) ?? [], (need) => {
         if (need.kind === "person") return "person";
         if (need.kind === "membership") return "member";
-        const was = Arr.join(PermissionMatrix.WAS[need.permission], " ");
         const where = WHERE.get(scopeOf(need.place));
         const or = need.kind === "volume" ? " or mounters" : "";
-        return `${was} ${where}${or} = ${need.permission}`;
+        return `${where}${or} = ${need.permission}`;
       });
       assert.deepStrictEqual(takes, TOOK[action], action);
     }
@@ -346,7 +301,7 @@ describe("access/PermissionRules", () => {
     );
   });
 
-  it("takes access to the node itself to hand out a role there, and full Access as it did", () => {
+  it("takes access to the node itself to hand out a role there, and nothing else", () => {
     const onNode = { place: NODE, origin: NODE };
     const granting = Arr.filter(ACTIONS, (action) =>
       Arr.some(
@@ -358,11 +313,7 @@ describe("access/PermissionRules", () => {
     for (const action of GRANTS_ON_NODE) {
       const needs = PermissionRules.needsOf(action, onNode) ?? [];
       assert.isTrue(
-        Arr.every(
-          needs,
-          (need) =>
-            need.kind === "permission" && PermissionMatrix.WAS[need.permission][1] === "full",
-        ),
+        Arr.every(needs, (need) => need.kind === "permission" && need.permission === "node.access"),
         action,
       );
       assert.isAbove(needs.length, 0, action);
@@ -370,19 +321,16 @@ describe("access/PermissionRules", () => {
   });
 
   it("names each permission the grants handed out lack once on its place, as first handed", () => {
-    const one = (category: Access.Category, level: Access.Level) => ({
+    const one = (...ids: ReadonlyArray<Permissions.PermissionId>) => ({
       place: onPaper,
-      permissions: PermissionMatrix.permissionsOf({
-        ...PermissionMatrix.NO_LEVELS,
-        [category]: level,
-      }),
+      permissions: Permissions.closed(ids),
     });
     // Sees the server and holds nothing on it but what everyone there does.
     const guest = {
       grants: [{ place: onPaper, permissions: new Set<Permissions.PermissionId>() }],
     };
     const decision = PermissionRules.decide({ kind: "person", holder: guest }, "token.mint", {
-      handed: [one("config", "read"), one("console", "write"), one("config", "read")],
+      handed: [one("settings.read"), one("console.send"), one("settings.read")],
     });
     assert.strictEqual(decision.cause, "ceiling");
     assert.deepStrictEqual(
@@ -459,56 +407,6 @@ describe("access/PermissionRules", () => {
         smallest._tag === "Some" ? smallest.value : "unit",
         permission.reach,
         permission.id,
-      );
-    }
-  });
-
-  it("gives every level a permission, so sets order as levels did", () => {
-    for (const [category, { cap }] of Object.entries(PermissionMatrix.CATEGORIES)) {
-      for (const level of LEVELS) {
-        const within =
-          level !== "none" && PermissionMatrix.rank(level) <= PermissionMatrix.rank(cap);
-        const own = Arr.filter(Permissions.PERMISSION_IDS, (id) => {
-          const [was, at] = PermissionMatrix.WAS[id];
-          return was === category && at === level;
-        });
-        assert.strictEqual(own.length > 0, within, `${category} ${level}`);
-      }
-    }
-  });
-
-  it("keeps as the floor exactly what the levels floored", () => {
-    const floored = Arr.flatMap(
-      Object.entries(PermissionMatrix.CATEGORIES),
-      ([category, { floor }]) => (floor === "none" ? [] : [`${category} ${floor}`]),
-    );
-    assert.deepStrictEqual(
-      Arr.map(Permissions.FLOOR, (id) => Arr.join(PermissionMatrix.WAS[id], " ")),
-      floored,
-    );
-  });
-
-  it("turns any levels into a set that holds all it includes, and reads back as the levels", () => {
-    FastCheck.assert(
-      FastCheck.property(anyLevels, (levels) => {
-        const held = PermissionMatrix.permissionsOf(levels);
-        assert.deepStrictEqual(
-          Permissions.sorted(Permissions.closed(held)),
-          Permissions.sorted(held),
-        );
-        assert.deepStrictEqual(levelsBack(held), PermissionMatrix.clampLevels(levels));
-      }),
-    );
-  });
-
-  it("spells each built-in role as the set its levels come to", () => {
-    for (const role of BuiltInRoles.ALL_ROLES) {
-      const held = PermissionMatrix.permissionsOf(role.levels);
-      const inTenant = role.levels.node === "none" && role.levels.access !== "full";
-      assert.deepStrictEqual(
-        role.permissions,
-        Permissions.sorted(inTenant ? Permissions.closedInTenant(held) : held),
-        role.name,
       );
     }
   });

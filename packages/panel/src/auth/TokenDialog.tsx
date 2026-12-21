@@ -5,6 +5,7 @@ import { useMintToken, useUpdateToken } from "../api/auth.ts";
 import { type Capability, useCapabilities, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useMe } from "../navigation/me.ts";
+import { LockedBecause, refusedIn, rowReason } from "../org/LockedBecause.tsx";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
@@ -139,7 +140,7 @@ function TokenBasics({
   );
 }
 
-/** Show what node read access permits before an owner chooses it, never expand grants by default. */
+/** Show what `node.read` permits before an owner chooses it, never expand grants by default. */
 function NodeReadHint({
   tokenId,
   pending,
@@ -162,7 +163,7 @@ function NodeReadHint({
         onClick={onAdd}
       >
         <Icon name="plus" />
-        Add node read access
+        Add to token
       </Button>
     </div>
   );
@@ -421,6 +422,13 @@ function ScopePane({
           onFill={onChange}
         />
       </div>
+      <LockedBecause
+        lead="A token can only be given what you hold yourself."
+        {...refusedIn(gates)}
+        name={(scope) =>
+          scope === NODE_SCOPE ? "on the node" : `on ${placeLabel(directory.places, scope)}`
+        }
+      />
       <PermissionOutline
         // A fresh outline for each place: what it unfolds follows what is held there.
         key={draft.scope}
@@ -429,10 +437,7 @@ function ScopePane({
         elsewhere={draft.role !== null}
         listed={(permission) => offered.includes(permission)}
         onServer={kind === "unit"}
-        blocked={(permission) => {
-          const gate = gates[offered.indexOf(permission)];
-          return gate === undefined || gate.allowed ? null : gate.reason;
-        }}
+        blocked={(permission) => rowReason(gates[offered.indexOf(permission)])}
         onChange={(next) => onChange(withPermissions(draft, next))}
       />
       {note === null ? null : (

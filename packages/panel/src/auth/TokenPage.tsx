@@ -1,5 +1,6 @@
 import { Permissions, TokenExtension } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
+import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 
 import { tokensQuery, useUpdateToken } from "../api/auth.ts";
@@ -13,15 +14,17 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyableId } from "../ui/CopyButton.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
+import { useIsMobile } from "../ui/shadcn/sidebar.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import { type Change, comesWithPicked, planExtension, repicked, slotOf } from "./extension.ts";
+import { type Bringer, planExtension, repicked, type Row, rowsOf, slotOf } from "./extension.ts";
 import { GrantChips, permissionLabel } from "./GrantChips.tsx";
 import { coveringOf as coveringOfPlace, placeLabel, sortGrants } from "./grants.ts";
 import { EditTokenDialog } from "./TokenDialog.tsx";
@@ -71,27 +74,22 @@ function NoteFromLink({ reason }: { readonly reason: string }) {
   );
 }
 
-type Row =
-  | {
-      readonly kind: "add";
-      readonly change: Change;
-      readonly picked: boolean;
-      /** A floor permission that something else ticked on its place brings along. */
-      readonly comes: boolean;
-    }
-  | { readonly kind: "checking" | "held" | "above"; readonly change: Change };
-
 /** "Comes with “Send console commands”": why a row the link did not name is there. */
 const comesWith = (asked: ReadonlyArray<Permissions.PermissionId>, scope: string) =>
   `Comes with ${asked.map((id) => `“${permissionLabel(id, scope)}”`).join(" and ")}`;
 
+/** Says what brings a locked row along. */
+type SayBringer = (by: Bringer) => string;
+
 function ChangeRow({
   row,
   place,
+  say,
   onPick,
 }: {
   readonly row: Row;
   readonly place: string;
+  readonly say: SayBringer;
   readonly onPick: (picked: boolean) => void;
 }) {
   const { addition } = row.change;
@@ -99,7 +97,7 @@ function ChangeRow({
   const label = permissionLabel(addition.permission, addition.scope);
   const what = `${label} on ${place}`;
   const muted = row.kind === "held" || row.kind === "above";
-  const comes = row.kind === "add" && row.comes;
+  const by = row.kind === "add" ? row.by : null;
   return (
     <li
       className={cn(
@@ -115,7 +113,7 @@ function ChangeRow({
             "data-checked:border-border data-checked:bg-muted data-checked:text-muted-foreground dark:data-checked:bg-muted",
         )}
         checked={row.kind === "add" ? row.picked : row.kind === "held"}
-        disabled={row.kind !== "add" || comes}
+        disabled={row.kind !== "add" || by !== null}
         onCheckedChange={(checked) => onPick(checked)}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -141,12 +139,12 @@ function ChangeRow({
             </Badge>
           ) : null}
         </div>
-        {comes ? (
+        {by === null ? null : (
           <span className="flex items-center gap-1 text-xs text-muted-foreground">
             <Icon name="lock" className="size-3 shrink-0" />
-            Comes with any access here
+            {say(by)}
           </span>
-        ) : null}
+        )}
         {row.change.with.length > 0 ? (
           <span className="text-xs text-muted-foreground">
             {comesWith(row.change.with, addition.scope)}
@@ -188,7 +186,10 @@ const laidOut = (directory: GrantDirectory, rows: ReadonlyArray<Row>) => {
   );
   return [...byPlace].map(([scope, entries]) => ({
     scope,
-    label: placeLabel(directory.places, scope),
+    // Until the lists answer, a place missing from them is neither found nor unknown: its ID.
+    label: directory.placed(scope)
+      ? placeLabel(directory.places, scope)
+      : scope.slice(scope.indexOf(":") + 1),
     groups: Permissions.GROUPS.flatMap((group) => {
       const inGroup = entries
         .map((entry) => entry.row)
@@ -201,33 +202,80 @@ const laidOut = (directory: GrantDirectory, rows: ReadonlyArray<Row>) => {
   }));
 };
 
+type ChangeGroup = ReturnType<typeof laidOut>[number]["groups"][number];
+
+/**
+ * One catalog group of a place's changes. A whole role asked for runs long on a phone: there each
+ * group starts folded, saying how much of it is picked.
+ */
+function GroupChanges({
+  group,
+  place,
+  folded,
+  say,
+  onPick,
+}: {
+  readonly group: ChangeGroup;
+  readonly place: string;
+  readonly folded: boolean;
+  readonly say: SayBringer;
+  readonly onPick: (row: Row, picked: boolean) => void;
+}) {
+  const picked = group.rows.filter((row) => row.kind === "add" && row.picked).length;
+  return (
+    <Disclosure.Root defaultOpen={!folded} className="flex flex-col">
+      <Disclosure.Trigger className="group flex min-h-7 items-center gap-1.5 rounded-sm text-left text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
+        <ChevronRight
+          aria-hidden
+          className="size-3.5 shrink-0 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
+        />
+        <span className="min-w-0 flex-1 truncate">{group.label}</span>
+        <span className="tabular-nums">
+          {picked} of {group.rows.length} picked
+        </span>
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
+        <ul aria-label={group.label} className="divide-y">
+          {group.rows.map((row) => (
+            <ChangeRow
+              key={slotOf(row.change.addition)}
+              row={row}
+              place={place}
+              say={say}
+              onPick={(next) => onPick(row, next)}
+            />
+          ))}
+        </ul>
+      </Disclosure.Panel>
+    </Disclosure.Root>
+  );
+}
+
 /** One place's requested changes, under its catalog groups. */
 function PlaceChanges({
   label,
   groups,
+  say,
   onPick,
 }: {
   readonly label: string;
-  readonly groups: ReturnType<typeof laidOut>[number]["groups"];
+  readonly groups: ReadonlyArray<ChangeGroup>;
+  readonly say: SayBringer;
   readonly onPick: (row: Row, picked: boolean) => void;
 }) {
+  const folded = useIsMobile() && groups.length > 1;
   return (
     <div data-place={label} className="flex flex-col gap-2">
       <h4 className="text-sm font-medium wrap-anywhere">{label}</h4>
       {groups.map((group) => (
-        <div key={group.id} className="flex flex-col">
-          <span className="text-xs text-muted-foreground">{group.label}</span>
-          <ul aria-label={group.label} className="divide-y">
-            {group.rows.map((row) => (
-              <ChangeRow
-                key={slotOf(row.change.addition)}
-                row={row}
-                place={label}
-                onPick={(next) => onPick(row, next)}
-              />
-            ))}
-          </ul>
-        </div>
+        <GroupChanges
+          key={group.id}
+          group={group}
+          place={label}
+          folded={folded}
+          say={say}
+          onPick={onPick}
+        />
       ))}
     </div>
   );
@@ -254,39 +302,31 @@ function ExtensionCard({
       targets: { resource: token.id, grants: [{ ...addition }] },
     })),
   );
-  const all = plan.changes.map((change): Row => {
-    if (change.state === "held") return { kind: "held", change };
-    // Until the roles are read, what the token holds through one is not known yet.
-    if (change.state === "unknown" && directory.rolesLoading) return { kind: "checking", change };
-    const gate = gates[asked.indexOf(change)];
-    if (gate?.allowed === true) {
-      return {
-        kind: "add",
-        change,
-        picked: !unpicked.has(slotOf(change.addition)),
-        comes: false,
-      };
-    }
-    return { kind: gate?.state === "denied" ? "above" : "checking", change };
-  });
-  // What comes with an asked permission is shown only while that one may still be added.
-  const open = new Set(
-    all.flatMap((row) => (row.kind === "above" ? [] : [slotOf(row.change.addition)])),
-  );
-  const listed = all.filter(
-    ({ change }) =>
-      change.with.length === 0 ||
-      change.with.some((permission) =>
-        open.has(slotOf({ permission, scope: change.addition.scope })),
-      ),
-  );
-  const chosen = listed.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
-  const rows = listed.map((row): Row =>
-    row.kind === "add" && comesWithPicked(chosen, row.change, coveringOf)
-      ? { ...row, picked: true, comes: true }
-      : row,
+  // Until the page knows what holds each place, it cannot tell what a pick brings along there.
+  const placed = plan.changes.every((change) => directory.placed(change.addition.scope));
+  const rows = rowsOf(
+    plan.changes,
+    (change) => {
+      if (!placed) return "checking";
+      if (change.state === "held") return "held";
+      // Until the roles are read, what the token holds through one is not known yet.
+      if (change.state === "unknown" && directory.rolesLoading) return "checking";
+      const gate = gates[asked.indexOf(change)];
+      if (gate?.allowed === true) return "add";
+      return gate?.state === "denied" ? "above" : "checking";
+    },
+    unpicked,
+    coveringOf,
   );
   const picked = rows.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
+  // What one row says depends on the others: none is sent while any is still unsure.
+  const checking = rows.some((row) => row.kind === "checking");
+  const unread = placed ? null : directory.unplaced;
+  const [unchecked] = gates.flatMap((gate) => (gate.state === "failed" ? [gate] : []));
+  const say = (by: Bringer) =>
+    by === "here"
+      ? "Comes with any access here"
+      : `Comes with “${permissionLabel(by.addition.permission, by.addition.scope)}” on ${placeLabel(directory.places, by.addition.scope)}`;
   const done = () => navigate(paths.token(token.id), { replace: true });
   return (
     <Card>
@@ -319,12 +359,29 @@ function ExtensionCard({
               {picked.length} selected
             </span>
           </div>
+          {unread === null ? null : (
+            <ProblemBanner
+              error={unread.error}
+              title="Couldn't load where these places sit"
+              hint="Nothing can be picked until they load."
+              onRetry={unread.retry}
+            />
+          )}
+          {unchecked === undefined ? null : (
+            <ProblemBanner
+              error={unchecked.error}
+              title="Couldn't check what you can give"
+              hint="Nothing can be picked until it is checked."
+              onRetry={unchecked.retry}
+            />
+          )}
           <div className="flex flex-col gap-4 border-y py-3">
             {laidOut(directory, rows).map((place) => (
               <PlaceChanges
                 key={place.scope}
                 label={place.label}
                 groups={place.groups}
+                say={say}
                 onPick={(row, next) =>
                   setUnpicked((was) => repicked(plan.changes, was, row.change, next))
                 }
@@ -351,7 +408,7 @@ function ExtensionCard({
             <Button
               variant="default"
               loading={update.isPending}
-              disabled={picked.length === 0}
+              disabled={picked.length === 0 || checking}
               onClick={() =>
                 update.mutate(
                   {
@@ -449,11 +506,12 @@ function TokenCard({
  */
 export function TokenPage({ token: tokenId }: { readonly token: string }) {
   const tokens = useQuery(tokensQuery);
-  const directory = useGrantDirectory();
-  const now = useNow();
   const path = useRoutePath();
   const search = useRouteSearch();
   const asked = new URLSearchParams(search).has("add");
+  // Asked to add, it reads where each place sits afresh: one created since must not look unknown.
+  const directory = useGrantDirectory({ fresh: asked });
+  const now = useNow();
   const extension = asked ? TokenExtension.parse(path, search) : undefined;
   const token = tokens.data?.tokens.find((each) => each.id === tokenId);
   return (

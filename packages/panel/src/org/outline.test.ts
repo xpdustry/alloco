@@ -1,10 +1,13 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  beyondOf,
   countIn,
+  droppedFrom,
   GROUP_IDS,
   inView,
   linesOf,
+  pickedOn,
   settled,
   stateOf,
   ticked,
@@ -67,5 +70,37 @@ describe("the permission outline", () => {
     expect([...settled(["network.read"], true)]).toEqual([]);
     expect([...ticked(new Set(["power.read"]), "files.read")]).toEqual(["files.read"]);
     expect([...unticked(new Set(["power.read"]), "power.read")]).toEqual([]);
+  });
+
+  it("takes away on untick what only that tick brought, and keeps what was chosen", () => {
+    const none = new Set<never>();
+    const picked = pickedOn(none, ["backups.manage"], none, true);
+    expect([...picked.held].toSorted()).toEqual(["backups.manage", "files.read"]);
+    expect([...picked.along]).toEqual(["files.read"]);
+    const dropped = droppedFrom(picked.held, ["backups.manage"], picked.along, true);
+    expect([...dropped.held]).toEqual([]);
+    expect([...dropped.along]).toEqual([]);
+
+    // Held before the tick, it was chosen: it stays.
+    const held = new Set(["files.read"] as const);
+    const again = pickedOn(held, ["backups.manage"], none, true);
+    expect([...again.along]).toEqual([]);
+    expect([...droppedFrom(again.held, ["backups.manage"], again.along, true).held]).toEqual([
+      "files.read",
+    ]);
+
+    // Brought by two ticks, it stays while either is held.
+    const both = pickedOn(picked.held, ["files.write"], picked.along, true);
+    const one = droppedFrom(both.held, ["backups.manage"], both.along, true);
+    expect([...one.held].toSorted()).toEqual(["files.read", "files.write"]);
+    // Unticking what a tick needs still unticks the tick.
+    expect([...droppedFrom(both.held, ["files.read"], both.along, true).held]).toEqual([]);
+  });
+
+  it("names what a permission brings from other groups, among what is listed", () => {
+    expect(beyondOf("backups.manage", everything).map((each) => each.id)).toEqual(["files.read"]);
+    expect(beyondOf("node.access", everything).map((each) => each.id)).toEqual(["members.read"]);
+    expect(beyondOf("files.write", everything)).toEqual([]);
+    expect(beyondOf("backups.manage", (id) => id !== "files.read")).toEqual([]);
   });
 });

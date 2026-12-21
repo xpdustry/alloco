@@ -44,7 +44,11 @@ interface Held<T, D> {
 
 /**
  * Pure state transition for useEdit: untouched forms follow live data; touched forms rebase
- * silently on unrelated updates and set moved when seeded fields change.
+ * silently on unrelated updates and set moved when seeded fields change. A draft back to what it
+ * was made over has nothing to save and follows live data again, but only while nobody else has
+ * changed what it shows: once they have, a field being typed through its old value must not jump
+ * to theirs, so the draft stays held until the person loads theirs or discards their own.
+ * `touched` says a draft is held, so there is something to discard, changed or not.
  */
 export const editOf = <T extends Versioned, D>(
   live: T,
@@ -54,17 +58,29 @@ export const editOf = <T extends Versioned, D>(
   if (held === null) return { base: live, value: seed(live), touched: false, moved: false };
   const newer = live.revision > held.base.revision;
   const base = newer && same(seed(live), seed(held.base)) ? live : held.base;
-  return { base, value: held.value, touched: true, moved: live.revision > base.revision };
+  const moved = live.revision > base.revision;
+  if (!moved && same(held.value, seed(base))) {
+    return { base, value: seed(base), touched: false, moved: false };
+  }
+  return { base, value: held.value, touched: true, moved };
 };
 
-/** Tracks a form draft and its SeenRevision against live data (see editOf). */
+/**
+ * Tracks a form draft and its SeenRevision against live data (see editOf). `touched` says a draft
+ * is held: a way to let it go, such as Discard, stays open while it is, changed or not.
+ */
 export const useEdit = <T extends Versioned, D>(live: T, seed: (base: T) => D) => {
   const [held, setHeld] = useState<Held<T, D> | null>(null);
   const edit = editOf(live, seed, held);
+  // Let go of at once, so a change someone makes later is not taken for one under a draft.
+  const hold = (base: T, value: D) =>
+    setHeld(live.revision <= base.revision && same(value, seed(base)) ? null : { base, value });
   return {
     ...edit,
     revision: seenIn(edit.base),
-    set: (value: D) => setHeld({ base: edit.base, value }),
+    set: (value: D) => hold(edit.base, value),
+    /** Takes `live` as the base, with `value` made from the draft on it: `moved` clears. */
+    rebase: (value: D) => hold(live, value),
     restart: () => setHeld(null),
   };
 };

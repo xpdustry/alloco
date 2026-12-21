@@ -85,7 +85,7 @@ const peopleList = Command.make("list", {}, () =>
   Calls.read((api) => api.system.listPeople(), showPeople),
 ).pipe(
   Command.withDescription(
-    "List all accounts on the node, oldest first, with the role each holds on it (Access read on the node)",
+    "List all accounts on the node, oldest first, with the role each holds on it (people.read)",
   ),
 );
 
@@ -107,7 +107,7 @@ const peopleCreate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Create a user account holding nothing; grant it a role with alloco member grant (Access write on the node)",
+    "Create a user account holding nothing; grant it a role with alloco member grant (people.manage)",
   ),
 );
 
@@ -136,7 +136,7 @@ const peopleUpdate = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Disable or re-enable an account (Access write on the node); its node role changes with alloco member",
+    "Disable or re-enable an account (people.manage); its node role changes with alloco member",
   ),
 );
 
@@ -158,7 +158,7 @@ const peopleResetPassword = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Reset a user's password and revoke all active sessions (Access full on the node, signed in as a person: never with a token)",
+    "Reset a user's password and revoke all active sessions (people.impersonate, signed in as a person: never with a token)",
   ),
 );
 
@@ -168,7 +168,7 @@ const peopleRevokeSessions = Command.make("revoke-sessions", { person }, ({ pers
   ),
 ).pipe(
   Command.withDescription(
-    "Revoke all sessions for a user; agent tokens remain active (Access write on the node)",
+    "Revoke all sessions for a user; agent tokens remain active (people.manage)",
   ),
 );
 
@@ -253,7 +253,7 @@ const showBackup = Render.answer(System.SystemBackup, (backup) =>
 
 const systemStatus = Command.make("status", {}, () =>
   Calls.read((api) => api.system.getSystem(), showStatus),
-).pipe(Command.withDescription("Show node version, uptime, gateway, and last backup (Node read)"));
+).pipe(Command.withDescription("Show node version, uptime, gateway, and last backup (node.read)"));
 
 const backupsList = Command.make("list", {}, () =>
   Calls.read((api) => api.system.listSystemBackups(), showBackups),
@@ -364,7 +364,7 @@ const updateStart = Command.make(
 );
 
 const update = Command.make("update").pipe(
-  Command.withDescription("Check for and install alloco releases (Node full to install)"),
+  Command.withDescription("Check for and install alloco releases (node.settings to install)"),
   Command.withSubcommands([updateStatus, updateCheck, updateStart]),
 );
 
@@ -416,7 +416,7 @@ const systemLogs = Command.make(
         }),
       showLogs,
     ),
-).pipe(Command.withDescription("Read alloco's own log, newest first (Node read)"));
+).pipe(Command.withDescription("Read alloco's own log, newest first (node.read)"));
 
 const showNode = Render.answer(Catalog.NodeIdentitySnapshot, ({ node }) =>
   Render.fields([

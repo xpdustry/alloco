@@ -43,7 +43,7 @@ const settingsGet = Command.make("get", {}, () =>
   Calls.read((api) => api.system.getNodeSettings(), showSettings),
 ).pipe(
   Command.withDescription(
-    "Show how the node runs: log level, system backups kept and node name apply live; the OTLP exporter and gateway limits on restart. The OTLP headers never show (Node full)",
+    "Show how the node runs: log level, system backups kept and node name apply live; the OTLP exporter and gateway limits on restart. The OTLP headers never show (node.settings)",
   ),
 );
 
@@ -150,13 +150,13 @@ const settingsSet = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Change how the node runs; unset flags keep their value, and without --revision the current one is read first. Settings that apply on restart wait for alloco system restart (Node full)",
+    "Change how the node runs; unset flags keep their value, and without --revision the current one is read first. Settings that apply on restart wait for alloco system restart (node.settings)",
   ),
 );
 
 export const settings = Command.make("settings").pipe(
   Command.withDescription(
-    "Read and change how the node runs: its log, backups kept, name, OTLP exporter and gateway limits (Node full)",
+    "Read and change how the node runs: its log, backups kept, name, OTLP exporter and gateway limits (node.settings)",
   ),
   Command.withSubcommands([settingsGet, settingsSet]),
 );
@@ -176,6 +176,6 @@ export const restart = Command.make("restart", {}, () =>
   Calls.send((api) => api.system.restartSystem()).pipe(Effect.flatMap(showRestarted)),
 ).pipe(
   Command.withDescription(
-    "Restart the node to apply the settings that wait for it, recreating its container with the release it runs; refused on a node install.sh did not make, and while an update runs (Node full)",
+    "Restart the node to apply the settings that wait for it, recreating its container with the release it runs; refused on a node install.sh did not make, and while an update runs (node.settings)",
   ),
 );

@@ -79,16 +79,6 @@ const abandonDecided = (id: Ids.OperationId) =>
 const isLockKey = Schema.is(Locks.ResourceLockKey);
 const isCursor = Schema.is(Events.Cursor);
 
-const NO_LEVELS: Access.Levels = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
 const createdCount = Effect.map(TestWorker.created, (created) => created.length);
 
 const stateOf = (record: Journal.OperationRecord) => record.state;
@@ -1189,7 +1179,7 @@ layer(TestStore.platform, { buildPerTest: true })("ops", (it) => {
             const roles = yield* Roles;
             const switcher = yield* roles.create(admin, org, {
               name: "Switcher",
-              levels: { ...NO_LEVELS, power: "write" },
+              permissions: ["power.control", "power.update"],
             });
             const member = yield* TestAccess.join(
               admin,

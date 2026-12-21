@@ -1,57 +1,38 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useState } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
 import { type Capability, deniedBecause, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
-import {
-  membershipsQuery,
-  useCreateRole,
-  useDeleteRole,
-  useDuplicateRole,
-  useUpdateRole,
-} from "../api/orgAdmin.ts";
-import { useEdit, usePinned } from "../api/seen.ts";
+import { membershipsQuery, useDeleteRole, useUpdateRole } from "../api/orgAdmin.ts";
+import { usePinned } from "../api/seen.ts";
 import { Link } from "../navigation/Link.tsx";
-import { paths } from "../navigation/router.ts";
-import { Badge } from "../ui/Badge.tsx";
-import { Button } from "../ui/Button.tsx";
+import { guarded, paths } from "../navigation/router.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { Dialog } from "../ui/Dialog.tsx";
-import { Disclosure } from "../ui/Disclosure.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { NameDialog } from "../ui/NameDialog.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { BLANK, NewRoleSheet, type Seed } from "./NewRoleSheet.tsx";
+import { FLOOR_NOTE } from "./PermissionOutline.tsx";
 import {
-  builtInRolesOf,
-  type Category,
-  categoriesOf,
-  inRoleOrder,
-  LEVEL_LABELS,
-  LEVELS,
-  LOWEST,
-  matrixRows,
+  type Holding,
+  holdingsOf,
   homeScope,
   homeTargets,
+  inRoleOrder,
   NODE_HOME,
   type RoleHome,
-  roleSummaryOf,
-  withLevel,
-} from "./grid.ts";
-import { PermissionMatrix, useMatrixGates } from "./PermissionMatrix.tsx";
-import { RoleDetails, RoleIcon } from "./RoleAccess.tsx";
+} from "./roles.ts";
+import { RoleSheet } from "./RoleSheet.tsx";
+import { findIn, RolesList } from "./RolesList.tsx";
 
 type Role = Schemas["Role"];
 
 const holdersPath = (home: RoleHome, role: string) =>
   home === NODE_HOME ? paths.node("people") : paths.org(home, "members", role);
-
-const levelsOf = (role: Role) => role.levels;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
 
@@ -69,21 +50,23 @@ function Holders({
 }: {
   readonly home: RoleHome;
   readonly role: Role;
-  readonly members: number | undefined;
+  readonly members: Holding | undefined;
 }) {
   if (role.holders === 0) return <span className="text-muted-foreground">No holders</span>;
   if (members === undefined) return <span>{plural(role.holders, "holder")}</span>;
-  const others = role.holders - members;
+  // `holders` counts each membership, token grant and invite: what memberships leave is the rest.
+  const others = Math.max(0, role.holders - members.memberships);
+  const people = members.people;
   return (
     <>
-      {members > 0 ? (
+      {people > 0 ? (
         <Link
           to={holdersPath(home, role.id)}
           className="flex items-center gap-1.5 text-muted-foreground hover:text-foreground hover:underline"
         >
           <Icon name="users" />
-          <span className="text-foreground tabular-nums">{members}</span>
-          {members === 1 ? "member" : "members"}
+          <span className="text-foreground tabular-nums">{people}</span>
+          {people === 1 ? "member" : "members"}
         </Link>
       ) : null}
       {others > 0 ? (
@@ -142,237 +125,12 @@ function CardActions({
   return <Menu label={`Actions for ${role.name}`} align="end" toolbar entries={entries} />;
 }
 
-function RoleLabel({ role, open }: { readonly role: Role; readonly open: boolean }) {
-  const summary = role.builtIn ? roleSummaryOf(role.id) : null;
-  return (
-    <>
-      <span className="grid size-9 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground group-hover:text-foreground">
-        <RoleIcon id={role.id} className="size-4.5" />
-      </span>
-      <span className="min-w-0">
-        <span className="flex items-center gap-2">
-          <span className="min-w-0 truncate text-sm font-medium group-aria-expanded:wrap-anywhere group-aria-expanded:whitespace-normal">
-            {role.name}
-          </span>
-          {role.builtIn ? (
-            <Badge className="hidden @xl:inline-flex" tone="outline">
-              Built-in
-            </Badge>
-          ) : null}
-          <Icon
-            name="chevronDown"
-            className="size-3.5 shrink-0 text-muted-foreground group-aria-expanded:rotate-180 motion-safe:transition-transform"
-          />
-        </span>
-        {summary ? (
-          <span className="mt-0.5 hidden truncate text-xs text-muted-foreground group-aria-expanded:block group-aria-expanded:whitespace-normal @3xl:block">
-            {summary}
-          </span>
-        ) : null}
-        <span className="mt-0.5 flex gap-x-2 text-xs text-muted-foreground @xl:hidden">
-          {role.builtIn ? "Built-in" : "Custom"}
-          {open && role.holders > 0 ? null : <span>{plural(role.holders, "holder")}</span>}
-        </span>
-      </span>
-    </>
-  );
-}
-
-function RoleRow({
-  home,
-  role,
-  members,
-  onAsk,
-}: {
-  readonly home: RoleHome;
-  readonly role: Role;
-  readonly members: number | undefined;
-  readonly onAsk: (asking: Asking) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const update = useUpdateRole(home);
-  // Follows the live role directly; each step saves one change immediately.
-  const shown = useEdit(role, levelsOf);
-  /**
-   * The change in flight, shown as already made. Every pick waits for it, as each save advances the
-   * role revision.
-   */
-  const [saving, setSaving] = useState<{
-    readonly category: Category;
-    readonly levels: Schemas["Levels"];
-  } | null>(null);
-  const busy = update.isPending;
-  const levels = busy && saving !== null ? saving.levels : shown.value;
-
-  const rows = matrixRows({ atNode: home === NODE_HOME, nodeRow: home === NODE_HOME });
-  const gateOf = useMatrixGates(
-    rows,
-    role.builtIn || !open
-      ? null
-      : (category, level) => ({
-          action: "role.update",
-          targets: {
-            ...homeTargets(home),
-            role: role.id,
-            levels: withLevel(shown.value, category, level),
-          },
-        }),
-  );
-  return (
-    <Disclosure.Root render={<li />} open={open} onOpenChange={setOpen}>
-      {/* Every row lays out the same columns, so holders line up whatever actions a role has. */}
-      <div className="relative grid grid-cols-label-value items-center gap-x-3 px-4 py-2.5 @xl:grid-cols-roles">
-        <Disclosure.Trigger
-          aria-label={`Permissions for ${role.name}`}
-          className="group flex min-h-11 min-w-0 items-center gap-3 rounded-sm text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset"
-        >
-          <RoleLabel role={role} open={open} />
-        </Disclosure.Trigger>
-        <span
-          data-role-holders=""
-          className="hidden flex-col gap-1 text-xs @xl:flex [&_a]:relative"
-        >
-          <Holders home={home} role={role} members={members} />
-        </span>
-        <div className="relative justify-self-end">
-          <CardActions home={home} role={role} onAsk={onAsk} />
-        </div>
-      </div>
-      <Disclosure.Panel className="min-w-0">
-        <div className="border-t border-border/60 px-4 py-2 @xl:pl-16">
-          {role.holders > 0 && (
-            <div className="mb-1 flex flex-wrap items-center gap-3 text-xs @xl:hidden">
-              <Holders home={home} role={role} members={members} />
-            </div>
-          )}
-          {role.builtIn ? (
-            <RoleDetails levels={role.levels} scope={homeScope(home)} />
-          ) : (
-            <>
-              <p className="pb-2 text-xs text-muted-foreground">
-                Changes apply immediately to everyone with this role.
-              </p>
-              <PermissionMatrix
-                label={`Permissions for ${role.name}`}
-                rows={rows}
-                levels={levels}
-                busy={busy ? (saving?.category ?? null) : null}
-                gateOf={gateOf}
-                onChange={(category, level) => {
-                  const next = withLevel(shown.value, category, level);
-                  setSaving({ category, levels: next });
-                  update.mutate({
-                    role: role.id,
-                    update: { name: shown.base.name, levels: next, revision: shown.revision },
-                  });
-                }}
-              />
-            </>
-          )}
-        </div>
-      </Disclosure.Panel>
-      <ProblemBanner error={update.error} className="col-span-full mx-4 mb-3" />
-    </Disclosure.Root>
-  );
-}
-
-function LevelsInfo({ home, onClose }: { readonly home: RoleHome; readonly onClose: () => void }) {
-  const builtIns = useId();
-  return (
-    <Dialog
-      open
-      side="wide"
-      onClose={onClose}
-      title="Permission levels"
-      description="Higher levels include all lower permissions."
-    >
-      <div className="divide-y">
-        {categoriesOf(home).map((category) => (
-          <section
-            key={category.id}
-            className="flex flex-col gap-2 py-3 first:pt-0 sm:flex-row sm:gap-4"
-          >
-            <h3 className="flex w-28 shrink-0 items-center gap-2 self-start text-sm font-medium">
-              <Icon name={category.icon} className="text-muted-foreground" />
-              {category.label}
-            </h3>
-            <dl className="min-w-0 space-y-1 text-xs">
-              {LEVELS.map((level) =>
-                level === "none" || !category.means[level] ? null : (
-                  <div key={level} className="flex gap-2">
-                    <dt className="w-10 shrink-0 font-medium">{LEVEL_LABELS[level]}</dt>
-                    <dd className="text-muted-foreground">
-                      {category.means[level]}
-                      {category.warns?.[level] && (
-                        <span className="block text-warning-foreground">
-                          {category.warns[level]}
-                        </span>
-                      )}
-                    </dd>
-                  </div>
-                ),
-              )}
-            </dl>
-          </section>
-        ))}
-      </div>
-      <section aria-labelledby={builtIns} className="mt-4 flex flex-col gap-2">
-        <h3 id={builtIns} className="text-sm font-medium">
-          Built-in roles
-        </h3>
-        <dl className="flex flex-col gap-1.5 text-sm">
-          {builtInRolesOf(home).map((role) => (
-            <div key={role.id} className="flex flex-col sm:flex-row sm:gap-4">
-              <dt className="shrink-0 font-medium sm:w-28">{role.name}</dt>
-              <dd className="text-muted-foreground">{role.summary}</dd>
-            </div>
-          ))}
-        </dl>
-      </section>
-    </Dialog>
-  );
-}
-
-function CreateRoleDialog({
-  home,
-  onClose,
-}: {
-  readonly home: RoleHome;
-  readonly onClose: () => void;
-}) {
-  const create = useCreateRole(home);
-  return (
-    <NameDialog
-      title="New role"
-      initial=""
-      submitLabel="Create role"
-      pending={create.isPending}
-      error={create.error}
-      onSubmit={(name) => create.mutate({ name, levels: LOWEST }, { onSuccess: onClose })}
-      onClose={onClose}
-    />
-  );
-}
-
 interface AskProps {
   readonly home: RoleHome;
   readonly role: Role;
   readonly onClose: () => void;
-}
-
-function DuplicateDialog({ home, role, onClose }: AskProps) {
-  const duplicate = useDuplicateRole(home);
-  return (
-    <NameDialog
-      title={`Duplicate ${role.name}`}
-      initial=""
-      submitLabel="Duplicate"
-      pending={duplicate.isPending}
-      error={duplicate.error}
-      onSubmit={(name) => duplicate.mutate({ role: role.id, name }, { onSuccess: onClose })}
-      onClose={onClose}
-    />
-  );
+  /** The role is deleted: its sheet closes with the dialog. */
+  readonly onDeleted: () => void;
 }
 
 function RenameDialog({ home, role, onClose }: AskProps) {
@@ -389,7 +147,7 @@ function RenameDialog({ home, role, onClose }: AskProps) {
         update.mutate(
           {
             role: role.id,
-            update: { name, levels: pinned.base.levels, revision: pinned.revision },
+            update: { name, permissions: pinned.base.permissions, revision: pinned.revision },
           },
           { onSuccess: onClose },
         )
@@ -399,7 +157,7 @@ function RenameDialog({ home, role, onClose }: AskProps) {
   );
 }
 
-function DeleteRoleDialog({ home, role, onClose }: AskProps) {
+function DeleteRoleDialog({ home, role, onClose, onDeleted }: AskProps) {
   const remove = useDeleteRole(home);
   return (
     <ConfirmDialog
@@ -408,7 +166,7 @@ function DeleteRoleDialog({ home, role, onClose }: AskProps) {
       pending={remove.isPending}
       error={remove.error}
       onClose={onClose}
-      onConfirm={() => remove.mutate(role.id, { onSuccess: onClose })}
+      onConfirm={() => remove.mutate(role.id, { onSuccess: onDeleted })}
     >
       No members, tokens, or invites use this role. This action cannot be undone.
     </ConfirmDialog>
@@ -416,125 +174,144 @@ function DeleteRoleDialog({ home, role, onClose }: AskProps) {
 }
 
 const ASKED = {
-  duplicate: DuplicateDialog,
   rename: RenameDialog,
   delete: DeleteRoleDialog,
 } as const;
 
-function AskDialog({ asking, ...props }: AskProps & { readonly asking: Asking }) {
+function AskDialog({ asking, ...props }: AskProps & { readonly asking: keyof typeof ASKED }) {
   const Asked = ASKED[asking];
   return <Asked {...props} />;
 }
 
-const useMemberCounts = (home: RoleHome) => {
-  const list = useQuery(membershipsQuery(homeScope(home))).data?.memberships;
-  if (list === undefined) return undefined;
-  const counts = new Map<string, number>();
-  for (const membership of list) {
-    counts.set(membership.roleId, (counts.get(membership.roleId) ?? 0) + 1);
-  }
-  return counts;
-};
-
-function RoleRows({
-  home,
-  roles,
-  find,
-  onAsk,
-}: {
-  readonly home: RoleHome;
-  readonly roles: ReadonlyArray<Role>;
-  readonly find: string;
-  readonly onAsk: (role: Role, asking: Asking) => void;
-}) {
-  const counts = useMemberCounts(home);
-  const needle = find.trim().toLowerCase();
-  const shownRoles = inRoleOrder(
-    roles.filter((role) => role.name.toLowerCase().includes(needle)),
-    home,
-  );
-  if (shownRoles.length === 0) {
-    return <p className="p-4 text-sm text-muted-foreground">No roles match your search.</p>;
-  }
-  return (
-    <ul className="divide-y divide-border/60">
-      {shownRoles.map((role) => (
-        <RoleRow
-          key={role.id}
-          home={home}
-          role={role}
-          members={counts === undefined ? undefined : (counts.get(role.id) ?? 0)}
-          onAsk={(asking) => onAsk(role, asking)}
-        />
-      ))}
-    </ul>
-  );
+/** The role a sheet shows, as last seen in the list, and when it opened. */
+interface Opened {
+  readonly id: string;
+  readonly role: Role;
+  readonly at: number;
 }
 
-/** The roles of `home`: an organisation's id, or `"node"` for the node's own roles. */
+/** The roles a filter keeps, in the list's order, once there are roles. */
+const keptOf = (list: ReadonlyArray<Role> | undefined, home: RoleHome, query: string) =>
+  list === undefined ? undefined : findIn(inRoleOrder(list, home), home, query);
+
+/** What the card counts: every role, or how many of them the filter keeps. */
+const countOf = (kept: number | undefined, all: number | undefined) =>
+  kept === undefined || kept === all ? all : `${kept} of ${all}`;
+
+const useMemberCounts = (home: RoleHome) => {
+  const list = useQuery(membershipsQuery(homeScope(home))).data?.memberships;
+  return list === undefined ? undefined : holdingsOf(list, home);
+};
+
+/** A copy of `role` to make: the same permissions under a new name, made by Create role. */
+const copyOf = (role: Role): Seed => ({
+  name: `${role.name} copy`,
+  permissions: role.permissions,
+  from: role.name,
+});
+
+const NOBODY: Holding = { people: 0, memberships: 0 };
+
+/**
+ * The roles of `home`: an organisation's id, or `"node"` for the node's own roles. Each is a row
+ * that unfolds onto what it holds, and opens to be read in full or changed.
+ */
 export function RolesTab({ home }: { readonly home: RoleHome }) {
   const roles = useQuery(rolesQuery(home));
+  const counts = useMemberCounts(home);
   const create = useCapability({ action: "role.create", targets: homeTargets(home) });
-  const [find, setFind] = useState("");
-  const [dialog, setDialog] = useState<"create" | "levels" | null>(null);
-  const [asking, setAsking] = useState<{ readonly role: Role; readonly asking: Asking } | null>(
-    null,
-  );
+  const [drafting, setDrafting] = useState<Seed | null>(null);
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState<Opened | null>(null);
+  const [asking, setAsking] = useState<{
+    readonly role: Role;
+    readonly asking: keyof typeof ASKED;
+  } | null>(null);
+  const live = open === null ? undefined : roles.data?.roles.find((role) => role.id === open.id);
+  // Kept up with the list, so a role renamed and then deleted elsewhere shows as it last was.
+  if (open !== null && live !== undefined && live !== open.role) setOpen({ ...open, role: live });
+  // A role the list has stopped holding since it opened was deleted by someone else: it stays in
+  // view, as last seen, so a draft is not swept away unexplained.
+  const gone = open !== null && live === undefined && roles.dataUpdatedAt > open.at;
+  const opened = live ?? (gone ? open.role : undefined);
+  const openRole = (role: Role) => setOpen({ id: role.id, role, at: Date.now() });
+  // A copy of an edited role starts once its draft is let go: the sheet asks first.
+  const draft = (seed: Seed) =>
+    guarded(() => {
+      setOpen(null);
+      setDrafting(seed);
+    });
+  const found = keptOf(roles.data?.roles, home, query);
   return (
     <Card className="@container">
       <CardHeader
         title="Roles"
-        count={roles.data?.roles.length}
+        count={countOf(found?.length, roles.data?.roles.length)}
         actions={
-          <>
-            <Button
-              variant="ghost"
-              size="toolbar-icon"
-              aria-label="Permission levels reference"
-              onClick={() => setDialog("levels")}
-            >
-              <Icon name="info" />
-            </Button>
-            <GatedButton
-              gate={create}
-              size="toolbar"
-              variant="outline"
-              onClick={() => setDialog("create")}
-            >
-              <Icon name="plus" />
-              New role
-            </GatedButton>
-          </>
+          <GatedButton gate={create} size="toolbar" variant="outline" onClick={() => draft(BLANK)}>
+            <Icon name="plus" />
+            New role
+          </GatedButton>
         }
       />
-      {find || (roles.data && roles.data.roles.length > 5) ? (
-        <div className="border-b px-4 py-2">
-          <QuickFilter label="Search roles" value={find} onChange={setFind} className="max-w-sm" />
-        </div>
-      ) : null}
       <Loaded query={roles}>
-        {({ roles: list }) => (
-          <RoleRows
+        {() => (
+          <RolesList
             home={home}
-            roles={list}
-            find={find}
-            onAsk={(role, next) => setAsking({ role, asking: next })}
+            found={found ?? []}
+            query={query}
+            onQuery={setQuery}
+            members={counts}
+            onOpen={openRole}
           />
         )}
       </Loaded>
       <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-        Duplicate a built-in role to customise it.
+        {FLOOR_NOTE} Built-in roles are fixed: duplicate one to customise it.
       </p>
-      {dialog === "create" ? (
-        <CreateRoleDialog home={home} onClose={() => setDialog(null)} />
-      ) : null}
-      {dialog === "levels" ? <LevelsInfo home={home} onClose={() => setDialog(null)} /> : null}
+      {opened === undefined ? null : (
+        <RoleSheet
+          // A sheet is one role's: another role starts with its own draft, filter and groups.
+          key={opened.id}
+          home={home}
+          role={opened}
+          gone={gone}
+          holders={
+            <Holders
+              home={home}
+              role={opened}
+              members={counts === undefined ? undefined : (counts.get(opened.id) ?? NOBODY)}
+            />
+          }
+          actions={
+            gone ? null : (
+              <CardActions
+                home={home}
+                role={opened}
+                onAsk={(next) =>
+                  next === "duplicate"
+                    ? draft(copyOf(opened))
+                    : setAsking({ role: opened, asking: next })
+                }
+              />
+            )
+          }
+          onClose={() => setOpen(null)}
+        />
+      )}
+      {drafting === null ? null : (
+        <NewRoleSheet home={home} seed={drafting} gate={create} onClose={() => setDrafting(null)} />
+      )}
       {asking === null ? null : (
         <AskDialog
           home={home}
           role={asking.role}
           asking={asking.asking}
           onClose={() => setAsking(null)}
+          onDeleted={() => {
+            setAsking(null);
+            setOpen(null);
+          }}
         />
       )}
     </Card>

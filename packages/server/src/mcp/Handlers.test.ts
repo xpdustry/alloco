@@ -200,13 +200,13 @@ const forbidden = (missing: ReadonlyArray<unknown>, extendUrl?: string) => ({
   missing,
   ...(extendUrl === undefined ? {} : { extendUrl }),
 });
-const POWER_WRITE = {
+const POWER_CONTROL = {
   kind: "permission",
   permission: "power.control",
   scope: `unit:${UNIT}`,
 } as const;
 const NODE_READ = { kind: "permission", permission: "node.read", scope: "node" } as const;
-const NODE_WRITE = { kind: "permission", permission: "node.orgs", scope: "node" } as const;
+const NODE_ORGS = { kind: "permission", permission: "node.orgs", scope: "node" } as const;
 const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power.control%3A${UNIT}`;
 
 describe("mcp/Handlers", () => {
@@ -584,14 +584,14 @@ describe("mcp/Handlers", () => {
     it.effect("tells an agent what is missing and the link its token's owner opens", () =>
       Effect.gen(function* () {
         const node = over({
-          [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden([POWER_WRITE], EXTEND_URL)],
+          [`POST /v1/units/${UNIT}/actions/restart`]: [403, forbidden([POWER_CONTROL], EXTEND_URL)],
         });
         const refused = yield* node.refused("alloco_unit_power", {
           unitId: UNIT,
           action: "restart",
         });
         assert.strictEqual(refused.status, 403);
-        assert.deepStrictEqual(refused.missing, [POWER_WRITE]);
+        assert.deepStrictEqual(refused.missing, [POWER_CONTROL]);
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
         assert.include(refused.hint, `Missing “Start, stop and restart” on server ${UNIT}.`);
         assert.include(refused.hint, "token's owner");
@@ -604,11 +604,11 @@ describe("mcp/Handlers", () => {
 
     it.effect("says no link can help when there is none to hand on", () =>
       Effect.gen(function* () {
-        const ownerLacks = yield* over({ "POST /v1/orgs": [403, forbidden([NODE_WRITE])] }).refused(
+        const ownerLacks = yield* over({ "POST /v1/orgs": [403, forbidden([NODE_ORGS])] }).refused(
           "alloco_org_create",
           { name: "friends", budget: UNLIMITED },
         );
-        assert.deepStrictEqual(ownerLacks.missing, [NODE_WRITE]);
+        assert.deepStrictEqual(ownerLacks.missing, [NODE_ORGS]);
         assert.isUndefined(ownerLacks.extendUrl);
         assert.include(
           ownerLacks.hint,
@@ -634,7 +634,7 @@ describe("mcp/Handlers", () => {
           {
             status: "deny",
             reason: "The token does not hold node.orgs on the node.",
-            missing: [NODE_WRITE],
+            missing: [NODE_ORGS],
             extendUrl: EXTEND_URL,
           },
         ];
@@ -2088,14 +2088,14 @@ describe("mcp/Handlers", () => {
           }).refused(managed, { unitId: UNIT, edit: { ...adding.edit, content: "a={{UNCLOSED" } });
           assert.strictEqual(badTemplate.status, 422);
           assert.strictEqual(badTemplate.problem["code"], "template_error");
-          const configWrite = { ...POWER_WRITE, permission: "settings.write" } as const;
-          const configExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=settings.write%3A${UNIT}`;
+          const settingsWrite = { ...POWER_CONTROL, permission: "settings.write" } as const;
+          const settingsExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=settings.write%3A${UNIT}`;
           const denied = yield* over({
-            [post]: [403, forbidden([configWrite], configExtend)],
+            [post]: [403, forbidden([settingsWrite], settingsExtend)],
           }).refused(managed, adding);
           assert.strictEqual(denied.status, 403);
-          assert.deepStrictEqual(denied.missing, [configWrite]);
-          assert.strictEqual(denied.extendUrl, configExtend);
+          assert.deepStrictEqual(denied.missing, [settingsWrite]);
+          assert.strictEqual(denied.extendUrl, settingsExtend);
           assert.include(denied.hint, "extendUrl");
         }),
     );

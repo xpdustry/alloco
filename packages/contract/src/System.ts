@@ -53,7 +53,7 @@ export const PersonUpdate = Schema.Struct({
 }).annotate({
   identifier: "PersonUpdate",
   description:
-    "Disables or re-enables the account. The last active person holding both `node.settings` and `node.access` on `node` cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does.",
+    "Disables or re-enables the account. The last active person holding, on `node`, a role with every permission of the Node and Access groups cannot be disabled: that refuses as a conflict coded `last_node_admin`, as removing or lowering their membership there does.",
 });
 export type PersonUpdate = typeof PersonUpdate.Type;
 

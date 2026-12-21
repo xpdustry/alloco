@@ -175,7 +175,7 @@ const recordLines = (verification: Gateway.DomainVerification) => [
         "the whole zone, for every claim of the organisation beneath it",
         verification.zoneRecord,
       )),
-  "or ask someone with Node full: alloco domain verify <domain>",
+  "or ask someone with node.settings: alloco domain verify <domain>",
 ];
 
 const headlineOf = (domain: Gateway.HttpDomain) => {
@@ -551,7 +551,7 @@ const domainVerify = Command.make("verify", { domain: domainId }, ({ domain }) =
   ).pipe(Effect.flatMap(showDomain)),
 ).pipe(
   Command.withDescription(
-    "Mark one claim verified without proof of its TXT record; it is still served only once its DNS points here (Node full)",
+    "Mark one claim verified without proof of its TXT record; it is still served only once its DNS points here (node.settings)",
   ),
 );
 
@@ -617,7 +617,7 @@ const orgVerificationRevoke = Command.make(
     ),
 ).pipe(
   Command.withDescription(
-    "Stop trusting a zone an organisation proved: its claims there need proof again, and others may claim names beneath it (Node full)",
+    "Stop trusting a zone an organisation proved: its claims there need proof again, and others may claim names beneath it (node.settings)",
   ),
 );
 
@@ -705,7 +705,7 @@ const approvedAdd = Command.make(
   },
 ).pipe(
   Command.withDescription(
-    "Approve domains for an organisation: its claims of them are verified at once, without a TXT record (Node full)",
+    "Approve domains for an organisation: its claims of them are verified at once, without a TXT record (node.settings)",
   ),
 );
 
@@ -722,7 +722,7 @@ const approvedRemove = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "Stop approving domains for an organisation; claims already verified through them stay verified (Node full)",
+    "Stop approving domains for an organisation; claims already verified through them stay verified (node.settings)",
   ),
 );
 
@@ -767,7 +767,7 @@ const domainSettingsSet = Command.make(
     ).pipe(Effect.flatMap(showDomainSettings)),
 ).pipe(
   Command.withDescription(
-    "Change the resolvers domain checks fall back to (Node full). Without --revision the current one is read first",
+    "Change the resolvers domain checks fall back to (node.settings). Without --revision the current one is read first",
   ),
 );
 

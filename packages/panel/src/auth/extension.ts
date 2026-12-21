@@ -107,31 +107,87 @@ export const planExtension = (
 
 const isFloor = (permission: Permission) => Permissions.permissionOf(permission).floor;
 
+/** What brings a row along: another ticked row, or for a floor any access on its own place. */
+export type Bringer = Change | "here";
+
 /**
- * Whether `change` is a floor permission that another one picked brings: any access to a place
- * comes with its floor, there and on every place inside it, so it is granted whatever its own box
- * says. The outline shows such a row ticked and locked, and so must this page. Of the floors on
- * one place, the first picked stands for the others and stays free, as the outline keeps it, so
- * they can still be left out together. Where `coveringOf` cannot tell what holds a place, only
- * that place and the node lock its floor.
+ * What among `picked` grants `change` whatever its own box says, so the page shows it ticked and
+ * locked as the token will hold it. A row ticked on a place holding this one brings it when it is
+ * the same permission or includes it, and any access to a place brings its floor, there and on
+ * every place inside it. Of the floors on one place, the first picked stands for the others and
+ * stays free, as the outline keeps it, so they can still be left out together. On its own place a
+ * permission that includes another is not a lock: unticking the included one unticks it too, as
+ * `repicked` does. Where `coveringOf` cannot tell what holds a place, only that place and the
+ * node count.
  */
-export const comesWithPicked = (
+export const broughtBy = (
   picked: ReadonlyArray<Change>,
   change: Change,
   coveringOf: CoveringOf,
-) => {
+): Bringer | null => {
   const { permission, scope } = change.addition;
-  if (!isFloor(permission)) return false;
   const above = coveringOf(scope).filter((each) => each !== scope);
+  const from = picked.find(
+    (each) =>
+      above.includes(each.addition.scope) &&
+      (isFloor(permission) || reachOf(each.addition.permission).has(permission)),
+  );
+  if (from !== undefined) return from;
+  if (!isFloor(permission)) return null;
   const here = picked.filter((each) => each.addition.scope === scope);
   const standing = Permissions.FLOOR.find((floor) =>
     here.some((each) => each.addition.permission === floor),
   );
-  return (
-    picked.some((each) => above.includes(each.addition.scope)) ||
-    here.some((each) => !isFloor(each.addition.permission)) ||
+  return here.some((each) => !isFloor(each.addition.permission)) ||
     (standing !== undefined && standing !== permission)
+    ? "here"
+    : null;
+};
+
+export type Row =
+  | {
+      readonly kind: "add";
+      readonly change: Change;
+      /** Ticked: its own pick, or brought along by `by`. */
+      readonly picked: boolean;
+      /** What brings it, which locks it ticked; null while it stands on its own pick. */
+      readonly by: Bringer | null;
+    }
+  | { readonly kind: "checking" | "held" | "above"; readonly change: Change };
+
+/**
+ * The page's rows: each change as `kindOf` says, picked unless `unpicked`, and locked ticked where
+ * a picked one brings it. What comes with an asked permission is listed only while that one may
+ * still be added. What the rows show ticked is what the token holds once they are sent.
+ */
+export const rowsOf = (
+  changes: ReadonlyArray<Change>,
+  kindOf: (change: Change) => Row["kind"],
+  unpicked: ReadonlySet<string>,
+  coveringOf: CoveringOf,
+): ReadonlyArray<Row> => {
+  const all = changes.map((change): Row => {
+    const kind = kindOf(change);
+    return kind === "add"
+      ? { kind, change, picked: !unpicked.has(slotOf(change.addition)), by: null }
+      : { kind, change };
+  });
+  const open = new Set(
+    all.flatMap((row) => (row.kind === "above" ? [] : [slotOf(row.change.addition)])),
   );
+  const listed = all.filter(
+    ({ change }) =>
+      change.with.length === 0 ||
+      change.with.some((permission) =>
+        open.has(slotOf({ permission, scope: change.addition.scope })),
+      ),
+  );
+  const chosen = listed.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
+  return listed.map((row): Row => {
+    if (row.kind !== "add") return row;
+    const by = broughtBy(chosen, row.change, coveringOf);
+    return by === null ? row : { ...row, picked: true, by };
+  });
 };
 
 /**

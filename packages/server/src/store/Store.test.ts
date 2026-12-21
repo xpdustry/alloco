@@ -112,6 +112,7 @@ const SECRET_REF_EXEMPT: Readonly<Record<string, string>> = {
   "organisation.allowed_recipe_ids_json": "recipe ids",
   "project.look_json": "an icon and a colour, by name",
   "recipe.share_groups_json": "group names and ids",
+  "role.permissions_json": "permission ids",
   "run.ready_probe_json": "a readiness check's answer",
   "unit.applied_limits_json": "resource limits",
   "unit.limits_json": "resource limits",
@@ -124,13 +125,7 @@ const ViewRow = Schema.Struct({ sql: Schema.String });
 const RoleRow = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
-  console_level: Schema.String,
-  power_level: Schema.String,
-  data_level: Schema.String,
-  configuration_level: Schema.String,
-  network_level: Schema.String,
-  access_level: Schema.String,
-  node_level: Schema.String,
+  permissions: Schema.fromJsonString(Schema.Array(Schema.String)),
 });
 
 const InstallationRow = Schema.Struct({
@@ -250,8 +245,7 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         const roles = yield* readDb.read(
           SqlClient.SqlClient.use((sql) =>
             sql`
-            SELECT id, name, console_level, power_level, data_level, configuration_level,
-              network_level, access_level, node_level
+            SELECT id, name, permissions_json AS permissions
             FROM role WHERE organisation_id IS NULL ORDER BY id
           `.pipe(Rows.all(RoleRow)),
           ),
@@ -259,16 +253,10 @@ layer(TestStore.platform, { buildPerTest: true })("store", (it) => {
         // A change to a built-in role ships as a migration of its own, which keeps this true.
         assert.deepStrictEqual(
           roles,
-          Arr.map(Arr.sort(Access.BUILT_IN_ROLES, BY_ID), ({ id, name, levels }) => ({
+          Arr.map(Arr.sort(Access.BUILT_IN_ROLES, BY_ID), ({ id, name, permissions }) => ({
             id,
             name,
-            console_level: levels.console,
-            power_level: levels.power,
-            data_level: levels.data,
-            configuration_level: levels.config,
-            network_level: levels.network,
-            access_level: levels.access,
-            node_level: levels.node,
+            permissions,
           })),
         );
       }),

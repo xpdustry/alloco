@@ -82,7 +82,7 @@ layer(TestStore.platform, { buildPerTest: true })("volume routes", (it) => {
     );
 
     it.effect(
-      "takes Data full on the project",
+      "takes volumes.delete on the project",
       withSeed(function* ({ send, cookie, project }, { org }) {
         const volume = yield* makeVolume(send, cookie, project.id, "world");
         const nightly = yield* policyIn(send, cookie, org, "nightly");
