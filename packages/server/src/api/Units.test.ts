@@ -410,7 +410,14 @@ layer(TestStore.platform, { buildPerTest: true })("unit detail", (it) => {
           Arr.map(units.units, (unit) => unit.id),
           [first.id],
         );
-        yield* answersProblem(send.get(`/v1/projects/${project.id}/volumes`, bob), 403);
+        const volumes = yield* send
+          .get(`/v1/projects/${project.id}/volumes`, bob)
+          .pipe(bodyAs(Runtime.VolumeList));
+        assert.deepStrictEqual(
+          volumes.volumes,
+          [],
+          "none through a server whose settings are hidden",
+        );
         yield* answersProblem(send.get(`/v1/projects/${project.id}/variables`, bob), 403);
         yield* answersProblem(send.get(`/v1/projects/${other.id}`, bob), 404);
       }),

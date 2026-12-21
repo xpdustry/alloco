@@ -22,7 +22,7 @@ import { SqlClient } from "effect/sql";
 import { refuseCustomProcess } from "#access/Organisations.ts";
 import * as UnitConfig from "#catalog/UnitConfig.ts";
 import { fetchUnit, type Located } from "#catalog/UnitRows.ts";
-import { refuseDependants, retireUnit } from "#catalog/Units.ts";
+import { refuseDependants, retireUnit, seesNone } from "#catalog/Units.ts";
 import { resourceChanged, resourceDeleted } from "#events/Drafts.ts";
 import * as EndedAlerts from "#events/EndedAlerts.ts";
 import { RouteSignal } from "#gateway/RouteSignal.ts";
@@ -589,7 +589,7 @@ const make = Effect.gen(function* () {
     // Read on every attempt: a full disk can hold the commit back for long.
     const now = yield* Clock.currentTimeMillis;
     const located = yield* fetchUnit(unitId);
-    yield* refuseDependants(located);
+    yield* refuseDependants(located, seesNone);
     const before = yield* placesOf(unitId);
     const made = yield* unfinishedVolumes(located);
     const actor = yield* askedBy(operationId);
@@ -621,7 +621,7 @@ const make = Effect.gen(function* () {
       // Refuse before stopping anything if a server that starts after this one was added since the
       // request.
       yield* readDb
-        .read(refuseDependants(found.value))
+        .read(refuseDependants(found.value, seesNone))
         .pipe(Effect.catchTags({ Invalid: (invalid) => invalid.pipe(refuse, Effect.fail) }));
       yield* reconciler.stopFor(input.unitId, {
         operationId: context.operationId,

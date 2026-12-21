@@ -105,10 +105,39 @@ export const planExtension = (
   };
 };
 
+const isFloor = (permission: Permission) => Permissions.permissionOf(permission).floor;
+
+/**
+ * Whether `change` is a floor permission that another one picked brings: any access to a place
+ * comes with its floor, there and on every place inside it, so it is granted whatever its own box
+ * says. The outline shows such a row ticked and locked, and so must this page. Of the floors on
+ * one place, the first picked stands for the others and stays free, as the outline keeps it, so
+ * they can still be left out together. Where `coveringOf` cannot tell what holds a place, only
+ * that place and the node lock its floor.
+ */
+export const comesWithPicked = (
+  picked: ReadonlyArray<Change>,
+  change: Change,
+  coveringOf: CoveringOf,
+) => {
+  const { permission, scope } = change.addition;
+  if (!isFloor(permission)) return false;
+  const above = coveringOf(scope).filter((each) => each !== scope);
+  const here = picked.filter((each) => each.addition.scope === scope);
+  const standing = Permissions.FLOOR.find((floor) =>
+    here.some((each) => each.addition.permission === floor),
+  );
+  return (
+    picked.some((each) => above.includes(each.addition.scope)) ||
+    here.some((each) => !isFloor(each.addition.permission)) ||
+    (standing !== undefined && standing !== permission)
+  );
+};
+
 /**
  * What is left unpicked once `change` is ticked or not, by the rule the outline follows: ticking
  * one ticks what it includes, and unticking one unticks every asked permission on its place that
- * includes it, so what is picked is what will be added.
+ * includes it, and a floor the other floors it brings, so what is picked is what will be added.
  */
 export const repicked = (
   changes: ReadonlyArray<Change>,
@@ -121,7 +150,10 @@ export const repicked = (
   for (const each of changes) {
     if (each.addition.scope !== scope) continue;
     if (on && reachOf(permission).has(each.addition.permission)) next.delete(slotOf(each.addition));
-    if (!on && reachOf(each.addition.permission).has(permission)) next.add(slotOf(each.addition));
+    const needs = reachOf(each.addition.permission).has(permission);
+    if (!on && (needs || (isFloor(permission) && isFloor(each.addition.permission)))) {
+      next.add(slotOf(each.addition));
+    }
   }
   return next;
 };

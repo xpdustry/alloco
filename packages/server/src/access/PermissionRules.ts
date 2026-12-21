@@ -56,10 +56,27 @@ export type Need =
       /** Set for what a grant the call hands out holds, rather than what the call itself takes. */
       readonly ceiling: boolean;
     }
+  /**
+   * `permission` on `place`, or on every server in `mounters`: what a call takes on a volume is
+   * held on its project or on all the servers that use it, since changing it changes them all.
+   */
+  | {
+      readonly kind: "volume";
+      readonly permission: Permission;
+      readonly place: Place;
+      readonly mounters: Arr.NonEmptyReadonlyArray<Place>;
+    }
   | { readonly kind: "membership"; readonly place: Place }
   | { readonly kind: "person" };
 
 type PermissionNeed = Extract<Need, { readonly kind: "permission" }>;
+
+const permissionOn = (permission: Permission, place: Place): PermissionNeed => ({
+  kind: "permission",
+  permission,
+  place,
+  ceiling: false,
+});
 
 const isHanded = (need: Need): boolean => need.kind === "permission" && need.ceiling;
 
@@ -67,6 +84,11 @@ const meets = (holder: Holder, need: Need): boolean => {
   switch (need.kind) {
     case "permission":
       return holds(holder, need.permission, need.place);
+    case "volume":
+      return (
+        holds(holder, need.permission, need.place) ||
+        Arr.every(need.mounters, (place) => holds(holder, need.permission, place))
+      );
     case "membership":
       return sees(holder, need.place);
     case "person":
@@ -110,7 +132,11 @@ export const canGrantRoleOnScope = (
 ): boolean =>
   holds(holder, granting("members.manage", place), place) && coversRole(holder, permissions, place);
 
-type On = "target" | "project" | "org" | "origin" | "mounters" | "node";
+/**
+ * Where a rule takes a permission. `volume` is the call's target, which for a volume is its
+ * project, or else every server that mounts the volume when one does.
+ */
+type On = "target" | "project" | "org" | "origin" | "mounters" | "volume" | "node";
 
 interface Rule {
   readonly who?: "person" | "member";
@@ -193,26 +219,28 @@ const ACTION_RULES: { readonly [A in Action]: Rule } = {
   "unit.create": on("servers.create", "project"),
   "unit.custom": { ...on("servers.custom", "project"), custom: true },
   "unit.update": onUnit("settings.write"),
-  "unit.delete": {
-    ...onUnit("servers.delete", "project"),
-    customUnitNeeds: [["servers.custom", "project"]],
-  },
+  "unit.delete": { ...onUnit("servers.delete"), customUnitNeeds: [["servers.custom", "target"]] },
   "unit.forward": onUnit("network.forward"),
   "volume.create": on("volumes.manage", "project"),
-  "volume.update": on("volumes.manage", "project"),
+  // A volume's settings are its servers' as much as its project's: whoever reads all of them reads it.
+  "volume.read": on("settings.read", "volume"),
+  "volume.update": on("volumes.manage", "volume"),
   // A shorter retention has the scheduler prune backups, as surely as `backup.delete` does.
-  "volume.setBackupPolicy": on("backups.manage", "project"),
+  "volume.setBackupPolicy": on("backups.manage", "volume"),
+  // Only a volume no server mounts is deleted, and that one is its project's alone: deleting is a
+  // power of the project, as creating is.
   "volume.delete": on("volumes.delete", "project"),
   "volume.restore": {
     needs: [
-      ["backups.manage", "project"],
+      ["backups.manage", "volume"],
       ["power.control", "mounters"],
     ],
   },
-  "backup.list": on("files.read"),
-  "backup.create": on("files.write"),
-  "backup.delete": on("backups.manage"),
-  "backup.download": on("files.write"),
+  // A backup is reached through its volume while that lives, and through its project after.
+  "backup.list": on("files.read", "volume"),
+  "backup.create": on("files.write", "volume"),
+  "backup.delete": on("backups.manage", "volume"),
+  "backup.download": on("files.write", "volume"),
   // The scheduler prunes every volume on the policy by it.
   "backupPolicy.update": on("org.manage", "org"),
   "backupPolicy.delete": on("org.manage", "org"),
@@ -310,7 +338,7 @@ const placesOn = (where: On, facts: Facts): ReadonlyArray<Place> | undefined => 
   if (where === "mounters") return facts.mounters ?? [];
   if (where === "origin") return facts.origin === undefined ? [] : [facts.origin];
   if (facts.place === undefined) return undefined;
-  if (where === "target") return [facts.place, ...(facts.alsoPlaces ?? [])];
+  if (where === "target" || where === "volume") return [facts.place, ...(facts.alsoPlaces ?? [])];
   const place = where === "org" ? orgOf(facts.place) : projectOf(facts.place);
   return place === undefined ? undefined : [place];
 };
@@ -327,16 +355,17 @@ const permissionNeeds = (
   facts: Facts,
 ): ReadonlyArray<Need> | undefined => {
   const found: Array<Need> = [];
+  const mounters = facts.mounters ?? [];
   for (const [permission, where] of needs) {
     const places = placesOn(where, facts);
     if (places === undefined) return undefined;
     found.push(
-      ...Arr.map(places, (place): Need => ({
-        kind: "permission",
-        permission: grants ? granting(permission, place) : permission,
-        place,
-        ceiling: false,
-      })),
+      ...Arr.map(places, (place): Need => {
+        if (where === "volume" && Arr.isReadonlyArrayNonEmpty(mounters)) {
+          return { kind: "volume", permission, place, mounters };
+        }
+        return permissionOn(grants ? granting(permission, place) : permission, place);
+      }),
     );
   }
   return found;
@@ -382,7 +411,10 @@ export interface Decision {
   readonly extend?: ReadonlyArray<PermissionOn> | undefined;
 }
 
-const missingOf = (need: Need): Access.MissingRight => {
+/** A need as a refusal names it: one permission on one place, a membership, or being a person. */
+type Spelled = Exclude<Need, { readonly kind: "volume" }>;
+
+const missingOf = (need: Spelled): Access.MissingRight => {
   switch (need.kind) {
     case "permission":
       return { kind: "permission", permission: need.permission, scope: scopeOf(need.place) };
@@ -394,7 +426,7 @@ const missingOf = (need: Need): Access.MissingRight => {
 };
 
 /** What a need asks, wherever in the call it comes from: two alike are named once. */
-const keyOf = (need: Need): string => {
+const keyOf = (need: Spelled): string => {
   switch (need.kind) {
     case "permission":
       return `${need.permission}@${scopeOf(need.place)}`;
@@ -405,7 +437,7 @@ const keyOf = (need: Need): string => {
   }
 };
 
-const once = (needs: ReadonlyArray<Need>): ReadonlyArray<Need> =>
+const once = (needs: ReadonlyArray<Spelled>): ReadonlyArray<Spelled> =>
   Arr.dedupeWith(needs, (left, right) => keyOf(left) === keyOf(right));
 
 const ALLOW: Decision = { status: "allow", reason: null, missing: [], cause: null };
@@ -432,17 +464,52 @@ interface Hidden {
 
 const NOTHING_HIDDEN: ReadonlyArray<Hidden> = [];
 
-const hides = (hidden: Hidden, need: Need) =>
-  need.kind === "permission" &&
-  Arr.some(hidden.places, (place) => scopeOf(place) === scopeOf(need.place));
+/** The one fact a refusal tells of a server the caller cannot see: that it uses the volume. */
+const SHARED_VOLUME = "Another server uses this volume.";
 
-/** Refuses for `unmet`, naming none of the hidden places: it says they exist, never which. */
+/** The same fact, for a token whose owner cannot give what would lift it. */
+const SHARED_VOLUME_FOR_TOKEN =
+  "It would need every other server that uses this volume too, or the project.";
+
+/** Whether `need` turns on a hidden place: a volume's does when a server that uses it is hidden. */
+const hides = (hidden: Hidden, need: Need) => {
+  const at = (place: Place) => Arr.some(hidden.places, (each) => scopeOf(each) === scopeOf(place));
+  if (need.kind === "volume") return Arr.some(need.mounters, at);
+  return need.kind === "permission" && at(need.place);
+};
+
+const hiddenBy = (hidden: ReadonlyArray<Hidden>, need: Need) =>
+  Arr.some(hidden, (each) => hides(each, need));
+
+/**
+ * What a refusal asks of `holder` for each of `unmet`. A volume's permission is asked for on the
+ * servers that use it and lack it, the least that would do, when the caller sees them all; on its
+ * project otherwise, so that no server the caller cannot see is named or hinted at by omission.
+ */
+const askedOf = (
+  unmet: ReadonlyArray<Need>,
+  holder: Holder,
+  hidden: ReadonlyArray<Hidden>,
+): ReadonlyArray<Spelled> =>
+  once(
+    Arr.flatMap(unmet, (need): ReadonlyArray<Spelled> => {
+      if (need.kind !== "volume") return [need];
+      if (hiddenBy(hidden, need)) return [permissionOn(need.permission, need.place)];
+      return Arr.filter(
+        Arr.map(need.mounters, (place) => permissionOn(need.permission, place)),
+        (each) => !meets(holder, each),
+      );
+    }),
+  );
+
+/** Refuses `holder` for `unmet`, naming none of the hidden places: it says they exist, never which. */
 const refusal = (
   reason: string,
   unmet: ReadonlyArray<Need>,
+  holder: Holder,
   hidden: ReadonlyArray<Hidden> = NOTHING_HIDDEN,
 ): Decision => {
-  const shown = Arr.filter(once(unmet), (need) => !Arr.some(hidden, (place) => hides(place, need)));
+  const shown = Arr.filter(askedOf(unmet, holder, hidden), (need) => !hiddenBy(hidden, need));
   const says = Arr.filter(hidden, (place) => Arr.some(unmet, (need) => hides(place, need)));
   return {
     status: "deny",
@@ -455,7 +522,7 @@ const refusal = (
 const unmetBy = (holder: Holder, needs: ReadonlyArray<Need>) =>
   Arr.filter(needs, (need) => !meets(holder, need));
 
-const isPermission = (need: Need): need is PermissionNeed => need.kind === "permission";
+const isPermission = (need: Spelled): need is PermissionNeed => need.kind === "permission";
 
 /**
  * What a refusal names of `unmet`: the permissions the call itself takes, and what it would hand
@@ -467,10 +534,19 @@ const named = (unmet: ReadonlyArray<Need>): ReadonlyArray<Need> => {
   return own.length > 0 ? own : unmet;
 };
 
-/** What granting `unmet` to a token would take, or nothing when a grant cannot bring all of it. */
-const extensionOf = (unmet: ReadonlyArray<Need>): ReadonlyArray<PermissionOn> | undefined => {
-  const permissions = Arr.filter(once(unmet), isPermission);
-  if (permissions.length !== once(unmet).length) return undefined;
+/**
+ * What granting `asked` to a token would take, or nothing when a grant cannot bring all of it. An
+ * extension names every place it grants on, so none is offered past a hidden one, nor where its
+ * owner holds the volume's servers but not its project.
+ */
+const extensionOf = (
+  asked: ReadonlyArray<Spelled>,
+  owner: Holder,
+  hidden: ReadonlyArray<Hidden>,
+): ReadonlyArray<PermissionOn> | undefined => {
+  const permissions = Arr.filter(asked, isPermission);
+  const grantable = Arr.every(permissions, (need) => !hiddenBy(hidden, need) && meets(owner, need));
+  if (permissions.length !== asked.length || !grantable) return undefined;
   return Arr.map(permissions, ({ permission, place }) => ({ permission, scope: scopeOf(place) }));
 };
 
@@ -480,23 +556,40 @@ const decideToken = (
   hidden: ReadonlyArray<Hidden>,
 ): Decision => {
   const personal = Arr.filter(needs, (need) => need.kind === "person");
-  if (personal.length > 0) return refusal("Sign in as a person to do this.", personal);
+  if (personal.length > 0) {
+    return refusal("Sign in as a person to do this.", personal, subject.own);
+  }
   const beyondOwner = unmetBy(subject.owner, needs);
   if (beyondOwner.length > 0) {
-    return refusal("The token's owner lacks the rights for this.", named(beyondOwner), hidden);
+    return refusal(
+      "The token's owner lacks the rights for this.",
+      named(beyondOwner),
+      subject.owner,
+      hidden,
+    );
   }
   const beyondOwn = unmetBy(subject.own, needs);
   if (beyondOwn.length === 0) return ALLOW;
-  const refused = refusal(
-    "The token lacks the rights for this. Its owner can add them.",
+  const extend = extensionOf(askedOf(beyondOwn, subject.own, hidden), subject.owner, hidden);
+  if (extend !== undefined) {
+    const refused = refusal(
+      "The token lacks the rights for this. Its owner can add them.",
+      beyondOwn,
+      subject.own,
+      hidden,
+    );
+    return { ...refused, extend };
+  }
+  // No grant its owner can give lifts it: the token would need a server it cannot be named, or
+  // the project its owner does not hold. Say so, and promise nothing.
+  return refusal(
+    "The token lacks the rights for this.",
     beyondOwn,
-    hidden,
+    subject.own,
+    Arr.map(hidden, (each) =>
+      each.says === SHARED_VOLUME ? { ...each, says: SHARED_VOLUME_FOR_TOKEN } : each,
+    ),
   );
-  // An extension names every place it grants on, so none is offered past a hidden one.
-  return {
-    ...refused,
-    extend: refused.missing.length < once(beyondOwn).length ? undefined : extensionOf(beyondOwn),
-  };
 };
 
 export type Reach = "covers" | "touches" | "none";
@@ -543,7 +636,7 @@ const unseen = (subject: Subject, facts: Facts) => {
 const hiddenIn = (subject: Subject, facts: Facts): ReadonlyArray<Hidden> => [
   {
     places: Arr.filter(facts.mounters ?? [], (place) => hiddenFrom(subject, place)),
-    says: "Another server uses this volume.",
+    says: SHARED_VOLUME,
   },
   {
     places: Arr.filter(
@@ -561,7 +654,9 @@ const decideOne = (subject: Subject, action: Action, facts: Facts): Decision => 
   const hidden = hiddenIn(subject, facts);
   if (subject.kind === "token") return decideToken(subject, needs, hidden);
   const unmet = unmetBy(subject.holder, needs);
-  return unmet.length === 0 ? ALLOW : refusal("Missing rights.", named(unmet), hidden);
+  return unmet.length === 0
+    ? ALLOW
+    : refusal("Missing rights.", named(unmet), subject.holder, hidden);
 };
 
 export const decide = (subject: Subject, action: Action, facts: Facts): Decision => {

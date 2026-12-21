@@ -227,6 +227,25 @@ describe("server backups", () => {
     }
   });
 
+  it("offers Back up now only to whoever may also restart the servers writing to the volume", async () => {
+    // A backup stops or pauses each writer, then starts it again.
+    node([], (check) => check.action !== "power.restart");
+    const page = await mount();
+    const button = () =>
+      [...document.body.querySelectorAll("button")].find((each) =>
+        each.textContent?.includes("Back up now"),
+      );
+    const reason = () => {
+      const described = button()?.getAttribute("aria-describedby");
+      return described ? document.getElementById(described)?.textContent : undefined;
+    };
+    try {
+      await until(() => expect(reason()).toBe("Not allowed."));
+    } finally {
+      await page.unmount();
+    }
+  });
+
   it("shows a restored or superseded transfer as expired", async () => {
     node([backupOf("uploaded", "done", "2026-01-01T00:00:00.000Z")]);
     const page = await mount();

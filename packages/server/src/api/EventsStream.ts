@@ -3,8 +3,10 @@
  * Subscribes to the event bus before authorizing so no rights change slips in before the first
  * event. Each transport pull waits for in-flight commits to publish, drains queued signals, and
  * rechecks standing if the batch contains a `rights.changed` or overflow signal. Guarded event
- * families (backups, network, non-unit operations) are filtered to match REST permissions, and
- * credential expiry terminates the stream immediately regardless of pending waits.
+ * families (backups, volumes, network, non-unit operations) are filtered to match REST
+ * permissions, and credential expiry terminates the stream immediately regardless of pending waits.
+ * A volume's or a backup's event the caller cannot read where it is filed is decided as it is
+ * delivered, by the rule that lists them: whoever holds every server using a volume reaches it.
  */
 import { Access, Events, Ids } from "@alloco/contract";
 import * as Arr from "effect/Array";
@@ -51,6 +53,8 @@ interface StreamTarget {
 
 interface Standing {
   readonly scopes: ReadonlySet<string>;
+  /** The stream's projects the caller holds something in, whose volumes they may reach. */
+  readonly touched: ReadonlySet<string>;
   /** Parent scopes whose full descendant tree the caller can see, including deleted children. */
   readonly covered: ReadonlySet<string>;
   readonly target: StreamTarget;
@@ -82,7 +86,7 @@ interface Ended {
   readonly reads: ReadonlySet<string>;
 }
 
-type Family = "backups" | "network" | "operations";
+type Family = "backups" | "volumes" | "network" | "operations";
 
 const checkOf = (family: Family, scope: Access.TenantScope): Check => {
   switch (family) {
@@ -91,6 +95,7 @@ const checkOf = (family: Family, scope: Access.TenantScope): Check => {
     case "network":
       return { action: "network.read", targets: { scope } };
     case "operations":
+    case "volumes":
       return { action: "config.read", targets: { scope } };
   }
 };
@@ -100,9 +105,9 @@ const familiesOn = (scope: Access.TenantScope): ReadonlyArray<Family> => {
     case "node":
       return [];
     case "project":
-      return ["backups", "operations"];
+      return ["backups", "operations", "volumes"];
     case "unit":
-      return ["network"];
+      return ["network", "backups"];
     case "org":
       return ["network", "operations"];
   }
@@ -110,6 +115,7 @@ const familiesOn = (scope: Access.TenantScope): ReadonlyArray<Family> => {
 
 const DELETED_FAMILIES = new Map<string, Family>([
   ["bak", "backups"],
+  ["vol", "volumes"],
   ["dom", "network"],
   ["int", "network"],
 ]);
@@ -136,6 +142,7 @@ const familyOf = (event: Events.CommittedEvent): Family | undefined => {
     return operationsOn(event.scope);
   }
   if (event.type === "resource.changed") {
+    if (event.data.kind === "volume") return "volumes";
     return event.data.kind === "integration" ? "network" : undefined;
   }
   if (event.type === "resource.deleted") return deletedFamilyOf(event.resourceId);
@@ -319,14 +326,19 @@ const withChildren = Effect.fn("EventsStream.withChildren")(function* (
   const covered = yield* Effect.filter(parents, (parent) =>
     Effect.map(viewer.reach(parent), (reach) => reach === "covers"),
   );
-  return view([own, ...children], { scope: own, resourceId: scope.id }, covered);
+  const projects = Arr.filter([own, ...candidates], Str.startsWith("project:"));
+  const touched = yield* Effect.filter(projects, (project) =>
+    Effect.map(viewer.reach(project), (reach) => reach !== "none"),
+  );
+  return view([own, ...children], { scope: own, resourceId: scope.id }, covered, touched);
 });
 
 const view = (
   scopes: ReadonlyArray<string>,
   target: StreamTarget,
   covered: ReadonlyArray<string> = [],
-) => ({ scopes, target, covered });
+  touched: ReadonlyArray<string> = [],
+) => ({ scopes, target, covered, touched });
 
 const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, scope: StreamScope) {
   switch (scope.kind) {
@@ -353,6 +365,42 @@ const visible = Effect.fn("EventsStream.visible")(function* (viewer: Viewer, sco
     }
   }
 });
+
+const isVolumeId = Schema.is(Ids.VolumeId);
+const isBackupId = Schema.is(Ids.BackupId);
+
+/**
+ * Whether `event` is a volume's or a backup's, filed on a project of the stream that the caller
+ * holds something in but cannot read whole: whether they reach it is decided as it is delivered.
+ */
+const decidedOnDelivery = (event: Events.CommittedEvent, standing: Standing) => {
+  const family = familyOf(event);
+  return (
+    (family === "volumes" || family === "backups") &&
+    standing.touched.has(event.scope) &&
+    !(standing.scopes.has(event.scope) && reads(standing.reads, event))
+  );
+};
+
+/**
+ * What lists the volume or backup `event` is about: reading the volume, or listing the backup. A
+ * deleted backup's row is gone, so it is decided by the volume it held, which its event carries. A
+ * volume is deleted only once nothing mounts it, when its project alone lists it: whoever reads
+ * that has the event already.
+ */
+const listingOf = (event: Events.CommittedEvent): Check | undefined => {
+  const { resourceId, scope } = event;
+  if (event.type === "resource.deleted") {
+    const volume = event.data.volumeId;
+    return isBackupId(resourceId) && volume !== undefined
+      ? { action: "backup.list", targets: { volume } }
+      : undefined;
+  }
+  if (isVolumeId(resourceId)) return { action: "volume.read", targets: { volume: resourceId } };
+  return isBackupId(resourceId) && isScope(scope)
+    ? { action: "backup.list", targets: { scope, resource: resourceId } }
+    : undefined;
+};
 
 const childScopeOf = (event: Events.CommittedEvent): string | undefined => {
   if (event.type !== "resource.changed" || event.resourceId === null) return undefined;
@@ -464,6 +512,7 @@ export const layer = HttpRouter.use(
         ({ expiresAt, value }) => {
           const standing: Standing = {
             scopes: new Set(value.view.scopes),
+            touched: new Set(value.view.touched),
             covered: new Set(value.view.covered),
             target: value.view.target,
             expiresAt,
@@ -534,8 +583,27 @@ export const layer = HttpRouter.use(
           Effect.withSpan("EventsStream.adoptChild", OWN_TRACE),
         );
 
+      /**
+       * Sends `event` if the caller reaches its volume or backup now. A caller who can no longer be
+       * asked, their session ended, has the stream closed, as a standing that fails does.
+       */
+      const reachedNow = (event: Events.CommittedEvent) => {
+        const listing = listingOf(event);
+        if (listing === undefined) return Effect.succeed(SILENT);
+        return authorizer
+          .read(principal, (viewer) => viewer.decide(listing))
+          .pipe(
+            Effect.flatMap(({ value }) =>
+              value.status === "allow" ? send(event) : Effect.succeed(SILENT),
+            ),
+            Effect.orElseSucceed(() => CLOSED),
+            Effect.withSpan("EventsStream.reachedNow", OWN_TRACE),
+          );
+      };
+
       const committed = (event: Events.CommittedEvent, commit: number, ended: Ended) => {
         if (endedWith(event, commit, standing, ended)) return send(event);
+        if (decidedOnDelivery(event, standing)) return reachedNow(event);
         if (!standing.scopes.has(event.scope) || hiddenDeletion(event, standing, ended)) {
           return Effect.succeed(SILENT);
         }

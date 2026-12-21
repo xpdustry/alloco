@@ -28,6 +28,7 @@ import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient, type Statement } from "effect/sql";
 import * as Stream from "effect/Stream";
@@ -61,6 +62,7 @@ import {
   DEFAULT_BLOCK_BYTES,
   emptyRoomOf,
   fetchVolume,
+  workScopeOf,
   writersOf,
 } from "#storage/VolumeRows.ts";
 import { Volumes } from "#storage/Volumes.ts";
@@ -194,6 +196,11 @@ const refuseManualPastLimit = (volume: Ids.VolumeId) =>
     ),
   );
 
+const mountersChanged = Conflict.make({
+  code: "volume_in_use",
+  detail: "The servers using this volume changed. Try again.",
+});
+
 /**
  * In the submitting transaction: refuses if the volume's mounters differ from the ones the
  * operation locks and was authorized for. Otherwise a mount added since the read could make the
@@ -208,11 +215,18 @@ const refuseIfMountersChanged = (
     const now = new Set(Arr.map(rows, (row) => row.unitId));
     return now.size === new Set(locked).size && Arr.every(locked, (unit) => now.has(unit))
       ? Effect.void
-      : Conflict.make({
-          code: "volume_in_use",
-          detail: "The servers using this volume changed. Try again.",
-        });
+      : mountersChanged;
   });
+
+/**
+ * In the submitting transaction: refuses work planned to be filed where its volume's work no
+ * longer goes. A server mounting the volume meanwhile, even read-only, moves it from its one
+ * server to the project, and the operation and its history are filed as they are written.
+ */
+const refuseIfFiledElsewhere = (volume: VolumeRecord, planned: Access.TenantScope) =>
+  Effect.flatMap(Effect.orDie(workScopeOf(volume.id, volume.projectId)), (now) =>
+    now === planned ? Effect.void : mountersChanged,
+  );
 
 /** Refuses submitting a backup whose planned S3 integration was deleted since planning. */
 export const refuseIfDestinationGone = Effect.fn("Backups.refuseIfDestinationGone")(function* (
@@ -277,6 +291,10 @@ export const backupSteps = Effect.fn("Backups.backupSteps")(function* (
 
 const refused = (detail: string) => Conflict.make({ code: "restore_refused", detail });
 
+/** What a backup takes of each server writing to its volume: it stops or pauses each, then restores it. */
+const restartsOf = (units: ReadonlyArray<Ids.UnitId>): ReadonlyArray<Check> =>
+  Arr.map(units, (unit) => ({ action: "power.restart", targets: { unit } }));
+
 /**
  * Extra checks for a backup that includes managed files: its bytes may contain rendered secrets
  * of any server in the project, so it requires Config write on the project (the right that
@@ -286,6 +304,16 @@ const revealOf = (row: Row): ReadonlyArray<Check> =>
   row.managed_files === 1
     ? [{ action: "config.write", targets: { scope: Access.projectScope(row.project_id) } }]
     : [];
+
+/**
+ * Reading the backup a restore copies from. Reaching the volume it writes no longer means reaching
+ * every backup of its project, so the restore carries this to be checked where it is written, and
+ * again on every recovery.
+ */
+const listingOf = (row: Row): Check => ({
+  action: "backup.list",
+  targets: { scope: Access.projectScope(row.project_id), resource: row.id },
+});
 
 /**
  * Checks whether `volume` can receive a restore of a `project` backup, returning `true` when the
@@ -322,6 +350,7 @@ const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
   const volume = yield* fetchVolume(target ?? row.volume_id);
   const fresh = yield* restorableInto(volume, row.project_id);
   const mounters = yield* affectedMountersOf(volume.id);
+  const scope = yield* workScopeOf(volume.id, volume.projectId);
   const safety = fresh ? undefined : yield* backupSteps(volume.id, "safety", workerImage);
   const steps: ReadonlyArray<Steps.StepDefinition> = [
     ...(fresh ? preparationSteps(volume.id, { workerImage }) : []),
@@ -333,11 +362,12 @@ const restoreSteps = Effect.fn("Backups.restoreSteps")(function* (
   ];
   return {
     volume,
+    scope,
     steps,
     units: Arr.dedupe(Arr.map(mounters, (mounter) => mounter.unitId)),
     archiveBytes: row.size_bytes ?? 0,
     safetyDestination: safety?.destination,
-    reveal: revealOf(row),
+    sourceChecks: [listingOf(row), ...revealOf(row)],
     fresh,
     uploaded: row.kind === "uploaded",
   };
@@ -516,29 +546,29 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         );
         const writers = yield* writersOf(volumeId);
         const units = Arr.dedupe(Arr.map(writers, (writer) => writer.unitId));
+        const scope = yield* workScopeOf(volumeId, volume.projectId);
         const submission = {
           kind: "volume.backup",
-          scope: Access.projectScope(volume.projectId),
+          scope,
           steps,
           locks: [Locks.volumeLock(volumeId), ...Arr.map(units, Locks.unitLock)],
-          // A backup stops or pauses each writer, then restores it.
-          requiredChecks: Arr.map(units, (unit) => ({
-            action: "power.restart",
-            targets: { unit },
-          })),
+          requiredChecks: restartsOf(units),
           refs: { volumeId },
           input: { volumeId, kind },
           ...(kind === "export"
             ? { history: { verb: "volume.export", detail: { volumeId, volume: volume.name } } }
             : {}),
           beforeInsert: () =>
-            Effect.andThen(
-              refuseIfDestinationGone(destination),
-              refuseIfMountersChanged(volumeId, units, writersOf),
+            Effect.all(
+              [
+                refuseIfDestinationGone(destination),
+                refuseIfMountersChanged(volumeId, units, writersOf),
+                refuseIfFiledElsewhere(volume, scope),
+              ],
+              { concurrency: 1, discard: true },
             ),
         } satisfies Submission<Conflict>;
         return {
-          scope: Access.projectScope(volume.projectId),
           submission,
           destination,
           backupId,
@@ -548,32 +578,57 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     );
   });
 
+  /** A project's backups that the caller reaches, through the project or through their volumes. */
   const list = (principal: Principal, project: Ids.ProjectId) =>
     authorizer.read(principal, (viewer) =>
-      Effect.andThen(
-        viewer.require("backup.list", { scope: Access.projectScope(project) }),
-        selectRows((sql) => sql`project_id = ${project}`).pipe(
-          Rows.all(Row),
-          Effect.map(Arr.map(recordOf)),
-        ),
-      ),
+      Effect.gen(function* () {
+        const scope = Access.projectScope(project);
+        yield* viewer.reached(scope);
+        const rows = yield* selectRows((sql) => sql`project_id = ${project}`).pipe(Rows.all(Row));
+        const whole = yield* viewer.decide({ action: "backup.list", targets: { scope } });
+        if (whole.status === "allow") return Arr.map(rows, recordOf);
+        // All of a volume's backups are reached alike, so one of each decides for the rest.
+        const firsts = Arr.dedupeWith(rows, (left, right) => left.volume_id === right.volume_id);
+        const reached = yield* Effect.filter(firsts, (row) =>
+          Effect.map(
+            viewer.decide({ action: "backup.list", targets: { scope, resource: row.id } }),
+            (decision) => decision.status === "allow",
+          ),
+        );
+        const volumes = new Set(Arr.map(reached, (row) => row.volume_id));
+        return Arr.filterMap(rows, (row) =>
+          volumes.has(row.volume_id) ? Result.succeed(recordOf(row)) : Result.failVoid,
+        );
+      }),
     );
 
   const get = (principal: Principal, backup: Ids.BackupId) =>
     authorizer.read(principal, (viewer) =>
       Effect.gen(function* () {
         const row = yield* rowOf(backup);
-        yield* viewer.require("backup.list", { scope: Access.projectScope(row.project_id) });
+        yield* viewer.require("backup.list", {
+          scope: Access.projectScope(row.project_id),
+          resource: backup,
+        });
         return recordOf(row);
       }),
     );
 
+  /** What starting a backup of `volume` takes, checked before the engine is asked anything. */
+  const backupChecks = (volume: Ids.VolumeId) =>
+    readDb.read(
+      Effect.map(writersOf(volume), (writers): Arr.NonEmptyReadonlyArray<Access.Check> => [
+        { action: "backup.create", targets: { volume } },
+        ...restartsOf(Arr.dedupe(Arr.map(writers, (writer) => writer.unitId))),
+      ]),
+    );
+
   const restoreChecks = (backup: Ids.BackupId, target?: Ids.VolumeId) =>
     readDb.read(
-      // Also checks the backup itself: a backup in a project the caller cannot see is not found,
-      // whatever target volume they name.
+      // Also checks the backup itself: a backup the caller cannot list is refused, whatever target
+      // volume they name.
       Effect.map(rowOf(backup), (row): Arr.NonEmptyReadonlyArray<Access.Check> => [
-        { action: "backup.list", targets: { scope: Access.projectScope(row.project_id) } },
+        listingOf(row),
         { action: "volume.restore", targets: { volume: target ?? row.volume_id } },
         ...revealOf(row),
       ]),
@@ -630,18 +685,17 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     backup: Ids.BackupId,
   ) {
     const { row, org } = yield* owned(backup);
+    const scope = Access.projectScope(row.project_id);
+    // The archive goes to the caller in plaintext, so its managed files take `secret.reveal`
+    // (which no token has). Both are decided at once: a link to add the one is no use without
+    // the other.
     yield* authorizer.read(principal, (viewer) =>
-      Effect.andThen(
-        viewer.require("backup.download", {
-          scope: Access.projectScope(row.project_id),
-          resource: backup,
-        }),
-        // The archive goes to the caller in plaintext, so it requires `secret.reveal` (which no
-        // token has).
-        row.managed_files === 1
-          ? viewer.require("secret.reveal", { scope: Access.projectScope(row.project_id) })
-          : Effect.void,
-      ),
+      viewer.requireAll([
+        { action: "backup.download", targets: { scope, resource: backup } },
+        ...(row.managed_files === 1
+          ? [{ action: "secret.reveal", targets: { scope } } satisfies Check]
+          : []),
+      ]),
     );
     if (row.kind === "uploaded") {
       return yield* Conflict.make({
@@ -696,14 +750,11 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     volumeId: Ids.VolumeId,
     kind: "manual" | "export" = "manual",
   ) {
-    const { scope, submission, destination, backupId, volume } = yield* backupSubmission(
-      volumeId,
-      kind,
-    );
+    const { submission, destination, backupId, volume } = yield* backupSubmission(volumeId, kind);
     // Check rights first, because a no-room refusal reveals the volume's size and the node's free
     // space.
     yield* admitted(principal, [
-      { action: "backup.create", targets: { scope } },
+      { action: "backup.create", targets: { volume: volumeId } },
       ...submission.requiredChecks,
     ]);
     if (volume.allocation === null || !isPrepared(volume.allocation.preparation)) {
@@ -721,7 +772,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     const operationId = yield* operationRunner.submit(
       principal,
       "backup.create",
-      { scope },
+      { volume: volumeId },
       kind === "export"
         ? submission
         : {
@@ -734,12 +785,12 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
   });
 
   const scheduled = Effect.fn("Backups.scheduled")(function* (volumeId: Ids.VolumeId) {
-    const { scope, submission, destination } = yield* backupSubmission(volumeId, "scheduled");
+    const { submission, destination } = yield* backupSubmission(volumeId, "scheduled");
     yield* refuseWithoutRoom("this backup", volumeId, destination, 0);
     return yield* operationRunner.submitSystem(
       "backup policy",
       "backup.create",
-      { scope },
+      { volume: volumeId },
       submission,
     );
   });
@@ -751,10 +802,19 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
   ) {
     const checks = yield* restoreChecks(backupId, input.volumeId);
     yield* admitted(principal, checks);
-    const { volume, steps, units, archiveBytes, safetyDestination, reveal, fresh, uploaded } =
-      yield* readDb.read(
-        restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
-      );
+    const {
+      volume,
+      scope,
+      steps,
+      units,
+      archiveBytes,
+      safetyDestination,
+      sourceChecks,
+      fresh,
+      uploaded,
+    } = yield* readDb.read(
+      restoreSteps(backupId, input.keepStopped, options.workerImage, input.volumeId),
+    );
     yield* refuseLargerThan(volume, archiveBytes);
     yield* refuseWithoutRoom("this restore", volume.id, safetyDestination, archiveBytes);
     return yield* operationRunner.submit(
@@ -763,12 +823,12 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
       { volume: volume.id },
       {
         kind: "volume.restore",
-        scope: Access.projectScope(volume.projectId),
+        scope,
         steps,
         locks: [Locks.volumeLock(volume.id), ...Arr.map(units, Locks.unitLock)],
         refs: { volumeId: volume.id, sourceBackupId: backupId },
         input: { volumeId: volume.id, backupId, keepStopped: input.keepStopped },
-        requiredChecks: reveal,
+        requiredChecks: sourceChecks,
         ...(uploaded
           ? {
               history: {
@@ -783,6 +843,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
               refuseUnlessFinished(backupId),
               refuseIfDestinationGone(safetyDestination),
               refuseIfMountersChanged(volume.id, units, affectedMountersOf),
+              refuseIfFiledElsewhere(volume, scope),
               refuseIfPreparedSince(volume, fresh),
             ],
             { concurrency: 1, discard: true },
@@ -1006,12 +1067,16 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           { concurrency: 1 },
         );
         const events = [
-          ...Arr.map(Arr.flatten(lost), (row) =>
-            backupChanged(row.project_id, row.id, "missing", row.size_bytes, now),
-          ),
-          ...Arr.map(Arr.flatten(back), (row) =>
-            backupChanged(row.project_id, row.id, "done", row.size_bytes, now),
-          ),
+          ...(yield* Effect.forEach(
+            Arr.flatten(lost),
+            (row) => backupChanged(row.project_id, row.id, "missing", row.size_bytes, now),
+            { concurrency: 1 },
+          )),
+          ...(yield* Effect.forEach(
+            Arr.flatten(back),
+            (row) => backupChanged(row.project_id, row.id, "done", row.size_bytes, now),
+            { concurrency: 1 },
+          )),
         ];
         return {
           result: {
@@ -1131,7 +1196,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
         `;
         return {
           result: undefined,
-          events: [backupChanged(volume.projectId, backupId, "running", declared, now)],
+          events: [yield* backupChanged(volume.projectId, backupId, "running", declared, now)],
         };
       }),
     );
@@ -1148,7 +1213,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
           `;
           return {
             result: undefined,
-            events: [backupChanged(volume.projectId, backupId, "done", written.bytes, now)],
+            events: [yield* backupChanged(volume.projectId, backupId, "done", written.bytes, now)],
           };
         }),
       );
@@ -1211,6 +1276,7 @@ const make = Effect.fn("Backups.make")(function* (options: Options) {
     upload,
     list,
     get,
+    backupChecks,
     restoreChecks,
     delete: remove,
     download,

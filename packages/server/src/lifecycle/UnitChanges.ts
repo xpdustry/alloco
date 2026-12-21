@@ -804,7 +804,13 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           ...Arr.map(located.unit.config.mounts, (mount) => Locks.volumeLock(mount.volumeId)),
         ],
         steps: [{ tag: UNIT_STEPS.delete, input: { unitId } }],
-        write: () => Effect.as(Effect.flatMap(fetchUnit(unitId), refuseDependants), []),
+        write: () =>
+          Effect.as(
+            Effect.flatMap(fetchUnit(unitId), (found) =>
+              refuseDependants(found, callerSees(principal)),
+            ),
+            [],
+          ),
       },
       // The API already refuses this while the engine is down.
       () => Effect.void,
@@ -881,7 +887,7 @@ const make = Effect.fn("UnitChanges.make")(function* (options: Options) {
           ...Arr.map(writers, (unit) => ({ action: "power.restart" as const, targets: { unit } })),
           ...Arr.map(backups, (backup) => ({
             action: "backup.create" as const,
-            targets: { scope: Access.projectScope(backup.volume.projectId) },
+            targets: { volume: backup.volume.id },
           })),
         ],
         locks: [

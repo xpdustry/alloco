@@ -187,6 +187,7 @@ interface Shape {
 export class Volumes extends Context.Service<Volumes, Shape>()("alloco/storage/Volumes") {}
 
 const VolumeIdRow = Schema.Struct({ id: Ids.VolumeId });
+
 const unitNames = (units: ReadonlyArray<Ids.UnitId>) =>
   units.length === 0
     ? Effect.succeed(new Map<Ids.UnitId, string>())
@@ -308,24 +309,28 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
   const volumesDir = options.volumesDir ?? DEFAULT_VOLUMES_DIR;
   const offset = yield* remapOffsetOf(options.usernsRemapOffset);
 
-  const projectOf = (volume: Ids.VolumeId) =>
-    Effect.map(fetchVolume(volume), (found) => found.projectId);
-
   const list: Shape["list"] = (principal, project) =>
     authorizer.read(principal, (viewer) =>
-      Effect.andThen(
-        viewer.require("config.read", { scope: Access.projectScope(project) }),
-        SqlClient.SqlClient.use((sql) => selectVolumes(sql.and([sql`v.project_id = ${project}`]))),
-      ),
+      Effect.gen(function* () {
+        const scope = Access.projectScope(project);
+        yield* viewer.reached(scope);
+        const found = yield* SqlClient.SqlClient.use((sql) =>
+          selectVolumes(sql.and([sql`v.project_id = ${project}`])),
+        );
+        const whole = yield* viewer.decide({ action: "config.read", targets: { scope } });
+        if (whole.status === "allow") return found;
+        return yield* Effect.filter(found, (volume) =>
+          Effect.map(
+            viewer.decide({ action: "volume.read", targets: { volume: volume.id } }),
+            (decision) => decision.status === "allow",
+          ),
+        );
+      }),
     );
 
   const get: Shape["get"] = (principal, volume) =>
     authorizer.read(principal, (viewer) =>
-      Effect.gen(function* () {
-        const project = yield* projectOf(volume);
-        yield* viewer.require("config.read", { scope: Access.projectScope(project) });
-        return yield* fetchVolume(volume);
-      }),
+      Effect.andThen(viewer.require("volume.read", { volume }), fetchVolume(volume)),
     );
 
   const create: Shape["create"] = (principal, project, input) =>
@@ -455,8 +460,9 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
   const updateCap: Shape["updateCap"] = Effect.fn("Volumes.updateCap")(
     function* (principal, volume, input) {
       yield* checkSizes(input);
-      // Authorize before touching host disk so unauthorized callers cannot trigger a walk.
-      yield* get(principal, volume);
+      // Authorize before touching host disk so unauthorized callers cannot trigger a walk. Resizing
+      // is decided by itself: whoever may resize a volume need not read its servers' settings.
+      yield* authorizer.admits(principal, [{ action: "volume.update", targets: { volume } }]);
       const usage = yield* measureUsage(volume);
       const ran = yield* authorizer.run(
         principal,

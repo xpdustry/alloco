@@ -6,7 +6,12 @@ import { useCapability, type Capability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { fileRootsQuery, filesQuery } from "../api/files.ts";
 import { dataOf, remoteOf, type QueryResult, type RemoteData } from "../api/remote.ts";
-import { keyPatchesQuery, managedFilesQuery, volumesQuery } from "../api/storage.ts";
+import {
+  keyPatchesQuery,
+  managedFilesQuery,
+  useReadsMounts,
+  volumesQuery,
+} from "../api/storage.ts";
 import { useMobileKeyboard } from "../console/mobileKeyboard.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { useFilePins, useTogglePin } from "../pins/pins.ts";
@@ -287,10 +292,7 @@ function Workspace({
 }) {
   const roots = mounts.map((mount) => mount.target);
   const write = useCapability({ action: "files.write", targets: { unit: unit.id } });
-  const readsUsage = useCapability({
-    action: "config.read",
-    targets: { scope: `project:${unit.projectId}` },
-  });
+  const readsUsage = useReadsMounts(unit);
   const nav = useWorkspaceNavigation({
     unitId: unit.id,
     browsable,
@@ -370,7 +372,7 @@ function Workspace({
             notables={notable.notables}
             selected={nav.shown.path}
             needle={needle.trim().toLowerCase()}
-            usage={readsUsage.allowed}
+            usage={readsUsage}
             onToggle={(path, unfold) => nav.setOpen(toggled(nav.open, path, unfold))}
             onSelect={nav.pick}
             onShowDotted={() => setDotted(true)}

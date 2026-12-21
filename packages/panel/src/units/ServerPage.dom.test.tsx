@@ -77,7 +77,7 @@ const mountServer = async ({
   readonly unit?: Unit;
   readonly tab?: ServerTab;
   readonly mobile?: boolean;
-  readonly allow?: (action: string) => boolean;
+  readonly allow?: (action: string, targets: Schemas["Check"]["targets"]) => boolean;
   readonly currentRun?: boolean;
   readonly entries?: ReadonlyArray<Schemas["HistoryEntry"]>;
   readonly ports?: ReadonlyArray<Schemas["UnitPort"]>;
@@ -101,7 +101,7 @@ const mountServer = async ({
         JSON.stringify({
           cursor: "c1",
           decisions: body.checks.map((check) =>
-            allow(check.action)
+            allow(check.action, check.targets)
               ? { status: "allow", reason: null, missing: [], extendUrl: null }
               : { status: "deny", reason: `No ${check.action}`, missing: [], extendUrl: null },
           ),
@@ -463,7 +463,7 @@ describe("ServerPage mobile Switchboard", () => {
     const { host } = await mountServer({
       mobile: true,
       tab: "overview",
-      allow: (action) => action !== "console.read" && action !== "backup.list",
+      allow: (action) => action !== "console.read" && action !== "files.read",
     });
     const nav = host.querySelector('nav[aria-label="Server sections"]');
     expect(nav?.textContent).not.toContain("Console");
@@ -485,6 +485,18 @@ describe("ServerPage mobile Switchboard", () => {
     expect(moreList?.textContent).toContain("Settings");
     expect(moreList?.textContent).toContain("Activity");
     expect(host.textContent).toContain("Rename server");
+  });
+
+  it("shows a server's volumes and backups to whoever holds nothing on its project", async () => {
+    const { host } = await mountServer({
+      mobile: false,
+      tab: "overview",
+      allow: (action, targets) =>
+        !(action === "backup.list" || targets.scope?.startsWith("project:") === true),
+    });
+    const tabs = [...host.querySelectorAll('[role="tab"], nav a')].map((tab) => tab.textContent);
+    expect(tabs).toContain("Backups");
+    expect(tabs).toContain("Volumes");
   });
 
   it("preserves desktop layout when viewport is not mobile", async () => {

@@ -208,7 +208,7 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
     ),
   );
 
-  it.effect("authorizes a safety backup in the project of the volume it copies", () =>
+  it.effect("authorizes a safety backup through every server that uses the volume it copies", () =>
     booted(
       Effect.gen(function* () {
         const node = yield* setUp();
@@ -216,13 +216,38 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
         const agent = yield* tokenFor(node, [
           { scope: Access.unitScope(unit.id), roleId: Access.OWNER_ROLE_ID },
         ]);
-        // The token owns the unit, not the project its volume's backups belong to.
-        const update = yield* forbidden(
-          node.send(`/v1/units/${unit.id}/actions/update`, { method: "POST", bearer: agent }),
-        );
+        // The volume is the server's alone: owning the server takes its backup.
+        const alone = yield* node.send(`/v1/units/${unit.id}/actions/update`, {
+          method: "POST",
+          bearer: agent,
+        });
+        const told = yield* answerText(alone.json);
+        assert.strictEqual(alone.status, 202, told);
+        const accepted = yield* as(Schema.Struct({ operationId: Ids.OperationId }))(alone.json);
+        yield* done(accepted.operationId);
+        // Shared with a server the token cannot see, it is the project's, and names nothing more.
+        yield* appOn(node, "lobby", node.volume.id);
+        const { decisions } = yield* node
+          .send("/v1/checks", {
+            method: "POST",
+            bearer: agent,
+            json: { checks: [{ action: "backup.create", targets: { volume: node.volume.id } }] },
+          })
+          .pipe(Effect.flatMap((sent) => as(Access.CheckResult)(sent.json)));
         assert.deepStrictEqual(
-          Arr.map(update.missing, (right) => ("scope" in right ? right.scope : null)),
-          [Access.projectScope(node.project.id)],
+          Arr.map(decisions, (decision) => [decision.reason, decision.missing]),
+          [
+            [
+              "The token lacks the rights for this. Its owner can add them. Another server uses this volume.",
+              [
+                {
+                  kind: "permission",
+                  permission: "files.write",
+                  scope: Access.projectScope(node.project.id),
+                },
+              ],
+            ],
+          ],
         );
       }),
     ),
@@ -384,10 +409,12 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
             (sending) => forbidden(sending),
             { concurrency: 1 },
           );
+          // Deleting a server takes what it takes on that server, and asks for no more.
+          const on = [scope, scope, scope, scope, scope, scope, Access.unitScope(lobby.id)];
           assert.deepStrictEqual(
             Arr.map(refusals, (refusal) => refusal.missing),
-            Arr.map(refusals, () => [
-              { kind: "permission", permission: "servers.custom", scope } as const,
+            Arr.map(on, (place) => [
+              { kind: "permission", permission: "servers.custom", scope: place } as const,
             ]),
           );
           const removed = yield* send(`/v1/units/${paper.id}`, "DELETE");

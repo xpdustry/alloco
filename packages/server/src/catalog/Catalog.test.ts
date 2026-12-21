@@ -279,7 +279,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     );
 
     it.effect(
-      "needs Configuration full on the project to delete, and leaves a tombstone",
+      "lets whoever may delete a server do it, and leaves a tombstone",
       catalogTest(function* ({ admin, org }) {
         const projects = yield* Projects;
         const units = yield* Units;
@@ -296,7 +296,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         const decided = yield* authorizer.evaluate(bob.principal, [
           { action: "unit.delete", targets: { unit: lobby.id } },
         ]);
-        assert.strictEqual(decided.decisions[0]?.status, "deny");
+        assert.strictEqual(decided.decisions[0]?.status, "allow", "an Owner on the server");
         const range = yield* organisations.addPortRange(admin, org, {
           fromPort: 31_000,
           toPort: 31_010,

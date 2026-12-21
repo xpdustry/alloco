@@ -26,6 +26,7 @@ import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
+import { useBackUpGate } from "./backUpGates.ts";
 
 type Volume = Schemas["Volume"];
 
@@ -748,10 +749,7 @@ const useVolumeExport = (volume: Volume, allowed: boolean) => {
 
 /** The volume menu's export and import entries, and the dialogs they open. */
 export const useVolumeTransfers = (volume: Volume) => {
-  const exportGate = useCapability({
-    action: "backup.create",
-    targets: { scope: `project:${volume.projectId}` },
-  });
+  const exportGate = useBackUpGate(volume);
   const exported = useVolumeExport(volume, exportGate.allowed);
   const unused = !holdsData(volume);
   // alloco refuses to restore into a fresh volume nobody owns: its files would have no owner.

@@ -7,9 +7,12 @@ import { Badge } from "../ui/Badge.tsx";
 import { isPermissionGrant, placeLabel, sortGrants } from "./grants.ts";
 import type { GrantDirectory } from "./useGrantDirectory.ts";
 
-/** A permission as the catalog labels it: `Start, stop and restart`. */
-export const permissionLabel = (permission: Permissions.PermissionId) =>
-  Permissions.permissionOf(permission).label;
+/**
+ * A permission as the catalog labels it: `Start, stop and restart`. On a server, what it does
+ * there: `Resize and mount its volumes`.
+ */
+export const permissionLabel = (permission: Permissions.PermissionId, scope = "") =>
+  Permissions.labelOn(permission, scope);
 
 /**
  * What a place held by its floor alone gives: the token sees it, its status and addresses, and no
@@ -37,10 +40,14 @@ const readGrants = (entries: ReadonlyArray<Schemas["TokenGrant"]>) => {
 };
 
 /** The first in catalog order names the rest, so two tokens with as many grants on one place still read apart. */
-const named = (granted: ReadonlyArray<Permissions.PermissionId>, first: Permissions.PermissionId) =>
+const named = (
+  scope: string,
+  granted: ReadonlyArray<Permissions.PermissionId>,
+  first: Permissions.PermissionId,
+) =>
   granted.length === 1
-    ? permissionLabel(first)
-    : `${permissionLabel(first)} and ${granted.length - 1} more`;
+    ? permissionLabel(first, scope)
+    : `${permissionLabel(first, scope)} and ${granted.length - 1} more`;
 
 /** `Viewer + Start, stop and restart`, or `Viewer + Read files and 2 more`: a place's role and what is beside it. */
 const summaryOf = (
@@ -54,7 +61,7 @@ const summaryOf = (
   const [only] = granted;
   const labels = [
     ...(role === undefined ? [] : [directory.roleName(scope, role.roleId)]),
-    ...(only === undefined ? [] : [named(granted, only)]),
+    ...(only === undefined ? [] : [named(scope, granted, only)]),
   ];
   return labels.join(" + ");
 };
@@ -73,7 +80,10 @@ const chipsOf = (
         ? [{ key: grant.roleId, label: directory.roleName(scope, grant.roleId) }]
         : [],
     ),
-    ...granted.map((permission) => ({ key: permission, label: permissionLabel(permission) })),
+    ...granted.map((permission) => ({
+      key: permission,
+      label: permissionLabel(permission, scope),
+    })),
   ];
 };
 

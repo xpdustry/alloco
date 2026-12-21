@@ -280,8 +280,9 @@ const FailedVolumeRow = Schema.Struct({ name: Schema.String, project_id: Ids.Pro
 /**
  * A standalone backup that ended `failed`, in whichever step, raises its volume's
  * `backup_failed` alert, scheduled or asked for: the alert is about the volume, for everyone who
- * reads its project. A restore's safety copy does not: the restore's own operation says it failed.
- * Nor does an export, which is a copy for download, not a backup of record.
+ * reads its project, and outlives any server that mounts it. A restore's safety copy does not: the
+ * restore's own operation says it failed. Nor does an export, which is a copy for download, not a
+ * backup of record.
  */
 const backupFailed = Effect.fn("BackupSteps.backupFailed")(function* (ending: Steps.Ending) {
   const input = decodeCopyInput(ending.input);
@@ -795,7 +796,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
     const expiresAt = input.kind === "export" ? volume.capturedAt + EXPORT_KEPT_MS : null;
     yield* context.commitStepData(
       SqlClient.SqlClient.use((sql) =>
-        Effect.as(
+        Effect.andThen(
           sql`
           INSERT INTO backup
             (id, project_id, backup_policy_id, volume_id, volume_name, destination_json,
@@ -806,10 +807,10 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
             ${volume.seq}, ${volume.capturedAt}, ${expiresAt})
           ON CONFLICT (id) DO UPDATE SET state = 'running', finished_at = NULL
         `,
-          {
-            result: undefined,
-            events: [backupChanged(volume.projectId, input.backupId, "running", null, now)],
-          },
+          Effect.map(
+            backupChanged(volume.projectId, input.backupId, "running", null, now),
+            (changed) => ({ result: undefined, events: [changed] }),
+          ),
         ),
       ),
     );
@@ -865,7 +866,7 @@ const make = Effect.fn("BackupSteps.make")(function* (options: Options = {}) {
           return {
             result: undefined,
             events: [
-              backupChanged(
+              yield* backupChanged(
                 volume.projectId,
                 backup,
                 written === null ? "failed" : "done",

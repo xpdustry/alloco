@@ -21,7 +21,7 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
-import { type Change, planExtension, repicked, slotOf } from "./extension.ts";
+import { type Change, comesWithPicked, planExtension, repicked, slotOf } from "./extension.ts";
 import { GrantChips, permissionLabel } from "./GrantChips.tsx";
 import { coveringOf as coveringOfPlace, placeLabel, sortGrants } from "./grants.ts";
 import { EditTokenDialog } from "./TokenDialog.tsx";
@@ -72,12 +72,18 @@ function NoteFromLink({ reason }: { readonly reason: string }) {
 }
 
 type Row =
-  | { readonly kind: "add"; readonly change: Change; readonly picked: boolean }
+  | {
+      readonly kind: "add";
+      readonly change: Change;
+      readonly picked: boolean;
+      /** A floor permission that something else ticked on its place brings along. */
+      readonly comes: boolean;
+    }
   | { readonly kind: "checking" | "held" | "above"; readonly change: Change };
 
 /** "Comes with “Send console commands”": why a row the link did not name is there. */
-const comesWith = (asked: ReadonlyArray<Permissions.PermissionId>) =>
-  `Comes with ${asked.map((id) => `“${permissionLabel(id)}”`).join(" and ")}`;
+const comesWith = (asked: ReadonlyArray<Permissions.PermissionId>, scope: string) =>
+  `Comes with ${asked.map((id) => `“${permissionLabel(id, scope)}”`).join(" and ")}`;
 
 function ChangeRow({
   row,
@@ -90,8 +96,10 @@ function ChangeRow({
 }) {
   const { addition } = row.change;
   const permission = Permissions.permissionOf(addition.permission);
-  const what = `${permission.label} on ${place}`;
+  const label = permissionLabel(addition.permission, addition.scope);
+  const what = `${label} on ${place}`;
   const muted = row.kind === "held" || row.kind === "above";
+  const comes = row.kind === "add" && row.comes;
   return (
     <li
       className={cn(
@@ -107,7 +115,7 @@ function ChangeRow({
             "data-checked:border-border data-checked:bg-muted data-checked:text-muted-foreground dark:data-checked:bg-muted",
         )}
         checked={row.kind === "add" ? row.picked : row.kind === "held"}
-        disabled={row.kind !== "add"}
+        disabled={row.kind !== "add" || comes}
         onCheckedChange={(checked) => onPick(checked)}
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -118,7 +126,7 @@ function ChangeRow({
               muted && "opacity-60",
             )}
           >
-            <span className="text-sm font-medium">{permission.label}</span>
+            <span className="text-sm font-medium">{label}</span>
           </span>
           {row.kind === "held" ? (
             <Badge tone="success">
@@ -133,8 +141,16 @@ function ChangeRow({
             </Badge>
           ) : null}
         </div>
+        {comes ? (
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <Icon name="lock" className="size-3 shrink-0" />
+            Comes with any access here
+          </span>
+        ) : null}
         {row.change.with.length > 0 ? (
-          <span className="text-xs text-muted-foreground">{comesWith(row.change.with)}</span>
+          <span className="text-xs text-muted-foreground">
+            {comesWith(row.change.with, addition.scope)}
+          </span>
         ) : null}
         {row.kind === "add" && permission.warns !== null ? (
           <span className="text-xs text-warning-foreground">{permission.warns}</span>
@@ -244,7 +260,12 @@ function ExtensionCard({
     if (change.state === "unknown" && directory.rolesLoading) return { kind: "checking", change };
     const gate = gates[asked.indexOf(change)];
     if (gate?.allowed === true) {
-      return { kind: "add", change, picked: !unpicked.has(slotOf(change.addition)) };
+      return {
+        kind: "add",
+        change,
+        picked: !unpicked.has(slotOf(change.addition)),
+        comes: false,
+      };
     }
     return { kind: gate?.state === "denied" ? "above" : "checking", change };
   });
@@ -252,12 +273,18 @@ function ExtensionCard({
   const open = new Set(
     all.flatMap((row) => (row.kind === "above" ? [] : [slotOf(row.change.addition)])),
   );
-  const rows = all.filter(
+  const listed = all.filter(
     ({ change }) =>
       change.with.length === 0 ||
       change.with.some((permission) =>
         open.has(slotOf({ permission, scope: change.addition.scope })),
       ),
+  );
+  const chosen = listed.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
+  const rows = listed.map((row): Row =>
+    row.kind === "add" && comesWithPicked(chosen, row.change, coveringOf)
+      ? { ...row, picked: true, comes: true }
+      : row,
   );
   const picked = rows.flatMap((row) => (row.kind === "add" && row.picked ? [row.change] : []));
   const done = () => navigate(paths.token(token.id), { replace: true });

@@ -88,3 +88,11 @@ it("says a place held by its floor alone is seen, and leaves the floor out besid
   expect(listed).toContain("Sees this place");
   expect(listed).not.toContain("View addresses");
 });
+
+it("says a permission on a server as what it does there", () => {
+  const shown = summary([
+    { scope: "unit:unt_01kbx6z1yq8wqz3y3m2v9n4t5d", permission: "volumes.manage" },
+  ]);
+  expect(shown).toContain("Resize and mount its volumes");
+  expect(shown).not.toContain("Create, resize and mount volumes");
+});

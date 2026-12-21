@@ -258,9 +258,12 @@ export const roleOf = (roles: ReadonlyArray<Schemas["Role"]> | undefined, id: st
   roles?.find((role) => role.id === id) ?? ALL_BUILT_IN.find((role) => role.id === id);
 
 const SERVER_SUMMARIES = new Map<string, string>([
-  [BuiltInRoles.OWNER_ROLE_ID, "Manage this server, its settings, secrets and access."],
-  [BuiltInRoles.HOST_ROLE_ID, "Manage this server, its settings, secrets and networking."],
-  [BuiltInRoles.OPERATOR_ROLE_ID, "Run this server, send console commands and edit files."],
+  [BuiltInRoles.OWNER_ROLE_ID, "Manage this server, its settings, secrets, backups and access."],
+  [BuiltInRoles.HOST_ROLE_ID, "Manage this server, its settings, secrets, backups and networking."],
+  [
+    BuiltInRoles.OPERATOR_ROLE_ID,
+    "Run this server, send console commands, edit files and back up.",
+  ],
 ]);
 
 export const roleSummaryOf = (id: string, scope?: string): string | null => {
@@ -268,13 +271,25 @@ export const roleSummaryOf = (id: string, scope?: string): string | null => {
   return local ?? ALL_BUILT_IN.find((role) => role.id === id)?.summary ?? null;
 };
 
-// A server grant does not cover the parent project's backups, volumes, builds or servers.
+/**
+ * A server grant reaches the volumes only servers it holds use, and their backups, and deletes the
+ * server: never builds, new servers, or creating and deleting volumes, which are the project's.
+ */
+const SERVER_DETAILS: Partial<Record<Category, Partial<Record<Level, string>>>> = {
+  data: {
+    read: "Browse and download files and list backups of its volumes",
+    write: "Browse, download and edit files. Create and download backups of its volumes.",
+    full: "Edit files, manage backups of its volumes, restore them and set their backup policies",
+  },
+  config: {
+    write: "Edit settings, reveal secrets, resize its volumes, and delete it if it runs a recipe",
+    full: "Edit settings, reveal secrets, resize its volumes, and delete it",
+  },
+};
+
 export const permissionDetail = (scope: string, category: Category, level: Level) => {
-  if (scope.startsWith("unit:") && level !== "none") {
-    if (category === "data")
-      return level === "read" ? "Browse and download files" : "Browse, download and edit files";
-    if (category === "config" && level !== "read") return "Edit settings and reveal secrets";
-  }
+  const local = scope.startsWith("unit:") ? SERVER_DETAILS[category]?.[level] : undefined;
+  if (local !== undefined) return local;
   if (scope.startsWith("project:") && category === "config" && level === "full")
     return "Edit settings, reveal secrets and run custom images and builds";
   return categoriesOf(scope).find(({ id }) => id === category)?.means[level] ?? LEVEL_LABELS[level];

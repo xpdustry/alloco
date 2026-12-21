@@ -84,6 +84,7 @@ const rowsIn = (
   group: GroupId,
   listed: (id: Permission) => boolean,
   wanted: string,
+  onServer = false,
 ): ReadonlyArray<PermissionLine> => {
   const whole = wanted === "" || matches(groupLabel(group), wanted);
   const children = (parent: Permission | null) =>
@@ -91,6 +92,7 @@ const rowsIn = (
   const hit = (entry: Entry): boolean =>
     whole ||
     matches(entry.label, wanted) ||
+    matches(entry.onServer, wanted) ||
     matches(entry.warns ?? "", wanted) ||
     children(entry.id).some(hit);
   const branch = (
@@ -101,7 +103,15 @@ const rowsIn = (
     const kept = entries.filter(hit);
     return kept.flatMap((entry, index) => {
       const last = index === kept.length - 1;
-      const line: PermissionLine = { kind: "permission", id: entry.id, entry, depth, trail, last };
+      const shown = onServer ? { ...entry, label: entry.onServer } : entry;
+      const line: PermissionLine = {
+        kind: "permission",
+        id: entry.id,
+        entry: shown,
+        depth,
+        trail,
+        last,
+      };
       return [line, ...branch(children(entry.id), depth + 1, [...trail, !last])];
     });
   };
@@ -129,10 +139,12 @@ export const linesOf = (
   listed: (id: Permission) => boolean,
   isOpen: (group: GroupId) => boolean,
   query: string,
+  /** Granted on a server: each permission reads as what it does there. */
+  onServer = false,
 ): ReadonlyArray<Line> => {
   const wanted = wantedOf(query);
   return groups.flatMap((group): ReadonlyArray<Line> => {
-    const rows = rowsIn(group, listed, wanted);
+    const rows = rowsIn(group, listed, wanted, onServer);
     if (rows.length === 0) return [];
     const open = wanted !== "" || isOpen(group);
     return [

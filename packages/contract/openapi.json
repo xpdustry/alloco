@@ -25351,6 +25351,10 @@
         "additionalProperties": false,
         "description": "A resource was created or changed: refetch its snapshot if it sits in view."
       },
+      "VolumeId": {
+        "type": "string",
+        "pattern": "^vol_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
+      },
       "ResourceDeletedEvent": {
         "type": "object",
         "properties": {
@@ -25392,9 +25396,13 @@
             ]
           },
           "data": {
-            "not": {
-              "type": "null"
-            }
+            "type": "object",
+            "properties": {
+              "volumeId": {
+                "$ref": "#/components/schemas/VolumeId"
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": [
@@ -25406,7 +25414,8 @@
           "revision",
           "data"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "description": "A resource was deleted: drop it from view. A backup's names the volume it held, as only those who list that volume's backups hear of it."
       },
       "RightsChangedEvent": {
         "type": "object",
@@ -26173,10 +26182,6 @@
         ],
         "additionalProperties": false,
         "description": "One shortfall: CPU in millicores, memory and disk in bytes, inodes in entries. Without `volumeId` the limit is the organisation's budget; with it, that volume's cap, and `requested` what the volume would hold."
-      },
-      "VolumeId": {
-        "type": "string",
-        "pattern": "^vol_(?:[0-7][0-9a-hjkmnp-tv-z]{25}|[0-9a-hjkmnp-tv-z]{6,12})$"
       },
       "ConflictCode": {
         "type": "string",
@@ -35373,6 +35378,7 @@
           "unit.delete",
           "unit.forward",
           "volume.create",
+          "volume.read",
           "volume.update",
           "volume.setBackupPolicy",
           "volume.delete",

@@ -172,7 +172,7 @@ function NodeReadHint({
 const followedText = (shown: ShownScope, role: string) => {
   const [first, ...rest] = shown.extras;
   if (first === undefined) return role;
-  return `${role} + ${permissionLabel(first)}${rest.length === 0 ? "" : ` +${rest.length}`}`;
+  return `${role} + ${permissionLabel(first, shown.scope)}${rest.length === 0 ? "" : ` +${rest.length}`}`;
 };
 
 const reachText = (draft: ShownScope, role: string | null) => {
@@ -181,7 +181,7 @@ const reachText = (draft: ShownScope, role: string | null) => {
   const [first] = held;
   if (first === undefined) return "No permissions yet";
   if (seesOnly(held)) return SEES_PLACE;
-  return held.length === 1 ? permissionLabel(first) : `${held.length} permissions`;
+  return held.length === 1 ? permissionLabel(first, draft.scope) : `${held.length} permissions`;
 };
 
 function ScopeRow({
@@ -428,6 +428,7 @@ function ScopePane({
         held={knownPermissions(draft)}
         elsewhere={draft.role !== null}
         listed={(permission) => offered.includes(permission)}
+        onServer={kind === "unit"}
         blocked={(permission) => {
           const gate = gates[offered.indexOf(permission)];
           return gate === undefined || gate.allowed ? null : gate.reason;
