@@ -404,22 +404,22 @@ layer(TestStore.platform, { buildPerTest: true })("app/Unit rights", (it) => {
                 revision: kept.revision,
                 process: { ...sameProcess, shmSizeBytes: 256 * MiB },
               }),
-              send(`/v1/units/${lobby.id}`, "DELETE"),
             ],
             (sending) => forbidden(sending),
             { concurrency: 1 },
           );
-          // Deleting a server takes what it takes on that server, and asks for no more.
-          const on = [scope, scope, scope, scope, scope, scope, Access.unitScope(lobby.id)];
           assert.deepStrictEqual(
             Arr.map(refusals, (refusal) => refusal.missing),
-            Arr.map(on, (place) => [
-              { kind: "permission", permission: "servers.custom", scope: place } as const,
+            Arr.map(refusals, () => [
+              { kind: "permission", permission: "servers.custom", scope } as const,
             ]),
           );
-          const removed = yield* send(`/v1/units/${paper.id}`, "DELETE");
-          const removedBody = yield* answerText(removed.json);
-          assert.strictEqual(removed.status, 202, removedBody);
+          // Deleting a server takes no more for one that runs a custom image.
+          for (const unit of [paper, lobby]) {
+            const removed = yield* send(`/v1/units/${unit.id}`, "DELETE");
+            const removedBody = yield* answerText(removed.json);
+            assert.strictEqual(removed.status, 202, removedBody);
+          }
         }),
       ),
   );

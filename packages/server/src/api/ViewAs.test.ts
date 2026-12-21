@@ -127,7 +127,6 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
             "members.manage",
             "roles.manage",
             "shares.manage",
-            "people.read",
             "people.manage",
             "people.impersonate",
             "node.access",

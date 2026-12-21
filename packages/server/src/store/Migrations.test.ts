@@ -873,7 +873,7 @@ layer(TestStore.platform, { buildPerTest: true })("store/Migrations", (it) => {
         withFile(file, (db) => {
           db.exec(
             `INSERT INTO token_grant (token_id, scope, permission, created_at)
-             VALUES ('tok_00000000000000000000000001', 'node', 'node.operate', 7),
+             VALUES ('tok_00000000000000000000000001', 'node', 'node.settings', 7),
                ('tok_00000000000000000000000001', '${acme}', 'power.control', 7)`,
           );
           db.exec(

@@ -532,7 +532,7 @@ const CASES: Readonly<Record<string, Probe | Untenanted>> = {
   "backups.deleteBackupPolicy": ADMINISTERS,
   "backups.listBackups": REACHED,
   "backups.getBackup": {},
-  "backups.downloadBackup": WRITER,
+  "backups.downloadBackup": {},
   "backups.deleteBackup": ADMINISTERS,
   "backups.backUpVolume": WRITER,
   "backups.restoreBackup": { ...ADMINISTERS, request: body({}) },

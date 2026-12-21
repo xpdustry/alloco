@@ -358,22 +358,6 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
             ],
           });
 
-          const custom = yield* send.delete(`/v1/units/${first.id}`, bob);
-          yield* answersProblem(Effect.succeed(custom), 403);
-          assert.deepInclude(custom.json, {
-            missing: [
-              { kind: "permission", permission: "servers.custom", scope: `unit:${first.id}` },
-            ],
-          });
-          const revision = yield* TestLifecycle.recipeRevision();
-          yield* TestStore.write(
-            SqlClient.SqlClient.use(
-              (sql) => sql`
-                UPDATE unit SET recipe_id = (SELECT recipe_id FROM recipe_revision WHERE id = ${revision})
-                WHERE id = ${first.id}
-              `,
-            ),
-          );
           // A server that starts after theirs holds the delete back, unnamed: they do not see it.
           const dependency = (sql: SqlClient.SqlClient) => sql`
             INSERT INTO unit_dependency (unit_id, starts_after_unit_id)
@@ -585,7 +569,7 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
     );
 
     it.effect(
-      "lets a Viewer list their server's backups, and neither download nor delete them",
+      "lets a Viewer list and download their server's backups, and change none",
       withSeed(
         function* ({ send, cookie, project, first }, { admin }) {
           const world = yield* makeVolume(send, cookie, project.id, "world");
@@ -603,7 +587,10 @@ layer(TestStore.platform, { buildPerTest: true })("backup routes", (it) => {
             [kept],
           );
           yield* answers(send.get(`/v1/backups/${kept}`, bob), 200);
-          yield* answersProblem(send.get(`/v1/backups/${kept}/archive`, bob), 403);
+          // Allowed, and answered as to the admin: this node never stored the archive.
+          for (const who of [bob, cookie]) {
+            yield* answersProblem(send.get(`/v1/backups/${kept}/archive`, who), 409);
+          }
           yield* answersProblem(send.delete(`/v1/backups/${kept}`, bob), 403);
           yield* answersProblem(send.post(`/v1/volumes/${world.id}/backups`, bob), 403);
           yield* answersProblem(send.delete(`/v1/units/${first.id}`, bob), 403);

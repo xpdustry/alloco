@@ -50,7 +50,6 @@ const NODE_ALL: Held = [
   "node.orgs",
   "node.orgs.delete",
   "node.recipes",
-  "node.operate",
   "node.settings",
 ];
 const minus = (held: Held, ...taken: Held): Held =>
@@ -214,7 +213,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           const operator = yield* TestAccess.staff(admin, "otto", Access.NODE_OPERATOR_ROLE_ID);
           const deputyRole = yield* roles.create(admin, NODE, {
             name: "Deputy",
-            permissions: [...STEWARD, "node.orgs", "node.recipes", "node.operate"],
+            permissions: [...STEWARD, "node.orgs", "node.recipes"],
           });
           const dana = yield* TestAccess.staff(admin, "dana", deputyRole.id);
           const watch = yield* roles.duplicate(
@@ -253,7 +252,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           const before = yield* world.published;
           const within = yield* roles.update(dana.principal, NODE, watch.id, {
             name: "Watch",
-            permissions: [...watch.permissions, "node.orgs", "node.recipes", "node.operate"],
+            permissions: [...watch.permissions, "node.orgs", "node.recipes"],
             revision: watch.revision,
           });
           const after = yield* world.published;
@@ -660,25 +659,19 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
                 "volumes.delete",
                 "settings.read",
                 "settings.write",
+                "secrets.manage",
+                "org.manage",
                 "servers.create",
                 "servers.custom",
                 "servers.delete",
                 "projects.manage",
-                "org.manage",
                 "network.manage",
                 "network.forward",
               ],
               (permission) => `${permission}:${scope}`,
             );
           const nodeHeld = Arr.map(
-            [
-              "node.read",
-              "node.orgs",
-              "node.orgs.delete",
-              "node.recipes",
-              "node.operate",
-              "node.settings",
-            ],
+            ["node.read", "node.orgs", "node.orgs.delete", "node.recipes", "node.settings"],
             (permission) => `${permission}:node`,
           );
           assert.deepStrictEqual(

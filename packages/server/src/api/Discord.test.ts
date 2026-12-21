@@ -885,13 +885,13 @@ layer(TestStore.platform, { buildPerTest: true })("discord/Delivery", (it) => {
     );
 
     it.effect(
-      "only someone who may read all the organisation's configuration connects Discord to it",
+      "only someone who manages the organisation and may read all its configuration connects Discord to it",
       withSeed(function* ({ send, cookie }, { org }) {
         const integration = yield* connect(send, cookie, org);
         const role = yield* send
           .post(`/v1/orgs/${org}/roles`, cookie, {
-            name: "Networker",
-            permissions: ["network.manage", "network.forward"],
+            name: "Manager",
+            permissions: ["org.manage"],
           })
           .pipe(bodyAs(Access.Role));
         yield* inviteBob(send, cookie, Access.orgScope(org), role.id);
@@ -922,14 +922,35 @@ layer(TestStore.platform, { buildPerTest: true })("discord/Delivery", (it) => {
     );
 
     it.effect(
-      "tests need the right to change integrations, as every other change to them",
+      "changes and tests take managing the organisation: its network and settings are not enough",
       withSeed(function* ({ send, cookie }, { org }) {
         const integration = yield* connect(send, cookie, org);
-        yield* inviteBob(send, cookie, Access.orgScope(org));
+        const role = yield* send
+          .post(`/v1/orgs/${org}/roles`, cookie, {
+            name: "Networker",
+            permissions: ["network.manage", "network.forward", "settings.write", "secrets.manage"],
+          })
+          .pipe(bodyAs(Access.Role));
+        yield* inviteBob(send, cookie, Access.orgScope(org), role.id);
         const bob = yield* signIn(send, "bob");
-        const listed = yield* send.get(`/v1/orgs/${org}/integrations`, bob);
+        const base = `/v1/orgs/${org}/integrations`;
+        const listed = yield* send.get(base, bob);
         assert.strictEqual(listed.status, 200);
-        yield* forbidden(send.post(`/v1/orgs/${org}/integrations/${integration.id}/test`, bob));
+        const one = `${base}/${integration.id}`;
+        for (const call of [
+          send.post(base, bob, { name: "mine", kind: "discord", credential: URL_PASTED }),
+          send.patch(one, bob, { revision: integration.revision, name: "renamed" }),
+          send.delete(one, bob),
+          send.post(`${one}/test`, bob),
+        ]) {
+          const refused = yield* call;
+          assert.strictEqual(refused.status, 403);
+          assert.deepInclude(refused.json, {
+            missing: [
+              { kind: "permission", permission: "org.manage", scope: Access.orgScope(org) },
+            ],
+          });
+        }
         assert.deepStrictEqual(yield* seen, []);
       }),
     );

@@ -48,11 +48,12 @@ const MANAGER_HELD: Held = [...OPERATOR_HELD, "members.manage", "roles.manage", 
 const SETTINGS_ALL: Held = [
   "volumes.manage",
   "settings.write",
+  "secrets.manage",
+  "org.manage",
   "servers.create",
   "servers.custom",
   "servers.delete",
   "projects.manage",
-  "org.manage",
 ];
 
 const adminId = Effect.map(
@@ -691,7 +692,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             refusal(
               roles.update(mia, org, everything.id, {
                 name: "Everything",
-                permissions: [...everything.permissions, "people.read"],
+                permissions: [...everything.permissions, "people.manage"],
                 revision: everything.revision,
               }),
             ),
@@ -766,7 +767,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
         assert.deepStrictEqual(
           beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
           Arr.map(
-            ["volumes.manage", "settings.write", "servers.custom", "servers.delete"] as const,
+            ["volumes.manage", "settings.write", "secrets.manage", "servers.delete"] as const,
             (permission) => ({
               kind: "permission" as const,
               permission,
@@ -892,7 +893,7 @@ layer(TestStore.platform, { buildPerTest: true })("access", (it) => {
             "backups.manage",
             "volumes.manage",
             "settings.write",
-            "servers.custom",
+            "secrets.manage",
             "servers.delete",
             "network.manage",
             "network.forward",

@@ -632,14 +632,6 @@ const recipesOnlyIn = (org: Ids.OrgId) =>
     Effect.map((row) => Option.isSome(row) && row.value.recipes_only === 1),
   );
 
-const runsNoRecipe = (unit: Ids.UnitId) =>
-  SqlClient.SqlClient.use(
-    (sql) => sql`SELECT count(*) AS count FROM unit WHERE id = ${unit} AND recipe_id IS NULL`,
-  ).pipe(
-    Rows.count,
-    Effect.map((count) => count > 0),
-  );
-
 /** Resolves action targets into matrix `Facts`, returning `undefined` if any referenced row is missing. */
 export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* (
   action: Access.Action,
@@ -686,10 +678,6 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     recipesOnly:
       place !== undefined && place.kind !== "node" && PermissionRules.bindsRecipePolicy(action)
         ? yield* recipesOnlyIn(place.org)
-        : undefined,
-    customUnit:
-      place?.kind === "unit" && PermissionRules.weighsCustomUnit(action)
-        ? yield* runsNoRecipe(place.unit)
         : undefined,
   };
   return facts;

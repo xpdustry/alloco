@@ -60,7 +60,6 @@ const NODE_ALL: Held = [
   "node.orgs",
   "node.orgs.delete",
   "node.recipes",
-  "node.operate",
   "node.settings",
 ];
 
@@ -71,11 +70,12 @@ const ACCESS_ON_NODE: Held = ["members.manage", "roles.manage", "shares.manage",
 const SETTINGS_ALL: Held = [
   "volumes.manage",
   "settings.write",
+  "secrets.manage",
+  "org.manage",
   "servers.create",
   "servers.custom",
   "servers.delete",
   "projects.manage",
-  "org.manage",
 ];
 
 /** `held` on `place`, as the loader turns a role held there. */
@@ -203,12 +203,10 @@ describe("access/PermissionRules cases", () => {
 
   it("keeps the weightiest permissions to what leaves the recipe sandbox, cannot be undone, or runs the node", () => {
     const weighty = Arr.flatMap(Access.Action.literals, (action) =>
-      Arr.filterMap(
-        PermissionRules.needsOf(action, { place: onPaper, customUnit: true }) ?? [],
-        (need) =>
-          need.kind === "permission" && Arr.contains(WEIGHTIEST, need.permission)
-            ? Result.succeed(`${need.permission}:${action}`)
-            : Result.failVoid,
+      Arr.filterMap(PermissionRules.needsOf(action, { place: onPaper }) ?? [], (need) =>
+        need.kind === "permission" && Arr.contains(WEIGHTIEST, need.permission)
+          ? Result.succeed(`${need.permission}:${action}`)
+          : Result.failVoid,
       ),
     );
     assert.deepStrictEqual(byString(weighty), [
@@ -216,6 +214,8 @@ describe("access/PermissionRules cases", () => {
       "backups.manage:volume.restore",
       "backups.manage:volume.setBackupPolicy",
       "node.orgs.delete:org.delete",
+      "node.settings:gateway.reconcile",
+      "node.settings:node.alerts.update",
       "node.settings:node.settings.update",
       "node.settings:org.setDomainVerification",
       "node.settings:system.update",
@@ -223,6 +223,7 @@ describe("access/PermissionRules cases", () => {
       "node.settings:systemBackup.delete",
       "org.manage:backupPolicy.delete",
       "org.manage:backupPolicy.update",
+      "org.manage:integration.write",
       "org.manage:org.update",
       "people.impersonate:person.resetPassword",
       "people.impersonate:person.view",
@@ -231,7 +232,6 @@ describe("access/PermissionRules cases", () => {
       "servers.custom:build.cancel",
       "servers.custom:build.create",
       "servers.custom:unit.custom",
-      "servers.custom:unit.delete",
       "volumes.delete:volume.delete",
     ]);
     const operator = person(holding([inGames, OPERATOR]));
@@ -484,7 +484,7 @@ describe("access/PermissionRules cases", () => {
       "allow",
       "nobody holds it yet",
     );
-    const nodeRole = [...NODE_VIEWER, "node.orgs", "node.recipes", "node.operate"] as const;
+    const nodeRole = [...NODE_VIEWER, "node.orgs", "node.recipes", "node.settings"] as const;
     assert.deepStrictEqual(
       decide(
         person(
@@ -502,7 +502,7 @@ describe("access/PermissionRules cases", () => {
         missing: [
           lacks("node.orgs", NODE),
           lacks("node.recipes", NODE),
-          lacks("node.operate", NODE),
+          lacks("node.settings", NODE),
         ],
         cause: "ceiling",
       },
@@ -575,16 +575,17 @@ describe("access/PermissionRules cases", () => {
         "org.setRecipePolicy",
       ]),
       "node.recipes": byString(["recipe.write", "system.builds.update"]),
-      "node.operate": byString(["gateway.reconcile", "node.alerts.update"]),
       "node.settings": byString([
         "node.settings.update",
+        "node.alerts.update",
+        "gateway.reconcile",
         "system.update",
         "systemBackup.create",
         "systemBackup.delete",
         "org.setDomainVerification",
       ]),
       "node.orgs.delete": ["org.delete"],
-      "people.read": ["person.list"],
+      "members.read": ["person.list"],
       "people.manage": byString(["person.create", "person.update", "person.revokeSessions"]),
       "people.impersonate": ["person.resetPassword", "person.view"],
     });
@@ -601,7 +602,7 @@ describe("access/PermissionRules cases", () => {
         cause: "rights",
       });
       assert.deepStrictEqual(decide(subject, "person.list", {}).missing, [
-        lacks("people.read", NODE),
+        lacks("members.read", NODE),
       ]);
     }
     const viewer = person(holding([NODE, NODE_VIEWER]));
@@ -687,11 +688,12 @@ describe("access/PermissionRules cases", () => {
           "volumes.delete",
           "settings.read",
           "settings.write",
+          "secrets.manage",
+          "org.manage",
           "servers.create",
           "servers.custom",
           "servers.delete",
           "projects.manage",
-          "org.manage",
           // The network
           "network.manage",
           "network.forward",
@@ -700,7 +702,6 @@ describe("access/PermissionRules cases", () => {
           "node.orgs",
           "node.orgs.delete",
           "node.recipes",
-          "node.operate",
           "node.settings",
         ] as const,
         (id) => lacks(id, NODE),
@@ -766,30 +767,25 @@ describe("access/PermissionRules cases", () => {
           person(ADMIN),
           person(holding([NODE, NODE_OPERATOR])),
           person(holding([NODE, NODE_VIEWER])),
-          token(holding([NODE, ["node.orgs", "node.recipes", "node.operate"]]), ADMIN),
+          token(holding([NODE, ["node.settings"]]), ADMIN),
           token(holding([NODE, ["node.read"]]), ADMIN),
         ],
         nodeAlert,
       ),
-      ["deny", "allow", "allow", "deny", "allow", "deny"],
-      "an alert about the node: whoever operates the node, a token too",
+      ["deny", "allow", "deny", "deny", "allow", "deny"],
+      "an alert about the node: whoever manages its settings, a token too",
     );
   });
 
   it("deletes a server for whoever may delete it there, or above it", () => {
-    const deletes = (subject: PermissionRules.Subject, customUnit = false) =>
-      decide(subject, "unit.delete", { place: onPaper, customUnit });
+    const deletes = (subject: PermissionRules.Subject) =>
+      decide(subject, "unit.delete", { place: onPaper });
     assert.deepStrictEqual(deletes(person(holding([onPaper, HOST]))), ALLOW);
     assert.deepStrictEqual(deletes(person(holding([inGames, HOST]))), ALLOW);
     assert.deepStrictEqual(deletes(person(holding([onLobby, OWNER], [onPaper, VIEWER]))).missing, [
       lacks("servers.delete", onPaper),
     ]);
-    assert.deepStrictEqual(
-      deletes(person(holding([onPaper, HOST])), true).missing,
-      [lacks("servers.custom", onPaper)],
-      "a server that runs no recipe takes running custom images on it",
-    );
-    assert.deepStrictEqual(deletes(person(holding([onPaper, OWNER])), true), ALLOW);
+    assert.deepStrictEqual(deletes(person(holding([onPaper, ["servers.delete"]]))), ALLOW);
   });
 
   it("reaches a volume through its project, or through every server that mounts it", () => {
@@ -822,8 +818,8 @@ describe("access/PermissionRules cases", () => {
     );
     assert.deepStrictEqual(
       Arr.map(ACTIONS, (action) => statusOf(person(holding([onPaper, VIEWER])), action, alone)),
-      ["deny", "deny", "allow", "deny", "deny", "deny"],
-      "a Viewer on the server lists its backups, and nothing more",
+      ["deny", "deny", "allow", "deny", "deny", "allow"],
+      "a Viewer on the server lists and downloads its backups, and nothing more",
     );
     assert.deepStrictEqual(
       decide(person(holding([inGames, VIEWER], [onPaper, HOST])), "volume.update", shared).missing,
@@ -935,13 +931,22 @@ describe("access/PermissionRules cases", () => {
       decide(subject, "secret.reveal", { place: onPaper });
     assert.strictEqual(reveals(person(holding([inGames, OWNER]))).status, "allow");
     assert.deepStrictEqual(reveals(person(holding([inGames, OPERATOR]))).missing, [
-      lacks("settings.write", onPaper),
+      lacks("secrets.manage", onPaper),
     ]);
-    assert.strictEqual(reveals(person(holding([inGames, HOST]))).status, "allow");
+    assert.deepStrictEqual(
+      reveals(person(holding([inGames, ["settings.write"]]))).missing,
+      [lacks("secrets.manage", onPaper)],
+      "editing settings is not reading their secrets",
+    );
+    for (const held of [HOST, ["secrets.manage"]] as const) {
+      const holder = person(holding([inGames, held]));
+      assert.strictEqual(reveals(holder).status, "allow");
+      assert.strictEqual(statusOf(holder, "secret.write", { place: onPaper }), "allow");
+    }
     assert.deepStrictEqual(reveals(token(holding([inA, OWNER]), holding([inA, OWNER]))), ALLOW);
     assert.deepStrictEqual(
       reveals(token(holding([inA, VIEWER]), holding([inA, OWNER]))),
-      beyondToken([{ kind: "permission", permission: "settings.write", scope: `unit:${paper}` }]),
+      beyondToken([{ kind: "permission", permission: "secrets.manage", scope: `unit:${paper}` }]),
     );
   });
 
@@ -998,7 +1003,7 @@ describe("access/PermissionRules cases", () => {
     );
   });
 
-  it("lets a grant with no role carry its permissions on its place, and the floors that seeing it brings", () => {
+  it("lets a grant with no role carry its permissions on its place, and the floor that seeing it brings", () => {
     const agent = token(
       holding([onPaper, ["power.control", "power.update"]]),
       holding([inA, OWNER]),
@@ -1105,13 +1110,13 @@ describe("access/PermissionRules cases", () => {
     // Seeing a project from one server in it is not seeing its other servers: its floor would show them.
     const onOneServer = (place: Place) =>
       decide(person(holding([onPaper, OWNER])), "token.mint", {
-        handed: [grant(place, ["power.read"])],
+        handed: [grant(place, ["status.read"])],
       });
     assert.deepStrictEqual(onOneServer(onPaper), ALLOW);
     assert.deepStrictEqual(onOneServer(inGames), {
       status: "deny",
       reason: "Missing rights.",
-      missing: [lacks("power.read", inGames), lacks("network.read", inGames)],
+      missing: [lacks("status.read", inGames)],
       cause: "ceiling",
     });
     assert.deepStrictEqual(
@@ -1119,10 +1124,10 @@ describe("access/PermissionRules cases", () => {
       {
         status: "deny",
         reason: "Missing rights.",
-        missing: [lacks("power.read", NODE), lacks("network.read", NODE), lacks("node.read", NODE)],
+        missing: [lacks("status.read", NODE), lacks("node.read", NODE)],
         cause: "ceiling",
       },
-      "the node is no secret, and it is beyond them, the floors a grant brings included",
+      "the node is no secret, and it is beyond them, the floor a grant brings included",
     );
     assert.deepStrictEqual(
       decide(person(ADMIN), "token.mint", {
@@ -1289,11 +1294,6 @@ describe("access/PermissionRules cases", () => {
       Arr.map(customWork, (action) => statusOf(owner, action, onProject)),
       ["allow", "allow", "allow"],
     );
-    const deletes = (subject: PermissionRules.Subject, customUnit: boolean) =>
-      decide(subject, "unit.delete", { place: onPaper, customUnit });
-    assert.strictEqual(deletes(host, false).status, "allow", "a recipe server");
-    assert.deepStrictEqual(deletes(host, true).missing, [lacks("servers.custom", onPaper)]);
-    assert.strictEqual(deletes(owner, true).status, "allow");
   });
 
   it("refuses custom workloads to everyone where only recipes run, but not deleting them", () => {
@@ -1313,7 +1313,7 @@ describe("access/PermissionRules cases", () => {
       );
       assert.strictEqual(statusOf(subject, "unit.create", recipesOnly), "allow");
       assert.strictEqual(
-        statusOf(subject, "unit.delete", { place: onPaper, recipesOnly: true, customUnit: true }),
+        statusOf(subject, "unit.delete", { place: onPaper, recipesOnly: true }),
         "allow",
       );
     }

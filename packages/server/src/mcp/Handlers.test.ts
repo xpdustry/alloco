@@ -594,7 +594,10 @@ describe("mcp/Handlers", () => {
         assert.strictEqual(refused.status, 403);
         assert.deepStrictEqual(refused.missing, [POWER_CONTROL]);
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
-        assert.include(refused.hint, `Missing “Start, stop and restart” on server ${UNIT}.`);
+        assert.include(
+          refused.hint,
+          `Missing “Start, stop, restart and resolve alerts” on server ${UNIT}.`,
+        );
         assert.include(refused.hint, "token's owner");
         assert.include(refused.hint, "Retry only after they approve it");
         assert.notProperty(refused.problem, "missing");

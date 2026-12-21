@@ -14,7 +14,7 @@ describe("pure/TokenExtension", () => {
     const extension: TokenExtension.Extension = {
       tokenId: token,
       add: [
-        { permission: "node.operate", scope: "node" },
+        { permission: "node.settings", scope: "node" },
         { permission: "settings.write", scope: `project:${project}` },
         { permission: "power.control", scope: `unit:${unit}` },
         { permission: "members.read", scope: `org:${org}` },
@@ -24,7 +24,7 @@ describe("pure/TokenExtension", () => {
     const link = TokenExtension.build(extension);
     assert.strictEqual(
       link,
-      `/account/tokens/${token}?add=node.operate&add=settings.write%3A${project}&add=power.control%3A${unit}&add=members.read%3A${org}&reason=update+the+node+and+restart+the+lobby`,
+      `/account/tokens/${token}?add=node.settings&add=settings.write%3A${project}&add=power.control%3A${unit}&add=members.read%3A${org}&reason=update+the+node+and+restart+the+lobby`,
     );
     const url = new URL(link ?? "", "https://panel.example");
     assert.deepStrictEqual(TokenExtension.parse(url.pathname, url.search), extension);
@@ -96,7 +96,7 @@ describe("pure/TokenExtension", () => {
     assert.isUndefined(
       TokenExtension.build({
         tokenId: token,
-        add: [{ permission: "people.read", scope: `org:${org}` }],
+        add: [{ permission: "people.manage", scope: `org:${org}` }],
         reason: null,
       }),
     );

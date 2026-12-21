@@ -7,7 +7,7 @@
  * - A restore locks the target volume and every mounter for its whole run. It requires `backups.manage`
  *   on the project plus `power.control` on each mounter (writable or read-only); recovery checks
  *   these again.
- * - Restoring a backup that includes managed files also requires `settings.write` on the project, and
+ * - Restoring a backup that includes managed files also requires `secrets.manage` on the project, and
  *   downloading one requires revealing secrets.
  *
  * An upload stores an archive someone sent as an `uploaded` backup on this node, restored like
@@ -297,12 +297,11 @@ const restartsOf = (units: ReadonlyArray<Ids.UnitId>): ReadonlyArray<Check> =>
 
 /**
  * Extra checks for a backup that includes managed files: its bytes may contain rendered secrets
- * of any server in the project, so it requires `settings.write` on the project (the right that
- * allows revealing them).
+ * of any server in the project, so it requires the right to reveal them on the project.
  */
 const revealOf = (row: Row): ReadonlyArray<Check> =>
   row.managed_files === 1
-    ? [{ action: "config.write", targets: { scope: Access.projectScope(row.project_id) } }]
+    ? [{ action: "secret.reveal", targets: { scope: Access.projectScope(row.project_id) } }]
     : [];
 
 /**

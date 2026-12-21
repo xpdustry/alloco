@@ -8,21 +8,21 @@ import * as Rows from "../Rows.ts";
 
 /**
  * Running a command in a server's container takes one permission, `console.exec`, where it took
- * `console.send`, `files.write` and `settings.write` on the server, met from any of the caller's
- * grants together. Now one role, or one token grant, must hold it.
+ * sending to the console, editing files and editing settings with their secrets on the server, met
+ * from any of the caller's grants together. Now one role, or one token grant, must hold it.
  *
- * - A role that holds all three holds it too: nothing it could do is lost.
+ * - A role that holds all four permissions those are now holds it too: nothing it could do is lost.
  * - A token keeps it where a role it follows now holds it, or where its own permission rows on a
- *   place and above came to all three: one row of it is added on the highest such place. A role's
+ *   place and above came to all four: one row of it is added on the highest such place. A role's
  *   permissions never pass into a row, or the token would keep them after the role lost them.
- * - A person holds roles, not permissions, and a token whose three met only through a role it
+ * - A person holds roles, not permissions, and a token whose four met only through a role it
  *   follows and something else holds no role whole: either no longer holds it there, even where
  *   only recipes run, since nobody hands out or acts for more than they hold. The node's history
  *   names each of them and where, with the fix.
  *
  * Frozen as the catalog stood: a later change to it must not rewrite what a grant of this time held.
  */
-const THREE = ["console.send", "files.write", "settings.write"] as const;
+const FOUR = ["console.send", "files.write", "settings.write", "secrets.manage"] as const;
 const EXEC = "console.exec";
 
 const RoleRow = Schema.Struct({
@@ -66,7 +66,7 @@ const withExec = (held: ReadonlyArray<string>) => {
   return [...held.slice(0, at + 1), EXEC, ...held.slice(at + 1)];
 };
 
-const holdsAll = (held: ReadonlySet<string>) => THREE.every((each) => held.has(each));
+const holdsAll = (held: ReadonlySet<string>) => FOUR.every((each) => held.has(each));
 
 interface Place {
   /** The node, its organisation, its project and itself, as far down as it is. */
@@ -158,7 +158,7 @@ const highestWhere = (
     .map((place) => place.scope);
 };
 
-/** Where `grants` held the three together and nothing among them holds `console.exec`. */
+/** Where `grants` held the four together and nothing among them holds `console.exec`. */
 const lostBy = (grants: ReadonlyArray<Grant>, places: ReadonlyMap<string, Place>) =>
   highestWhere(grants, places, (place) => {
     const held = heldOn(grants, place);
@@ -191,8 +191,8 @@ interface Lost<Holder> {
  * nothing, as the loader reads them, and a token that follows its owner holds what they hold,
  * whatever its own grants say.
  *
- * A row is added where its own rows alone met the three, and a role it follows does not hold it.
- * Where the three met only with a role's help, the token loses it, and is listed if its owner may
+ * A row is added where its own rows alone met the four, and a role it follows does not hold it.
+ * Where the four met only with a role's help, the token loses it, and is listed if its owner may
  * still be let back in.
  */
 const tokensKeep = Effect.fn("0030.tokensKeep")(function* (
@@ -248,7 +248,7 @@ const tokensKeep = Effect.fn("0030.tokensKeep")(function* (
 });
 
 /**
- * Each person whose roles only together held the three on a place, with the highest such places.
+ * Each person whose roles only together held the four on a place, with the highest such places.
  * Only a role that holds `console.exec` gives it to them now. Where only recipes run they ran no
  * command, but they can no longer give, or edit, a role that holds it there.
  */

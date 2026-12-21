@@ -814,7 +814,7 @@ export const definitions = [
   }),
   bare("alloco_people_list", READS, {
     description:
-      "List accounts on this node to find a personId for alloco_member_grant. Needs `people.read` on the node.",
+      "List accounts on this node to find a personId for alloco_member_grant. Needs `members.read` on the node.",
     success: System.PersonList,
   }),
   tool("alloco_members_list", READS, {
@@ -907,7 +907,7 @@ export const definitions = [
   }),
   tool("alloco_capabilities_check", READS, {
     description:
-      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a permission on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs `members.manage` (`node.access` on the node) and every permission the role gives on each scope. Node-wide actions take a permission on `node`: `node.read` for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; `node.orgs` for `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`; `node.recipes` for `recipe.write`, `system.builds.update`; `node.operate` for `node.alerts.update`, `gateway.reconcile`; `node.settings` for `node.settings.update`, `org.setDomainVerification`, `system.update`; `node.orgs.delete` for `org.delete`. `person.*` takes `people.read`, `people.manage` or `people.impersonate` on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
+      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a permission on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs `members.manage` (`node.access` on the node) and every permission the role gives on each scope. Node-wide actions take a permission on `node`: `node.read` for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; `node.orgs` for `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`; `node.recipes` for `recipe.write`, `system.builds.update`; `node.settings` for `node.settings.update`, `node.alerts.update`, `gateway.reconcile`, `org.setDomainVerification`, `system.update`; `node.orgs.delete` for `org.delete`. `person.*` takes `members.read`, `people.manage` or `people.impersonate` on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
     parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
     success: Access.CheckResult,
   }),
@@ -979,7 +979,7 @@ export const definitions = [
     success: Alerts.AlertList,
   }),
   tool("alloco_alert_update", writes({ destructive: false, idempotent: true }), {
-    description: `Acknowledge an alert (you saw it; it stays open until its cause ends) or resolve it by hand (a later occurrence raises a new one). Returns the alert as \`result\`. Either needs \`power.control\` where the alert is filed (\`alert.update\` on its \`scope\`), and for an alert on \`node\` \`node.operate\` (\`node.alerts.update\`); reading the alert alone is not enough.`,
+    description: `Acknowledge an alert (you saw it; it stays open until its cause ends) or resolve it by hand (a later occurrence raises a new one). Returns the alert as \`result\`. Either needs \`power.control\` where the alert is filed (\`alert.update\` on its \`scope\`), and for an alert on \`node\` \`node.settings\` (\`node.alerts.update\`); reading the alert alone is not enough.`,
     parameters: Schema.Struct({
       alertId: Ids.AlertId.annotate({ description: "Alert ID (alr_...) from alloco_alerts_list." }),
       action: Schema.Literals(["acknowledge", "resolve"]),

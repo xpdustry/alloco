@@ -59,7 +59,7 @@ describe("Access", () => {
     const isTokenUpdate = Schema.is(Access.TokenUpdate);
     const grants = [
       { scope: Access.orgScope(org), roleId: Access.VIEWER_ROLE_ID },
-      { scope: Access.NODE_SCOPE, permission: "node.operate" },
+      { scope: Access.NODE_SCOPE, permission: "node.settings" },
     ];
     assert.deepStrictEqual(
       Arr.map([{ name: "agent" }, { grants }, { name: "agent", grants: [] }, {}], isTokenUpdate),
@@ -73,8 +73,8 @@ describe("Access", () => {
     assert.deepStrictEqual(
       Arr.map(
         [
-          { scope: Access.NODE_SCOPE, permission: "people.read" },
-          { scope: Access.orgScope(org), permission: "people.read" },
+          { scope: Access.NODE_SCOPE, permission: "people.manage" },
+          { scope: Access.orgScope(org), permission: "people.manage" },
           { scope: Access.unitScope(unit), permission: "power.control" },
           { scope: Access.NODE_SCOPE, permission: "power.control" },
           { scope: Access.unitScope(unit), permission: "power" },

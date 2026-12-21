@@ -106,8 +106,11 @@ export type ActionTargets = {
   readonly "config.read": InTenant;
   readonly "config.write": InTenant;
   readonly "secret.reveal": InTenant;
+  /** Checked beside `config.write`, or in its place, when a change stores, replaces or removes a secret. */
+  readonly "secret.write": InTenant;
   readonly "network.read": InTenant;
   readonly "network.write": InTenant;
+  readonly "integration.write": Org;
   readonly "gateway.reconcile": None;
   readonly "access.read": AtScope;
   readonly "person.list": None;

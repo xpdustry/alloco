@@ -812,7 +812,8 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
             "files.write",
             "backups.manage",
             "volumes.delete",
-            "settings.read",
+            // Editing settings is not reading their secrets.
+            "settings.write",
           ],
         });
         const pia = yield* TestAccess.join(
@@ -878,6 +879,20 @@ layer(TestStore.platform, { buildPerTest: true })("Backups and restores", (it) =
         ]);
         yield* expectValue(routes(agent, holding.id), ["Forbidden", "Forbidden", "Forbidden"]);
         yield* expectValue(routes(pia.principal, plain.id), ["ok", "ok", "ok"]);
+
+        // Whoever views files downloads a backup of them, and restores none.
+        const vera = yield* TestAccess.join(
+          scene.admin,
+          "vera",
+          Access.projectScope(scene.project.id),
+          Access.VIEWER_ROLE_ID,
+        );
+        yield* expectValue(routes(vera.principal, plain.id), ["ok", "Forbidden", "Forbidden"]);
+        yield* expectValue(routes(vera.principal, holding.id), [
+          "Forbidden",
+          "Forbidden",
+          "Forbidden",
+        ]);
       }),
   );
 

@@ -213,41 +213,45 @@ layer(TestStore.platform, { buildPerTest: true })("ops/AlertQueries", (it) => {
     ),
   );
 
-  it.effect("changes a node alert for a token granted node.operate, and hides it from others", () =>
-    TestAccess.world(({ admin, org }) =>
-      Effect.gen(function* () {
-        const queries = yield* standing;
-        const owner = yield* TestAccess.agent(admin, [
-          { scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID },
-        ]);
-        const reader = yield* TestAccess.agent(admin, [
-          { scope: Access.NODE_SCOPE, permission: "node.read" },
-        ]);
-        const writer = yield* TestAccess.agent(
-          admin,
-          Arr.map(
-            ["node.read", "node.orgs", "node.recipes", "node.operate"] as const,
-            (permission): Access.TokenGrant => ({ scope: Access.NODE_SCOPE, permission }),
-          ),
-        );
-        const certificate = yield* TestOps.alerted(
-          "node",
-          "domain:play.example",
-          0,
-          "certificate_failed",
-        );
+  it.effect(
+    "changes a node alert for a token granted node.settings, and hides it from others",
+    () =>
+      TestAccess.world(({ admin, org }) =>
+        Effect.gen(function* () {
+          const queries = yield* standing;
+          const owner = yield* TestAccess.agent(admin, [
+            { scope: Access.orgScope(org), roleId: Access.OWNER_ROLE_ID },
+          ]);
+          const reader = yield* TestAccess.agent(admin, [
+            { scope: Access.NODE_SCOPE, permission: "node.read" },
+          ]);
+          const operator = yield* TestAccess.staff(admin, "otto", Access.NODE_OPERATOR_ROLE_ID);
+          const writer = yield* TestAccess.agent(
+            admin,
+            Arr.map(["node.read", "node.settings"] as const, (permission): Access.TokenGrant => ({
+              scope: Access.NODE_SCOPE,
+              permission,
+            })),
+          );
+          const certificate = yield* TestOps.alerted(
+            "node",
+            "domain:play.example",
+            0,
+            "certificate_failed",
+          );
 
-        const refused = [
-          yield* TestAccess.refusal(queries.acknowledge(owner, certificate)),
-          yield* TestAccess.refusal(queries.acknowledge(reader, certificate)),
-        ];
-        assert.deepStrictEqual(refused, ["NotFound", "Forbidden"]);
-        yield* answers(marksOf(certificate), UNTOUCHED);
-        yield* queries.acknowledge(writer, certificate);
-        yield* queries.resolve(writer, certificate);
-        yield* answers(marksOf(certificate), [1, `token:${writer.id}`, 1]);
-      }),
-    ),
+          const refused = [
+            yield* TestAccess.refusal(queries.acknowledge(owner, certificate)),
+            yield* TestAccess.refusal(queries.acknowledge(reader, certificate)),
+            yield* TestAccess.refusal(queries.acknowledge(operator.principal, certificate)),
+          ];
+          assert.deepStrictEqual(refused, ["NotFound", "Forbidden", "Forbidden"]);
+          yield* answers(marksOf(certificate), UNTOUCHED);
+          yield* queries.acknowledge(writer, certificate);
+          yield* queries.resolve(writer, certificate);
+          yield* answers(marksOf(certificate), [1, `token:${writer.id}`, 1]);
+        }),
+      ),
   );
 
   it.effect("changes no alert for a caller whose access ends before the change commits", () =>

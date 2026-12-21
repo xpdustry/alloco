@@ -545,7 +545,7 @@ const make = Effect.fn("Volumes.make")(function* (options: Options = {}) {
       .pipe(
         Effect.map(
           Arr.map((row): Check => ({
-            action: "config.write",
+            action: "secret.reveal",
             targets: { scope: Access.projectScope(row.project_id) },
           })),
         ),

@@ -53,12 +53,26 @@ const revisionsOf = Effect.fn("MovedValues.revisionsOf")(function* (unit: Ids.Un
 /** The basis of the values sent with a move of `unit`. */
 export const basisOf = Effect.fn("MovedValues.basisOf")(function* (
   unit: Ids.UnitId,
-  values: ReadonlyArray<StoredVariable>,
+  values: ReadonlyArray<{ readonly key: string }>,
 ) {
   const revisions = yield* revisionsOf(unit);
   return Object.fromEntries(
     Arr.map(values, (value) => [value.key, revisions.get(value.key) ?? null] as const),
   );
+});
+
+/** Whether a move of `unit` sending `values` replaces a secret of its own with any of them. */
+export const replacesSecret = Effect.fn("MovedValues.replacesSecret")(function* (
+  unit: Ids.UnitId,
+  values: ReadonlyArray<{ readonly key: string }>,
+) {
+  const sql = yield* SqlClient.SqlClient;
+  const keys = Arr.map(values, ({ key }) => key);
+  const held = yield* sql`
+    SELECT count(*) AS count FROM variable
+    WHERE unit_id = ${unit} AND kind = 'secret' AND ${sql.in("key", keys)}
+  `.pipe(Rows.count);
+  return held > 0;
 });
 
 /** Refuses the move when a value it would replace was saved, added or removed since `basis`. */

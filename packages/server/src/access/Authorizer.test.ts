@@ -633,7 +633,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/Authorizer", (it) => {
           assert.strictEqual(adminSees, "all");
           assert.deepStrictEqual([lenaNode, lenaSees], [[], new Set([world.org])]);
           assert.deepStrictEqual(agentNode, []);
-          assert.deepStrictEqual(watcherNode, ["power.read", "network.read", "node.read"]);
+          assert.deepStrictEqual(watcherNode, ["status.read", "node.read"]);
           assert.strictEqual(watcherSees, "all");
           assert.deepStrictEqual(
             [overreachNode, overreachSees],

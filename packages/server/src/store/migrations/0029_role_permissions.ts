@@ -8,15 +8,16 @@ import * as Rows from "../Rows.ts";
 
 /**
  * A role holds named permissions, where it held one level in each of seven categories. Each role
- * becomes exactly the permissions its levels came to, so nobody gains or loses a right. Frozen as
- * the catalog stood: a later change to it must not rewrite what a role of this time held.
+ * becomes the permissions its levels came to, as 0028 did for tokens: Network write no longer
+ * changes the organisation's integrations, nor Node write the node's alerts and routing, and Data
+ * read downloads the backups it listed. Frozen as the catalog stood: a later change to it must not
+ * rewrite what a role of this time held.
  */
 
 /** In catalog order: a role's permissions are stored in it, so equal sets store alike. */
 const CATALOG = [
   "console.read",
   "console.send",
-  "power.read",
   "power.control",
   "power.update",
   "files.read",
@@ -26,12 +27,12 @@ const CATALOG = [
   "volumes.delete",
   "settings.read",
   "settings.write",
+  "secrets.manage",
+  "org.manage",
   "servers.create",
   "servers.custom",
   "servers.delete",
   "projects.manage",
-  "org.manage",
-  "network.read",
   "network.manage",
   "network.forward",
   "members.read",
@@ -42,9 +43,7 @@ const CATALOG = [
   "node.orgs",
   "node.orgs.delete",
   "node.recipes",
-  "node.operate",
   "node.settings",
-  "people.read",
   "people.manage",
   "people.impersonate",
   "node.access",
@@ -56,9 +55,7 @@ const NODE_ONLY = new Set([
   "node.orgs",
   "node.orgs.delete",
   "node.recipes",
-  "node.operate",
   "node.settings",
-  "people.read",
   "people.manage",
   "people.impersonate",
   "node.access",
@@ -83,6 +80,7 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
     "volumes.manage",
     "settings.read",
     "settings.write",
+    "secrets.manage",
     "servers.create",
     "servers.delete",
   ],
@@ -90,6 +88,7 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
     "volumes.manage",
     "settings.read",
     "settings.write",
+    "secrets.manage",
     "servers.create",
     "servers.custom",
     "servers.delete",
@@ -98,13 +97,12 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
   ],
   "network:write": ["network.manage", "network.forward"],
   "network:full": ["network.manage", "network.forward"],
-  "access:read": ["members.read", "people.read"],
+  "access:read": ["members.read"],
   "access:write": [
     "members.read",
     "members.manage",
     "roles.manage",
     "shares.manage",
-    "people.read",
     "people.manage",
   ],
   "access:full": [
@@ -112,21 +110,13 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
     "members.manage",
     "roles.manage",
     "shares.manage",
-    "people.read",
     "people.manage",
     "people.impersonate",
     "node.access",
   ],
   "node:read": ["node.read"],
-  "node:write": ["node.read", "node.orgs", "node.recipes", "node.operate"],
-  "node:full": [
-    "node.read",
-    "node.orgs",
-    "node.orgs.delete",
-    "node.recipes",
-    "node.operate",
-    "node.settings",
-  ],
+  "node:write": ["node.read", "node.orgs", "node.recipes"],
+  "node:full": ["node.read", "node.orgs", "node.orgs.delete", "node.recipes", "node.settings"],
 };
 
 /** Owner, Operator, Viewer and Host: built in, of no organisation, and made for one. */
@@ -200,10 +190,11 @@ const run = (statements: ReadonlyArray<string>) =>
   );
 
 /**
- * Owner, Host, Operator and Viewer held on the node itself reached every organisation, and their
- * Access level reached the node's accounts too. Those roles now hold what they do inside an
- * organisation: whoever held one on the node keeps the rest through a role of the node's own,
- * made for them, with all the built-in role held.
+ * A role made for an organisation and held on the node itself reaches every organisation, and an
+ * Access level that changes there changed the node's accounts too: Owner's. Those roles now hold
+ * what they do inside an organisation: whoever held one on the node keeps the rest through a role
+ * of the node's own, made for them, with all the built-in role held. A role whose Access level
+ * only read needs none: `members.read` held on the node reads its accounts.
  *
  * Only what can still act there counts and moves, read as the loader and the invite code read
  * them: a token neither revoked nor expired, an invite neither used, withdrawn nor expired. One

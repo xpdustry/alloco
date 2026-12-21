@@ -165,7 +165,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
           Effect.map(({ decisions }) => decisions[0]?.status),
         );
       const onOrg: Place = { kind: "org", org };
-      assert.isTrue(yield* held("power.read", onOrg));
+      assert.isTrue(yield* held("status.read", onOrg));
       assert.strictEqual(yield* addresses(Access.orgScope(org)), "allow");
 
       // Approving only the server's files, as the page sends them, gives the organisation's floor.
@@ -175,10 +175,10 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
         }),
         200,
       );
-      assert.isTrue(yield* held("power.read", onOrg));
-      assert.isTrue(yield* held("network.read", { kind: "project", org, project: project.id }));
+      assert.isTrue(yield* held("status.read", onOrg));
+      assert.isTrue(yield* held("status.read", { kind: "project", org, project: project.id }));
       assert.isFalse(yield* held("files.read", onOrg));
-      assert.isFalse(yield* held("power.read", NODE));
+      assert.isFalse(yield* held("status.read", NODE));
       assert.strictEqual(yield* addresses(Access.orgScope(org)), "allow");
       assert.strictEqual(yield* addresses(Access.projectScope(project.id)), "allow");
     }),
@@ -496,7 +496,6 @@ layer(TestStore.platform, { buildPerTest: true })("api/Tokens", (it) => {
       const writer = yield* mint(send, cookie, [
         { scope: Access.NODE_SCOPE, permission: "node.orgs" },
         { scope: Access.NODE_SCOPE, permission: "node.recipes" },
-        { scope: Access.NODE_SCOPE, permission: "node.operate" },
       ]);
       yield* answers(createOrg(writer.secret), 201);
       const people = yield* mint(send, cookie, [

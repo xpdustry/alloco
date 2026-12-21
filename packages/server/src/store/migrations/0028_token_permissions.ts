@@ -6,9 +6,17 @@ import * as Rows from "../Rows.ts";
 
 /**
  * A token is granted named permissions beside its roles, where it held one category at one level.
- * Each level grant becomes the permissions it came to, on the same place, so the token may do
- * exactly what it could. Frozen as the catalog stood: a later change to it must not rewrite what
- * a grant of this time held.
+ * Each level grant becomes the permissions it came to, on the same place. Frozen as the catalog
+ * stood: a later change to it must not rewrite what a grant of this time held.
+ *
+ * Two things a level did are another permission's now, and the grant is not handed that one:
+ * - Network write changed the organisation's integrations. That is `org.manage` now, which only
+ *   Config full came to.
+ * - Node write handled the node's alerts and repaired its routing. That is `node.settings` now,
+ *   which only Node full came to.
+ *
+ * One is wider: Data read viewed files and listed their backups, and `files.read` downloads those
+ * backups too. One that holds managed files still takes the right to their secrets.
  */
 const SCOPE = `(scope = 'node' OR scope GLOB 'org:org_*' OR scope GLOB 'project:prj_*'
   OR scope GLOB 'unit:unt_*')`;
@@ -19,9 +27,7 @@ const NODE_ONLY = [
   "node.orgs",
   "node.orgs.delete",
   "node.recipes",
-  "node.operate",
   "node.settings",
-  "people.read",
   "people.manage",
   "people.impersonate",
   "node.access",
@@ -29,15 +35,15 @@ const NODE_ONLY = [
 
 /**
  * What one category at one level came to: each permission it reached, a level holding all below
- * it. A level past what its category had came to its highest. Power read and Network read came to
- * nothing but the floor that seeing a place brings: they keep it, named, so the token still sees
- * the place.
+ * it. A level past what its category had came to its highest. Power read and Network read both came
+ * to nothing but the floor that seeing a place brings: they keep it, named, so the token still
+ * sees the place.
  */
 const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
   "console:read": ["console.read"],
   "console:write": ["console.read", "console.send"],
   "console:full": ["console.read", "console.send"],
-  "power:read": ["power.read"],
+  "power:read": ["status.read"],
   "power:write": ["power.control", "power.update"],
   "power:full": ["power.control", "power.update"],
   "data:read": ["files.read"],
@@ -48,6 +54,7 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
     "volumes.manage",
     "settings.read",
     "settings.write",
+    "secrets.manage",
     "servers.create",
     "servers.delete",
   ],
@@ -55,22 +62,22 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
     "volumes.manage",
     "settings.read",
     "settings.write",
+    "secrets.manage",
     "servers.create",
     "servers.custom",
     "servers.delete",
     "projects.manage",
     "org.manage",
   ],
-  "network:read": ["network.read"],
+  "network:read": ["status.read"],
   "network:write": ["network.manage", "network.forward"],
   "network:full": ["network.manage", "network.forward"],
-  "access:read": ["members.read", "people.read"],
+  "access:read": ["members.read"],
   "access:write": [
     "members.read",
     "members.manage",
     "roles.manage",
     "shares.manage",
-    "people.read",
     "people.manage",
   ],
   "access:full": [
@@ -78,21 +85,13 @@ const CAME_TO: Readonly<Record<string, ReadonlyArray<string>>> = {
     "members.manage",
     "roles.manage",
     "shares.manage",
-    "people.read",
     "people.manage",
     "people.impersonate",
     "node.access",
   ],
   "node:read": ["node.read"],
-  "node:write": ["node.read", "node.orgs", "node.recipes", "node.operate"],
-  "node:full": [
-    "node.read",
-    "node.orgs",
-    "node.orgs.delete",
-    "node.recipes",
-    "node.operate",
-    "node.settings",
-  ],
+  "node:write": ["node.read", "node.orgs", "node.recipes"],
+  "node:full": ["node.read", "node.orgs", "node.orgs.delete", "node.recipes", "node.settings"],
 };
 
 const rebuilt: ReadonlyArray<string> = [
@@ -155,9 +154,15 @@ export const migration = Effect.gen(function* () {
         (CAME_TO[`${grant.category}:${grant.level}`] ?? []).filter(
           (permission) => grant.scope === "node" || !NODE_ONLY.includes(permission),
         ),
+        // Two categories may come to one permission, held once on a place.
         (permission) => sql`
           INSERT INTO token_grant_permitted (token_id, scope, permission, created_at)
-          VALUES (${grant.token_id}, ${grant.scope}, ${permission}, ${grant.created_at})
+          SELECT ${grant.token_id}, ${grant.scope}, ${permission}, ${grant.created_at}
+          WHERE NOT EXISTS (
+            SELECT 1 FROM token_grant_permitted
+            WHERE token_id = ${grant.token_id} AND scope = ${grant.scope}
+              AND permission = ${permission}
+          )
         `,
         { concurrency: 1, discard: true },
       ),

@@ -156,7 +156,7 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
           send,
           cookie,
           Access.NODE_SCOPE,
-          Access.NODE_OPERATOR_ROLE_ID,
+          Access.NODE_ADMIN_ROLE_ID,
         );
         const bob = yield* signIn(send, "bob");
         const authenticator = yield* Authenticator;

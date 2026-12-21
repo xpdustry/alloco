@@ -20,7 +20,7 @@ import { covers, NODE, type Place } from "./Places.ts";
 import {
   ACME,
   EXEC,
-  holdsThree,
+  holdsFour,
   id,
   IN_ATTIC,
   IN_GONE,
@@ -46,13 +46,13 @@ import {
   seedRole,
   seedToken,
   SERVERS,
-  THREE,
+  FOUR,
   token,
   VETTED,
 } from "./TestExecMigration.ts";
 
 /**
- * What a random role or token row may hold beside the three: handing out roles, editing them,
+ * What a random role or token row may hold beside the four: handing out roles, editing them,
  * letting in.
  */
 const BESIDE: ReadonlyArray<Permission> = ["members.manage", "roles.manage", "people.impersonate"];
@@ -66,7 +66,7 @@ interface Held {
 /** Deleted places, after those that are: a grant there holds nothing. */
 const GONE_SCOPES = [IN_GONE, ON_GHOST, IN_ATTIC, ON_OLD];
 
-/** Mostly Acme's places, where grants nest: three of them on one server meet most often. */
+/** Mostly Acme's places, where grants nest: several of them on one server meet most often. */
 const anyLivePlace = FastCheck.oneof(
   { weight: 4, arbitrary: FastCheck.constantFrom(1, 3, 4, 6, 7, 8) },
   { weight: 1, arbitrary: FastCheck.nat(LIVE.length - 1) },
@@ -85,7 +85,7 @@ const anyHeld: FastCheck.Arbitrary<Held> = FastCheck.record({
 
 /**
  * Each server's place in `LIVE`, after those of its organisation and its project. The node is
- * left to the rest: a role there is mostly a built-in one that holds all three.
+ * left to the rest: a role there is mostly a built-in one that holds all four.
  */
 const PATHS: ReadonlyArray<ReadonlyArray<number>> = [
   [1, 3, 6],
@@ -137,10 +137,10 @@ const HANDS_OUT: ReadonlySet<Access.Action> = new Set([
 const LETS_IN: ReadonlySet<Access.Action> = new Set(["person.view", "person.resetPassword"]);
 const HANDING: ReadonlyArray<Access.Action> = [...HANDS_OUT, ...LETS_IN];
 
-/** The part of the three `mask` picks: bit 1 sends, 2 writes files, 4 writes settings. */
-const partOf = (mask: number) => Arr.filter(THREE, (_, index) => (mask & (1 << index)) !== 0);
+/** The part of the four `mask` picks: bit 1 sends, 2 writes files, 4 writes settings, 8 secrets. */
+const partOf = (mask: number) => Arr.filter(FOUR, (_, index) => (mask & (1 << index)) !== 0);
 
-/** What a role may hold beside its part of the three. */
+/** What a role may hold beside its part of the four. */
 const anyBeside = FastCheck.uniqueArray(FastCheck.constantFrom(...BESIDE), { maxLength: 3 });
 
 const anyRole = FastCheck.record({
@@ -150,23 +150,23 @@ const anyRole = FastCheck.record({
     { weight: 6, arbitrary: FastCheck.constant(false) },
     { weight: 1, arbitrary: FastCheck.constant(true) },
   ),
-  // A part of the three, each as likely, seldom the whole: Owner and Host hold that.
+  // A part of the four, each as likely, seldom the whole: Owner and Host hold that.
   permissions: FastCheck.tuple(
     FastCheck.oneof(
-      { weight: 7, arbitrary: FastCheck.nat(6) },
-      { weight: 1, arbitrary: FastCheck.constant(7) },
+      { weight: 7, arbitrary: FastCheck.nat(14) },
+      { weight: 1, arbitrary: FastCheck.constant(15) },
     ).map(partOf),
     anyBeside,
-  ).map(([three, beside]): ReadonlyArray<Permission> => [...three, ...beside]),
+  ).map(([part, beside]): ReadonlyArray<Permission> => [...part, ...beside]),
 });
 
 /**
- * Two roles of Vetted's that split the three between them, each also handing out and editing
- * roles, and one that holds the three whole, as an admin would give. With someone down Vetted's
+ * Two roles of Vetted's that split the four between them, each also handing out and editing
+ * roles, and one that holds the four whole, as an admin would give. With someone down Vetted's
  * path in every world, a person who held the split ones together where only recipes run, and is
  * refused handing out or editing the whole one, is drawn.
  */
-const vettedRoles = FastCheck.tuple(FastCheck.integer({ min: 1, max: 6 }), anyBeside).map(
+const vettedRoles = FastCheck.tuple(FastCheck.integer({ min: 1, max: 14 }), anyBeside).map(
   ([mask, beside]): ReadonlyArray<
     typeof anyRole extends FastCheck.Arbitrary<infer R> ? R : never
   > => [
@@ -178,17 +178,17 @@ const vettedRoles = FastCheck.tuple(FastCheck.integer({ min: 1, max: 6 }), anyBe
     {
       org: VETTED,
       deleted: false,
-      permissions: [...partOf(7 - mask), "members.manage", "roles.manage"],
+      permissions: [...partOf(15 - mask), "members.manage", "roles.manage"],
     },
-    { org: VETTED, deleted: false, permissions: [...THREE, ...beside] },
+    { org: VETTED, deleted: false, permissions: [...FOUR, ...beside] },
   ],
 );
 
 const anyRow = FastCheck.record({
   place: anyPlace,
-  // Mostly one of the three, so a token's own rows meet them.
+  // Mostly one of the four, so a token's own rows meet them.
   permission: FastCheck.oneof(
-    { weight: 3, arbitrary: FastCheck.constantFrom(...THREE) },
+    { weight: 3, arbitrary: FastCheck.constantFrom(...FOUR) },
     { weight: 1, arbitrary: FastCheck.constantFrom(...BESIDE) },
   ),
 });
@@ -211,7 +211,7 @@ const anyToken = FastCheck.record({
 });
 
 /**
- * A token whose own rows hold the three on a place down one path, under a role it follows there
+ * A token whose own rows hold the four on a place down one path, under a role it follows there
  * or above that holds them whole, Owner or Host: it keeps it through the role, and gets no row.
  */
 const underWhole: typeof anyToken = FastCheck.tuple(
@@ -225,11 +225,11 @@ const underWhole: typeof anyToken = FastCheck.tuple(
   owner,
   state: "live" as const,
   roles: [{ place: path[Math.min(one, other)] ?? 0, role }],
-  rows: Arr.map(THREE, (permission) => ({ place: path[Math.max(one, other)] ?? 0, permission })),
+  rows: Arr.map(FOUR, (permission) => ({ place: path[Math.max(one, other)] ?? 0, permission })),
 }));
 
 /**
- * A token whose own rows hold the three on one place, in any state, so what each state does with
+ * A token whose own rows hold the four on one place, in any state, so what each state does with
  * them shows on every seed.
  */
 const wholeRows: typeof anyToken = FastCheck.tuple(
@@ -240,7 +240,22 @@ const wholeRows: typeof anyToken = FastCheck.tuple(
   owner,
   state,
   roles: [],
-  rows: Arr.map(THREE, (permission) => ({ place, permission })),
+  rows: Arr.map(FOUR, (permission) => ({ place, permission })),
+}));
+
+/**
+ * A token whose own rows hold a part of the four each, on places down one path: they meet on the
+ * lowest, whatever the draw, and one row alone never holds them.
+ */
+const splitRows: typeof anyToken = FastCheck.tuple(
+  FastCheck.nat(3),
+  FastCheck.constantFrom(...PATHS),
+  FastCheck.array(FastCheck.nat(2), { minLength: FOUR.length, maxLength: FOUR.length }),
+).map(([owner, path, depths]) => ({
+  owner,
+  state: "live" as const,
+  roles: [],
+  rows: Arr.map(FOUR, (permission, at) => ({ place: path[depths[at] ?? 0] ?? 0, permission })),
 }));
 
 const anyWorld = FastCheck.record({
@@ -265,6 +280,7 @@ const anyWorld = FastCheck.record({
       { weight: 3, arbitrary: anyToken },
       { weight: 1, arbitrary: underWhole },
       { weight: 1, arbitrary: wholeRows },
+      { weight: 1, arbitrary: splitRows },
     ),
     { maxLength: 3 },
   ),
@@ -288,7 +304,6 @@ const anyWorld = FastCheck.record({
         place: anyLivePlace,
         origin: anyLivePlace,
         mounters: FastCheck.subarray([onPaper, onLobby]),
-        customUnit: FastCheck.boolean(),
         /** A role handed out on the call's own place, as granting and minting do. */
         handed: FastCheck.option(FastCheck.nat(30), { nil: undefined }),
         letIn: FastCheck.option(FastCheck.nat(3), { nil: undefined }),
@@ -302,8 +317,7 @@ const anyWorld = FastCheck.record({
         place: FastCheck.constantFrom(2, 5, 9),
         origin: FastCheck.constantFrom(2, 5, 9),
         mounters: FastCheck.constant([]),
-        customUnit: FastCheck.constant(false),
-        // Even, so the role is one that holds the three whole where there is one.
+        // Even, so the role is one that holds the four whole where there is one.
         handed: FastCheck.nat(15).map((half) => half * 2),
         letIn: FastCheck.constant(undefined),
       }),
@@ -324,7 +338,7 @@ const goneAt = (index: number) =>
 
 /**
  * A role a grant on `place` may hold, as the API offers them: one of its home's own three times in
- * four, where it has one, since those split the three; a built-in one otherwise.
+ * four, where it has one, since those split the four; a built-in one otherwise.
  */
 const roleOn = (world: World, place: Place, index: number) => {
   const own = Arr.filterMap(world.roles, (role, at) =>
@@ -346,7 +360,7 @@ const resolved = (world: World, held: ReadonlyArray<Held>) => {
   for (const each of held) {
     const gone = goneAt(each.place);
     const place = placeAt(each.place);
-    // On a deleted place, Acme's roles: Gone's own would split the three as often.
+    // On a deleted place, Acme's roles: Gone's own would split the four as often.
     const role = roleOn(world, gone === undefined ? place : inAcme, each.role);
     const scope = gone ?? S(place);
     if (role !== undefined && !byScope.has(scope)) byScope.set(scope, role);
@@ -362,7 +376,7 @@ const handedOn = (world: World, place: Place, index: number) => {
   const whole = Arr.filterMap(world.roles, (role, at) =>
     place.kind !== "node" &&
     role.org === place.org &&
-    Arr.every(THREE, (one) => role.permissions.includes(one))
+    Arr.every(FOUR, (one) => role.permissions.includes(one))
       ? Result.succeed(id("rol", 500 + at))
       : Result.failVoid,
   );
@@ -407,7 +421,7 @@ const seedWorld = (world: World) => (db: NodeSqlite.DatabaseSync) => {
   }
 };
 
-/** What the run reaches when a token whose own grants are never read had rows that met the three. */
+/** What the run reaches when a token whose own grants are never read had rows that met the four. */
 const IDLE: Readonly<Record<World["tokens"][number]["state"], string>> = {
   live: "a token of someone gone had rows that met them",
   revoked: "a revoked token had rows that met them",
@@ -454,8 +468,8 @@ const checkHolderOn = (
   place: Place,
 ) => {
   const execNow = PermissionRules.holds(now, EXEC, place);
-  const lostHere = holdsThree(was, place) && !execNow;
-  assert.isFalse(execNow && !holdsThree(was, place), `${cell.at}: ${who} gained it on ${S(place)}`);
+  const lostHere = holdsFour(was, place) && !execNow;
+  assert.isFalse(execNow && !holdsFour(was, place), `${cell.at}: ${who} gained it on ${S(place)}`);
   // Lost only where listed; under a listed place, kept only through a grant that holds it whole.
   assert.strictEqual(
     lostHere || (listed(cell, who, place) && execNow),
@@ -480,7 +494,7 @@ const checkListed = (
   now: PermissionRules.Holder,
 ) => {
   const lostAt = (place: Place) =>
-    holdsThree(was, place) && !PermissionRules.holds(now, EXEC, place);
+    holdsFour(was, place) && !PermissionRules.holds(now, EXEC, place);
   for (const each of cell.lost) {
     const [holder, scope] = each.split("@");
     const place = placeOfScope(scope);
@@ -563,7 +577,7 @@ const tokenGrantsOf = (cell: Case, each: string) => {
 };
 
 /**
- * A token's row is added only on the highest places where its own rows brought the three
+ * A token's row is added only on the highest places where its own rows brought the four
  * together and no role it follows holds it, and on each of them: a role's permissions never pass
  * into a row.
  */
@@ -573,18 +587,18 @@ const checkTokenRows = (cell: Case, each: string, now: PermissionRules.Holder) =
     const place = placeOfScope(scope);
     assert.isTrue(place._tag === "Some", `${cell.at}: ${each} got a row on ${scope}`);
     if (place._tag === "None") continue;
-    assert.isTrue(holdsThree(rows, place.value), `${cell.at}: ${each}'s own rows on ${scope}`);
+    assert.isTrue(holdsFour(rows, place.value), `${cell.at}: ${each}'s own rows on ${scope}`);
     assert.isFalse(PermissionRules.holds(followed, EXEC, place.value), `${cell.at}: ${each} role`);
     const above = Arr.filter(LIVE, (live) => S(live) !== scope && covers(live, place.value));
     assert.isFalse(
-      Arr.some(above, (live) => holdsThree(rows, live)),
+      Arr.some(above, (live) => holdsFour(rows, live)),
       `${cell.at}: ${each} got a row under one it needed on ${scope}`,
     );
   }
   for (const place of LIVE) {
     assert.isTrue(
-      !holdsThree(rows, place) || PermissionRules.holds(now, EXEC, place),
-      `${cell.at}: ${each} keeps it on ${S(place)}, where its own rows held the three`,
+      !holdsFour(rows, place) || PermissionRules.holds(now, EXEC, place),
+      `${cell.at}: ${each} keeps it on ${S(place)}, where its own rows held the four`,
     );
   }
   return { rows, followed };
@@ -608,7 +622,7 @@ const checkIdleToken = (cell: Case, index: number, reached: Set<string>) => {
   assert.deepStrictEqual(added, [], `${cell.at}: ${each}, ${state}, got a row`);
   const read = was?.kind === "token" && now?.kind === "token";
   // One that follows someone gone is of someone gone, not one that follows its owner.
-  if (Arr.some(LIVE, (place) => holdsThree(rows, place))) {
+  if (Arr.some(LIVE, (place) => holdsFour(rows, place))) {
     reached.add(IDLE[read || state !== "followsOwner" ? state : "live"]);
   }
   if (!read) return;
@@ -621,7 +635,7 @@ const checkIdleToken = (cell: Case, index: number, reached: Set<string>) => {
 };
 
 /**
- * A token holds it where its own rows held the three or a role it follows holds it whole, loses
+ * A token holds it where its own rows held the four or a role it follows holds it whole, loses
  * it only where listed, and runs a command wherever it did, unless it or its owner is listed there.
  */
 const checkToken = (cell: Case, index: number, reached: Set<string>) => {
@@ -638,24 +652,24 @@ const checkToken = (cell: Case, index: number, reached: Set<string>) => {
   checkListed(cell, each, was.own, now.own);
   const { rows, followed } = checkTokenRows(cell, each, now.own);
   const whole = (place: Place) => (grant: PermissionRules.Grant) =>
-    covers(grant.place, place) && Arr.every(THREE, (one) => grant.permissions.has(one));
+    covers(grant.place, place) && Arr.every(FOUR, (one) => grant.permissions.has(one));
   for (const place of LIVE) {
-    if (holdsThree(rows, place) && !Arr.some(rows.grants, whole(place))) {
+    if (holdsFour(rows, place) && !Arr.some(rows.grants, whole(place))) {
       reached.add("a token kept it from several of its own rows");
     }
   }
   if (
     Arr.some(
       LIVE,
-      (place) => holdsThree(rows, place) && PermissionRules.holds(followed, EXEC, place),
+      (place) => holdsFour(rows, place) && PermissionRules.holds(followed, EXEC, place),
     )
   ) {
-    reached.add("a token's own rows held the three under a role it follows that holds it");
+    reached.add("a token's own rows held the four under a role it follows that holds it");
   }
   if (Arr.some([...cell.lost], (lost) => lost.startsWith(`${each}@`))) {
     reached.add("a token lost it");
   }
-  if (state === "expiresLater" && Arr.some(LIVE, (place) => holdsThree(rows, place))) {
+  if (state === "expiresLater" && Arr.some(LIVE, (place) => holdsFour(rows, place))) {
     reached.add(IDLE[state]);
   }
   for (const place of SERVERS) {
@@ -708,7 +722,6 @@ const factsOf = (cell: Case, actor: Actor, call: Call) => {
     place,
     origin: call.action === "member.update" ? placeAt(call.origin) : undefined,
     mounters: call.mounters,
-    customUnit: call.customUnit,
     recipesOnly: recipesOnly(place),
     handed: Arr.filterMap(handed, ([role, scope]) => {
       const permissions = read.roles.get(role);
@@ -795,7 +808,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) =
   /**
    * Over random roles, memberships and token grants: whoever runs a command after ran it before,
    * and a person or token loses it exactly where the node's history says. A token's row is added
-   * only where its own rows held the three. Every other call decides as it did, but for handing
+   * only where its own rows held the four. Every other call decides as it did, but for handing
    * out a role that holds it, which those listed can no longer do where they lost it.
    */
   it.effect(
@@ -815,7 +828,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) =
           "a token lost it",
           "a token of someone gone had rows that met them",
           "a token that follows its owner had rows that met them",
-          "a token's own rows held the three under a role it follows that holds it",
+          "a token's own rows held the four under a role it follows that holds it",
           "an expired token had rows that met them",
           "someone who lost it could not edit a role",
           "someone who lost it could not hand it out",

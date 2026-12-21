@@ -26,7 +26,7 @@ const placeOf = (scope: string): string => {
 };
 
 /**
- * One right: `“Start, stop and restart” on server unt_k7m4t9`, `membership in project prj_x`. A
+ * One right: `“Edit settings” on server unt_k7m4t9`, `membership in project prj_x`. A
  * label is quoted: many hold a list of their own, which a sentence of them would run together.
  */
 export const describe = (right: MissingRight): string => {
@@ -41,7 +41,7 @@ export const describe = (right: MissingRight): string => {
 };
 
 /**
- * One right as a terminal prints it, with the permission's ID: `“Start, stop and restart”
+ * One right as a terminal prints it, with the permission's ID: `“Edit settings”
  * (power.control) on server unt_k7m4t9`. The ID is what `--grant` and `--add` take.
  */
 export const spell = (right: MissingRight): string =>

@@ -14,18 +14,18 @@ const RIGHTS: ReadonlyArray<MissingRights.MissingRight> = [
 describe("MissingRights", () => {
   it("names each right the same way for every client, places by kind and ID", () => {
     assert.deepStrictEqual(RIGHTS.map(MissingRights.describe), [
-      "“Start, stop and restart” on server unt_k7m4t9",
+      "“Start, stop, restart and resolve alerts” on server unt_k7m4t9",
       "“Resize and mount its volumes” on server unt_k7m4t9",
-      "“Rename the organisation, set backup policies” on organisation org_0k7m4t",
+      "“Manage organisation settings, integrations and backup policies” on organisation org_0k7m4t",
       "membership in project prj_k7m4t9",
-      "“Change settings, update and back up the node” on the node",
+      "“Manage node settings, alerts, updates and backups” on the node",
       "a person signed in, not a token",
     ]);
   });
 
   it("spells a permission with the ID a terminal's flags take, and the rest as described", () => {
     assert.deepStrictEqual(RIGHTS.slice(2, 4).map(MissingRights.spell), [
-      "“Rename the organisation, set backup policies” (org.manage) on organisation org_0k7m4t",
+      "“Manage organisation settings, integrations and backup policies” (org.manage) on organisation org_0k7m4t",
       "membership in project prj_k7m4t9",
     ]);
   });
@@ -34,11 +34,11 @@ describe("MissingRights", () => {
     assert.strictEqual(MissingRights.sentence([]), "");
     assert.strictEqual(
       MissingRights.sentence(RIGHTS.slice(0, 1)),
-      "Missing “Start, stop and restart” on server unt_k7m4t9.",
+      "Missing “Start, stop, restart and resolve alerts” on server unt_k7m4t9.",
     );
     assert.strictEqual(
       MissingRights.sentence(RIGHTS.slice(3)),
-      "Missing membership in project prj_k7m4t9, “Change settings, update and back up the node” on the node and a person signed in, not a token.",
+      "Missing membership in project prj_k7m4t9, “Manage node settings, alerts, updates and backups” on the node and a person signed in, not a token.",
     );
   });
 });

@@ -102,7 +102,7 @@ describe("cli/api token extend-url", () => {
     Effect.gen(function* () {
       const refused = ["power", "power:write", "root.read", `node.read:${UNIT}`, "files.read:x"];
       for (const bad of refused) {
-        const ran = yield* extendUrl(["--add", "power.read", "--add", bad]);
+        const ran = yield* extendUrl(["--add", "status.read", "--add", bad]);
         assert.strictEqual(ran.code, EXIT.invalid, bad);
         assert.deepStrictEqual(ran.sent, [], bad);
         assert.deepStrictEqual(ran.out, [], bad);
@@ -121,7 +121,7 @@ describe("cli/api token extend-url", () => {
         TOKEN,
         ...Arr.flatMap(Arr.range(1, TokenExtension.MAX_ADDITIONS + 1), (index) => [
           "--add",
-          `power.read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
+          `status.read:unt_01m83gn9e8ef7bz15dxksj99${String(index).padStart(2, "0")}`,
         ]),
       ]);
       assert.strictEqual(many.code, EXIT.invalid);

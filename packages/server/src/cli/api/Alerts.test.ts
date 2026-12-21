@@ -214,7 +214,7 @@ describe("cli/api alert acknowledge and resolve", () => {
       assert.strictEqual(refused.code, EXIT.denied);
       assert.include(
         refused.err.join("\n"),
-        `missing: “Start, stop and restart” (power.control) on server ${UNIT}`,
+        `missing: “Start, stop, restart and resolve alerts” (power.control) on server ${UNIT}`,
       );
     }),
   );

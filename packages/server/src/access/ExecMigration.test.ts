@@ -1,7 +1,7 @@
 /**
  * Migration 30 against the rule it replaces. Running a command in a container took
- * `console.send`, `files.write` and `settings.write` on the server, met from any of the caller's
- * grants together; it now takes `console.exec`, from one. Databases built through migration 29 are
+ * `console.send`, `files.write`, `settings.write` and `secrets.manage` on the server, met from any
+ * of the caller's grants together; it now takes `console.exec`, from one. Databases built through migration 29 are
  * migrated, read back through the loader, and decided both ways: the old rule on the data before,
  * the new one on the data after.
  */
@@ -50,45 +50,51 @@ import {
   seedRole,
   seedToken,
   SERVERS,
-  THREE,
+  FOUR,
   token,
   type TokenSeed,
   VETTED,
 } from "./TestExecMigration.ts";
 
-/** A role of Acme's for each subset of the three: bit 1 sends, 2 writes files, 4 writes settings. */
+/** A role of Acme's for each subset of the four: bit 1 sends, 2 writes files, 4 writes settings, 8 secrets. */
 const subsetRole = (mask: number) => id("rol", 100 + mask);
 const subsetOf = (mask: number): ReadonlyArray<Permission> => [
   "console.read",
-  ...Arr.filter(THREE, (_, index) => (mask & (1 << index)) !== 0),
+  ...Arr.filter(FOUR, (_, index) => (mask & (1 << index)) !== 0),
 ];
+
+/** What editing settings, their secrets included, is held as: the two came from one level. */
+const SETTINGS = ["settings.write", "secrets.manage"] as const;
 
 const NODE_SENDS = id("rol", 120);
 const DELETED_SETTINGS = id("rol", 122);
-const DELETED_THREE = id("rol", 123);
+const DELETED_FOUR = id("rol", 123);
 const VETTED_SENDS = id("rol", 130);
 const VETTED_SETTINGS = id("rol", 131);
 const GONE_SENDS = id("rol", 140);
 const GONE_SETTINGS = id("rol", 141);
 
-/** Ada's token rows that bring the three together on paper only. */
+/** Ada's token rows that bring the four together on paper only. */
 const SPLIT_ROWS = [
   ["console.send", S(inAcme)],
   ["files.write", S(inAcme)],
   ["settings.write", S(onPaper)],
+  ["secrets.manage", S(onPaper)],
 ] as const;
 
-const allRows = (scope: string) => Arr.map(THREE, (permission) => [permission, scope] as const);
+const settingsRows = (scope: string) =>
+  Arr.map(SETTINGS, (permission) => [permission, scope] as const);
+const allRows = (scope: string) => Arr.map(FOUR, (permission) => [permission, scope] as const);
 
 const seedScene = (db: NodeSqlite.DatabaseSync) => {
-  for (const mask of Arr.range(0, 7)) seedRole(db, subsetRole(mask), ACME, subsetOf(mask));
+  for (const mask of Arr.range(0, 15)) seedRole(db, subsetRole(mask), ACME, subsetOf(mask));
   seedRole(db, NODE_SENDS, null, ["console.send", "files.write"]);
-  seedRole(db, DELETED_SETTINGS, ACME, ["settings.write"], true);
-  seedRole(db, DELETED_THREE, ACME, THREE, true);
+  seedRole(db, DELETED_SETTINGS, ACME, SETTINGS, true);
+  seedRole(db, DELETED_FOUR, ACME, FOUR, true);
   seedRole(db, VETTED_SENDS, VETTED, ["console.send", "files.write"]);
-  seedRole(db, VETTED_SETTINGS, VETTED, ["settings.write"]);
+  seedRole(db, VETTED_SETTINGS, VETTED, SETTINGS);
   seedRole(db, GONE_SENDS, GONE, ["console.send", "files.write"]);
-  seedRole(db, GONE_SETTINGS, GONE, ["settings.write"]);
+  seedRole(db, GONE_SETTINGS, GONE, SETTINGS);
   const people: ReadonlyArray<
     readonly [
       number,
@@ -104,7 +110,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "active",
       [
         [subsetRole(3), S(inAcme)],
-        [subsetRole(4), S(onPaper)],
+        [subsetRole(12), S(onPaper)],
       ],
     ],
     // One whole role.
@@ -115,7 +121,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "active",
       [
         [subsetRole(1), S(inAcme)],
-        [subsetRole(6), S(inGames)],
+        [subsetRole(14), S(inGames)],
       ],
     ],
     // A deleted role brought nothing before either.
@@ -135,7 +141,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "disabled",
       [
         [subsetRole(3), S(inAcme)],
-        [subsetRole(4), S(onSite)],
+        [subsetRole(12), S(onSite)],
       ],
     ],
     // Where only recipes run, nobody ran a command, but holding it still lets one hand it out.
@@ -166,7 +172,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "active",
       [
         [subsetRole(1), S(inAcme)],
-        [subsetRole(6), S(inGames)],
+        [subsetRole(14), S(inGames)],
         [BuiltInRoles.HOST_ROLE_ID, S(onPaper)],
       ],
     ],
@@ -177,7 +183,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "deactivated",
       [
         [subsetRole(3), S(inAcme)],
-        [subsetRole(4), S(onPaper)],
+        [subsetRole(12), S(onPaper)],
       ],
     ],
     // A role of the node's own sends and writes files everywhere; settings in Acme only.
@@ -187,7 +193,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "active",
       [
         [NODE_SENDS, "node"],
-        [subsetRole(4), S(inAcme)],
+        [subsetRole(12), S(inAcme)],
       ],
     ],
     // Operator across Acme, settings on web.
@@ -197,7 +203,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "active",
       [
         [BuiltInRoles.OPERATOR_ROLE_ID, S(inAcme)],
-        [subsetRole(4), S(inWeb)],
+        [subsetRole(12), S(inWeb)],
       ],
     ],
     [12, "leo", "active", [[BuiltInRoles.HOST_ROLE_ID, S(inAcme)]]],
@@ -208,8 +214,8 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       "active",
       [
         [subsetRole(3), S(inAcme)],
-        [subsetRole(4), IN_ATTIC],
-        [subsetRole(4), ON_OLD],
+        [subsetRole(12), IN_ATTIC],
+        [subsetRole(12), ON_OLD],
       ],
     ],
   ];
@@ -225,28 +231,24 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       token: token(2),
       owner: ada,
       roles: [[BuiltInRoles.OPERATOR_ROLE_ID, S(inAcme)]],
-      rows: [["settings.write", S(inGames)]],
+      rows: settingsRows(S(inGames)),
     },
     // Leo's, following Host as leo does.
     { token: token(3), owner: person(12), roles: [[BuiltInRoles.HOST_ROLE_ID, S(inAcme)]] },
     { token: token(4), owner: ada, rows: SPLIT_ROWS, revoked: true },
     { token: token(5), owner: ada, rows: SPLIT_ROWS, expiresAt: 500 },
-    // The three on the node and again in Acme: one row, on the node.
+    // The four on the node and again in Acme: one row, on the node.
     { token: token(6), owner: ada, rows: [...allRows("node"), ...allRows(S(inAcme))] },
     {
       token: token(7),
       owner: ada,
-      rows: [
-        ["console.send", IN_GONE],
-        ["files.write", IN_GONE],
-        ["settings.write", ON_GHOST],
-      ],
+      rows: [["console.send", IN_GONE], ["files.write", IN_GONE], ...settingsRows(ON_GHOST)],
     },
-    // A role that held the three, and now holds it.
+    // A role that held the four, and now holds it.
     {
       token: token(8),
       owner: ada,
-      roles: [[subsetRole(7), S(inGames)]],
+      roles: [[subsetRole(15), S(inGames)]],
       rows: [["console.send", S(onPaper)]],
     },
     // Where only recipes run the token is kept whole all the same, for the day they need not.
@@ -256,7 +258,7 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       token: token(10),
       owner: ada,
       roles: [[BuiltInRoles.OPERATOR_ROLE_ID, S(inAcme)]],
-      rows: [["settings.write", S(inGames)], ...SPLIT_ROWS],
+      rows: [...settingsRows(S(inGames)), ...SPLIT_ROWS],
       followsOwner: true,
     },
     // Eve's, as token 2 but on web: listed, with its owner said to be disabled.
@@ -264,24 +266,24 @@ const seedScene = (db: NodeSqlite.DatabaseSync) => {
       token: token(11),
       owner: person(5),
       roles: [[BuiltInRoles.OPERATOR_ROLE_ID, S(inAcme)]],
-      rows: [["settings.write", S(inWeb)]],
+      rows: settingsRows(S(inWeb)),
     },
     // Ivy's, who is gone: kept as it was, and not listed.
     {
       token: token(12),
       owner: person(9),
       roles: [[BuiltInRoles.OPERATOR_ROLE_ID, S(inAcme)]],
-      rows: [["settings.write", S(inWeb)]],
+      rows: settingsRows(S(inWeb)),
     },
-    // Its own rows held the three on paper, under a role across Acme that now holds it: it keeps
+    // Its own rows held the four on paper, under a role across Acme that now holds it: it keeps
     // it through the role, and needs no row of its own.
     {
       token: token(13),
       owner: ada,
-      roles: [[subsetRole(7), S(inAcme)]],
+      roles: [[subsetRole(15), S(inAcme)]],
       rows: allRows(S(onPaper)),
     },
-    // Ivy's again, whose own rows met the three: it acts no more, and gets no row.
+    // Ivy's again, whose own rows met the four: it acts no more, and gets no row.
     { token: token(14), owner: person(9), rows: SPLIT_ROWS },
     // Dan's, as dan: the deleted role it follows brought nothing to its rows before either.
     {
@@ -313,18 +315,18 @@ const stored = (held: ReadonlyArray<Permission>) => [
 ];
 
 layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) => {
-  it.effect("gives it to the roles that held all three, and to no other", () =>
+  it.effect("gives it to the roles that held all four, and to no other", () =>
     Effect.gen(function* () {
       const { file } = yield* migrated(seedScene);
-      for (const mask of Arr.range(0, 7)) {
+      for (const mask of Arr.range(0, 15)) {
         assert.deepStrictEqual(
           storedOf(file, subsetRole(mask)),
-          stored(mask === 7 ? [...subsetOf(mask), EXEC] : subsetOf(mask)),
+          stored(mask === 15 ? [...subsetOf(mask), EXEC] : subsetOf(mask)),
           `holding ${subsetOf(mask).join(", ")}`,
         );
       }
       assert.deepStrictEqual(storedOf(file, NODE_SENDS), stored(["console.send", "files.write"]));
-      assert.deepStrictEqual(storedOf(file, DELETED_THREE), stored(THREE), "nothing reads it");
+      assert.deepStrictEqual(storedOf(file, DELETED_FOUR), stored(FOUR), "nothing reads it");
       for (const role of BuiltInRoles.ALL_ROLES) {
         assert.deepStrictEqual(storedOf(file, role.id), [...role.permissions], role.name);
       }
@@ -338,7 +340,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) =
   );
 
   it.effect(
-    "adds a token's row on the highest place its own rows met the three, and nowhere else",
+    "adds a token's row on the highest place its own rows met the four, and nowhere else",
     () =>
       Effect.gen(function* () {
         const { file } = yield* migrated(seedScene);
@@ -455,19 +457,19 @@ layer(TestStore.platform, { buildPerTest: true })("access/ExecMigration", (it) =
     Effect.gen(function* () {
       const { file } = yield* migrated((db) => {
         seedRole(db, subsetRole(3), ACME, subsetOf(3));
-        seedRole(db, subsetRole(4), ACME, subsetOf(4));
+        seedRole(db, subsetRole(12), ACME, subsetOf(12));
         seedPerson(db, person(1), "ada");
         seedMemberships(db, person(1), [
-          [subsetRole(4), S(onSite)],
-          [subsetRole(4), S(onPaper)],
+          [subsetRole(12), S(onSite)],
+          [subsetRole(12), S(onPaper)],
           [subsetRole(3), S(inAcme)],
         ]);
         seedToken(db, {
           token: token(1),
           owner: person(1),
           roles: [
-            [subsetRole(4), S(onSite)],
-            [subsetRole(4), S(onLobby)],
+            [subsetRole(12), S(onSite)],
+            [subsetRole(12), S(onLobby)],
           ],
           rows: [
             ["console.send", S(inAcme)],

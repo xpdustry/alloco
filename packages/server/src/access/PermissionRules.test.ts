@@ -38,8 +38,8 @@ const onSite: Place = {
 
 const ACTIONS = Access.Action.literals;
 
-/** A call on a custom server, moving from another project, on a volume another server mounts. */
-const FACTS = { place: onPaper, origin: inWeb, mounters: [onLobby], customUnit: true };
+/** A call on a server, moving from another project, on a volume another server mounts. */
+const FACTS = { place: onPaper, origin: inWeb, mounters: [onLobby] };
 
 const WHERE = new Map<string, string>([
   [scopeOf(onPaper), "target"],
@@ -58,7 +58,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "node.settings.update": ["node = node.settings"],
   "node.health.read": ["node = node.read"],
   "node.operations.read": ["node = node.read"],
-  "node.alerts.update": ["node = node.operate"],
+  "node.alerts.update": ["node = node.settings"],
   "recipe.write": ["node = node.recipes"],
   "org.create": ["node = node.orgs"],
   "org.read": ["member"],
@@ -97,7 +97,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "unit.create": ["project = servers.create"],
   "unit.custom": ["project = servers.custom"],
   "unit.update": ["target = settings.write"],
-  "unit.delete": ["target = servers.delete", "target = servers.custom"],
+  "unit.delete": ["target = servers.delete"],
   "unit.forward": ["target = network.forward"],
   "volume.create": ["project = volumes.manage"],
   "volume.read": ["target or mounters = settings.read"],
@@ -108,7 +108,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "backup.list": ["target or mounters = files.read"],
   "backup.create": ["target or mounters = files.write"],
   "backup.delete": ["target or mounters = backups.manage"],
-  "backup.download": ["target or mounters = files.write"],
+  "backup.download": ["target or mounters = files.read"],
   "backupPolicy.update": ["org = org.manage"],
   "backupPolicy.delete": ["org = org.manage"],
   "build.list": ["target = settings.read"],
@@ -117,7 +117,7 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "console.read": ["target = console.read"],
   "console.write": ["target = console.send"],
   "console.exec": ["target = console.exec"],
-  "power.read": ["target = power.read"],
+  "power.read": ["target = status.read"],
   "power.start": ["target = power.control"],
   "power.stop": ["target = power.control"],
   "power.restart": ["target = power.control"],
@@ -131,12 +131,14 @@ const TOOK: { readonly [A in Access.Action]: ReadonlyArray<string> } = {
   "files.saveAndRestart": ["target = files.write", "target = power.control"],
   "config.read": ["target = settings.read"],
   "config.write": ["target = settings.write"],
-  "secret.reveal": ["target = settings.write"],
-  "network.read": ["target = network.read"],
+  "secret.reveal": ["target = secrets.manage"],
+  "secret.write": ["target = secrets.manage"],
+  "network.read": ["target = status.read"],
   "network.write": ["target = network.manage"],
-  "gateway.reconcile": ["node = node.operate"],
+  "integration.write": ["org = org.manage"],
+  "gateway.reconcile": ["node = node.settings"],
   "access.read": ["target = members.read"],
-  "person.list": ["node = people.read"],
+  "person.list": ["node = members.read"],
   "person.create": ["node = people.manage"],
   "person.update": ["node = people.manage"],
   "person.resetPassword": ["person", "node = people.impersonate"],
@@ -179,7 +181,7 @@ const BEFORE = {
   "backup.list": [["files.read", "target"]],
   "backup.create": [["files.write", "target"]],
   "backup.delete": [["backups.manage", "target"]],
-  "backup.download": [["files.write", "target"]],
+  "backup.download": [["files.read", "target"]],
 } satisfies Readonly<
   Partial<Record<Access.Action, ReadonlyArray<readonly [Permissions.PermissionId, Where]>>>
 >;
@@ -199,19 +201,12 @@ const heldBefore = (
   holder: PermissionRules.Holder,
   action: Widened,
   facts: PermissionRules.Facts,
-) =>
-  Arr.every(
-    [
-      ...BEFORE[action],
-      ...(action === "unit.delete" && facts.customUnit === true
-        ? [["servers.custom", "project"] as const]
-        : []),
-    ],
-    ([permission, where]) =>
-      Arr.every(placesOf(where, facts), (place) =>
-        PermissionRules.holds(holder, permission, place),
-      ),
+) => {
+  const needs: ReadonlyArray<readonly [Permissions.PermissionId, Where]> = BEFORE[action];
+  return Arr.every(needs, ([permission, where]) =>
+    Arr.every(placesOf(where, facts), (place) => PermissionRules.holds(holder, permission, place)),
   );
+};
 
 const allowedBefore = (
   subject: PermissionRules.Subject,
@@ -250,7 +245,6 @@ const anySubject = (places: ReadonlyArray<Place>): FastCheck.Arbitrary<Permissio
 const anyFacts: FastCheck.Arbitrary<PermissionRules.Facts> = FastCheck.record({
   place: FastCheck.constantFrom(inGames, onPaper, onLobby),
   mounters: FastCheck.subarray([onPaper, onLobby]),
-  customUnit: FastCheck.boolean(),
 });
 
 describe("access/PermissionRules", () => {
@@ -380,7 +374,7 @@ describe("access/PermissionRules", () => {
   it("reaches in the catalog the smallest place a rule asks each permission on", () => {
     const RANK = ["unit", "project", "org", "node"] as const;
     const calls: ReadonlyArray<PermissionRules.Facts> = [
-      { place: onPaper, origin: onPaper, customUnit: true },
+      { place: onPaper, origin: onPaper },
       { place: inGames, origin: inGames, mounters: [onPaper] },
       { place: inA, origin: inA },
       { place: NODE, origin: NODE },

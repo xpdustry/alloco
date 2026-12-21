@@ -1009,7 +1009,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
 
   describe("catalog/Variables reveal", () => {
     it.effect(
-      "reveals a secret to a person with settings.write, and records it",
+      "reveals a secret to a person with secrets.manage, and records it",
       catalogTest(function* ({ admin, org }) {
         const projects = yield* Projects;
         const units = yield* Units;
@@ -1060,7 +1060,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
     );
 
     it.effect(
-      "reveals to a token holding config: write, and to no one holding less",
+      "reveals to a token holding secrets.manage, and to no one holding less",
       catalogTest(function* ({ admin, org }) {
         const projects = yield* Projects;
         const units = yield* Units;

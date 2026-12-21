@@ -16,7 +16,7 @@ const nodeRole = {
   id: ROLE,
   organisationId: null,
   name: "Deployer",
-  permissions: ["node.read", "node.orgs", "node.recipes", "node.operate"],
+  permissions: ["node.read", "node.orgs", "node.recipes", "node.settings"],
   builtIn: false,
   revision: 2,
   holders: 1,
@@ -71,7 +71,7 @@ describe("cli/api role --node", () => {
       assert.strictEqual(listed.code, EXIT.ok);
       assert.include(listed.out.join("\n"), "Deployer");
       assert.include(listed.out[0] ?? "", "PERMISSIONS");
-      assert.include(listed.out[1] ?? "", "node.read, node.orgs, node.recipes, node.operate");
+      assert.include(listed.out[1] ?? "", "node.read, node.orgs, node.recipes, node.settings");
 
       const created = yield* alloco(
         [
@@ -104,7 +104,7 @@ describe("cli/api role --node", () => {
           "--remove",
           "node.read",
           "--add",
-          "node.operate",
+          "node.settings",
         ],
         fake,
       );
@@ -121,7 +121,7 @@ describe("cli/api role --node", () => {
           "PATCH",
           `${NODE_ROLES}/${ROLE}`,
           // Taking node.read away takes all that includes it; what is added comes after.
-          { name: "Deployer", permissions: ["node.access", "node.operate"], revision: 2 },
+          { name: "Deployer", permissions: ["node.access", "node.settings"], revision: 2 },
         ],
         ["DELETE", `${NODE_ROLES}/${ROLE}`, undefined],
       ]);

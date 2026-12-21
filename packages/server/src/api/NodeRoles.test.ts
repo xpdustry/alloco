@@ -8,6 +8,7 @@ import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 
+import { ADMIN } from "#access/TestAccess.ts";
 import * as TestStore from "#store/TestStore.ts";
 
 import {
@@ -25,7 +26,7 @@ import {
 
 const AUDITOR: ReadonlyArray<Access.Permission> = ["node.read"];
 /** What `AUDITOR` holds on the node: `node.read`, and the floor that holding anything there brings. */
-const AUDITS: ReadonlyArray<Access.Permission> = ["power.read", "network.read", "node.read"];
+const AUDITS: ReadonlyArray<Access.Permission> = ["status.read", "node.read"];
 
 const asRole = (
   send: Send,
@@ -133,12 +134,12 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       const reach = yield* refused(
         send.post(`/v1/orgs/${org}/roles`, cookie, {
           name: "Reach",
-          permissions: ["files.read", "node.settings", "people.read"],
+          permissions: ["files.read", "node.settings", "people.manage"],
         }),
         422,
       );
       assert.strictEqual(reach.code, "invalid_role");
-      assert.include(reach.detail, "node.read, node.settings, people.read");
+      assert.include(reach.detail, "node.read, node.settings, people.manage");
       yield* answersProblem(
         send.post(`/v1/orgs/${org}/roles`, cookie, { name: "Odd", permissions: ["files.burn"] }),
         400,
@@ -152,6 +153,29 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       assert.notInclude(
         Arr.map(listed.roles, (role) => role.id),
         Access.NODE_ADMIN_ROLE_ID,
+      );
+    }),
+  );
+
+  it.effect(
+    "lists the node's accounts to whoever views its members there, not inside an organisation",
+    withAdmin(function* ({ send, cookie }, { org }) {
+      const viewer = Access.VIEWER_ROLE_ID;
+      yield* inviteBob(send, cookie, Access.orgScope(org), viewer);
+      const bob = yield* signIn(send, "bob");
+      const refusal = yield* send.get("/v1/people", bob);
+      assert.strictEqual(refusal.status, 403);
+      assert.deepInclude(refusal.json, {
+        missing: [{ kind: "permission", permission: "members.read", scope: Access.NODE_SCOPE }],
+      });
+      const eve = yield* createPerson(send, cookie, "eve");
+      yield* grantNode(send, cookie, eve.id, viewer);
+      const people = yield* send
+        .get("/v1/people", yield* signIn(send, "eve"))
+        .pipe(bodyAs(System.PersonList));
+      assert.sameMembers(
+        Arr.map(people.people, (each) => each.username),
+        [ADMIN.username, "bob", "eve"],
       );
     }),
   );

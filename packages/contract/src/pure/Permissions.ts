@@ -8,8 +8,7 @@ export type Reach = "unit" | "project" | "org" | "node";
 export const GROUPS = [
   { id: "console", label: "Console" },
   { id: "power", label: "Power" },
-  { id: "files", label: "Files" },
-  { id: "backups", label: "Backups and volumes" },
+  { id: "files", label: "Files and storage" },
   { id: "settings", label: "Settings" },
   { id: "servers", label: "Servers and projects" },
   { id: "network", label: "Network" },
@@ -36,6 +35,8 @@ interface Spec {
   readonly reach?: Reach;
   /** What it does held on a server, where that is less than `label` says. */
   readonly onServer?: string;
+  /** What it does held on the node, where that is more than `label` says. */
+  readonly onNode?: string;
 }
 
 /**
@@ -52,24 +53,24 @@ const CATALOG = [
     includes: ["console.read"],
   },
   // A command in the container reads every file and secret the server holds and changes them as
-  // it likes, so whoever holds this holds those three anyway: they come with it.
+  // it likes, so whoever holds this holds those four anyway: they come with it.
   {
     id: "console.exec",
     group: "console",
     label: "Run commands in the container",
-    includes: ["console.send", "files.write", "settings.write"],
+    includes: ["console.send", "files.write", "settings.write", "secrets.manage"],
     warns: "Runs anything as the server, and reads its secrets.",
   },
-  { id: "power.read", group: "power", label: "View status and usage", floor: true },
-  { id: "power.control", group: "power", label: "Start, stop and restart" },
-  { id: "power.update", group: "power", label: "Redeploy and update" },
+  { id: "status.read", group: "power", label: "View status, usage and addresses", floor: true },
+  { id: "power.control", group: "power", label: "Start, stop, restart and resolve alerts" },
+  { id: "power.update", group: "power", label: "Redeploy, update and reinstall" },
   // A backup holds the files, so whoever reads or writes them reads or makes it. Undoing or
   // deleting backups is apart: they are what is left when files are lost.
-  { id: "files.read", group: "files", label: "View files and backups" },
+  { id: "files.read", group: "files", label: "View and download files and backups" },
   {
     id: "files.write",
     group: "files",
-    label: "Edit files, create and download backups",
+    label: "Edit files and create backups",
     includes: ["files.read"],
     warns: "Can expose secrets.",
   },
@@ -77,26 +78,39 @@ const CATALOG = [
   // server the grant does not hold is the project's.
   {
     id: "backups.manage",
-    group: "backups",
-    label: "Restore and delete backups, set their schedule",
+    group: "files",
+    label: "Restore, delete and schedule backups",
     includes: ["files.read"],
     warns:
-      "Restoring stops every server using the volume, and takes “Start, stop and restart” on each.",
+      "Restoring stops every server using the volume, and takes “Start, stop, restart and resolve alerts” on each.",
   },
   {
     id: "volumes.manage",
-    group: "backups",
+    group: "files",
     label: "Create, resize and mount volumes",
     onServer: "Resize and mount its volumes",
   },
-  { id: "volumes.delete", group: "backups", label: "Delete volumes", reach: "project" },
+  { id: "volumes.delete", group: "files", label: "Delete volumes", reach: "project" },
   { id: "settings.read", group: "settings", label: "View settings and builds" },
   {
     id: "settings.write",
     group: "settings",
-    label: "Edit settings and secrets",
+    label: "Edit settings",
+    includes: ["settings.read"],
+    warns: "Can expose secrets.",
+  },
+  {
+    id: "secrets.manage",
+    group: "settings",
+    label: "Reveal and edit stored secrets",
     includes: ["settings.read"],
     warns: "Reveals secret values.",
+  },
+  {
+    id: "org.manage",
+    group: "settings",
+    label: "Manage organisation settings, integrations and backup policies",
+    reach: "org",
   },
   {
     id: "servers.create",
@@ -108,25 +122,24 @@ const CATALOG = [
     id: "servers.custom",
     group: "servers",
     label: "Run custom images and Git builds",
-    onServer: "With Delete servers, delete it while it runs a custom image",
+    warns: "Can expose secrets.",
+    reach: "project",
   },
   { id: "servers.delete", group: "servers", label: "Delete servers" },
   { id: "projects.manage", group: "servers", label: "Create and delete projects", reach: "org" },
-  {
-    id: "org.manage",
-    group: "servers",
-    label: "Rename the organisation, set backup policies",
-    reach: "org",
-  },
-  { id: "network.read", group: "network", label: "View addresses", floor: true },
-  { id: "network.manage", group: "network", label: "Manage ports, domains and integrations" },
+  { id: "network.manage", group: "network", label: "Manage ports and domains" },
   {
     id: "network.forward",
     group: "network",
     label: "Connect to private ports",
     warns: "Reaches whatever answers there, databases included.",
   },
-  { id: "members.read", group: "access", label: "View members, roles and invites" },
+  {
+    id: "members.read",
+    group: "access",
+    label: "View members, roles and invites",
+    onNode: "View accounts, members, roles and invites",
+  },
   {
     id: "members.manage",
     group: "access",
@@ -154,7 +167,7 @@ const CATALOG = [
     id: "node.orgs.delete",
     group: "node",
     label: "Delete organisations",
-    includes: ["node.read"],
+    includes: ["node.orgs"],
     reach: "node",
   },
   {
@@ -165,32 +178,24 @@ const CATALOG = [
     reach: "node",
   },
   {
-    id: "node.operate",
-    group: "node",
-    label: "Handle node alerts and repair routing",
-    includes: ["node.read"],
-    reach: "node",
-  },
-  {
     id: "node.settings",
     group: "node",
-    label: "Change settings, update and back up the node",
+    label: "Manage node settings, alerts, updates and backups",
     includes: ["node.read"],
     reach: "node",
   },
-  { id: "people.read", group: "node", label: "View accounts", reach: "node" },
   {
     id: "people.manage",
     group: "node",
     label: "Create and disable accounts",
-    includes: ["people.read"],
+    includes: ["members.read"],
     reach: "node",
   },
   {
     id: "people.impersonate",
     group: "node",
     label: "Reset passwords and view as someone",
-    includes: ["people.read"],
+    includes: ["members.read"],
     warns: "A way in as that person.",
     reach: "node",
   },
@@ -216,6 +221,8 @@ export interface Permission {
   readonly reach: Reach;
   /** What it does held on a server: `label`, unless that says more. */
   readonly onServer: string;
+  /** What it does held on the node: `label`, unless that says less. */
+  readonly onNode: string;
 }
 
 /** Checked as it is assigned: a permission includes only permissions the catalog names. */
@@ -232,6 +239,7 @@ export const PERMISSIONS: ReadonlyArray<Permission> = ENTRIES.map((spec) => ({
   floor: spec.floor === true,
   reach: spec.reach ?? "unit",
   onServer: spec.onServer ?? spec.label,
+  onNode: spec.onNode ?? spec.label,
 }));
 
 export const PERMISSION_IDS: ReadonlyArray<PermissionId> = PERMISSIONS.map((each) => each.id);
@@ -246,9 +254,10 @@ export const permissionOf = (id: PermissionId): Permission => {
   return found;
 };
 
-/** What `id` does held on `scope`: on a server, what it does there, which may be less. */
+/** What `id` does held on `scope`: on a server that may be less, and on the node more. */
 export const labelOn = (id: PermissionId, scope: string): string => {
   const permission = permissionOf(id);
+  if (scope === "node") return permission.onNode;
   return scope.startsWith("unit:") ? permission.onServer : permission.label;
 };
 

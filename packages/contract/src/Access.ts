@@ -180,8 +180,10 @@ export const Action = Schema.Literals([
   "config.read",
   "config.write",
   "secret.reveal",
+  "secret.write",
   "network.read",
   "network.write",
+  "integration.write",
   "gateway.reconcile",
   "access.read",
   "person.list",
@@ -336,7 +338,7 @@ export const Role = Schema.Struct({
   name: Name,
   permissions: Schema.Array(Permission).annotate({
     description:
-      "Every permission the role holds, each with all it includes, in catalog order. The floor permissions (`power.read`, `network.read`) come with any role and are never listed.",
+      "Every permission the role holds, each with all it includes, in catalog order. The floor permission, `status.read`, comes with any role and is never listed.",
   }),
   builtIn: Schema.Boolean,
   revision: Revision,
@@ -643,7 +645,7 @@ export const OrganisationSnapshot = Schema.Struct({
 
 const RolePermissions = Schema.Array(Permission).annotate({
   description:
-    "What the role holds. Each permission brings what it includes; the floor permissions come with any role. A role of an organisation holds no permission of the node.",
+    "What the role holds. Each permission brings what it includes; the floor permission, `status.read`, comes with any role. A role of an organisation holds no permission of the node.",
 });
 
 export const RoleInput = Schema.Struct({ name: Name, permissions: RolePermissions }).annotate({

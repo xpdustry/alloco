@@ -38,7 +38,7 @@ const gatewayStatus = Command.make("status", {}, () =>
 
 const gatewayReconcile = Command.make("reconcile", {}, () =>
   Calls.send((api) => api.gateway.reconcileGateway()).pipe(Effect.flatMap(showGateway)),
-).pipe(Command.withDescription("Re-push gateway routes now (node.operate)"));
+).pipe(Command.withDescription("Re-push gateway routes now (node.settings)"));
 
 const gatewayPanelHostname = Command.make(
   "panel-hostname",

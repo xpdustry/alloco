@@ -654,6 +654,27 @@ const plainOf = (variables: ReadonlyArray<Catalog.VariableInput> | undefined) =>
     secret: variable.kind === "secret",
   }));
 
+/** An empty value for a secret the recipe makes up is one left empty: it is made up. */
+const leftToRecipe = (recipe: Recipe | undefined, key: string, value: string) =>
+  value === "" &&
+  recipe !== undefined &&
+  RecipeFormat.variableOf(recipe, key)?.generate !== undefined;
+
+/** Whether a new server's request sets a secret itself, beyond what its recipe gives it. */
+export const setsSecret = (
+  recipe: Recipe | undefined,
+  asked: Readonly<Record<string, string>>,
+  given: ReadonlyArray<Catalog.VariableInput>,
+) =>
+  Arr.some(
+    Record.toEntries(asked),
+    ([key, value]) =>
+      recipe !== undefined &&
+      RecipeFormat.variableOf(recipe, key)?.secret === true &&
+      !leftToRecipe(recipe, key, value),
+  ) ||
+  Arr.some(given, ({ key, kind, value }) => kind === "secret" && !leftToRecipe(recipe, key, value));
+
 export const unitVariables = Effect.fn("UnitSpecs.unitVariables")(function* (
   secrets: Secrets["Service"],
   project: Catalog.Project,
@@ -661,10 +682,8 @@ export const unitVariables = Effect.fn("UnitSpecs.unitVariables")(function* (
   asked: Readonly<Record<string, string>>,
   given: ReadonlyArray<Catalog.VariableInput>,
 ) {
-  // An empty value for a secret the recipe makes up is one left empty: it is made up.
   const declaredAs = (key: string) => recipe && RecipeFormat.variableOf(recipe, key);
-  const unset = (key: string, value: string) =>
-    value === "" && declaredAs(key)?.generate !== undefined;
+  const unset = (key: string, value: string) => leftToRecipe(recipe, key, value);
   const values = Record.filter(asked, (value, key) => !unset(key, value));
   const variables = plainOf(Arr.filter(given, (variable) => !unset(variable.key, variable.value)));
   if (recipe === undefined && Record.size(values) > 0) {
