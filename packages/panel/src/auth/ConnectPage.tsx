@@ -4,7 +4,10 @@ import { useApprovePairing, useDenyPairing, usePreviewPairing } from "../api/aut
 import type { Schemas } from "../api/client.ts";
 import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
+import { useMe } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
+import { ScopeLabel } from "../navigation/SettingsNav.tsx";
+import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
@@ -144,19 +147,25 @@ function ApproveDialog({
  * a link alone cannot lead someone into approving another's agent.
  */
 export function ConnectPage({ org }: { readonly org: string | null }) {
+  const mobile = useShell() === "phone";
+  const { username } = useMe().person;
   const [request, setRequest] = useState<Request | null>(null);
   const [connected, setConnected] = useState<Schemas["AgentToken"] | null>(null);
   return (
     <Page
       title="Connect an agent"
       eyebrow={
-        <Link
-          to={paths.account}
-          className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
-        >
-          <Icon name="chevronLeft" className="desk:hidden" />
-          Account
-        </Link>
+        mobile ? (
+          <Link
+            to={paths.account}
+            className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
+          >
+            <Icon name="chevronLeft" />
+            Account
+          </Link>
+        ) : (
+          <ScopeLabel scope="you" name={username} />
+        )
       }
     >
       {connected === null ? (

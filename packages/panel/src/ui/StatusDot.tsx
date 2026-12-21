@@ -29,8 +29,13 @@ export function StatusDot({
   className,
 }: VariantProps<typeof dot> & { readonly label?: string; readonly className?: string }) {
   return label === undefined ? (
-    <span aria-hidden className={cn(dot({ tone }), className)} />
+    <span aria-hidden data-health={tone ?? "idle"} className={cn(dot({ tone }), className)} />
   ) : (
-    <span role="img" aria-label={label} className={cn(dot({ tone }), className)} />
+    <span
+      role="img"
+      aria-label={label}
+      data-health={tone ?? "idle"}
+      className={cn(dot({ tone }), className)}
+    />
   );
 }

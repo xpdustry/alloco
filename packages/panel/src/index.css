@@ -113,6 +113,11 @@
   /* Archives moved in or out of a volume (uploads), apart from the backups alloco takes itself. */
   --tone-transfer: #2dd4bf;
 
+  /* Whose settings a page changes: the organisation's, the node's or your own. Muted, on labels only. */
+  --scope-org: color-mix(in oklab, #fdba74 70%, var(--muted-foreground));
+  --scope-node: color-mix(in oklab, #7dd3fc 70%, var(--muted-foreground));
+  --scope-you: color-mix(in oklab, #c084fc 70%, var(--muted-foreground));
+
   /* Orange is for what needs attention: active fault counts, and public domain addresses. */
   --attention: #fb923c;
   --attention-foreground: #140d06;
@@ -228,6 +233,9 @@
   --color-tone-database: var(--tone-database);
   --color-tone-service: var(--tone-service);
   --color-tone-transfer: var(--tone-transfer);
+  --color-scope-org: var(--scope-org);
+  --color-scope-node: var(--scope-node);
+  --color-scope-you: var(--scope-you);
   --color-attention: var(--attention);
   --color-attention-foreground: var(--attention-foreground);
   --color-brand: var(--brand);

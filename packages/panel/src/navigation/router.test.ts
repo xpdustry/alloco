@@ -217,13 +217,11 @@ describe("a step undone while others are queued", () => {
   const PROJECT = `${ORG}/projects/prj_1`;
   const FILES = `${ORG}/servers/unt_1/files`;
 
-  const openFiles = () => {
+  const open = (url: string) => {
     vi.useFakeTimers();
     onTestFinished(() => void vi.useRealTimers());
-    const fake = makeFakeHost(ORG, true);
+    const fake = makeFakeHost(url, true);
     const router = createHistoryRouter(fake.host);
-    router.navigate(PROJECT);
-    router.navigate(FILES);
     const settle = () => {
       for (let turn = 0; turn < 5; turn += 1) {
         fake.flushPops();
@@ -231,6 +229,13 @@ describe("a step undone while others are queued", () => {
       }
     };
     return { fake, router, settle };
+  };
+
+  const openFiles = () => {
+    const opened = open(ORG);
+    opened.router.navigate(PROJECT);
+    opened.router.navigate(FILES);
+    return opened;
   };
 
   it("closes the overlay and keeps the address in step through two quick Backs", () => {
@@ -333,6 +338,22 @@ describe("a step undone while others are queued", () => {
     settle();
     expect(router.getSnapshot()).toBe("/orgs");
     expect(fake.browserPath()).toBe("/orgs");
+  });
+
+  it("leaves a stack for home, and lets a later Back be when the browser drops that", () => {
+    const { fake, router, settle } = open("/account");
+    const within = (place: string) => place.startsWith("/account");
+    router.navigate("/account/connect");
+    router.leave(within, ORG);
+    never(fake);
+    router.navigate("/recipes");
+    fake.host.history.go(-1);
+    settle();
+    expect(router.getSnapshot()).toBe("/account/connect");
+    router.leave(within, ORG);
+    settle();
+    expect(router.getSnapshot()).toBe(ORG);
+    expect(fake.beneath()).toBe(0);
   });
 
   it("asks about the draft beneath once the one over it is discarded", () => {

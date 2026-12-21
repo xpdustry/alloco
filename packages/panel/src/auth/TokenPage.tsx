@@ -10,6 +10,7 @@ import { failureOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
+import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -532,6 +533,8 @@ function TokenCard({
  * nothing is granted until the owner confirms here.
  */
 export function TokenPage({ token: tokenId }: { readonly token: string }) {
+  const mobile = useShell() === "phone";
+  const { username } = useMe().person;
   const tokens = useQuery(tokensQuery);
   const path = useRoutePath();
   const search = useRouteSearch();
@@ -546,13 +549,17 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
       title={token?.name ?? "Agent token"}
       description={token ? <CopyableId id={token.id} what="Token ID" /> : undefined}
       eyebrow={
-        <Link
-          to={paths.account}
-          className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
-        >
-          <Icon name="chevronLeft" className="desk:hidden" />
-          Account
-        </Link>
+        mobile ? (
+          <Link
+            to={paths.account}
+            className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
+          >
+            <Icon name="chevronLeft" />
+            Account
+          </Link>
+        ) : (
+          <ScopeLabel scope="you" name={username} />
+        )
       }
     >
       <Loaded query={tokens}>

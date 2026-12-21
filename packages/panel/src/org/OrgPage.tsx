@@ -14,11 +14,11 @@ import {
 } from "../navigation/MobileSections.tsx";
 import { OrgMark } from "../navigation/OrgMark.tsx";
 import { paths, type OrgTab } from "../navigation/router.ts";
+import { ORG_SETTINGS_LABELS, ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { useShell } from "../navigation/shell.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
-import { PageTabs } from "../ui/Tabs.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 import { MembersTab } from "./MembersTab.tsx";
@@ -86,12 +86,19 @@ function OrgView({
   const { moreOpen, select } = useSectionNavigation(tab, mobile && secondaryMenu, path);
   const primary = tabs.filter(({ id }) => !secondary.some((item) => item.id === id));
   const sub = secondary.find(({ id }) => id === tab);
+  // The desktop sidebar lists the sections, so the page is named after the one it shows.
+  const heading = mobile
+    ? {
+        icon: <OrgMark id={organisation.id} name={organisation.name} size="lg" />,
+        title: organisation.name,
+        description: <Summary org={organisation.id} members={gates.members.allowed} />,
+      }
+    : {
+        eyebrow: <ScopeLabel scope="org" name={organisation.name} />,
+        title: ORG_SETTINGS_LABELS[tab],
+      };
   return (
-    <Page
-      icon={<OrgMark id={organisation.id} name={organisation.name} size="lg" />}
-      title={organisation.name}
-      description={<Summary org={organisation.id} members={gates.members.allowed} />}
-    >
+    <Page {...heading}>
       {mobile ? (
         <div className="@container/header">
           <MobileSections
@@ -110,9 +117,7 @@ function OrgView({
             />
           ) : null}
         </div>
-      ) : (
-        <PageTabs label="Organisation sections" items={tabs} value={tab} onChange={select} />
-      )}
+      ) : null}
       {moreOpen ? null : shown(gates[tab]) ? (
         TABS[tab]({ organisation, me, role })
       ) : (

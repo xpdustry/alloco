@@ -383,6 +383,8 @@ export const createHistoryRouter = (host: RouterHost) => {
   let recheck: ReturnType<typeof setTimeout> | undefined;
   /** Whether a pop this router asked for is on its way, so a double tap goes up once. */
   let popping = false;
+  /** What takes the place of the entry that pop lands on. */
+  let landing: string | null = null;
   /** Counts unguarded navigations: each voids whatever the guard held before it. */
   let voided = 0;
 
@@ -481,18 +483,24 @@ export const createHistoryRouter = (host: RouterHost) => {
     });
   };
 
+  const popBy = (steps: number, land: string | null = null) => {
+    if (popping) return;
+    popping = true;
+    landing = land;
+    // A pop the browser drops must not hold up the next tap, nor claim a later one.
+    setTimeout(() => {
+      popping = false;
+      landing = null;
+    }, 1000);
+    host.history.go(-steps);
+  };
+
   /** Goes back to the nearest place beneath this one that `match` accepts. */
   const popTo = (match: (location: string) => boolean) => {
     ensureInitialized();
     const at = currentTrail.findLastIndex(match);
     if (at < 0) return false;
-    if (popping) return true;
-    popping = true;
-    // A pop the browser drops must not hold up the next tap.
-    setTimeout(() => {
-      popping = false;
-    }, 1000);
-    host.history.go(at - currentTrail.length);
+    popBy(currentTrail.length - at);
     return true;
   };
 
@@ -535,6 +543,8 @@ export const createHistoryRouter = (host: RouterHost) => {
 
   const onPopState = (event: PopEvent) => {
     popping = false;
+    const landed = landing;
+    landing = null;
     const nextIdx = indexOf(host.history.state);
     if (returning !== null) {
       if (nextIdx === null || nextIdx === currentIdx) returnHere();
@@ -560,6 +570,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     // A fragment typed on this page: dropHash numbers its entry.
     if (!moved && nextIdx === null) return;
     arrive(event.hasUAVisualTransition === true);
+    if (landed !== null) goNow(landed, { replace: true, kind: "pop" });
   };
 
   const ensureInitialized = () => {
@@ -610,6 +621,15 @@ export const createHistoryRouter = (host: RouterHost) => {
       guarded(() =>
         whenHere(() => {
           if (!popTo(sameScreen(parent))) goNow(parent, { replace: true, kind: "pop" });
+        }),
+      ),
+    /** Back to the nearest place beneath that isn't `within`, or `home` instead of a history that all is. */
+    leave: (within: (location: string) => boolean, home: string) =>
+      guarded(() =>
+        whenHere(() => {
+          if (popTo((place) => !within(place))) return;
+          if (currentTrail.length > 0) popBy(currentTrail.length, home);
+          else goNow(home, { replace: true, kind: "pop" });
         }),
       ),
     /** A dock destination: back to it if it is beneath, else pushed from Fleet and swapped in from another root. */
@@ -736,6 +756,9 @@ export const navigate = (to: string, options: NavigateOptions = {}) =>
   browser?.navigate(to, options);
 
 export const up = (parent: string) => browser?.up(parent);
+
+export const leave = (within: (location: string) => boolean, home: string) =>
+  browser?.leave(within, home);
 
 export const switchRoot = (to: string) => browser?.switchRoot(to);
 

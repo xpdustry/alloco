@@ -46,21 +46,34 @@ const useSidebar = () => {
   return context;
 };
 
+/**
+ * While `drilled`, Settings holds the sidebar's slot: it opens whole whatever the rail was, and
+ * Ctrl+B slides it off-canvas rather than down to icons. The rail is as it was once it is left.
+ */
 function SidebarProvider({
   defaultOpen = true,
+  drilled = false,
   className,
   style,
   children,
   ...props
 }: React.ComponentProps<"div"> & {
   defaultOpen?: boolean;
+  drilled?: boolean;
 }) {
   const isMobile = useShell() === "phone";
   const [swipeTarget, setSwipeTarget] = React.useState<HTMLSpanElement | null>(null);
   const [openMobile, setOpenMobile] = React.useState(false);
 
-  const [open, toggleDesktop] = useFlag("alloco_sidebar", defaultOpen);
-  const toggleSidebar = () => (isMobile ? setOpenMobile((open) => !open) : toggleDesktop());
+  const [railOpen, toggleRail] = useFlag("alloco_sidebar", defaultOpen);
+  const [away, setAway] = React.useState(false);
+  if (!drilled && away) setAway(false);
+  const open = drilled ? !away : railOpen;
+  const toggleSidebar = () => {
+    if (isMobile) setOpenMobile((open) => !open);
+    else if (drilled) setAway((away) => !away);
+    else toggleRail();
+  };
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for the window-wide ⌘B / Ctrl+B shortcut while the sidebar is mounted.
   React.useEffect(() => {
@@ -266,7 +279,7 @@ function SidebarInset({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="sidebar-inset"
       className={cn(
-        "relative flex w-full flex-1 flex-col bg-background desk:peer-data-[variant=inset]:m-2 desk:peer-data-[variant=inset]:ml-0 desk:peer-data-[variant=inset]:rounded-xl desk:peer-data-[variant=inset]:shadow-sm desk:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2",
+        "relative flex w-full flex-1 flex-col bg-background desk:peer-data-[variant=inset]:m-2 desk:peer-data-[variant=inset]:ml-0 desk:peer-data-[variant=inset]:rounded-xl desk:peer-data-[variant=inset]:shadow-sm desk:peer-data-[variant=inset]:ring-1 desk:peer-data-[variant=inset]:ring-foreground/6 desk:peer-data-[variant=inset]:peer-data-[collapsible=offcanvas]:ml-2",
         className,
       )}
       {...props}
@@ -471,15 +484,11 @@ function SidebarMenuButton({
     };
   }
 
+  // Only the rail needs its names spelled out. An unseen tooltip would still take the next Escape.
   return (
-    <Tooltip>
+    <Tooltip disabled={state !== "collapsed" || isMobile}>
       {comp}
-      <TooltipContent
-        side="right"
-        align="center"
-        hidden={state !== "collapsed" || isMobile}
-        {...tooltip}
-      />
+      <TooltipContent side="right" align="center" {...tooltip} />
     </Tooltip>
   );
 }

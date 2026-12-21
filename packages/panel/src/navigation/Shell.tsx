@@ -69,6 +69,7 @@ import {
   type Route,
 } from "./router.ts";
 import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
+import { inSettings, settingsScopeLabel } from "./SettingsNav.tsx";
 import { useShell } from "./shell.ts";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
@@ -422,7 +423,8 @@ function TopBar({
   const place = usePlaceCrumbs(route);
   const orgs = useQuery(orgsQuery);
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
-  const current = place.at(-1)?.label ?? sectionOf(route.page, route);
+  const label = place.at(-1)?.label ?? sectionOf(route.page, route);
+  const current = inSettings(route) ? `${label} - ${settingsScopeLabel(route)}` : label;
   if (mobile)
     return (
       <MobileTopBar
@@ -449,7 +451,7 @@ function TopBar({
         className={cn("min-w-0 flex-1", route.page === "project" && orgs.isPending && "invisible")}
       >
         <BreadcrumbList className="flex-nowrap">
-          {org === null || name === undefined || !("org" in route) ? null : (
+          {org === null || name === undefined || !("org" in route) || inSettings(route) ? null : (
             <>
               <BreadcrumbItem className="hidden min-w-0 desk:inline-flex">
                 <BreadcrumbLink render={<Link up to={paths.home(org)} />} className="truncate">
@@ -632,7 +634,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const { screen, viewport } = useScreen(me, shown, shownPath, leaving, mobile);
   return (
     <MeContext value={me}>
-      <SidebarProvider className="h-dvh overflow-hidden">
+      <SidebarProvider drilled={inSettings(route)} className="h-dvh overflow-hidden">
         <SkipLink />
         <Stream key="me" scope="me" cursor={me.cursor} />
         {org === null ? null : <OrgStream key={org} org={org} />}

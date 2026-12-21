@@ -58,6 +58,8 @@ let edited: HTMLElement | null = null;
 
 const onInput = (event: SyntheticEvent) => {
   if (event.target instanceof HTMLElement) edited = event.target;
+  // Tells the shell this form's changes are the pill's to ask about.
+  event.currentTarget.setAttribute("data-unsaved", "");
 };
 
 /**
