@@ -1,17 +1,16 @@
 import {
   Activity,
-  Box,
   ChevronLeft,
   ChevronRight,
   Funnel,
   Layers,
   Search,
   SquareTerminal,
-  Users,
 } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import { consoleOf } from "../console/interactive.ts";
+import { placeOf } from "../navigation/Dock.tsx";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Button } from "../ui/Button.tsx";
@@ -314,52 +313,49 @@ function RecentActivity({ project }: { readonly project: Project | undefined }) 
 const destinations = [
   { id: "list", label: "Fleet", icon: Layers },
   { id: "activity", label: "Activity", icon: Activity },
-  { id: "access", label: "Access", icon: Users },
 ] as const;
 type Page = (typeof destinations)[number]["id"];
 
 function Dock({
-  project,
   page,
   select,
   jump,
 }: {
-  readonly project: Project | undefined;
   readonly page: Page;
   readonly select: (page: Page) => void;
   readonly jump: () => void;
 }) {
   return (
     <div data-phone-dock="">
-      <nav data-destinations="" aria-label={project?.name ?? "Workspace"}>
-        {destinations.map(({ id, label, icon }) => {
-          if (!project && id === "access") return null;
-          const Glyph = project && id === "list" ? Box : icon;
-          return (
-            <button
-              key={id}
-              type="button"
-              className="focus-ring-inset"
-              aria-current={page === id ? "page" : undefined}
-              onClick={() => select(id)}
-            >
-              <Glyph />
-              {project && id === "list" ? "Servers" : label}
-            </button>
-          );
-        })}
+      <nav
+        data-destinations=""
+        aria-label="Main"
+        style={placeOf(
+          destinations.findIndex(({ id }) => id === page),
+          destinations.length,
+        )}
+      >
+        {destinations.map(({ id, label, icon: Glyph }) => (
+          <button
+            key={id}
+            type="button"
+            aria-current={page === id ? "page" : undefined}
+            onClick={() => select(id)}
+          >
+            <Glyph />
+            {label}
+          </button>
+        ))}
       </nav>
-      {project ? null : (
-        <button
-          type="button"
-          aria-label="Jump to server"
-          aria-haspopup="dialog"
-          className="focus-ring"
-          onClick={jump}
-        >
-          <Search />
-        </button>
-      )}
+      <button
+        type="button"
+        aria-label="Jump to server"
+        aria-haspopup="dialog"
+        className="focus-ring"
+        onClick={jump}
+      >
+        <Search />
+      </button>
     </div>
   );
 }
@@ -472,15 +468,15 @@ export function MobilePreview({
         />
       </div>
       {page === "activity" ? <RecentActivity project={project} /> : null}
-      {page === "access" ? (
-        <section className="px-4">
-          <h2 className="py-4 font-heading">Project access</h2>
-          <p className="flex justify-between border-t py-4 text-sm">
-            phinner <span className="text-muted-foreground">Owner</span>
-          </p>
-        </section>
-      ) : null}
-      <Dock project={project} page={page} select={select} jump={() => setJump(true)} />
+      <Dock
+        page={page}
+        select={(next) => {
+          // The dock leads to roots, so Fleet leaves the project too.
+          if (next === "list") enter(undefined);
+          select(next);
+        }}
+        jump={() => setJump(true)}
+      />
       {jump ? (
         <Jump
           close={() => setJump(false)}

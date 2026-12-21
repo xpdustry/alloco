@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef } from "react";
 
 import { cn } from "../ui/cn.ts";
+import { useScrollEdges } from "../ui/scrollEdges.ts";
+import { StripEdges } from "../ui/SectionNav.tsx";
 
 /**
  * Three steps at a time on a phone: a native scroller that keeps the current step in the middle,
@@ -18,6 +20,7 @@ export function MobileStepBar({
   readonly reachable: number;
   readonly onPick: (step: number) => void;
 }) {
+  const { beyond, watch, onScroll } = useScrollEdges("x");
   const track = useRef<HTMLOListElement>(null);
   const placed = useRef(false);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- brings the current step to the middle of the scroller before paint, without scrolling the page.
@@ -33,13 +36,17 @@ export function MobileStepBar({
     placed.current = true;
   }, [current]);
   return (
-    <nav aria-label="Steps" className="border-b px-2">
+    <nav aria-label="Steps" className="relative border-b px-3">
       <ol
-        ref={track}
-        className="relative no-scrollbar flex snap-x snap-mandatory overflow-x-auto overscroll-x-contain motion-safe:scroll-smooth"
+        ref={(list) => {
+          track.current = list;
+          return watch(list);
+        }}
+        onScroll={onScroll}
+        className="relative no-scrollbar flex h-(--screen-nav) snap-x snap-mandatory items-center overflow-x-auto overscroll-x-contain motion-safe:scroll-smooth"
       >
         {steps.map((step, index) => (
-          <li key={step.id} className="flex min-w-0 shrink-0 basis-1/3 snap-start">
+          <li key={step.id} className="flex min-w-0 shrink-0 basis-1/3 snap-start px-0.75">
             <button
               type="button"
               disabled={index > reachable || index === current}
@@ -50,9 +57,9 @@ export function MobileStepBar({
                 event.currentTarget.scrollIntoView({ block: "nearest", inline: "nearest" })
               }
               className={cn(
-                "relative min-h-11 w-full min-w-0 px-1 text-sm font-medium focus-ring-inset",
+                "touch-target h-9 w-full min-w-0 rounded-full border px-2 text-sm font-medium focus-ring-inset",
                 index === current
-                  ? "text-foreground after:absolute after:inset-x-1 after:bottom-0 after:h-0.5 after:bg-brand"
+                  ? "border-brand/35 bg-brand/14 text-brand"
                   : "text-muted-foreground enabled:active:bg-accent disabled:opacity-60",
               )}
             >
@@ -61,6 +68,7 @@ export function MobileStepBar({
           </li>
         ))}
       </ol>
+      <StripEdges beyond={beyond} />
     </nav>
   );
 }

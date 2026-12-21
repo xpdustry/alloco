@@ -8,7 +8,7 @@ import { LadderEditor, type Tiers } from "./Ladder.tsx";
 const mounted: Array<() => void> = [];
 afterEach(() => mounted.splice(0).forEach((unmount) => unmount()));
 
-const render = (tiers: Tiers, disabled = false) => {
+const render = (tiers: Tiers) => {
   const onChange = vi.fn<(tiers: Tiers) => void>();
   const host = document.createElement("div");
   document.body.append(host);
@@ -16,7 +16,7 @@ const render = (tiers: Tiers, disabled = false) => {
   act(() =>
     root.render(
       <TooltipProvider>
-        <LadderEditor tiers={tiers} disabled={disabled} onChange={onChange} />
+        <LadderEditor tiers={tiers} onChange={onChange} />
       </TooltipProvider>,
     ),
   );
@@ -102,13 +102,5 @@ describe("LadderEditor retention range", () => {
     const { range, onChange } = render({ daily: 7 });
     nativeInput(range, 7);
     expect(onChange).toHaveBeenCalledExactlyOnceWith({ daily: 14 });
-  });
-
-  it("ignores touch while disabled", () => {
-    const { range, onChange } = render({ daily: 7 }, true);
-    expect(range.disabled).toBe(true);
-    touch(range, "pointerdown", 0, 0);
-    touch(range, "pointerup", 0, 0);
-    expect(onChange).not.toHaveBeenCalled();
   });
 });

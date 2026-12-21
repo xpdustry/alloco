@@ -34,7 +34,7 @@ export const assertCleanLayout = async (page: Page, label: string) => {
       readonly overflow: number;
     }> = [];
     for (const element of document.querySelectorAll<HTMLElement>(
-      'main [data-slot="card"], main h1, main h2, main [role="tab"], main nav button span',
+      'main [data-slot="card"], main h1, main h2, main nav a, main nav button span',
     )) {
       if (element.clientWidth <= 0 || element.clientHeight <= 0) continue;
       const style = getComputedStyle(element);
@@ -93,7 +93,11 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
           );
     const mismatchedCards = visible('[data-slot="card"]').flatMap((card) => {
       const { borderRadius: radius, backgroundColor: bg } = getComputedStyle(card);
-      const bad = mobile ? radius !== "0px" || bg !== insetBg : radius === "0px" || bg === insetBg;
+      // A phone tints the group whose rows cannot be undone, in place of its ring.
+      const tinted = card.dataset["tone"] === "danger";
+      const bad = mobile
+        ? radius !== "0px" || (bg === insetBg) === tinted
+        : radius === "0px" || bg === insetBg;
       return bad ? [{ radius, bg, expectedBg: insetBg }] : [];
     });
     const mismatchedTableHeaders = mobile

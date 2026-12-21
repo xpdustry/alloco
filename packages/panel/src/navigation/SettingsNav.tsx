@@ -50,10 +50,10 @@ import {
   type Route,
 } from "./router.ts";
 
-type Scope = "org" | "node" | "you";
+export type Scope = "org" | "node" | "you";
 type ItemId = `org.${OrgTab | "shared"}` | `node.${NodeTab}` | "you.account";
 
-interface SettingsItem {
+export interface SettingsItem {
   readonly id: ItemId;
   readonly label: string;
   readonly icon: LucideIcon;
@@ -94,7 +94,7 @@ const NODE_ICONS: Readonly<Record<NodeTab, LucideIcon>> = {
 const SHARED_LABEL = "Shared servers";
 const ACCOUNT_LABEL = "Account & tokens";
 
-/** Every setting, grouped by whose it is. The desktop sidebar draws it; so can any other list of them. */
+/** Every setting, grouped by whose it is: the desktop draws it in the sidebar, a phone as the hub. */
 const settingsNav = (me: Schemas["Me"], org: string | null): ReadonlyArray<SettingsScope> => {
   const groups: ReadonlyArray<SettingsScope> = [
     { scope: "org", items: org === null ? [] : orgItems(org) },
@@ -145,24 +145,28 @@ const orgItems = (org: string): ReadonlyArray<SettingsItem> => {
 };
 
 /**
- * What of `settingsNav` the person may open, or null until every permission is known, so no row
- * shows and then goes. A check that failed keeps its row: the page it opens says so and retries.
+ * What of `settingsNav` the person is known to be let into, and whether some of it is still being
+ * asked. A check that failed keeps its row: the page it opens says so and retries.
  */
-const useSettingsNav = (
+export const useOpenSettings = (
   me: Schemas["Me"],
   org: string | null,
-): ReadonlyArray<SettingsScope> | null => {
+): { readonly groups: ReadonlyArray<SettingsScope>; readonly checking: boolean } => {
   const groups = settingsNav(me, org);
   const checks = groups.flatMap((group) =>
     group.items.flatMap((item) => (item.needs === null ? [] : [item.needs])),
   );
   const gates = useCapabilities(checks);
-  if (gates.some((gate) => gate.state === "checking")) return null;
-  const denied = new Set(checks.filter((_, index) => gates[index]?.state === "denied"));
-  return groups.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => item.needs === null || !denied.has(item.needs)),
-  }));
+  const closed = new Set(
+    checks.filter((_, index) => ["checking", "denied"].includes(gates[index]?.state ?? "checking")),
+  );
+  return {
+    groups: groups.map((group) => ({
+      ...group,
+      items: group.items.filter((item) => item.needs === null || !closed.has(item.needs)),
+    })),
+    checking: gates.some((gate) => gate.state === "checking"),
+  };
 };
 
 /** Where the Settings entry leads: the first page open to the person without asking the node. */
@@ -198,22 +202,13 @@ const labelOf = (route: SettingsRoute): string => {
   return route.page === "shared" ? SHARED_LABEL : ACCOUNT_LABEL;
 };
 
-const isSettings = (place: string) => inSettings(parseRoute(pathOf(place)));
+/** `/settings` itself: a phone's hub, and on the desktop a stop on the way to the first page. */
+export const isHub = (location: string) => parseRoute(pathOf(location)).page === "settings";
+
+const isSettings = (place: string) => inSettings(parseRoute(pathOf(place))) || isHub(place);
 
 const TYPED =
   "input:not([type=range],[type=checkbox],[type=radio]),textarea,[contenteditable=true]";
-const FILTER = "[data-quick-filter],[role=search]";
-
-/** What `event` may have changed on the page and Escape could lose, filters aside. */
-const editedBy = ({ type, target }: Event) => {
-  if (!(target instanceof Element) || target.closest("main") === null) return null;
-  const form = target.closest("form");
-  if (target.closest(FILTER) !== null || (form?.querySelector(FILTER) ?? null) !== null)
-    return null;
-  if (type === "input") return form ?? target;
-  // Sliders and selects change without an input event, so pressing one in a form counts.
-  return target.closest(TYPED) === null ? form : null;
-};
 
 /**
  * Escape leaves Settings once nothing nearer wants it: a filter or an open popup keeps it to itself,
@@ -224,16 +219,6 @@ const useEscape = (active: boolean, leave: () => void) => {
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for Escape on the window, after the page, while Settings is open.
   useEffect(() => {
     if (!active) return;
-    // The settings-pages layer removes this: until every form uses useUnsaved, Escape stays on an edited page.
-    const edited = new Set<Element>();
-    const onEdit = (event: Event) => {
-      if (event instanceof KeyboardEvent && ["Escape", "Tab", "Shift"].includes(event.key)) return;
-      const at = editedBy(event);
-      if (at !== null) edited.add(at);
-    };
-    const atRisk = () =>
-      document.querySelector("[data-unsaved-pill]:not([inert])") === null &&
-      [...edited].some((at) => at.isConnected && at.closest("[data-unsaved]") === null);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat)
         return;
@@ -241,15 +226,10 @@ const useEscape = (active: boolean, leave: () => void) => {
       event.preventDefault();
       const focused = document.activeElement;
       if (focused instanceof HTMLElement && focused.matches(TYPED)) focused.blur();
-      else if (!atRisk()) onEscape();
+      else onEscape();
     };
-    const edits = ["input", "pointerdown", "keydown"];
-    for (const type of edits) globalThis.addEventListener(type, onEdit, true);
     globalThis.addEventListener("keydown", onKey);
-    return () => {
-      for (const type of edits) globalThis.removeEventListener(type, onEdit, true);
-      globalThis.removeEventListener("keydown", onKey);
-    };
+    return () => globalThis.removeEventListener("keydown", onKey);
   }, [active]);
 };
 
@@ -282,7 +262,7 @@ export function ScopeLabel({
   name,
 }: {
   readonly scope: Scope;
-  readonly name: string | undefined;
+  readonly name?: string | undefined;
 }) {
   return (
     <>
@@ -294,7 +274,7 @@ export function ScopeLabel({
   );
 }
 
-/** What stands beside some rows: how many there are, once it is known. Read only while Settings is open. */
+/** What stands beside some rows: how many there are, once it is known. */
 const useAsides = (
   groups: ReadonlyArray<SettingsScope> | null,
   org: string,
@@ -312,6 +292,25 @@ const useAsides = (
   if (shares) counts["org.shared"] = activeShares(shares.incoming).length;
   if (people) counts["node.people"] = people.people.length;
   return counts;
+};
+
+/**
+ * What the sidebar and the hub list: the groups, once every permission is known, how many some rows
+ * hold, and whose each group is. Counts and the node's name are read only while `open`.
+ */
+export const useSettingsNav = (me: Schemas["Me"], org: string | null, open: boolean) => {
+  const { groups: known, checking } = useOpenSettings(me, org);
+  // Nothing until all of it is known, so no row shows and then moves.
+  const groups = checking ? null : known;
+  const counts = useAsides(groups, org ?? "", open);
+  const orgs = useQuery(orgsQuery).data?.organisations;
+  const node = useQuery({ ...nodeIdentityQuery, enabled: open }).data?.node.name;
+  const names: Readonly<Record<Scope, string | undefined>> = {
+    org: orgs?.find((each) => each.id === org)?.name,
+    node,
+    you: me.person.username,
+  };
+  return { groups, counts, names };
 };
 
 /** A short screen can open Settings with its page's row below the fold. */
@@ -357,16 +356,8 @@ export function SettingsNav({
   /** Whether the node has a checked release to install. */
   readonly update: boolean;
 }) {
-  const groups = useSettingsNav(me, org);
-  const counts = useAsides(groups, org ?? "", open);
-  const orgs = useQuery(orgsQuery).data?.organisations;
-  const node = useQuery({ ...nodeIdentityQuery, enabled: open }).data?.node.name;
+  const { groups, counts, names } = useSettingsNav(me, org, open);
   const list = useScrollEdges("y");
-  const names: Readonly<Record<Scope, string | undefined>> = {
-    org: orgs?.find((each) => each.id === org)?.name,
-    node,
-    you: me.person.username,
-  };
   // The row stays lit while Settings slides away.
   const [current, setCurrent] = useState(() => (inSettings(route) ? itemOf(me, route) : null));
   const here = inSettings(route) ? itemOf(me, route) : current;

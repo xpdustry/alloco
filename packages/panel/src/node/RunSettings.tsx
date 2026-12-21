@@ -9,12 +9,11 @@ import {
   useUpdateBuildSettings,
   useUpdateStartSettings,
 } from "../api/system.ts";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
-import { ChangedSince } from "../ui/ChangedSince.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { ResourceSlider } from "../ui/ResourceSlider.tsx";
+import { SliderRow } from "../ui/ResourceSlider.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import {
   BUILD_BOUNDS,
   type Bound,
@@ -29,12 +28,15 @@ import {
 } from "./settingsDraft.ts";
 
 interface Save<S> {
-  readonly mutate: (body: Based<S>, options: { readonly onSuccess: () => void }) => void;
+  readonly mutateAsync: (
+    body: Based<S>,
+    options: { readonly onSuccess: () => void },
+  ) => Promise<unknown>;
   readonly error: unknown;
-  readonly isPending: boolean;
+  readonly reset: () => void;
 }
 
-/** One card-high form of sliders, so paired forms side by side keep their save rows level. */
+/** A group of limits that save together. */
 function SliderSettings<S extends Versioned, D extends Readonly<Record<string, string>>>({
   title,
   description,
@@ -52,72 +54,63 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
   readonly gate: Capability;
   readonly save: Save<S>;
   readonly draftOf: (settings: S) => D;
-  readonly settingsOf: (draft: D) => Omit<S, "revision"> | string;
+  readonly settingsOf: (draft: D, base: S) => Omit<S, "revision"> | string;
   readonly bounds: Readonly<Record<keyof D & string, Bound>>;
   readonly hints: Readonly<Partial<Record<keyof D & string, string>>>;
 }) {
   const edit = useEdit(settings, draftOf);
-  const body = settingsOf(edit.value);
+  const body = settingsOf(edit.value, edit.base);
+  const changed =
+    typeof body === "string" || !same({ ...body, revision: edit.base.revision }, edit.base);
   const keys = Object.keys(bounds).filter((key): key is keyof D & string => key in edit.value);
   return (
-    <Card className="h-full">
-      <form
-        className="flex h-full flex-col"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (typeof body !== "string") {
-            save.mutate(
-              { ...body, revision: edit.revision },
-              {
-                onSuccess: edit.restart,
-              },
-            );
-          }
+    <SettingsGroup title={title} description={description}>
+      <SettingsForm
+        name={title}
+        dirty={edit.touched && changed}
+        problem={typeof body === "string" ? body : null}
+        moved={edit.moved}
+        save={save}
+        onSave={() => {
+          if (typeof body === "string") return undefined;
+          return save.mutateAsync(
+            { ...body, revision: edit.revision },
+            { onSuccess: edit.restart },
+          );
         }}
+        onReset={edit.restart}
       >
-        <CardHeader title={title} description={description} className="phone:py-1.5" />
-        <CardBody className="flex flex-col gap-4">
-          <div className="flex flex-col gap-5">
-            {keys.map((key) => {
-              const bound = bounds[key];
-              const value = edit.value[key] ?? "";
-              return (
-                <ResourceSlider
-                  className="phone:sticky-resource"
-                  key={key}
-                  label={bound.label}
-                  unit={bound.unit}
-                  stops={bound.stops}
-                  available={null}
-                  value={value}
-                  info={hints[key]}
-                  error={problemIn(value, bound)}
-                  disabled={!gate.allowed}
-                  onChange={(value) => edit.set({ ...edit.value, [key]: value })}
-                />
-              );
-            })}
-          </div>
-          <ChangedSince moved={edit.moved} onRestart={edit.restart} />
-          <ProblemBanner error={save.error} />
-        </CardBody>
-        {gate.state === "denied" ? null : (
-          <div className="mt-auto flex flex-wrap items-center justify-end gap-3 border-t bg-muted/30 px-4 py-3">
-            <GatedButton
-              gate={gate}
-              type="submit"
-              variant="default"
-              loading={save.isPending}
-              disabled={
-                typeof body === "string" || edit.moved || same(edit.value, draftOf(edit.base))
+        {keys.map((key) => {
+          const { label, unit, stops } = bounds[key];
+          const value = edit.value[key] ?? "";
+          return gate.state === "denied" ? (
+            <FieldRow
+              key={key}
+              label={label}
+              description={hints[key]}
+              value={
+                <span className="tabular-nums">
+                  {value} {unit}
+                </span>
               }
-            >
-              Save
-            </GatedButton>
-          </div>
-        )}
-      </form>
-    </Card>
+            />
+          ) : (
+            <SliderRow
+              key={key}
+              label={label}
+              unit={unit}
+              stops={stops}
+              available={null}
+              value={value}
+              info={hints[key]}
+              error={problemIn(value, bounds[key])}
+              disabled={!gate.allowed}
+              onChange={(next) => edit.set({ ...edit.value, [key]: next })}
+            />
+          );
+        })}
+      </SettingsForm>
+    </SettingsGroup>
   );
 }
 
@@ -126,13 +119,19 @@ const BUILD_HINTS: Partial<Record<keyof BuildDraft, string>> = {
   diskGiB: "Each project's build cache keeps about a quarter of it between builds.",
 };
 
-function BuildForm({ settings }: { readonly settings: Schemas["RevisedBuildSettings"] }) {
+function BuildForm({
+  settings,
+  gate,
+}: {
+  readonly settings: Schemas["RevisedBuildSettings"];
+  readonly gate: Capability;
+}) {
   return (
     <SliderSettings
       title="Builds"
       description="Resource limits per Git build."
       settings={settings}
-      gate={useCapability({ action: "system.builds.update", targets: {} })}
+      gate={gate}
       save={useUpdateBuildSettings()}
       draftOf={buildDraftOf}
       settingsOf={buildSettingsOf}
@@ -163,17 +162,21 @@ function StartForm({ settings }: { readonly settings: Schemas["RevisedStartSetti
   );
 }
 
-/** Node-wide build resources and start pacing, side by side only once each track is wide enough to keep its stop labels apart. */
+/** Node-wide build resources and start pacing. */
 export function RunSettings() {
-  const builds = useQuery(buildSettingsQuery);
+  const building = useCapability({ action: "system.builds.update", targets: {} });
+  // Four sliders would fold into text for whoever turns out not to change them.
+  const builds = useQuery({ ...buildSettingsQuery, enabled: building.state !== "checking" });
   const gate = useCapability({ action: "node.settings.update", targets: {} });
   const starts = useQuery({ ...startSettingsQuery, enabled: gate.allowed });
   return (
-    <div className="grid gap-2 xl:grid-cols-2 desk:gap-6">
-      <Loaded query={builds}>{(settings) => <BuildForm settings={settings} />}</Loaded>
+    <>
+      <Loaded query={builds}>
+        {(settings) => <BuildForm settings={settings} gate={building} />}
+      </Loaded>
       {gate.allowed ? (
         <Loaded query={starts}>{(settings) => <StartForm settings={settings} />}</Loaded>
       ) : null}
-    </div>
+    </>
   );
 }

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schemas } from "../api/client.ts";
 import { createQueryClient } from "../api/queryClient.ts";
 import { answerChecks, delivered, json, press, typed, until } from "../test/dom.ts";
+import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { NodeSettingsCard } from "./NodeSettingsCard.tsx";
 
 const SECRET = "s3cr3t-collector-token";
@@ -129,6 +130,7 @@ const mount = async () => {
     root?.render(
       <QueryClientProvider client={client}>
         <NodeSettingsCard />
+        <UnsavedPill />
       </QueryClientProvider>,
     ),
   );
@@ -149,7 +151,7 @@ describe("NodeSettingsCard", () => {
     const sent = node(state);
     await mount();
     await until(() => expect(shown()).toContain("Applies on restart"));
-    expect(button("Save").disabled).toBe(true);
+    expect(hasButton("Save")).toBe(false);
 
     expect(shown()).toContain("This host has 8 cores.");
     expect(shown()).toContain("This host has 16 GiB.");
@@ -173,7 +175,7 @@ describe("NodeSettingsCard", () => {
     expect(shown()).toContain("Headers stored");
     expect(shown()).not.toContain(SECRET);
 
-    await press(button("Restart alloco"));
+    await confirmRestart();
     await until(() => expect(shown()).toContain("sites drop traffic for a few seconds"));
     await press(button("Restart"));
     await until(() => expect(sent).toContain("restart"));

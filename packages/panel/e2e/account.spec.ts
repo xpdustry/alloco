@@ -5,8 +5,8 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 
-import { expectCompactTarget } from "./compact.ts";
 import { boxOf, card, cardHeading, isCompactViewport } from "./harness.ts";
+import { probeTouch } from "./touch.ts";
 import { assertCleanLayout, checkTaskSurface, test, waitUntilSettled } from "./visualHelpers.ts";
 
 const PHONE = [
@@ -106,7 +106,6 @@ test("adds, edits and removes the Docker Hub account with touch-sized actions @m
   }
   const add = hub.getByRole("button", { name: "Add account" });
   await expect(add).toBeVisible();
-  await expectCompactTarget(add);
   await add.click();
   const adding = page.getByRole("dialog", { name: "Add Docker Hub account" });
   await checkTaskSurface(adding);
@@ -117,8 +116,11 @@ test("adds, edits and removes the Docker Hub account with touch-sized actions @m
   await expect(hub).toContainText("alloco-bot");
 
   const edit = hub.getByRole("button", { name: "Edit", exact: true });
-  await expectCompactTarget(edit);
-  await expectCompactTarget(hub.getByRole("button", { name: "Remove", exact: true }));
+  await expect(edit).toBeVisible();
+  if (await touch(page)) {
+    const { misses } = await probeTouch(page);
+    expect(misses.filter(({ name }) => name === "Edit" || name === "Remove")).toEqual([]);
+  }
   await edit.click();
   const editing = page.getByRole("dialog", { name: "Edit Docker Hub account" });
   await checkTaskSurface(editing);

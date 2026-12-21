@@ -2,12 +2,7 @@ import "./sidebarProjects.css";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Activity,
-  ArrowUpCircle,
-  Building2,
-  Check,
   ChevronsUpDown,
-  Globe,
-  Server,
   Layers,
   KeyRound,
   LogOut,
@@ -15,44 +10,29 @@ import {
   Plus,
   BookOpen,
   Settings,
-  Share2,
-  ShieldCheck,
   TriangleAlert,
-  Users,
-  Wallet,
-  X,
   type LucideIcon,
 } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { useSignOut } from "../api/auth.ts";
 import { useCapability } from "../api/capabilities.ts";
-import { orgsQuery, projectsQuery, unitsQuery } from "../api/catalog.ts";
-import { healthzQuery, type Schemas } from "../api/client.ts";
-import { useLiveness, type Liveness } from "../api/events.ts";
-import { nodeIdentityQuery } from "../api/node.ts";
-import { answered, type RemoteData, remoteOf } from "../api/remote.ts";
-import { orgSharesQuery } from "../api/shares.ts";
-import { offeredRelease, systemUpdateQuery } from "../api/system.ts";
-import { NewOrgDialog } from "../org/NewOrgDialog.tsx";
-import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
+import { projectsQuery, unitsQuery } from "../api/catalog.ts";
+import type { Schemas } from "../api/client.ts";
+import { answered, remoteOf } from "../api/remote.ts";
+import { useOfferedRelease } from "../api/system.ts";
 import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { type Look, lookOf } from "../projects/look.ts";
-import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
-import { activeShares } from "../shares/shares.ts";
 import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { cn } from "../ui/cn.ts";
 import { useScrollEdges } from "../ui/scrollEdges.ts";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
-import { Button } from "../ui/shadcn/button.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
   DropdownMenuItem,
-  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
@@ -67,7 +47,6 @@ import {
   SidebarHeader,
   SidebarMenu,
   SidebarMenuAction,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
@@ -77,83 +56,34 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.ts
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { isRunning, needsAttention } from "../units/UnitState.tsx";
 import { Link } from "./Link.tsx";
-import { holdsOnNode, nodeTabsOf } from "./me.ts";
-import { OrgMark } from "./OrgMark.tsx";
-import { navigate, paths, type OrgTab, type Route } from "./router.ts";
+import { holdsOnNode } from "./me.ts";
+import { PresenceLine, Release } from "./NodeStatus.tsx";
+import { OrgChoices, useShownOrgMark } from "./OrgChoices.tsx";
+import { navigate, paths, type Route } from "./router.ts";
 import { inSettings, settingsEntry, SettingsNav } from "./SettingsNav.tsx";
-import { ThemeMenu } from "./ThemeMenu.tsx";
-
-const useClose = () => {
-  const { setOpenMobile } = useSidebar();
-  return () => setOpenMobile(false);
-};
-
-const PLACEHOLDERS = {
-  loading: { id: "", name: "Loading…" },
-  failed: { id: "", name: "Organisations unavailable" },
-  empty: { id: "", name: "No organisation" },
-  loaded: { id: "", name: "No organisation" },
-} as const satisfies Readonly<Record<RemoteData<unknown>["state"], { id: string; name: string }>>;
-
-function OrgItem({
-  each,
-  current,
-}: {
-  readonly each: Schemas["Organisation"];
-  readonly current: boolean;
-}) {
-  const close = useClose();
-  return (
-    <DropdownMenuItem
-      role="menuitemradio"
-      aria-checked={current}
-      onClick={() => {
-        close();
-        navigate(paths.home(each.id));
-      }}
-    >
-      <OrgMark id={each.id} name={each.name} size="sm" />
-      <span className="truncate">{each.name}</span>
-      {current ? <Check className="ml-auto" /> : null}
-    </DropdownMenuItem>
-  );
-}
+import { useShellDialog } from "./ShellDialogs.tsx";
 
 function NavItem({
   to,
   icon: Glyph,
   label,
   active,
-  replace = false,
-  count = 0,
 }: {
   readonly to: string;
   readonly icon: LucideIcon;
   readonly label: string;
   readonly active: boolean;
-  /** For a section of the screen already shown: it takes that place in history. */
-  readonly replace?: boolean;
-  readonly count?: number;
 }) {
-  const close = useClose();
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        render={
-          <Link
-            to={to}
-            replace={replace}
-            onClick={close}
-            aria-current={active ? "page" : undefined}
-          />
-        }
+        render={<Link to={to} aria-current={active ? "page" : undefined} />}
         isActive={active}
         tooltip={label}
       >
         <Glyph />
         <span>{label}</span>
       </SidebarMenuButton>
-      {count > 0 ? <SidebarMenuBadge>{count}</SidebarMenuBadge> : null}
     </SidebarMenuItem>
   );
 }
@@ -225,16 +155,11 @@ function ProjectItem({
   readonly pinned: boolean;
   readonly onTogglePin: () => void;
 }) {
-  const close = useClose();
   return (
     <SidebarMenuItem data-sidebar-project="">
       <SidebarMenuButton
         render={
-          <Link
-            to={paths.project(org, project.id)}
-            onClick={close}
-            aria-current={active ? "page" : undefined}
-          />
+          <Link to={paths.project(org, project.id)} aria-current={active ? "page" : undefined} />
         }
         isActive={active}
         tooltip={project.name}
@@ -260,7 +185,6 @@ function ProjectItem({
         sidebar
         side="right"
         align="start"
-        onNavigate={close}
         trigger={<SidebarMenuAction aria-label={`Actions for ${project.name}`} />}
       />
     </SidebarMenuItem>
@@ -279,7 +203,6 @@ function Unread({ what, retry }: { readonly what: string; readonly retry: () => 
 }
 
 function OrganisationNav({ org, route }: { readonly org: string; readonly route: Route }) {
-  const { isMobile } = useSidebar();
   const read = remoteOf(useQuery(projectsQuery(org)), (data) => data.projects);
   const pins = useProjectPins();
   const togglePin = useTogglePin();
@@ -289,140 +212,51 @@ function OrganisationNav({ org, route }: { readonly org: string; readonly route:
     combine: (results) => results.map((result) => result.data && healthOf(result.data.units)),
   });
   const create = useCapability({ action: "project.create", targets: { org } });
-  const [adding, setAdding] = useState(false);
+  const openDialog = useShellDialog();
   const current = projectOf(route);
   return (
-    <>
-      <SidebarGroup className={DIVIDED}>
-        <SidebarGroupLabel>
-          Projects
-          {create.allowed ? (
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <SidebarGroupAction aria-label="New project" onClick={() => setAdding(true)} />
-                }
-              >
-                <Plus />
-              </TooltipTrigger>
-              <TooltipContent side="right">New project</TooltipContent>
-            </Tooltip>
-          ) : null}
-        </SidebarGroupLabel>
-        <SidebarGroupContent>
-          <SidebarMenu>
-            {projects.map((project, index) => (
-              <ProjectItem
-                key={project.id}
-                org={org}
-                project={project}
-                health={healths[index]}
-                active={current === project.id}
-                look={lookOf(project)}
-                pinned={pins.includes(project.id)}
-                onTogglePin={() => togglePin({ projectId: project.id })}
-              />
-            ))}
-            {read.state === "empty" ? (
-              <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
-                No projects yet
-              </p>
-            ) : null}
-            {read.state === "failed" ? <Unread what="projects" retry={read.retry} /> : null}
-          </SidebarMenu>
-        </SidebarGroupContent>
-        {adding ? <NewProjectDialog org={org} onClose={() => setAdding(false)} /> : null}
-      </SidebarGroup>
-      {/* The project list determines the position of every organisation link. */}
-      {isMobile && read.state !== "loading" ? <OrgNav org={org} route={route} /> : null}
-    </>
-  );
-}
-
-const ORG_TAB_ICONS: Readonly<Record<OrgTab, LucideIcon>> = {
-  members: Users,
-  roles: ShieldCheck,
-  budget: Wallet,
-  integrations: Globe,
-  settings: Settings,
-};
-
-function SharedItem({ org, route }: { readonly org: string; readonly route: Route }) {
-  const gate = useCapability({ action: "share.list", targets: { org } });
-  const incoming = useQuery({ ...orgSharesQuery(org), enabled: gate.allowed }).data?.incoming;
-  if (!gate.allowed) return null;
-  return (
-    <NavItem
-      to={paths.shared(org)}
-      icon={Share2}
-      label="Shared"
-      active={route.page === "shared"}
-      count={incoming === undefined ? 0 : activeShares(incoming).length}
-    />
-  );
-}
-
-function OrgNav({ org, route }: { readonly org: string; readonly route: Route }) {
-  const tabs = visibleTabs(useOrgTabGates(org));
-  const current = route.page === "org" ? route.tab : null;
-  return (
     <SidebarGroup className={DIVIDED}>
-      <SidebarGroupLabel>Organisation</SidebarGroupLabel>
+      <SidebarGroupLabel>
+        Projects
+        {create.allowed ? (
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <SidebarGroupAction
+                  aria-label="New project"
+                  onClick={() => openDialog({ kind: "new-project", org })}
+                />
+              }
+            >
+              <Plus />
+            </TooltipTrigger>
+            <TooltipContent side="right">New project</TooltipContent>
+          </Tooltip>
+        ) : null}
+      </SidebarGroupLabel>
       <SidebarGroupContent>
         <SidebarMenu>
-          {tabs.map((tab) => (
-            <NavItem
-              key={tab}
-              to={paths.org(org, tab)}
-              icon={ORG_TAB_ICONS[tab]}
-              label={ORG_TAB_LABELS[tab]}
-              active={current === tab}
-              replace={route.page === "org" && route.org === org && route.role === null}
+          {projects.map((project, index) => (
+            <ProjectItem
+              key={project.id}
+              org={org}
+              project={project}
+              health={healths[index]}
+              active={current === project.id}
+              look={lookOf(project)}
+              pinned={pins.includes(project.id)}
+              onTogglePin={() => togglePin({ projectId: project.id })}
             />
           ))}
-          <SharedItem org={org} route={route} />
+          {read.state === "empty" ? (
+            <p className="px-2 py-1.5 text-xs text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">
+              No projects yet
+            </p>
+          ) : null}
+          {read.state === "failed" ? <Unread what="projects" retry={read.retry} /> : null}
         </SidebarMenu>
       </SidebarGroupContent>
     </SidebarGroup>
-  );
-}
-
-interface Presence {
-  readonly tone: "danger" | "ok" | "warn" | "busy";
-  readonly label: string;
-}
-
-const PRESENCES: Readonly<Record<Liveness["state"], Presence>> = {
-  live: { tone: "ok", label: "Live" },
-  reconnecting: { tone: "warn", label: "Reconnecting" },
-  connecting: { tone: "busy", label: "Connecting" },
-  offline: { tone: "danger", label: "Offline" },
-};
-
-function PresenceLine() {
-  const health = useQuery(healthzQuery);
-  const live = useLiveness();
-  const view = health.isError ? PRESENCES.offline : PRESENCES[live.state];
-  return (
-    <span className="flex min-w-0 items-center gap-1.5 text-xs text-sidebar-foreground/70">
-      <StatusDot tone={view.tone} className="size-1.5 shrink-0" />
-      <span className="shrink-0">{view.label}</span>
-    </span>
-  );
-}
-
-function Release() {
-  const nodeName = useQuery(nodeIdentityQuery).data?.node.name;
-  const version = useQuery(healthzQuery).data?.version;
-  return (
-    <p className="mt-1 flex min-w-0 gap-2 border-t px-2 pt-1.5 pb-1 text-2xs text-muted-foreground">
-      {nodeName === undefined || nodeName === "" ? null : (
-        <span className="truncate">{nodeName}</span>
-      )}
-      <span className="shrink-0">
-        {version === undefined || version === "" ? "alloco" : `alloco ${version}`}
-      </span>
-    </p>
   );
 }
 
@@ -442,8 +276,7 @@ function SidebarDropdown({
   readonly summary: ReactNode;
   readonly children: ReactNode;
 }) {
-  const { isMobile, state } = useSidebar();
-  const rail = state === "collapsed" && !isMobile;
+  const rail = useSidebar().state === "collapsed";
   const top = position === "top";
   return (
     <SidebarMenu>
@@ -484,74 +317,21 @@ function SidebarDropdown({
 }
 
 function OrgSwitcher({ org }: { readonly org: string | null }) {
-  const read = remoteOf(useQuery(orgsQuery), (data) => data.organisations);
-  const orgs = answered(read) ? read.data : [];
-  const current = orgs.find((each) => each.id === org) ?? PLACEHOLDERS[read.state];
-  const create = useCapability({ action: "org.create", targets: {} });
-  const [adding, setAdding] = useState(false);
-  const close = useClose();
+  const { name, mark } = useShownOrgMark(org);
   return (
-    <>
-      <SidebarDropdown
-        position="top"
-        label={`Switch organisation, ${current.name}`}
-        mark={
-          current.id ? (
-            <OrgMark id={current.id} name={current.name} />
-          ) : (
-            <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted">
-              <Building2 />
-            </span>
-          )
-        }
-        summary={<span className="truncate text-sm font-medium">{current.name}</span>}
-      >
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Organisations</DropdownMenuLabel>
-          {orgs.map((each) => (
-            <OrgItem key={each.id} each={each} current={each.id === org} />
-          ))}
-          {read.state === "failed" ? (
-            <DropdownMenuItem onClick={read.retry}>Retry loading organisations</DropdownMenuItem>
-          ) : null}
-        </DropdownMenuGroup>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem
-          onClick={() => {
-            close();
-            navigate(paths.orgs);
-          }}
-        >
-          <Building2 />
-          All organisations
-        </DropdownMenuItem>
-        {create.allowed ? (
-          <DropdownMenuItem onClick={() => setAdding(true)}>
-            <Plus />
-            New organisation
-          </DropdownMenuItem>
-        ) : null}
-      </SidebarDropdown>
-      {adding ? (
-        <NewOrgDialog
-          onCreated={(made) => {
-            close();
-            navigate(paths.home(made.id));
-          }}
-          onClose={() => setAdding(false)}
-        />
-      ) : null}
-    </>
+    <SidebarDropdown
+      position="top"
+      label={`Switch organisation, ${name}`}
+      mark={mark}
+      summary={<span className="truncate text-sm font-medium">{name}</span>}
+    >
+      <OrgChoices org={org} />
+    </SidebarDropdown>
   );
 }
 
 function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
   const signOut = useSignOut();
-  const close = useClose();
-  const go = (to: string) => {
-    close();
-    navigate(to);
-  };
   const name = me.person.username;
   return (
     <SidebarDropdown
@@ -570,7 +350,7 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
         </>
       }
     >
-      <DropdownMenuItem onClick={() => go(paths.account)}>
+      <DropdownMenuItem onClick={() => navigate(paths.account)}>
         <KeyRound />
         Account & tokens
       </DropdownMenuItem>
@@ -586,7 +366,9 @@ function AccountMenu({ me }: { readonly me: Schemas["Me"] }) {
         </span>
         {signOut.isPending ? "Signing out…" : "Sign out"}
       </DropdownMenuItem>
-      <Release />
+      <p className="mt-1 flex min-w-0 gap-2 border-t px-2 pt-1.5 pb-1 text-2xs text-muted-foreground">
+        <Release />
+      </p>
     </SidebarDropdown>
   );
 }
@@ -600,28 +382,6 @@ function NavScroll({ children }: { readonly children: ReactNode }) {
     </SidebarContent>
   );
 }
-
-/** The node's own pages, beside the account: the first of them its reader may open. */
-function NodeLink({ me, route }: { readonly me: Schemas["Me"]; readonly route: Route }) {
-  const [first] = nodeTabsOf(me);
-  if (first === undefined) return null;
-  return (
-    <SidebarMenu>
-      <NavItem to={paths.node(first)} icon={Server} label="Node" active={route.page === "node"} />
-    </SidebarMenu>
-  );
-}
-
-/** Reads the last check made by the node. Opening the sidebar never starts an update or a check. */
-const useRelease = (enabled: boolean) => {
-  const status = useQuery({
-    ...systemUpdateQuery,
-    staleTime: 60_000,
-    refetchInterval: 300_000,
-    enabled,
-  });
-  return !enabled || !status.data || status.isError ? null : offeredRelease(status.data);
-};
 
 /** The way into Settings, which takes over the sidebar's slot, and whether an update waits there. */
 function SettingsLink({ to, update }: { readonly to: string; readonly update: boolean }) {
@@ -646,26 +406,7 @@ function SettingsLink({ to, update }: { readonly to: string; readonly update: bo
   );
 }
 
-function UpdateLink({ release }: { readonly release: { readonly version: string } }) {
-  const close = useClose();
-  return (
-    <SidebarMenu>
-      <SidebarMenuItem>
-        <SidebarMenuButton
-          tooltip={`Update to ${release.version}`}
-          render={<Link to={paths.node("system")} onClick={close} />}
-        >
-          <ArrowUpCircle className="text-brand" />
-          <span className="truncate">Update available</span>
-          <span className="ml-auto truncate font-mono text-2xs text-muted-foreground">
-            {release.version}
-          </span>
-        </SidebarMenuButton>
-      </SidebarMenuItem>
-    </SidebarMenu>
-  );
-}
-
+/** The desktop's navigation. A phone has the dock (Dock.tsx) and the Settings hub instead. */
 export function Sidebar({
   me,
   org,
@@ -675,32 +416,15 @@ export function Sidebar({
   readonly org: string | null;
   readonly route: Route;
 }) {
-  const { isMobile, state, setOpenMobile } = useSidebar();
-  const release = useRelease(holdsOnNode(me, "node.settings"));
+  const { state } = useSidebar();
+  const release = useOfferedRelease(holdsOnNode(me, "node.settings"));
   const app = (
     <>
       {/* pl-1 puts the A's centre over the nav icons' (16 px in), open or collapsed. */}
       <SidebarHeader>
-        {isMobile ? (
-          <div className="grid grid-cols-label-value items-center gap-1">
-            <ThemeMenu>
-              <AllocoLogo open className="[&_svg]:size-full!" />
-            </ThemeMenu>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-11 shrink-0"
-              aria-label="Close sidebar"
-              onClick={() => setOpenMobile(false)}
-            >
-              <X />
-            </Button>
-          </div>
-        ) : (
-          <div className="flex h-8 items-center pl-1">
-            <AllocoLogo open={state === "expanded"} />
-          </div>
-        )}
+        <div className="flex h-8 items-center pl-1">
+          <AllocoLogo open={state === "expanded"} />
+        </div>
         <OrgSwitcher org={org} />
       </SidebarHeader>
       <NavScroll>
@@ -736,26 +460,12 @@ export function Sidebar({
         </SidebarGroup>
         {org === null ? null : <OrganisationNav org={org} route={route} />}
       </NavScroll>
-      <SidebarFooter
-        className={cn(
-          !isMobile &&
-            "border-t border-transparent group-data-[state=expanded]:border-sidebar-border",
-        )}
-      >
-        {isMobile ? (
-          <>
-            {release === null ? null : <UpdateLink release={release} />}
-            <NodeLink me={me} route={route} />
-          </>
-        ) : (
-          <SettingsLink to={settingsEntry(me, org)} update={release !== null} />
-        )}
+      <SidebarFooter className="border-t border-transparent group-data-[state=expanded]:border-sidebar-border">
+        <SettingsLink to={settingsEntry(me, org)} update={release !== null} />
         <AccountMenu me={me} />
       </SidebarFooter>
     </>
   );
-  // The phone's drawer still lists every page itself.
-  if (isMobile) return <Frame variant="inset">{app}</Frame>;
   const settings = inSettings(route);
   return (
     <Frame variant="inset" collapsible={settings ? "offcanvas" : "icon"}>

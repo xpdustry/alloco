@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { linkedEntryOf, linkSearchOf, type SelectedEntry } from "./workspace.ts";
+import { folderAbove, linkedEntryOf, linkSearchOf, type SelectedEntry } from "./workspace.ts";
 
 const mounts = [{ target: "/data" }, { target: "/config" }];
 const none = new Map<string, SelectedEntry>();
@@ -43,5 +43,20 @@ describe("the Files tab's address", () => {
     expect(linkedEntryOf(mounts, { path: "/data/notes ", file: null }, none)).toEqual(
       folder("/data/notes "),
     );
+  });
+});
+
+describe("the folder above", () => {
+  const above = (path: string | null, file: string | null) => folderAbove(mounts, { path, file });
+
+  it("holds the file or folder shown, up to the top of its volume", () => {
+    expect(above(null, "/data/mods/a.json")).toBe("/data/mods");
+    expect(above("/data/mods", null)).toBe("/data");
+    expect(above("/config", null)).toBeNull();
+    expect(above(null, null)).toBeNull();
+  });
+
+  it("is the first volume for a managed file kept off them", () => {
+    expect(above(null, "/etc/motd")).toBe("/data");
   });
 });

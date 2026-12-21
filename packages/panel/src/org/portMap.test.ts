@@ -1,6 +1,15 @@
 import { describe, expect, it } from "vitest";
 
-import { laneOf, laneProblem, mapPieces, placeWithin, rangeWeight, spanOf } from "./portMap.ts";
+import {
+  laneOf,
+  laneProblem,
+  mapPieces,
+  placeWithin,
+  putBack,
+  rangeWeight,
+  spanOf,
+  splitLane,
+} from "./portMap.ts";
 import { MAX_PORT } from "./ports.ts";
 
 const piecesFor = (ranges: ReadonlyArray<readonly [number, number]>) =>
@@ -52,6 +61,17 @@ describe("the public ports bar", () => {
 });
 
 describe("a typed port range", () => {
+  it("comes back whole after a split part gave up a used port", () => {
+    const original = [{ fromPort: 4000, toPort: 4099 }];
+    const [first, second] = splitLane({ key: 0, from: "4000", to: "4099" }, 1);
+    if (first === undefined || second === undefined) throw new Error("not split");
+    const restored = putBack([first, { ...second, to: "4080" }], original, [4090]);
+    expect(restored.map(spanOf)).toEqual(original);
+    // A range that reaches past it was added on purpose, and stays to be corrected.
+    const added = { key: 2, from: "4070", to: "4199" };
+    expect(putBack([first, added], original, [4090])).toContainEqual(added);
+  });
+
   const lane = (from: string, to: string) => ({ key: 0, from, to });
 
   it("moves an existing single port without accidentally growing its range", () => {

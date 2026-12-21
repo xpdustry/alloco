@@ -3,6 +3,7 @@ import { useState, type ReactNode } from "react";
 import { BottomSheet, SheetBody, usePhoneSheet } from "./BottomSheet.tsx";
 import { Button } from "./Button.tsx";
 import { Dialog } from "./Dialog.tsx";
+import { useFocusAfter } from "./frozen.ts";
 
 interface FormSurfaceProps {
   readonly title: string;
@@ -10,20 +11,21 @@ interface FormSurfaceProps {
   readonly side?: "center" | "wide";
   readonly pending: boolean;
   readonly onClose: () => void;
-  readonly confirmClose?: (() => void) | undefined;
   readonly action: ReactNode;
   readonly children: ReactNode;
 }
 
-function FormSheet({
-  title,
-  description,
-  pending,
-  onClose,
-  confirmClose,
-  action,
-  children,
-}: FormSurfaceProps) {
+/** What is typed while the form is sent would be lost once it lands. */
+export function Frozen({ pending, children }: Pick<FormSurfaceProps, "pending" | "children">) {
+  useFocusAfter(pending);
+  return (
+    <div className="contents" inert={pending}>
+      {children}
+    </div>
+  );
+}
+
+function FormSheet({ title, description, pending, onClose, action, children }: FormSurfaceProps) {
   const [open, setOpen] = useState(true);
   return (
     <BottomSheet
@@ -31,11 +33,12 @@ function FormSheet({
       open={open}
       onClose={() => setOpen(false)}
       afterClose={onClose}
-      confirmClose={confirmClose}
       dismissible={!pending}
       closeLabel="Cancel"
     >
-      <SheetBody description={description}>{children}</SheetBody>
+      <SheetBody description={description}>
+        <Frozen pending={pending}>{children}</Frozen>
+      </SheetBody>
       <div
         data-slot="form-actions"
         className="shrink-0 border-t px-4 pt-3 phone-sheet-bottom tight:not-focus-within:hidden [&_button]:min-h-11 [&_button]:w-full [&>[data-slot=tooltip-trigger]]:w-full"
@@ -50,25 +53,24 @@ function FormSheet({
 export function FormSurface(props: FormSurfaceProps) {
   const { pending, onClose, action, side = "center", title, description, children } = props;
   if (usePhoneSheet(true).phone) return <FormSheet {...props} />;
-  const dismiss = props.confirmClose ?? onClose;
   return (
     <Dialog
       open
       dismissible={!pending}
-      onClose={dismiss}
+      onClose={onClose}
       title={title}
       description={description}
       side={side}
       footer={
         <>
-          <Button variant="ghost" className="touch-target" disabled={pending} onClick={dismiss}>
+          <Button variant="ghost" className="touch-target" disabled={pending} onClick={onClose}>
             Cancel
           </Button>
           {action}
         </>
       }
     >
-      {children}
+      <Frozen pending={pending}>{children}</Frozen>
     </Dialog>
   );
 }

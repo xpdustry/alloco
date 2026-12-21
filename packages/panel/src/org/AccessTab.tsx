@@ -67,7 +67,7 @@ function AccessList({ target }: { readonly target: Target }) {
             <AddMemberButton scope={scope} onClick={() => setDialog("add")} />
             <GatedButton
               gate={inviteGate}
-              size="toolbar"
+              size="sm"
               variant="outline"
               onClick={() => setDialog("invite")}
             >

@@ -1,23 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderPlus, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
+import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
 import { orgQuery, orgsQuery } from "../api/catalog.ts";
 import { useSampleHistories } from "../api/events.ts";
 import { answered } from "../api/remote.ts";
 import { navigate, paths } from "../navigation/router.ts";
 import { useShell } from "../navigation/shell.ts";
+import { useShellDialog } from "../navigation/ShellDialogs.tsx";
 import { pinnedFirst, useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
-import { NewProjectDialog } from "../projects/ProjectDialogs.tsx";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { Card } from "../ui/Card.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ScreenHeading } from "../ui/Page.tsx";
+import { Page } from "../ui/Page.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import {
@@ -32,7 +32,7 @@ import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { ViewPicker, useViewPreference } from "../ui/ViewPicker.tsx";
 import { unitView } from "../units/UnitState.tsx";
 import { type ShownProject, type StateFilter, narrow } from "./fleetFilter.ts";
-import { MobileFleet } from "./MobileFleet.tsx";
+import { FleetCounts, MobileFleet } from "./MobileFleet.tsx";
 import { ProjectRow, ProjectTile, summarise, type Summary } from "./ProjectTile.tsx";
 import { StateMenu } from "./StateMenu.tsx";
 
@@ -87,20 +87,17 @@ const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArra
 /** With no project yet, New server starts by naming one, so a first server is one click away. */
 function FirstServer({ org, compact }: { readonly org: string; readonly compact: boolean }) {
   const gate = useCapability({ action: "project.create", targets: { org } });
-  const [naming, setNaming] = useState(false);
+  const openDialog = useShellDialog();
   if (!gate.allowed) return null;
   return (
-    <>
-      <Button
-        variant="brand"
-        size={compact ? "toolbar" : "default"}
-        onClick={() => setNaming(true)}
-      >
-        <Plus />
-        New server
-      </Button>
-      {naming ? <NewProjectDialog org={org} forServer onClose={() => setNaming(false)} /> : null}
-    </>
+    <Button
+      variant="brand"
+      size={compact ? "toolbar" : "default"}
+      onClick={() => openDialog({ kind: "new-project", org, forServer: true })}
+    >
+      <Plus />
+      New server
+    </Button>
   );
 }
 
@@ -362,32 +359,37 @@ function ViewControls({
   );
 }
 
-function FleetBanner({
-  orgName,
-  status,
+/** Fleet's frame: the organisation, and how its servers are doing once that is known. */
+function FleetPage({
+  org,
+  name,
+  read,
+  revealed,
   all,
+  children,
 }: {
-  readonly orgName: string | undefined;
-  readonly status: ReturnType<typeof useFleet>["projectsRead"]["state"];
+  readonly org: string;
+  readonly name: string | undefined;
+  readonly read: ReturnType<typeof useFleet>["projectsRead"]["state"];
+  readonly revealed: boolean;
   readonly all: ReadonlyArray<Summary>;
+  readonly children: ReactNode;
 }) {
+  const mobile = useShell() === "phone";
+  const counts = read === "loading" ? "Loading servers…" : <ServerCounts summaries={all} />;
+  const failed = read === "failed";
   return (
-    <Imprime className="rounded-xl ring-1 ring-foreground/10">
-      <header className="flex min-h-18 flex-col justify-center gap-1 px-5 py-3.5 sm:min-h-22 sm:px-6 sm:py-4">
-        <ScreenHeading className="max-w-3/4 truncate text-2xl leading-tight sm:text-3xl">
-          {orgName ?? "Fleet"}
-        </ScreenHeading>
-        {status !== "failed" ? (
-          <div className="flex max-w-4/5 flex-wrap items-center gap-x-4 gap-y-1 text-xs font-medium text-foreground/90 tabular-nums text-shadow-sidebar text-shadow-sm sm:text-sm">
-            {status === "loaded" || status === "empty" ? (
-              <ServerCounts summaries={all} />
-            ) : (
-              "Loading servers…"
-            )}
-          </div>
-        ) : null}
-      </header>
-    </Imprime>
+    <Page
+      title={name ?? (mobile ? undefined : "Fleet")}
+      artwork="workspace"
+      description={failed ? undefined : counts}
+      phone={{
+        meta: failed ? null : <FleetCounts summaries={revealed ? all : undefined} />,
+        actions: <AlertsBell org={org} round />,
+      }}
+    >
+      {children}
+    </Page>
   );
 }
 
@@ -424,7 +426,8 @@ export function Home({ org }: { readonly org: string }) {
   const togglePin = useTogglePin();
   const toggleProject = (project: string) => togglePin({ projectId: project });
   const { projects, projectsRead, rows, createProject, allowed, revealed } = useFleet(org);
-  const [addingProject, setAddingProject] = useState(false);
+  const openDialog = useShellDialog();
+  const addProject = () => openDialog({ kind: "new-project", org });
   const samples = useSampleHistories();
   const all = rows.map((row) => summarise(row.project, row.read, samples));
   const summaries = pinnedFirst(all, pins, (each) => each.project.id);
@@ -458,7 +461,6 @@ export function Home({ org }: { readonly org: string }) {
   const content = mobile ? (
     <MobileFleet
       org={org}
-      orgName={orgName}
       projects={projects}
       projectsRead={projectsRead}
       revealed={revealed}
@@ -474,75 +476,62 @@ export function Home({ org }: { readonly org: string }) {
       pins={pins}
       onTogglePin={toggleProject}
       canCreateProject={createProject.allowed}
-      onCreateProject={() => setAddingProject(true)}
+      onCreateProject={addProject}
       newServer={<NewServer org={org} allowed={allowed} first={first} compact />}
     />
   ) : (
-    <div
-      data-panel-page
-      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col gap-5 px-4 pt-4 pb-8 desk:gap-6 desk:px-6 desk:pt-6 desk:pb-12"
-    >
-      <FleetBanner orgName={orgName} status={projectsRead.state} all={all} />
-      <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">
-        <div ref={toolbar} className="flex flex-wrap items-center gap-2">
-          <ProjectCount total={summaries.length} count={visible.length} filtered={filtered} />
-          <div className="order-last flex w-full flex-wrap items-center gap-2 @min-[54rem]:order-none @min-[54rem]:w-auto @min-[54rem]:flex-1 @min-[54rem]:justify-end">
-            <QuickFilter
-              label="Filter projects and servers"
-              className="flex-1 @min-[54rem]:max-w-64"
-              value={query}
-              onChange={setQuery}
-              onOpenFirst={openMatch}
-            />
-            {summaries.length > 0 ? (
-              <ViewControls
-                state={state}
-                onStateChange={setState}
-                layout={layout}
-                onLayoutChange={setLayout}
-                onClear={clearFilters}
-              />
-            ) : null}
-          </div>
-          {createProject.allowed && projectsRead.state !== "empty" ? (
-            <Button
-              variant="outline"
-              aria-label="New project"
-              onClick={() => setAddingProject(true)}
-            >
-              <FolderPlus />
-              <span className="hidden @min-[22rem]:inline">New project</span>
-            </Button>
-          ) : null}
-          <NewServer org={org} allowed={allowed} first={first} />
-        </div>
-        <Loaded query={projects}>
-          {() => (
-            <Tiles
-              org={org}
-              shown={visible}
-              needle={needle}
-              query={query}
+    <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">
+      <div ref={toolbar} className="flex flex-wrap items-center gap-2">
+        <ProjectCount total={summaries.length} count={visible.length} filtered={filtered} />
+        <div className="order-last flex w-full flex-wrap items-center gap-2 @min-[54rem]:order-none @min-[54rem]:w-auto @min-[54rem]:flex-1 @min-[54rem]:justify-end">
+          <QuickFilter
+            label="Filter projects and servers"
+            className="flex-1 @min-[54rem]:max-w-64"
+            value={query}
+            onChange={setQuery}
+            onOpenFirst={openMatch}
+          />
+          {summaries.length > 0 ? (
+            <ViewControls
               state={state}
+              onStateChange={setState}
               layout={layout}
-              total={summaries.length}
-              pins={pins}
-              onTogglePin={toggleProject}
-              canCreateProject={createProject.allowed}
-              onCreateProject={() => setAddingProject(true)}
-              onClearFilters={clearFilters}
+              onLayoutChange={setLayout}
+              onClear={clearFilters}
             />
-          )}
-        </Loaded>
-      </section>
-    </div>
+          ) : null}
+        </div>
+        {createProject.allowed && projectsRead.state !== "empty" ? (
+          <Button variant="outline" aria-label="New project" onClick={addProject}>
+            <FolderPlus />
+            <span className="hidden @min-[22rem]:inline">New project</span>
+          </Button>
+        ) : null}
+        <NewServer org={org} allowed={allowed} first={first} />
+      </div>
+      <Loaded query={projects}>
+        {() => (
+          <Tiles
+            org={org}
+            shown={visible}
+            needle={needle}
+            query={query}
+            state={state}
+            layout={layout}
+            total={summaries.length}
+            pins={pins}
+            onTogglePin={toggleProject}
+            canCreateProject={createProject.allowed}
+            onCreateProject={addProject}
+            onClearFilters={clearFilters}
+          />
+        )}
+      </Loaded>
+    </section>
   );
   return (
-    <>
+    <FleetPage org={org} name={orgName} read={projectsRead.state} revealed={revealed} all={all}>
       {content}
-      {addingProject ? (
-        <NewProjectDialog org={org} onClose={() => setAddingProject(false)} />
-      ) : null}
-    </>
+    </FleetPage>
   );
 }

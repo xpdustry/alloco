@@ -1,20 +1,19 @@
 import { useState } from "react";
 
-import { useApprovePairing, useDenyPairing, usePreviewPairing } from "../api/auth.ts";
+import { eyesOf, useApprovePairing, useDenyPairing, usePreviewPairing } from "../api/auth.ts";
 import type { Schemas } from "../api/client.ts";
 import { isNotFound } from "../api/problem.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
-import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { CopyField } from "../ui/CopyButton.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
@@ -38,8 +37,19 @@ function CodeProblem({ error }: { readonly error: unknown }) {
   );
 }
 
+/**
+ * What was typed of a code still to be answered, so leaving the page does not lose it. Never stored,
+ * and only given back to who typed it: somebody else can sign in on the same tab.
+ */
+let typed = { by: "", code: "" };
+
+const keepCode = (by: string, code: string) => {
+  typed = { by, code };
+};
+
 function CodeForm({ onFound }: { readonly onFound: (request: Request) => void }) {
-  const [code, setCode] = useState("");
+  const me = eyesOf(useMe());
+  const [code, setCode] = useState(() => (typed.by === me ? typed.code : ""));
   const preview = usePreviewPairing();
   return (
     <Card>
@@ -52,9 +62,9 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
           className="flex flex-col gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            const typed = code.trim();
-            preview.mutate(typed, {
-              onSuccess: (found) => onFound({ code: typed, preview: found }),
+            const asked = code.trim();
+            preview.mutate(asked, {
+              onSuccess: (found) => onFound({ code: asked, preview: found }),
             });
           }}
         >
@@ -70,7 +80,10 @@ function CodeForm({ onFound }: { readonly onFound: (request: Request) => void })
                 maxLength={32}
                 placeholder="XXXX-XXXX"
                 value={code}
-                onChange={(event) => setCode(event.target.value)}
+                onChange={(event) => {
+                  setCode(event.target.value);
+                  keepCode(me, event.target.value);
+                }}
               />
             )}
           </Field>
@@ -122,7 +135,13 @@ function ApproveDialog({
       asked={{
         title,
         notice: <Notice preview={preview} />,
-        onDeny: () => deny.mutate(code, { onSuccess: onClose }),
+        onDeny: () =>
+          deny.mutate(code, {
+            onSuccess: () => {
+              keepCode("", "");
+              onClose();
+            },
+          }),
       }}
       start={start}
       directory={directory}
@@ -147,26 +166,16 @@ function ApproveDialog({
  * a link alone cannot lead someone into approving another's agent.
  */
 export function ConnectPage({ org }: { readonly org: string | null }) {
-  const mobile = useShell() === "phone";
   const { username } = useMe().person;
   const [request, setRequest] = useState<Request | null>(null);
   const [connected, setConnected] = useState<Schemas["AgentToken"] | null>(null);
   return (
     <Page
       title="Connect an agent"
-      eyebrow={
-        mobile ? (
-          <Link
-            to={paths.account}
-            className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
-          >
-            <Icon name="chevronLeft" />
-            Account
-          </Link>
-        ) : (
-          <ScopeLabel scope="you" name={username} />
-        )
-      }
+      eyebrow={<ScopeLabel scope="you" name={username} />}
+      up={metaOf({ page: "connect" }).parent}
+      width="form"
+      phone={{ meta: "Account" }}
     >
       {connected === null ? (
         <CodeForm onFound={setRequest} />
@@ -189,6 +198,7 @@ export function ConnectPage({ org }: { readonly org: string | null }) {
           org={org}
           request={request}
           onApproved={(token) => {
+            keepCode("", "");
             setRequest(null);
             setConnected(token);
           }}

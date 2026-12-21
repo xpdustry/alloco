@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import { orgRecipesQuery, recipesQuery } from "../api/catalog.ts";
@@ -7,17 +6,16 @@ import type { Schemas } from "../api/client.ts";
 import { useSetRecipePolicy } from "../api/orgAdmin.ts";
 import { answered, remoteOf } from "../api/remote.ts";
 import { useEdit } from "../api/seen.ts";
-import { Badge } from "../ui/Badge.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
-import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { Checkbox } from "../ui/Field.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
+import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Pills, type Choice } from "../ui/Pills.tsx";
-import { FormDialog } from "./FormDialog.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
+import { Switch } from "../ui/shadcn/switch.tsx";
 import {
+  allowedCount,
   allowedOf,
   allowedWords,
   ONLY_RECIPES,
@@ -31,6 +29,9 @@ import { shown } from "./tabs.ts";
 
 type Organisation = Schemas["Organisation"];
 
+const ONLY_LABEL = "Only run recipes";
+const ALLOWED_LABEL = "Allowed recipes";
+
 const policyOf = (organisation: Organisation): Policy => organisation.recipePolicy;
 
 /** Choosing waits for the recipe list, so it can start from every recipe. */
@@ -39,7 +40,7 @@ const allowedChoices = (listed: boolean): ReadonlyArray<Choice<Allowed>> => [
   { value: "chosen", label: "Chosen recipes", disabled: !listed },
 ];
 
-function RecipeChoices({
+function ChosenRecipes({
   draft,
   onChange,
 }: {
@@ -47,148 +48,118 @@ function RecipeChoices({
   readonly onChange: (draft: Policy) => void;
 }) {
   const query = useQuery(recipesQuery);
-  const recipes = remoteOf(query, (data) => data.recipes);
-  const every = answered(recipes) ? recipes.data.map((recipe) => recipe.id) : [];
-  const chosen = draft.allowedRecipeIds;
-  const label = useId();
   return (
-    <div role="group" aria-labelledby={label} className="flex flex-col gap-2">
-      <span id={label} className="text-xs text-muted-foreground">
-        Allowed recipes
-      </span>
-      <Pills
-        label="Allowed recipes"
-        value={allowedOf(draft)}
-        choices={allowedChoices(answered(recipes))}
-        onChange={(next) => onChange(withAllowed(draft, next, every))}
-      />
-      {chosen === null ? (
-        <p className="text-xs text-muted-foreground">
-          New servers may run any recipe on this node, including ones added later.
-        </p>
-      ) : (
-        <Remote
-          data={recipes}
-          retrying={query.isFetching}
-          empty={
-            <p className="text-sm text-muted-foreground">There are no recipes on this node yet.</p>
-          }
-        >
-          {(list) => (
-            <ul aria-label="Recipes" className="flex max-h-64 flex-col gap-2 overflow-y-auto py-1">
-              {list.map((recipe) => (
-                <li key={recipe.id} className="min-w-0">
-                  <Checkbox
-                    label={<span className="min-w-0 wrap-anywhere">{recipe.name}</span>}
-                    checked={chosen.includes(recipe.id)}
-                    onCheckedChange={() => onChange(toggled(draft, recipe.id))}
-                  />
-                </li>
-              ))}
-            </ul>
-          )}
-        </Remote>
-      )}
-      {chosen?.length === 0 ? (
+    <WideRow>
+      <Remote
+        data={remoteOf(query, (data) => data.recipes)}
+        retrying={query.isFetching}
+        empty={
+          <p className="text-sm text-muted-foreground">There are no recipes on this node yet.</p>
+        }
+      >
+        {(list) => (
+          <ul aria-label="Recipes" className="grid gap-2 sm:grid-cols-2">
+            {list.map((recipe) => (
+              <li key={recipe.id} className="min-w-0">
+                <Checkbox
+                  label={<span className="min-w-0 wrap-anywhere">{recipe.name}</span>}
+                  checked={draft.allowedRecipeIds?.includes(recipe.id) === true}
+                  onCheckedChange={() => onChange(toggled(draft, recipe.id))}
+                />
+              </li>
+            ))}
+          </ul>
+        )}
+      </Remote>
+      {draft.allowedRecipeIds?.length === 0 ? (
         <Callout inline tone="warning">
           None allowed: nobody can create a server from a recipe in this organisation.
         </Callout>
       ) : null}
-    </div>
+    </WideRow>
   );
 }
 
-function PolicyDialog({
+function PolicyForm({
   organisation,
-  onClose,
+  ready,
 }: {
   readonly organisation: Organisation;
-  readonly onClose: () => void;
+  /** Whether the person's right to change it is known. */
+  readonly ready: boolean;
 }) {
   const save = useSetRecipePolicy(organisation.id);
   const edit = useEdit(organisation, policyOf);
+  const recipes = remoteOf(useQuery(recipesQuery), (data) => data.recipes);
+  const every = answered(recipes) ? recipes.data.map((recipe) => recipe.id) : [];
   const draft = edit.value;
   return (
-    <FormDialog
-      title="Edit recipes"
-      description="What servers in this organisation may run."
-      submitLabel="Save"
-      pending={save.isPending}
-      ready={!edit.moved && !samePolicy(draft, edit.base.recipePolicy)}
-      error={save.error}
-      onSubmit={() =>
-        save.mutate(
+    <SettingsForm
+      name="Recipes"
+      dirty={!samePolicy(draft, edit.base.recipePolicy)}
+      moved={edit.moved}
+      save={save}
+      onSave={() =>
+        save.mutateAsync(
           {
             recipesOnly: draft.recipesOnly,
             allowedRecipeIds: draft.allowedRecipeIds === null ? null : [...draft.allowedRecipeIds],
             revision: edit.revision,
           },
-          { onSuccess: onClose },
+          { onSuccess: edit.restart },
         )
       }
-      onClose={onClose}
+      onReset={edit.restart}
     >
-      <ChangedSince moved={edit.moved} onRestart={edit.restart} />
-      <div className="flex flex-col gap-1">
-        <Checkbox
-          label="Only run recipes"
-          checked={draft.recipesOnly}
-          onCheckedChange={(checked) => edit.set({ ...draft, recipesOnly: checked })}
+      <FieldRow inline label={ONLY_LABEL} description={ONLY_RECIPES}>
+        {(id, describedBy) => (
+          <Switch
+            id={id}
+            aria-describedby={describedBy}
+            disabled={!ready}
+            checked={draft.recipesOnly}
+            onCheckedChange={(checked) => edit.set({ ...draft, recipesOnly: checked })}
+          />
+        )}
+      </FieldRow>
+      <FieldRow
+        label={ALLOWED_LABEL}
+        description={
+          draft.allowedRecipeIds === null
+            ? "New servers may run any recipe on this node, including ones added later."
+            : "New servers may run only the recipes ticked below."
+        }
+      >
+        <Pills
+          label={ALLOWED_LABEL}
+          value={allowedOf(draft)}
+          choices={allowedChoices(ready && answered(recipes))}
+          onChange={(next) => edit.set(withAllowed(draft, next, every))}
         />
-        <p className="pl-6 text-xs text-muted-foreground">{ONLY_RECIPES}</p>
-      </div>
-      <RecipeChoices draft={draft} onChange={edit.set} />
-    </FormDialog>
+      </FieldRow>
+      {draft.allowedRecipeIds === null ? null : <ChosenRecipes draft={draft} onChange={edit.set} />}
+    </SettingsForm>
   );
 }
 
-function PolicyCard({ organisation }: { readonly organisation: Organisation }) {
-  const gate = useCapability({ action: "org.setRecipePolicy", targets: { org: organisation.id } });
+function PolicyFacts({ organisation }: { readonly organisation: Organisation }) {
   const allowed = useQuery(orgRecipesQuery(organisation.id)).data?.recipes;
-  const [editing, setEditing] = useState(false);
   const policy = organisation.recipePolicy;
   const names = new Map((allowed ?? []).map((recipe) => [recipe.id, recipe.name] as const));
+  const naming = allowed === undefined && (policy.allowedRecipeIds?.length ?? 0) > 0;
   return (
-    <Card>
-      <CardHeader
-        title="Recipes"
-
-        actions={
-          <GatedButton gate={gate} size="sm" onClick={() => setEditing(true)}>
-            <Icon name="edit" />
-            Edit recipes
-          </GatedButton>
-        }
+    <>
+      <FieldRow
+        label={ONLY_LABEL}
+        description={ONLY_RECIPES}
+        value={policy.recipesOnly ? "On" : "Off"}
       />
-      <CardBody>
-        <dl className="grid gap-3">
-          <div className="min-w-0">
-            <dt className="text-xs text-muted-foreground">Only run recipes</dt>
-            <dd className="mt-1 flex items-start gap-2 text-sm">
-              <Badge tone={policy.recipesOnly ? "info" : "outline"}>
-                {policy.recipesOnly ? "On" : "Off"}
-              </Badge>
-              {policy.recipesOnly ? (
-                <span className="text-xs text-muted-foreground">{ONLY_RECIPES}</span>
-              ) : null}
-            </dd>
-          </div>
-          <div className="min-w-0">
-            <dt className="text-xs text-muted-foreground">Allowed recipes</dt>
-            <dd className="mt-1 text-sm wrap-anywhere">
-              {policy.allowedRecipeIds !== null &&
-              policy.allowedRecipeIds.length > 0 &&
-              allowed === undefined
-                ? "…"
-                : allowedWords(policy, names)}
-            </dd>
-          </div>
-        </dl>
-      </CardBody>
-      {editing ? (
-        <PolicyDialog organisation={organisation} onClose={() => setEditing(false)} />
-      ) : null}
-    </Card>
+      <FieldRow
+        label={ALLOWED_LABEL}
+        description={naming ? "…" : allowedWords(policy, names)}
+        value={allowedCount(policy)}
+      />
+    </>
   );
 }
 
@@ -197,5 +168,15 @@ export function RecipePolicyCard({ organisation }: { readonly organisation: Orga
     action: "config.read",
     targets: { scope: `org:${organisation.id}` },
   });
-  return shown(seen) ? <PolicyCard organisation={organisation} /> : null;
+  const gate = useCapability({ action: "org.setRecipePolicy", targets: { org: organisation.id } });
+  if (!shown(seen)) return null;
+  return (
+    <SettingsGroup title="Recipes">
+      {gate.state === "denied" ? (
+        <PolicyFacts organisation={organisation} />
+      ) : (
+        <PolicyForm organisation={organisation} ready={gate.allowed} />
+      )}
+    </SettingsGroup>
+  );
 }

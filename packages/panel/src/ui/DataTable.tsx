@@ -77,7 +77,7 @@ function Th({
       aria-sort={direction ?? undefined}
       className={cn(
         // Sticky cells leave collapsed borders behind, so draw the bottom rule on the cell itself.
-        "sticky top-0 z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
+        "sticky top-screen z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
         end && "text-right",
         wide && "max-sm:hidden",
         className,

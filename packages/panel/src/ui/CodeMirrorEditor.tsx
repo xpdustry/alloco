@@ -204,13 +204,17 @@ const recounts = (update: ViewUpdate) =>
     getSearchQuery(update.state) !== getSearchQuery(update.startState));
 
 /**
- * Where the page scrolls the editor (phones), the find bar sticks to the top of the scroll area:
- * reveal matches below it, not under it.
+ * Where the page scrolls the editor (phones), the screen's header and the find bar stick to the top
+ * of the scroll area: reveal the caret and matches below them, not under them.
  */
-const belowStuckBar = EditorView.scrollMargins.of((view) => {
-  const bar =
-    view.dom.parentElement?.parentElement?.querySelector<HTMLElement>(":scope > [role=search]");
-  return bar && getComputedStyle(bar).position === "sticky" ? { top: bar.offsetHeight } : null;
+const belowStuckBars = EditorView.scrollMargins.of((view) => {
+  const host = view.dom.parentElement;
+  if (host === null) return null;
+  const bar = host.parentElement?.querySelector<HTMLElement>(":scope > [role=search]");
+  const stuck = bar && getComputedStyle(bar).position === "sticky" ? bar.offsetHeight : 0;
+  // The host's own margin resolves the header's height, a calc(), to pixels.
+  const top = stuck + (Number.parseFloat(getComputedStyle(host).scrollMarginTop) || 0);
+  return top === 0 ? null : { top };
 });
 
 const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
@@ -247,7 +251,7 @@ const baseOf = (hooks: Hooks, inDialog: boolean): Extension => [
     },
   }),
   codeTheme,
-  belowStuckBar,
+  belowStuckBars,
   EditorView.updateListener.of(hooks.updated),
 ];
 
@@ -518,7 +522,7 @@ export function CodeMirrorEditor(props: Props) {
 
   return (
     <>
-      <div ref={host} className="min-h-24 flex-1 overflow-hidden" />
+      <div ref={host} className="min-h-24 flex-1 scroll-mt-screen overflow-hidden" />
       {open ? (
         <CodeFindBar
           find={find}

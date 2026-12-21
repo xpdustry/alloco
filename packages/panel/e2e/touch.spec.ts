@@ -59,13 +59,13 @@ test("gives an open menu and dialog 44px targets", { tag: "@touch" }, async ({ p
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu")).toHaveCount(0);
 
-  // A phone's sidebar is a drawer; wider screens customize a project in a dialog.
-  const phone = (page.viewportSize()?.width ?? 0) < 768;
-  if (phone) {
-    await page.getByRole("button", { name: "Toggle Sidebar" }).click();
+  await page.goto(node.projectPath);
+  await waitUntilSettled(page);
+  // The desktop customizes a project from its icon too; a phone from its menu.
+  if ((page.viewportSize()?.width ?? 0) < 768) {
+    await page.getByRole("button", { name: "Actions for survival" }).click();
+    await page.getByRole("menuitem", { name: "Customize…" }).click();
   } else {
-    await page.goto(node.projectPath);
-    await waitUntilSettled(page);
     await page
       .getByRole("button", { name: /^Customize /u })
       .first()
@@ -73,13 +73,14 @@ test("gives an open menu and dialog 44px targets", { tag: "@touch" }, async ({ p
   }
   await expect(page.getByRole("dialog")).toBeVisible();
   await waitUntilSettled(page);
-  await expectNoMisses(page, phone ? "sidebar drawer" : "customize dialog", "[role=dialog]");
+  await expectNoMisses(page, "customize dialog", "[role=dialog]");
 });
 
-test("gives Fleet and Activity 44px targets", { tag: "@touch" }, async ({ page, node }) => {
+test("gives the dock's places 44px targets", { tag: "@touch" }, async ({ page, node }) => {
   await checkScreens(page, [
     ["fleet", node.orgPath],
     ["activity", `${node.orgPath}/history`],
+    ["settings", "/settings"],
   ]);
 });
 

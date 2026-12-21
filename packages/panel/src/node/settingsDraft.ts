@@ -104,8 +104,12 @@ export const START_BOUNDS = {
   },
 } as const satisfies Record<keyof StartDraft, Bound>;
 
-/** The settings a build draft saves, or the first problem with it. */
-export const buildSettingsOf = (draft: BuildDraft): BuildSettings | string => {
+/**
+ * The settings a build draft saves over `base`, or the first problem with it. An amount still as
+ * shown is sent as it was: three decimals of a GiB are not the bytes they stand for.
+ */
+export const buildSettingsOf = (draft: BuildDraft, base: BuildSettings): BuildSettings | string => {
+  const shown = buildDraftOf(base);
   const cores = within(draft.cores, BUILD_BOUNDS.cores);
   if (typeof cores === "string") return cores;
   const memory = within(draft.memoryGiB, BUILD_BOUNDS.memoryGiB);
@@ -115,9 +119,10 @@ export const buildSettingsOf = (draft: BuildDraft): BuildSettings | string => {
   const timeout = within(draft.timeoutMinutes, BUILD_BOUNDS.timeoutMinutes);
   if (typeof timeout === "string") return timeout;
   return {
-    cpuMillis: Math.round(cores * 1000),
-    memoryBytes: Math.round(memory * Bytes.GiB),
-    diskBytes: Math.round(disk * Bytes.GiB),
+    cpuMillis: cores === Number(shown.cores) ? base.cpuMillis : Math.round(cores * 1000),
+    memoryBytes:
+      memory === Number(shown.memoryGiB) ? base.memoryBytes : Math.round(memory * Bytes.GiB),
+    diskBytes: disk === Number(shown.diskGiB) ? base.diskBytes : Math.round(disk * Bytes.GiB),
     timeoutMinutes: timeout,
   };
 };

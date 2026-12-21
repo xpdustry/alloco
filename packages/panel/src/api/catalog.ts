@@ -198,7 +198,7 @@ export const useDeleteUnit = (unit: string, leave: () => void) =>
     inline: true,
     deletes: () => unit,
     invalidates: () => [roots.unitLists, roots.operations],
-    leave: (_answer, _, client) => {
+    landed: (_answer, _, client) => {
       dropListed(client, roots.unitLists, "units", unit);
       if (showing(unit)) leave();
     },

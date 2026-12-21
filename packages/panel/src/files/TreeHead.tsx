@@ -100,7 +100,8 @@ export function TreeHead({
       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-end gap-x-1 border-b pr-2 pl-3 text-xs text-muted-foreground pointer-coarse:min-h-11 phone:pr-1 phone:pl-4">
         <span className="font-medium">Explorer</span>
         {filters}
-        <div className="flex items-center gap-1 pointer-coarse:gap-2">
+        {/* As tall as its buttons answer, so the filters can wrap to a row of their own above it. */}
+        <div className="flex items-center gap-1 pointer-coarse:min-h-11 pointer-coarse:gap-2">
           <Tooltip>
             <TooltipTrigger
               render={

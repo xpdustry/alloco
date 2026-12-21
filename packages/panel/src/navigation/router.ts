@@ -13,6 +13,7 @@
  *   /account                              the person's own page
  *   /account/tokens/:token[?add=…]        one of their tokens, or a link asking to extend it
  *   /account/connect                      where an agent's setup code is approved
+ *   /settings                             a phone's list of every setting; the desktop goes on to the first
  *   /orgs                                 every organisation the person sees
  *   /node[/:tab]                          the node's page: health, people, roles, logs, history
  *   /recipes                              the node's recipes
@@ -90,6 +91,7 @@ export type Route =
   | { readonly page: "account" }
   | { readonly page: "token"; readonly token: string }
   | { readonly page: "connect" }
+  | { readonly page: "settings" }
   | { readonly page: "orgs" }
   | { readonly page: "node"; readonly tab: NodeTab }
   | { readonly page: "recipes" }
@@ -183,6 +185,7 @@ const PAGES = new Map<string, (rest: Parts) => Route>([
   ["", alone({ page: "root" })],
   ["o", parseOrg],
   ["account", parseAccount],
+  ["settings", alone({ page: "settings" })],
   ["orgs", alone({ page: "orgs" })],
   ["node", parseNode],
   ["recipes", alone({ page: "recipes" })],
@@ -225,6 +228,7 @@ export const paths = {
   account: "/account",
   token: (token: string) => `/account/tokens/${segment(token)}`,
   connect: "/account/connect",
+  settings: "/settings",
   orgs: "/orgs",
   node: (tab: NodeTab = "health") => (tab === "health" ? "/node" : `/node/${tab}`),
   recipes: "/recipes",
@@ -268,12 +272,13 @@ const sameScreen = (target: string) => {
   };
 };
 
-/** Fleet, Activity and Recipes: the places the phone's dock switches between. */
+/** Fleet, Activity, Recipes and Settings: the places the phone's dock switches between. */
 const isRoot = (route: Route) =>
   route.page === "root" ||
   route.page === "home" ||
   route.page === "history" ||
-  route.page === "recipes";
+  route.page === "recipes" ||
+  route.page === "settings";
 
 const isFleet = (route: Route) => route.page === "root" || route.page === "home";
 
@@ -367,6 +372,8 @@ export const createHistoryRouter = (host: RouterHost) => {
   /** Overlays Back closes before it leaves the page, latest last. */
   const dismissers: Array<Proceed> = [];
   let blocker: Blocker | null = null;
+  /** Places Back carries on past, to what is beneath them. */
+  let passed: ((location: string) => boolean) | null = null;
   let currentLocation = locationOf(host);
   let currentIdx = 0;
   let currentId = newId();
@@ -569,6 +576,11 @@ export const createHistoryRouter = (host: RouterHost) => {
     }
     // A fragment typed on this page: dropHash numbers its entry.
     if (!moved && nextIdx === null) return;
+    const goesBack = nextIdx !== null && nextIdx < currentIdx;
+    if (goesBack && passed?.(readLocation()) === true && trailOf(host.history.state).length > 0) {
+      host.history.go(-1);
+      return;
+    }
     arrive(event.hasUAVisualTransition === true);
     if (landed !== null) goNow(landed, { replace: true, kind: "pop" });
   };
@@ -616,11 +628,15 @@ export const createHistoryRouter = (host: RouterHost) => {
       returning?.splice(0);
       go(to, options);
     },
+    isBeneath: (place: string) => currentTrail.includes(place),
     /** Up to `parent`: back to it if it is beneath this place, else in its place, so Back never returns here. */
     up: (parent: string) =>
       guarded(() =>
         whenHere(() => {
-          if (!popTo(sameScreen(parent))) goNow(parent, { replace: true, kind: "pop" });
+          // Folders share a screen, so among them only the address tells one from another.
+          const within = sameScreen(parent)(currentLocation);
+          const isParent = within ? (place: string) => place === parent : sameScreen(parent);
+          if (!popTo(isParent)) goNow(parent, { replace: true, kind: "pop" });
         }),
       ),
     /** Back to the nearest place beneath that isn't `within`, or `home` instead of a history that all is. */
@@ -680,6 +696,9 @@ export const createHistoryRouter = (host: RouterHost) => {
     },
     setBlocker: (next: Blocker | null) => {
       blocker = next;
+    },
+    setPassed: (next: typeof passed) => {
+      passed = next;
     },
     /** Strips the URL #fragment while preserving path, query, and history index (manual fragment edits push a stateless entry). */
     dropHash: () => {
@@ -750,10 +769,23 @@ export const useLeaveGuard = (active: boolean) => {
   };
 };
 
+/** While `active`, Back carries on past the places `match` accepts instead of stopping there. */
+export const useBackPasses = (active: boolean, match: (location: string) => boolean) => {
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- tells the router, outside React, which places this shell does not stop at.
+  useEffect(() => {
+    if (!active) return;
+    browser?.setPassed(match);
+    return () => browser?.setPassed(null);
+  }, [active, match]);
+};
+
 export const dropHash = () => browser?.dropHash();
 
 export const navigate = (to: string, options: NavigateOptions = {}) =>
   browser?.navigate(to, options);
+
+/** Whether `place`, address and all, is among those Back leads to. */
+export const isBeneath = (place: string) => browser?.isBeneath(place) ?? false;
 
 export const up = (parent: string) => browser?.up(parent);
 

@@ -266,7 +266,7 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
         title="Roles"
         count={countOf(found?.length, roles.data?.roles.length)}
         actions={
-          <GatedButton gate={create} size="toolbar" variant="outline" onClick={() => draft(BLANK)}>
+          <GatedButton gate={create} size="sm" variant="default" onClick={() => draft(BLANK)}>
             <Icon name="plus" />
             New role
           </GatedButton>

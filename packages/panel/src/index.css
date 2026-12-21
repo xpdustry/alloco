@@ -480,7 +480,7 @@
     display: block;
   }
   & > thead {
-    @apply sticky top-0 z-10 block;
+    @apply sticky top-screen z-10 block;
   }
   & > thead > tr {
     /* Same height as an uncompacted header, rule included, so it lines up with a pane beside it. */
@@ -653,13 +653,24 @@
   position: fixed;
   z-index: 50;
   right: 1rem;
-  bottom: calc(1rem + var(--kb, 0px));
+  /* Clear of whatever stands at the foot of the screen (dock.css). */
+  bottom: calc(
+    max(1rem, var(--frame) + var(--floor) + 0.75rem) + var(--kb, 0px) + var(--safe-bottom)
+  );
   width: min(22rem, calc(100vw - 2rem));
-  /* Keep the phone's navigation and command bar tappable. */
   @variant phone {
-    bottom: calc(5rem + var(--kb, 0px) + var(--safe-bottom));
+    right: calc(50% - min(11rem, 50vw - 1rem));
+    /* The foot is where one types while the keyboard is up, so stand over the header instead. */
+    [data-keyboard] & {
+      bottom: calc(100% - var(--vv-top, 0px) - 4.5rem);
+      transition: none;
+    }
+    /* A tight frame holds little more than the field. The toast waits for the keyboard to go. */
+    [data-keyboard="tight"] & {
+      opacity: 0;
+      pointer-events: none;
+    }
   }
-  /* The unsaved changes pill lifts it out of the way (dock.css). */
   @media (prefers-reduced-motion: no-preference) {
     transition: bottom 200ms ease-out;
   }
@@ -819,20 +830,6 @@
   }
 }
 
-/* Rows a panel reveals settle one after another (`--follow`), leading the eye down the list. */
-@utility follow-in {
-  animation: follow-in 0.28s cubic-bezier(0.22, 1, 0.36, 1) calc(var(--follow, 0) * 22ms) backwards;
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
-}
-@keyframes follow-in {
-  from {
-    opacity: 0;
-    translate: 0 -0.625rem;
-  }
-}
-
 /*
  * The wordmark (ui/AllocoLogo.tsx): `lloco` springs out of the A's right slope as the sidebar opens
  * (~420 ms, the rail's 250 ms plus the spring's settle) and tucks back behind it as it closes
@@ -985,15 +982,21 @@
   --surface: var(--background);
   @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
 }
-@utility node-settings {
-  & [data-slot="card-header"] {
-    @apply sticky top-0 z-20 rounded-none bg-background;
+/* A phone runs a settings screen's cards together, so each title stands a step above its rows. */
+@utility settings-titles {
+  @variant phone {
+    & [data-slot="card"] h2 {
+      @apply text-base font-semibold;
+    }
   }
 }
-/* Keep the field and its value together just under the Builds or Starts heading. */
-@utility sticky-resource {
-  & > :first-child {
-    @apply sticky top-(--header-bar) z-10 -my-2 bg-background py-2;
+@utility node-settings {
+  & [data-slot="card-header"] {
+    @apply sticky top-screen z-10 rounded-none bg-background;
+  }
+  /* One heading sticks there: a table's scrolls away under its card's. */
+  & th {
+    @apply relative top-auto z-0;
   }
 }
 /* Opaque as what it sits on: a sticky column that rows scroll under, on a card or on the page. */
@@ -1098,7 +1101,7 @@
  */
 @layer utilities {
   @media (pointer: coarse) {
-    :is(.header-bar, [data-chrome-bar])
+    :is(.header-bar, [data-chrome-bar], [data-slot="card-action"])
       :is(
         [data-slot="button"]:not([data-compact-control]),
         [data-slot="select-trigger"]:not([data-compact-control]),
@@ -1114,6 +1117,51 @@
   --page-gap: --spacing(--value(integer));
   --page-tab-margin: calc(1rem - var(--page-gap));
   gap: var(--page-gap);
+}
+/* What sticks inside a screen stops below its header (ui/screenHeader.css). */
+@utility top-screen {
+  top: var(--screen-top, 0px);
+}
+@utility scroll-mt-screen {
+  scroll-margin-top: var(--screen-top, 0px);
+}
+/* A pane that scrolls on its own: the screen's header never reaches into it. */
+@utility own-scroller {
+  --screen-top: 0px;
+}
+/* The node's log toolbar, which takes two rows on a phone. Its day headings stop right below it. */
+@utility log-bar {
+  @variant phone {
+    height: 6.25rem;
+    align-content: center;
+  }
+  @variant tight {
+    height: var(--header-bar);
+    & > :not(form) {
+      display: none;
+    }
+  }
+}
+@utility top-log-bar {
+  top: calc(var(--screen-top, 0px) + var(--header-bar));
+  @variant phone {
+    top: calc(var(--screen-top, 0px) + 6.25rem);
+  }
+  @variant tight {
+    top: calc(var(--screen-top, 0px) + var(--header-bar));
+  }
+}
+/* A section's link: a chip in the phone's header bar, a tab on the desktop. */
+@utility section-link {
+  @variant phone {
+    height: 2.25rem;
+  }
+  @variant desk {
+    height: 2rem;
+    @media (pointer: coarse) {
+      height: 2.75rem;
+    }
+  }
 }
 /* The section tabs sit 16px from what is above and below them, whatever the page's gap. */
 @utility page-tabs {
@@ -1148,6 +1196,12 @@
 @utility wizard-fields {
   container: form / inline-size;
   @apply relative min-w-0 p-4 desk:p-3 desk:@md/wizard:p-5 phone:[&_:focus]:scroll-mb-28 phone:[&_textarea]:text-base;
+  /* Without a footer below, the last row clears the home indicator itself. */
+  @variant phone {
+    &:last-child {
+      padding-bottom: calc(1rem + var(--safe-bottom));
+    }
+  }
 }
 
 /* The sheet ends at the visual viewport, including when a phone keyboard pans it. */
@@ -1201,35 +1255,5 @@
   &[data-starting-style],
   &[data-ending-style] {
     transform: translateY(100%);
-  }
-}
-@utility phone-sidebar-backdrop {
-  opacity: calc(1 - var(--drawer-swipe-progress, 0));
-  &[data-starting-style],
-  &[data-ending-style] {
-    opacity: 0;
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    &:not([data-swiping]) {
-      transition: opacity 180ms ease-out;
-    }
-  }
-}
-@utility phone-sidebar {
-  transform: translateX(var(--drawer-swipe-movement-x, 0px));
-  &[data-starting-style],
-  &[data-ending-style] {
-    transform: translateX(-100%);
-    &[data-side="right"] {
-      transform: translateX(100%);
-    }
-  }
-  @media (prefers-reduced-motion: no-preference) {
-    &:not([data-swiping]) {
-      transition: transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
-      &[data-ending-style] {
-        transition-duration: calc(240ms * var(--drawer-swipe-strength, 1));
-      }
-    }
   }
 }

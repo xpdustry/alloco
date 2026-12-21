@@ -119,11 +119,12 @@ export function Imprime({
   children,
   className,
 }: {
-  readonly project?: { readonly id: string; readonly look: Look } | undefined;
+  /** Leave it out for the workspace's own print. `null` leaves the ground bare. */
+  readonly project?: { readonly id: string; readonly look: Look } | null | undefined;
   readonly children: ReactNode;
   readonly className?: string;
 }) {
-  const pattern = project === undefined ? 2 : layoutFor(project.id);
+  const pattern = project ? layoutFor(project.id) : 2;
   const accent = project && colourOf(project.look)?.fg;
   return (
     <div data-slot="imprime" className={className}>
@@ -135,7 +136,7 @@ export function Imprime({
         viewBox="0 0 448 98"
         preserveAspectRatio="xMaxYMid slice"
       >
-        {PRINTS[pattern]?.map((cut) => (
+        {(project === null ? [] : PRINTS[pattern])?.map((cut) => (
           <Slice key={cut.join("-")} cut={cut} />
         ))}
       </svg>

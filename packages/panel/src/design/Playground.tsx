@@ -8,7 +8,7 @@ import { Icon } from "../ui/Icons.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { Tabs } from "../ui/Tabs.tsx";
+import { SectionNav } from "../ui/SectionNav.tsx";
 import { applyPalette, palettes, usePalette } from "../ui/theme.ts";
 import { Toaster } from "../ui/Toaster.tsx";
 import { Controls, Feedback, Foundations } from "./Examples.tsx";
@@ -164,7 +164,12 @@ export function Playground() {
               <p className="text-sm text-muted-foreground">Simulated server data</p>
             </div>
           </Imprime>
-          <Tabs items={pages} value={page} onChange={setPage} label="Playground sections" />
+          <SectionNav
+            items={pages.map((each) => ({ ...each, to: "/design.html" }))}
+            value={page}
+            onSelect={setPage}
+            label="Playground sections"
+          />
           {page === "preview" ? (
             <Preview project={project ?? mindustry} onChange={setProject} />
           ) : null}

@@ -1,8 +1,10 @@
 import { Bell, CircleCheck } from "lucide-react";
-import { useState } from "react";
+import { type ComponentProps, useState } from "react";
 
+import { BottomSheet, SheetBody, usePhoneSheet } from "../ui/BottomSheet.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { ROUND } from "../ui/ScreenHeader.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -74,43 +76,58 @@ function Count({ count, className }: { readonly count: number; readonly classNam
 }
 
 /**
- * The top bar's alerts button: an orange count of unacknowledged faults, pulsing while a halted
- * server waits for someone, and their list.
+ * The alerts button of the desktop's bar and of a phone's Fleet header (`round`): an orange count of
+ * unacknowledged faults, pulsing while a halted server waits for someone, and their list.
  */
-export function AlertsBell({ org }: { readonly org: string }) {
+export function AlertsBell({
+  org,
+  round = false,
+}: {
+  readonly org: string;
+  readonly round?: boolean;
+}) {
   const read = useFaults(org);
   const [open, setOpen] = useState(false);
   const count = unseen(read.faults);
   const pulsing = urgent(read.faults);
   const label = count === 0 ? "Alerts" : `${count} active alert${count === 1 ? "" : "s"}`;
+  const { phone } = usePhoneSheet(open);
+  const list = <Body org={org} read={read} onNavigate={() => setOpen(false)} />;
+  const bell = (props: ComponentProps<typeof Button>) => (
+    <Button
+      variant="ghost"
+      size="icon-sm"
+      aria-label={label}
+      data-urgent={pulsing || undefined}
+      {...props}
+      className={cn("relative aria-expanded:bg-accent", round && ROUND)}
+    >
+      <Bell />
+      {count > 0 ? (
+        <span aria-hidden className="absolute -top-1 -right-1.5 grid">
+          {pulsing ? (
+            <span className="col-start-1 row-start-1 animate-ping rounded-full bg-attention/70 motion-reduce:hidden" />
+          ) : null}
+          <Count count={count} className="col-start-1 row-start-1 ring-2 ring-background" />
+        </span>
+      ) : null}
+    </Button>
+  );
+  if (phone)
+    return (
+      <>
+        {bell({ onClick: () => setOpen(true), "aria-haspopup": "dialog", "aria-expanded": open })}
+        <BottomSheet title="Alerts" open={open} onClose={() => setOpen(false)}>
+          <SheetBody footerless>
+            <div className="-mx-4 border-t">{list}</div>
+          </SheetBody>
+        </BottomSheet>
+      </>
+    );
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <Tooltip>
-        <TooltipTrigger
-          render={
-            <PopoverTrigger
-              render={
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={label}
-                  data-urgent={pulsing || undefined}
-                  className="relative aria-expanded:bg-accent"
-                />
-              }
-            />
-          }
-        >
-          <Bell />
-          {count > 0 ? (
-            <span aria-hidden className="absolute top-0 right-0 grid desk:-top-1 desk:-right-1.5">
-              {pulsing ? (
-                <span className="col-start-1 row-start-1 animate-ping rounded-full bg-attention/70 motion-reduce:hidden" />
-              ) : null}
-              <Count count={count} className="col-start-1 row-start-1 ring-2 ring-background" />
-            </span>
-          ) : null}
-        </TooltipTrigger>
+        <TooltipTrigger render={<PopoverTrigger render={bell({})} />} />
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
       <PopoverContent align="end" className="w-100 max-w-(--available-width)">
@@ -118,9 +135,7 @@ export function AlertsBell({ org }: { readonly org: string }) {
           <PopoverTitle className="text-sm font-semibold">Alerts</PopoverTitle>
           {count > 0 ? <Count count={count} /> : null}
         </div>
-        <div className="min-h-0 overflow-y-auto">
-          <Body org={org} read={read} onNavigate={() => setOpen(false)} />
-        </div>
+        <div className="min-h-0 overflow-y-auto">{list}</div>
       </PopoverContent>
     </Popover>
   );

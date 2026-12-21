@@ -21,6 +21,7 @@ import {
   useLeaveGuard,
   useSearchParam,
 } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
@@ -35,11 +36,11 @@ import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { Page, ScreenHeading } from "../ui/Page.tsx";
+import { Page } from "../ui/Page.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { PageTabs } from "../ui/Tabs.tsx";
+import { FactLine, PendingFor, PendingHeader, ROUND } from "../ui/ScreenHeader.tsx";
+import { SectionNav } from "../ui/SectionNav.tsx";
 import { Time } from "../ui/Time.tsx";
-import { BackToRecipes } from "./BackToRecipes.tsx";
 import { DeleteRecipeDialog } from "./DeleteRecipe.tsx";
 import { DeployButton, DeployNotice, useDeploy } from "./Deploy.tsx";
 import { countsOf, diffLines, finalNewlineChange } from "./diff.ts";
@@ -709,9 +710,12 @@ function Actions({
   gate,
   ask,
   dirty,
+  round,
 }: {
   readonly recipe: Recipe;
   readonly gate: Capability;
+  /** In a phone's header. */
+  readonly round: boolean;
   readonly ask: (asking: Asking) => void;
   readonly dirty: boolean;
 }) {
@@ -720,6 +724,7 @@ function Actions({
     <Menu
       align="end"
       label={`Actions for ${recipe.name}`}
+      className={round ? ROUND : undefined}
       entries={[
         {
           key: "details",
@@ -750,35 +755,13 @@ function Actions({
   );
 }
 
-function RecipeTabs({
-  tab,
-  dirty,
-  onChange,
-}: {
-  readonly tab: Tab;
-  readonly dirty: boolean;
-  readonly onChange: (tab: Tab) => void;
-}) {
+function RecipeLabel({ dirty }: { readonly dirty: boolean }) {
+  if (!dirty) return "Recipe";
   return (
-    <PageTabs<Tab>
-      label="Recipe"
-      items={[
-        {
-          id: "recipe",
-          label: dirty ? (
-            <span className="flex items-center gap-1.5">
-              Recipe <span className="size-1.5 rounded-full bg-warning-foreground" />
-              <span className="sr-only">Unsaved changes</span>
-            </span>
-          ) : (
-            "Recipe"
-          ),
-        },
-        { id: "revisions", label: "Revisions" },
-      ]}
-      value={tab}
-      onChange={onChange}
-    />
+    <>
+      Recipe <span className="size-1.5 rounded-full bg-warning-foreground" />
+      <span className="sr-only">Unsaved changes</span>
+    </>
   );
 }
 
@@ -825,7 +808,7 @@ function RecipeDetail({
         blocked={deploymentBlocker(edit, tab === "revisions" ? shown : undefined, recipe)}
       />
       {holdsOnNode(me, "node.recipes") ? (
-        <Actions recipe={recipe} gate={gate} ask={setAsking} dirty={edit !== null} />
+        <Actions recipe={recipe} gate={gate} ask={setAsking} dirty={edit !== null} round={mobile} />
       ) : null}
     </>
   );
@@ -863,36 +846,44 @@ function RecipeDetail({
         </>
       }
       actions={actions}
-      compactHeader={
-        mobile && (
-          <header className="flex min-h-13 items-center gap-1.5 px-1.5 pt-1">
-            <BackToRecipes />
-            <div className="min-w-0 flex-1">
-              <div className="flex gap-2 text-2xs text-muted-foreground">
-                <span className="shrink-0">Revision {recipe.latestRevision.number}</span>
-                <Time className="truncate" at={recipe.latestRevision.createdAt} />
-              </div>
-              <ScreenHeading className="text-base leading-5 font-semibold wrap-anywhere">
-                {recipe.name}
-              </ScreenHeading>
-            </div>
-            <div className="flex max-w-1/2 shrink-0 items-center">{actions}</div>
-          </header>
-        )
-      }
-    >
-      <NodeStream me={me} cursor={cursor} />
-      <div className="phone:px-2.5 phone:rule-below desk:contents phone:[&_[data-slot=tabs-list]]:w-full phone:[&_[role=tab]]:flex-1 phone:[&_[role=tab]]:after:bg-brand">
-        <RecipeTabs
-          tab={tab}
-          dirty={edit !== null}
-          onChange={(next) => {
+      phone={{
+        actions,
+        meta: (
+          <FactLine>
+            <span>Revision {recipe.latestRevision.number}</span>
+            <span>
+              <Time at={recipe.latestRevision.createdAt} />
+            </span>
+          </FactLine>
+        ),
+      }}
+      up={metaOf({ page: "recipe", recipe: recipe.id }).parent}
+      nav={
+        <SectionNav<Tab>
+          label="Recipe sections"
+          items={[
+            {
+              id: "recipe",
+              label: <RecipeLabel dirty={edit !== null} />,
+              to: paths.recipe(recipe.id),
+            },
+            {
+              id: "revisions",
+              label: "Revisions",
+              to: `${paths.recipe(recipe.id)}?tab=revisions`,
+            },
+          ]}
+          value={tab}
+          // The draft stays mounted, so changing section asks nothing.
+          onSelect={(next) => {
             setReturnTo(null);
             replaceView("tab", next === "recipe" ? null : next);
           }}
         />
-      </div>
-      <DeployNotice deploy={deploy} />
+      }
+    >
+      <NodeStream me={me} cursor={cursor} />
+      <DeployNotice deploy={deploy} recipe={recipe} />
       {tab === "recipe" ? (
         <RecipeTab recipe={recipe} edit={edit} gate={gate} onEdit={setEdit} />
       ) : null}
@@ -931,22 +922,22 @@ export function RecipeDetailPage({
 }) {
   const client = useQueryClient();
   const snapshot = useQuery(recipeQuery(recipe));
+  const { parent } = metaOf({ page: "recipe", recipe });
   const gone = (
-    <Gone
-      what="Recipe"
-      name={snapshot.data?.recipe.name}
-      back={{ to: paths.recipes, label: "Go to recipes" }}
-    />
+    <>
+      <PendingHeader label="Recipe" up={parent} />
+      <Gone
+        what="Recipe"
+        name={snapshot.data?.recipe.name}
+        back={{ to: paths.recipes, label: "Go to recipes" }}
+      />
+    </>
   );
   // Short-circuit when this client deleted the recipe so the page renders Gone instead of loading forever.
   if (deleted(client, recipe)) return gone;
   return (
     <>
-      {!snapshot.data ? (
-        <div className="p-1.5 desk:hidden">
-          <BackToRecipes />
-        </div>
-      ) : null}
+      <PendingFor query={snapshot} label="Recipe" up={parent} />
       <Loaded query={snapshot} gone={gone} className="m-6">
         {(data) => <RecipeDetail org={org} recipe={data.recipe} cursor={data.cursor} me={me} />}
       </Loaded>

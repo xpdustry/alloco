@@ -1,21 +1,10 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import {
-  ArrowRight,
-  ChevronDown,
-  ChevronRight,
-  Folder,
-  FolderPlus,
-  Pin,
-  Plus,
-  TriangleAlert,
-} from "lucide-react";
-import { useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { ChevronRight, Folder, FolderPlus, Pin, Plus, TriangleAlert } from "lucide-react";
+import { useRef, useState, type ReactNode } from "react";
 
-import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import type { Schemas } from "../api/client.ts";
 import { useSampleHistories } from "../api/events.ts";
-import { answered, type RemoteData } from "../api/remote.ts";
-import { useEntryState } from "../navigation/entryState.ts";
+import { type RemoteData } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { lookOf, type Look } from "../projects/look.ts";
@@ -23,15 +12,12 @@ import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
-import { followGrowth } from "../ui/followGrowth.ts";
-import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { ScreenHeading } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { PendingHeader } from "../ui/ScreenHeader.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
-import { SidebarTrigger } from "../ui/shadcn/sidebar.tsx";
 import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { Toolbar } from "../ui/Toolbar.tsx";
@@ -50,12 +36,14 @@ import { type ShownProject, type StateFilter, stoppedOnPurpose } from "./fleetFi
 import { Highlight, SEGMENT, type Summary } from "./ProjectTile.tsx";
 import { StateMenu } from "./StateMenu.tsx";
 
-import "./mobileFleet.css";
-
 type Unit = Schemas["Unit"];
 
-const matchesOf = ({ summary, only }: ShownProject): ReadonlyArray<Unit> =>
-  only === undefined ? [] : summary.units.filter((unit) => only.has(unit.id));
+/** The servers to list under a project: the filter's, or the search's own when it named the project too. */
+const matchesOf = ({ summary, only }: ShownProject, needle: string): ReadonlyArray<Unit> => {
+  if (only !== undefined) return summary.units.filter((unit) => only.has(unit.id));
+  if (needle === "") return [];
+  return summary.units.filter((unit) => unit.name.toLowerCase().includes(needle));
+};
 
 interface Incident {
   readonly unit: Unit;
@@ -275,19 +263,12 @@ function ProjectName({
 
 const PROJECT_ICON = "size-9 rounded-xl ring-1 ring-current/15 ring-inset [&_svg]:size-5";
 
-/** Each revealed row starts a moment after the one above it, up to a screenful. */
-const followAt = (index: number): CSSProperties & Readonly<Record<"--follow", number>> => ({
-  "--follow": Math.min(index, 8),
-});
-
 function FleetServer({
   org,
   unit,
   load,
   needle,
-  index,
 }: {
-  readonly index: number;
   readonly org: string;
   readonly unit: Unit;
   readonly load: Load;
@@ -299,10 +280,9 @@ function FleetServer({
     <Link
       to={paths.server(org, unit.id)}
       className={cn(
-        "flex min-h-12.5 follow-in items-center gap-2.5 px-4 py-1.5 focus-ring-inset active:bg-accent max-[23rem]:gap-1.5",
+        "flex min-h-12.5 items-center gap-2.5 px-4 py-1.5 focus-ring-inset active:bg-accent max-[23rem]:gap-1.5",
         highlight,
       )}
-      style={followAt(index)}
     >
       <KindTile
         unit={unit}
@@ -374,106 +354,50 @@ function ProjectFailure({
   );
 }
 
-function ProjectRow({
-  expanded,
-  onToggle,
-  ...props
-}: ProjectProps & { readonly expanded: boolean; readonly onToggle: () => void }) {
+/** One tap opens the project. A search or a state filter lists the servers it matched underneath. */
+function ProjectRow(props: ProjectProps) {
   const { org, summary, needle, only, look, pinned } = props;
-  const { project, units } = summary;
-  const row = useRef<HTMLLIElement>(null);
+  const { project } = summary;
   const histories = useSampleHistories();
+  const matches = matchesOf(props, needle);
   return (
-    <Disclosure.Root
-      render={<li ref={row} />}
-      open={expanded}
-      onOpenChange={(open) => {
-        onToggle();
-        if (open && row.current !== null) followGrowth(row.current);
-      }}
-      className="min-w-0"
-    >
-      <div className={cn("transition-colors duration-200", expanded && "bg-card")}>
-        <Disclosure.Trigger className="flex min-h-15.5 w-full min-w-0 items-center gap-2.5 px-4 py-1 text-left focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5">
+    <li className="min-w-0">
+      <div className="flex items-center pr-1.5">
+        <Link
+          to={paths.project(org, project.id)}
+          className="flex min-h-15.5 min-w-0 flex-1 items-center gap-2.5 py-1 pr-1 pl-4 focus-ring-inset transition-colors active:bg-accent/40 max-[23rem]:gap-1.5"
+        >
           <ProjectIcon look={look} className={PROJECT_ICON} />
           <div className="grid min-w-0 flex-1 gap-1">
             <ProjectName name={project.name} needle={needle} pinned={pinned} />
             <ProjectHealth summary={summary} only={only} />
           </div>
           <ProjectReadings summary={summary} />
-          <ChevronDown
-            aria-hidden
-            className={cn(
-              "size-4 shrink-0 text-muted-foreground transition-transform duration-200 motion-reduce:transition-none",
-              expanded && "rotate-180",
-            )}
-          />
-        </Disclosure.Trigger>
-        <ProjectFailure summary={summary} className="px-4 pb-3" />
+        </Link>
+        <Actions {...props} />
       </div>
-      <Disclosure.Panel id={`project-panel-${project.id}`} className="bg-background">
-        <div className="divide-y divide-border/64 border-t">
-          <div className="flex follow-in items-center pr-1.5" style={followAt(0)}>
-            <Link
-              to={paths.project(org, project.id)}
-              className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 py-2.5 pr-2 pl-4 text-xs font-medium text-muted-foreground focus-ring-inset hover:text-foreground active:bg-accent"
-            >
-              <span className="truncate">Open {project.name}</span>
-              <ArrowRight aria-hidden className="size-3.5 shrink-0" />
-            </Link>
-            <Actions {...props} />
-          </div>
-          {(only === undefined ? units : matchesOf(props)).map((unit, index) => {
+      <ProjectFailure summary={summary} className="px-4 pb-3" />
+      {matches.length === 0 ? null : (
+        <ul
+          aria-label={`Matches in ${project.name}`}
+          className="divide-y divide-border/64 border-t border-border/64"
+        >
+          {matches.map((unit) => {
             const { cpu, memory } = liveOf(unit, histories.get(unit.id));
             return (
-              <FleetServer
-                key={unit.id}
-                org={org}
-                unit={unit}
-                load={{ cpu, memory, active: isActive(unit.observedState) }}
-                needle={needle}
-                index={index + 1}
-              />
+              <li key={unit.id}>
+                <FleetServer
+                  org={org}
+                  unit={unit}
+                  load={{ cpu, memory, active: isActive(unit.observedState) }}
+                  needle={needle}
+                />
+              </li>
             );
           })}
-        </div>
-      </Disclosure.Panel>
-    </Disclosure.Root>
-  );
-}
-
-const GLASS =
-  "size-10.5 shrink-0 rounded-full border border-white/20 bg-sidebar/78 text-foreground shadow-md backdrop-blur-xl backdrop-saturate-150";
-
-function FleetHeader({
-  name,
-  bell,
-  counts,
-}: {
-  readonly name: string | undefined;
-  readonly bell: ReactNode;
-  readonly counts: ReactNode;
-}) {
-  return (
-    <Imprime className="border-b">
-      <header data-fleet-mast="" className="flex min-h-22 items-center gap-3 max-[23rem]:gap-2">
-        <SidebarTrigger className={cn(GLASS, "hover:bg-sidebar")} />
-        <div className="min-w-0 flex-1">
-          <ScreenHeading className="truncate">
-            {name ?? (
-              <>
-                <span className="sr-only">Fleet</span>
-                <Skeleton className="my-1 h-6 w-36 max-w-full bg-foreground/15" />
-              </>
-            )}
-          </ScreenHeading>
-          <div className="mt-1 flex min-h-4 flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums">
-            {counts === undefined ? <Skeleton className="h-3 w-28 bg-foreground/15" /> : counts}
-          </div>
-        </div>
-        <div className={cn(GLASS, "[&_button]:size-full [&_button]:rounded-full")}>{bell}</div>
-      </header>
-    </Imprime>
+        </ul>
+      )}
+    </li>
   );
 }
 
@@ -512,79 +436,41 @@ function FleetPlaceholder() {
 /** The same screen before there is an organisation to read it from. */
 export function FleetLanding() {
   return (
-    <div className="flex min-w-0 flex-1 flex-col pb-4">
-      <FleetHeader name={undefined} bell={null} counts={undefined} />
+    <>
+      <PendingHeader artwork={undefined} meta={<FleetCounts summaries={undefined} />} />
       <FleetPlaceholder />
-    </div>
+    </>
   );
 }
 
-/** Mounted once the servers are known, so the one that needs attention starts open and stays put. */
-
-const isIds = (saved: unknown): saved is ReadonlyArray<string> =>
-  Array.isArray(saved) && saved.every((id) => typeof id === "string");
 function FleetProjects({
   org,
   shown,
   needle,
-  filter,
   pins,
   onTogglePin,
 }: {
   readonly org: string;
   readonly shown: ReadonlyArray<ShownProject>;
   readonly needle: string;
-  /** Identifies the search and state in force. */
-  readonly filter: string;
   readonly pins: ReadonlyArray<string>;
   readonly onTogglePin: (project: string) => void;
 }) {
-  // Back to Fleet, or back from another site, finds the same projects open.
-  const [opened, setOpened] = useEntryState<ReadonlyArray<string>>(
-    "fleet:opened",
-    () => {
-      const urgent = shown.find(({ summary }) => summary.units.some(needsAttention));
-      return urgent === undefined ? [] : [urgent.summary.project.id];
-    },
-    isIds,
-  );
-  // A filter opens the projects it matched a server in. Closing one lasts until the filter changes.
-  const [closed, setClosed] = useState<{ readonly filter: string; readonly ids: Set<string> }>({
-    filter,
-    ids: new Set(),
-  });
-  if (closed.filter !== filter) setClosed({ filter, ids: new Set() });
   if (shown.length === 0) return null;
   return (
     <ul className="divide-y divide-border/64 border-y border-border/64">
-      {shown.map(({ summary, only }) => {
-        const id = summary.project.id;
-        const props = {
-          org,
-          summary,
-          only,
-          needle,
-          look: lookOf(summary.project),
-          pinned: pins.includes(id),
-          onTogglePin: () => onTogglePin(id),
-        };
-        const matched = only !== undefined;
-        return (
-          <ProjectRow
-            key={id}
-            {...props}
-            expanded={matched ? !closed.ids.has(id) : opened.includes(id)}
-            onToggle={() => {
-              if (matched)
-                setClosed({ filter, ids: closed.ids.symmetricDifference(new Set([id])) });
-              else
-                setOpened(
-                  opened.includes(id) ? opened.filter((each) => each !== id) : [...opened, id],
-                );
-            }}
-          />
-        );
-      })}
+      {shown.map(({ summary, only }) => (
+        <ProjectRow
+          key={summary.project.id}
+          org={org}
+          summary={summary}
+          only={only}
+          needle={needle}
+          look={lookOf(summary.project)}
+          pinned={pins.includes(summary.project.id)}
+          onTogglePin={() => onTogglePin(summary.project.id)}
+        />
+      ))}
     </ul>
   );
 }
@@ -671,7 +557,6 @@ function NoProjects({
 
 interface MobileFleetProps {
   readonly org: string;
-  readonly orgName: string | undefined;
   readonly projects: UseQueryResult<{ readonly projects: ReadonlyArray<Schemas["Project"]> }>;
   readonly projectsRead: RemoteData<ReadonlyArray<Schemas["Project"]>>;
   /** Whether the servers are known, or have been waited for long enough. */
@@ -709,7 +594,7 @@ function ProjectsSection({
   canCreateProject,
   onCreateProject,
   newServer,
-}: Omit<MobileFleetProps, "orgName" | "revealed" | "all">) {
+}: Omit<MobileFleetProps, "revealed" | "all">) {
   const heading = useRef<HTMLHeadingElement>(null);
   return (
     <section className="flex min-w-0 flex-col" aria-label="Projects">
@@ -758,7 +643,6 @@ function ProjectsSection({
               org={org}
               shown={visible}
               needle={needle}
-              filter={`${state?.label ?? ""}/${needle}`}
               pins={pins}
               onTogglePin={onTogglePin}
             />
@@ -782,30 +666,29 @@ function ProjectsSection({
   );
 }
 
-export function MobileFleet({ orgName, revealed, all, ...section }: MobileFleetProps) {
+/** The line under the organisation's name, or its place while the servers load. */
+export function FleetCounts({
+  summaries,
+}: {
+  readonly summaries: ReadonlyArray<Summary> | undefined;
+}) {
+  return summaries === undefined ? (
+    <Skeleton className="h-3 w-28 bg-foreground/15" />
+  ) : (
+    <BannerCounts summaries={summaries} />
+  );
+}
+
+export function MobileFleet({ revealed, all, ...section }: MobileFleetProps) {
   const { org, projectsRead } = section;
   // Coming back to a list already read shows it at once. Only a wait ends in a fade.
   const [waited] = useState(!revealed);
-  if (!revealed && projectsRead.state !== "failed") {
-    return (
-      <div className="flex min-w-0 flex-1 flex-col pb-4">
-        <FleetHeader name={orgName} bell={<AlertsBell org={org} />} counts={undefined} />
-        <FleetPlaceholder />
-      </div>
-    );
-  }
+  if (!revealed && projectsRead.state !== "failed") return <FleetPlaceholder />;
   return (
-    <div className="flex min-w-0 flex-1 flex-col pb-4">
-      <FleetHeader
-        name={orgName}
-        bell={<AlertsBell org={org} />}
-        counts={answered(projectsRead) ? <BannerCounts summaries={all} /> : null}
-      />
-      <div className={cn(waited && "animate-in duration-300 fade-in motion-reduce:animate-none")}>
-        <IncidentStrip key={org} org={org} incidents={incidentsOf(all)} />
+    <div className={cn(waited && "animate-in duration-300 fade-in motion-reduce:animate-none")}>
+      <IncidentStrip key={org} org={org} incidents={incidentsOf(all)} />
 
-        <ProjectsSection {...section} />
-      </div>
+      <ProjectsSection {...section} />
     </div>
   );
 }

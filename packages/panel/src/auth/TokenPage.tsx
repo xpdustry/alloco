@@ -9,20 +9,30 @@ import type { Schemas } from "../api/client.ts";
 import { failureOf } from "../api/remote.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useMe } from "../navigation/me.ts";
-import { navigate, paths, useRoutePath, useRouteSearch } from "../navigation/router.ts";
+import {
+  navigate,
+  paths,
+  useLeaveGuard,
+  useRoutePath,
+  useRouteSearch,
+} from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
@@ -42,6 +52,7 @@ import {
 } from "./extension.ts";
 import { GrantChips, permissionLabel } from "./GrantChips.tsx";
 import { placeLabel, sortGrants } from "./grants.ts";
+import { IdRow } from "./IdRow.tsx";
 import { EditTokenDialog } from "./TokenDialog.tsx";
 import { isLive, RevokeDialog, TokenState } from "./Tokens.tsx";
 import { type GrantDirectory, useGrantDirectory } from "./useGrantDirectory.ts";
@@ -363,7 +374,12 @@ function ExtensionCard({
     const where = placeLabel(directory.places, addition.scope);
     return from === "here" ? `Comes with ${what} here` : `Comes with ${what} on ${where}`;
   };
-  const done = () => navigate(paths.token(token.id), { replace: true });
+  // Coming back would tick them all again, and add more than the person meant to.
+  const leave = useLeaveGuard(choice.unpicked.size > 0 && !update.isPending);
+  const done = () => {
+    leave.release();
+    navigate(paths.token(token.id), { replace: true });
+  };
   return (
     <Card>
       <CardBody className="flex flex-col gap-4">
@@ -411,7 +427,7 @@ function ExtensionCard({
               onRetry={unchecked.retry}
             />
           )}
-          <div className="flex flex-col gap-4 border-y py-3">
+          <div className="flex flex-col gap-4 border-y py-3" inert={update.isPending}>
             {laidOut(directory, rows).map((place) => (
               <PlaceChanges
                 key={place.scope}
@@ -465,6 +481,18 @@ function ExtensionCard({
             </Button>
           </div>
         </footer>
+        {leave.asking ? (
+          <ConfirmDialog
+            title="Leave without adding permissions?"
+            confirmLabel="Leave"
+            cancelLabel="Keep choosing"
+            pending={false}
+            onConfirm={leave.discard}
+            onClose={leave.keep}
+          >
+            <p>Nothing was added. The ones you unticked will be ticked again next time.</p>
+          </ConfirmDialog>
+        ) : null}
       </CardBody>
     </Card>
   );
@@ -481,50 +509,45 @@ function TokenCard({
   const [asking, setAsking] = useState<"edit" | "revoke" | null>(null);
   const live = isLive(token, now);
   return (
-    <Card>
-      <CardHeader
-        title="Agent token"
-        actions={
-          live ? (
-            <span className="inline-flex gap-1.5">
-              <Button size="sm" variant="ghost" onClick={() => setAsking("edit")}>
-                <Icon name="edit" />
-                Edit
-              </Button>
-              <Button size="sm" variant="destructive" onClick={() => setAsking("revoke")}>
-                Revoke
-              </Button>
-            </span>
-          ) : (
-            <TokenState token={token} />
-          )
-        }
+    <SettingsGroup
+      title="Agent token"
+      actions={
+        live ? (
+          <span className="inline-flex gap-1.5">
+            <Button size="sm" variant="ghost" onClick={() => setAsking("edit")}>
+              <Icon name="edit" />
+              Edit
+            </Button>
+            <Button size="sm" variant="destructive" onClick={() => setAsking("revoke")}>
+              Revoke
+            </Button>
+          </span>
+        ) : (
+          <TokenState token={token} />
+        )
+      }
+    >
+      <FieldRow label="Created" value={<Time at={token.createdAt} />} />
+      <FieldRow
+        label="Last used"
+        value={token.lastUsedAt === null ? "Never used" : <Time at={token.lastUsedAt} />}
       />
-      <CardBody className="flex flex-col gap-4">
-        <dl className="grid grid-cols-3 gap-2">
-          <Detail label="Created">
-            <Time at={token.createdAt} />
-          </Detail>
-          <Detail label="Last used">
-            {token.lastUsedAt === null ? "Never used" : <Time at={token.lastUsedAt} />}
-          </Detail>
-          <Detail label="Expires">
-            {token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
-          </Detail>
-        </dl>
-        <div className="flex flex-col gap-2 border-t pt-4">
-          <span className="text-xs text-muted-foreground">Permissions</span>
-          <GrantChips
-            directory={directory}
-            grants={token.grants}
-            followsOwner={token.followsOwner}
-            all
-          />
-        </div>
-      </CardBody>
+      <FieldRow
+        label="Expires"
+        value={token.expiresAt === null ? "Never" : <Time at={token.expiresAt} />}
+      />
+      <WideRow>
+        <span className="text-sm font-medium">Permissions</span>
+        <GrantChips
+          directory={directory}
+          grants={token.grants}
+          followsOwner={token.followsOwner}
+          all
+        />
+      </WideRow>
       {asking === "edit" ? <EditTokenDialog token={token} onClose={() => setAsking(null)} /> : null}
       {asking === "revoke" ? <RevokeDialog token={token} onClose={() => setAsking(null)} /> : null}
-    </Card>
+    </SettingsGroup>
   );
 }
 
@@ -533,7 +556,6 @@ function TokenCard({
  * nothing is granted until the owner confirms here.
  */
 export function TokenPage({ token: tokenId }: { readonly token: string }) {
-  const mobile = useShell() === "phone";
   const { username } = useMe().person;
   const tokens = useQuery(tokensQuery);
   const path = useRoutePath();
@@ -548,19 +570,10 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
     <Page
       title={token?.name ?? "Agent token"}
       description={token ? <CopyableId id={token.id} what="Token ID" /> : undefined}
-      eyebrow={
-        mobile ? (
-          <Link
-            to={paths.account}
-            className="touch-target inline-flex items-center gap-1 hover:underline pointer-coarse:min-h-11"
-          >
-            <Icon name="chevronLeft" />
-            Account
-          </Link>
-        ) : (
-          <ScopeLabel scope="you" name={username} />
-        )
-      }
+      eyebrow={<ScopeLabel scope="you" name={username} />}
+      up={metaOf({ page: "token", token: tokenId }).parent}
+      width="form"
+      phone={{ meta: "Agent token" }}
     >
       <Loaded query={tokens}>
         {({ tokens: list }) => {
@@ -599,6 +612,7 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
           return <TokenCard token={found} directory={directory} />;
         }}
       </Loaded>
+      {token ? <IdRow id={token.id} what="Token ID" /> : null}
     </Page>
   );
 }

@@ -1,41 +1,40 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { ChevronLeft, Pin, Plus } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { Pin, Plus } from "lucide-react";
+import type { ReactNode } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import { orgQuery, unitsQuery, useProject } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { operationsQuery } from "../api/operations.ts";
+import { isNotFound } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { HistoryList } from "../history/HistoryList.tsx";
-import { Link } from "../navigation/Link.tsx";
-import { MobileSectionList, useSectionNavigation } from "../navigation/MobileSections.tsx";
 import { navigate, paths, type ProjectTab } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { useShell } from "../navigation/shell.ts";
+import { useShellDialog } from "../navigation/ShellDialogs.tsx";
 import { OperationList } from "../operations/OperationList.tsx";
 import { AccessTab } from "../org/AccessTab.tsx";
 import { useProjectPins, useTogglePin } from "../pins/pins.ts";
 import { GatedPane } from "../ui/GatedPane.tsx";
-import { Imprime } from "../ui/Imprime.tsx";
 import { Loaded, Remote } from "../ui/Loaded.tsx";
-import { ScreenHeading } from "../ui/Page.tsx";
+import { Page } from "../ui/Page.tsx";
+import { FactLine, PendingFor, PendingHeader, ROUND } from "../ui/ScreenHeader.tsx";
+import { SectionNav } from "../ui/SectionNav.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyContent, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { PageTabs } from "../ui/Tabs.tsx";
 import { isRunning } from "../units/UnitState.tsx";
 import { VariablesPanel } from "../variables/VariablesPanel.tsx";
 import { AddressesGrid } from "./AddressesGrid.tsx";
 import { BuildsTab } from "./BuildsTab.tsx";
-import { CustomizeProjectDialog } from "./CustomizeProjectDialog.tsx";
 import { Fleet } from "./Fleet.tsx";
 import { lookOf, type Look } from "./look.ts";
 import { MobileAddresses } from "./MobileAddresses.tsx";
-import { LABELS, SECONDARY, secondary } from "./ProjectDock.tsx";
 import { ProjectIcon } from "./ProjectIcon.tsx";
 import { ProjectMenu } from "./ProjectMenu.tsx";
-import { useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
+import { PROJECT_TAB_LABELS, useProjectTabGates, visibleProjectTabs } from "./tabs.ts";
 import { Volumes } from "./Volumes.tsx";
 
 type Project = Schemas["Project"];
@@ -52,15 +51,15 @@ function NewServerButton({
 }) {
   const create = useCapability({ action: "unit.create", targets: { project: project.id } });
   if (create.state === "checking" && iconOnly)
-    return <span aria-hidden className="size-11 shrink-0" />;
+    return <span aria-hidden className="size-9 shrink-0" />;
   if (!create.allowed) return null;
   if (iconOnly) {
     return (
       <Button
         aria-label="New server"
         variant="ghost"
-        size="icon-sm"
-        className={GLASS}
+        size="icon"
+        className={ROUND}
         onClick={() => navigate(paths.newServer(org, project.id))}
       >
         <Plus />
@@ -161,30 +160,15 @@ function OrgName({ org }: { readonly org: string }) {
   return useQuery(orgQuery(org)).data?.organisation.name ?? "Fleet";
 }
 
-const GLASS =
-  "inline-flex size-11 shrink-0 items-center justify-center rounded-full border border-white/20 bg-sidebar/85 text-foreground shadow-sm backdrop-blur-xl focus-ring-inset hover:bg-sidebar";
-
-function ProjectHeader({
-  org,
+/** The project's icon, which opens its customisation for whoever may change it. */
+function ProjectMark({
   project,
   look,
-  pinned,
-  count,
-  running,
-  customize,
-  menu,
-  mobile,
+  onCustomize,
 }: {
-  readonly org: string;
   readonly project: Project;
   readonly look: Look;
-  readonly pinned: boolean;
-  readonly count: number | undefined;
-  readonly running: number | undefined;
-  /** `null` for whoever may not change the project. */
-  readonly customize: (() => void) | null;
-  readonly menu: ReactNode;
-  readonly mobile: boolean;
+  readonly onCustomize: (() => void) | null;
 }) {
   const icon = (
     <ProjectIcon
@@ -192,86 +176,24 @@ function ProjectHeader({
       className="size-11 rounded-xl ring-1 ring-current/15 ring-inset [&_svg]:size-5"
     />
   );
+  if (onCustomize === null) return icon;
   return (
-    <Imprime
-      project={{ id: project.id, look }}
-      className="shrink-0 border-b desk:rounded-xl desk:border-0 desk:ring-1 desk:ring-foreground/10"
-    >
-      <header className="flex min-h-20 items-center gap-2 px-3 py-3 phone:pt-safe-3 desk:gap-3 desk:px-6 desk:py-4">
-        {mobile ? (
-          <Link to={paths.home(org)} up aria-label="Back to Fleet" className={GLASS}>
-            <ChevronLeft aria-hidden className="size-5" />
-          </Link>
-        ) : customize === null ? (
-          icon
-        ) : (
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  aria-label={`Customize ${project.name}`}
-                  onClick={customize}
-                  className="shrink-0 cursor-pointer rounded-xl focus-ring hover:ring-1 hover:ring-border"
-                />
-              }
-            >
-              {icon}
-            </TooltipTrigger>
-            <TooltipContent>Customize project</TooltipContent>
-          </Tooltip>
-        )}
-        <div className="mr-auto min-w-0 desk:max-w-1/2">
-          <ScreenHeading className="flex min-w-0 items-center gap-1.5 text-xl leading-tight min-[23rem]:text-2xl desk:text-3xl">
-            <span className="wrap-anywhere">{project.name}</span>
-            {pinned ? <Pin role="img" aria-label="Pinned" className="size-3.5 shrink-0" /> : null}
-          </ScreenHeading>
-          <div className="mt-1 flex min-h-4 items-center gap-2 text-xs text-foreground/85 tabular-nums desk:min-h-5 desk:text-sm">
-            {mobile ? (
-              <span className="truncate">
-                <OrgName org={org} />
-              </span>
-            ) : null}
-            {count === undefined ? null : (
-              <span className="shrink-0">
-                {running} of {count} running
-              </span>
-            )}
-          </div>
-        </div>
-        <NewServerButton org={org} project={project} iconOnly={mobile} />
-        {menu}
-      </header>
-    </Imprime>
+    <Tooltip>
+      <TooltipTrigger
+        render={
+          <button
+            type="button"
+            aria-label={`Customize ${project.name}`}
+            onClick={onCustomize}
+            className="shrink-0 cursor-pointer rounded-xl focus-ring hover:ring-1 hover:ring-border"
+          />
+        }
+      >
+        {icon}
+      </TooltipTrigger>
+      <TooltipContent>Customize project</TooltipContent>
+    </Tooltip>
   );
-}
-
-function ProjectSections({
-  tab,
-  mobile,
-  visible,
-  counts,
-  navigation,
-}: {
-  readonly tab: ProjectTab;
-  readonly mobile: boolean;
-  readonly visible: ReadonlyArray<ProjectTab>;
-  readonly counts: Partial<Record<ProjectTab, number | undefined>>;
-  readonly navigation: ReturnType<typeof useSectionNavigation<ProjectTab>>;
-}) {
-  if (mobile) return null;
-  const { select } = navigation;
-  const tabItems = visible.map((id) => ({
-    id,
-    label: (
-      <>
-        {LABELS[id]}
-        {id in counts ? <Count>{counts[id]}</Count> : null}
-      </>
-    ),
-  }));
-
-  return <PageTabs label="Project sections" items={tabItems} value={tab} onChange={select} />;
 }
 
 function ProjectView({
@@ -290,7 +212,7 @@ function ProjectView({
   const look = lookOf(project);
   const pinned = pins.includes(project.id);
   const update = useCapability({ action: "project.update", targets: { project: project.id } });
-  const [customizing, setCustomizing] = useState(false);
+  const openDialog = useShellDialog();
   const gates = useProjectTabGates(project.id);
   const units = useQuery(unitsQuery(project.id));
   const volumes = useQuery({ ...volumesQuery(project.id), enabled: gates.volumes.allowed }).data
@@ -325,76 +247,92 @@ function ProjectView({
     history: withUnits((each) => <History org={org} project={project} units={each} />),
   };
   const visible = visibleProjectTabs(gates);
-  const navigation = useSectionNavigation(tab, mobile, (id) => paths.project(org, project.id, id));
-  const { moreOpen, select } = navigation;
-  const other = visible
-    .filter(secondary)
-    .map((id) => ({ id, label: LABELS[id], icon: SECONDARY[id] }));
-  const customization = customizing ? (
-    <CustomizeProjectDialog project={project} onClose={() => setCustomizing(false)} />
-  ) : null;
   const menu = (
     <ProjectMenu
       org={org}
       project={project}
       pinned={pinned}
       onTogglePin={() => togglePin({ projectId: project.id })}
-      onCustomize={() => setCustomizing(true)}
       includeNewServer={false}
       trigger={
         <Button
           variant="ghost"
-          size={mobile ? "icon-sm" : "icon"}
-          className={
-            mobile
-              ? GLASS
-              : "size-9 rounded-full border border-white/20 bg-sidebar/85 text-foreground hover:bg-sidebar"
-          }
+          size="icon"
+          className={ROUND}
           aria-label={`Actions for ${project.name}`}
         />
       }
     />
   );
+  const facts =
+    list === undefined ? null : (
+      <span className="shrink-0">
+        {running} of {list.length} running
+      </span>
+    );
   return (
-    <div
-      data-panel-page=""
-      className="mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col desk:page-gap-3 desk:px-6 desk:pt-6 desk:pb-12"
+    <Page
+      artwork={{ id: project.id, look }}
+      icon={
+        <ProjectMark
+          project={project}
+          look={look}
+          onCustomize={
+            update.allowed ? () => openDialog({ kind: "customize-project", org, project }) : null
+          }
+        />
+      }
+      title={
+        <span className="inline-flex max-w-full min-w-0 items-center gap-1.5">
+          <span className="phone:truncate">{project.name}</span>
+          {pinned ? <Pin role="img" aria-label="Pinned" className="size-3.5 shrink-0" /> : null}
+        </span>
+      }
+      description={facts}
+      actions={
+        <>
+          <NewServerButton org={org} project={project} />
+          {menu}
+        </>
+      }
+      up={metaOf({ page: "project", org, project: project.id, tab }).parent}
+      phone={{
+        meta: (
+          <FactLine>
+            <span className="truncate">
+              <OrgName org={org} />
+            </span>
+            {facts}
+          </FactLine>
+        ),
+        actions: (
+          <>
+            <NewServerButton org={org} project={project} iconOnly />
+            {menu}
+          </>
+        ),
+      }}
+      nav={
+        <SectionNav
+          label="Project sections"
+          items={visible.map((id) => ({
+            id,
+            label: (
+              <>
+                {PROJECT_TAB_LABELS[id]}
+                {id in counts && !mobile ? <Count>{counts[id]}</Count> : null}
+              </>
+            ),
+            to: paths.project(org, project.id, id),
+          }))}
+          value={tab}
+        />
+      }
     >
-      <ProjectHeader
-        org={org}
-        project={project}
-        look={look}
-        pinned={pinned}
-        count={list?.length}
-        running={running}
-        customize={update.allowed ? () => setCustomizing(true) : null}
-        menu={menu}
-        mobile={mobile}
-      />
-      <ProjectSections
-        tab={tab}
-        mobile={mobile}
-        visible={visible}
-        counts={counts}
-        navigation={navigation}
-      />
-      <div
-        key={moreOpen ? "more" : tab}
-        className={mobile ? "flex min-w-0 flex-1 flex-col gap-2" : "contents"}
-      >
-        {moreOpen ? (
-          <MobileSectionList
-            label="More project sections"
-            items={other}
-            value={tab}
-            onChange={select}
-          />
-        ) : (
-          <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
-        )}
+      <div key={tab} className="flex min-w-0 flex-1 flex-col gap-3 phone:gap-2">
+        <GatedPane gate={gates[tab]}>{panes[tab]}</GatedPane>
       </div>
-      {customization}
-    </div>
+    </Page>
   );
 }
 
@@ -408,9 +346,16 @@ export function ProjectPage({
   readonly tab: ProjectTab;
 }) {
   const snapshot = useProject(org, project);
+  const { parent } = metaOf({ page: "project", org, project, tab });
   return (
-    <Loaded query={snapshot} className="m-8">
-      {({ project: loaded }) => <ProjectView org={org} project={loaded} tab={tab} />}
-    </Loaded>
+    <>
+      {isNotFound(snapshot.error) ? (
+        <PendingHeader label="Project" up={parent} artwork={null} />
+      ) : null}
+      <PendingFor query={snapshot} label="Project" up={parent} artwork={null} />
+      <Loaded query={snapshot} className="m-8 phone:m-4">
+        {({ project: loaded }) => <ProjectView org={org} project={loaded} tab={tab} />}
+      </Loaded>
+    </>
   );
 }

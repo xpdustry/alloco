@@ -11,15 +11,17 @@ import {
   useDeleteSystemBackup,
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { Card, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId, CopyableValue, CopyButton } from "../ui/CopyButton.tsx";
+import { CopyableValue, CopyButton } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { DockerHubCard } from "./DockerHubCard.tsx";
@@ -87,37 +89,36 @@ function LastBackup({ backup }: { readonly backup: Backup | null }) {
 function Status({ status }: { readonly status: Schemas["SystemStatus"] }) {
   const { container } = status.gateway;
   return (
-    <Card>
-      <CardHeader title="Runtime" />
-      <CardBody>
-        <dl className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <Detail label="Uptime">{uptimeOf(status.uptimeSeconds)}</Detail>
-          <Detail label="Gateway container">
-            <ContainerState container={container} />
-          </Detail>
-          <Detail label="Gateway image">
-            {container.image ? (
-              <CopyableValue text={container.image} what="Gateway image" truncate />
-            ) : (
-              <span className="text-muted-foreground">None</span>
-            )}
-          </Detail>
-          <Detail label="Last backup">
-            <LastBackup backup={status.lastBackup} />
-          </Detail>
-        </dl>
-        <p className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-          <span>
+    <SettingsGroup title="Runtime">
+      <FieldRow
+        label="Uptime"
+        description={
+          <>
             alloco started <Time at={status.startedAt} />
-          </span>
-          {container.startedAt ? (
-            <span>
+          </>
+        }
+        value={uptimeOf(status.uptimeSeconds)}
+      />
+      <FieldRow
+        label="Gateway container"
+        description={
+          container.startedAt ? (
+            <>
               Gateway started <Time at={container.startedAt} />
-            </span>
-          ) : null}
-        </p>
-      </CardBody>
-    </Card>
+            </>
+          ) : undefined
+        }
+        value={<ContainerState container={container} />}
+      />
+      <FieldRow label="Gateway image">
+        {container.image ? (
+          <CopyableValue text={container.image} what="Gateway image" truncate />
+        ) : (
+          <span className="text-sm text-muted-foreground">None</span>
+        )}
+      </FieldRow>
+      <FieldRow label="Last backup" value={<LastBackup backup={status.lastBackup} />} />
+    </SettingsGroup>
   );
 }
 
@@ -140,11 +141,9 @@ function BackupRow({
       <Td className="py-2">
         <div className="flex flex-wrap items-center gap-1">
           <Time at={backup.createdAt} />
-          <Badge className="lg:hidden" tone={kind.tone}>
-            {kind.label}
-          </Badge>
+          <Badge tone={kind.tone}>{kind.label}</Badge>
         </div>
-        <div className="mt-1.5 flex flex-wrap gap-2 lg:hidden">
+        <div className="mt-1.5 flex flex-wrap gap-2">
           <CopyButton text={backup.id} what="Backup ID">
             ID
           </CopyButton>
@@ -153,22 +152,8 @@ function BackupRow({
           </CopyButton>
         </div>
       </Td>
-      <Td className="max-lg:hidden">
-        <Badge tone={kind.tone}>{kind.label}</Badge>
-      </Td>
       <Td className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
         <DataSize bytes={backup.sizeBytes} />
-      </Td>
-      <Td className="text-muted-foreground max-lg:hidden">
-        <CopyableValue
-          text={backup.sha256}
-          what="SHA-256"
-          shown={backup.sha256.slice(0, 12) + "…"}
-          truncate
-        />
-      </Td>
-      <Td className="max-w-48 text-muted-foreground max-lg:hidden">
-        <CopyableId id={backup.id} what="Backup ID" />
       </Td>
       <Td className="text-right">
         <GatedButton
@@ -214,14 +199,7 @@ function Backups() {
             <EmptyState icon="archive" title="No database backups yet" />
           ) : (
             <SortedTable
-              columns={[
-                "Created",
-                { label: "Type", className: "max-lg:hidden" },
-                "Size",
-                { label: "SHA-256", className: "max-lg:hidden" },
-                { label: "ID", className: "max-lg:hidden" },
-                { label: "Actions", hidden: true },
-              ]}
+              columns={["Created", "Size", { label: "Actions", hidden: true }]}
               rows={list}
               sortBy={BACKUP_SORTS}
             >

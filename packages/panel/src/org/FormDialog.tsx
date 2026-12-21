@@ -19,7 +19,6 @@ export function FormDialog({
   side = "center",
   onSubmit,
   onClose,
-  confirmClose,
   children,
 }: {
   readonly title: string;
@@ -34,7 +33,6 @@ export function FormDialog({
   readonly side?: "center" | "wide";
   readonly onSubmit: () => void;
   readonly onClose: () => void;
-  readonly confirmClose?: (() => void) | undefined;
   readonly children: ReactNode;
 }) {
   const formId = useId();
@@ -43,7 +41,6 @@ export function FormDialog({
     <FormSurface
       pending={pending}
       onClose={onClose}
-      confirmClose={confirmClose}
       title={title}
       description={description}
       side={side}

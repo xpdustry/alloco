@@ -113,3 +113,58 @@ test("keeps a tablet's dialog above the keyboard @touch", async ({ page, node })
     })
     .toBe(true);
 });
+
+test("puts the dock out of reach while typing, and hands Jump its focus back @phone", async ({
+  page,
+  node,
+}) => {
+  await page.goto(node.orgPath);
+  const dock = page.getByRole("navigation", { name: "Main", exact: true });
+  const jump = dock.getByRole("button", { name: "Jump to server" });
+  await page.getByRole("textbox", { name: "Filter projects and servers" }).focus();
+  const at = await boxOf(dock.getByRole("link", { name: "Recipes" }));
+  await setSimulatedKeyboard(page, KEYBOARD);
+  await expect(dock).toBeHidden();
+  await page.mouse.click(at.x + at.width / 2, at.y + at.height / 2);
+  await expect(page).not.toHaveURL(/recipes/u);
+  await setSimulatedKeyboard(page, null);
+
+  await jump.click();
+  const sheet = page.getByRole("dialog", { name: "Jump to server" });
+  await expect(sheet.getByRole("textbox")).toBeFocused();
+  await setSimulatedKeyboard(page, KEYBOARD);
+  await page.keyboard.press("Escape");
+  await expect(sheet).toBeHidden();
+  await expect(jump).toBeFocused();
+});
+
+test("sets a toast the same step above the dock and the unsaved pill, and centres it @phone", async ({
+  page,
+  node,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined });
+    document.execCommand = () => false;
+  });
+  await page.goto(`${node.orgPath}/settings`);
+  const toast = page.locator(".toast-root");
+  const clears = async (what: Locator) => {
+    await page
+      .getByRole("main")
+      .getByRole("button", { name: /^Copy organisation ID/u })
+      .click();
+    await expect(toast).toBeVisible();
+    await expect
+      .poll(async () => {
+        const [above, below] = [await boxOf(toast), await boxOf(what)];
+        return [
+          Math.round(below.y - above.y - above.height),
+          Math.round(above.x + above.width / 2 - below.x - below.width / 2),
+        ];
+      })
+      .toEqual([12, 0]);
+  };
+  await clears(page.locator("[data-phone-dock]"));
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Renamed Games");
+  await clears(page.getByRole("region", { name: "Unsaved changes" }));
+});

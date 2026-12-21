@@ -142,10 +142,10 @@ export const useAction = <V = void, D = unknown>(
     readonly detail?: boolean;
     readonly after?: (data: D, variables: V) => void | Promise<void>;
     /**
-     * Runs after success and before invalidations, even if the caller unmounts. Used by deletions
-     * to navigate away and evict cached list entries.
+     * Runs after success and before invalidations, even if the caller unmounts. Deletions navigate
+     * away and evict cached list entries here, and a save can show what the node answered at once.
      */
-    readonly leave?: (data: D, variables: V, client: QueryClient) => void;
+    readonly landed?: (data: D, variables: V, client: QueryClient) => void;
     /** Resource id being deleted; suppresses all queries referencing it while in flight and after deletion (gone.ts). */
     readonly deletes?: (variables: V) => string;
   } = {},
@@ -176,7 +176,7 @@ export const useAction = <V = void, D = unknown>(
     onSuccess: async (data, variables) => {
       const id = options.deletes?.(variables);
       if (id !== undefined) confirmDeleted(client, id);
-      options.leave?.(data, variables, client);
+      options.landed?.(data, variables, client);
       const keys = options.invalidates?.(variables, data) ?? [];
       await Promise.all(keys.map((queryKey) => client.invalidateQueries({ queryKey })));
       await options.after?.(data, variables);

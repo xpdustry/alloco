@@ -260,6 +260,20 @@ export const strandedPorts = (lanes: ReadonlyArray<Lane>, used: ReadonlyArray<nu
   return [...new Set(used)].filter((port) => !covers(spans, port)).toSorted((a, b) => a - b);
 };
 
+/** The ports a draft strands, by the original range that held them: its place, and so its lane's key. */
+export const strandedBy = (
+  lanes: ReadonlyArray<Lane>,
+  original: ReadonlyArray<Span>,
+  used: ReadonlyArray<number>,
+) => {
+  const sorted = byStart(original);
+  return [
+    ...Map.groupBy(strandedPorts(lanes, used), (port) =>
+      sorted.findIndex((span) => holds(span, port)),
+    ),
+  ].map(([key, ports]) => ({ key, ports, was: sorted[key] ?? null }));
+};
+
 export const draftRanges = (lanes: ReadonlyArray<Lane>): ReadonlyArray<Span> | null => {
   const spans = lanes.map(spanOf);
   return spans.every((span) => span !== null) ? byStart(spans) : null;
@@ -295,9 +309,18 @@ export const putBack = (
 ): ReadonlyArray<Lane> => {
   const sorted = byStart(original);
   const holdsStranded = (span: Span) => stranded.some((port) => holds(span, port));
-  const restored = lanes.map((lane) => {
+  const restored = lanes.flatMap((lane) => {
     const was = sorted[lane.key];
-    return was !== undefined && holdsStranded(was) ? laneOf(was, lane.key) : lane;
+    if (was !== undefined) return [holdsStranded(was) ? laneOf(was, lane.key) : lane];
+    // Split off a range that comes back whole. One that reaches past it is somebody's own.
+    const span = spanOf(lane);
+    const back =
+      span !== null &&
+      sorted.some(
+        (each) =>
+          holdsStranded(each) && each.fromPort <= span.fromPort && span.toPort <= each.toPort,
+      );
+    return back ? [] : [lane];
   });
   const missing = sorted.flatMap((span, key) =>
     holdsStranded(span) && !lanes.some((lane) => lane.key === key) ? [laneOf(span, key)] : [],

@@ -246,7 +246,7 @@ function Lines({
         {groupLogDays(entries, now).map((group) => (
           <div key={group.key} className="relative">
             {group.heading === null ? null : (
-              <div className="sticky top-(--header-bar) z-5 flex h-7.5 items-center gap-2 border-b border-l-2 border-b-border border-l-muted-foreground/50 bg-secondary/90 pr-3 pl-2.5 text-2xs backdrop-blur-xs phone:top-25">
+              <div className="sticky top-log-bar z-5 flex h-7.5 items-center gap-2 border-b border-l-2 border-b-border border-l-muted-foreground/50 bg-secondary/90 pr-3 pl-2.5 text-2xs backdrop-blur-xs">
                 <Icon name="calendar" className="size-3.5 text-muted-foreground" />
                 <span className="font-semibold text-foreground">{group.heading.label}</span>
                 <span className="text-muted-foreground">{group.heading.date}</span>
@@ -301,7 +301,7 @@ export function LogsTab() {
     <Card>
       <HeaderBar
         ref={top}
-        className="sticky top-0 z-10 min-w-0 bg-card px-2.5 phone:flex-wrap phone:gap-y-1 phone:px-4 phone:py-1.5"
+        className="sticky top-screen z-10 log-bar min-w-0 bg-card px-2.5 phone:flex-wrap phone:gap-y-1 phone:bg-background phone:px-4 phone:py-1.5"
       >
         <form
           role="search"

@@ -215,12 +215,10 @@ const labelPlace = (index: number, span: number) => {
 function Track({
   view,
   keep,
-  disabled,
   onKeep,
 }: {
   readonly view: TierView;
   readonly keep: number;
-  readonly disabled: boolean;
   readonly onKeep: (keep: number) => void;
 }) {
   const { stops } = view;
@@ -251,7 +249,6 @@ function Track({
         <StopRange
           stops={stops}
           amount={keep}
-          disabled={disabled}
           label={`${view.label} backups kept`}
           valueText={`${keep}, ${reachWords(view.tier, keep)}`}
           onPreview={setPreview}
@@ -263,7 +260,7 @@ function Track({
         <span
           aria-hidden
           className={cn(
-            "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 bg-background shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-active:scale-125 peer-disabled:opacity-50",
+            "pointer-events-none absolute top-1/2 size-4 -translate-1/2 rounded-full border-2 bg-background shadow-sm transition-all duration-150 peer-hover:scale-110 peer-focus-visible:ring-3 peer-focus-visible:ring-ring/35 peer-active:scale-125",
             view.ring,
           )}
           style={{ left: percent(at) }}
@@ -275,9 +272,8 @@ function Track({
             key={stop}
             type="button"
             tabIndex={-1}
-            disabled={disabled}
             className={cn(
-              "absolute inset-y-0 flex items-start font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:text-foreground disabled:hover:text-muted-foreground",
+              "absolute inset-y-0 flex items-start font-mono text-2xs whitespace-nowrap text-muted-foreground tabular-nums transition-colors hover:text-foreground",
               labelPlace(index, span),
               keep === stop && "font-medium text-foreground",
             )}
@@ -301,7 +297,6 @@ function KeepBox({
   typed,
   invalid,
   note,
-  disabled,
   onType,
   onSettle,
 }: {
@@ -311,7 +306,6 @@ function KeepBox({
   readonly invalid: boolean;
   /** The id of the problem shown while `invalid`. */
   readonly note: string;
-  readonly disabled: boolean;
   readonly onType: (text: string) => void;
   readonly onSettle: () => void;
 }) {
@@ -323,7 +317,6 @@ function KeepBox({
       aria-invalid={invalid || undefined}
       aria-describedby={invalid ? note : undefined}
       className="h-7 w-16 text-right font-mono tabular-nums desk:text-xs"
-      disabled={disabled}
       value={typed ?? String(keep)}
       onChange={(event) => onType(event.target.value)}
       onBlur={() => {
@@ -337,7 +330,6 @@ function Lane({
   view,
   keep,
   typed,
-  disabled,
   onKeep,
   onType,
   onSettle,
@@ -346,7 +338,6 @@ function Lane({
   readonly view: TierView;
   readonly keep: number;
   readonly typed: string | undefined;
-  readonly disabled: boolean;
   readonly onKeep: (keep: number) => void;
   readonly onType: (text: string) => void;
   readonly onSettle: () => void;
@@ -375,7 +366,7 @@ function Lane({
         </span>
       </span>
       <div className="order-last w-full pt-1 sm:order-none sm:w-auto sm:min-w-0 sm:flex-1">
-        <Track view={view} keep={keep} disabled={disabled} onKeep={onKeep} />
+        <Track view={view} keep={keep} onKeep={onKeep} />
       </div>
       <span className="ml-auto flex items-center gap-1 sm:ml-0">
         <KeepBox
@@ -384,21 +375,18 @@ function Lane({
           typed={typed}
           invalid={invalid}
           note={note}
-          disabled={disabled}
           onType={onType}
           onSettle={onSettle}
         />
-        {disabled ? null : (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="touch-target text-muted-foreground"
-            aria-label={`Remove ${view.label.toLowerCase()} tier`}
-            onClick={onRemove}
-          >
-            <Icon name="close" />
-          </Button>
-        )}
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          className="touch-target text-muted-foreground"
+          aria-label={`Remove ${view.label.toLowerCase()} tier`}
+          onClick={onRemove}
+        >
+          <Icon name="close" />
+        </Button>
       </span>
       {invalid ? (
         <FieldError id={note} className="w-full text-right text-xs sm:order-last">
@@ -451,12 +439,10 @@ function Timeline({ tiers }: { readonly tiers: Tiers }) {
 /** Reports whether all keep inputs hold valid counts; callers must block saving while invalid. */
 export function LadderEditor({
   tiers,
-  disabled,
   onChange,
   onValidChange,
 }: {
   readonly tiers: Tiers;
-  readonly disabled: boolean;
   readonly onChange: (tiers: Tiers) => void;
   readonly onValidChange?: (valid: boolean) => void;
 }) {
@@ -486,7 +472,6 @@ export function LadderEditor({
               view={view}
               keep={kept(tiers, view.tier)}
               typed={typed[view.tier]}
-              disabled={disabled}
               onKeep={(keep) => change(withTier(tiers, view.tier, keep), settled(typed, view.tier))}
               onType={(text) => type(view.tier, text)}
               onSettle={() => change(tiers, settled(typed, view.tier))}
@@ -495,7 +480,7 @@ export function LadderEditor({
           ))}
         </ol>
       )}
-      {disabled || free.length === 0 ? null : (
+      {free.length === 0 ? null : (
         <div className="flex flex-wrap items-center gap-1.5 pointer-coarse:gap-y-5">
           {free.map(({ tier, label, ink, keep, hint }) => (
             <Tooltip key={tier} content={hint}>

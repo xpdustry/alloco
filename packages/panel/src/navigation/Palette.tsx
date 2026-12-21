@@ -1,21 +1,10 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import {
-  Activity,
-  Bot,
-  Building2,
-  History,
-  Layers,
-  Logs,
-  ScrollText,
-  Settings,
-  Share2,
-} from "lucide-react";
+import { Building2, History, Layers, ScrollText } from "lucide-react";
 import { useEffect } from "react";
 
 import { orgsQuery, projectsQuery, recipesQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { answered, type Failure, failureOf, type RemoteData, remoteOf } from "../api/remote.ts";
-import { ORG_TAB_LABELS, useOrgTabGates, visibleTabs } from "../org/tabs.ts";
 import { lookOf } from "../projects/look.ts";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -30,9 +19,10 @@ import {
   CommandSeparator,
 } from "../ui/shadcn/command.tsx";
 import { KindTile } from "../units/UnitState.tsx";
-import { useNodeTabs } from "./me.ts";
+import { useMe } from "./me.ts";
 import { setPalette, togglePalette, usePaletteOpen } from "./palette.ts";
 import { navigate, paths } from "./router.ts";
+import { type Scope, ScopeLabel, type SettingsItem, useOpenSettings } from "./SettingsNav.tsx";
 
 const go = (to: string) => () => {
   setPalette(false);
@@ -98,18 +88,49 @@ const useFindables = (
   };
 };
 
-function OrgPages({ org }: { readonly org: string }) {
-  const tabs = visibleTabs(useOrgTabGates(org));
-  return tabs.map((tab) => (
-    <CommandItem
-      key={tab}
-      value={`page organisation ${ORG_TAB_LABELS[tab]}`}
-      onSelect={go(paths.org(org, tab))}
-    >
-      <Settings />
-      {ORG_TAB_LABELS[tab]}
-    </CommandItem>
-  ));
+/** The same pages as the Settings menu, each with whose settings it holds. */
+function SettingsPages({ org }: { readonly org: string | null }) {
+  const { groups } = useOpenSettings(useMe(), org);
+  return groups.flatMap(({ scope, items }) =>
+    items.map(({ id, label, icon: Glyph, to }) => (
+      <CommandItem
+        key={id}
+        value={`page settings ${SEARCH_WORDS[scope]} ${label} ${ALIASES[id] ?? ""} ${id}`}
+        onSelect={go(to)}
+      >
+        <Glyph />
+        <span className="min-w-0 flex-1 truncate">{label}</span>
+        <span className="text-xs">
+          <ScopeLabel scope={scope} />
+        </span>
+      </CommandItem>
+    )),
+  );
+}
+
+const SEARCH_WORDS: Readonly<Record<Scope, string>> = {
+  org: "organisation",
+  node: "node admin",
+  you: "agents",
+};
+
+/** What else people call a page. */
+const ALIASES: Partial<Record<SettingsItem["id"], string>> = {
+  "node.history": "history audit",
+  "node.people": "access",
+  "node.roles": "access",
+  "org.shared": "shares other organisations",
+};
+
+function NothingFound({
+  org,
+  loading,
+}: {
+  readonly org: string | null;
+  readonly loading: boolean;
+}) {
+  const { checking } = useOpenSettings(useMe(), org);
+  return loading || checking ? "Searching…" : "No matching results.";
 }
 
 function RecipeItems({ read }: { readonly read: RemoteData<ReadonlyArray<Schemas["Recipe"]>> }) {
@@ -159,9 +180,6 @@ function Unloaded({ failure }: { readonly failure: Failure | null }) {
 }
 
 export function Palette({ org }: { readonly org: string | null }) {
-  const nodeTabs = useNodeTabs();
-  const node = nodeTabs.includes("health");
-  const [firstOnNode] = nodeTabs;
   const open = usePaletteOpen();
   useShortcut();
   const { found, failure, loading } = useFindables(open);
@@ -187,7 +205,7 @@ export function Palette({ org }: { readonly org: string | null }) {
         <Unloaded failure={failure} />
         <CommandList>
           <CommandEmpty>
-            {loading || recipes.state === "loading" ? "Searching…" : "No matching results."}
+            <NothingFound org={org} loading={loading || recipes.state === "loading"} />
           </CommandEmpty>
           <CommandGroup heading="Servers">
             {found.flatMap(({ org: each, units }) =>
@@ -246,56 +264,15 @@ export function Palette({ org }: { readonly org: string | null }) {
                 </CommandItem>
               </>
             )}
-            <CommandItem value="page agents tokens account" onSelect={go(paths.account)}>
-              <Bot />
-              Account & tokens
-            </CommandItem>
             <CommandItem value="page all organisations orgs" onSelect={go(paths.orgs)}>
               <Building2 />
               All organisations
             </CommandItem>
-            {org === null ? null : (
-              <CommandItem
-                value="page shared shares other organisations"
-                onSelect={go(paths.shared(org))}
-              >
-                <Share2 />
-                Shared
-              </CommandItem>
-            )}
-            {org === null ? null : <OrgPages org={org} />}
             <CommandItem value="page recipes" onSelect={go(paths.recipes)}>
               <ScrollText />
               Recipes
             </CommandItem>
-            {node ? (
-              <>
-                <CommandItem value="page node admin health" onSelect={go(paths.node())}>
-                  <Activity />
-                  Node
-                </CommandItem>
-                <CommandItem value="page node logs" onSelect={go(paths.node("logs"))}>
-                  <Logs />
-                  Node logs
-                </CommandItem>
-                <CommandItem
-                  value="page node activity history audit"
-                  onSelect={go(paths.node("history"))}
-                >
-                  <History />
-                  Node activity
-                </CommandItem>
-              </>
-            ) : null}
-            {firstOnNode !== undefined && !node ? (
-              <CommandItem
-                value="page node people roles access"
-                onSelect={go(paths.node(firstOnNode))}
-              >
-                <Activity />
-                Node
-              </CommandItem>
-            ) : null}
+            <SettingsPages org={org} />
           </CommandGroup>
           <RecipeItems read={recipes} />
           {many ? (

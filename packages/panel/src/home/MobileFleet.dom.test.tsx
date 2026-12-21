@@ -15,7 +15,6 @@ import {
   setMobile,
 } from "../test/dom.ts";
 import { PHINNER as ME, testUnit } from "../test/fixtures.ts";
-import { SidebarProvider } from "../ui/shadcn/sidebar.tsx";
 import { TooltipProvider } from "../ui/shadcn/tooltip.tsx";
 import { Home } from "./Home.tsx";
 
@@ -119,9 +118,7 @@ const mount = async ({
       <QueryClientProvider client={createQueryClient({ retryDelay: 0 })}>
         <MeContext value={ME}>
           <TooltipProvider>
-            <SidebarProvider>
-              <Home org={ORG} />
-            </SidebarProvider>
+            <Home org={ORG} />
           </TooltipProvider>
         </MeContext>
       </QueryClientProvider>,
@@ -140,52 +137,35 @@ describe("MobileFleet Home", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders the printed header with sidebar trigger, alerts bell, counts, honest incident link, and expandable projects", async () => {
+  it("renders the printed header with its alerts, honest incident links, and one link per project", async () => {
     const view = await mount({ allowed: ["project.create", "unit.create"] });
     await until(() => {
       expect(view.host.textContent).toContain("xpdustry");
       expect(view.host.textContent).toContain("2 of 3 running");
     });
 
-    expect(view.host.querySelector('[data-sidebar="trigger"]')).not.toBeNull();
-    expect(view.host.querySelector('button[aria-label="Alerts"]')).not.toBeNull();
+    expect(view.host.querySelector('header button[aria-label="Alerts"]')).not.toBeNull();
     expect(view.host.querySelector("header")?.textContent).toContain("1 issue");
     expect(view.host.querySelector('button[aria-label="New project"]')).not.toBeNull();
 
     const incidents = view.host.querySelector('section[aria-label="Incidents"]');
-    expect(incidents).not.toBeNull();
     expect(incidents?.textContent).toContain("backend");
     expect(incidents?.textContent).toContain("Out of memory");
     expect(incidents?.textContent).toContain("Inspect");
-    const incidentLink = incidents?.querySelector("a");
-    expect(incidentLink?.getAttribute("href")).toContain("servers/");
+    expect(incidents?.querySelector("a")?.getAttribute("href")).toContain("servers/");
 
-    // Defaults to expanding the project with an incident (mindustry)
-    const mindustryToggle = [...view.host.querySelectorAll("button[aria-expanded]")].find((btn) =>
-      btn.textContent?.includes("mindustry"),
-    );
-    expect(mindustryToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(view.host.textContent).toContain("survival");
-    expect(view.host.textContent).toContain("Open mindustry");
+    // A row opens its project. Its servers wait there.
+    const rows = [...view.host.querySelectorAll('section[aria-label="Projects"] li a')];
+    expect(rows.map((row) => row.getAttribute("href"))).toEqual([
+      expect.stringContaining("projects/"),
+      expect.stringContaining("projects/"),
+    ]);
+    expect(rows.some((row) => row.textContent?.includes("survival"))).toBe(false);
     expect(view.host.querySelector('button[aria-label="Actions for mindustry"]')).not.toBeNull();
-
-    // Collapsing mindustry hides its inline servers, expanding websites reveals docs
-    await press(mindustryToggle);
-    expect(mindustryToggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(view.host.textContent).not.toContain("Open mindustry");
-
-    const websitesToggle = [...view.host.querySelectorAll("button[aria-expanded]")].find((btn) =>
-      btn.textContent?.includes("websites"),
-    );
-    await press(websitesToggle);
-    expect(websitesToggle?.getAttribute("aria-expanded")).toBe("true");
-    expect(view.host.textContent).toContain("docs");
-    expect(view.host.textContent).toContain("Open websites");
-
     await view.unmount();
   });
 
-  it("omits incidents when all servers are healthy and filters servers while auto-expanding matches", async () => {
+  it("omits incidents when all servers are healthy and lists the servers a search matched", async () => {
     const view = await mount({
       unitsByProject: {
         [PRJ_WEBSITES]: [unit(PRJ_WEBSITES, "docs", "running")],
@@ -200,15 +180,17 @@ describe("MobileFleet Home", () => {
     );
     if (filter === null) throw new Error("missing filter input");
     await typed(filter, "survival");
-    expect(view.host.textContent).toContain("survival");
+    expect(view.host.querySelector('ul[aria-label="Matches in mindustry"]')?.textContent).toContain(
+      "survival",
+    );
     expect(view.host.textContent).not.toContain("docs");
 
-    const toggle = view.host.querySelector("button[aria-expanded=true]");
-    await press(toggle);
-    expect(toggle?.getAttribute("aria-expanded")).toBe("false");
-    expect(view.host.textContent).not.toContain("Open mindustry");
-    await typed(filter, "surv");
-    expect(view.host.textContent).toContain("Open mindustry");
+    // A search can name the project and one of its servers.
+    await typed(filter, "s");
+    const matches = (project: string) =>
+      view.host.querySelector(`ul[aria-label="Matches in ${project}"]`)?.textContent;
+    expect(matches("websites")).toContain("docs");
+    expect(matches("mindustry")).toContain("survival");
     await typed(filter, "nonexistent");
     expect(view.host.textContent).toContain("No projects or servers match");
 
@@ -292,7 +274,9 @@ describe("MobileFleet Home", () => {
     const view = await mount();
     try {
       await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
-      expect(view.host.querySelectorAll("li > div > button[aria-expanded]")).toHaveLength(2);
+      expect(view.host.querySelectorAll('section[aria-label="Projects"] > ul > li')).toHaveLength(
+        2,
+      );
       expect(view.host.querySelector('button[aria-label="Grid view"]')).toBeNull();
       expect(view.host.querySelector('button[aria-label="List view"]')).toBeNull();
     } finally {
@@ -303,9 +287,7 @@ describe("MobileFleet Home", () => {
   it("keeps desktop Home intact when not on mobile", async () => {
     const view = await mount({ mobile: false });
     await until(() => expect(view.host.textContent).toContain("xpdustry"));
-    expect(view.host.querySelector('[data-sidebar="trigger"]')).toBeNull();
     expect(view.host.querySelector('section[aria-label="Incidents"]')).toBeNull();
-    expect(view.host.querySelectorAll('button[aria-controls^="project-panel-"]')).toHaveLength(0);
     await view.unmount();
   });
 });

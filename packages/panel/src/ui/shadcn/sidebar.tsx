@@ -1,41 +1,30 @@
 "use client";
 
-import { Drawer } from "@base-ui/react/drawer";
 import { mergeProps } from "@base-ui/react/merge-props";
 import { useRender } from "@base-ui/react/use-render";
 import { cva, type VariantProps } from "class-variance-authority";
 import { PanelLeftIcon } from "lucide-react";
 import * as React from "react";
-import { createPortal } from "react-dom";
 
 import { useShell } from "../../navigation/shell.ts";
-import { useBackClose } from "../backClose.ts";
 import { cn } from "../cn.ts";
 import { useFlag } from "../useFlag.ts";
 import { Button } from "./button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./tooltip.tsx";
 
 const SIDEBAR_WIDTH = "16rem";
-const SIDEBAR_WIDTH_MOBILE = "18rem";
 const SIDEBAR_WIDTH_ICON = "3rem";
 const SIDEBAR_KEYBOARD_SHORTCUT = "b";
 
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
   open: boolean;
-  swipeTarget: HTMLSpanElement | null;
-  setSwipeTarget: (target: HTMLSpanElement | null) => void;
-  openMobile: boolean;
-  setOpenMobile: (open: boolean) => void;
-  isMobile: boolean;
   toggleSidebar: () => void;
 };
 
 const SidebarContext = React.createContext<SidebarContextProps | null>(null);
 
 type CustomProperties = React.CSSProperties & Record<`--${string}`, string>;
-
-const MOBILE_STYLE: CustomProperties = { "--sidebar-width": SIDEBAR_WIDTH_MOBILE };
 
 const useSidebar = () => {
   const context = React.useContext(SidebarContext);
@@ -61,23 +50,21 @@ function SidebarProvider({
   defaultOpen?: boolean;
   drilled?: boolean;
 }) {
-  const isMobile = useShell() === "phone";
-  const [swipeTarget, setSwipeTarget] = React.useState<HTMLSpanElement | null>(null);
-  const [openMobile, setOpenMobile] = React.useState(false);
-
+  const phone = useShell() === "phone";
   const [railOpen, toggleRail] = useFlag("alloco_sidebar", defaultOpen);
   const [away, setAway] = React.useState(false);
   if (!drilled && away) setAway(false);
   const open = drilled ? !away : railOpen;
   const toggleSidebar = () => {
-    if (isMobile) setOpenMobile((open) => !open);
-    else if (drilled) setAway((away) => !away);
+    if (drilled) setAway((away) => !away);
     else toggleRail();
   };
 
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- listens for the window-wide ⌘B / Ctrl+B shortcut while the sidebar is mounted.
   React.useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
+      // A phone's shell has no sidebar to fold.
+      if (phone) return;
       if (event.key === SIDEBAR_KEYBOARD_SHORTCUT && (event.metaKey || event.ctrlKey)) {
         event.preventDefault();
         toggleSidebar();
@@ -86,18 +73,13 @@ function SidebarProvider({
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [toggleSidebar]);
+  }, [phone, toggleSidebar]);
 
   const state = open ? "expanded" : "collapsed";
 
   const contextValue: SidebarContextProps = {
     state,
     open,
-    isMobile,
-    swipeTarget,
-    setSwipeTarget,
-    openMobile,
-    setOpenMobile,
     toggleSidebar,
   };
 
@@ -124,82 +106,25 @@ function SidebarProvider({
   );
 }
 
-// A native fling from the menu button can consume the first tap inside the drawer.
-// React's passive touch listeners cannot cancel it. Leave the scrollable list alone.
-const claimMenuDrag = (element: HTMLElement | null) => {
-  if (!element) return;
-  const claim = (event: TouchEvent) => {
-    if (event.cancelable && event.touches.length === 1) event.preventDefault();
-  };
-  element.addEventListener("touchmove", claim, { passive: false });
-  return () => element.removeEventListener("touchmove", claim);
-};
-
 function Sidebar({
   side = "left",
   variant = "sidebar",
   collapsible = "offcanvas",
   className,
   children,
-  dir,
   ...props
 }: React.ComponentProps<"div"> & {
   side?: "left" | "right";
   variant?: "sidebar" | "floating" | "inset";
   collapsible?: "offcanvas" | "icon";
 }) {
-  const { isMobile, state, openMobile, setOpenMobile, swipeTarget } = useSidebar();
+  const { state } = useSidebar();
   const inset = variant === "floating" || variant === "inset";
-  const drawerActions = useBackClose<Drawer.Root.Actions>(isMobile && openMobile);
-
-  if (isMobile) {
-    return (
-      <Drawer.Root
-        open={openMobile}
-        onOpenChange={setOpenMobile}
-        actionsRef={drawerActions}
-        swipeDirection={side}
-      >
-        {/* Keep swipe-open on the trigger so the screen edge stays free for taps, scrolling and Back. */}
-        {swipeTarget &&
-          createPortal(
-            <Drawer.SwipeArea
-              ref={claimMenuDrag}
-              render={<span />}
-              className="absolute inset-0"
-              onClick={() => setOpenMobile(true)}
-            />,
-            swipeTarget,
-          )}
-        <Drawer.Portal>
-          <Drawer.Backdrop className="fixed inset-0 z-50 bg-black/45 phone-sidebar-backdrop" />
-          <Drawer.Viewport className="fixed inset-0 z-50 flex px-safe">
-            <Drawer.Popup
-              {...props}
-              dir={dir}
-              data-sidebar="sidebar"
-              data-slot="sidebar"
-              data-mobile="true"
-              data-side={side}
-              className={cn(
-                "flex h-full w-(--sidebar-width) max-w-[calc(100%-2.75rem)] phone-sidebar flex-col bg-sidebar text-sm text-sidebar-foreground shadow-lg outline-none",
-                side === "left" ? "border-r" : "ml-auto border-l",
-              )}
-              style={MOBILE_STYLE}
-            >
-              <Drawer.Title className="sr-only">Sidebar</Drawer.Title>
-              {children}
-            </Drawer.Popup>
-          </Drawer.Viewport>
-        </Drawer.Portal>
-      </Drawer.Root>
-    );
-  }
 
   return (
     <div
       className={cn(
-        "group peer hidden text-sidebar-foreground desk:block",
+        "group peer text-sidebar-foreground",
         variant === "inset" ? "[--sidebar-rail-inset:1rem]" : "[--sidebar-rail-inset:0.5rem]",
       )}
       data-state={state}
@@ -223,7 +148,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "absolute inset-y-0 z-10 hidden w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out group-data-[state=collapsed]:delay-35 data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] motion-reduce:transition-none motion-reduce:delay-0 desk:flex",
+          "absolute inset-y-0 z-10 flex w-(--sidebar-width) transition-[left,right,width] duration-250 ease-out group-data-[state=collapsed]:delay-35 data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] motion-reduce:transition-none motion-reduce:delay-0",
           variant === "inset"
             ? "overflow-clip p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4)))] group-data-[collapsible=icon]:px-0"
             : variant === "floating"
@@ -251,23 +176,22 @@ function Sidebar({
 }
 
 function SidebarTrigger({ className, onClick, ...props }: React.ComponentProps<typeof Button>) {
-  const { toggleSidebar, isMobile, openMobile, open, setSwipeTarget } = useSidebar();
+  const { toggleSidebar, open } = useSidebar();
 
   return (
     <Button
-      aria-expanded={isMobile ? openMobile : open}
+      aria-expanded={open}
       data-sidebar="trigger"
       data-slot="sidebar-trigger"
       variant="ghost"
       size="icon-sm"
-      className={cn(isMobile && "relative", className)}
+      className={className}
       onClick={(event) => {
         onClick?.(event);
         toggleSidebar();
       }}
       {...props}
     >
-      {isMobile ? <span ref={setSwipeTarget} className="absolute inset-0" /> : null}
       <PanelLeftIcon />
       <span className="sr-only">Toggle Sidebar</span>
     </Button>
@@ -456,7 +380,7 @@ function SidebarMenuButton({
     isActive?: boolean;
     tooltip?: string | React.ComponentProps<typeof TooltipContent>;
   } & VariantProps<typeof sidebarMenuButtonVariants>) {
-  const { isMobile, state } = useSidebar();
+  const { state } = useSidebar();
   const comp = useRender({
     defaultTagName: "button",
     props: mergeProps<"button">(
@@ -486,7 +410,7 @@ function SidebarMenuButton({
 
   // Only the rail needs its names spelled out. An unseen tooltip would still take the next Escape.
   return (
-    <Tooltip disabled={state !== "collapsed" || isMobile}>
+    <Tooltip disabled={state !== "collapsed"}>
       {comp}
       <TooltipContent side="right" align="center" {...tooltip} />
     </Tooltip>
@@ -523,20 +447,6 @@ function SidebarMenuAction({
   });
 }
 
-function SidebarMenuBadge({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sidebar-menu-badge"
-      data-sidebar="menu-badge"
-      className={cn(
-        "pointer-events-none absolute right-1 flex h-5 min-w-5 items-center justify-center rounded-md px-1 text-xs font-medium text-sidebar-foreground tabular-nums select-none group-data-[collapsible=icon]:hidden peer-hover/menu-button:text-sidebar-accent-foreground peer-data-[size=default]/menu-button:top-1.5 peer-data-[size=lg]/menu-button:top-2.5 peer-data-[size=sm]/menu-button:top-1 peer-data-active/menu-button:text-sidebar-accent-foreground pointer-coarse:peer-data-[size=default]/menu-button:top-3",
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
 export {
   Sidebar,
   SidebarContent,
@@ -549,7 +459,6 @@ export {
   SidebarInset,
   SidebarMenu,
   SidebarMenuAction,
-  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarProvider,

@@ -334,7 +334,7 @@ function Workspace({
       <Card
         ref={card}
         className={cn(
-          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden desk:min-h-96",
+          "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden own-scroller desk:min-h-96",
           treeShown ? "@xl/files:grid-cols-files" : "grid-cols-1",
         )}
       >
@@ -378,6 +378,8 @@ function Workspace({
         </div>
         <div
           ref={nav.paneRef}
+          // An open file edits down to the bottom edge.
+          data-dockless={nav.paned && !nav.shown.folder ? "" : undefined}
           className={cn(
             "flex min-h-0 min-w-0 flex-col overflow-y-auto",
             !nav.paned && "@max-xl/files:hidden",

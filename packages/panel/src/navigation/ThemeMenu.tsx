@@ -1,5 +1,4 @@
 import { Check, Palette } from "lucide-react";
-import type { ReactNode } from "react";
 
 import { Button } from "../ui/shadcn/button.tsx";
 import {
@@ -9,10 +8,38 @@ import {
   DropdownMenuTrigger,
 } from "../ui/shadcn/dropdown-menu.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
-import { palettes, savePalette, usePalette } from "../ui/theme.ts";
+import { palettes, savePalette, usePalette, type Palette as Theme } from "../ui/theme.ts";
 
-export function ThemeMenu({ children }: { readonly children?: ReactNode }) {
+/** A theme's surface and accent, at a glance. */
+export function ThemeSwatch({ palette }: { readonly palette: Theme }) {
+  return (
+    <span
+      aria-hidden
+      data-imprime={palette}
+      className="size-4 shrink-0 rounded-full bg-linear-to-br from-card from-50% to-brand to-50% ring-1 ring-foreground/15"
+    />
+  );
+}
+
+/** Every theme, with the one in use checked. */
+export function ThemeChoices() {
   const selected = usePalette();
+  return palettes.map(({ value, label }) => (
+    <DropdownMenuItem
+      key={value}
+      role="menuitemradio"
+      aria-checked={selected === value}
+      className="min-h-8 gap-2 px-2"
+      onClick={() => savePalette(value)}
+    >
+      <ThemeSwatch palette={value} />
+      {label}
+      {selected === value ? <Check className="ml-auto" /> : null}
+    </DropdownMenuItem>
+  ));
+}
+
+export function ThemeMenu() {
   return (
     <DropdownMenu>
       <Tooltip>
@@ -24,35 +51,18 @@ export function ThemeMenu({ children }: { readonly children?: ReactNode }) {
                   variant="ghost"
                   size="icon-sm"
                   aria-label="Theme"
-                  className="touch-target phone:w-full! phone:justify-between phone:pr-3 phone:pl-1 desk:pointer-coarse:mx-2"
+                  className="touch-target pointer-coarse:mx-2"
                 />
               }
             />
           }
         >
-          {children}
           <Palette />
         </TooltipTrigger>
         <TooltipContent>Theme</TooltipContent>
       </Tooltip>
-      <DropdownMenuContent align="end" className="desk:w-48">
-        {palettes.map(({ value, label }) => (
-          <DropdownMenuItem
-            key={value}
-            role="menuitemradio"
-            aria-checked={selected === value}
-            className="min-h-8 gap-2 px-2"
-            onClick={() => savePalette(value)}
-          >
-            <span
-              aria-hidden
-              data-imprime={value}
-              className="size-4 shrink-0 rounded-full bg-linear-to-br from-card from-50% to-brand to-50% ring-1 ring-foreground/15"
-            />
-            {label}
-            {selected === value ? <Check className="ml-auto" /> : null}
-          </DropdownMenuItem>
-        ))}
+      <DropdownMenuContent align="end" className="w-48">
+        <ThemeChoices />
       </DropdownMenuContent>
     </DropdownMenu>
   );

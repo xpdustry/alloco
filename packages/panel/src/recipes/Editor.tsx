@@ -8,6 +8,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
+import { cn } from "../ui/cn.ts";
 import { CodeArea, isSaveShortcut } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -557,7 +558,11 @@ export function RecipeEditorView({
   return (
     <EditorContext value={editor}>
       <div
-        className="flex min-w-0 flex-col gap-4 phone:grow phone:pt-safe-3 desk:gap-6"
+        data-dockless={editor.mode === "yaml" || editor.created ? "" : undefined}
+        className={cn(
+          "flex min-w-0 flex-col gap-4 phone:grow phone:pt-safe-3 desk:gap-6",
+          editor.created && editor.mode === "form" && "phone:pb-safe-2",
+        )}
         onKeyDown={(event) => {
           if (!isSaveShortcut(event) || editor.readOnly) return;
           event.preventDefault();

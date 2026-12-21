@@ -198,7 +198,7 @@ describe("Mobile ProjectPage & Fleet", () => {
   it("recolours the project print without changing the cuts, even with no icon on screen", async () => {
     const printed = async (color: string) => {
       const view = await mount({ look: { icon: "gamepad", color } });
-      const print = () => view.host.querySelector('[data-slot="imprime"] > svg');
+      const print = () => view.host.querySelector('[data-slot="imprime"] > svg:has(g)');
       await until(() => expect(print()).not.toBeNull());
       const seen = {
         shape: print()?.innerHTML,

@@ -1,7 +1,13 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
-import { useCapabilities, useCapability, type Capability } from "../api/capabilities.ts";
+import {
+  ALLOWED,
+  type Capability,
+  deniedBecause,
+  useCapabilities,
+  useCapability,
+} from "../api/capabilities.ts";
 import { orgsQuery, portsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSetPortRanges } from "../api/network.ts";
@@ -9,15 +15,15 @@ import { useAddPortRange, useReleasePortRange } from "../api/orgAdmin.ts";
 import { answered, type Failure, type RemoteData, remoteOf } from "../api/remote.ts";
 import { usePinned } from "../api/seen.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
-import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
-import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
 import { Bar } from "../ui/Usage.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import { PortLanes } from "./PortLanes.tsx";
@@ -48,6 +54,8 @@ import {
 
 type Organisation = Schemas["Organisation"];
 type PortRange = Schemas["PortRange"];
+
+const HELD = deniedBecause("Save or discard your changes first.");
 
 function PortInput({
   id,
@@ -80,6 +88,11 @@ function PortInput({
   );
 }
 
+const ALLOCATIONS = [
+  { value: "single", label: "Single port" },
+  { value: "range", label: "Range" },
+] as const;
+
 export function AddRangeDialog({
   org,
   onClose,
@@ -107,26 +120,12 @@ export function AddRangeDialog({
       }}
       onClose={onClose}
     >
-      <div role="group" aria-label="Allocation" className="flex gap-1">
-        <Button
-          type="button"
-          size="sm"
-          aria-pressed={!multiple}
-          variant={multiple ? "ghost" : "secondary"}
-          onClick={() => setMultiple(false)}
-        >
-          Single port
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          aria-pressed={multiple}
-          variant={multiple ? "secondary" : "ghost"}
-          onClick={() => setMultiple(true)}
-        >
-          Range
-        </Button>
-      </div>
+      <Pills
+        label="Allocation"
+        value={multiple ? "range" : "single"}
+        choices={ALLOCATIONS}
+        onChange={(next) => setMultiple(next === "range")}
+      />
       <div className={multiple ? "grid gap-4 sm:grid-cols-2" : ""}>
         <Field label={multiple ? "Start port" : "Port"} error={error}>
           {(id, hint) => (
@@ -367,18 +366,30 @@ function DraftEditor({
   const save = useSetPortRanges(organisation.id);
   // Pins the organisation revision on mount so concurrent edits fail with 409 instead of overwriting.
   const pinned = usePinned(organisation);
-  const reset = () => {
-    pinned.rebase(organisation);
-    onReset();
-  };
-  const busy = save.isPending;
-  const next =
-    savable(lanes, ranges, neighbours, used) && !pinned.moved ? draftRanges(lanes) : null;
+  const dirty = draftChanged(lanes, ranges);
+  const next = savable(lanes, ranges, neighbours, used) ? draftRanges(lanes) : null;
   return (
-    <>
-      <div className="px-4 empty:hidden">
-        <ChangedSince moved={pinned.moved} onRestart={reset} />
-      </div>
+    <SettingsForm
+      name="Public ports"
+      dirty={dirty}
+      problem={dirty && next === null ? "Fix the marked ports first." : null}
+      moved={pinned.moved}
+      save={save}
+      onSave={() => {
+        if (next === null) return undefined;
+        return save.mutateAsync(
+          {
+            ranges: next.map(({ fromPort, toPort }) => ({ fromPort, toPort })),
+            revision: pinned.revision,
+          },
+          { onSuccess: onDone },
+        );
+      }}
+      onReset={() => {
+        pinned.rebase(organisation);
+        onReset();
+      }}
+    >
       <PortLanes
         lanes={lanes}
         original={ranges}
@@ -386,42 +397,7 @@ function DraftEditor({
         used={used}
         onLanes={onLanes}
       />
-      <ProblemBanner className="mx-4 mb-3" error={save.error} />
-      <div className="flex flex-wrap justify-end gap-2 border-t px-4 py-3">
-        <Button
-          variant="ghost"
-          size="sm"
-          className="mr-auto"
-          disabled={(!draftChanged(lanes, ranges) && !pinned.moved) || busy}
-          onClick={reset}
-        >
-          <Icon name="refresh" />
-          Reset
-        </Button>
-        <Button variant="ghost" size="sm" disabled={busy} onClick={onDone}>
-          Cancel
-        </Button>
-        <Button
-          variant="default"
-          size="sm"
-          disabled={next === null}
-          loading={busy}
-          onClick={() => {
-            if (next !== null) {
-              save.mutate(
-                {
-                  ranges: next.map(({ fromPort, toPort }) => ({ fromPort, toPort })),
-                  revision: pinned.revision,
-                },
-                { onSuccess: onDone },
-              );
-            }
-          }}
-        >
-          Save ranges
-        </Button>
-      </div>
-    </>
+    </SettingsForm>
   );
 }
 
@@ -473,7 +449,15 @@ export function PortRangesCard({ organisation }: { readonly organisation: Organi
                 Edit ports
               </GatedButton>
             </>
-          ) : undefined
+          ) : (
+            <GatedButton
+              gate={draftChanged(lanes, ranges) ? HELD : ALLOWED}
+              size="sm"
+              onClick={() => setEditing(null)}
+            >
+              Done
+            </GatedButton>
+          )
         }
       />
       {adding ? <AddRangeDialog org={org} onClose={() => setAdding(false)} /> : null}

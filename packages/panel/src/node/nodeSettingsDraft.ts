@@ -10,7 +10,7 @@ export type Level = Schemas["NodeLogLevel"];
 
 const BOUNDS = NodeSettings.NODE_SETTINGS_BOUNDS;
 
-/** What happens to the stored OTLP headers: kept, replaced by `text`, or removed. */
+/** What happens to the stored OTLP headers: kept, replaced by `text` once there is any, or removed. */
 export type Headers =
   | { readonly mode: "keep" }
   | { readonly mode: "replace"; readonly text: string }
@@ -119,7 +119,7 @@ export const problemsOf = (draft: Draft): Problems => {
   const endpoint = draft.otlpEndpoint.trim();
   const url = endpoint === "" ? undefined : endpointProblem(endpoint);
   if (url !== undefined) problems.otlpEndpoint = url;
-  if (draft.headers.mode === "replace") {
+  if (draft.headers.mode === "replace" && draft.headers.text.trim() !== "") {
     const headers = headersProblem(draft.headers.text);
     if (headers !== undefined) problems.headers = headers;
   }
@@ -160,7 +160,9 @@ export const editOf = (draft: Draft, settings: Settings): Edit => {
     ...(keep === settings.keepSystemBackups ? {} : { keepSystemBackups: keep }),
     ...(nodeName === settings.nodeName ? {} : { nodeName }),
     ...(otlpEndpoint === settings.otlpEndpoint ? {} : { otlpEndpoint }),
-    ...(draft.headers.mode === "replace" ? { otlpHeaders: draft.headers.text.trim() } : {}),
+    ...(draft.headers.mode === "replace" && draft.headers.text.trim() !== ""
+      ? { otlpHeaders: draft.headers.text.trim() }
+      : {}),
     ...(draft.headers.mode === "remove" && settings.hasOtlpHeaders ? { otlpHeaders: null } : {}),
     ...(cpu === settings.gatewayCpuMillis ? {} : { gatewayCpuMillis: cpu }),
     ...(memory === settings.gatewayMemoryMib ? {} : { gatewayMemoryMib: memory }),

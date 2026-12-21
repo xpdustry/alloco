@@ -8,6 +8,7 @@ import type { Schemas } from "../api/client.ts";
 import { Link } from "../navigation/Link.tsx";
 import { OrgMark } from "../navigation/OrgMark.tsx";
 import { paths } from "../navigation/router.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
@@ -107,7 +108,7 @@ export function OrgsPage({ current }: { readonly current: string | null }) {
   const [adding, setAdding] = useState(false);
   const [fresh, setFresh] = useState<string | null>(null);
   return (
-    <Page title="Organisations">
+    <Page title="Organisations" up={metaOf({ page: "orgs" }).parent}>
       <Card className="@container">
         <CardHeader
           title="Budgets"

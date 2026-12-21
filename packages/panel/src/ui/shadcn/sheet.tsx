@@ -60,7 +60,7 @@ function SheetContent({
             render={
               <Button
                 variant="ghost"
-                className="touch-target absolute top-3 right-3"
+                className="touch-target absolute top-3 right-3 phone:top-[calc(0.75rem+env(safe-area-inset-top))]"
                 size="icon-sm"
               />
             }

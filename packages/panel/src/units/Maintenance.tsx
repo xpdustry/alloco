@@ -1,6 +1,5 @@
 import { Bytes } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
-import { Wrench } from "lucide-react";
 import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
@@ -18,15 +17,15 @@ import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { BudgetPreview } from "../org/BudgetPreview.tsx";
 import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { deleteWords, recipeRunWords } from "./consequences.ts";
-import { SettingTitle } from "./Setting.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
+import { deleteSummary, deleteWords, recipeRunWords } from "./consequences.ts";
 
 type Unit = Schemas["Unit"];
 
@@ -138,33 +137,41 @@ export function Maintenance({ org, unit }: { readonly org: string; readonly unit
   const [asking, setAsking] = useState<Asking>(null);
   const close = () => setAsking(null);
   return (
-    <Card className="flex-row flex-wrap items-center justify-between gap-2 px-3 py-2 phone:px-4">
-      <SettingTitle icon={Wrench}>Maintenance</SettingTitle>
-      {unit.recipeId !== null ? (
-        <div className="flex flex-wrap gap-2 @max-xl:order-last @max-xl:w-full @max-xl:border-t @max-xl:pt-2 @xl:mr-auto @xl:pl-3">
-          <GatedButton gate={update} size="sm" onClick={() => setAsking("update")}>
-            <Icon name="refresh" />
-            Update
+    <>
+      {unit.recipeId === null ? null : (
+        <SettingsGroup title="Maintenance">
+          <FieldRow
+            label="Update"
+            description="Fetches the image again and runs the recipe’s update steps, if any."
+          >
+            <GatedButton gate={update} onClick={() => setAsking("update")}>
+              <Icon name="refresh" />
+              Update
+            </GatedButton>
+          </FieldRow>
+          <FieldRow
+            label="Reinstall"
+            description="Wipes the paths the recipe lists, if any, then installs it again."
+          >
+            <GatedButton gate={update} onClick={() => setAsking("reinstall")}>
+              <Icon name="restart" />
+              Reinstall
+            </GatedButton>
+          </FieldRow>
+        </SettingsGroup>
+      )}
+      <SettingsGroup tone="danger">
+        <FieldRow label={`Delete ${unit.name}`} description={deleteSummary(unit)}>
+          <GatedButton gate={remove} variant="destructive" onClick={() => setAsking("delete")}>
+            <Icon name="trash" />
+            Delete server
           </GatedButton>
-          <GatedButton gate={update} size="sm" onClick={() => setAsking("reinstall")}>
-            <Icon name="restart" />
-            Reinstall
-          </GatedButton>
-        </div>
-      ) : null}
-      <GatedButton
-        gate={remove}
-        size="sm"
-        variant="destructive"
-        onClick={() => setAsking("delete")}
-      >
-        <Icon name="trash" />
-        Delete server
-      </GatedButton>
+        </FieldRow>
+      </SettingsGroup>
       {asking !== null && asking !== "delete" ? (
         <RecipeRunDialog unit={unit} verb={asking} onClose={close} />
       ) : null}
       {asking === "delete" ? <DeleteServerDialog org={org} unit={unit} onClose={close} /> : null}
-    </Card>
+    </>
   );
 }

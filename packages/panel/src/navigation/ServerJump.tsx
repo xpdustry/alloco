@@ -1,4 +1,4 @@
-import { Activity, Check, Layers, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { createContext, useContext, useState, type ReactNode } from "react";
 
 import { failureOf } from "../api/remote.ts";
@@ -171,69 +171,5 @@ export function ServerJump({
         </BottomSheet>
       )}
     </JumpContext>
-  );
-}
-
-export function MobileNavigation({
-  org,
-  route,
-}: Omit<Location, "org"> & {
-  /** `null` until the first visit finds an organisation: the bar shows, its links wait. */
-  readonly org: string | null;
-}) {
-  const home = route.page === "root" || route.page === "home";
-  if (!home && route.page !== "history" && route.page !== "recipes") return null;
-  return (
-    <WorkspaceDock org={org} active={home ? "home" : route.page === "history" ? "history" : null} />
-  );
-}
-
-export function WorkspaceDock({
-  org,
-  active,
-}: {
-  readonly org: string | null;
-  readonly active: "home" | "history" | null;
-}) {
-  return (
-    <nav aria-label="Main" inert={org === null} data-phone-dock="">
-      <div data-destinations="">
-        <Link
-          className="focus-ring-inset"
-          aria-current={active === "home" ? "page" : undefined}
-          to={org === null ? "/" : paths.home(org)}
-          root
-        >
-          <Layers />
-          Fleet
-        </Link>
-        <Link
-          className="focus-ring-inset"
-          aria-current={active === "history" ? "page" : undefined}
-          to={org === null ? "/" : paths.history(org)}
-          root
-        >
-          <Activity />
-          Activity
-        </Link>
-      </div>
-      <JumpButton />
-    </nav>
-  );
-}
-
-export function JumpButton() {
-  const jump = useServerJump();
-  return (
-    <button
-      type="button"
-      className="focus-ring"
-      aria-label="Jump to server"
-      data-search-trigger=""
-      onClick={jump}
-      aria-haspopup="dialog"
-    >
-      <Search />
-    </button>
   );
 }

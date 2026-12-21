@@ -20,7 +20,20 @@ interface ToastAction {
   readonly onClick: () => void;
 }
 
-export const toast = (tone: ToastTone, title: string, detail?: string, action?: ToastAction) => {
+/** A keyboard that leaves room for little more than the field hides toasts: show one once it is gone. */
+const whenThereIsRoom = (show: () => void) => {
+  const root = document.documentElement;
+  const cramped = () => root.dataset["keyboard"] === "tight";
+  if (!cramped()) return show();
+  const watcher = new MutationObserver(() => {
+    if (cramped()) return;
+    watcher.disconnect();
+    show();
+  });
+  watcher.observe(root, { attributeFilter: ["data-keyboard"] });
+};
+
+const add = (tone: ToastTone, title: string, detail?: string, action?: ToastAction) => {
   const id = JSON.stringify([tone, title, detail ?? null]);
   const count = (repeats.get(id) ?? 0) + 1;
   repeats.set(id, count);
@@ -37,6 +50,8 @@ export const toast = (tone: ToastTone, title: string, detail?: string, action?: 
       : { actionProps: { children: action.label, onClick: action.onClick } }),
   });
 };
+
+export const toast = (...notice: Parameters<typeof add>) => whenThereIsRoom(() => add(...notice));
 
 const ICONS: Readonly<Record<ToastTone, IconName>> = {
   info: "info",

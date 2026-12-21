@@ -1,6 +1,10 @@
 import type { ReactNode } from "react";
 
+import type { Up } from "../navigation/routes.ts";
+import { useShell } from "../navigation/shell.ts";
 import { cn } from "./cn.ts";
+import { Imprime } from "./Imprime.tsx";
+import { ScreenHeader, type Artwork } from "./ScreenHeader.tsx";
 
 let pendingFocus: { readonly from: Element | null } | null = null;
 
@@ -58,86 +62,162 @@ export function ScreenHeading({
   );
 }
 
-function Heading({
+function DeskHeader({
   title,
-  eyebrow,
-  description,
-  icon,
-}: {
-  readonly title: ReactNode;
-  readonly eyebrow: ReactNode;
-  readonly description: ReactNode;
-  readonly icon: ReactNode;
-}) {
-  return (
-    <div className="flex min-h-12 max-w-full min-w-0 items-center gap-3">
-      {icon}
-      <div className="min-w-0">
-        {eyebrow === undefined ? null : (
-          <div className="mb-1 flex min-w-0 items-center gap-1.5 text-xs wrap-anywhere text-muted-foreground">
-            {eyebrow}
-          </div>
-        )}
-        <h1
-          ref={claimFocus}
-          tabIndex={-1}
-          data-page-heading
-          className="text-xl leading-7 font-heading tracking-heading wrap-anywhere outline-none"
-        >
-          {title}
-        </h1>
-        {description === undefined ? null : (
-          <div className="mt-0.5 flex min-h-5 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm leading-5 wrap-anywhere text-muted-foreground tabular-nums">
-            {description}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-/** Keep the same child tree across rotations, including dialogs and drafts inside the active pane. */
-export function Page({
-  compactHeader,
-  title,
-  headerClassName,
   eyebrow,
   description,
   icon,
   actions,
-  children,
-}: {
+  artwork,
+  headerClassName,
+}: Omit<PageProps, "children">) {
+  const printed = artwork !== undefined;
+  const header = (
+    <header
+      className={cn(
+        "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between",
+        printed && "min-h-22 px-6 py-4",
+        headerClassName,
+      )}
+    >
+      <div className="flex min-h-12 max-w-full min-w-0 items-center gap-3">
+        {icon}
+        <div className="min-w-0">
+          {eyebrow === undefined ? null : (
+            <div className="mb-1 flex min-w-0 items-center gap-1.5 text-xs wrap-anywhere text-muted-foreground">
+              {eyebrow}
+            </div>
+          )}
+          <ScreenHeading
+            className={cn(
+              "wrap-anywhere",
+              printed ? "text-3xl leading-tight" : "text-xl leading-7",
+            )}
+          >
+            {title}
+          </ScreenHeading>
+          {description === undefined ? null : (
+            <div
+              className={cn(
+                "mt-0.5 flex min-h-5 min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-sm leading-5 wrap-anywhere tabular-nums",
+                printed ? "text-foreground/85" : "text-muted-foreground",
+              )}
+            >
+              {description}
+            </div>
+          )}
+        </div>
+      </div>
+      {actions === undefined || actions === null ? null : (
+        <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+      )}
+    </header>
+  );
+  return printed ? (
+    <Imprime
+      project={artwork === "workspace" ? undefined : artwork}
+      className="rounded-xl ring-1 ring-foreground/10"
+    >
+      {header}
+    </Imprime>
+  ) : (
+    header
+  );
+}
+
+/** Content reads at about 72rem and a form at 46rem. A console, files and wide tables take it all. */
+const WIDTHS = { content: "max-w-288", form: "max-w-184", full: "max-w-none" } as const;
+
+interface PageProps {
+  /** `undefined` while it loads. */
   readonly title: ReactNode;
-  readonly compactHeader?: ReactNode;
-  readonly headerClassName?: string;
   readonly eyebrow?: ReactNode;
   readonly icon?: ReactNode;
   readonly description?: ReactNode;
   readonly actions?: ReactNode;
+  readonly headerClassName?: string;
+  /** Whose print the header wears. The desktop prints it for Fleet and projects only. */
+  readonly artwork?: "workspace" | Artwork;
+  /** The screen above, for the phone's back button. */
+  readonly up?: Up | null;
+  /** The page's sections, as a `SectionNav`. Settings has none: the sidebar and the hub list its pages. */
+  readonly nav?: ReactNode;
+  readonly width?: keyof typeof WIDTHS;
+  /** Where the phone's shorter header differs: a one-line `meta`, and at most two round `actions`. */
+  readonly phone?: {
+    readonly title?: ReactNode;
+    readonly meta?: ReactNode;
+    readonly actions?: ReactNode;
+    readonly artwork?: Artwork;
+  };
   readonly children: ReactNode;
-}) {
+}
+
+function PhoneHeader({
+  title,
+  eyebrow,
+  description,
+  artwork,
+  up,
+  nav,
+  phone = {},
+}: Omit<PageProps, "children">) {
+  const print = "artwork" in phone ? phone.artwork : artwork === "workspace" ? undefined : artwork;
+  return (
+    <ScreenHeader
+      title={
+        title === undefined ? undefined : (
+          <ScreenHeading className="truncate text-xl leading-6 [@media(height<31.25rem)]:text-base">
+            {phone.title ?? title}
+          </ScreenHeading>
+        )
+      }
+      meta={phone.meta ?? description ?? eyebrow}
+      artwork={print}
+      up={up}
+      actions={phone.actions}
+      nav={nav}
+    />
+  );
+}
+
+/**
+ * Every screen's frame: one header, its sections, then the content. The header and the sections keep
+ * their place whatever width a section asks for. Keep the same child tree across rotations, including
+ * dialogs and drafts inside the active pane.
+ */
+export function Page({ width = "content", children, ...header }: PageProps) {
+  const mobile = useShell() === "phone";
+  const column = cn("mx-auto w-full min-w-0", WIDTHS[header.nav === undefined ? width : "content"]);
   return (
     <div
-      data-panel-page
-      className={cn(
-        "@container/page mx-auto flex w-full max-w-384 min-w-0 flex-1 flex-col",
-        !compactHeader && "gap-2 pb-6 desk:page-gap-6 desk:px-6 desk:pt-6 desk:pb-12",
-      )}
+      data-panel-page=""
+      className="flex w-full min-w-0 flex-1 flex-col desk:page-gap-6 desk:px-6 desk:pt-6 desk:pb-12"
     >
-      {compactHeader || (
-        <header
+      {mobile ? (
+        <PhoneHeader {...header} />
+      ) : (
+        <div className={cn("@container/page", column)}>
+          <DeskHeader {...header} />
+        </div>
+      )}
+      {mobile || header.nav === undefined ? null : <div className={column}>{header.nav}</div>}
+      <div className={cn(column, "flex flex-1 flex-col", width === "full" && WIDTHS.full)}>
+        <div
           className={cn(
-            "flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between phone:gap-2 phone:px-4 phone:pt-safe-3 phone:pb-1",
-            headerClassName,
+            "@container/page flex w-full min-w-0 flex-1 flex-col desk:page-gap-6",
+            width === "form" && [
+              WIDTHS.form,
+              // A phone runs a form's cards together, so each stands well clear of the one before it.
+              "settings-titles phone:gap-6",
+            ],
+            // The phone's console and files run edge to edge.
+            width === "content" && "phone:gap-2",
           )}
         >
-          <Heading title={title} eyebrow={eyebrow} description={description} icon={icon} />
-          {actions === undefined ? null : (
-            <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
-          )}
-        </header>
-      )}
-      {children}
+          {children}
+        </div>
+      </div>
     </div>
   );
 }

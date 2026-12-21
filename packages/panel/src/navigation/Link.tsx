@@ -3,7 +3,8 @@ import type { ComponentProps, MouseEvent } from "react";
 import { panelHref } from "./links.ts";
 import { navigate, switchRoot, up } from "./router.ts";
 
-const opensElsewhere = (event: MouseEvent) =>
+/** Whether a click is the browser's own: a new tab, a new window, a download. */
+export const opensElsewhere = (event: MouseEvent) =>
   event.button !== 0 || [event.metaKey, event.ctrlKey, event.shiftKey, event.altKey].includes(true);
 
 /**

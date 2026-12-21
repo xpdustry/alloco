@@ -319,7 +319,7 @@ export const useDeleteManagedFile = (unit: string, leave: () => void) =>
         }),
       ),
     {
-      leave,
+      landed: leave,
       inline: true,
       success: "Stopped managing the file",
       invalidates: () => [keys.managedFiles(unit), roots.units],

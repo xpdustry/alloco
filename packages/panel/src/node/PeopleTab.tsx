@@ -40,6 +40,7 @@ import { SortedTable, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
+import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -160,24 +161,26 @@ function CreatePersonDialog({ onClose }: { readonly onClose: () => void }) {
           create.mutate({ username: name, password }, { onSuccess: onClose });
         }}
       >
-        <Field
-          label="Username"
-          hint="2 to 32 lowercase letters, numbers, dots, hyphens, or underscores. Must start with a letter or number."
-          error={nameProblem}
-        >
-          {(id, hint) => (
-            <Input
-              id={id}
-              data-autofocus
-              autoComplete="off"
-              aria-describedby={hint}
-              aria-invalid={nameProblem !== null || undefined}
-              value={username}
-              onChange={(event) => setUsername(event.target.value)}
-            />
-          )}
-        </Field>
-        <PasswordField label="Initial password" value={password} onChange={setPassword} />
+        <Frozen pending={create.isPending}>
+          <Field
+            label="Username"
+            hint="2 to 32 lowercase letters, numbers, dots, hyphens, or underscores. Must start with a letter or number."
+            error={nameProblem}
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                data-autofocus
+                autoComplete="off"
+                aria-describedby={hint}
+                aria-invalid={nameProblem !== null || undefined}
+                value={username}
+                onChange={(event) => setUsername(event.target.value)}
+              />
+            )}
+          </Field>
+          <PasswordField label="Initial password" value={password} onChange={setPassword} />
+        </Frozen>
         <ProblemBanner error={create.error} />
       </form>
     </Dialog>
@@ -213,7 +216,9 @@ function ResetPasswordDialog({ person, onClose }: AskProps) {
           reset.mutate({ person: person.id, password }, { onSuccess: onClose });
         }}
       >
-        <PasswordField label="New password" value={password} onChange={setPassword} />
+        <Frozen pending={reset.isPending}>
+          <PasswordField label="New password" value={password} onChange={setPassword} />
+        </Frozen>
         <ProblemBanner error={reset.error} />
       </form>
     </Dialog>
@@ -707,7 +712,8 @@ function PeopleTable({
         { label: "Actions", hidden: true, className: "w-16" },
       ]}
       rows={people}
-      className="phone:[&_td]:px-2 phone:[&_td:first-child]:pl-4 phone:[&_th]:px-2 phone:[&_th:first-child]:pl-4"
+      // The fold clips its rows, so a heading sticks to the fold and not under the screen's header.
+      className="phone:[&_td]:px-2 phone:[&_td:first-child]:pl-4 [&_th]:top-0 phone:[&_th]:px-2 phone:[&_th:first-child]:pl-4"
       sortBy={PEOPLE_SORTS}
     >
       {(person) => (
@@ -789,7 +795,7 @@ function PeopleCard({ me }: { readonly me: string }) {
             <>
               {/* Inviting on the node hands out a node role: it takes giving access to the node. */}
               {powers.entrust ? (
-                <Button size="toolbar" onClick={() => open(() => setInviting(true))}>
+                <Button size="sm" onClick={() => open(() => setInviting(true))}>
                   <Icon name="link" />
                   <span>
                     Invite<span className="max-sm:sr-only"> person</span>
@@ -797,11 +803,7 @@ function PeopleCard({ me }: { readonly me: string }) {
                 </Button>
               ) : null}
               {powers.manage ? (
-                <Button
-                  size="toolbar"
-                  variant="default"
-                  onClick={() => open(() => setAdding(true))}
-                >
+                <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>
                   <Icon name="plus" />
                   <span>
                     Add<span className="max-sm:sr-only"> person</span>
@@ -851,9 +853,9 @@ function PeopleCard({ me }: { readonly me: string }) {
 
 export function PeopleTab({ me }: { readonly me: string }) {
   return (
-    <div className="flex flex-col gap-5">
+    <>
       <PeopleCard me={me} />
       <InvitesCard home={NODE_HOME} />
-    </div>
+    </>
   );
 }

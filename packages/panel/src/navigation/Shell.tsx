@@ -22,15 +22,14 @@ import { whileFailing } from "../api/queryClient.ts";
 import { Home } from "../home/Home.tsx";
 import { FleetLanding } from "../home/MobileFleet.tsx";
 import { ORG_TAB_LABELS } from "../org/tabs.ts";
-import { ProjectDock } from "../projects/ProjectDock.tsx";
 import { ProjectPage } from "../projects/ProjectPage.tsx";
-import { AllocoLogo } from "../ui/AllocoLogo.tsx";
 import { Announcer } from "../ui/Announcer.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { focusPageHeading } from "../ui/Page.tsx";
+import { focusPageHeading, Page } from "../ui/Page.tsx";
+import { PendingHeader } from "../ui/ScreenHeader.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
 import {
   Breadcrumb,
@@ -50,6 +49,7 @@ import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
+import { Dock } from "./Dock.tsx";
 import { readEntry, writeEntry } from "./entryState.ts";
 import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
@@ -65,12 +65,17 @@ import {
   paths,
   resolvePath,
   screenKey,
+  useBackPasses,
   useRoutePath,
+  useRouteSearch,
   type Route,
 } from "./router.ts";
-import { MobileNavigation, ServerJump } from "./ServerJump.tsx";
-import { inSettings, settingsScopeLabel } from "./SettingsNav.tsx";
+import { metaOf } from "./routes.ts";
+import { ServerJump } from "./ServerJump.tsx";
+import { SettingsHub } from "./SettingsHub.tsx";
+import { inSettings, isHub, settingsScopeLabel } from "./SettingsNav.tsx";
 import { useShell } from "./shell.ts";
+import { ShellDialogs } from "./ShellDialogs.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { Stream } from "./Stream.tsx";
 import { ThemeMenu } from "./ThemeMenu.tsx";
@@ -150,24 +155,34 @@ function Root({ org }: { readonly org: string | null }) {
   if (org !== null && (orgs.data !== undefined || (mobile && orgs.isPending)))
     return <Home key={org} org={org} />;
   if (mobile && orgs.isPending) return <FleetLanding />;
-  return (
-    <Loaded query={orgs} className="m-6">
-      {() => (
+  if (orgs.data !== undefined)
+    return (
+      <Page title="Fleet" artwork="workspace">
         <EmptyState icon="folder" title="You're not in an organisation yet" className="py-24">
           Ask an organisation owner for an invite link to get started.
         </EmptyState>
-      )}
-    </Loaded>
+      </Page>
+    );
+  return (
+    <>
+      <PendingHeader label="Fleet" />
+      <Loaded query={orgs} className="m-6">
+        {() => null}
+      </Loaded>
+    </>
   );
 }
 
 function NotFound({ org }: { readonly org: string | null }) {
   return (
-    <Gone
-      what="Page"
-      name={undefined}
-      back={{ to: org === null ? "/" : paths.home(org), label: "Go home" }}
-    />
+    <>
+      <PendingHeader label="Not found" />
+      <Gone
+        what="Page"
+        name={undefined}
+        back={{ to: org === null ? "/" : paths.home(org), label: "Go home" }}
+      />
+    </>
   );
 }
 
@@ -198,6 +213,7 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
   account: (_route, { me, org }) => <Account me={me} org={org} />,
   token: (route) => <TokenPage key={route.token} token={route.token} />,
   connect: (_route, { org }) => <ConnectPage org={org} />,
+  settings: (_route, { me, org }) => <SettingsHub me={me} org={org} />,
   orgs: (_route, { org }) => <OrgsPage current={org} />,
   recipes: (_route, { me, org }) => <RecipesPage me={me} org={org} />,
   "new-recipe": () => <NewRecipePage />,
@@ -210,8 +226,18 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
     ) : (
       <NotFound org={org} />
     ),
-  bootstrap: (_route, { org }) => <AlreadySetUp org={org} />,
-  invite: () => <AcceptInvite />,
+  bootstrap: (_route, { org }) => (
+    <>
+      <PendingHeader label="Setup" />
+      <AlreadySetUp org={org} />
+    </>
+  ),
+  invite: () => (
+    <>
+      <PendingHeader label="Invite" />
+      <AcceptInvite />
+    </>
+  ),
   "not-found": (_route, { org }) => <NotFound org={org} />,
 };
 
@@ -230,6 +256,7 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
   account: () => "Account",
   token: () => "Account",
   connect: () => "Connect an agent",
+  settings: () => "Settings",
   orgs: () => "Organisations",
   recipes: () => "Recipes",
   "new-recipe": () => "New recipe",
@@ -242,19 +269,79 @@ const SECTIONS: { readonly [P in keyof RouteOf]: (route: RouteOf[P]) => string }
 
 const sectionOf = <P extends keyof RouteOf>(page: P, route: RouteOf[P]) => SECTIONS[page](route);
 
-/** How far down Fleet, project, server a screen sits. */
-const depthOf = (page: Route["page"]) => (page === "server" ? 2 : page === "project" ? 1 : 0);
+/** A place the phone showed: which screen, what is on below its header, and its entry in history. */
+interface Shown extends Pick<ReturnType<typeof metaOf>, "depth" | "root"> {
+  readonly key: string;
+  readonly path: string;
+  /** A recipe's section, which its address keeps in the query. */
+  readonly section: string;
+  /** The folder or file open in Files, empty at the top of the first volume. */
+  readonly folder: string;
+  readonly idx: number;
+}
 
-/** Going deeper slides a phone's new screen in from the right, coming back from the left. */
-const enterScreen = (screen: HTMLElement, direction: number) => {
+const samePlace = (from: Shown, to: Shown) =>
+  from.path === to.path && from.section === to.section && from.folder === to.folder;
+
+const foldersDeep = (folder: string) => Math.max(1, folder.split("/").filter(Boolean).length);
+
+/**
+ * Which way a phone's next place comes in: 1 from the right, going deeper, -1 from the left, coming
+ * back, 0 in place. Another root has no direction, unless it is a step back to where this was opened.
+ */
+const directionOf = (from: Shown, to: Shown) => {
+  const steps = to.idx - from.idx;
+  const deeper =
+    from.path === to.path
+      ? foldersDeep(to.folder) - foldersDeep(from.folder)
+      : to.depth - from.depth;
+  if (deeper > 0 && steps >= 0) return 1;
+  if (deeper < 0 && (to.root === from.root || steps === -1)) return -1;
+  return 0;
+};
+
+const BELOW_HEADER = "[data-screen-header] ~ *";
+const ALL_BUT_PRINT = `[data-screen-title], [data-screen-header] [data-section-nav], ${BELOW_HEADER}`;
+
+/**
+ * Moves a phone's new place in under the header's print, which stays put like the dock. A section or
+ * a folder changes only what is below the header. A page that loads meanwhile takes over from its
+ * placeholder midway. It takes taps from its first frame, which a view transition would swallow until
+ * it ends. Returns what stops it.
+ */
+const moveIn = (screen: HTMLElement, from: Shown, to: Shown) => {
   if (globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  screen.animate(
-    [
-      { opacity: 0, translate: `${direction * 1.5}rem 0` },
-      { opacity: 1, translate: "0 0" },
-    ],
-    { duration: 240, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
-  );
+  const direction = directionOf(from, to);
+  const moving = new Map<Element, Animation>();
+  let latest: Animation | undefined;
+  const join = () => {
+    if (latest?.playState === "finished") {
+      observer.disconnect();
+      return;
+    }
+    const reached = latest?.currentTime ?? 0;
+    for (const part of screen.querySelectorAll(
+      from.key === to.key ? BELOW_HEADER : ALL_BUT_PRINT,
+    )) {
+      if (moving.has(part)) continue;
+      latest = part.animate(
+        {
+          opacity: [0, 1],
+          ...(direction === 0 ? {} : { translate: [`${direction * 3}rem 0`, "0 0"] }),
+        },
+        { duration: direction === 0 ? 180 : 260, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+      );
+      latest.currentTime = reached;
+      moving.set(part, latest);
+    }
+  };
+  const observer = new MutationObserver(join);
+  observer.observe(screen, { childList: true, subtree: true });
+  join();
+  return () => {
+    observer.disconnect();
+    for (const animation of moving.values()) animation.cancel();
+  };
 };
 
 const PENDING_LINE = (
@@ -339,77 +426,7 @@ function CrumbLabel({ crumb, last }: { readonly crumb: Crumb; readonly last: boo
   );
 }
 
-function MobileTopBar({
-  route,
-  org,
-  locating,
-  name,
-  current,
-  pending,
-}: {
-  readonly route: Route;
-  readonly org: string | null;
-  /** Whether the list of organisations is still out, so `org` may yet be found. */
-  readonly locating: boolean;
-  readonly name: string | undefined;
-  readonly current: string;
-  readonly pending: boolean;
-}) {
-  if (
-    route.page === "recipes" ||
-    route.page === "recipe" ||
-    route.page === "new-recipe" ||
-    route.page === "new-server" ||
-    route.page === "home" ||
-    (route.page === "root" && (org !== null || locating)) ||
-    route.page === "project" ||
-    route.page === "server"
-  ) {
-    return (
-      <>
-        <title>{`${current} - alloco`}</title>
-        <MobileLiveNotice />
-        {pending ? <div className="relative">{PENDING_LINE}</div> : null}
-      </>
-    );
-  }
-  return (
-    <>
-      <header
-        data-chrome-bar=""
-        className="relative z-20 flex min-h-13 shrink-0 items-center gap-1 border-b bg-background px-2 pt-safe pointer-coarse:gap-2 tight:hidden"
-      >
-        <title>{`${current} - alloco`}</title>
-        <SidebarTrigger />
-        <Link
-          to={org === null ? "/" : paths.home(org)}
-          aria-label="Fleet"
-          className="mr-auto flex min-h-11 min-w-0 items-center rounded-md px-1 text-sm font-medium focus-ring"
-        >
-          {name && (route.page === "history" || route.page === "shared") ? (
-            <span className="truncate">{name}</span>
-          ) : (
-            <AllocoLogo open />
-          )}
-        </Link>
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label="Search all organisations"
-          aria-haspopup="dialog"
-          data-search-trigger=""
-          onClick={() => setPalette(true)}
-        >
-          <Command />
-        </Button>
-        {org === null ? null : <AlertsBell org={org} />}
-        {pending ? PENDING_LINE : null}
-      </header>
-      <MobileLiveNotice />
-    </>
-  );
-}
-
+/** The bar over a desktop's screens. A phone's draw their own header, under what the shell has to say. */
 function TopBar({
   route,
   org,
@@ -425,23 +442,21 @@ function TopBar({
   const name = orgs.data?.organisations.find((each) => each.id === org)?.name;
   const label = place.at(-1)?.label ?? sectionOf(route.page, route);
   const current = inSettings(route) ? `${label} - ${settingsScopeLabel(route)}` : label;
+  const title = <title>{`${current} - alloco`}</title>;
   if (mobile)
     return (
-      <MobileTopBar
-        route={route}
-        org={org}
-        locating={orgs.isPending}
-        name={name}
-        current={current}
-        pending={pending}
-      />
+      <>
+        {title}
+        <MobileLiveNotice />
+        {pending ? <div className="relative">{PENDING_LINE}</div> : null}
+      </>
     );
   return (
     <header
       data-chrome-bar=""
       className="relative z-20 flex h-12 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur pointer-coarse:h-14 desk:rounded-t-xl"
     >
-      <title>{`${current} - alloco`}</title>
+      {title}
       <SidebarTrigger className="-ml-1" />
       <Separator
         orientation="vertical"
@@ -517,6 +532,9 @@ function SkipLink() {
   );
 }
 
+/** Outside the shell, so without the header its other missing pages keep: it has no menu to offer. */
+const LINK_GONE = <Gone what="Page" name={undefined} back={{ to: "/", label: "Go home" }} />;
+
 function ResolveLink({ path, link }: { readonly path: string; readonly link: ShortLink }) {
   const query = useQuery({ ...linkQuery(link.kind, link.code), refetchInterval: whileFailing });
   const expanded = query.data === undefined ? null : expandLink(link, query.data);
@@ -525,7 +543,7 @@ function ResolveLink({ path, link }: { readonly path: string; readonly link: Sho
     if (expanded !== null) resolvePath(path, expanded);
   }, [path, expanded]);
   return (
-    <Loaded query={query} className="mx-6 py-6" gone={<NotFound org={null} />}>
+    <Loaded query={query} className="mx-6 py-6" gone={LINK_GONE}>
       {() => LOADING_SCREEN}
     </Loaded>
   );
@@ -559,20 +577,43 @@ const restoreScroll = (view: HTMLElement, top: number) => {
   };
 };
 
-/** Moves focus and scrolling from the outgoing screen to `shown`, which slides in on a phone. */
+/** Scrolls a phone's screen back to its top, as tapping the dock's current destination asks for. */
+const scrollToTop = (view: HTMLElement | null) => {
+  const still = globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  view?.scrollTo({ top: 0, behavior: still ? "instant" : "smooth" });
+};
+
+/** Moves focus and scrolling from the outgoing screen to `shown`, which moves in on a phone. */
 const useScreen = (
   me: Schemas["Me"],
   shown: Route,
   shownPath: string,
-  leaving: boolean,
-  mobile: boolean,
+  { pending, leaving, mobile }: Readonly<Record<"pending" | "leaving" | "mobile", boolean>>,
 ) => {
   const shownKey = screenKey(shown);
+  const search = useRouteSearch();
+  const query = new URLSearchParams(search);
+  const section = query.get("tab") ?? "";
+  const folder = query.get("file") ?? query.get("path") ?? "";
   const screen = useRef<HTMLDivElement>(null);
   const focusedKey = useRef(shownKey);
-  const entered = useRef(shown.page);
+  const { depth, root } = metaOf(shown);
+  const last = useRef<Shown | null>(null);
   const viewport = useRef<HTMLDivElement>(null);
   const readScroll = useEffectEvent((id: string) => readEntry(me, id, "scroll"));
+  const keepScroll = useEffectEvent((id: string) => {
+    // Left before it loaded: what is scrolled here is still the screen before it.
+    if (pending || viewport.current === null) return;
+    writeEntry(me, id, "scroll", viewport.current.scrollTop);
+  });
+  const enter = useEffectEvent((place: Omit<Shown, "idx">) => {
+    const { idx, animated } = currentEntry();
+    const from = last.current;
+    const to = { ...place, idx };
+    // Safari already slid an edge swipe's screen in: a second slide would replay it.
+    if (pending || animated || from === null || screen.current === null) return;
+    return samePlace(from, to) ? undefined : moveIn(screen.current, from, to);
+  });
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- drops focus from the outgoing screen as it turns inert, before it paints.
   useLayoutEffect(() => {
     const focused = document.activeElement;
@@ -580,13 +621,7 @@ const useScreen = (
       focused.blur();
   }, [leaving]);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- remembers how far down each history entry was scrolled as the router leaves it, outside React.
-  useEffect(
-    () =>
-      onLeave((id) => {
-        if (viewport.current !== null) writeEntry(me, id, "scroll", viewport.current.scrollTop);
-      }),
-    [me],
-  );
+  useEffect(() => onLeave((id) => keepScroll(id)), []);
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- once the new screen commits, before it paints: Back returns to where it was left, anything else starts at the top.
   useLayoutEffect(() => {
     const view = viewport.current;
@@ -598,16 +633,35 @@ const useScreen = (
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- hands focus to the new screen's heading once it commits, never on first load.
   useLayoutEffect(() => {
     if (focusedKey.current === shownKey || screen.current === null) return;
-    const deeper = depthOf(shown.page) - depthOf(entered.current);
     focusedKey.current = shownKey;
-    entered.current = shown.page;
     focusPageHeading(screen.current);
-    // Safari already slid an edge swipe's screen in: a second slide would replay it.
-    if (mobile && deeper !== 0 && !currentEntry().animated)
-      enterScreen(screen.current, Math.sign(deeper));
-  }, [shownKey, focusedKey, shown.page, mobile]);
+  }, [shownKey, focusedKey]);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- animates the new place in once it commits, before it paints.
+  useLayoutEffect(() => {
+    if (!mobile) return;
+    return enter({ key: shownKey, path: shownPath, section, folder, depth, root });
+  }, [shownKey, shownPath, section, folder, depth, root, mobile]);
+  // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- after the motion has read the last place, notes the one now on show and its history entry, which can change alone.
+  useLayoutEffect(() => {
+    if (pending) return;
+    const { idx } = currentEntry();
+    last.current = { key: shownKey, path: shownPath, section, folder, depth, root, idx };
+  });
   return { screen, viewport };
 };
+
+/** A project's own screens wear its print, which is not known yet; the rest wear the workspace's. */
+function LoadingScreen({ route }: { readonly route: Route }) {
+  return (
+    <>
+      <PendingHeader
+        up={metaOf(route).parent}
+        artwork={"project" in route || "unit" in route ? null : undefined}
+      />
+      {LOADING_SCREEN}
+    </>
+  );
+}
 
 function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string }) {
   const mobile = useShell() === "phone";
@@ -616,14 +670,17 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const shown = parseRoute(shownPath);
   const orgs = useQuery(orgsQuery);
   const lastOrg = useLastOrg();
+  const visited = "org" in route ? route.org : null;
+  // Someone else's organisation is remembered only while the panel is seen as them.
+  const viewing = Boolean(me.viewing);
+  const [viewed, setViewed] = useState(visited);
+  if (visited !== null && visited !== viewed) setViewed(visited);
   // Start from the organisation visited last rather than waiting for the list to confirm it. It was
   // visited by the session's own person, so not while they see the node as someone else.
-  const viewing = Boolean(me.viewing);
-  const last = viewing ? null : lastOrg;
-  const fallback = orgs.isPending ? last : orgOr(orgs.data?.organisations, last);
-  const org = "org" in route ? route.org : fallback;
+  const last = viewing ? viewed : lastOrg;
+  const fallback = orgs.isPending ? (viewing ? null : last) : orgOr(orgs.data?.organisations, last);
+  const org = visited ?? fallback;
   const shownOrg = "org" in shown ? shown.org : fallback;
-  const visited = "org" in route ? route.org : null;
   // oxlint-disable-next-line alloco/no-unreasoned-state-sync -- records the organisation being visited in localStorage, outside React, for pages without one in their path.
   useEffect(() => {
     if (visited !== null && !viewing) rememberOrg(visited);
@@ -631,55 +688,62 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
   const pending = shownPath !== path;
   const shownKey = screenKey(shown);
   const leaving = shownKey !== screenKey(route);
-  const { screen, viewport } = useScreen(me, shown, shownPath, leaving, mobile);
+  // The desktop has no hub: a Back from a page opened there on a phone goes on to what is beneath.
+  useBackPasses(!mobile, isHub);
+  const { screen, viewport } = useScreen(me, shown, shownPath, { pending, leaving, mobile });
   return (
     <MeContext value={me}>
-      <SidebarProvider
-        drilled={inSettings(route)}
-        className="visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe"
-      >
-        <SkipLink />
-        <Stream key="me" scope="me" cursor={me.cursor} />
-        {org === null ? null : <OrgStream key={org} org={org} />}
-        <Sidebar me={me} org={org} route={route} />
-        <ServerJump org={shownOrg} route={shown} path={shownPath}>
-          <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-            <ViewingBanner />
-            <TopBar route={shown} org={shownOrg} pending={pending} />
-            <main
-              id="main"
-              tabIndex={-1}
-              className="relative flex min-h-0 flex-1 flex-col outline-none"
-            >
-              <ScrollArea
-                className="flex-1"
-                viewportClassName="*:flex *:flex-col"
-                viewportRef={viewport}
+      <ShellDialogs>
+        <SidebarProvider
+          drilled={inSettings(route)}
+          className="visible-frame min-h-0 overflow-hidden phone:bg-background phone:px-safe"
+        >
+          <SkipLink />
+          <Stream key="me" scope="me" cursor={me.cursor} />
+          {org === null ? null : <OrgStream key={org} org={org} />}
+          {mobile ? null : <Sidebar me={me} org={org} route={route} />}
+          <ServerJump org={shownOrg} route={shown} path={shownPath}>
+            <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
+              <ViewingBanner />
+              <TopBar route={shown} org={shownOrg} pending={pending} />
+              <main
+                id="main"
+                tabIndex={-1}
+                className="relative flex min-h-0 flex-1 flex-col outline-none"
               >
-                <div
-                  ref={screen}
-                  data-screen=""
-                  inert={leaving}
-                  className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+                <ScrollArea
+                  className="flex-1"
+                  viewportClassName="*:flex *:flex-col"
+                  viewportRef={viewport}
                 >
-                  <Suspense fallback={LOADING_SCREEN}>
-                    {screenOf(shown.page, shown, { me, org: shownOrg })}
-                  </Suspense>
-                </div>
-              </ScrollArea>
-              {mobile && shown.page === "project" ? (
-                <ProjectDock org={shown.org} project={shown.project} tab={shown.tab} />
+                  <div
+                    ref={screen}
+                    data-screen=""
+                    inert={leaving}
+                    className={cn("flex min-w-0 flex-1 flex-col", leaving && "pointer-events-none")}
+                  >
+                    <Suspense fallback={<LoadingScreen route={shown} />}>
+                      {screenOf(shown.page, shown, { me, org: shownOrg })}
+                    </Suspense>
+                  </div>
+                </ScrollArea>
+                <UnsavedPill />
+              </main>
+              {mobile ? (
+                <Dock
+                  me={me}
+                  org={org}
+                  route={route}
+                  waiting={orgs.isPending}
+                  onTop={() => scrollToTop(viewport.current)}
+                />
               ) : null}
-              <UnsavedPill />
-            </main>
-            {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
-              <MobileNavigation route={shown} org={shownOrg} />
-            ) : null}
-          </SidebarInset>
-        </ServerJump>
-        <Palette org={org} />
-        <Announcer />
-      </SidebarProvider>
+            </SidebarInset>
+          </ServerJump>
+          <Palette org={org} />
+          <Announcer />
+        </SidebarProvider>
+      </ShellDialogs>
     </MeContext>
   );
 }

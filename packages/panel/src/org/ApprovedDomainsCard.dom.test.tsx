@@ -96,7 +96,8 @@ const mount = async () => {
     dialog,
     confirm,
     entries,
-    input: () => host.querySelector<HTMLInputElement>('input[placeholder="*.example.org"]'),
+    input: () =>
+      document.body.querySelector<HTMLInputElement>('input[placeholder="*.example.org"]'),
     unmount: async () => {
       await act(async () => root.unmount());
       host.remove();
@@ -113,6 +114,7 @@ describe("ApprovedDomainsCard", () => {
     const sent = node(["example.org"]).sent;
     const card = await mount();
     await until(() => expect(card.entries()).toEqual(["example.org"]));
+    await card.click("Approve a domain");
     const input = card.input();
     if (input === null) throw new Error("no form to approve a domain");
     await typed(input, "*.example.org");

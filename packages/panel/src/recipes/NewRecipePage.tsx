@@ -10,13 +10,13 @@ import type { Schemas } from "../api/client.ts";
 import { recipeQuery, unitRecipeDraftQuery, useCreateRecipe } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths, useLeaveGuard, useSearchParam } from "../navigation/router.ts";
-import { useShell } from "../navigation/shell.ts";
+import { metaOf } from "../navigation/routes.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { PhoneHeader } from "./BackToRecipes.tsx";
+import { PendingHeader } from "../ui/ScreenHeader.tsx";
 import { draftOf, textAt, type Draft } from "./draft.ts";
 import { copyYamlOf, creationOf, RECIPE_WRITE } from "./editor.ts";
 import { DraftNotice, RecipeEditorView, type Saving } from "./Editor.tsx";
@@ -70,7 +70,6 @@ const useStart = <T,>(
 function NewRecipe({ start }: { readonly start: Start }) {
   const gate = useCapability(RECIPE_WRITE);
   const create = useCreateRecipe();
-  const mobile = useShell() === "phone";
   const [draft, setDraft] = useState<Draft>(() => draftOf(start.text));
   const creation = creationOf(draft.root);
   const editor = useRecipeEditor({
@@ -124,7 +123,8 @@ function NewRecipe({ start }: { readonly start: Start }) {
           Recipes
         </Link>
       }
-      compactHeader={mobile && <PhoneHeader title={title} />}
+      up={metaOf({ page: "new-recipe" }).parent}
+      phone={{ meta: "Recipes" }}
     >
       <RecipeEditorView
         editor={editor}
@@ -204,7 +204,7 @@ function Copy({ recipe }: { readonly recipe: string }) {
 function Waiting<T>({ query }: { readonly query: Parameters<typeof Loaded<T>>[0]["query"] }) {
   return (
     <>
-      <PhoneHeader title="New recipe" />
+      <PendingHeader label="New recipe" up={metaOf({ page: "new-recipe" }).parent} />
       <Loaded query={{ ...query, data: undefined }} className="m-6">
         {() => null}
       </Loaded>
@@ -217,11 +217,12 @@ export function NewRecipePage() {
   const copy = useSearchParam("copy");
   const gate = useCapability(RECIPE_WRITE);
   // Nothing is fetched, a server's draft least of all, until it is clear who is asking.
-  if (gate.state === "checking") return <PhoneHeader title="New recipe" />;
+  if (gate.state === "checking")
+    return <PendingHeader label="New recipe" up={metaOf({ page: "new-recipe" }).parent} />;
   if (gate.state === "failed")
     return (
       <>
-        <PhoneHeader title="New recipe" />
+        <PendingHeader label="New recipe" up={metaOf({ page: "new-recipe" }).parent} />
         <ProblemBanner
           className="m-4 desk:m-6"
           title="Could not check whether you may make recipes"
@@ -233,7 +234,7 @@ export function NewRecipePage() {
   if (gate.state === "denied")
     return (
       <>
-        <PhoneHeader title="New recipe" />
+        <PendingHeader label="New recipe" up={metaOf({ page: "new-recipe" }).parent} />
         <EmptyState icon="file" title="You cannot make recipes">
           {gate.reason} <Link to={paths.recipes}>Go to recipes</Link>
         </EmptyState>

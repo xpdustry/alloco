@@ -177,7 +177,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
                 <Button size="sm" onClick={() => navigate(paths.connect)}>
                   Connect agent
                 </Button>
-                <Button size="sm" variant="brand" onClick={() => setMinting(true)}>
+                <Button size="sm" variant="default" onClick={() => setMinting(true)}>
                   <Icon name="plus" />
                   New token
                 </Button>

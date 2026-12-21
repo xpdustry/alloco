@@ -6,12 +6,15 @@ import { orgsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { useSetPanelHostname } from "../api/node.ts";
 import { integrationsQuery } from "../api/orgAdmin.ts";
-import { CardBody } from "../ui/Card.tsx";
-import { Field, Input } from "../ui/Field.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
-import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { same } from "../api/seen.ts";
+import { Input, Select } from "../ui/Field.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
+import { SettingsForm } from "../ui/SettingsForm.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
+import { Switch } from "../ui/shadcn/switch.tsx";
 import { cloudflareOf, inZone, isHostname, normalHostname } from "../units/dns.ts";
-import { CheckOption, IntegrationPicker } from "../units/DnsFields.tsx";
+
+const NONE = "none";
 
 interface Choice {
   readonly value: string;
@@ -90,13 +93,29 @@ const zoneOptions = (zones: Zones, integration: string) => {
   return { chosen, choices };
 };
 
-/** The panel's hostname, and how its certificate is issued and who may reach it: a card section with its own save row. */
+interface Draft {
+  readonly hostname: string;
+  readonly integration: string;
+  readonly originLock: boolean;
+}
+
+const draftOf = (gateway: Schemas["GatewayStatus"]): Draft => ({
+  hostname: gateway.panelHostname ?? "",
+  integration: gateway.panelDnsIntegrationId ?? "",
+  originLock: gateway.panelOriginLock,
+});
+
+/** The panel's hostname, and how its certificate is issued and who may reach it. */
 export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const save = useSetPanelHostname();
   const gate = useCapability({ action: "node.settings.update", targets: {} });
-  const [hostname, setHostname] = useState(gateway.panelHostname ?? "");
-  const [integration, setIntegration] = useState(gateway.panelDnsIntegrationId ?? "");
-  const [originLock, setOriginLock] = useState(gateway.panelOriginLock);
+  const live = draftOf(gateway);
+  // The address has no revision, so an edit keeps what it began from to notice a change.
+  const [held, setHeld] = useState<{ readonly base: Draft; readonly value: Draft } | null>(null);
+  const { hostname, integration, originLock } = held?.value ?? live;
+  const set = (patch: Partial<Draft>) =>
+    setHeld({ base: held?.base ?? live, value: { hostname, integration, originLock, ...patch } });
+  const restart = () => setHeld(null);
   const typed = normalHostname(hostname);
   const problem =
     typed === "" || isHostname(typed, false)
@@ -115,67 +134,70 @@ export function PanelHostname({ gateway }: { readonly gateway: Schemas["GatewayS
     (body.hostname === null ||
       (body.dnsIntegrationId === gateway.panelDnsIntegrationId &&
         body.originLock === gateway.panelOriginLock));
+  const dirty = held !== null && (problem !== null || !unchanged);
   return (
-    <form
-      className="border-t"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (gate.allowed && problem === null && !unchanged && !save.isPending) save.mutate(body);
-      }}
-    >
-      <CardBody className="flex flex-col gap-3">
-        <Field
+    <SettingsGroup title="Panel address">
+      <SettingsForm
+        name="Panel address"
+        dirty={dirty}
+        problem={problem}
+        moved={dirty && !same(held.base, live)}
+        save={save}
+        onSave={() => save.mutateAsync(body, { onSuccess: restart })}
+        onReset={restart}
+      >
+        <FieldRow
           label="Panel hostname"
-          hint="Must not be claimed by a server. Leave blank to serve the panel on loopback only. No server can claim an address the panel left for 30 days."
+          description="Must not be claimed by a server. Leave blank to serve the panel on loopback only. No server can claim an address the panel left for 30 days."
           error={problem}
         >
-          {(id, hint) => (
+          {(id, describedBy) => (
             <Input
               id={id}
               className="font-mono"
               placeholder="panel.example.org"
               disabled={!gate.allowed}
-              aria-describedby={hint}
+              aria-describedby={describedBy}
               aria-invalid={problem !== null || undefined}
               autoComplete="off"
               spellCheck={false}
               value={hostname}
-              onChange={(event) => setHostname(event.target.value)}
+              onChange={(event) => set({ hostname: event.target.value })}
             />
           )}
-        </Field>
+        </FieldRow>
         {next === "" ? null : (
-          <IntegrationPicker
-            choices={choices}
-            value={chosen}
-            none="None (HTTP validation)"
-            hint={zoneHint(next, zones)}
-            onChange={setIntegration}
-          />
+          <>
+            <FieldRow label="Cloudflare integration" description={zoneHint(next, zones)}>
+              {(id, describedBy) => (
+                <Select
+                  id={id}
+                  aria-describedby={describedBy}
+                  disabled={!gate.allowed}
+                  value={chosen === "" ? NONE : chosen}
+                  options={[{ value: NONE, label: "None (HTTP validation)" }, ...choices]}
+                  onValueChange={(picked) => set({ integration: picked === NONE ? "" : picked })}
+                />
+              )}
+            </FieldRow>
+            <FieldRow
+              inline
+              label="Only allow traffic from Cloudflare (origin lock)"
+              description="Refuses everyone who reaches the panel at this hostname directly, you included. Turn it on only once the hostname is proxied through Cloudflare."
+            >
+              {(id, describedBy) => (
+                <Switch
+                  id={id}
+                  aria-describedby={describedBy}
+                  disabled={!gate.allowed}
+                  checked={originLock}
+                  onCheckedChange={(checked) => set({ originLock: checked })}
+                />
+              )}
+            </FieldRow>
+          </>
         )}
-        {next === "" ? null : (
-          <CheckOption
-            label="Only allow traffic from Cloudflare (origin lock)"
-            checked={originLock}
-            onChange={setOriginLock}
-          >
-            Refuses everyone who reaches the panel at this hostname directly, you included. Turn it
-            on only once the hostname is proxied through Cloudflare.
-          </CheckOption>
-        )}
-        <ProblemBanner error={save.error} />
-      </CardBody>
-      <div className="flex justify-end border-t bg-muted/30 px-4 py-3">
-        <GatedButton
-          gate={gate}
-          type="submit"
-          variant="default"
-          loading={save.isPending}
-          disabled={unchanged || problem !== null}
-        >
-          Save
-        </GatedButton>
-      </div>
-    </form>
+      </SettingsForm>
+    </SettingsGroup>
   );
 }

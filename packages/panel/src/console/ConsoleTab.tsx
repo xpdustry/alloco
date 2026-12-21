@@ -764,6 +764,8 @@ const useConsoleLayout = (unit: Schemas["Unit"], canType: boolean, live: boolean
     clearDismissed: () => setDismissed(false),
     accessoryVisible,
     chips,
+    // The command bar needs the bottom edge, and keeps it while a saved run is open.
+    dockless: canType ? "" : undefined,
   };
 };
 
@@ -785,7 +787,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
   const picker = <RunPicker runs={logs.past} saved={logs.opened?.run.id} onOpen={logs.open} />;
   const message = consoleNotice(status, notice, logs.missing);
   const canType = consoleOf(unit).canType;
-  const { isMobile, setComposerFocused, clearDismissed, accessoryVisible, chips } =
+  const { isMobile, setComposerFocused, clearDismissed, accessoryVisible, chips, dockless } =
     useConsoleLayout(unit, canType, logs.opened === null);
   const followLive = () => {
     search.change(null);
@@ -876,6 +878,7 @@ export function ConsoleTab({ unit }: { readonly unit: Schemas["Unit"] }) {
     return (
       <div
         data-slot="console-mobile"
+        data-dockless={dockless}
         className={cn(
           "flex min-h-0 flex-1 flex-col overflow-hidden bg-background console-frame",
           canType && logs.opened !== null && "phone-sheet-bottom",
