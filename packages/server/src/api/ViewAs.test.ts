@@ -81,7 +81,7 @@ layer(TestStore.platform, { buildPerTest: true })("viewing as someone else", (it
       yield* answers(view(send, cookie, person.id), 204);
       const me = yield* meOf(send, cookie);
       assert.strictEqual(me.person.username, "bob");
-      assert.deepStrictEqual(me.node, NO_LEVELS);
+      assert.deepStrictEqual(me.node, []);
       assert.deepStrictEqual(yield* orgsOf(send, cookie), yield* orgsOf(send, bob));
       assert.isBelow((yield* orgsOf(send, cookie)).length, mine.length);
       yield* answersProblem(send.get("/v1/people", cookie), 403);

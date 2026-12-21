@@ -6,9 +6,10 @@ import type { Option, Options } from "../ui/options.ts";
 type Kind = "node" | "org" | "project" | "unit";
 
 export type TokenGrant = Schemas["TokenGrant"];
-export type LevelGrant = Schemas["TokenLevelGrant"];
+export type PermissionGrant = Schemas["TokenPermissionGrant"];
 
-export const isLevelGrant = (grant: TokenGrant): grant is LevelGrant => "category" in grant;
+export const isPermissionGrant = (grant: TokenGrant): grant is PermissionGrant =>
+  "permission" in grant;
 
 export const NODE_SCOPE = "node";
 
@@ -136,9 +137,7 @@ export const sortGrants = <G extends { readonly scope: string }>(
 };
 
 const grantKey = (grant: TokenGrant) =>
-  "roleId" in grant
-    ? `${grant.scope}=${grant.roleId}`
-    : `${grant.scope}:${grant.category}=${grant.level}`;
+  "roleId" in grant ? `${grant.scope}=${grant.roleId}` : `${grant.scope}:${grant.permission}`;
 
 const keyOf = (grants: ReadonlyArray<TokenGrant>) => grants.map(grantKey).toSorted().join(",");
 

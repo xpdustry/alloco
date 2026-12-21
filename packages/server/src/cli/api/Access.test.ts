@@ -27,6 +27,7 @@ const nodeRole = {
   organisationId: null,
   name: "Deployer",
   levels: LEVELS,
+  permissions: ["node.read", "node.orgs", "node.recipes", "node.operate"],
   builtIn: false,
   revision: 2,
   holders: 1,

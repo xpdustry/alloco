@@ -1,35 +1,22 @@
 /**
  * The link a token's owner opens to add grants to it:
- * `/account/tokens/<tokenId>?add=<category>:<level>[:<id>]&...&reason=<text>`.
+ * `/account/tokens/<tokenId>?add=<permission>[:<id>]&...&reason=<text>`.
  *
  * The link carries the whole ask and nothing else does: nothing is stored when it is made, and
  * nothing is granted until the owner, signed in, confirms it on that page. `<id>` is the
- * organisation, project or server the level is asked on; left out, it is asked on the whole node.
+ * organisation, project or server the permission is asked on; left out, it is asked on the whole
+ * node.
  */
 import { SUFFIX_PATTERN } from "./IdSuffix.ts";
-
-export const CATEGORIES = [
-  "console",
-  "power",
-  "data",
-  "config",
-  "network",
-  "access",
-  "node",
-] as const;
-export type Category = (typeof CATEGORIES)[number];
-
-export const LEVELS = ["read", "write", "full"] as const;
-export type Level = (typeof LEVELS)[number];
+import { isPermissionId, NODE_ONLY, type PermissionId } from "./Permissions.ts";
 
 export const NODE_SCOPE = "node";
 
-/** Where a level is asked: `node`, `org:<id>`, `project:<id>` or `unit:<id>`. */
+/** Where a permission is asked: `node`, `org:<id>`, `project:<id>` or `unit:<id>`. */
 export type Scope = typeof NODE_SCOPE | `${"org" | "project" | "unit"}:${string}`;
 
 export interface Addition {
-  readonly category: Category;
-  readonly level: Level;
+  readonly permission: PermissionId;
   readonly scope: Scope;
 }
 
@@ -40,8 +27,11 @@ export interface Extension {
 }
 
 export const MAX_REASON_LENGTH = 200;
-/** More than a page can sensibly ask its reader to weigh at once. */
-export const MAX_ADDITIONS = 24;
+/**
+ * A role's worth on one place, the whole catalog, with room beside it: a level was one addition, a
+ * role is up to every permission. More is too much for one page to ask its reader to weigh.
+ */
+export const MAX_ADDITIONS = 64;
 
 const PATH_PREFIX = "/account/tokens/";
 
@@ -51,9 +41,6 @@ const SCOPE_KINDS = { org: "org", prj: "project", unt: "unit" } as const;
 const SCOPED_ID = new RegExp(`^(org|prj|unt)_${SUFFIX_PATTERN}$`, "u");
 const SCOPE = new RegExp(`^(?:org:org|project:prj|unit:unt)_${SUFFIX_PATTERN}$`, "u");
 
-const isCategory = (value: string): value is Category =>
-  CATEGORIES.some((category) => category === value);
-const isLevel = (value: string): value is Level => LEVELS.some((level) => level === value);
 const isPrefix = (value: string): value is keyof typeof SCOPE_KINDS => value in SCOPE_KINDS;
 
 export const isTokenId = (value: string): boolean => TOKEN_ID.test(value);
@@ -70,42 +57,36 @@ export const cleanReason = (text: string): string | null => {
   return cut === "" ? null : cut;
 };
 
-/** The Node category is the node's own: it is asked on `node` and nowhere else. */
+/** A permission of the node is the node's own: it is asked on `node` and nowhere else. */
 const placed = (addition: Addition): boolean =>
-  isScope(addition.scope) && (addition.category !== "node" || addition.scope === NODE_SCOPE);
+  isScope(addition.scope) && (!NODE_ONLY.has(addition.permission) || addition.scope === NODE_SCOPE);
 
 const idOf = (scope: Scope): string | undefined =>
   scope === NODE_SCOPE ? undefined : scope.slice(scope.indexOf(":") + 1);
 
-/** `<category>:<level>[:<id>]`, as `--add` and the `add` query parameter spell one addition. */
-export const formatAddition = ({ category, level, scope }: Addition): string => {
+/** `<permission>[:<id>]`, as `--add` and the `add` query parameter spell one addition. */
+export const formatAddition = ({ permission, scope }: Addition): string => {
   const id = idOf(scope);
-  return id === undefined ? `${category}:${level}` : `${category}:${level}:${id}`;
+  return id === undefined ? permission : `${permission}:${id}`;
 };
 
-/** Reads `<category>:<level>[:<id>]`; `undefined` for anything else. */
+/** Reads `<permission>[:<id>]`; `undefined` for anything else. */
 export const parseAddition = (text: string): Addition | undefined => {
-  const [category, level, id, ...rest] = text.split(":");
-  if (category === undefined || level === undefined || rest.length > 0) return undefined;
-  if (!isCategory(category) || !isLevel(level)) return undefined;
-  if (id === undefined) return { category, level, scope: NODE_SCOPE };
+  const [permission, id, ...rest] = text.split(":");
+  if (permission === undefined || rest.length > 0 || !isPermissionId(permission)) {
+    return undefined;
+  }
+  if (id === undefined) return { permission, scope: NODE_SCOPE };
   const prefix = id.slice(0, 3);
   if (!SCOPED_ID.test(id) || !isPrefix(prefix)) return undefined;
-  const addition: Addition = { category, level, scope: `${SCOPE_KINDS[prefix]}:${id}` };
+  const addition: Addition = { permission, scope: `${SCOPE_KINDS[prefix]}:${id}` };
   return placed(addition) ? addition : undefined;
 };
 
-const keyOf = (addition: Addition) => `${addition.category}@${addition.scope}`;
-
-/** One addition per category and place: the highest level asked there. */
-const strongest = (additions: ReadonlyArray<Addition>): ReadonlyArray<Addition> => {
+/** Each permission once on each place, in the order first asked. */
+const distinct = (additions: ReadonlyArray<Addition>): ReadonlyArray<Addition> => {
   const kept = new Map<string, Addition>();
-  for (const addition of additions) {
-    const held = kept.get(keyOf(addition));
-    if (held === undefined || LEVELS.indexOf(addition.level) > LEVELS.indexOf(held.level)) {
-      kept.set(keyOf(addition), addition);
-    }
-  }
+  for (const addition of additions) kept.set(formatAddition(addition), addition);
   return [...kept.values()];
 };
 
@@ -114,7 +95,7 @@ const strongest = (additions: ReadonlyArray<Addition>): ReadonlyArray<Addition> 
  * addition or too many, or one misplaced. Relative, or absolute under `origin` when given.
  */
 export const build = (extension: Extension, origin?: string): string | undefined => {
-  const add = strongest(extension.add);
+  const add = distinct(extension.add);
   if (!isTokenId(extension.tokenId) || add.length === 0 || add.length > MAX_ADDITIONS) {
     return undefined;
   }
@@ -145,5 +126,5 @@ export const parse = (pathname: string, search: string): Extension | undefined =
     add.push(addition);
   }
   const reason = query.get("reason");
-  return { tokenId, add: strongest(add), reason: reason === null ? null : cleanReason(reason) };
+  return { tokenId, add: distinct(add), reason: reason === null ? null : cleanReason(reason) };
 };

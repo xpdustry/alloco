@@ -208,11 +208,14 @@ describe("cli/api alert acknowledge and resolve", () => {
           type: "https://alloco.dev/problems/forbidden",
           title: "Forbidden",
           status: 403,
-          missing: [{ kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` }],
+          missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
         },
       });
       assert.strictEqual(refused.code, EXIT.denied);
-      assert.include(refused.err.join("\n"), `missing: Power write on server ${UNIT}`);
+      assert.include(
+        refused.err.join("\n"),
+        `missing: “Start, stop and restart” on server ${UNIT}`,
+      );
     }),
   );
 

@@ -961,7 +961,7 @@ const useAuthors = (home: RoleHome, scope: string, invites: ReadonlyArray<Invite
   }
   authors.set(me.person.id, "you");
   const lookup =
-    useHoldsOnNode("access", "read") &&
+    useHoldsOnNode("people.read") &&
     invites?.some(({ createdBy }) => !authors.has(createdBy)) === true;
   const people = useQuery({ ...peopleQuery, enabled: lookup });
   if (lookup && people.data) {

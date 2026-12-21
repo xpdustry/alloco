@@ -6,7 +6,6 @@ import { Access, type Ids, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
 
 import * as TestStore from "#store/TestStore.ts";
 
@@ -34,6 +33,8 @@ const NONE: Access.Levels = {
 };
 
 const AUDITOR: Access.Levels = { ...NONE, power: "read", network: "read", node: "read" };
+/** What `AUDITOR` holds on the node: Node read, and the floor that holding anything there brings. */
+const AUDITS: ReadonlyArray<Access.Permission> = ["power.read", "network.read", "node.read"];
 
 const asRole = (
   send: Send,
@@ -57,10 +58,8 @@ const grantNode = (send: Send, cookie: string, personId: Ids.PersonId, roleId: I
     .post("/v1/memberships", cookie, { personId, scope: Access.NODE_SCOPE, roleId })
     .pipe(bodyAs(Access.Membership));
 
-const NODE_ADMIN = Arr.findFirst(
-  Access.BUILT_IN_ROLES,
-  (role) => role.id === Access.NODE_ADMIN_ROLE_ID,
-).pipe(Option.getOrThrow).levels;
+/** What a Node Admin holds on the node: every permission there is. */
+const NODE_ADMIN = Access.Permission.literals;
 
 const inviteTo = (send: Send, cookie: string, scope: Access.Scope, roleId: Ids.RoleId) =>
   send.post("/v1/invites", cookie, { scope, roleId });
@@ -103,7 +102,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       const bob = yield* createPerson(send, cookie, "bob");
       const held = yield* grantNode(send, cookie, bob.id, auditor.id);
       const bobCookie = yield* signIn(send, "bob");
-      assert.deepStrictEqual((yield* meOf(send, { cookie: bobCookie })).node, AUDITOR);
+      assert.deepStrictEqual((yield* meOf(send, { cookie: bobCookie })).node, AUDITS);
       yield* answers(send.get("/v1/node/health", bobCookie), 200);
       yield* answersProblem(
         send.post("/v1/node/roles", bobCookie, { name: "Mine", levels: AUDITOR }),
@@ -162,24 +161,21 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
         Access.BUILT_IN_ROLES,
         (role) => role.id === Access.NODE_ADMIN_ROLE_ID,
       );
-      assert.deepStrictEqual(
-        admin.node,
-        adminRole._tag === "Some" ? adminRole.value.levels : undefined,
-      );
+      assert.deepStrictEqual(admin.node, adminRole._tag === "Some" ? NODE_ADMIN : undefined);
 
       yield* inviteBob(send, cookie, Access.orgScope(org), Access.OWNER_ROLE_ID);
       const bob = yield* signIn(send, "bob");
-      assert.deepStrictEqual((yield* meOf(send, { cookie: bob })).node, NONE);
+      assert.deepStrictEqual((yield* meOf(send, { cookie: bob })).node, []);
 
       const token = yield* send
         .post("/v1/me/tokens", cookie, {
           expiresAt: null,
           name: "reader",
-          grants: [{ scope: Access.NODE_SCOPE, category: "node", level: "read" }],
+          grants: [{ scope: Access.NODE_SCOPE, permission: "node.read" }],
         })
         .pipe(bodyAs(Created));
       // Holding anything on a place brings Power and Network to their floor, read, there.
-      assert.deepStrictEqual((yield* meOf(send, { bearer: token.secret })).node, AUDITOR);
+      assert.deepStrictEqual((yield* meOf(send, { bearer: token.secret })).node, AUDITS);
     }),
   );
 
@@ -223,7 +219,7 @@ layer(TestStore.platform, { buildPerTest: true })("api/NodeRoles", (it) => {
       const olga = yield* createPerson(send, cookie, "olga");
       const second = yield* inviteNode(send, nora, Access.NODE_ADMIN_ROLE_ID);
       const olgaCookie = yield* signIn(send, "olga");
-      assert.deepStrictEqual((yield* meOf(send, { cookie: olgaCookie })).node, NONE);
+      assert.deepStrictEqual((yield* meOf(send, { cookie: olgaCookie })).node, []);
       const taken = yield* send
         .post("/v1/me/invites/accept", olgaCookie, { code: second.code })
         .pipe(bodyAs(Access.Membership));

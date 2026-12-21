@@ -201,14 +201,13 @@ const forbidden = (missing: ReadonlyArray<unknown>, extendUrl?: string) => ({
   ...(extendUrl === undefined ? {} : { extendUrl }),
 });
 const POWER_WRITE = {
-  kind: "level",
-  category: "power",
-  level: "write",
+  kind: "permission",
+  permission: "power.control",
   scope: `unit:${UNIT}`,
 } as const;
-const NODE_READ = { kind: "level", category: "node", level: "read", scope: "node" } as const;
-const NODE_WRITE = { kind: "level", category: "node", level: "write", scope: "node" } as const;
-const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power%3Awrite%3A${UNIT}`;
+const NODE_READ = { kind: "permission", permission: "node.read", scope: "node" } as const;
+const NODE_WRITE = { kind: "permission", permission: "node.orgs", scope: "node" } as const;
+const EXTEND_URL = `${ORIGIN}/account/tokens/${TOKEN}?add=power.control%3A${UNIT}`;
 
 describe("mcp/Handlers", () => {
   describe("access", () => {
@@ -234,11 +233,11 @@ describe("mcp/Handlers", () => {
       }),
     );
 
-    it.effect("resolves a missing Access write link without retrying the invite", () =>
+    it.effect("resolves a missing members.manage link without retrying the invite", () =>
       Effect.gen(function* () {
         const scope = `unit:${UNIT}` as const;
-        const missing = [{ kind: "level", category: "access", level: "write", scope }] as const;
-        const link = `/account/tokens/${TOKEN}?add=access%3Awrite%3A${UNIT}`;
+        const missing = [{ kind: "permission", permission: "members.manage", scope }] as const;
+        const link = `/account/tokens/${TOKEN}?add=members.manage%3A${UNIT}`;
         const node = over({ "POST /v1/invites": [403, forbidden(missing, link)] });
         const body = { scope, roleId: Access.VIEWER_ROLE_ID };
         const denied = yield* node.refused("alloco_invite_create", body);
@@ -594,7 +593,7 @@ describe("mcp/Handlers", () => {
         assert.strictEqual(refused.status, 403);
         assert.deepStrictEqual(refused.missing, [POWER_WRITE]);
         assert.strictEqual(refused.extendUrl, EXTEND_URL);
-        assert.include(refused.hint, `Missing Power write on server ${UNIT}.`);
+        assert.include(refused.hint, `Missing “Start, stop and restart” on server ${UNIT}.`);
         assert.include(refused.hint, "token's owner");
         assert.include(refused.hint, "Retry only after they approve it");
         assert.notProperty(refused.problem, "missing");
@@ -611,7 +610,10 @@ describe("mcp/Handlers", () => {
         );
         assert.deepStrictEqual(ownerLacks.missing, [NODE_WRITE]);
         assert.isUndefined(ownerLacks.extendUrl);
-        assert.include(ownerLacks.hint, "Missing Node write on the node.");
+        assert.include(
+          ownerLacks.hint,
+          "Missing “Create organisations, set budgets and ports” on the node.",
+        );
         assert.include(ownerLacks.hint, "owner needs these permissions first");
         const personOnly = yield* over({
           [`POST /v1/orgs/${ORG}/projects`]: [403, forbidden([{ kind: "person" }])],
@@ -631,7 +633,7 @@ describe("mcp/Handlers", () => {
           { status: "allow", reason: null, missing: [], extendUrl: null },
           {
             status: "deny",
-            reason: "The token does not hold Node write on the node.",
+            reason: "The token does not hold node.orgs on the node.",
             missing: [NODE_WRITE],
             extendUrl: EXTEND_URL,
           },
@@ -644,24 +646,24 @@ describe("mcp/Handlers", () => {
       }),
     );
 
-    it("says which Node level each node-wide tool needs", () => {
-      for (const [name, level] of [
-        ["alloco_org_create", "write"],
-        ["alloco_org_budget", "write"],
-        ["alloco_port_ranges_set", "write"],
-        ["alloco_system_builds_get", "read"],
-        ["alloco_system_builds_set", "write"],
-        ["alloco_node_health", "read"],
-        ["alloco_domain_verification_edit", "full"],
-        ["alloco_system_domains_get", "full"],
-        ["alloco_system_domains_set", "full"],
-        ["alloco_system_starts_get", "full"],
-        ["alloco_system_starts_set", "full"],
-        ["alloco_system_settings_get", "full"],
-        ["alloco_system_settings_set", "full"],
-        ["alloco_system_restart", "full"],
+    it("says which node permission each node-wide tool needs", () => {
+      for (const [name, permission] of [
+        ["alloco_org_create", "node.orgs"],
+        ["alloco_org_budget", "node.orgs"],
+        ["alloco_port_ranges_set", "node.orgs"],
+        ["alloco_system_builds_get", "node.read"],
+        ["alloco_system_builds_set", "node.recipes"],
+        ["alloco_node_health", "node.read"],
+        ["alloco_domain_verification_edit", "node.settings"],
+        ["alloco_system_domains_get", "node.settings"],
+        ["alloco_system_domains_set", "node.settings"],
+        ["alloco_system_starts_get", "node.settings"],
+        ["alloco_system_starts_set", "node.settings"],
+        ["alloco_system_settings_get", "node.settings"],
+        ["alloco_system_settings_set", "node.settings"],
+        ["alloco_system_restart", "node.settings"],
       ] as const) {
-        assert.include(tools.tools[name].description, `\`node:${level}\``, name);
+        assert.include(tools.tools[name].description, `\`${permission}\``, name);
       }
     });
   });
@@ -678,15 +680,7 @@ describe("mcp/Handlers", () => {
       sessionId: tokenId === null ? "ses_01m83gn9e8ef7bz15dxksj99sv" : null,
       tokenId,
       followsOwner: false,
-      node: {
-        console: "none",
-        power: "none",
-        data: "none",
-        config: "none",
-        network: "none",
-        access: "none",
-        node: "none",
-      },
+      node: [],
     });
     const decodeLink = Schema.decodeUnknownEffect(
       Schema.Struct({ url: Schema.String, next: Schema.String }),
@@ -696,7 +690,12 @@ describe("mcp/Handlers", () => {
       Effect.gen(function* () {
         const node = over({ "GET /v1/me": [200, ME(TOKEN)] });
         const [answered] = yield* node.handle("alloco_token_extend_url", {
-          add: [`console:write:${UNIT}`, "node:read", `power:read:${UNIT}`, `power:write:${UNIT}`],
+          add: [
+            `console.send:${UNIT}`,
+            "node.read",
+            `power.control:${UNIT}`,
+            `power.control:${UNIT}`,
+          ],
           reason: "  Restart\nthe\u202e server  ",
         });
         const { url, next } = yield* decodeLink(answered);
@@ -704,9 +703,9 @@ describe("mcp/Handlers", () => {
         assert.strictEqual(link.origin, ORIGIN);
         assert.strictEqual(link.pathname, `/account/tokens/${TOKEN}`);
         assert.deepStrictEqual(link.searchParams.getAll("add"), [
-          `console:write:${UNIT}`,
-          "node:read",
-          `power:write:${UNIT}`,
+          `console.send:${UNIT}`,
+          "node.read",
+          `power.control:${UNIT}`,
         ]);
         assert.strictEqual(link.searchParams.get("reason"), "Restart the server");
         assert.include(next, "token's owner");
@@ -721,22 +720,25 @@ describe("mcp/Handlers", () => {
       Effect.gen(function* () {
         const node = over({});
         const [answered] = yield* node.handle("alloco_token_extend_url", {
-          add: [`data:full:${PROJECT}`],
+          add: [`backups.manage:${PROJECT}`],
           reason: " \n ",
           tokenId: TOKEN,
         });
         const { url } = yield* decodeLink(answered);
-        assert.strictEqual(url, `${ORIGIN}/account/tokens/${TOKEN}?add=data%3Afull%3A${PROJECT}`);
+        assert.strictEqual(
+          url,
+          `${ORIGIN}/account/tokens/${TOKEN}?add=backups.manage%3A${PROJECT}`,
+        );
         assert.deepStrictEqual(node.sent, []);
       }),
     );
 
     it.effect("refuses a grant it cannot read, naming it, before asking the node", () =>
       Effect.gen(function* () {
-        for (const bad of ["console:admin", `node:read:${UNIT}`, "power:write:srv_1", "data"]) {
+        for (const bad of ["console:write", `node.read:${UNIT}`, "power.control:srv_1", "data"]) {
           const node = over({ "GET /v1/me": [200, ME(TOKEN)] });
           const refused = yield* node.refused("alloco_token_extend_url", {
-            add: ["console:read", bad],
+            add: ["console.read", bad],
           });
           assert.strictEqual(refused.status, 400, bad);
           assert.include(refused.title, bad);
@@ -753,7 +755,7 @@ describe("mcp/Handlers", () => {
       Effect.gen(function* () {
         const refused = yield* over({ "GET /v1/me": [200, ME(null)] }).refused(
           "alloco_token_extend_url",
-          { add: ["console:read"] },
+          { add: ["console.read"] },
         );
         assert.strictEqual(refused.status, 400);
         assert.include(refused.title, "person's session");
@@ -897,8 +899,7 @@ describe("mcp/Handlers", () => {
               title: "Request conflicts with the current state",
               status: 409,
               code: "recipe_not_allowed",
-              detail:
-                "This organisation does not run this recipe. Ask someone holding Node write to allow it.",
+              detail: "This organisation does not run this recipe. Ask the node admin to allow it.",
             },
           ],
         });
@@ -916,7 +917,7 @@ describe("mcp/Handlers", () => {
           recipeRevisionId: REVISION,
         });
         assert.include(unallowed.hint, "alloco_recipes_list");
-        assert.include(unallowed.hint, "Node write");
+        assert.include(unallowed.hint, "`node.orgs`");
       }),
     );
 
@@ -1709,7 +1710,7 @@ describe("mcp/Handlers", () => {
           action: "resolve",
         });
         assert.strictEqual(missing.status, 404);
-        assert.include(tools.tools.alloco_alert_update.description, "Power write");
+        assert.include(tools.tools.alloco_alert_update.description, "`power.control`");
       }),
     );
 
@@ -2087,8 +2088,8 @@ describe("mcp/Handlers", () => {
           }).refused(managed, { unitId: UNIT, edit: { ...adding.edit, content: "a={{UNCLOSED" } });
           assert.strictEqual(badTemplate.status, 422);
           assert.strictEqual(badTemplate.problem["code"], "template_error");
-          const configWrite = { ...POWER_WRITE, category: "config" } as const;
-          const configExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=config%3Awrite%3A${UNIT}`;
+          const configWrite = { ...POWER_WRITE, permission: "settings.write" } as const;
+          const configExtend = `${ORIGIN}/account/tokens/${TOKEN}?add=settings.write%3A${UNIT}`;
           const denied = yield* over({
             [post]: [403, forbidden([configWrite], configExtend)],
           }).refused(managed, adding);

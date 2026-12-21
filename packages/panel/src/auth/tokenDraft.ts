@@ -1,122 +1,118 @@
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 
-import type { Schemas } from "../api/client.ts";
-import { atLeast } from "../navigation/me.ts";
-import type { Category, Level } from "../org/grid.ts";
-import { isLevelGrant, NODE_SCOPE, type Place, type TokenGrant } from "./grants.ts";
+import { brought, settled } from "../org/outline.ts";
+import { isPermissionGrant, NODE_SCOPE, type Place, type TokenGrant } from "./grants.ts";
 
-type Levels = Schemas["Levels"];
+type Permission = Permissions.PermissionId;
 
-const NO_LEVELS: Levels = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
+const NOTHING: ReadonlySet<Permission> = new Set();
 
-/** What a token holds on one place, as the form keeps it: the role it follows and the levels beside. */
+/** What a token holds on one place, as the form keeps it: the role it follows and the permissions beside. */
 export interface ScopeDraft {
   readonly scope: string;
-  /** The role the scope follows, by ID; `null` once its levels are set by hand. */
+  /** The role the scope follows, by ID; `null` once its permissions are set by hand. */
   readonly role: string | null;
-  /** The levels held beside the role, or alone without one, as the token stores them. */
-  readonly beside: Levels;
+  /** The permissions granted beside the role, or alone without one, as the token stores them. */
+  readonly beside: ReadonlySet<Permission>;
 }
 
 /** What a role gives on a scope now; `undefined` for one this person cannot list. */
-export type LevelsOfRole = (scope: string, role: string) => Levels | undefined;
+export type PermissionsOfRole = (
+  scope: string,
+  role: string,
+) => ReadonlySet<Permission> | undefined;
 
 /** A draft as the form shows it, its role read from the live directory. */
 export interface ShownScope extends ScopeDraft {
   /** What the role gives here now; `undefined` while it cannot be listed. */
-  readonly roleLevels: Levels | undefined;
-  /** What the token can do here: the role's levels, raised by any level held beside it. */
-  readonly levels: Levels;
-  /** The categories held beside the role: each is stored apart from it, whatever the role gives now. */
-  readonly extras: ReadonlyArray<Category>;
+  readonly rolePermissions: ReadonlySet<Permission> | undefined;
+  /**
+   * What the token can do here: the role's permissions and those beside, each with all it
+   * includes. A floor permission only when it is all the token holds here: it sees the place.
+   */
+  readonly permissions: ReadonlySet<Permission>;
+  /** The permissions held beside the role and not through it, in catalog order. */
+  readonly extras: ReadonlyArray<Permission>;
 }
 
-const CATEGORIES: ReadonlyArray<Category> = [
-  "node",
-  "access",
-  "config",
-  "power",
-  "data",
-  "console",
-  "network",
-];
+/** A permission of the node does nothing anywhere else: off the node it is dropped. */
+const placed = (scope: string, held: Iterable<Permission>): ReadonlySet<Permission> =>
+  new Set([...held].filter((id) => scope === NODE_SCOPE || !Permissions.NODE_ONLY.has(id)));
 
-const higher = (a: Level, b: Level): Level => (atLeast(a, b) ? a : b);
-
-/** The Node category is held on the node scope only: anywhere else it is dropped. */
-const placed = (scope: string, levels: Levels): Levels =>
-  scope === NODE_SCOPE ? levels : { ...levels, node: "none" };
-
-const draftOf = (scope: string, role: string | null, beside: Levels): ScopeDraft => ({
+const draftOf = (scope: string, role: string | null, beside: Iterable<Permission>): ScopeDraft => ({
   scope,
   role,
   beside: placed(scope, beside),
 });
 
-/** `draft` as the form shows it now: a role's levels are read live, never kept from when it opened. */
-export const shownOf = (draft: ScopeDraft, levelsOfRole: LevelsOfRole): ShownScope => {
-  const found = draft.role === null ? undefined : levelsOfRole(draft.scope, draft.role);
-  const roleLevels = found === undefined ? undefined : placed(draft.scope, found);
-  const levels = CATEGORIES.reduce(
-    (held, category): Levels => ({
-      ...held,
-      [category]: higher(held[category], roleLevels?.[category] ?? "none"),
-    }),
-    draft.beside,
+/** `draft` as the form shows it now: a role's permissions are read live, never kept from when it opened. */
+export const shownOf = (draft: ScopeDraft, permissionsOfRole: PermissionsOfRole): ShownScope => {
+  const found = draft.role === null ? undefined : permissionsOfRole(draft.scope, draft.role);
+  const rolePermissions = found === undefined ? undefined : placed(draft.scope, found);
+  const permissions = placed(
+    draft.scope,
+    settled([...(rolePermissions ?? []), ...draft.beside], draft.role !== null),
   );
   const extras =
-    draft.role === null ? [] : CATEGORIES.filter((category) => draft.beside[category] !== "none");
-  return { ...draft, roleLevels, levels, extras };
+    draft.role === null
+      ? []
+      : Permissions.sorted(
+          [...Permissions.closed(draft.beside)].filter((id) => !rolePermissions?.has(id)),
+        );
+  return { ...draft, rolePermissions, permissions, extras };
 };
 
 /** A scope that holds nothing yet. */
-export const emptyDraft = (scope: string): ScopeDraft => draftOf(scope, null, NO_LEVELS);
+export const emptyDraft = (scope: string): ScopeDraft => draftOf(scope, null, NOTHING);
 
 /**
- * `shown` with `category` at `level`. Raising one keeps the role and holds the level beside it;
- * going below what the role gives sets the whole scope by hand, so the role no longer reaches it.
- * A role that cannot be listed stays: a level set there is held beside it.
+ * `shown` holding `next`. Adding keeps the role and holds what it lacks beside it; taking away
+ * what the role gives sets the whole scope by hand, so the role no longer reaches it. A role that
+ * cannot be listed stays: what is set there is held beside it. A permission granted beside the
+ * role stays while it is ticked, even one the role gives too: the role may change later.
  */
-export const withScopeLevel = (shown: ShownScope, category: Category, level: Level): ScopeDraft => {
-  const { role, roleLevels } = shown;
-  if (role !== null && roleLevels === undefined) {
-    return draftOf(shown.scope, role, { ...shown.beside, [category]: level });
-  }
-  if (role === null || roleLevels === undefined || !atLeast(level, roleLevels[category])) {
-    return draftOf(shown.scope, null, { ...shown.levels, [category]: level });
-  }
-  const beside = level === roleLevels[category] ? "none" : level;
-  return draftOf(shown.scope, role, { ...shown.beside, [category]: beside });
+export const withPermissions = (shown: ShownScope, next: ReadonlySet<Permission>): ScopeDraft => {
+  const { role, rolePermissions } = shown;
+  if (role !== null && rolePermissions === undefined) return draftOf(shown.scope, role, next);
+  if (role === null || rolePermissions === undefined) return draftOf(shown.scope, null, next);
+  const keeps = [...rolePermissions].every((id) => next.has(id));
+  return keeps
+    ? draftOf(
+        shown.scope,
+        role,
+        [...next].filter((id) => !rolePermissions.has(id) || shown.beside.has(id)),
+      )
+    : draftOf(shown.scope, null, next);
 };
 
 /** `scope` following `role` alone. */
 export const filledWith = (scope: string, role: string): ScopeDraft =>
-  draftOf(scope, role, NO_LEVELS);
+  draftOf(scope, role, NOTHING);
 
-export const grantedOn = (shown: ShownScope): ReadonlyArray<Category> =>
-  CATEGORIES.filter((category) => placed(shown.scope, shown.levels)[category] !== "none");
+/** What the token holds on `shown`'s place, in catalog order. */
+export const grantedOn = (shown: ShownScope): ReadonlyArray<Permission> =>
+  Permissions.sorted(shown.permissions);
 
-/** The grants a token gets from its drafts: the role a scope follows, and one level per category held beside it. */
+/**
+ * How many permissions the token holds on `shown`'s place, counted as the outline ticks them: the
+ * floor comes with anything held there, a role included.
+ */
+export const countOn = (shown: ShownScope): number =>
+  shown.permissions.size +
+  Permissions.FLOOR.filter(
+    (id) => !shown.permissions.has(id) && brought(shown.permissions, id, shown.role !== null),
+  ).length;
+
+/** The grants a token gets from its drafts: the role a scope follows, and each permission beside it. */
 export const grantsOfDrafts = (drafts: ReadonlyArray<ScopeDraft>): ReadonlyArray<TokenGrant> =>
   drafts.flatMap((draft): ReadonlyArray<TokenGrant> => [
     ...(draft.role === null ? [] : [{ scope: draft.scope, roleId: draft.role }]),
-    ...CATEGORIES.flatMap((category) => {
-      const level = draft.beside[category];
-      return level === "none" ? [] : [{ scope: draft.scope, category, level }];
-    }),
+    ...Permissions.sorted(draft.beside).map((permission) => ({ scope: draft.scope, permission })),
   ]);
 
 /**
  * A token's grants as one draft per place, so a scope the owner leaves alone keeps exactly what it
- * held: its role, read or not, and the levels beside it. The node keeps one role per place, the last.
+ * held: its role, read or not, and the permissions beside it, as they were granted.
  */
 export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray<ScopeDraft> => {
   const drafts = new Map<string, ScopeDraft>();
@@ -124,11 +120,8 @@ export const draftsOfGrants = (grants: ReadonlyArray<TokenGrant>): ReadonlyArray
     const draft = drafts.get(grant.scope) ?? emptyDraft(grant.scope);
     drafts.set(
       grant.scope,
-      isLevelGrant(grant)
-        ? draftOf(grant.scope, draft.role, {
-            ...draft.beside,
-            [grant.category]: higher(draft.beside[grant.category], grant.level),
-          })
+      isPermissionGrant(grant)
+        ? { ...draft, beside: new Set([...draft.beside, grant.permission]) }
         : { ...draft, role: grant.roleId },
     );
   }

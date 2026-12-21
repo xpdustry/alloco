@@ -16,7 +16,7 @@ const directory: GrantDirectory = {
   roleName: () => "Operator",
   orgsLoading: false,
   rolesLoading: false,
-  levelsOfRole: () => undefined,
+  permissionsOfRole: () => undefined,
   rolesOn: () => [],
   settledUnder: () => true,
   orgs: [],
@@ -25,25 +25,25 @@ const directory: GrantDirectory = {
 const summary = (grants: ReadonlyArray<TokenGrant>) =>
   renderToStaticMarkup(<GrantChips directory={directory} grants={grants} />);
 
-it("distinguishes tokens with the same scope and grant count by their strongest category", () => {
-  const token = (level: "read" | "full") =>
+it("distinguishes tokens with the same scope and grant count by the first permission they hold", () => {
+  const token = (permission: "console.read" | "files.read") =>
     summary([
-      { scope: "node", category: "node", level: "read" },
-      { scope: "org:a", category: "data", level: "read" },
-      { scope: "org:a", category: "config", level },
+      { scope: "node", permission: "node.read" },
+      { scope: "org:a", permission: "settings.read" },
+      { scope: "org:a", permission },
     ]);
-  expect(token("read")).toContain("Data read and 1 more area");
-  expect(token("full")).toContain("Config full and 1 more area");
-  expect(token("full")).toContain("Orchard");
+  expect(token("console.read")).toContain("View console and logs and 1 more");
+  expect(token("files.read")).toContain("View files and backups and 1 more");
+  expect(token("files.read")).toContain("Orchard");
 });
 
-it("keeps the role and any additional category on the same scope visible", () => {
+it("keeps the role and any additional permission on the same scope visible", () => {
   expect(
     summary([
       { scope: "org:a", roleId: "role" },
-      { scope: "org:a", category: "config", level: "write" },
+      { scope: "org:a", permission: "settings.write" },
     ]),
-  ).toContain("Operator + Config write");
+  ).toContain("Operator + Edit settings and secrets");
 });
 
 it("says a token that follows its owner holds what they hold, not that it holds nothing", () => {
@@ -57,14 +57,34 @@ it("says a token that follows its owner holds what they hold, not that it holds 
 
 it("keeps to two lines and counts the places beyond them", () => {
   const html = summary([
-    { scope: "node", category: "access", level: "write" },
-    { scope: "node", category: "data", level: "read" },
-    { scope: "node", category: "config", level: "read" },
-    { scope: "org:a", category: "config", level: "full" },
-    { scope: "org:b", category: "data", level: "read" },
-    { scope: "org:c", category: "data", level: "read" },
+    { scope: "node", permission: "node.access" },
+    { scope: "node", permission: "files.read" },
+    { scope: "node", permission: "settings.read" },
+    { scope: "org:a", permission: "settings.write" },
+    { scope: "org:b", permission: "files.read" },
+    { scope: "org:c", permission: "files.read" },
   ]);
-  expect(html).toContain("Access write and 2 more areas");
+  expect(html).toContain("View files and backups and 2 more");
   expect(html).toContain("+2 places");
-  expect(html).not.toContain("more</span>");
+  expect(html).not.toMatch(/\+\d+ more/u);
+});
+
+it("says a place held by its floor alone is seen, and leaves the floor out beside anything else", () => {
+  expect(summary([{ scope: "org:a", permission: "power.read" }])).toContain("Sees this place");
+  const beside = summary([
+    { scope: "org:a", permission: "network.read" },
+    { scope: "org:a", permission: "files.read" },
+  ]);
+  expect(beside).toContain("View files and backups");
+  expect(beside).not.toContain("View addresses");
+  expect(beside).not.toContain("1 more");
+  const listed = renderToStaticMarkup(
+    <GrantChips
+      directory={directory}
+      grants={[{ scope: "org:a", permission: "network.read" }]}
+      all
+    />,
+  );
+  expect(listed).toContain("Sees this place");
+  expect(listed).not.toContain("View addresses");
 });

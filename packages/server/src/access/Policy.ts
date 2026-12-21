@@ -13,7 +13,7 @@ import { SqlClient, type SqlError } from "effect/sql";
 import { NotFound } from "#store/Errors.ts";
 
 import { Forbidden, GrantCeilingExceeded } from "./Errors.ts";
-import * as PermissionMatrix from "./PermissionMatrix.ts";
+import * as PermissionRules from "./PermissionRules.ts";
 import * as PrincipalLoader from "./PrincipalLoader.ts";
 import type { ActionTargets } from "./Targets.ts";
 
@@ -35,13 +35,13 @@ export interface Viewer {
   readonly organisations: "all" | ReadonlySet<Ids.OrgId>;
   /** `"all"` for a caller holding something on the node, or the organisations it sees: a token's within its owner's. */
   readonly organisationsSeen: "all" | ReadonlySet<Ids.OrgId>;
-  /** What the caller holds on the node itself. */
-  readonly node: Access.Levels;
+  /** The permissions the caller holds on the node itself, in catalog order. */
+  readonly node: ReadonlyArray<Access.Permission>;
   readonly decide: (
     check: Check | RecordedCheck,
   ) => Effect.Effect<Access.CapabilityDecision, SqlError.SqlError>;
   /** Returns how far the caller's grants reach `scope` (`"none"` if missing). */
-  readonly reach: (scope: Access.Scope) => Effect.Effect<PermissionMatrix.Reach, SqlError.SqlError>;
+  readonly reach: (scope: Access.Scope) => Effect.Effect<PermissionRules.Reach, SqlError.SqlError>;
   /** Fails with `NotFound` unless the caller reaches `scope`. */
   readonly reached: (scope: Access.Scope) => Effect.Effect<void, NotFound | SqlError.SqlError>;
   readonly require: <A extends Access.Action>(
@@ -51,14 +51,14 @@ export interface Viewer {
 }
 
 /** The page where a token's owner adds what `decision` found it lacks, when adding it would do. */
-const extendUrlOf = (actor: PrincipalLoader.Caller, decision: PermissionMatrix.Decision) =>
+const extendUrlOf = (actor: PrincipalLoader.Caller, decision: PermissionRules.Decision) =>
   actor.kind !== "token" || decision.extend === undefined
     ? undefined
     : TokenExtension.build({ tokenId: actor.tokenId, add: decision.extend, reason: null });
 
 export const capability = (
   actor: PrincipalLoader.Caller,
-  decision: PermissionMatrix.Decision,
+  decision: PermissionRules.Decision,
 ): Access.CapabilityDecision => ({
   status: decision.status,
   reason: decision.reason,
@@ -73,22 +73,20 @@ export const decisionOf =
       owns
         ? Effect.map(PrincipalLoader.resolveFacts(action, targets, now), (facts) =>
             facts === undefined
-              ? PermissionMatrix.NO_TARGET
-              : PermissionMatrix.decide(loaded.subject, action, facts),
+              ? PermissionRules.NO_TARGET
+              : PermissionRules.decide(loaded.subject, action, facts),
           )
-        : Effect.succeed(PermissionMatrix.NO_TARGET),
+        : Effect.succeed(PermissionRules.NO_TARGET),
     );
 
 const rightKey = (right: Access.MissingRight) =>
-  right.kind === "level"
-    ? `${right.category}:${right.level}@${right.scope}`
-    : right.kind === "membership"
-      ? `member@${right.scope}`
-      : right.kind;
+  right.kind === "person"
+    ? right.kind
+    : `${right.kind === "permission" ? right.permission : "member"}@${right.scope}`;
 
 interface Decided {
   readonly check: Access.Check;
-  readonly decision: PermissionMatrix.Decision;
+  readonly decision: PermissionRules.Decision;
 }
 
 /**
@@ -108,7 +106,10 @@ const refusalOf = (denied: Arr.NonEmptyReadonlyArray<Decided>): Decided => {
         Arr.flatMap(denied, ({ decision }) => decision.missing),
         (left, right) => rightKey(left) === rightKey(right),
       ),
-      extend: Arr.flatMap(denied, ({ decision }) => decision.extend ?? []),
+      extend: Arr.dedupeWith(
+        Arr.flatMap(denied, ({ decision }) => decision.extend ?? []),
+        (left, right) => left.permission === right.permission && left.scope === right.scope,
+      ),
       cause: Arr.every(denied, ({ decision }) => decision.cause === "ceiling")
         ? "ceiling"
         : "rights",
@@ -151,7 +152,7 @@ const spelled = (targets: Access.Targets) => Effect.orDie(encodeJson(sorted(targ
 const forbidden = (
   actor: PrincipalLoader.Caller,
   action: Access.Action,
-  decision: PermissionMatrix.Decision,
+  decision: PermissionRules.Decision,
 ) => {
   const extendUrl = extendUrlOf(actor, decision);
   return Forbidden.make({
@@ -166,7 +167,7 @@ const forbidden = (
 export const refuse = Effect.fn("Policy.refuse")(function* (
   actor: PrincipalLoader.Caller,
   { action, targets }: Access.Check,
-  decision: PermissionMatrix.Decision,
+  decision: PermissionRules.Decision,
 ) {
   if (decision.cause === "target") {
     return yield* NotFound.make({ resource: yield* spelled(targets) });
@@ -194,21 +195,6 @@ export const asThemselves = (
 export const viewerOf = (loaded: PrincipalLoader.Loaded, now: number) =>
   SqlClient.SqlClient.useSync((sql) => viewerOn(sql, loaded, now));
 
-const holderOf = (subject: PermissionMatrix.Subject): ReadonlyArray<PermissionMatrix.Holder> =>
-  subject.kind === "person" ? [subject.holder] : [subject.own, subject.owner];
-
-/** What `subject` holds on the node: for a token, the lesser of its own and its owner's. */
-const nodeLevels = (subject: PermissionMatrix.Subject): Access.Levels => {
-  const [first, ...rest] = Arr.map(holderOf(subject), PermissionMatrix.nodeLevels);
-  return Arr.reduce(rest, first ?? PermissionMatrix.NO_LEVELS, (held, other) =>
-    Record.map(held, (level, category) =>
-      PermissionMatrix.rank(level) <= PermissionMatrix.rank(other[category])
-        ? level
-        : other[category],
-    ),
-  );
-};
-
 const viewerOn = (
   sql: SqlClient.SqlClient,
   loaded: PrincipalLoader.Loaded,
@@ -219,14 +205,14 @@ const viewerOn = (
   const reach: Viewer["reach"] = (scope) =>
     Effect.map(onSnapshot(PrincipalLoader.resolvePlaces([scope])), (places) => {
       const place = places.get(scope);
-      return place === undefined ? "none" : PermissionMatrix.reach(loaded.subject, place);
+      return place === undefined ? "none" : PermissionRules.reach(loaded.subject, place);
     });
   return {
     actor: loaded.actor,
     viewing: loaded.viewing,
-    organisations: PermissionMatrix.organisationsAffecting(loaded.subject),
-    organisationsSeen: PermissionMatrix.organisationsSeen(loaded.subject),
-    node: nodeLevels(loaded.subject),
+    organisations: PermissionRules.organisationsAffecting(loaded.subject),
+    organisationsSeen: PermissionRules.organisationsSeen(loaded.subject),
+    node: PermissionRules.nodePermissions(loaded.subject),
     reach,
     reached: (scope) =>
       Effect.flatMap(reach(scope), (reached) =>

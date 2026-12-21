@@ -1,11 +1,11 @@
+import { Permissions } from "@alloco/contract/pure";
 import { useState, type ReactNode } from "react";
 
 import { useMintToken, useUpdateToken } from "../api/auth.ts";
 import { type Capability, useCapabilities, useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useMe } from "../navigation/me.ts";
-import { matrixRows } from "../org/grid.ts";
-import { PermissionMatrix, useMatrixGates } from "../org/PermissionMatrix.tsx";
+import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyField } from "../ui/CopyButton.tsx";
@@ -17,7 +17,7 @@ import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { levelText } from "./GrantChips.tsx";
+import { permissionLabel, SEES_PLACE, seesOnly } from "./GrantChips.tsx";
 import {
   NODE_SCOPE,
   type Place,
@@ -27,6 +27,7 @@ import {
   type TokenGrant,
 } from "./grants.ts";
 import {
+  countOn,
   draftsOfGrants,
   emptyDraft,
   EXPIRIES,
@@ -42,7 +43,7 @@ import {
   shownOf,
   startDrafts,
   viewerOn,
-  withScopeLevel,
+  withPermissions,
 } from "./tokenDraft.ts";
 import {
   type GrantDirectory,
@@ -138,7 +139,7 @@ function TokenBasics({
   );
 }
 
-/** Show what Node read permits before an owner chooses it, never expand grants by default. */
+/** Show what node read access permits before an owner chooses it, never expand grants by default. */
 function NodeReadHint({
   tokenId,
   pending,
@@ -148,13 +149,11 @@ function NodeReadHint({
   readonly pending: boolean;
   readonly onAdd: () => void;
 }) {
-  const gate = useCapability(
-    checkOf(tokenId, [{ scope: NODE_SCOPE, category: "node", level: "read" }]),
-  );
+  const gate = useCapability(checkOf(tokenId, [{ scope: NODE_SCOPE, permission: "node.read" }]));
   return (
     <div className="flex items-center gap-2 md:flex-col md:items-start md:border-t md:pt-3">
       <p className="text-xs text-pretty text-muted-foreground">
-        Node read adds health, logs, activity and builds.
+        {permissionLabel("node.read")}, and builds.
       </p>
       <Button
         size="sm"
@@ -163,28 +162,26 @@ function NodeReadHint({
         onClick={onAdd}
       >
         <Icon name="plus" />
-        Add Node read
+        Add node read access
       </Button>
     </div>
   );
 }
 
-/** A role and what is held beside it above what it gives, as GrantChips says it: "Operator + Config write +1". */
+/** A role and what is held beside it, as GrantChips says it: "Operator + Edit settings and secrets +1". */
 const followedText = (shown: ShownScope, role: string) => {
   const [first, ...rest] = shown.extras;
   if (first === undefined) return role;
-  const extra = levelText({ category: first, level: shown.beside[first] });
-  return `${role} + ${extra}${rest.length === 0 ? "" : ` +${rest.length}`}`;
+  return `${role} + ${permissionLabel(first)}${rest.length === 0 ? "" : ` +${rest.length}`}`;
 };
 
 const reachText = (draft: ShownScope, role: string | null) => {
   const held = grantedOn(draft);
   if (role !== null) return followedText(draft, role);
-  if (held.length === 0) return "No permissions yet";
-  const first = held[0];
-  return first !== undefined && held.length === 1
-    ? levelText({ category: first, level: draft.levels[first] })
-    : `${held.length} permissions`;
+  const [first] = held;
+  if (first === undefined) return "No permissions yet";
+  if (seesOnly(held)) return SEES_PLACE;
+  return held.length === 1 ? permissionLabel(first) : `${held.length} permissions`;
 };
 
 function ScopeRow({
@@ -303,7 +300,7 @@ function ScopeList({
 
 /**
  * Makes the scope follow one of the roles it lives under; one beyond this person's own access is off.
- * With levels held above the role, it names both and picking the role again drops them.
+ * With permissions held beside the role, it names both and picking the role again drops them.
  */
 function RoleFill({
   roles,
@@ -389,11 +386,15 @@ function ScopePane({
   readonly tokenId: string | null;
   readonly onChange: (draft: ScopeDraft) => void;
 }) {
-  const rows = matrixRows({ atNode: draft?.scope === NODE_SCOPE, nodeRow: true, noneAlways: true });
-  const gateOf = useMatrixGates(rows, (category, level) =>
-    draft === undefined || level === "none"
-      ? null
-      : checkOf(tokenId, [{ scope: draft.scope, category, level }]),
+  const kind = directory.places.find((place) => place.scope === draft?.scope)?.kind ?? "node";
+  // The floor is offered too: ticked alone, the token sees the place and no more.
+  const offered = Permissions.PERMISSIONS.filter((each) => reaches(each.reach, kind)).map(
+    (each) => each.id,
+  );
+  const gates = useCapabilities(
+    draft === undefined
+      ? []
+      : offered.map((permission) => checkOf(tokenId, [{ scope: draft.scope, permission }])),
   );
   if (draft === undefined) {
     return (
@@ -420,12 +421,18 @@ function ScopePane({
           onFill={onChange}
         />
       </div>
-      <PermissionMatrix
+      <PermissionOutline
+        // A fresh outline for each place: what it unfolds follows what is held there.
+        key={draft.scope}
         label={`Permissions on ${label}`}
-        rows={rows}
-        levels={knownLevels(draft)}
-        gateOf={gateOf}
-        onChange={(category, level) => onChange(withScopeLevel(draft, category, level))}
+        held={knownPermissions(draft)}
+        elsewhere={draft.role !== null}
+        listed={(permission) => offered.includes(permission)}
+        blocked={(permission) => {
+          const gate = gates[offered.indexOf(permission)];
+          return gate === undefined || gate.allowed ? null : gate.reason;
+        }}
+        onChange={(next) => onChange(withPermissions(draft, next))}
       />
       {note === null ? null : (
         <p
@@ -440,11 +447,22 @@ function ScopePane({
   );
 }
 
-/** What the matrix shows: under a role that cannot be read, only what the levels beside it say. */
-const knownLevels = (draft: ShownScope): Partial<Schemas["Levels"]> =>
-  draft.role !== null && draft.roleLevels === undefined
-    ? Object.fromEntries(Object.entries(draft.beside).filter(([, level]) => level !== "none"))
-    : draft.levels;
+/** What the outline shows: under a role that cannot be read, only what is held beside it. */
+const knownPermissions = (draft: ShownScope): ReadonlySet<Permissions.PermissionId> =>
+  draft.role !== null && draft.rolePermissions === undefined
+    ? Permissions.closed(draft.beside)
+    : draft.permissions;
+
+const REACH_RANK: Readonly<Record<Permissions.Reach, number>> = {
+  unit: 0,
+  project: 1,
+  org: 2,
+  node: 3,
+};
+
+/** Whether a permission reaching `reach` does anything granted on a place of `kind`. */
+const reaches = (reach: Permissions.Reach, kind: Place["kind"]) =>
+  REACH_RANK[reach] <= REACH_RANK[kind];
 
 interface Start {
   readonly name: string;
@@ -462,7 +480,7 @@ interface Status {
 
 const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
 
-/** What the grants allow: levels counted one per category, and roles this person cannot read apart. */
+/** What the grants allow: permissions counted one by one, and roles this person cannot read apart. */
 interface Reach {
   readonly permissions: number;
   readonly unread: number;
@@ -611,10 +629,14 @@ const wordsOf = (token: Token | null, asked: Asked | undefined) => {
     : { title: `Edit ${token.name}`, save: "Save changes", cancel: "Cancel" };
 };
 
-/** What the drafts allow: a role this person cannot read is not counted as any number of levels. */
+/**
+ * What the drafts allow, counted as the outline ticks them: a role this person cannot read is not
+ * counted as any number of permissions.
+ */
 const reachOfDrafts = (shown: ReadonlyArray<ShownScope>): Reach => ({
-  permissions: shown.reduce((sum, draft) => sum + grantedOn(draft).length, 0),
-  unread: shown.filter((draft) => draft.role !== null && draft.roleLevels === undefined).length,
+  permissions: shown.reduce((sum, draft) => sum + countOn(draft), 0),
+  unread: shown.filter((draft) => draft.role !== null && draft.rolePermissions === undefined)
+    .length,
 });
 
 /** What the picked scope's pane says about its role; a new token has nothing to keep or leave yet. */
@@ -628,7 +650,9 @@ const notesOf = (
   return {
     left: role === null && current !== undefined ? was : null,
     unread:
-      role !== null && current?.roleLevels === undefined ? { id: role, saved: was === role } : null,
+      role !== null && current?.rolePermissions === undefined
+        ? { id: role, saved: was === role }
+        : null,
   };
 };
 
@@ -772,10 +796,11 @@ function GrantsEditor({
 }) {
   const [picked, setPicked] = useState(drafts[0]?.scope);
   // Roles are read live, so a role changed while the form is open shows what it gives now.
-  const shown = drafts.map((draft) => shownOf(draft, directory.levelsOfRole));
+  const shown = drafts.map((draft) => shownOf(draft, directory.permissionsOfRole));
   const node = shown.find((draft) => draft.scope === NODE_SCOPE);
   const offerNode =
-    useMe().node.node !== "none" && (node === undefined || node.levels.node === "none");
+    useMe().node.includes("node.read") &&
+    (node === undefined || !node.permissions.has("node.read"));
   const current = shown.find((draft) => draft.scope === picked) ?? shown[0];
   const { left, unread } = notesOf(origin !== null, origin ?? [], current);
 
@@ -799,10 +824,11 @@ function GrantsEditor({
             tokenId={tokenId}
             pending={pending}
             onAdd={() => {
-              const next = withScopeLevel(
-                node ?? shownOf(emptyDraft(NODE_SCOPE), directory.levelsOfRole),
-                "node",
-                "read",
+              const shownNode =
+                node ?? shownOf(emptyDraft(NODE_SCOPE), directory.permissionsOfRole);
+              const next = withPermissions(
+                shownNode,
+                Permissions.closed([...knownPermissions(shownNode), "node.read"]),
               );
               onChange(
                 node === undefined
@@ -925,7 +951,7 @@ export function TokenForm({
   const whole = useCapability(formCheckOf(tokenId, grants, regranted));
   const expiresAt = token === null ? expiresAtOf(expiry, now) : null;
   // Roles are read live, so a role changed while the form is open shows what it gives now.
-  const shown = drafts.map((draft) => shownOf(draft, directory.levelsOfRole));
+  const shown = drafts.map((draft) => shownOf(draft, directory.permissionsOfRole));
   const reach = reachOfDrafts(shown);
   const status = (account ? accountStatus : statusOf)({
     token,

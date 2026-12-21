@@ -135,7 +135,7 @@ describe("Connect an agent", () => {
     const page = await open({
       org,
       orgsHeld: orgs.promise,
-      node: { ...ME.node, power: "read", network: "read", node: "read" },
+      node: ["power.read", "network.read", "node.read"],
     });
     await page.enter(CODE);
     await until(() => expect(document.body.textContent).toContain("Connect mcp@laptop?"));

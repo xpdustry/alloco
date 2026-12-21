@@ -385,20 +385,22 @@ function NodeRole({
   );
 }
 
-/** What the viewer may do to people: `write` on Access manages accounts, `full` their rights. */
+/** What the viewer may do to people: manage their accounts, sign in as them, and give them access. */
 interface Powers {
   readonly manage: boolean;
+  readonly impersonate: boolean;
   readonly entrust: boolean;
 }
 
-const needsAccess = (level: "write" | "full") =>
-  MissingRights.sentence([{ kind: "level", category: "access", level, scope: "node" }]);
-const NEEDS_WRITE = needsAccess("write");
-const NEEDS_FULL = needsAccess("full");
+const needs = (permission: "people.manage" | "people.impersonate" | "node.access") =>
+  MissingRights.sentence([{ kind: "permission", permission, scope: "node" }]);
+const NEEDS_MANAGE = needs("people.manage");
+const NEEDS_IMPERSONATE = needs("people.impersonate");
+const NEEDS_ENTRUST = needs("node.access");
 
 /** Why `person` cannot be viewed as, or null. */
 const notViewable = (person: Person, me: string, powers: Powers) => {
-  if (!powers.entrust) return NEEDS_FULL;
+  if (!powers.impersonate) return NEEDS_IMPERSONATE;
   if (person.id === me) return "This is you.";
   return person.disabled ? "This account is disabled." : null;
 };
@@ -431,15 +433,15 @@ const entriesOf = (
     label: person.nodeMembership === null ? "Give node role" : "Change node role",
     icon: "shield",
     disabled: !powers.entrust,
-    reason: powers.entrust ? null : NEEDS_FULL,
+    reason: powers.entrust ? null : NEEDS_ENTRUST,
     onSelect: () => ask("role"),
   },
   {
     key: "reset",
     label: "Reset password",
     icon: "key",
-    disabled: !powers.entrust,
-    reason: powers.entrust ? null : NEEDS_FULL,
+    disabled: !powers.impersonate,
+    reason: powers.impersonate ? null : NEEDS_IMPERSONATE,
     onSelect: () => ask("reset"),
   },
   {
@@ -447,7 +449,7 @@ const entriesOf = (
     label: "Sign out everywhere",
     icon: "logout",
     disabled: !powers.manage || person.activeSessionCount === 0,
-    reason: powers.manage ? null : NEEDS_WRITE,
+    reason: powers.manage ? null : NEEDS_MANAGE,
     onSelect: () => ask("revoke"),
   },
   person.disabled
@@ -456,7 +458,7 @@ const entriesOf = (
         label: "Enable",
         icon: "check",
         disabled: !powers.manage,
-        reason: powers.manage ? null : NEEDS_WRITE,
+        reason: powers.manage ? null : NEEDS_MANAGE,
         onSelect: () => update({ disabled: false }),
       }
     : {
@@ -465,7 +467,7 @@ const entriesOf = (
         icon: "lock",
         danger: true,
         disabled: !powers.manage,
-        reason: powers.manage ? null : NEEDS_WRITE,
+        reason: powers.manage ? null : NEEDS_MANAGE,
         onSelect: () => ask("disable"),
       },
 ];
@@ -598,8 +600,9 @@ function PeopleCard({ me }: { readonly me: string }) {
   const update = useUpdatePerson();
   const view = useViewAs();
   const powers = {
-    manage: useHoldsOnNode("access", "write"),
-    entrust: useHoldsOnNode("access", "full"),
+    manage: useHoldsOnNode("people.manage"),
+    impersonate: useHoldsOnNode("people.impersonate"),
+    entrust: useHoldsOnNode("node.access"),
   };
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState(false);

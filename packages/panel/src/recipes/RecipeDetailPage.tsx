@@ -826,7 +826,7 @@ function RecipeDetail({
         deploy={deploy}
         blocked={deploymentBlocker(edit, tab === "revisions" ? shown : undefined, recipe)}
       />
-      {holdsOnNode(me, "node", "write") ? (
+      {holdsOnNode(me, "node.recipes") ? (
         <Actions recipe={recipe} gate={gate} ask={setAsking} dirty={edit !== null} />
       ) : null}
     </>

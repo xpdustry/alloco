@@ -26,7 +26,7 @@ const APPROVED = {
       id: "tok_01m83gn9e8ef7bz15dxksj99sv",
       name: "mcp@laptop",
       ownerId: "per_01m83gn9e8ef7bz15dxksj99sv",
-      grants: [{ scope: "node", category: "node", level: "read" }],
+      grants: [{ scope: "node", permission: "node.read" }],
       followsOwner: false,
       createdAt: "2026-12-13T10:00:00.000Z",
       lastUsedAt: null,

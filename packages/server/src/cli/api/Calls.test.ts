@@ -52,8 +52,8 @@ describe("cli/api/Calls", () => {
       const forbidden = yield* refused(
         Errors.Forbidden.make({
           missing: [
-            { kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` },
-            { kind: "level", category: "node", level: "full", scope: "node" },
+            { kind: "permission", permission: "power.control", scope: `unit:${UNIT}` },
+            { kind: "permission", permission: "node.settings", scope: "node" },
             { kind: "membership", scope: "node" },
             { kind: "person" },
           ],
@@ -63,8 +63,8 @@ describe("cli/api/Calls", () => {
       assert.deepStrictEqual(forbidden.out, []);
       assert.deepStrictEqual(forbidden.err, [
         "error: Permission denied (403)",
-        `  missing: Power write on server ${UNIT}`,
-        "  missing: Node full on the node",
+        `  missing: “Start, stop and restart” on server ${UNIT}`,
+        "  missing: “Change settings, update and back up the node” on the node",
         "  missing: membership in the node",
         "  missing: a person signed in, not a token",
       ]);
@@ -91,16 +91,16 @@ describe("cli/api/Calls", () => {
 
   it.effect("ends a token's refusal with the link its owner opens to add what is missing", () =>
     Effect.gen(function* () {
-      const extendUrl = `http://127.0.0.1:4180/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power%3Awrite%3A${UNIT}`;
+      const extendUrl = `http://127.0.0.1:4180/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power.control%3A${UNIT}`;
       const problem = Errors.Forbidden.make({
-        missing: [{ kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` }],
+        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
         extendUrl,
       });
       const human = yield* refused(problem);
       assert.strictEqual(human.code, EXIT.denied);
       assert.deepStrictEqual(human.err, [
         "error: Permission denied (403)",
-        `  missing: Power write on server ${UNIT}`,
+        `  missing: “Start, stop and restart” on server ${UNIT}`,
         "  the token's owner can add it at:",
         extendUrl,
       ]);
@@ -120,9 +120,9 @@ describe("cli/api/Calls", () => {
           ConfigProvider.layer(ConfigProvider.fromEnvRecord({ HOME: "/nonexistent" })),
         ),
       );
-      const link = `/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power%3Awrite%3A${UNIT}`;
+      const link = `/account/tokens/tok_01m83gn9e8ef7bz15dxksj99sv?add=power.control%3A${UNIT}`;
       const problem = Errors.Forbidden.make({
-        missing: [{ kind: "level", category: "power", level: "write", scope: `unit:${UNIT}` }],
+        missing: [{ kind: "permission", permission: "power.control", scope: `unit:${UNIT}` }],
         extendUrl: link,
       });
       const human = yield* refused(problem);

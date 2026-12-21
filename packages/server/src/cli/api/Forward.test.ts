@@ -226,7 +226,7 @@ describe("cli/api unit forward", () => {
         ["8080:80", "5432"],
         problem(403, "Permission denied", {
           detail: "This needs Network write.",
-          missing: [{ kind: "level", category: "network", level: "write", scope: `unit:${UNIT}` }],
+          missing: [{ kind: "permission", permission: "network.forward", scope: `unit:${UNIT}` }],
           extendUrl: "https://alloco.example/tokens/extend?x=1",
         }),
       );
@@ -239,7 +239,7 @@ describe("cli/api unit forward", () => {
       assert.deepStrictEqual(result.err, [
         "error: Permission denied (403)",
         "  detail: This needs Network write.",
-        `  missing: Network write on server ${UNIT}`,
+        `  missing: “Connect to private ports” on server ${UNIT}`,
         "  the token's owner can add it at:",
         "https://alloco.example/tokens/extend?x=1",
       ]);

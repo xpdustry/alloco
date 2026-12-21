@@ -21,16 +21,9 @@ const showSignedIn = Render.answer(Access.SignedIn, (signedIn) => [
   `signed in as ${signedIn.person.username} (session ${signedIn.sessionId}, expires ${Render.when(signedIn.expiresAt)})`,
 ]);
 
-/** The categories held on the node, strongest first as `Access.Levels` lists them. */
-const nodeLevels = (levels: Access.Levels) => {
-  const held = Arr.filter(Object.entries(levels), ([, level]) => level !== "none");
-  return held.length === 0
-    ? "none"
-    : Arr.join(
-        Arr.map(held, ([category, level]) => `${category} ${level}`),
-        ", ",
-      );
-};
+/** The permissions held on the node, in catalog order. */
+const nodePermissions = (held: ReadonlyArray<Access.Permission>) =>
+  held.length === 0 ? "none" : Arr.join(held, ", ");
 
 const viaOf = (me: typeof Access.Me.Type) => {
   if (me.tokenId === null) return `session ${Render.orDash(me.sessionId)}`;
@@ -40,11 +33,11 @@ const viaOf = (me: typeof Access.Me.Type) => {
 const showMe = Render.answer(Access.Me, (me) => [
   ...Render.fields([
     ["person", `${me.person.username} (${me.person.id})`],
-    ["node", nodeLevels(me.node)],
+    ["node", nodePermissions(me.node)],
     ["via", viaOf(me)],
   ]),
-  ...(me.tokenId !== null && !me.followsOwner && me.node.node === "none"
-    ? ["Node health requires Node read. Request it with `alloco token extend-url --add node:read`."]
+  ...(me.tokenId !== null && !me.followsOwner && !Arr.contains(me.node, "node.read")
+    ? ["Node health requires node.read. Request it with `alloco token extend-url --add node.read`."]
     : []),
 ]);
 

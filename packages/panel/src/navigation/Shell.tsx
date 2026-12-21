@@ -196,7 +196,7 @@ const SCREENS: { readonly [P in keyof RouteOf]: (route: RouteOf[P], frame: Frame
     <RecipeDetailPage key={route.recipe} me={me} org={org} recipe={route.recipe} />
   ),
   node: (route, { me, org }) =>
-    holdsOnNode(me, "node", "read") || holdsOnNode(me, "access", "read") ? (
+    holdsOnNode(me, "node.read") || holdsOnNode(me, "people.read") ? (
       <NodePage me={me.person.id} tab={route.tab} />
     ) : (
       <NotFound org={org} />

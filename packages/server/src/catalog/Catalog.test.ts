@@ -1141,7 +1141,7 @@ layer(TestStore.platform, { buildPerTest: true })("catalog", (it) => {
         const bob = yield* join(admin, "bob", Access.orgScope(org), Access.OWNER_ROLE_ID);
         yield* refused(health.read(bob.principal), "Forbidden");
         const reader = yield* TestAccess.agent(admin, [
-          { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+          { scope: Access.NODE_SCOPE, permission: "node.read" },
         ]);
         const read = yield* health.read(reader);
         assert.deepStrictEqual(read.value, stored.value);

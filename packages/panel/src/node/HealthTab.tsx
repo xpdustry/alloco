@@ -376,7 +376,7 @@ function Gateway({ gateway }: { readonly gateway: Schemas["GatewayStatus"] }) {
   const reconcile = useReconcileGateway();
   const gate = useCapability({ action: "gateway.reconcile", targets: {} });
   const container = useQuery(systemStatusQuery).data?.gateway.container;
-  const manage = useHoldsOnNode("node", "full");
+  const manage = useHoldsOnNode("node.settings");
   const detached = detachedOf(gateway, container);
   return (
     <Card>
@@ -435,7 +435,7 @@ function Addresses({ node }: { readonly node: Schemas["NodeIdentity"] }) {
 export function HealthTab() {
   const health = useQuery(nodeHealthQuery);
   const identity = useQuery(nodeIdentityQuery);
-  const manage = useHoldsOnNode("node", "full");
+  const manage = useHoldsOnNode("node.settings");
   const gateway = useQuery({ ...gatewayQuery, enabled: manage });
   const system = useQuery(systemStatusQuery);
   return (

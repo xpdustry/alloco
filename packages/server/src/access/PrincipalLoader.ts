@@ -1,7 +1,9 @@
 import { Access, Ids } from "@alloco/contract";
+import { Permissions } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
 import { SqlClient, type SqlError } from "effect/sql";
 
@@ -9,6 +11,8 @@ import * as Rows from "#store/Rows.ts";
 
 import { Unauthenticated } from "./Errors.ts";
 import * as PermissionMatrix from "./PermissionMatrix.ts";
+import * as PermissionRules from "./PermissionRules.ts";
+import { NODE, type Place } from "./Places.ts";
 
 /** Credential identifier presented by a request; standing and grants are always loaded fresh. */
 export type Principal =
@@ -41,7 +45,7 @@ export interface Viewing {
 
 export interface Loaded {
   readonly actor: Caller;
-  readonly subject: PermissionMatrix.Subject;
+  readonly subject: PermissionRules.Subject;
   /** When the credential, or the view it has open, ends by the clock alone; `null` for never. */
   readonly expiresAt: number | null;
   /** `null` for a caller who is themselves. A viewing caller changes nothing: the authorizer refuses it. */
@@ -97,11 +101,7 @@ const PlaceRow = Schema.Struct({
   project: Schema.NullOr(Ids.ProjectId),
   unit: Schema.NullOr(Ids.UnitId),
 });
-const LevelGrantRow = Schema.Struct({
-  scope: Access.Scope,
-  category: Access.Category,
-  level: Access.GrantedLevel,
-});
+const PermissionGrantRow = Schema.Struct({ scope: Access.Scope, permission: Access.Permission });
 const RoleRow = Schema.Struct({
   id: Ids.RoleId,
   organisation_id: Schema.NullOr(Ids.OrgId),
@@ -114,7 +114,7 @@ const InviteScopesRow = Schema.Struct({
 });
 const encodeScopes = Schema.encodeEffect(Schema.fromJsonString(Schema.Array(Schema.String)));
 
-const placeOf = (row: typeof PlaceRow.Type): PermissionMatrix.Place | undefined => {
+const placeOf = (row: typeof PlaceRow.Type): Place | undefined => {
   if (row.org === null) return undefined;
   if (row.project === null) return { kind: "org", org: row.org };
   return row.unit === null
@@ -125,8 +125,8 @@ const placeOf = (row: typeof PlaceRow.Type): PermissionMatrix.Place | undefined 
 export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function* (
   scopes: ReadonlyArray<string>,
 ) {
-  const found = new Map<string, PermissionMatrix.Place>();
-  if (Arr.contains(scopes, Access.NODE_SCOPE)) found.set(Access.NODE_SCOPE, PermissionMatrix.NODE);
+  const found = new Map<string, Place>();
+  if (Arr.contains(scopes, Access.NODE_SCOPE)) found.set(Access.NODE_SCOPE, NODE);
   const inside = Arr.filter(Arr.dedupe(scopes), (scope) => scope !== Access.NODE_SCOPE);
   if (inside.length === 0) return found;
   const sql = yield* SqlClient.SqlClient;
@@ -154,12 +154,6 @@ export const resolvePlaces = Effect.fn("PrincipalLoader.resolvePlaces")(function
   return found;
 });
 
-/** One category at one level, every other at `none`. */
-const levelsOfGrant = (category: Access.Category, level: Access.Level): Access.Levels => ({
-  ...PermissionMatrix.NO_LEVELS,
-  [category]: level,
-});
-
 const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
   holder: { readonly table: "membership" | "token_grant"; readonly column: string },
   id: string,
@@ -171,24 +165,33 @@ const grantsOf = Effect.fn("PrincipalLoader.grantsOf")(function* (
     JOIN role r ON r.id = held.role_id AND r.deleted_at IS NULL
     WHERE held.${sql(holder.column)} = ${id}
   `.pipe(Rows.all(GrantRow));
-  const levels =
+  const granted =
     holder.table === "membership"
       ? []
       : yield* sql`
-          SELECT scope, category, level FROM token_grant
-          WHERE token_id = ${id} AND category IS NOT NULL
-        `.pipe(Rows.all(LevelGrantRow));
+          SELECT scope, permission FROM token_grant
+          WHERE token_id = ${id} AND permission IS NOT NULL
+        `.pipe(Rows.all(PermissionGrantRow));
+  // A role's levels turn into its permissions here, once; a token's permissions on one place are
+  // one grant there, each with all it includes.
   const held = [
-    ...Arr.map(roles, (row) => ({ scope: row.scope, levels: levelsOf(row) })),
-    ...Arr.map(levels, (row) => ({
+    ...Arr.map(roles, (row) => ({
       scope: row.scope,
-      levels: PermissionMatrix.clampLevels(levelsOfGrant(row.category, row.level)),
+      permissions: PermissionMatrix.permissionsOf(levelsOf(row)),
+    })),
+    ...Arr.map(Arr.dedupe(Arr.map(granted, (row) => row.scope)), (scope) => ({
+      scope,
+      permissions: Permissions.closed(
+        Arr.filterMap(granted, (row) =>
+          row.scope === scope ? Result.succeed(row.permission) : Result.failVoid,
+        ),
+      ),
     })),
   ];
   const places = yield* resolvePlaces(Arr.map(held, (grant) => grant.scope));
-  return Arr.flatMap(held, (grant): ReadonlyArray<PermissionMatrix.Grant> => {
+  return Arr.flatMap(held, (grant): ReadonlyArray<PermissionRules.Grant> => {
     const place = places.get(grant.scope);
-    return place === undefined ? [] : [{ place, levels: grant.levels }];
+    return place === undefined ? [] : [{ place, permissions: grant.permissions }];
   });
 });
 
@@ -229,7 +232,7 @@ export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
     WHERE id = ${personId} AND deactivated_at IS NULL AND disabled_at IS NULL
   `.pipe(Rows.count);
   if (active === 0) return undefined;
-  const holder: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, personId) };
+  const holder: PermissionRules.Holder = { grants: yield* grantsOf(MEMBERSHIPS, personId) };
   return holder;
 });
 
@@ -239,7 +242,7 @@ export const loadPerson = Effect.fn("PrincipalLoader.loadPerson")(function* (
  */
 const openView = Effect.fn("PrincipalLoader.openView")(function* (
   row: typeof HolderRow.Type,
-  own: PermissionMatrix.Holder,
+  own: PermissionRules.Holder,
   now: number,
 ) {
   if (row.viewing_person_id === null || row.viewing_until === null || row.viewing_until <= now) {
@@ -247,7 +250,7 @@ const openView = Effect.fn("PrincipalLoader.openView")(function* (
   }
   const holder = yield* loadPerson(row.viewing_person_id);
   if (holder === undefined) return undefined;
-  const { status } = PermissionMatrix.decide({ kind: "person", holder: own }, "person.view", {
+  const { status } = PermissionRules.decide({ kind: "person", holder: own }, "person.view", {
     letIn: holder.grants,
   });
   return status === "allow"
@@ -263,7 +266,7 @@ export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
   if (row === undefined) {
     return yield* Unauthenticated.make({});
   }
-  const person: PermissionMatrix.Holder = { grants: yield* grantsOf(MEMBERSHIPS, row.person_id) };
+  const person: PermissionRules.Holder = { grants: yield* grantsOf(MEMBERSHIPS, row.person_id) };
   if (principal.kind === "session") {
     const view = yield* openView(row, person, now);
     const loaded: Loaded = {
@@ -280,7 +283,7 @@ export const loadSubject = Effect.fn("PrincipalLoader.loadSubject")(function* (
     return loaded;
   }
   // A token that follows its owner holds what they hold as of this request, and nothing more.
-  const own: PermissionMatrix.Holder =
+  const own: PermissionRules.Holder =
     row.follows_owner === 1 ? person : { grants: yield* grantsOf(TOKEN_GRANTS, principal.id) };
   const loaded: Loaded = {
     actor: { kind: "token", tokenId: principal.id, personId: row.person_id },
@@ -295,6 +298,7 @@ interface StoredRole {
   readonly org: Ids.OrgId | null;
   readonly builtIn: boolean;
   readonly levels: Access.Levels;
+  readonly permissions: ReadonlySet<Permissions.PermissionId>;
 }
 
 export const isBuiltIn = (role: Ids.RoleId) =>
@@ -311,11 +315,15 @@ const roleOf = (id: Ids.RoleId) =>
     Effect.map(
       Option.match({
         onNone: (): StoredRole | undefined => undefined,
-        onSome: (row) => ({
-          org: row.organisation_id,
-          builtIn: isBuiltIn(row.id),
-          levels: levelsOf(row),
-        }),
+        onSome: (row) => {
+          const levels = levelsOf(row);
+          return {
+            org: row.organisation_id,
+            builtIn: isBuiltIn(row.id),
+            levels,
+            permissions: PermissionMatrix.permissionsOf(levels),
+          };
+        },
       }),
     ),
   );
@@ -494,32 +502,34 @@ const mountersOf = (volume: Ids.VolumeId | undefined) =>
  * Where a role may be held. On the node: the built-in roles and the node's own. Inside an
  * organisation: its own roles and the built-in ones, none of which may carry a Node level.
  */
-const usableOn = (role: StoredRole, place: PermissionMatrix.Place) =>
+const usableOn = (role: StoredRole, place: Place) =>
   place.kind === "node"
     ? role.org === null
     : role.levels.node === "none" && (role.org === null ? role.builtIn : role.org === place.org);
 
 interface Wanted {
   readonly scope: Access.Scope;
-  /** The role handed out; `undefined` for a level granted with none. */
+  /** The role handed out; `undefined` for a permission granted with none. */
   readonly role: StoredRole | undefined;
-  readonly levels: Access.Levels;
+  readonly permissions: ReadonlySet<Permissions.PermissionId>;
 }
 
-const fits = ({ levels, role }: Wanted, place: PermissionMatrix.Place) =>
-  role === undefined ? levels.node === "none" || place.kind === "node" : usableOn(role, place);
+const fits = ({ permissions, role }: Wanted, place: Place) =>
+  role === undefined
+    ? place.kind === "node" || !Arr.some([...permissions], (id) => Permissions.NODE_ONLY.has(id))
+    : usableOn(role, place);
 
 /** Resolves wanted grants to places; fails with `undefined` under `strict`, whereas role edits skip deleted scopes. */
 const handedOf = (
   wanted: ReadonlyArray<Wanted>,
-  places: ReadonlyMap<string, PermissionMatrix.Place>,
+  places: ReadonlyMap<string, Place>,
   strict: boolean,
-): ReadonlyArray<PermissionMatrix.Grant> | undefined => {
-  const handed: Array<PermissionMatrix.Grant> = [];
+): ReadonlyArray<PermissionRules.Grant> | undefined => {
+  const handed: Array<PermissionRules.Grant> = [];
   for (const grant of wanted) {
     const place = places.get(grant.scope);
     if (place !== undefined && fits(grant, place)) {
-      handed.push({ place, levels: grant.levels });
+      handed.push({ place, permissions: grant.permissions });
     } else if (strict) {
       return undefined;
     }
@@ -535,10 +545,10 @@ const grantsWanted = Effect.fn("PrincipalLoader.grantsWanted")(function* (
     if ("roleId" in grant) {
       const role = yield* roleOf(grant.roleId);
       if (role === undefined) return undefined;
-      wanted.push({ scope: grant.scope, role, levels: role.levels });
+      wanted.push({ scope: grant.scope, role, permissions: role.permissions });
     } else {
-      const levels = levelsOfGrant(grant.category, grant.level);
-      wanted.push({ scope: grant.scope, role: undefined, levels });
+      const permissions = Permissions.closed([grant.permission]);
+      wanted.push({ scope: grant.scope, role: undefined, permissions });
     }
   }
   return wanted;
@@ -555,17 +565,17 @@ const wantedOf = Effect.fn("PrincipalLoader.wantedOf")(function* (
   if (targets.grants !== undefined) return yield* grantsWanted(targets.grants);
   if (role === undefined || roleId === undefined) return [];
   if (action === "role.update") {
-    const levels = targets.levels ?? role.levels;
+    const permissions =
+      targets.levels === undefined
+        ? role.permissions
+        : PermissionMatrix.permissionsOf(PermissionMatrix.clampLevels(targets.levels));
     const scopes = yield* heldOn(roleId, now);
-    return Arr.map(scopes, (held): Wanted => ({ scope: held, role, levels }));
+    return Arr.map(scopes, (held): Wanted => ({ scope: held, role, permissions }));
   }
-  return scope === undefined ? [] : [{ scope, role, levels: role.levels }];
+  return scope === undefined ? [] : [{ scope, role, permissions: role.permissions }];
 });
 
-const present = (
-  places: ReadonlyMap<string, PermissionMatrix.Place>,
-  scopes: ReadonlyArray<string>,
-) =>
+const present = (places: ReadonlyMap<string, Place>, scopes: ReadonlyArray<string>) =>
   Arr.flatMap(scopes, (scope) => {
     const place = places.get(scope);
     return place === undefined ? [] : [place];
@@ -664,7 +674,7 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
   if (handed === undefined || !roleFits || missingPrimary) {
     return undefined;
   }
-  const facts: PermissionMatrix.Facts = {
+  const facts: PermissionRules.Facts = {
     place,
     alsoPlaces: present(places, alsoScopes),
     altPlace,
@@ -673,11 +683,11 @@ export const resolveFacts = Effect.fn("PrincipalLoader.resolveFacts")(function* 
     handed,
     letIn,
     recipesOnly:
-      place !== undefined && place.kind !== "node" && PermissionMatrix.bindsRecipePolicy(action)
+      place !== undefined && place.kind !== "node" && PermissionRules.bindsRecipePolicy(action)
         ? yield* recipesOnlyIn(place.org)
         : undefined,
     customUnit:
-      place?.kind === "unit" && PermissionMatrix.weighsCustomUnit(action)
+      place?.kind === "unit" && PermissionRules.weighsCustomUnit(action)
         ? yield* runsNoRecipe(place.unit)
         : undefined,
   };

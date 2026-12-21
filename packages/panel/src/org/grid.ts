@@ -220,6 +220,7 @@ export const LOWEST: Schemas["Levels"] = {
 };
 
 interface BuiltInRole extends Pick<Schemas["Role"], "id" | "name" | "levels"> {
+  readonly permissions: ReadonlyArray<BuiltInRoles.BuiltInRoleSpec["permissions"][number]>;
   readonly summary: string;
 }
 
@@ -278,10 +279,6 @@ export const permissionDetail = (scope: string, category: Category, level: Level
     return "Edit settings, reveal secrets and run custom images and builds";
   return categoriesOf(scope).find(({ id }) => id === category)?.means[level] ?? LEVEL_LABELS[level];
 };
-
-/** What a level gives beyond its plain meaning, where that is worth a warning. */
-export const permissionWarning = (scope: string, category: Category, level: Level) =>
-  categoriesOf(scope).find(({ id }) => id === category)?.warns?.[level];
 
 const isTenantBuiltIn = (id: string) => BUILT_IN_ROLES.some((role) => role.id === id);
 

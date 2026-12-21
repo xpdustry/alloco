@@ -308,10 +308,7 @@ layer(TestStore.platform, { buildPerTest: true })("api", (it) => {
           const read = yield* as(Access.Me)(me.json);
           assert.strictEqual(read.person.username, ADMIN.username);
           assert.isTrue(isCursor(read.cursor));
-          assert.deepStrictEqual(
-            read.node,
-            Access.BUILT_IN_ROLES.find((role) => role.id === Access.NODE_ADMIN_ROLE_ID)?.levels,
-          );
+          assert.deepStrictEqual(read.node, Access.Permission.literals);
 
           const out = yield* send.post("/v1/auth/logout", session.value);
           assert.strictEqual(out.status, 204);

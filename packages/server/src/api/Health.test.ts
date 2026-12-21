@@ -144,11 +144,11 @@ layer(TestStore.platform, { buildPerTest: true })("health", (it) => {
       const bare = yield* tokenOf(cookie, []);
       const refusal = yield* forbidden(send("/v1/node/health", { bearer: bare.secret }));
       assert.deepStrictEqual(refusal.missing, [
-        { kind: "level", category: "node", level: "read", scope: Access.NODE_SCOPE },
+        { kind: "permission", permission: "node.read", scope: Access.NODE_SCOPE },
       ]);
-      assert.isString(refusal.extendUrl, "its owner holds Node read");
+      assert.isString(refusal.extendUrl, "its owner holds node.read");
       const reader = yield* tokenOf(cookie, [
-        { scope: Access.NODE_SCOPE, category: "node", level: "read" },
+        { scope: Access.NODE_SCOPE, permission: "node.read" },
       ]);
       yield* answers(send("/v1/node/health", { bearer: reader.secret }), 200);
 

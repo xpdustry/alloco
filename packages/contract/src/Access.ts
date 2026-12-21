@@ -12,6 +12,7 @@ import * as Ids from "./Ids.ts";
 import * as BuiltInRoles from "./pure/BuiltInRoles.ts";
 import { MAX_MIB, MiB } from "./pure/Bytes.ts";
 import type * as IdPrefixes from "./pure/IdPrefixes.ts";
+import * as Permissions from "./pure/Permissions.ts";
 import { Name, Port, Revision, listingChoices } from "./Scalars.ts";
 
 export const Category = Schema.Literals([
@@ -38,6 +39,15 @@ export const Level = Schema.Literals(["none", "read", "write", "full"])
   })
   .pipe(listingChoices);
 export type Level = typeof Level.Type;
+
+export const Permission = Schema.Literals(Permissions.PERMISSION_IDS)
+  .annotate({
+    identifier: "Permission",
+    description:
+      "One named thing a role or a token can be allowed, from the permission catalog. A permission whose reach is the node is held on the `node` scope only.",
+  })
+  .pipe(listingChoices);
+export type Permission = typeof Permission.Type;
 
 export const Levels = Schema.Struct({
   console: Level,
@@ -225,17 +235,13 @@ export const Action = Schema.Literals([
 export type Action = typeof Action.Type;
 
 export const MissingRight = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("level"),
-    category: Category,
-    level: Level,
-    scope: Scope,
-  }),
+  Schema.Struct({ kind: Schema.Literal("permission"), permission: Permission, scope: Scope }),
   Schema.Struct({ kind: Schema.Literal("membership"), scope: Scope }),
   Schema.Struct({ kind: Schema.Literal("person") }),
 ]).annotate({
   identifier: "MissingRight",
-  description: "A level on a place, a membership there, or being a person rather than a token.",
+  description:
+    "A permission on a place, a membership there, or being a person rather than a token.",
 });
 export type MissingRight = typeof MissingRight.Type;
 
@@ -270,7 +276,7 @@ export const Budget = Schema.Struct({
 }).annotate({
   identifier: "Budget",
   description:
-    "What an organisation's servers may hold together; set with Node write. `null` leaves that resource unlimited: only each server's and volume's own limits apply.",
+    "What an organisation's servers may hold together; set with `node.orgs`. `null` leaves that resource unlimited: only each server's and volume's own limits apply.",
 });
 export type Budget = typeof Budget.Type;
 
@@ -331,7 +337,7 @@ export const RecipePolicy = Schema.Struct({
   }),
 }).annotate({
   identifier: "RecipePolicy",
-  description: "Controls which workloads an organisation may run; set with Node write.",
+  description: "Controls which workloads an organisation may run; set with `node.orgs`.",
 });
 export type RecipePolicy = typeof RecipePolicy.Type;
 
@@ -364,6 +370,10 @@ export const Role = Schema.Struct({
   organisationId: Schema.NullOr(Ids.OrgId),
   name: Name,
   levels: Levels,
+  permissions: Schema.Array(Permission).annotate({
+    description:
+      "What `levels` come to: every permission the role holds, each with all it includes, in catalog order. Read-only: a role is edited by its levels.",
+  }),
   builtIn: Schema.Boolean,
   revision: Revision,
   holders: Count,
@@ -444,36 +454,27 @@ export const TokenRoleGrant = Schema.Struct({
 }).annotate({ identifier: "TokenRoleGrant", description: "A role on a place." });
 export type TokenRoleGrant = typeof TokenRoleGrant.Type;
 
-export const GrantedLevel = Schema.Literals(["read", "write", "full"])
-  .annotate({
-    identifier: "GrantedLevel",
-  })
-  .pipe(listingChoices);
-export type GrantedLevel = typeof GrantedLevel.Type;
+const NODE_ONLY: ReadonlySet<string> = Permissions.NODE_ONLY;
 
-export const TokenLevelGrant = Schema.Struct({
-  scope: Scope,
-  category: Category,
-  level: GrantedLevel,
-})
+export const TokenPermissionGrant = Schema.Struct({ scope: Scope, permission: Permission })
   .check(
     Schema.makeFilter((grant) =>
-      grant.category === "node" && grant.scope !== NODE_SCOPE
-        ? { path: ["scope"], issue: "the node category is granted on the node scope only" }
+      NODE_ONLY.has(grant.permission) && grant.scope !== NODE_SCOPE
+        ? { path: ["scope"], issue: "a permission of the node is granted on the node scope only" }
         : undefined,
     ),
   )
   .annotate({
-    identifier: "TokenLevelGrant",
+    identifier: "TokenPermissionGrant",
     description:
-      "One category at one level on a place, with no role: what a grant-extension link adds. `node` is granted on the `node` scope only.",
+      "One permission on a place, with no role: what a grant-extension link adds. A permission whose reach is the node is granted on the `node` scope only.",
   });
-export type TokenLevelGrant = typeof TokenLevelGrant.Type;
+export type TokenPermissionGrant = typeof TokenPermissionGrant.Type;
 
-export const TokenGrant = Schema.Union([TokenRoleGrant, TokenLevelGrant]).annotate({
+export const TokenGrant = Schema.Union([TokenRoleGrant, TokenPermissionGrant]).annotate({
   identifier: "TokenGrant",
   description:
-    "A token holds one role per place, and one level per category and place beside it. Whatever it is granted, it is allowed only what its owner holds too.",
+    "A token holds one role per place, and any permissions on that place beside it. Whatever it is granted, it is allowed only what its owner holds too.",
 });
 export type TokenGrant = typeof TokenGrant.Type;
 
@@ -616,9 +617,9 @@ export const Me = Schema.Struct({
     description:
       "True if the token inherits its owner's current permissions. False for a session or a token with explicit grants.",
   }),
-  node: Levels.annotate({
+  node: Schema.Array(Permission).annotate({
     description:
-      "What the credential holds on the `node` scope, and so everywhere: a token's within its owner's.",
+      "The permissions the credential holds on the `node` scope, and so everywhere, in catalog order: a token's within its owner's.",
   }),
   viewing: Schema.NullOr(Viewing)
     .annotate({
@@ -823,6 +824,6 @@ export const ShareCreate = Schema.Struct({
   receivingOrgId: Ids.OrgId,
 }).annotate({
   identifier: "ShareCreate",
-  description: "Needs Access write on the server shared and on the receiving organisation.",
+  description: "Needs `shares.manage` on the server shared and on the receiving organisation.",
 });
 export type ShareCreate = typeof ShareCreate.Type;

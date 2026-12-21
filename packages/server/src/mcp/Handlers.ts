@@ -59,13 +59,13 @@ const STALE_HINT =
   "This changed since you read it. Read it again and review your change before retrying.";
 
 const RECIPE_HINT =
-  "This organisation disallows that recipe. Call alloco_recipes_list with its `orgId` to choose another, or ask someone with Node write to allow it.";
+  "This organisation disallows that recipe. Call alloco_recipes_list with its `orgId` to choose another, or ask someone holding `node.orgs` to allow it.";
 
 const REPORT_HINT =
   "alloco_node_status still says whether the engine and gateway are up and how much room the node has.";
 
 const RECIPES_ONLY_HINT =
-  "This organisation only runs recipe servers. Call alloco_recipes_list with its `orgId`, then use `latestRevision.id` as `recipeRevisionId`. Changing this policy requires Node write.";
+  "This organisation only runs recipe servers. Call alloco_recipes_list with its `orgId`, then use `latestRevision.id` as `recipeRevisionId`. Changing this policy requires `node.orgs`.";
 
 /** The node's reason for refusing a custom workload in an organisation that only runs recipes. */
 const RECIPES_ONLY = "This organisation only runs recipes.";
@@ -514,7 +514,7 @@ const unverifiedAdvice = (domain: Gateway.Domain | null) => {
     zoneRecord === null
       ? ""
       : `, or TXT ${zoneRecord.name} = ${zoneRecord.value} to prove its whole zone`;
-  return `${domain.hostname} is not verified: ${domain.lastCheck?.summary ?? "no DNS check yet."} Publish TXT ${name} = ${value}${zone}, then retry; someone holding Node full can also verify it.`;
+  return `${domain.hostname} is not verified: ${domain.lastCheck?.summary ?? "no DNS check yet."} Publish TXT ${name} = ${value}${zone}, then retry; someone holding \`node.settings\` can also verify it.`;
 };
 
 const unitDetail = Effect.fn("Handlers.unitDetail")(function* (api: V1, unitId: Ids.UnitId) {
@@ -924,7 +924,7 @@ const additionsOf = (texts: ReadonlyArray<string>) =>
         ? Effect.fail(
             refused(400, `Invalid grant \`${Printable.escape(text)}\`.`, {
               detail:
-                "Each grant is `<category>:<level>[:<id>]`: a category of console, power, data, config, network, access or node, a level of read, write or full, and an org_, prj_ or unt_ ID, or none for the whole node. The node category is only asked on the whole node.",
+                "Each grant is `<permission>[:<id>]`: a permission ID as `missing` names it, such as `power.control`, and an org_, prj_ or unt_ ID, or none for the whole node. `node.*`, `people.*` and `node.access` are only asked on the whole node.",
             }),
           )
         : Effect.succeed(addition);

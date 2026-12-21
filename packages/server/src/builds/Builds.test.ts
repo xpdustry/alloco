@@ -1350,9 +1350,8 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           if (refused._tag !== "Forbidden") return assert.fail(`refused with ${refused._tag}`);
           assert.deepStrictEqual(refused.missing, [
             {
-              kind: "level",
-              category: "config",
-              level: "full",
+              kind: "permission",
+              permission: "servers.custom",
               scope: Access.projectScope(project),
             },
           ]);
@@ -1360,7 +1359,7 @@ layer(TestStore.platform, { buildPerTest: true })("builds/Builds", (it) => {
           const none = yield* TestAccess.select`SELECT count(*) FROM build`;
           assert.deepStrictEqual(none, [[0]]);
           const agent = yield* TestAccess.agent(admin, [
-            { scope: Access.projectScope(project), category: "config", level: "full" },
+            { scope: Access.projectScope(project), permission: "servers.custom" },
           ]);
           const { operationId: operation } = yield* builds.create(agent, project, source);
           const ended = yield* settled(operation);

@@ -568,9 +568,8 @@ layer(TestStore.platform, { buildPerTest: true })("forward", (it) => {
             .pipe(bodyAs(Schema.Struct({ missing: Schema.Array(Access.MissingRight) })));
           assert.deepStrictEqual(missing.missing, [
             {
-              kind: "level",
-              category: "network",
-              level: "write",
+              kind: "permission",
+              permission: "network.forward",
               scope: Access.unitScope(at.running.id),
             },
           ]);

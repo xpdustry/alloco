@@ -215,7 +215,7 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
       }),
     );
     it.effect(
-      "refuses a reading token a file change until its grants reach Data write",
+      "refuses a reading token a file change until its grants reach files.write",
       withMount(function* ({ send, cookie, base }, world) {
         const viewer = { scope: Access.orgScope(world.org), roleId: Access.VIEWER_ROLE_ID };
         const minted = yield* send
@@ -230,16 +230,12 @@ layer(TestStore.platform, { buildPerTest: true })("files routes", (it) => {
         )(denied.json);
         assert.isTrue(
           missing.some(
-            (right) =>
-              right.kind === "level" && right.category === "data" && right.level === "write",
+            (right) => right.kind === "permission" && right.permission === "files.write",
           ),
         );
         yield* answers(
           send.patch(`/v1/me/tokens/${minted.token.id}`, cookie, {
-            grants: [
-              viewer,
-              { scope: Access.orgScope(world.org), category: "data", level: "write" },
-            ],
+            grants: [viewer, { scope: Access.orgScope(world.org), permission: "files.write" }],
           }),
           200,
         );

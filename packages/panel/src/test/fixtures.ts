@@ -1,22 +1,12 @@
 import type { Schemas } from "../api/client.ts";
 
-const NONE: Schemas["Levels"] = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-};
-
 export const ADA: Schemas["Me"] = {
   cursor: "c1",
   person: { id: "per_01kbx6z1yq8wqz3y3m2v9n4t5f", username: "ada" },
   sessionId: "ses_01kbx6z1yq8wqz3y3m2v9n4t5g",
   tokenId: null,
   followsOwner: false,
-  node: NONE,
+  node: [],
 };
 
 export const PHINNER: Schemas["Me"] = {
@@ -25,7 +15,7 @@ export const PHINNER: Schemas["Me"] = {
   sessionId: null,
   tokenId: null,
   followsOwner: false,
-  node: NONE,
+  node: [],
 };
 
 type Unit = Schemas["Unit"];

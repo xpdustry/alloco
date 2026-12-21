@@ -124,7 +124,7 @@ const PlaceParams = {
   unitId: Schema.optionalKey(UnitId),
   node: Schema.optionalKey(
     Schema.Literal(true).annotate({
-      description: "Only node-level entries. Without Node read the list is empty.",
+      description: "Only node-level entries. Without `node.read` the list is empty.",
     }),
   ),
 };
@@ -177,9 +177,9 @@ const RecipeSummary = Schema.Struct({
   latestRevision: Catalog.RecipeRevisionSummary,
 });
 
-/** What a node-wide tool needs: a level of the Node category on `node`, held by a token and its owner alike. */
-const needsNode = (level: "read" | "write" | "full") =>
-  `Needs Node ${level} on the node (\`node:${level}\`), held by both the token and its owner.`;
+/** What a node-wide tool needs: a permission on `node`, held by a token and its owner alike. */
+const needsNode = (permission: Access.Permission) =>
+  `Needs \`${permission}\` on the node, held by both the token and its owner.`;
 
 const UnitDetail = Schema.Struct({
   unit: Catalog.Unit,
@@ -271,10 +271,10 @@ const DomainsEdit = Schema.Union([
   op("release", { domainId: DomainId }),
 ]).annotate({
   description:
-    "`claim` attaches a hostname to a unit port; `update` changes its DNS integration, origin lock, managed DNS settings or routing. Omitted fields stay unchanged. Set `primary: true` on a non-wildcard domain of either kind to use it for `ALLOCO_DOMAIN` on the next start (and for `ALLOCO_URL` if it is an `http` one); with none set, the earliest `http` domain is primary, else the earliest `direct` one. `redirect` (`{ to, status, preservePath }`) makes an `http` domain answer every request with a redirect (apex to www, old name to new), and `routes` (`[{ path: \"/api/*\", portId, stripPrefix }]`, replaced whole, `[]` clears) sends path prefixes to other HTTP ports of the organisation, longest prefix first, the rest staying on the domain's own port; a refused field is named by the problem's `pointer`; `retry` checks the domain's DNS and ownership now (a check that still fails answers normally: read `lastCheck`) and re-syncs its Cloudflare DNS records; `verify` marks the claim verified without proof (needs Node full on the node); `release` removes it. HTTP ports create `http` domains routed over HTTPS (with optional Cloudflare `provisionDns` and `proxied`); published TCP/UDP ports create `direct` domains (`hostname:hostPort`) with DNS-only A/AAAA records managed through a required Cloudflare `dnsIntegrationId` (`originLock`, `proxied`, and `provisionDns: false` are rejected, and `update` only switches integrations or sets `primary`).",
+    "`claim` attaches a hostname to a unit port; `update` changes its DNS integration, origin lock, managed DNS settings or routing. Omitted fields stay unchanged. Set `primary: true` on a non-wildcard domain of either kind to use it for `ALLOCO_DOMAIN` on the next start (and for `ALLOCO_URL` if it is an `http` one); with none set, the earliest `http` domain is primary, else the earliest `direct` one. `redirect` (`{ to, status, preservePath }`) makes an `http` domain answer every request with a redirect (apex to www, old name to new), and `routes` (`[{ path: \"/api/*\", portId, stripPrefix }]`, replaced whole, `[]` clears) sends path prefixes to other HTTP ports of the organisation, longest prefix first, the rest staying on the domain's own port; a refused field is named by the problem's `pointer`; `retry` checks the domain's DNS and ownership now (a check that still fails answers normally: read `lastCheck`) and re-syncs its Cloudflare DNS records; `verify` marks the claim verified without proof (needs `node.settings` on the node); `release` removes it. HTTP ports create `http` domains routed over HTTPS (with optional Cloudflare `provisionDns` and `proxied`); published TCP/UDP ports create `direct` domains (`hostname:hostPort`) with DNS-only A/AAAA records managed through a required Cloudflare `dnsIntegrationId` (`originLock`, `proxied`, and `provisionDns: false` are rejected, and `update` only switches integrations or sets `primary`).",
 });
 
-const DOMAIN_DIAGNOSTICS = `An \`http\` domain is served once its ownership is verified (\`verification.verifiedAt\`, and \`method\` says how: its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, a domain a node admin approved, or someone holding Node full) and its DNS points at this node. \`lastCheck\` holds what the latest DNS check found: a \`summary\`, and per check what it expected, what it found (at most ${CHECK_BOUNDS.records} records, each value cut at ${CHECK_BOUNDS.chars} characters, with \`omitted\` counting the records left out; records marked \`matches: false\` are the stale ones), who answered, and any error (control and text-direction characters DNS published are spelled \`\\u{hex}\`), plus \`warnings\` such as \`origin_lock_unproxied\`. While unverified, \`verification.name\` and \`value\` is the TXT record to publish for this domain, and \`verification.zoneRecord\` the one that proves its whole zone.`;
+const DOMAIN_DIAGNOSTICS = `An \`http\` domain is served once its ownership is verified (\`verification.verifiedAt\`, and \`method\` says how: its TXT record, the organisation's Cloudflare zone, a zone the organisation proved, a domain a node admin approved, or someone holding \`node.settings\`) and its DNS points at this node. \`lastCheck\` holds what the latest DNS check found: a \`summary\`, and per check what it expected, what it found (at most ${CHECK_BOUNDS.records} records, each value cut at ${CHECK_BOUNDS.chars} characters, with \`omitted\` counting the records left out; records marked \`matches: false\` are the stale ones), who answered, and any error (control and text-direction characters DNS published are spelled \`\\u{hex}\`), plus \`warnings\` such as \`origin_lock_unproxied\`. While unverified, \`verification.name\` and \`value\` is the TXT record to publish for this domain, and \`verification.zoneRecord\` the one that proves its whole zone.`;
 
 const DomainVerificationEdit = Schema.Union([
   op("set", Gateway.OrgDomainVerificationUpdate.fields),
@@ -415,12 +415,12 @@ export const definitions = [
     success: changed(Catalog.Project),
   }),
   tool("alloco_org_create", CREATES, {
-    description: `Create an organisation with its budget (what its servers may hold together; null leaves a resource unlimited). Returns the organisation. ${needsNode("write")}`,
+    description: `Create an organisation with its budget (what its servers may hold together; null leaves a resource unlimited). Returns the organisation. ${needsNode("node.orgs")}`,
     parameters: Schema.Struct(Access.OrganisationCreate.fields),
     success: changed(Access.Organisation),
   }),
   tool("alloco_org_budget", CHANGES, {
-    description: `Replace an organisation's budget: all three of \`cpuMillis\`, \`memoryMiB\` and \`diskMiB\`, null for unlimited. Send the organisation's \`revision\` from alloco_overview. Returns the organisation. ${needsNode("write")}`,
+    description: `Replace an organisation's budget: all three of \`cpuMillis\`, \`memoryMiB\` and \`diskMiB\`, null for unlimited. Send the organisation's \`revision\` from alloco_overview. Returns the organisation. ${needsNode("node.orgs")}`,
     parameters: Schema.Struct({ orgId: OrgId, ...Access.BudgetUpdate.fields }),
     success: changed(Access.Organisation),
   }),
@@ -434,7 +434,7 @@ export const definitions = [
     }),
   }),
   tool("alloco_port_ranges_set", CHANGES, {
-    description: `Replace all of an organisation's port ranges: send every range it keeps, since one left out is released. Refused if a published port would fall outside them. Returns the organisation. ${needsNode("write")}`,
+    description: `Replace all of an organisation's port ranges: send every range it keeps, since one left out is released. Refused if a published port would fall outside them. Returns the organisation. ${needsNode("node.orgs")}`,
     parameters: Schema.Struct({ orgId: OrgId, ...Access.PortRangesSet.fields }),
     success: changed(Access.Organisation),
   }),
@@ -541,7 +541,7 @@ export const definitions = [
     success: Files.FileListing,
   }),
   tool("alloco_files_read", READS, {
-    description: `Read up to ${MAX_TEXT_CHARS} bytes from a file in a mounted volume. Returns the octal mode and UTF-8 text or base64 (see \`encoding\`). For a managed file, this reads the rendered copy on disk. Literal files require Config read, templates require Config write (\`secret.reveal\`). Only set \`includeSecrets\` if the task requires the rendered secret. To inspect the source without expanding variables, use alloco_managed_file_get.`,
+    description: `Read up to ${MAX_TEXT_CHARS} bytes from a file in a mounted volume. Returns the octal mode and UTF-8 text or base64 (see \`encoding\`). For a managed file, this reads the rendered copy on disk. Literal files require \`settings.read\`, templates \`settings.write\`. Only set \`includeSecrets\` if the task requires the rendered secret. To inspect the source without expanding variables, use alloco_managed_file_get.`,
     parameters: Schema.Struct({
       ...PathParams,
       includeSecrets: Schema.optionalKey(Schema.Boolean).annotate({
@@ -570,7 +570,7 @@ export const definitions = [
     success: Files.FileSearch,
   }),
   tool("alloco_files_write", CHANGES, {
-    description: `Write or overwrite a live file in a unit's volumes (for declarative files alloco should write before every start, use alloco_managed_files_edit instead; volume edits to a managed path require Config write and are overwritten on the next start). \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`.`,
+    description: `Write or overwrite a live file in a unit's volumes (for declarative files alloco should write before every start, use alloco_managed_files_edit instead; volume edits to a managed path require \`settings.write\` and are overwritten on the next start). \`encoding\` defaults to \`utf8\` (use \`base64\` for binary). Refused (\`stale_revision\`) when the file changed since the read whose \`version\` it passes: read it again and redo the change. Returns the new \`version\`.`,
     parameters: Schema.Struct({
       ...PathParams,
       version: Files.FileVersion.annotate({
@@ -589,23 +589,23 @@ export const definitions = [
     ),
   }),
   tool("alloco_files_edit", CHANGES, {
-    description: `Manage live files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: ${WAITS} Its \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write; manage declarative config files written before every start with alloco_managed_files_edit (archives exclude managed paths, and moving or deleting a managed path in a volume requires Config write).`,
+    description: `Manage live files in a unit's volumes, one \`edit\` per call: mkdir, rename, delete, extract or compress (paths absolute inside the container). mkdir answers \`null\` once done; the others run as an operation and return its \`operationId\`: ${WAITS} Its \`problem\` says why a refused one failed (\`already_exists\` with \`entries\`: retry with \`replace\`). Write contents with alloco_files_write; manage declarative config files written before every start with alloco_managed_files_edit (archives exclude managed paths, and moving or deleting a managed path in a volume requires \`settings.write\`).`,
     parameters: awaitable({ ...UnitParams, edit: FilesEdit }),
     success: started(Schema.NullOr(Backups.OperationAccepted)),
   }),
   tool("alloco_managed_files_list", READS, {
     description:
-      "List a unit's managed files without their `content`: declarative files stored in unit configuration that alloco writes into the container before every start (distinct from live volume files in alloco_files_list). Targets inside a mounted writable volume are written there before every start (and excluded from backups unless the volume enables `includeManagedFiles`); targets outside every volume are bind-mounted read-only. Returns each file's `id`, `target`, `executable`, `bytes`, `large`, and `revision`. Read one file's stored template with alloco_managed_file_get; create, update or delete with alloco_managed_files_edit. Needs Config read (`config:read`) on the unit.",
+      "List a unit's managed files without their `content`: declarative files stored in unit configuration that alloco writes into the container before every start (distinct from live volume files in alloco_files_list). Targets inside a mounted writable volume are written there before every start (and excluded from backups unless the volume enables `includeManagedFiles`); targets outside every volume are bind-mounted read-only. Returns each file's `id`, `target`, `executable`, `bytes`, `large`, and `revision`. Read one file's stored template with alloco_managed_file_get; create, update or delete with alloco_managed_files_edit. Needs `settings.read` on the unit.",
     parameters: Schema.Struct(UnitParams),
     success: Schema.Struct({ files: Schema.Array(ManagedFileSummary) }),
   }),
   tool("alloco_managed_file_get", READS, {
-    description: `Get one managed file of a unit with its stored \`content\` (up to ${MAX_TEXT_CHARS} bytes; larger files are refused 413 so edits never write back truncated content — use the CLI or panel for larger ones). \`content\` is always the stored template, never a rendering, so secret variable values never appear in it. Distinct from alloco_files_read, which reads live bytes from a mounted volume. Returns the \`revision\` alloco_managed_files_edit takes. Needs Config read (\`config:read\`) on the unit.`,
+    description: `Get one managed file of a unit with its stored \`content\` (up to ${MAX_TEXT_CHARS} bytes; larger files are refused 413 so edits never write back truncated content — use the CLI or panel for larger ones). \`content\` is always the stored template, never a rendering, so secret variable values never appear in it. Distinct from alloco_files_read, which reads live bytes from a mounted volume. Returns the \`revision\` alloco_managed_files_edit takes. Needs \`settings.read\` on the unit.`,
     parameters: Schema.Struct({ ...UnitParams, fileId: ManagedFileId }),
     success: Runtime.ManagedFile,
   }),
   tool("alloco_managed_files_edit", CHANGES, {
-    description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (restart a running unit with alloco_unit_power). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\`. \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_ORG\`, \`ALLOCO_PROJECT\`, \`ALLOCO_SERVER\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), or nothing for an unset variable the unit's recipe declares with no default, generated value or requirement, \`\\{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Outside volumes, files are mounted read-only and require memory-backed storage when they contain secrets. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs Config write (\`config:write\`) on the unit.`,
+    description: `Create, update or delete one of a unit's managed files per call (declarative config files alloco writes before every start, distinct from live volume writes in alloco_files_write). Returns file metadata without \`content\` (null on delete), including the new \`revision\`. Changes take effect on the unit's next start (restart a running unit with alloco_unit_power). Never put secret values directly in \`content\`: store secrets with alloco_variables_edit (\`kind: "secret"\`) and reference them as \`{{NAME}}\`. \`{{NAME}}\` fills unit variables, project variables, or built-ins (\`ALLOCO_ORG\`, \`ALLOCO_PROJECT\`, \`ALLOCO_SERVER\`, \`ALLOCO_DOMAIN\`, \`ALLOCO_URL\`, \`ALLOCO_PORT_<NAME>\`), or nothing for an unset variable the unit's recipe declares with no default, generated value or requirement, \`\\{{\` escapes a literal \`{{\`, and syntax is checked on save (\`template_error\`); multi-line values only fit a \`{{NAME}}\` on its own line, and variable resolution plus the 4 MiB rendered limit are checked on start. Outside volumes, files are mounted read-only and require memory-backed storage when they contain secrets. Mode is \`0644\` (\`0755\` when \`executable\`), tightened to \`0400\`/\`0500\` when a rendered template uses a secret (group-accessible in shared volumes). Both \`update\` and \`delete\` require the \`revision\` you read and fail \`stale_revision\` if it moved: read again and review before retrying. Needs \`settings.write\` on the unit.`,
     parameters: Schema.Struct({ ...UnitParams, edit: ManagedFilesEdit }),
     success: changed(Schema.NullOr(ManagedFileSummary)),
   }),
@@ -664,7 +664,7 @@ export const definitions = [
     success: Gateway.OrgDomainVerification,
   }),
   tool("alloco_domain_verification_edit", CHANGES, {
-    description: `Change an organisation's domain verification: set the domains approved for it, or revoke a zone it proved. Returns the settings (null on revoke). ${needsNode("full")}`,
+    description: `Change an organisation's domain verification: set the domains approved for it, or revoke a zone it proved. Returns the settings (null on revoke). ${needsNode("node.settings")}`,
     parameters: Schema.Struct({ orgId: OrgId, edit: DomainVerificationEdit }),
     success: changed(Schema.NullOr(Gateway.OrgDomainVerification)),
   }),
@@ -740,7 +740,7 @@ export const definitions = [
     success: started(Backups.OperationAccepted),
   }),
   tool("alloco_backup_restore", CHANGES, {
-    description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require Config write permission on the project. An \`uploaded\` backup is an archive a person supplied, not a copy alloco took. Returns \`operationId\`. ${WAITS}`,
+    description: `Restore a volume from a completed backup. Servers using it stop, a safety backup is created, and the contents are replaced. Servers restart unless \`keepStopped\` is true. Backups with \`includesManagedFiles\` may restore secret values and require \`settings.write\` on the project. An \`uploaded\` backup is an archive a person supplied, not a copy alloco took. Returns \`operationId\`. ${WAITS}`,
     parameters: awaitable({ backupId: BackupId, ...Backups.RestoreRequest.fields }),
     success: started(Backups.OperationAccepted),
   }),
@@ -814,7 +814,7 @@ export const definitions = [
   }),
   bare("alloco_people_list", READS, {
     description:
-      "List accounts on this node to find a personId for alloco_member_grant. Needs Access read on the node.",
+      "List accounts on this node to find a personId for alloco_member_grant. Needs `people.read` on the node.",
     success: System.PersonList,
   }),
   tool("alloco_members_list", READS, {
@@ -895,19 +895,19 @@ export const definitions = [
   }),
   tool("alloco_share_create", CREATES, {
     description:
-      "Share a server so another organisation's servers can depend on it. Needs Access write on both the server and the receiving organisation.",
+      "Share a server so another organisation's servers can depend on it. Needs `shares.manage` on both the server and the receiving organisation.",
     parameters: Access.ShareCreate,
     success: changed(Access.Share),
   }),
   tool("alloco_share_revoke", REMOVES, {
     description:
-      "Revoke a server share by ID from alloco_shares_list. Needs Access write on the server or the receiving organisation.",
+      "Revoke a server share by ID from alloco_shares_list. Needs `shares.manage` on the server or the receiving organisation.",
     parameters: Schema.Struct({ shareId: Ids.ShareId }),
     success: changed(Schema.Null),
   }),
   tool("alloco_capabilities_check", READS, {
     description:
-      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a level of a category on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs Access write (full on the node) and every right the role gives on each scope. Node-wide actions take the Node category on `node`: read for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; write for `node.alerts.update`, `recipe.write`, `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`, `gateway.reconcile`, `system.builds.update`; full for `node.settings.update`, `org.setDomainVerification`, `org.delete`, `system.update`. `person.*` takes Access on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
+      "Check whether the caller may perform actions, without running them. Each decision is `allow` or `deny`; a `deny` names its `reason` and the `missing` rights (a permission on a scope, a membership, or being a person), and `extendUrl` when the token's owner holds them: hand that link to the owner. A token may do only what both it and its owner hold. Granting roles with alloco_member_grant or alloco_invite_create needs `members.manage` (`node.access` on the node) and every permission the role gives on each scope. Node-wide actions take a permission on `node`: `node.read` for `node.health.read`, `node.operations.read` (node-scoped operations, activity and alerts), `system.read`, `system.builds.read`; `node.orgs` for `org.create`, `org.setBudget`, `org.addPortRange`, `org.releasePortRange`, `org.setPortRanges`, `org.setRecipePolicy`; `node.recipes` for `recipe.write`, `system.builds.update`; `node.operate` for `node.alerts.update`, `gateway.reconcile`; `node.settings` for `node.settings.update`, `org.setDomainVerification`, `system.update`; `node.orgs.delete` for `org.delete`. `person.*` takes `people.read`, `people.manage` or `people.impersonate` on `node`. Only a signed-in person can reset passwords or manage tokens and sessions. A token can revoke itself. Before a task needing more than the token holds, build the link with alloco_token_extend_url.",
     parameters: Schema.Struct({ checks: Access.CheckRequest.fields.checks }),
     success: Access.CheckResult,
   }),
@@ -917,7 +917,7 @@ export const definitions = [
       add: Schema.Array(
         Schema.String.annotate({
           description:
-            "`<category>:<level>[:<id>]`: category console, power, data, config, network, access or node; level read, write or full; id an org_, prj_ or unt_ ID, or none for the whole node (node only ever on the whole node).",
+            "`<permission>[:<id>]`: a permission ID such as `power.control` or `files.read`, as `missing` names it; id an org_, prj_ or unt_ ID, or none for the whole node (`node.*`, `people.*` and `node.access` only ever on the whole node).",
         }),
       )
         .check(Schema.isMinLength(1), Schema.isMaxLength(TokenExtension.MAX_ADDITIONS))
@@ -937,28 +937,28 @@ export const definitions = [
   }),
   bare("alloco_node_status", READS, {
     description:
-      "Check `engineUp`, `gatewayUp`, `degraded` and available `headroom` at `observedAt`. CPU (millicores), memory and disk (MiB) are lower bounds or null if unknown. Organisation budgets may be lower. Any member can read this summary. For detailed findings use alloco_node_health (Node read).",
+      "Check `engineUp`, `gatewayUp`, `degraded` and available `headroom` at `observedAt`. CPU (millicores), memory and disk (MiB) are lower bounds or null if unknown. Organisation budgets may be lower. Any member can read this summary. For detailed findings use alloco_node_health (`node.read`).",
     success: NodeStatusSnapshot,
   }),
   bare("alloco_node_health", READS, {
-    description: `Get the full node health report: each check's status, findings, and fixes. ${needsNode("read")} A caller refused it can still read alloco_node_status.`,
+    description: `Get the full node health report: each check's status, findings, and fixes. ${needsNode("node.read")} A caller refused it can still read alloco_node_status.`,
     success: Catalog.NodeHealthSnapshot,
   }),
   bare("alloco_system_builds_get", READS, {
-    description: `Get what each Git build gets on this node (CPU, memory, disk, timeout), with its \`revision\`. ${needsNode("read")}`,
+    description: `Get what each Git build gets on this node (CPU, memory, disk, timeout), with its \`revision\`. ${needsNode("node.read")}`,
     success: System.RevisedBuildSettings,
   }),
   tool("alloco_system_builds_set", CHANGES, {
-    description: `Replace what each Git build gets on this node: send every setting, with the \`revision\` from alloco_system_builds_get. ${needsNode("write")}`,
+    description: `Replace what each Git build gets on this node: send every setting, with the \`revision\` from alloco_system_builds_get. ${needsNode("node.recipes")}`,
     parameters: Schema.Struct(System.RevisedBuildSettings.fields),
     success: changed(System.RevisedBuildSettings),
   }),
   bare("alloco_system_domains_get", READS, {
-    description: `Get the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` alloco_system_domains_set takes. ${needsNode("full")}`,
+    description: `Get the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` alloco_system_domains_set takes. ${needsNode("node.settings")}`,
     success: Gateway.DomainSettings,
   }),
   tool("alloco_system_domains_set", CHANGES, {
-    description: `Change the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` from alloco_system_domains_get. ${needsNode("full")}`,
+    description: `Change the \`dnsResolvers\` this node's domain checks fall back to, with the \`revision\` from alloco_system_domains_get. ${needsNode("node.settings")}`,
     parameters: Schema.Struct(Gateway.DomainSettingsUpdate.fields),
     success: changed(Gateway.DomainSettings),
   }),
@@ -979,7 +979,7 @@ export const definitions = [
     success: Alerts.AlertList,
   }),
   tool("alloco_alert_update", writes({ destructive: false, idempotent: true }), {
-    description: `Acknowledge an alert (you saw it; it stays open until its cause ends) or resolve it by hand (a later occurrence raises a new one). Returns the alert as \`result\`. Either needs Power write where the alert is filed (\`alert.update\` on its \`scope\`), and for an alert on \`node\` Node write (\`node.alerts.update\`); reading the alert alone is not enough.`,
+    description: `Acknowledge an alert (you saw it; it stays open until its cause ends) or resolve it by hand (a later occurrence raises a new one). Returns the alert as \`result\`. Either needs \`power.control\` where the alert is filed (\`alert.update\` on its \`scope\`), and for an alert on \`node\` \`node.operate\` (\`node.alerts.update\`); reading the alert alone is not enough.`,
     parameters: Schema.Struct({
       alertId: Ids.AlertId.annotate({ description: "Alert ID (alr_...) from alloco_alerts_list." }),
       action: Schema.Literals(["acknowledge", "resolve"]),
@@ -987,24 +987,24 @@ export const definitions = [
     success: changed(Alerts.Alert),
   }),
   bare("alloco_system_starts_get", READS, {
-    description: `Get how alloco paces the starts it makes on its own, after a reboot, a crash or finding a server stopped that should run: \`maxConcurrentStarts\` servers at once, each holding its turn until ready (a start you ask for never waits), and \`readyTimeoutSeconds\`, how long a start may take to become ready unless the server's own readiness says otherwise. Servers waiting for a turn are \`waiting\` in alloco_unit_get. Returns the \`revision\` alloco_system_starts_set takes. ${needsNode("full")}`,
+    description: `Get how alloco paces the starts it makes on its own, after a reboot, a crash or finding a server stopped that should run: \`maxConcurrentStarts\` servers at once, each holding its turn until ready (a start you ask for never waits), and \`readyTimeoutSeconds\`, how long a start may take to become ready unless the server's own readiness says otherwise. Servers waiting for a turn are \`waiting\` in alloco_unit_get. Returns the \`revision\` alloco_system_starts_set takes. ${needsNode("node.settings")}`,
     success: System.RevisedStartSettings,
   }),
   bare("alloco_system_settings_get", READS, {
-    description: `Get how this node runs, with the \`revision\` alloco_system_settings_set takes. \`logLevel\`, \`keepSystemBackups\` and \`nodeName\` (\`null\`: the host's name, \`hostName\`) apply live. \`otlpEndpoint\`, the OTLP headers (write-only: \`hasOtlpHeaders\` says whether any are stored) and the gateway's \`gatewayCpuMillis\` and \`gatewayMemoryMib\` apply on restart: \`pendingRestart\` lists those saved but not running yet, and \`restart\` whether alloco_system_restart can apply them here. ${needsNode("full")}`,
+    description: `Get how this node runs, with the \`revision\` alloco_system_settings_set takes. \`logLevel\`, \`keepSystemBackups\` and \`nodeName\` (\`null\`: the host's name, \`hostName\`) apply live. \`otlpEndpoint\`, the OTLP headers (write-only: \`hasOtlpHeaders\` says whether any are stored) and the gateway's \`gatewayCpuMillis\` and \`gatewayMemoryMib\` apply on restart: \`pendingRestart\` lists those saved but not running yet, and \`restart\` whether alloco_system_restart can apply them here. ${needsNode("node.settings")}`,
     success: System.NodeSettings,
   }),
   tool("alloco_system_settings_set", CHANGES, {
-    description: `Change how this node runs: send the \`revision\` from alloco_system_settings_get and only the settings to change. \`otlpHeaders\` is \`Key=Value\` pairs separated by commas, sealed and never returned: leave it out to keep the stored ones, \`null\` removes them. Use only credentials supplied for this task. A refusal names the field (\`pointer\`) but never echoes its value. Settings that apply on restart are listed in \`pendingRestart\` until alloco_system_restart. ${needsNode("full")}`,
+    description: `Change how this node runs: send the \`revision\` from alloco_system_settings_get and only the settings to change. \`otlpHeaders\` is \`Key=Value\` pairs separated by commas, sealed and never returned: leave it out to keep the stored ones, \`null\` removes them. Use only credentials supplied for this task. A refusal names the field (\`pointer\`) but never echoes its value. Settings that apply on restart are listed in \`pendingRestart\` until alloco_system_restart. ${needsNode("node.settings")}`,
     parameters: Schema.Struct(System.NodeSettingsUpdate.fields),
     success: changed(System.NodeSettings),
   }),
   bare("alloco_system_restart", writes({ destructive: true, idempotent: false }), {
-    description: `Restart the node so \`pendingRestart\` settings apply: an updater container recreates it with the release it runs, waits for it to answer ready, and brings it back as it ran before if it does not. The node and its API go away for up to a minute; recreating the gateway drops traffic for a few seconds; servers keep running. Refused (\`update_unsupported\`) on a node install.sh did not make, and (\`update_in_progress\`) while an update or restart runs. Ask before restarting a node others use. ${needsNode("full")}`,
+    description: `Restart the node so \`pendingRestart\` settings apply: an updater container recreates it with the release it runs, waits for it to answer ready, and brings it back as it ran before if it does not. The node and its API go away for up to a minute; recreating the gateway drops traffic for a few seconds; servers keep running. Refused (\`update_unsupported\`) on a node install.sh did not make, and (\`update_in_progress\`) while an update or restart runs. Ask before restarting a node others use. ${needsNode("node.settings")}`,
     success: changed(System.SystemRestartStarted),
   }),
   tool("alloco_system_starts_set", CHANGES, {
-    description: `Replace how alloco paces its own starts: send both settings (\`maxConcurrentStarts\` 1-64, \`readyTimeoutSeconds\` 5-3600) with the \`revision\` from alloco_system_starts_get. Starts already under way keep their turn. ${needsNode("full")}`,
+    description: `Replace how alloco paces its own starts: send both settings (\`maxConcurrentStarts\` 1-64, \`readyTimeoutSeconds\` 5-3600) with the \`revision\` from alloco_system_starts_get. Starts already under way keep their turn. ${needsNode("node.settings")}`,
     parameters: Schema.Struct(System.RevisedStartSettings.fields),
     success: changed(System.RevisedStartSettings),
   }),

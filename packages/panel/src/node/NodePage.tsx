@@ -80,8 +80,8 @@ function Facts({ node }: { readonly node: boolean }) {
 }
 
 export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeTab }) {
-  const node = useHoldsOnNode("node", "read");
-  const access = useHoldsOnNode("access", "read");
+  const node = useHoldsOnNode("node.read");
+  const access = useHoldsOnNode("people.read");
   const health = useQuery({ ...nodeHealthQuery, enabled: node });
   const tabs = NODE_TABS.filter((id) => (ACCESS_TABS.has(id) ? access : node));
   const shown = tabs.includes(tab) ? tab : (tabs[0] ?? "people");

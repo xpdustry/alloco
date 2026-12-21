@@ -173,6 +173,28 @@ const anyLevels: FastCheck.Arbitrary<Access.Levels> = FastCheck.record({
   node: anyLevel,
 });
 
+/** The levels `held` comes back to: in each category, the highest whose permissions it all holds. */
+const levelsBack = (held: ReadonlySet<Permissions.PermissionId>): Access.Levels => {
+  const holds = (id: Permissions.PermissionId) => held.has(id) || Permissions.FLOOR.includes(id);
+  const back = (category: Access.Category) =>
+    Arr.reduce(LEVELS, "none" satisfies Access.Level, (most: Access.Level, level) => {
+      const own = Arr.filter(Permissions.PERMISSION_IDS, (id) => {
+        const [was, at] = PermissionMatrix.WAS[id];
+        return was === category && at === level;
+      });
+      return own.length > 0 && Arr.every(own, holds) ? level : most;
+    });
+  return {
+    console: back("console"),
+    power: back("power"),
+    data: back("data"),
+    config: back("config"),
+    network: back("network"),
+    access: back("access"),
+    node: back("node"),
+  };
+};
+
 describe("access/PermissionRules", () => {
   it("takes for every action the level it took, where it took it, by one permission", () => {
     for (const action of ACTIONS) {
@@ -183,16 +205,6 @@ describe("access/PermissionRules", () => {
         return `${was} ${WHERE.get(scopeOf(need.place))} = ${need.permission}`;
       });
       assert.deepStrictEqual(takes, TOOK[action], action);
-      const levels = Arr.map(PermissionMatrix.needsOf(action, FACTS) ?? [], (need) => {
-        if (need.kind === "person") return "person";
-        if (need.kind === "membership") return "member";
-        return `${need.category} ${need.level} ${WHERE.get(scopeOf(need.place))}`;
-      });
-      assert.deepStrictEqual(
-        levels,
-        Arr.map(TOOK[action], (took) => took.split(" = ")[0]),
-        action,
-      );
     }
   });
 
@@ -206,31 +218,40 @@ describe("access/PermissionRules", () => {
     );
     assert.deepStrictEqual(granting, GRANTS_ON_NODE);
     for (const action of GRANTS_ON_NODE) {
-      const needs = PermissionMatrix.needsOf(action, onNode) ?? [];
+      const needs = PermissionRules.needsOf(action, onNode) ?? [];
       assert.isTrue(
-        Arr.every(needs, (need) => need.kind === "level" && need.level === "full"),
+        Arr.every(
+          needs,
+          (need) =>
+            need.kind === "permission" && PermissionMatrix.WAS[need.permission][1] === "full",
+        ),
         action,
       );
       assert.isAbove(needs.length, 0, action);
     }
   });
 
-  it("names what each grant handed out lacks, grant by grant in the order they were handed", () => {
+  it("names each permission the grants handed out lack once on its place, as first handed", () => {
     const one = (category: Access.Category, level: Access.Level) => ({
       place: onPaper,
-      levels: { ...PermissionMatrix.NO_LEVELS, [category]: level },
+      permissions: PermissionMatrix.permissionsOf({
+        ...PermissionMatrix.NO_LEVELS,
+        [category]: level,
+      }),
     });
     // Sees the server and holds nothing on it but what everyone there does.
-    const guest = { grants: [{ place: onPaper, levels: PermissionMatrix.NO_LEVELS }] };
-    const decision = PermissionMatrix.decide({ kind: "person", holder: guest }, "token.mint", {
+    const guest = {
+      grants: [{ place: onPaper, permissions: new Set<Permissions.PermissionId>() }],
+    };
+    const decision = PermissionRules.decide({ kind: "person", holder: guest }, "token.mint", {
       handed: [one("config", "read"), one("console", "write"), one("config", "read")],
     });
     assert.strictEqual(decision.cause, "ceiling");
     assert.deepStrictEqual(
       Arr.map(decision.missing, (right) =>
-        right.kind === "level" ? `${right.category} ${right.level}` : right.kind,
+        right.kind === "permission" ? right.permission : right.kind,
       ),
-      ["config read", "console write", "config read"],
+      ["settings.read", "console.read", "console.send"],
     );
   });
 
@@ -297,10 +318,7 @@ describe("access/PermissionRules", () => {
           Permissions.sorted(Permissions.closed(held)),
           Permissions.sorted(held),
         );
-        assert.deepStrictEqual(
-          PermissionMatrix.nodeLevels({ grants: [{ place: NODE, levels }] }),
-          PermissionMatrix.clampLevels(levels),
-        );
+        assert.deepStrictEqual(levelsBack(held), PermissionMatrix.clampLevels(levels));
       }),
     );
   });

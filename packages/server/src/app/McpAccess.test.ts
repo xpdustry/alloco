@@ -1,5 +1,6 @@
 import { Access, History, System } from "@alloco/contract";
 import { assert, layer } from "@effect/vitest";
+import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -113,7 +114,10 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
       const other = Access.unitScope(second.id);
       const limited = yield* mintToken(cookie, "limited", [
         { scope, roleId: Access.OWNER_ROLE_ID },
-        { scope: other, category: "access", level: "write" },
+        ...Arr.map(
+          ["members.read", "members.manage", "roles.manage", "shares.manage"] as const,
+          (permission) => ({ scope: other, permission }),
+        ),
       ]);
       const call = yield* mcpFor(limited.secret);
       const roleId = Access.OPERATOR_ROLE_ID;
@@ -134,9 +138,8 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
           "You can only grant permissions you have on this resource.",
         );
         assert.deepInclude(denied.missing ?? [], {
-          kind: "level",
-          category: "power",
-          level: "write",
+          kind: "permission",
+          permission: "power.control",
           scope: other,
         });
         assert.include(denied.extendUrl ?? "", `${ORIGIN}/account/tokens/${limited.token.id}`);
@@ -156,9 +159,8 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/Access integration", (it)
       assert.strictEqual(denied.status, 403);
       assert.isUndefined(denied.extendUrl);
       assert.deepInclude(denied.missing ?? [], {
-        kind: "level",
-        category: "access",
-        level: "write",
+        kind: "permission",
+        permission: "members.manage",
         scope,
       });
       const [{ invites }] = yield* admin("alloco_invites_list", { orgId: org }).pipe(

@@ -268,7 +268,10 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
           ]);
           assert.deepStrictEqual(
             beyond._tag === "GrantCeilingExceeded" ? beyond.missing : beyond._tag,
-            [{ kind: "level", category: "node", level: "full", scope: NODE }],
+            [
+              { kind: "permission", permission: "node.orgs.delete", scope: NODE },
+              { kind: "permission", permission: "node.settings", scope: NODE },
+            ],
             "she raises it no higher than she holds where it is held",
           );
           assert.strictEqual(raised.levels.node, "full");
@@ -359,7 +362,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
 
         assert.deepStrictEqual(
           byTenant._tag === "Forbidden" ? byTenant.missing : byTenant._tag,
-          [{ kind: "level", category: "access", level: "full", scope: NODE }],
+          [{ kind: "permission", permission: "node.access", scope: NODE }],
           "an organisation's Owner hands out nothing on the node, and is told only what the call takes",
         );
         assert.deepStrictEqual(aboveSam, ["GrantCeilingExceeded", "GrantCeilingExceeded"]);
@@ -568,19 +571,46 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
         const [overLena, overPiper] = Arr.map(samResets, (error) =>
           error._tag === "GrantCeilingExceeded"
             ? Arr.map(error.missing, (right) =>
-                right.kind === "level"
-                  ? `${right.category}:${right.level}:${right.scope}`
-                  : right.kind,
+                right.kind === "permission" ? `${right.permission}:${right.scope}` : right.kind,
               )
             : [error._tag],
         );
-        const tenantOwner = (scope: string) => [
-          `console:write:${scope}`,
-          `power:write:${scope}`,
-          `data:full:${scope}`,
-          `config:full:${scope}`,
-          `network:write:${scope}`,
-        ];
+        // Console write, Power write, Data full, Config full and Network write.
+        const tenantOwner = (scope: string) =>
+          Arr.map(
+            [
+              "console.read",
+              "console.send",
+              "power.control",
+              "power.update",
+              "files.read",
+              "files.write",
+              "backups.manage",
+              "volumes.manage",
+              "volumes.delete",
+              "settings.read",
+              "settings.write",
+              "servers.create",
+              "servers.custom",
+              "servers.delete",
+              "projects.manage",
+              "org.manage",
+              "network.manage",
+              "network.forward",
+            ],
+            (permission) => `${permission}:${scope}`,
+          );
+        const nodeFull = Arr.map(
+          [
+            "node.read",
+            "node.orgs",
+            "node.orgs.delete",
+            "node.recipes",
+            "node.operate",
+            "node.settings",
+          ],
+          (permission) => `${permission}:node`,
+        );
         assert.deepStrictEqual(
           overLena,
           tenantOwner(Access.orgScope(org)),
@@ -588,7 +618,7 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
         );
         assert.sameMembers(overPiper ?? [], [
           ...tenantOwner(NODE),
-          "node:full:node",
+          ...nodeFull,
           ...tenantOwner(Access.orgScope(org)),
         ]);
         assert.strictEqual(piperSignsIn.person.username, TestAccess.ADMIN.username);
@@ -650,114 +680,121 @@ layer(TestStore.platform, { buildPerTest: true })("access/NodeAccess", (it) => {
     ),
   );
 
-  it.effect("mints and edits tokens of role and level grants, within what their owner holds", () =>
-    TestAccess.world((world) =>
-      Effect.gen(function* () {
-        const tokens = yield* Tokens;
-        const { admin, org } = world;
-        const lena = yield* TestAccess.join(
-          admin,
-          "lena",
-          Access.orgScope(org),
-          Access.OWNER_ROLE_ID,
-        );
-        const orgScope = Access.orgScope(org);
-        const beyond = yield* Effect.all(
-          [
-            refusal(
-              tokens.mint(lena.principal, {
-                expiresAt: null,
-                name: "n",
-                grants: [{ scope: NODE, category: "node", level: "read" }],
-              }),
-            ),
-            refusal(
-              tokens.mint(lena.principal, {
-                expiresAt: null,
-                name: "n",
-                grants: [{ scope: NODE, roleId: Access.NODE_VIEWER_ROLE_ID }],
-              }),
-            ),
-            refusal(
-              tokens.mint(lena.principal, {
-                expiresAt: null,
-                name: "n",
-                grants: [{ scope: orgScope, category: "access", level: "full" }],
-              }),
-            ),
-          ],
-          { concurrency: 1 },
-        );
-        const minted = yield* tokens.mint(lena.principal, {
-          expiresAt: null,
-          name: "deployer",
-          grants: [
-            { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
-            { scope: orgScope, category: "power", level: "read" },
-            { scope: orgScope, category: "power", level: "write" },
-          ],
-        });
-        const agent: Principal = { kind: "token", id: minted.token.id };
-        const byToken = yield* Effect.flip(tokens.update(agent, minted.token.id, { name: "self" }));
-        const before = yield* world.published;
-        const replaced = yield* tokens.update(lena.principal, minted.token.id, {
-          grants: [{ scope: orgScope, category: "config", level: "write" }],
-        });
-        const after = yield* world.published;
-        const widened = yield* refusal(
-          tokens.update(lena.principal, minted.token.id, {
-            grants: [{ scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID }],
-          }),
-        );
-        const nodeWide = yield* tokens.mint(admin, {
-          expiresAt: null,
-          name: "operator",
-          grants: [
-            { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
-            { scope: NODE, category: "node", level: "full" },
-          ],
-        });
-        const decode = Schema.decodeUnknownExit(Access.TokenLevelGrant);
-        const decodeAny = Schema.decodeUnknownExit(Access.TokenGrant);
+  it.effect(
+    "mints and edits tokens of role and permission grants, within what their owner holds",
+    () =>
+      TestAccess.world((world) =>
+        Effect.gen(function* () {
+          const tokens = yield* Tokens;
+          const { admin, org } = world;
+          const lena = yield* TestAccess.join(
+            admin,
+            "lena",
+            Access.orgScope(org),
+            Access.OWNER_ROLE_ID,
+          );
+          const orgScope = Access.orgScope(org);
+          const beyond = yield* Effect.all(
+            [
+              refusal(
+                tokens.mint(lena.principal, {
+                  expiresAt: null,
+                  name: "n",
+                  grants: [{ scope: NODE, permission: "node.read" }],
+                }),
+              ),
+              refusal(
+                tokens.mint(lena.principal, {
+                  expiresAt: null,
+                  name: "n",
+                  grants: [{ scope: NODE, roleId: Access.NODE_VIEWER_ROLE_ID }],
+                }),
+              ),
+              refusal(
+                tokens.mint(lena.principal, {
+                  expiresAt: null,
+                  name: "n",
+                  // Held in her organisation, asked on the whole node.
+                  grants: [{ scope: NODE, permission: "power.control" }],
+                }),
+              ),
+            ],
+            { concurrency: 1 },
+          );
+          const minted = yield* tokens.mint(lena.principal, {
+            expiresAt: null,
+            name: "deployer",
+            grants: [
+              { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
+              { scope: orgScope, permission: "power.update" },
+              { scope: orgScope, permission: "power.control" },
+              { scope: orgScope, permission: "power.update" },
+            ],
+          });
+          const agent: Principal = { kind: "token", id: minted.token.id };
+          const byToken = yield* Effect.flip(
+            tokens.update(agent, minted.token.id, { name: "self" }),
+          );
+          const before = yield* world.published;
+          const replaced = yield* tokens.update(lena.principal, minted.token.id, {
+            grants: [{ scope: orgScope, permission: "settings.write" }],
+          });
+          const after = yield* world.published;
+          const widened = yield* refusal(
+            tokens.update(lena.principal, minted.token.id, {
+              grants: [{ scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID }],
+            }),
+          );
+          const nodeWide = yield* tokens.mint(admin, {
+            expiresAt: null,
+            name: "operator",
+            grants: [
+              { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
+              { scope: NODE, permission: "node.settings" },
+            ],
+          });
+          const decode = Schema.decodeUnknownExit(Access.TokenPermissionGrant);
+          const decodeAny = Schema.decodeUnknownExit(Access.TokenGrant);
 
-        assert.deepStrictEqual(beyond, [
-          "GrantCeilingExceeded",
-          "GrantCeilingExceeded",
-          "GrantCeilingExceeded",
-        ]);
-        assert.deepStrictEqual(
-          minted.token.grants,
-          [
-            { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
-            { scope: orgScope, category: "power", level: "write" },
-          ],
-          "one level per category and place: the later replaces the earlier",
-        );
-        assert.deepStrictEqual(
-          byToken._tag === "Forbidden" ? [byToken.reason, byToken.missing] : byToken._tag,
-          ["Sign in as a person to do this.", [{ kind: "person" }]],
-          "no token widens itself",
-        );
-        assert.deepStrictEqual(replaced.grants, [
-          { scope: orgScope, category: "config", level: "write" },
-        ]);
-        assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
-          `rights.changed:${minted.token.id}`,
-          "history.appended",
-        ]);
-        assert.strictEqual(widened, "GrantCeilingExceeded");
-        assert.deepStrictEqual(nodeWide.token.grants, [
-          { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
-          { scope: NODE, category: "node", level: "full" },
-        ]);
-        assert.isTrue(Exit.isSuccess(decode({ scope: NODE, category: "node", level: "read" })));
-        assert.isTrue(Exit.isFailure(decode({ scope: orgScope, category: "node", level: "read" })));
-        assert.isTrue(
-          Exit.isFailure(decodeAny({ scope: orgScope, category: "node", level: "read" })),
-          "the node category is granted on the node only",
-        );
-        assert.isTrue(Exit.isFailure(decode({ scope: NODE, category: "power", level: "none" })));
-      }),
-    ),
+          assert.deepStrictEqual(beyond, [
+            "GrantCeilingExceeded",
+            "GrantCeilingExceeded",
+            "GrantCeilingExceeded",
+          ]);
+          assert.deepStrictEqual(
+            minted.token.grants,
+            [
+              { scope: orgScope, roleId: Access.VIEWER_ROLE_ID },
+              { scope: orgScope, permission: "power.control" },
+              { scope: orgScope, permission: "power.update" },
+            ],
+            "each permission once on its place, roles first and permissions in catalog order",
+          );
+          assert.deepStrictEqual(
+            byToken._tag === "Forbidden" ? [byToken.reason, byToken.missing] : byToken._tag,
+            ["Sign in as a person to do this.", [{ kind: "person" }]],
+            "no token widens itself",
+          );
+          assert.deepStrictEqual(replaced.grants, [
+            { scope: orgScope, permission: "settings.write" },
+          ]);
+          assert.deepStrictEqual(TestAccess.accessChanges(before, after), [
+            `rights.changed:${minted.token.id}`,
+            "history.appended",
+          ]);
+          assert.strictEqual(widened, "GrantCeilingExceeded");
+          assert.deepStrictEqual(nodeWide.token.grants, [
+            { scope: NODE, roleId: Access.NODE_ADMIN_ROLE_ID },
+            { scope: NODE, permission: "node.settings" },
+          ]);
+          assert.isTrue(Exit.isSuccess(decode({ scope: NODE, permission: "node.read" })));
+          assert.isTrue(Exit.isFailure(decode({ scope: orgScope, permission: "node.read" })));
+          assert.isTrue(
+            Exit.isFailure(decodeAny({ scope: orgScope, permission: "people.manage" })),
+            "a permission of the node is granted on the node only",
+          );
+          assert.isTrue(Exit.isFailure(decode({ scope: NODE, permission: "power" })));
+        }),
+      ),
   );
 });

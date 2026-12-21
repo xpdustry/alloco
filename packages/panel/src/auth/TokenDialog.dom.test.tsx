@@ -1,4 +1,4 @@
-import { BuiltInRoles } from "@alloco/contract/pure";
+import { BuiltInRoles, Permissions } from "@alloco/contract/pure";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -22,24 +22,29 @@ interface Check {
   readonly targets: {
     readonly grants?: ReadonlyArray<{
       readonly scope?: string;
-      readonly category?: string;
-      readonly level?: string;
+      readonly permission?: string;
       readonly roleId?: string;
     }>;
   };
 }
 
-const NODE_VIEWER: Schemas["Me"]["node"] = {
-  ...ME.node,
-  power: "read",
-  network: "read",
-  node: "read",
+const NODE_VIEWER: Schemas["Me"]["node"] = ["power.read", "network.read", "node.read"];
+
+/** Roles keep their levels this step; the panel reads what one gives from its permissions. */
+const NO_LEVELS: Schemas["Levels"] = {
+  console: "none",
+  power: "none",
+  data: "none",
+  config: "none",
+  network: "none",
+  access: "none",
+  node: "none",
 };
 
 const role = (
   id: string,
   name: string,
-  levels: Partial<Schemas["Levels"]>,
+  permissions: ReadonlyArray<Schemas["Permission"]>,
   organisationId: string | null = ORG,
 ): Schemas["Role"] => ({
   id,
@@ -48,46 +53,96 @@ const role = (
   builtIn: false,
   revision: 1,
   holders: 0,
-  levels: { ...ME.node, ...levels },
+  levels: NO_LEVELS,
+  permissions: [...permissions],
 });
 
-const DEPLOYER = role(CUSTOM_ROLE, "Deployer", {
-  console: "write",
-  power: "write",
-  data: "write",
-  config: "write",
-  network: "read",
-});
+const DEPLOYER = role(CUSTOM_ROLE, "Deployer", [
+  "console.read",
+  "console.send",
+  "power.control",
+  "power.update",
+  "files.read",
+  "files.write",
+  "settings.read",
+  "settings.write",
+]);
+
+/** Deployer as it was before it could edit settings. */
+const EARLIER_DEPLOYER: Schemas["Role"] = {
+  ...DEPLOYER,
+  permissions: DEPLOYER.permissions.filter((each) => each !== "settings.write"),
+};
 
 const WATCHER = role(
   "rol_01kbx6z1yq8wqz3y3m2v9n4t5w",
   "Watcher",
-  { power: "read", network: "read", node: "read", access: "read" },
+  ["node.read", "members.read"],
   null,
 );
 
-/** What a checked grant gives, a role spread into its levels the way the server reads it. */
-const levelsIn = (
+/** What the person holds in the organisation: Operator, with settings and the network on top. */
+const HELD = new Set<string>([
+  ...(BuiltInRoles.ALL_ROLES.find((each) => each.id === BuiltInRoles.OPERATOR_ROLE_ID)
+    ?.permissions ?? []),
+  "settings.write",
+  "network.manage",
+  "network.forward",
+  // Whoever holds anything in the organisation sees it.
+  ...Permissions.FLOOR,
+]);
+
+/** Above the person: what they lack, and on the node anything beyond reading it, if even that. */
+const above = (permission: string, onNode: boolean) =>
+  !HELD.has(permission) && !(onNode && permission === "node.read");
+
+/** What a checked grant gives, a role spread into its permissions the way the server reads it. */
+const permissionsIn = (
   grant: NonNullable<Check["targets"]["grants"]>[number],
-  roles: ReadonlyArray<Pick<Schemas["Role"], "id" | "levels">>,
-): ReadonlyArray<{ readonly category: string; readonly level: string }> => {
-  if (grant.roleId === undefined) {
-    return [{ category: grant.category ?? "", level: grant.level ?? "" }];
-  }
-  const role = [...BuiltInRoles.ALL_ROLES, ...roles].find((each) => each.id === grant.roleId);
-  return Object.entries(role?.levels ?? {})
-    .filter(
-      ([category, level]) => level !== "none" && (category !== "node" || grant.scope === "node"),
-    )
-    .map(([category, level]) => ({ category, level }));
+  roles: ReadonlyArray<Pick<Schemas["Role"], "id" | "permissions">>,
+): ReadonlyArray<string> => {
+  if (grant.roleId === undefined) return [grant.permission ?? ""];
+  const found = [...BuiltInRoles.ALL_ROLES, ...roles].find((each) => each.id === grant.roleId);
+  return (found?.permissions ?? []).filter(
+    (permission) => !Permissions.NODE_ONLY.has(permission) || grant.scope === "node",
+  );
+};
+
+/** The outline's row for a permission, by the label it starts with. */
+const permissionRow = (label: string) =>
+  [
+    ...document.body.querySelectorAll<HTMLElement>(
+      '[role=tree] [role=treeitem]:not([aria-level="1"])',
+    ),
+  ].find((each) => each.textContent?.startsWith(label) === true);
+
+/** Whether the outline ticks a permission: `"true"`, `"false"`, or undefined when not listed. */
+const ticked = (label: string) => permissionRow(label)?.getAttribute("aria-checked") ?? undefined;
+
+const locked = (label: string) => permissionRow(label)?.getAttribute("aria-disabled") === "true";
+
+/** Unfolds every group of the outline, so each permission has a row. */
+const unfold = async () => {
+  const all = document.body.querySelector<HTMLButtonElement>('[aria-label="Unfold all"]');
+  if (all !== null) await act(async () => all.click());
+};
+
+/** Ticks or unticks a permission once the checks let it be chosen. */
+const tick = async (label: string) => {
+  await unfold();
+  await until(() => {
+    expect(permissionRow(label)).toBeDefined();
+    expect(locked(label)).toBe(false);
+  });
+  await act(async () => permissionRow(label)?.click());
 };
 
 /** Local noon, so a day ahead never crosses a date line. */
 const NOW = new Date(2026, 11, 10, 12);
 
 /**
- * The person holds Write at most in one organisation; on the node, what `node` gives, and
- * nothing above Read of the Node category.
+ * The person holds what `HELD` says in one organisation; on the node, what `node` gives, and
+ * nothing above reading the node itself.
  */
 const open = async ({
   org = ORG,
@@ -121,7 +176,7 @@ const open = async ({
   readonly plain?: boolean;
 } = {}) => {
   const minted: Array<Record<string, unknown>> = [];
-  const onNode = node.node !== "none";
+  const onNode = node.includes("node.read");
   vi.stubGlobal("fetch", async (request: Request) => {
     const path = new URL(request.url).pathname;
     if (path === "/v1/orgs") {
@@ -157,12 +212,8 @@ const open = async ({
             (grant) => holds !== undefined && !holds.includes(grant.scope ?? ""),
           ) === true ||
           check.targets.grants
-            ?.flatMap((grant) => levelsIn(grant, [...orgRoles, ...nodeRoles]))
-            .some(
-              (grant) =>
-                grant.level === "full" ||
-                (grant.category === "node" && (!onNode || grant.level === "write")),
-            ) === true
+            ?.flatMap((grant) => permissionsIn(grant, [...orgRoles, ...nodeRoles]))
+            .some((permission) => above(permission, onNode)) === true
             ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
             : { status: "allow", reason: null, missing: [], extendUrl: null },
         ),
@@ -221,10 +272,6 @@ const open = async ({
     if (found === undefined) throw new Error(`no ${label} role option`);
     await act(async () => found.click());
   };
-  const cell = (category: string, level: string) =>
-    document.body.querySelector<HTMLButtonElement>(
-      `[role=radiogroup][aria-label="${category}"] [role=radio][aria-label="${level}"]`,
-    );
   // The footer's status, after any warning the form shows above it.
   const status = () =>
     [...document.body.querySelectorAll('[role="status"]')].at(-1)?.textContent ?? "";
@@ -261,7 +308,6 @@ const open = async ({
     roleLabel,
     openRoles,
     pickRole,
-    cell,
     status,
     named,
     addScope,
@@ -276,37 +322,36 @@ describe("New token", () => {
     document.body.innerHTML = "";
   });
 
-  it("starts read-only and locks the Node row outside the node and levels above the owner's own", async () => {
+  it("starts read-only, lists the node's permissions on the node only and locks those above the owner's own", async () => {
     const dialog = await open();
-    await until(() =>
-      expect(dialog.cell("Config", "Read")?.getAttribute("aria-checked")).toBe("true"),
-    );
+    await unfold();
+    await until(() => expect(ticked("View settings and builds")).toBe("true"));
     expect(dialog.roleLabel()).toBe("Viewer");
-    expect(document.body.textContent).toContain("Node scope only");
-    expect(dialog.cell("Node", "Read")?.disabled).toBe(true);
-    expect(dialog.cell("Node", "Full")?.disabled).toBe(true);
-    // Every cell is disabled until the checks answer: wait for one they allow.
-    await until(() => expect(dialog.cell("Data", "Write")?.disabled).toBe(false));
-    expect(dialog.cell("Data", "Full")?.disabled).toBe(true);
+    expect(permissionRow("View node health, logs and activity")).toBeUndefined();
+    // Every row is locked until the checks answer: wait for one they allow.
+    await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
+    expect(locked("Restore and delete backups, set their schedule")).toBe(true);
+    expect(permissionRow("Restore and delete backups, set their schedule")?.textContent).toContain(
+      "Above your access.",
+    );
     expect(document.body.textContent).toContain("Bounded by your own access.");
     await act(async () => dialog.root.unmount());
   });
 
-  it("keeps node health opt-in and adds just Node read without replacing other grants", async () => {
+  it("keeps node health opt-in and adds just node read without replacing other grants", async () => {
     const dialog = await open({ node: NODE_VIEWER });
     await dialog.named("laptop");
-    await until(() => expect(dialog.button("Add Node read")?.disabled).toBe(false));
-    expect(document.body.textContent).toContain(
-      "Node read adds health, logs, activity and builds.",
-    );
-    await act(async () => dialog.button("Add Node read")?.click());
-    expect(dialog.cell("Node", "Read")?.getAttribute("aria-checked")).toBe("true");
-    expect(dialog.cell("Power", "None")?.getAttribute("aria-checked")).toBe("true");
-    expect(dialog.button("Add Node read")).toBeUndefined();
+    await until(() => expect(dialog.button("Add node read access")?.disabled).toBe(false));
+    expect(document.body.textContent).toContain("View node health, logs and activity, and builds.");
+    await act(async () => dialog.button("Add node read access")?.click());
+    await unfold();
+    expect(ticked("View node health, logs and activity")).toBe("true");
+    expect(ticked("Start, stop and restart")).toBe("false");
+    expect(dialog.button("Add node read access")).toBeUndefined();
     const minted = await dialog.create();
     expect(minted?.["grants"]).toEqual([
       { scope: `org:${ORG}`, roleId: BuiltInRoles.VIEWER_ROLE_ID },
-      { scope: "node", category: "node", level: "read" },
+      { scope: "node", permission: "node.read" },
     ]);
     await act(async () => dialog.root.unmount());
   });
@@ -333,13 +378,15 @@ describe("New token", () => {
   it("starts on the node as Node Viewer without an organisation", async () => {
     const dialog = await open({ org: null, node: NODE_VIEWER, orgs: [] });
     await until(() => expect(dialog.roleLabel()).toBe("Node Viewer"));
-    expect(dialog.cell("Node", "Read")?.getAttribute("aria-checked")).toBe("true");
+    await unfold();
+    expect(ticked("View node health, logs and activity")).toBe("true");
     await act(async () => dialog.root.unmount());
   });
 
-  it("fills the scope from the organisation's roles within the owner's rights, until a cell changes", async () => {
+  it("fills the scope from the organisation's roles within the owner's rights, until a permission changes", async () => {
     const dialog = await open({ orgRoles: [DEPLOYER] });
-    await until(() => expect(dialog.cell("Data", "Write")?.disabled).toBe(false));
+    await unfold();
+    await until(() => expect(locked("Edit files, create and download backups")).toBe(false));
     const options = await dialog.openRoles();
     expect(options.map((each) => each.textContent?.trim())).toEqual([
       "Owner",
@@ -355,25 +402,25 @@ describe("New token", () => {
 
     await act(async () => option("Deployer")?.click());
     expect(dialog.roleLabel()).toBe("Deployer");
-    expect(dialog.cell("Config", "Write")?.getAttribute("aria-checked")).toBe("true");
-    expect(dialog.cell("Access", "None")?.getAttribute("aria-checked")).toBe("true");
+    expect(ticked("Edit settings and secrets")).toBe("true");
+    expect(ticked("View members, roles and invites")).toBe("false");
 
     await dialog.pickRole("Operator");
     expect(dialog.roleLabel()).toBe("Operator");
-    await until(() => expect(dialog.cell("Data", "Read")?.disabled).toBe(false));
-    await act(async () => dialog.cell("Data", "Read")?.click());
+    await tick("Edit files, create and download backups");
     expect(dialog.roleLabel()).toBe("Follow a role…");
 
     await dialog.named("claude-sandbox");
     expect(await dialog.create()).toMatchObject({
       name: "claude-sandbox",
       grants: [
-        { scope: `org:${ORG}`, category: "access", level: "read" },
-        { scope: `org:${ORG}`, category: "config", level: "read" },
-        { scope: `org:${ORG}`, category: "power", level: "write" },
-        { scope: `org:${ORG}`, category: "data", level: "read" },
-        { scope: `org:${ORG}`, category: "console", level: "write" },
-        { scope: `org:${ORG}`, category: "network", level: "read" },
+        { scope: `org:${ORG}`, permission: "console.read" },
+        { scope: `org:${ORG}`, permission: "console.send" },
+        { scope: `org:${ORG}`, permission: "power.control" },
+        { scope: `org:${ORG}`, permission: "power.update" },
+        { scope: `org:${ORG}`, permission: "files.read" },
+        { scope: `org:${ORG}`, permission: "settings.read" },
+        { scope: `org:${ORG}`, permission: "members.read" },
       ],
     });
     await act(async () => dialog.root.unmount());
@@ -402,8 +449,9 @@ describe("New token", () => {
     await until(() => expect(watcher?.getAttribute("aria-disabled")).not.toBe("true"));
     expect(nodeAdmin?.getAttribute("aria-disabled")).toBe("true");
     await act(async () => watcher?.click());
-    expect(dialog.cell("Node", "Read")?.getAttribute("aria-checked")).toBe("true");
-    expect(dialog.cell("Access", "Read")?.getAttribute("aria-checked")).toBe("true");
+    await unfold();
+    expect(ticked("View node health, logs and activity")).toBe("true");
+    expect(ticked("View members, roles and invites")).toBe("true");
 
     await dialog.addScope("games");
     await dialog.pickRole("Deployer");
@@ -450,10 +498,11 @@ describe("New token", () => {
     await dialog.addScope("games");
     await until(() => expect(document.body.textContent).toContain("No permissions yet"));
     expect(
-      document.body.querySelector('[role=group][aria-label="Permissions on xpdustry › games"]'),
+      document.body.querySelector('[role=tree][aria-label="Permissions on xpdustry › games"]'),
     ).not.toBeNull();
     expect(dialog.roleLabel()).toBe("Follow a role…");
     await until(() => expect(dialog.button("Create token")?.disabled).toBe(false));
+    // Viewer, with what comes with any access: the outline ticks six.
     expect(dialog.status()).toBe("6 permissions on 1 scope.");
 
     await act(async () =>
@@ -461,6 +510,24 @@ describe("New token", () => {
     );
     expect(dialog.status()).toBe("Pick at least one permission.");
     expect(dialog.button("Create token")?.disabled).toBe(true);
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("mints a token that only sees a place, by its floor alone", async () => {
+    const dialog = await open();
+    await dialog.named("watcher");
+    await dialog.addScope("games");
+    await act(async () =>
+      document.body.querySelector<HTMLButtonElement>('[aria-label="Remove xpdustry"]')?.click(),
+    );
+    await tick("View addresses");
+    expect(ticked("View status and usage")).toBe("true");
+    expect(locked("View status and usage")).toBe(true);
+    await until(() => expect(dialog.status()).toBe("2 permissions on 1 scope."));
+    expect(document.body.textContent).toContain("Sees this place");
+    expect((await dialog.create())?.["grants"]).toEqual([
+      { scope: `project:${PROJECT}`, permission: "network.read" },
+    ]);
     await act(async () => dialog.root.unmount());
   });
 
@@ -564,9 +631,8 @@ describe("New token", () => {
 
   it("goes back to Viewer where it started when Read-only is picked again", async () => {
     const dialog = await open();
-    await until(() => expect(dialog.cell("Data", "Write")?.disabled).toBe(false));
-    await act(async () => dialog.cell("Data", "Write")?.click());
-    expect(dialog.roleLabel()).toBe("Viewer + Data write");
+    await tick("Edit files, create and download backups");
+    expect(dialog.roleLabel()).toBe("Viewer + Edit files, create and download backups");
     await act(async () => dialog.pill("Access", "Read-only, for agents")?.click());
     await act(async () => dialog.pill("Access", "Choose")?.click());
     expect(dialog.roleLabel()).toBe("Viewer");
@@ -615,15 +681,14 @@ describe("New token", () => {
     await act(async () => dialog.root.unmount());
   });
 
-  it("adds Node read to a node scope it already has, keeping what that scope holds", async () => {
+  it("adds node read to a node scope it already has, keeping what that scope holds", async () => {
     const dialog = await open({ node: NODE_VIEWER });
     await dialog.addScope("Node (all orgs)");
-    await until(() => expect(dialog.cell("Power", "Read")?.disabled).toBe(false));
-    await act(async () => dialog.cell("Power", "Read")?.click());
-    await until(() => expect(dialog.button("Add Node read")?.disabled).toBe(false));
-    await act(async () => dialog.button("Add Node read")?.click());
-    expect(dialog.cell("Node", "Read")?.getAttribute("aria-checked")).toBe("true");
-    expect(dialog.cell("Power", "Read")?.getAttribute("aria-checked")).toBe("true");
+    await tick("View files and backups");
+    await until(() => expect(dialog.button("Add node read access")?.disabled).toBe(false));
+    await act(async () => dialog.button("Add node read access")?.click());
+    expect(ticked("View node health, logs and activity")).toBe("true");
+    expect(ticked("View files and backups")).toBe("true");
     expect(
       document.body.querySelectorAll('[aria-label="Scopes on this token"] button[aria-pressed]'),
     ).toHaveLength(2);
@@ -631,8 +696,8 @@ describe("New token", () => {
     const minted = await dialog.create();
     expect(minted?.["grants"]).toEqual(
       expect.arrayContaining([
-        { scope: "node", category: "node", level: "read" },
-        { scope: "node", category: "power", level: "read" },
+        { scope: "node", permission: "node.read" },
+        { scope: "node", permission: "files.read" },
       ]),
     );
     await act(async () => dialog.root.unmount());
@@ -708,8 +773,8 @@ describe("Edit token", () => {
               return { status: "deny", reason: "Above your access.", missing: [], extendUrl: null };
             }
             return check.targets.grants
-              ?.flatMap((grant) => levelsIn(grant, listed))
-              .some((grant) => grant.level === "full" || grant.category === "node") === true
+              ?.flatMap((grant) => permissionsIn(grant, listed))
+              .some((permission) => above(permission, false)) === true
               ? { status: "deny", reason: "Above your access.", missing: [], extendUrl: null }
               : { status: "allow", reason: null, missing: [], extendUrl: null };
           }),
@@ -755,10 +820,6 @@ describe("Edit token", () => {
       await until(() => expect(found.getAttribute("aria-disabled")).not.toBe("true"));
       await act(async () => found.click());
     };
-    const cell = (category: string, level: string) =>
-      document.body.querySelector<HTMLButtonElement>(
-        `[role=radiogroup][aria-label="${category}"] [role=radio][aria-label="${level}"]`,
-      );
     const scope = async (label: string) => {
       const row = await vi.waitFor(() => {
         const found = [
@@ -771,10 +832,6 @@ describe("Edit token", () => {
       });
       await act(async () => row.click());
     };
-    const set = async (category: string, level: string) => {
-      await until(() => expect(cell(category, level)?.disabled).toBe(false));
-      await act(async () => cell(category, level)?.click());
-    };
     const save = async () => {
       await until(() => expect(button("Save changes")?.disabled).toBe(false));
       await act(async () => button("Save changes")?.click());
@@ -782,12 +839,6 @@ describe("Edit token", () => {
       return patched[0];
     };
     const note = () => document.body.querySelector('[role="note"]')?.textContent ?? null;
-    /** No level of `category` is shown as held, and the row says why. */
-    const unknown = (category: string) => {
-      const row = document.body.querySelector(`[role=radiogroup][aria-label="${category}"]`);
-      const held = row?.querySelectorAll('[role=radio][aria-checked="true"]').length;
-      return held === 0 && row?.getAttribute("aria-description")?.startsWith("Unknown") === true;
-    };
     const dialog = {
       root,
       patched,
@@ -795,10 +846,7 @@ describe("Edit token", () => {
       button,
       roleLabel,
       pickRole,
-      cell,
-      unknown,
       scope,
-      set,
       save,
       note,
       relist: async (next: ReadonlyArray<Schemas["Role"]>, canList = true) => {
@@ -845,45 +893,44 @@ describe("Edit token", () => {
 
   it("keeps the role of a scope the owner leaves alone", async () => {
     const dialog = await openEdit({
-      token: tokenWith([
-        OPERATOR,
-        { scope: `project:${PROJECT}`, category: "data", level: "read" },
-      ]),
+      token: tokenWith([OPERATOR, { scope: `project:${PROJECT}`, permission: "files.read" }]),
     });
     await dialog.scope("xpdustry › games");
-    await dialog.set("Console", "Read");
+    await tick("View console and logs");
     expect(await dialog.save()).toEqual({
       grants: [
         OPERATOR,
-        { scope: `project:${PROJECT}`, category: "data", level: "read" },
-        { scope: `project:${PROJECT}`, category: "console", level: "read" },
+        { scope: `project:${PROJECT}`, permission: "console.read" },
+        { scope: `project:${PROJECT}`, permission: "files.read" },
       ],
     });
     await act(async () => dialog.root.unmount());
   });
 
-  it("keeps a role and the levels beside it, raising a level beside the role", async () => {
-    const beside = { scope: `org:${ORG}`, category: "config", level: "write" } as const;
+  it("keeps a role and the permissions beside it, adding one beside the role", async () => {
+    const beside = { scope: `org:${ORG}`, permission: "settings.write" } as const;
     const dialog = await openEdit({ token: tokenWith([OPERATOR, beside]) });
-    await until(() => expect(dialog.roleLabel()).toBe("Operator + Config write"));
-    expect(dialog.cell("Config", "Write")?.getAttribute("aria-checked")).toBe("true");
-    await dialog.set("Network", "Write");
-    expect(dialog.roleLabel()).toBe("Operator + Config write +1");
-    expect(rowText()).toContain("Operator + Config write +1");
+    await until(() => expect(dialog.roleLabel()).toBe("Operator + Edit settings and secrets"));
+    await unfold();
+    expect(ticked("Edit settings and secrets")).toBe("true");
+    await tick("Manage ports, domains and integrations");
+    expect(dialog.roleLabel()).toBe("Operator + Edit settings and secrets +1");
+    expect(rowText()).toContain("Operator + Edit settings and secrets +1");
     expect(dialog.note()).toBeNull();
     expect(await dialog.save()).toEqual({
-      grants: [OPERATOR, beside, { scope: `org:${ORG}`, category: "network", level: "write" }],
+      grants: [OPERATOR, beside, { scope: `org:${ORG}`, permission: "network.manage" }],
     });
     await act(async () => dialog.root.unmount());
   });
 
-  it("drops the levels held above a role when the role is picked again", async () => {
-    const beside = { scope: `org:${ORG}`, category: "config", level: "write" } as const;
+  it("drops the permissions held beside a role when the role is picked again", async () => {
+    const beside = { scope: `org:${ORG}`, permission: "settings.write" } as const;
     const dialog = await openEdit({ token: tokenWith([OPERATOR, beside]) });
-    await until(() => expect(dialog.roleLabel()).toBe("Operator + Config write"));
+    await until(() => expect(dialog.roleLabel()).toBe("Operator + Edit settings and secrets"));
     await dialog.pickRole("Operator");
     expect(dialog.roleLabel()).toBe("Operator");
-    expect(dialog.cell("Config", "Read")?.getAttribute("aria-checked")).toBe("true");
+    await unfold();
+    expect(ticked("Edit settings and secrets")).toBe("false");
     expect(await dialog.save()).toEqual({ grants: [OPERATOR] });
     await act(async () => dialog.root.unmount());
   });
@@ -892,15 +939,13 @@ describe("Edit token", () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const dialog = await openEdit({
       token: tokenWith([custom]),
-      roles: [{ ...DEPLOYER, levels: { ...DEPLOYER.levels, config: "read" } }],
+      roles: [EARLIER_DEPLOYER],
     });
-    await until(() =>
-      expect(dialog.cell("Config", "Read")?.getAttribute("aria-checked")).toBe("true"),
-    );
+    await unfold();
+    await until(() => expect(ticked("View settings and builds")).toBe("true"));
+    expect(ticked("Edit settings and secrets")).toBe("false");
     await dialog.relist([DEPLOYER]);
-    await until(() =>
-      expect(dialog.cell("Config", "Write")?.getAttribute("aria-checked")).toBe("true"),
-    );
+    await until(() => expect(ticked("Edit settings and secrets")).toBe("true"));
     expect(dialog.roleLabel()).toBe("Deployer");
     await act(async () => dialog.root.unmount());
   });
@@ -915,9 +960,9 @@ describe("Edit token", () => {
         "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
-    await dialog.set("Console", "Read");
+    await tick("View console and logs");
     expect(await dialog.save()).toEqual({
-      grants: [custom, { scope: `org:${ORG}`, category: "console", level: "read" }],
+      grants: [custom, { scope: `org:${ORG}`, permission: "console.read" }],
     });
     await act(async () => dialog.root.unmount());
   });
@@ -926,37 +971,73 @@ describe("Edit token", () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const dialog = await openEdit({ token: tokenWith([custom]), roles: [DEPLOYER] });
     await until(() => expect(dialog.roleLabel()).toBe("Deployer"));
-    await dialog.set("Data", "Read");
+    await tick("Edit files, create and download backups");
     expect(dialog.note()).toBe("Changes to Deployer no longer affect this scope.");
     await act(async () => dialog.root.unmount());
   });
 
-  it("sets a scope by hand when a level goes below its role, and says so", async () => {
+  it("sets a scope by hand when a permission goes below its role, and says so", async () => {
     const dialog = await openEdit({ token: tokenWith([OPERATOR]) });
     await until(() => expect(dialog.roleLabel()).toBe("Operator"));
-    await dialog.set("Data", "Read");
+    await tick("Edit files, create and download backups");
     expect(dialog.roleLabel()).toBe("Follow a role…");
     // Built-in roles never change, so there is nothing later for the scope to miss.
     expect(dialog.note()).toBe("No longer following Operator.");
     expect(await dialog.save()).toEqual({
       grants: [
-        { scope: `org:${ORG}`, category: "access", level: "read" },
-        { scope: `org:${ORG}`, category: "config", level: "read" },
-        { scope: `org:${ORG}`, category: "power", level: "write" },
-        { scope: `org:${ORG}`, category: "data", level: "read" },
-        { scope: `org:${ORG}`, category: "console", level: "write" },
-        { scope: `org:${ORG}`, category: "network", level: "read" },
+        { scope: `org:${ORG}`, permission: "console.read" },
+        { scope: `org:${ORG}`, permission: "console.send" },
+        { scope: `org:${ORG}`, permission: "power.control" },
+        { scope: `org:${ORG}`, permission: "power.update" },
+        { scope: `org:${ORG}`, permission: "files.read" },
+        { scope: `org:${ORG}`, permission: "settings.read" },
+        { scope: `org:${ORG}`, permission: "members.read" },
       ],
     });
     await act(async () => dialog.root.unmount());
   });
 
-  it("keeps a role it cannot read while a level changes beside it, and replaces it with a picked one", async () => {
+  it("shows a place held by its floor alone as seen, and drops the floor once anything else brings it", async () => {
+    const dialog = await openEdit({
+      token: tokenWith([{ scope: `org:${ORG}`, permission: "power.read" }]),
+    });
+    await until(() => expect(rowText()).toContain("Sees this place"));
+    expect(rowText()).not.toContain("No permissions yet");
+    await unfold();
+    expect(ticked("View status and usage")).toBe("true");
+    expect(locked("View status and usage")).toBe(false);
+    expect(ticked("View addresses")).toBe("true");
+    await tick("View console and logs");
+    expect(ticked("View status and usage")).toBe("true");
+    expect(locked("View status and usage")).toBe(true);
+    expect(permissionRow("View status and usage")?.textContent).toContain(
+      "Comes with any access here",
+    );
+    expect(await dialog.save()).toEqual({
+      grants: [{ scope: `org:${ORG}`, permission: "console.read" }],
+    });
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("keeps a permission granted beside a custom role that gives it too, while another is added", async () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
-    const levels = { scope: `org:${ORG}`, category: "data", level: "read" } as const;
-    const dialog = await openEdit({ token: tokenWith([custom, levels]), canListRoles: false });
+    const forward = { scope: `org:${ORG}`, permission: "network.forward" } as const;
+    const forwarder = role(CUSTOM_ROLE, "Deployer", ["console.read", "network.forward"]);
+    const dialog = await openEdit({ token: tokenWith([custom, forward]), roles: [forwarder] });
+    await until(() => expect(dialog.roleLabel()).toBe("Deployer"));
+    await tick("Start, stop and restart");
+    expect(await dialog.save()).toEqual({
+      grants: [custom, { scope: `org:${ORG}`, permission: "power.control" }, forward],
+    });
+    await act(async () => dialog.root.unmount());
+  });
+
+  it("keeps a role it cannot read while a permission changes beside it, and replaces it with a picked one", async () => {
+    const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
+    const files = { scope: `org:${ORG}`, permission: "files.read" } as const;
+    const dialog = await openEdit({ token: tokenWith([custom, files]), canListRoles: false });
     await until(() => expect(rowText()).toContain("Custom role"));
-    await dialog.set("Console", "Read");
+    await tick("View console and logs");
     expect(rowText()).toContain("Custom role");
     await dialog.pickRole("Viewer");
     expect(rowText()).not.toContain("Custom role");
@@ -967,7 +1048,7 @@ describe("Edit token", () => {
     await act(async () => dialog.root.unmount());
   });
 
-  it("shows a readable custom role's levels and stores a picked role as the role", async () => {
+  it("shows a readable custom role's permissions and stores a picked role as the role", async () => {
     const token: Schemas["AgentToken"] = {
       id: TOKEN,
       name: "deploy-bot",
@@ -983,9 +1064,8 @@ describe("Edit token", () => {
       token,
       roles: [DEPLOYER],
     });
-    await until(() =>
-      expect(dialog.cell("Config", "Write")?.getAttribute("aria-checked")).toBe("true"),
-    );
+    await unfold();
+    await until(() => expect(ticked("Edit settings and secrets")).toBe("true"));
     expect(dialog.roleLabel()).toBe("Deployer");
     await dialog.pickRole("Viewer");
     expect(dialog.note()).toBeNull();
@@ -1022,7 +1102,7 @@ describe("Edit token", () => {
       id: TOKEN,
       name: "old-name",
       ownerId: ME.person.id,
-      grants: [OPERATOR, { scope: `org:${ORG}`, category: "config", level: "full" }],
+      grants: [OPERATOR, { scope: `org:${ORG}`, permission: "org.manage" }],
       followsOwner: false,
       createdAt: "2026-12-01T00:00:00.000Z",
       lastUsedAt: null,
@@ -1049,31 +1129,30 @@ describe("Edit token", () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
     const dialog = await openEdit({
       token: tokenWith([custom]),
-      roles: [{ ...DEPLOYER, levels: { ...DEPLOYER.levels, config: "read" } }],
+      roles: [EARLIER_DEPLOYER],
     });
-    await until(() =>
-      expect(dialog.cell("Config", "Read")?.getAttribute("aria-checked")).toBe("true"),
-    );
-    await dialog.relist([{ ...DEPLOYER, levels: { ...DEPLOYER.levels, config: "write" } }], false);
+    await unfold();
+    await until(() => expect(ticked("View settings and builds")).toBe("true"));
+    await dialog.relist([DEPLOYER], false);
     await until(() =>
       expect(dialog.note()).toBe(
         "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
-    // Not None: what the role gives is not known, so no level is shown as held.
-    expect(dialog.unknown("Config")).toBe(true);
+    // What the role gives is not known, so none of it is shown as held.
+    expect(ticked("View settings and builds")).toBe("false");
     // A scope on a role it cannot read is not empty.
     const reach = document.body.querySelector(
       '[aria-label="Scopes on this token"] button span + span',
     );
     expect(reach?.textContent).toBe("Custom role");
     expect(reach?.className).not.toContain("italic");
-    await dialog.set("Console", "Read");
+    await tick("View console and logs");
     await until(() =>
-      expect(dialog.status()).toContain("1 permission and 1 unreadable role on 1 scope."),
+      expect(dialog.status()).toContain("3 permissions and 1 unreadable role on 1 scope."),
     );
     expect(await dialog.save()).toEqual({
-      grants: [custom, { scope: `org:${ORG}`, category: "console", level: "read" }],
+      grants: [custom, { scope: `org:${ORG}`, permission: "console.read" }],
     });
     await act(async () => dialog.root.unmount());
   });
@@ -1085,65 +1164,69 @@ describe("Edit token", () => {
       roles: [WATCHER],
       node: NODE_VIEWER,
     });
-    await until(() =>
-      expect(dialog.cell("Power", "Read")?.getAttribute("aria-checked")).toBe("true"),
+    await unfold();
+    await until(() => expect(ticked("View node health, logs and activity")).toBe("true"));
+    await dialog.relist(
+      [{ ...WATCHER, permissions: [...WATCHER.permissions, "node.recipes"] }],
+      false,
     );
-    await dialog.relist([{ ...WATCHER, levels: { ...WATCHER.levels, power: "write" } }], false);
     await until(() =>
       expect(dialog.note()).toBe(
         "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
-    expect(dialog.unknown("Power")).toBe(true);
+    expect(ticked("View node health, logs and activity")).toBe("false");
     await act(async () => dialog.root.unmount());
   });
 
   it("names a role unreadable from the start in its scope's pane, and sends it back on save", async () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
-    const data = { scope: `org:${ORG}`, category: "data", level: "read" } as const;
-    const dialog = await openEdit({ token: tokenWith([custom, data]), canListRoles: false });
+    const files = { scope: `org:${ORG}`, permission: "files.read" } as const;
+    const dialog = await openEdit({ token: tokenWith([custom, files]), canListRoles: false });
     await until(() =>
       expect(dialog.note()).toBe(
         "Custom role permissions are unavailable. The token keeps the role and any permissions you add here.",
       ),
     );
-    await dialog.set("Console", "Read");
-    // No number of levels is claimed for the role: only those held beside it are counted.
+    await tick("View console and logs");
+    // No number of permissions is claimed for the role: only those held beside it are counted.
     await until(() =>
-      expect(dialog.status()).toContain("2 permissions and 1 unreadable role on 1 scope."),
+      expect(dialog.status()).toContain("4 permissions and 1 unreadable role on 1 scope."),
     );
     expect(await dialog.save()).toEqual({
-      grants: [custom, data, { scope: `org:${ORG}`, category: "console", level: "read" }],
+      grants: [custom, { scope: `org:${ORG}`, permission: "console.read" }, files],
     });
     await act(async () => dialog.root.unmount());
   });
 
   it("shows a role that becomes readable under the open form as it is", async () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
-    const data = { scope: `org:${ORG}`, category: "data", level: "read" } as const;
+    const network = { scope: `org:${ORG}`, permission: "network.manage" } as const;
     const dialog = await openEdit({
-      token: tokenWith([custom, data]),
+      token: tokenWith([custom, network]),
       roles: [DEPLOYER],
       canListRoles: false,
     });
     await until(() => expect(dialog.note()).toContain("permissions are unavailable"));
     await dialog.relist([DEPLOYER]);
-    await until(() => expect(dialog.roleLabel()).toBe("Deployer + Data read"));
+    const label = "Deployer + Manage ports, domains and integrations";
+    await until(() => expect(dialog.roleLabel()).toBe(label));
     expect(dialog.note()).toBeNull();
-    expect(dialog.cell("Config", "Write")?.getAttribute("aria-checked")).toBe("true");
-    expect(rowText()).toContain("Deployer + Data read");
+    await unfold();
+    expect(ticked("Edit settings and secrets")).toBe("true");
+    expect(rowText()).toContain(label);
     await act(async () => dialog.root.unmount());
   });
 
-  it("sends back a role it cannot read when another level changes", async () => {
+  it("sends back a role it cannot read when another permission changes", async () => {
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
-    const data = { scope: `project:${PROJECT}`, category: "data", level: "read" } as const;
-    const dialog = await openEdit({ token: tokenWith([custom, data]), canListRoles: false });
+    const files = { scope: `project:${PROJECT}`, permission: "files.read" } as const;
+    const dialog = await openEdit({ token: tokenWith([custom, files]), canListRoles: false });
     await dialog.scope("xpdustry › games");
-    await dialog.set("Console", "Read");
+    await tick("View console and logs");
     const saved = await dialog.save();
     expect(saved).toEqual({
-      grants: [custom, data, { scope: `project:${PROJECT}`, category: "console", level: "read" }],
+      grants: [custom, { scope: `project:${PROJECT}`, permission: "console.read" }, files],
     });
     await act(async () => dialog.root.unmount());
   });
@@ -1162,11 +1245,17 @@ describe("Edit token", () => {
     await act(async () => dialog.root.unmount());
   });
 
-  it("keeps every level held beside a role in sight, and drops them when the role is picked again", async () => {
-    const beside = { scope: `org:${ORG}`, category: "config", level: "read" } as const;
-    const dialog = await openEdit({ token: tokenWith([OPERATOR, beside]) });
-    await until(() => expect(dialog.roleLabel()).toBe("Operator + Config read"));
-    expect(rowText()).toContain("Operator + Config read");
+  it("keeps every permission held beside a role in sight, and drops them when the role is picked again", async () => {
+    const dialog = await openEdit({
+      token: tokenWith([
+        OPERATOR,
+        { scope: `org:${ORG}`, permission: "settings.write" },
+        { scope: `org:${ORG}`, permission: "network.forward" },
+      ]),
+    });
+    const label = "Operator + Edit settings and secrets +1";
+    await until(() => expect(dialog.roleLabel()).toBe(label));
+    expect(rowText()).toContain(label);
     await dialog.pickRole("Operator");
     expect(dialog.roleLabel()).toBe("Operator");
     expect(await dialog.save()).toEqual({ grants: [OPERATOR] });
@@ -1176,16 +1265,15 @@ describe("Edit token", () => {
   it("keeps the open form and its edits while a project appears elsewhere", async () => {
     // With a kept role, the form used to close while the directory read the new project.
     const custom = { scope: `org:${ORG}`, roleId: CUSTOM_ROLE };
-    const data = { scope: `org:${ORG}`, category: "data", level: "read" } as const;
-    const dialog = await openEdit({ token: tokenWith([custom, data]), canListRoles: false });
-    await until(() => expect(dialog.cell("Console", "Read")?.disabled).toBe(false));
-    await dialog.set("Console", "Read");
+    const files = { scope: `org:${ORG}`, permission: "files.read" } as const;
+    const dialog = await openEdit({ token: tokenWith([custom, files]), canListRoles: false });
+    await tick("View console and logs");
     const release = await dialog.addProject();
     await delivered();
     expect(document.body.textContent).not.toContain("Loading permissions");
-    expect(dialog.cell("Console", "Read")?.getAttribute("aria-checked")).toBe("true");
+    expect(ticked("View console and logs")).toBe("true");
     await release();
-    expect(dialog.cell("Console", "Read")?.getAttribute("aria-checked")).toBe("true");
+    expect(ticked("View console and logs")).toBe("true");
     await act(async () => dialog.root.unmount());
   });
 });

@@ -74,7 +74,7 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
 
             // Three tokens with distinct rights: data-only, operator (config:read), host (config:write).
             const dataOnly = yield* mintToken(cookie, "data-only", [
-              { scope: unitScope, category: "data", level: "read" },
+              { scope: unitScope, permission: "files.read" },
             ]);
             const operator = yield* mintToken(cookie, "operator", [
               { scope: Access.orgScope(world.org), roleId: Access.OPERATOR_ROLE_ID },
@@ -87,18 +87,18 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             const asOperator = yield* mcpFor(operator.secret);
             const asHost = yield* mcpFor(host.secret);
 
-            // Data-only token cannot read managed files (needs config:read) and receives extendUrl.
+            // Data-only token cannot read managed files (needs settings.read) and receives extendUrl.
             const noConfigRead = yield* asDataOnly("alloco_managed_files_list", { unitId }).pipe(
               Effect.flip,
               Effect.flatMap(refusal),
             );
             assert.strictEqual(noConfigRead.status, 403);
             assert.deepStrictEqual(noConfigRead.missing, [
-              { kind: "level", category: "config", level: "read", scope: unitScope },
+              { kind: "permission", permission: "settings.read", scope: unitScope },
             ]);
             assert.isString(noConfigRead.extendUrl);
 
-            // Operator (config:read, data:write) cannot create managed files (needs config:write).
+            // Operator (settings.read, files.write) cannot create managed files (needs settings.write).
             const noConfigWrite = yield* asOperator("alloco_managed_files_edit", {
               unitId,
               edit: {
@@ -109,11 +109,11 @@ layer(TestStore.platform, { buildPerTest: true })("mcp/ManagedFiles integration"
             }).pipe(Effect.flip, Effect.flatMap(refusal));
             assert.strictEqual(noConfigWrite.status, 403);
             assert.deepStrictEqual(noConfigWrite.missing, [
-              { kind: "level", category: "config", level: "write", scope: unitScope },
+              { kind: "permission", permission: "settings.write", scope: unitScope },
             ]);
             assert.isString(noConfigWrite.extendUrl);
 
-            // Host (config:write) gets 422 template_error on invalid template syntax.
+            // Host (settings.write) gets 422 template_error on invalid template syntax.
             const badSyntax = yield* asHost("alloco_managed_files_edit", {
               unitId,
               edit: {

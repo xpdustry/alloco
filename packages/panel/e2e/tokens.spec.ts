@@ -22,11 +22,15 @@ const tokenNamed = async (node: WorkerNode, name: string) => {
   return found;
 };
 
-const cell = (page: Page, category: string, level: string) =>
-  page
-    .getByRole("dialog")
-    .getByRole("radiogroup", { name: category })
-    .getByRole("radio", { name: level });
+/** Ticks or unticks a permission in the open dialog's outline once the checks let it be chosen. */
+const tick = async (page: Page, label: string) => {
+  const dialog = page.getByRole("dialog");
+  const unfold = dialog.getByRole("button", { name: "Unfold all" });
+  if (await unfold.isVisible()) await unfold.click();
+  const row = dialog.getByRole("treeitem").filter({ hasText: label }).first();
+  await expect(row).not.toHaveAttribute("aria-disabled", "true");
+  await row.click();
+};
 
 test("keeps focus on the role select after a pick by keyboard", async ({ page }) => {
   await page.goto("/account");
@@ -71,21 +75,20 @@ test("mints a token on the Viewer role and edits it as a role", async ({ page, n
   await page.getByRole("menuitem", { name: "Edit" }).click();
   const editing = page.getByRole("dialog", { name: `Edit ${name}` });
   await expect(editing.getByLabel("Role to follow")).toHaveText("Viewer");
-  await cell(page, "Data", "Write").click();
-  await expect(editing.getByLabel("Role to follow")).toHaveText("Viewer + Data write");
-  await expect(editing.getByRole("group", { name: "Scopes on this token" })).toContainText(
-    "Viewer + Data write",
-  );
+  await tick(page, "Edit files, create and download backups");
+  const raised = "Viewer + Edit files, create and download backups";
+  await expect(editing.getByLabel("Role to follow")).toHaveText(raised);
+  await expect(editing.getByRole("group", { name: "Scopes on this token" })).toContainText(raised);
   await editing.getByRole("button", { name: "Save changes" }).click();
   await expect(editing).toBeHidden();
   expect((await tokenNamed(node, name)).grants).toEqual([
     { scope: org, roleId: BuiltInRoles.VIEWER_ROLE_ID },
-    { scope: org, category: "data", level: "write" },
+    { scope: org, permission: "files.write" },
   ]);
 
   await page.getByRole("button", { name: `Actions for ${name}` }).click();
   await page.getByRole("menuitem", { name: "Edit" }).click();
-  await cell(page, "Console", "None").click();
+  await tick(page, "View console and logs");
   await expect(editing.getByRole("note")).toHaveText("No longer following Viewer.");
   await editing.getByRole("button", { name: "Cancel", exact: true }).click();
 });
@@ -118,7 +121,7 @@ test("mints a token the same as the account, until a date, and lists it so", asy
   );
 });
 
-test("counts a level the token holds through its role on the extend page", async ({
+test("counts a permission the token holds through its role on the extend page", async ({
   page,
   node,
 }) => {
@@ -130,16 +133,17 @@ test("counts a level the token holds through its role on the extend page", async
     expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
   });
   await page.goto(
-    `/account/tokens/${token.id}?add=data:read:${node.org}&add=config:write:${node.org}`,
+    `/account/tokens/${token.id}?add=files.read:${node.org}&add=settings.write:${node.org}`,
   );
   await expect(page.getByText("Already granted")).toHaveCount(1);
-  await expect(page.getByLabel("Read to Write")).toBeVisible();
-  await expect(page.getByLabel(/^None to /u)).toHaveCount(0);
+  await expect(
+    page.getByRole("checkbox", { name: /^Edit settings and secrets on / }),
+  ).toBeEnabled();
   await page.getByRole("button", { name: "Add 1 permission" }).click();
   await expect(page).toHaveURL(new RegExp(`/account/tokens/${token.id}$`, "u"));
   expect((await tokenNamed(node, name)).grants).toEqual([
     { scope: org, roleId: BuiltInRoles.VIEWER_ROLE_ID },
-    { scope: org, category: "config", level: "write" },
+    { scope: org, permission: "settings.write" },
   ]);
 });
 

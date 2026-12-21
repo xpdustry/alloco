@@ -1,32 +1,14 @@
 import { describe, expect, it } from "vitest";
 
-import { atLeast, holdsOnNode } from "./me.ts";
+import { holdsOnNode } from "./me.ts";
 
-const NONE = {
-  console: "none",
-  power: "none",
-  data: "none",
-  config: "none",
-  network: "none",
-  access: "none",
-  node: "none",
-} as const;
-
-describe("levels", () => {
-  it("include every level below them", () => {
-    expect(atLeast("full", "read")).toBe(true);
-    expect(atLeast("write", "write")).toBe(true);
-    expect(atLeast("read", "write")).toBe(false);
-    expect(atLeast("none", "read")).toBe(false);
-    expect(atLeast("none", "none")).toBe(true);
-  });
-
-  it("are read per category on the node", () => {
-    const me = { node: { ...NONE, node: "write", access: "read" } } as const;
-    expect(holdsOnNode(me, "node", "read")).toBe(true);
-    expect(holdsOnNode(me, "node", "write")).toBe(true);
-    expect(holdsOnNode(me, "node", "full")).toBe(false);
-    expect(holdsOnNode(me, "access", "write")).toBe(false);
-    expect(holdsOnNode({ node: NONE }, "node", "read")).toBe(false);
+describe("holdsOnNode", () => {
+  it("reads each permission the credential holds on the node", () => {
+    const me = { node: ["power.read", "network.read", "node.read", "node.orgs"] } as const;
+    expect(holdsOnNode(me, "node.read")).toBe(true);
+    expect(holdsOnNode(me, "node.orgs")).toBe(true);
+    expect(holdsOnNode(me, "node.settings")).toBe(false);
+    expect(holdsOnNode(me, "people.read")).toBe(false);
+    expect(holdsOnNode({ node: [] }, "node.read")).toBe(false);
   });
 });
