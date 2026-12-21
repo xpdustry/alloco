@@ -10,6 +10,7 @@ export type Glyph =
   | "project"
   | "domain"
   | "command"
+  | "console"
   | "redeploy"
   | "restart"
   | "start"
@@ -183,6 +184,12 @@ const execLost = (d: Detail): Reading => {
   );
 };
 
+const CONSOLE_SENT = {
+  before: "Sent console commands to",
+  beforeLocal: "Sent console commands",
+  after: "",
+};
+
 const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>> = {
   "unit.created": () => said("Created", "", "create", "plain"),
   "unit.start": () => ({
@@ -258,6 +265,13 @@ const READINGS: Readonly<Record<HistoryVerbs.Verb, (detail: Detail) => Reading>>
   },
   "unit.stopped.diskLimit": (detail) =>
     said("Stopped", "(disk limit exceeded)", "disk", "self", text(detail["volumes"])),
+  // The node keeps a command's first word, and none for a server whose console is off.
+  "unit.console.sent": (detail) => ({
+    ...CONSOLE_SENT,
+    glyph: "console",
+    tone: "plain",
+    note: text(detail["command"]),
+  }),
   "unit.exec": (detail) => ({
     before: "Ran a command in",
     beforeLocal: "Ran a command",
@@ -454,6 +468,11 @@ export interface Plural {
   readonly wording: (count: string, detail: Detail) => Wording;
   /** Detail that may differ between the entries of one group; all else is the same. */
   readonly varies?: ReadonlyArray<string>;
+  /**
+   * The node files one entry for a stretch of these, whoever sent them: a person's group too, and
+   * how many entries there are says nothing worth reading.
+   */
+  readonly stretch?: { readonly gapMs: number };
 }
 
 /** The same thing done again: the singular sentence, then how many times. */
@@ -466,7 +485,7 @@ export const times = (wording: (detail: Detail) => Wording): Plural => ({
 });
 
 /**
- * Which verbs may group, and how a group of them reads. Only what an agent repeats without an
+ * Which verbs may group, and how a group of them reads. Only what is repeated without an
  * operation, whose outcome history does not know: failures, operations and changes to people
  * or places stay one line each.
  */
@@ -497,6 +516,12 @@ const PLURALS: Readonly<Record<HistoryVerbs.Verb, Plural | null>> = {
   "unit.halted": null,
   "unit.exited.unknown": null,
   "unit.stopped.diskLimit": null,
+  "unit.console.sent": {
+    wording: () => CONSOLE_SENT,
+    varies: ["command"],
+    // The node files the same command again five minutes on at the earliest (`ConsoleSends.ts`).
+    stretch: { gapMs: 15 * 60_000 },
+  },
   "unit.exec": {
     // Each is its own command: what ran (in each entry's note), where, how long and with what.
     varies: ["program", "args", "workdir", "timeoutMs", "envKeys"],
@@ -578,6 +603,7 @@ export const readVerb = (verb: string, detail: Detail): Reading =>
 export const namesServer = (verb: string) => verb.startsWith("unit.") && isKnown(verb);
 
 const GLYPH_TAB: Readonly<Partial<Record<Glyph, ServerTab>>> = {
+  console: "console",
   halt: "console",
   lost: "console",
   warn: "console",

@@ -82,7 +82,11 @@ export const NAMED = {
   "runtime.listUnitRuns": { "query.before": "cursor" },
   "builds.listBuilds": { "query.before": "cursor" },
   "operations.listOperations": { "query.scope": "filter", "query.before": "cursor" },
-  "history.listHistory": { "query.scope": "filter", "query.before": "cursor" },
+  "history.listHistory": {
+    "query.scope": "filter",
+    "query.person": "filter",
+    "query.before": "cursor",
+  },
   "alerts.listAlerts": { "query.scope": "filter", "query.before": "cursor" },
   "gateway.claimDomain": {
     "body.portId": DOMAIN,

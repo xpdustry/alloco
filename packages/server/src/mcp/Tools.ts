@@ -803,6 +803,7 @@ export const definitions = [
       ...PlaceParams,
       category: Schema.optionalKey(History.HistoryCategory),
       search: Schema.optionalKey(History.HistorySearch),
+      person: Schema.optionalKey(History.HistoryPerson),
       before: Schema.optionalKey(
         Ids.HistoryEntryId.annotate({
           description: "Pagination cursor from nextBefore (aud_...).",

@@ -497,7 +497,12 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
     it.effect(
       "names no account that left the node, nor a token it owned",
       withOperations(function* ({ send, cookie, admin, project, first, second, stuck }) {
-        yield* inviteBob(send, cookie, Access.projectScope(project.id), Access.OWNER_ROLE_ID);
+        const { person } = yield* inviteBob(
+          send,
+          cookie,
+          Access.projectScope(project.id),
+          Access.OWNER_ROLE_ID,
+        );
         const bob = yield* signIn(send, "bob");
         const token = yield* send
           .post("/v1/me/tokens", bob, {
@@ -541,6 +546,22 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         assert.strictEqual(byToken, 1);
         const byDecision = yield* matches("abandon");
         assert.strictEqual(byDecision, 2);
+        // One person's entries are their own and their tokens', whatever else narrows the page.
+        const did = (query: string) =>
+          send
+            .get(
+              `/v1/history?scope=${Access.projectScope(project.id)}&person=${person.id}${query}`,
+              cookie,
+            )
+            .pipe(bodyAs(History.HistoryPage));
+        const newest = yield* did("&search=abandon&limit=1");
+        const older = yield* did(`&search=abandon&limit=1&before=${newest.nextBefore}`);
+        assert.deepStrictEqual(
+          Arr.map([...newest.entries, ...older.entries], (entry) => entry.actor),
+          [`token:${token.token.id}`, `person:${person.id}`],
+        );
+        assert.isNull(older.nextBefore);
+        assert.isEmpty((yield* did("&category=commands")).entries);
         assert.sameDeepMembers(present, [
           [first.id, { name: "bob", ownerName: null }],
           [second.id, { name: "bob-bot", ownerName: "bob" }],
@@ -557,6 +578,8 @@ layer(TestStore.platform, { buildPerTest: true })("operation and history routes"
         const gone = yield* names;
         const byRemovedName = yield* matches("bob");
         assert.strictEqual(byRemovedName, 0);
+        // Their ID would otherwise still tell whose token it was.
+        assert.isEmpty((yield* did("")).entries);
         assert.sameDeepMembers(gone, [
           [first.id, null],
           [second.id, null],

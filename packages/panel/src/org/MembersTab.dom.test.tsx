@@ -233,10 +233,15 @@ describe("MembersTab", () => {
       return found;
     });
   };
+  // What an option says, without the face drawn beside a person's name.
+  const shownText = (option: HTMLElement) => {
+    const face = option.querySelector("[aria-hidden=true]")?.textContent ?? "";
+    return option.textContent?.slice(face.length);
+  };
   const choose = async (label: string, name: string) => {
     const choices = await choicesOf(label);
     // A keyboard's click, as a select takes one without the pointer going down on it first.
-    await act(async () => choices.find((each) => each.textContent === name)?.click());
+    await act(async () => choices.find((each) => shownText(each) === name)?.click());
   };
 
   it("says who already holds a role on the place, rather than asking for a refusal", async () => {

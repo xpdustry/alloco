@@ -188,8 +188,8 @@ test(
     const screens: ReadonlyArray<readonly [path: string, rows: ReadonlyArray<string | RegExp>]> = [
       [`${node.orgPath}/roles`, [/^Owner/u, /^Community moderator/u]],
       ["/node/roles", [/^Node Admin/u]],
-      [`${node.orgPath}/members`, [/^AD/u]],
-      [`${node.projectPath}/access`, [/^AD/u]],
+      [`${node.orgPath}/members`, [/^admin/u]],
+      [`${node.projectPath}/access`, [/^admin/u]],
       ["/node/people", ["Where admin was added"]],
     ];
     for (const [path, rows] of screens) {

@@ -110,7 +110,7 @@ export const sameRow = (a: EventRow, b: EventRow) =>
     a.actor === b.actor &&
     a.failure?.id === b.failure?.id);
 
-/** Repeated actions of one agent, newest first. */
+/** Repeated actions of one agent, or one person's stretch of console commands, newest first. */
 export interface Group {
   readonly kind: "group";
   readonly entries: readonly [EventRow, ...ReadonlyArray<EventRow>];
@@ -141,9 +141,17 @@ const groupPlural = (row: EventRow) => {
   return row.summary === undefined ? pluralOf(row.verb) : SUMMARY_PLURALS[row.summary];
 };
 
-/** Never a person's action, an operation (history does not know how it ended) or a failure. */
-const repeatable = (row: EventRow) =>
-  row.actor.startsWith("token:") && row.operationId === null && groupPlural(row) !== null;
+/**
+ * Never an operation (history does not know how it ended) or a failure, and of a person's actions
+ * only those the node already files by the stretch.
+ */
+const repeatable = (row: EventRow) => {
+  const plural = groupPlural(row);
+  if (plural === null || row.operationId !== null) return false;
+  return row.actor.startsWith("token:") || plural.stretch !== undefined;
+};
+
+const gapOf = (row: EventRow) => groupPlural(row)?.stretch?.gapMs ?? GAP_MS;
 
 const targetOf = (row: Entry) => row.unitId ?? row.projectId ?? row.organisationId ?? "node";
 
@@ -162,7 +170,7 @@ const sameness = (row: EventRow) => {
 const FOLD_MS = 660_000;
 
 /**
- * Collapse what an agent repeats: the same entry, each within five minutes of the one after it,
+ * Collapse what is repeated: the same entry, each within its verb's gap of the one after it,
  * and nothing else on that place in between. Other places may interleave; the group sits where
  * its newest entry would. `edge` is when the oldest entry loaded was filed, while the next page
  * may hold more: the oldest group then says "+" if that page could add to it.
@@ -196,7 +204,7 @@ export const collapse = (
     const action = sameness(row);
     const run = runs.get(action);
     const gap = run === undefined ? -1 : Date.parse(run.oldest.at) - Date.parse(row.at);
-    if (run !== undefined && last.get(target) === action && gap >= 0 && gap <= GAP_MS) {
+    if (run !== undefined && last.get(target) === action && gap >= 0 && gap <= gapOf(row)) {
       run.entries.push(row);
       run.oldest = row;
     } else {
@@ -211,7 +219,8 @@ export const collapse = (
     row?.verb === "unit.start" &&
     row.summary === undefined &&
     Date.parse(row.at) - Date.parse(edge) <= FOLD_MS;
-  const near = (run: Run, at: string) => Date.parse(run.oldest.at) - Date.parse(at) <= GAP_MS;
+  const near = (run: Run, at: string) =>
+    Date.parse(run.oldest.at) - Date.parse(at) <= gapOf(run.oldest);
   const continues = (run: Run) => {
     if (edge === null || runs.get(run.action) !== run) return false;
     if (last.get(run.target) === run.action) return near(run, edge);
@@ -232,6 +241,13 @@ export const collapse = (
     return { kind: "group", entries: item.entries, more: continues(item) };
   });
 };
+
+/** A short list's rows: a stretch of console commands is one, so it cannot push the rest out. */
+export const digest = (entries: ReadonlyArray<Entry>): ReadonlyArray<EventRow> =>
+  collapse(summarize(entries), null).flatMap((item) => {
+    if (!isGroup(item)) return [item];
+    return groupPlural(item.entries[0])?.stretch === undefined ? item.entries : [item.entries[0]];
+  });
 
 /** A group's sentence, with how many it holds: "Ran 14+ commands in". */
 export const groupReading = (group: Group): Reading => {

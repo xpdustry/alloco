@@ -91,7 +91,11 @@ export function AddMemberDialog({
               id={id}
               placeholder="Choose an account"
               value={personId}
-              options={active.map((each) => ({ value: each.id, label: each.username }))}
+              options={active.map((each) => ({
+                value: each.id,
+                label: each.username,
+                person: each.username,
+              }))}
               onValueChange={setPerson}
             />
           )}

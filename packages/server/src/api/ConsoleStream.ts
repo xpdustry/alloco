@@ -16,6 +16,7 @@ import type { Principal } from "#access/PrincipalLoader.ts";
 import { ConsoleBroker } from "#console/ConsoleBroker.ts";
 import { EventBus } from "#events/EventBus.ts";
 import * as Spans from "#fibers/Spans.ts";
+import { ConsoleSends } from "#lifecycle/ConsoleSends.ts";
 
 import * as ConsoleSession from "./ConsoleSession.ts";
 import { concealed, problems } from "./ProblemMap.ts";
@@ -38,6 +39,7 @@ export const layer = HttpRouter.use(
     const authorizer = yield* Authorizer;
     const broker = yield* ConsoleBroker;
     const bus = yield* EventBus;
+    const sends = yield* ConsoleSends;
 
     const stand = (principal: Principal, unit: Ids.UnitId) =>
       Effect.map(
@@ -48,17 +50,16 @@ export const layer = HttpRouter.use(
     /** `console.send` is weighed as each command is sent, against the rights held then. */
     const sending = (principal: Principal, unit: Ids.UnitId) =>
       Effect.map(
-        authorizer.watch(principal, (viewer) =>
+        authorizer.watch(principal, (viewer, prove) =>
           Effect.andThen(
             viewer.require("console.read", { unit }),
-            Effect.map(
-              viewer.decide({ action: "console.write", targets: { unit } }),
-              ({ status }) => status === "allow" && viewer.viewing === null,
-            ),
+            prove("console.write", { unit }),
           ),
         ),
         ({ expiresAt, value }): ConsoleSession.Sending => ({
-          write: value,
+          file: Option.getOrNull(
+            Option.map(value, (proof) => (line: string) => sends.file(proof, line)),
+          ),
           expiresAt,
         }),
       );

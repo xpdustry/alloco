@@ -16,6 +16,7 @@ import type { Option, Options } from "../ui/options.ts";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Feed, type UnitNames } from "./Feed.tsx";
+import { useActivityPeople } from "./people.ts";
 import { collapse, summarize } from "./timeline.ts";
 
 type ExtraLabel = "Runs" | "Operations";
@@ -70,21 +71,26 @@ interface Filters {
   readonly project: string;
   readonly server: string;
   readonly category: string;
+  readonly person: string;
   readonly group: boolean;
 }
-const initial: Filters = { project: "", server: "", category: "", group: true };
+const initial: Filters = { project: "", server: "", category: "", person: "", group: true };
+
+type People = ReturnType<typeof useActivityPeople>;
 
 function Selectors({
   scope,
   units,
   projects,
+  people,
   filters,
   onChange,
 }: HistoryProps & {
+  readonly people: People;
   readonly filters: Filters;
   readonly onChange: (filters: Filters) => void;
 }) {
-  const { project, server, category } = filters;
+  const { project, server, category, person } = filters;
   return (
     <>
       {projects === undefined ? null : (
@@ -127,6 +133,16 @@ function Selectors({
         value={category}
         onValueChange={(value) => onChange({ ...filters, category: value })}
       />
+      {people === undefined ? null : (
+        <Select
+          aria-label="Person"
+          className="touch-target"
+          options={[{ value: "", label: "Everyone" }, ...people]}
+          value={person}
+          placeholder="Unknown person"
+          onValueChange={(value) => onChange({ ...filters, person: value })}
+        />
+      )}
     </>
   );
 }
@@ -151,11 +167,13 @@ function Events({
 }) {
   const target = targetOf(scope, filters);
   const category = HistoryVerbs.categories.find((value) => value === filters.category);
-  const filtered = target !== scope || category !== undefined || search !== "";
+  const { person } = filters;
+  const filtered = target !== scope || category !== undefined || person !== "" || search !== "";
   const history = useInfiniteQuery(
     historyQuery(target, {
       ...(category === undefined ? {} : { category }),
       ...(search === "" ? {} : { search }),
+      ...(person === "" ? {} : { person }),
     }),
   );
   return (
@@ -244,6 +262,7 @@ function FilterButton({
 
 function ActivityToolbar({
   source,
+  people,
   filters,
   setFilters,
   search,
@@ -251,6 +270,7 @@ function ActivityToolbar({
   onExtra,
 }: {
   readonly source: HistoryProps;
+  readonly people: People;
   readonly filters: Filters;
   readonly setFilters: (next: Filters) => void;
   readonly search: ReturnType<typeof useActivitySearch>;
@@ -258,10 +278,14 @@ function ActivityToolbar({
   readonly onExtra: () => void;
 }) {
   const [open, setOpen] = useState(false);
-  const { extra, scope } = source;
-  const count = [filters.project, filters.server, filters.category, !filters.group].filter(
-    Boolean,
-  ).length;
+  const { extra } = source;
+  const count = [
+    filters.project,
+    filters.server,
+    filters.category,
+    filters.person,
+    !filters.group,
+  ].filter(Boolean).length;
   return (
     <Disclosure.Root
       open={open}
@@ -279,29 +303,25 @@ function ActivityToolbar({
               value={search.input}
               onChange={search.changeSearch}
             />
-            {scope === "node" ? (
-              <div className="w-30 @sm:w-40">
-                <Selectors {...source} filters={filters} onChange={setFilters} />
-              </div>
-            ) : (
-              <FilterButton count={count} extra={extra?.label} />
-            )}
+            <FilterButton count={count} extra={extra?.label} />
           </>
         )}
         {extra === undefined ? null : (
           <ExtraButton label={extra.label} active={showExtra} onClick={onExtra} />
         )}
       </div>
-      {scope === "node" || showExtra ? null : (
+      {showExtra ? null : (
         <Disclosure.Panel>
-          <div className="flex flex-col gap-2 pt-2 @2xl:flex-row @2xl:items-center @2xl:gap-4">
+          <div className="flex flex-col gap-2 pt-2 @4xl:flex-row @4xl:items-center @4xl:gap-4">
             <div
               className={cn(
-                "grid min-w-0 grid-cols-1 gap-2 @sm:auto-cols-fr @sm:grid-flow-col @sm:grid-cols-none @2xl:flex-1",
-                source.here !== undefined && "@2xl:max-w-52",
+                "grid min-w-0 grid-cols-2 gap-2 *:only:col-span-2 @2xl:auto-cols-fr @2xl:grid-flow-col @2xl:grid-cols-none @2xl:*:only:col-span-1 @4xl:flex-1",
+                // A server or the node has no places to pick among: two selects at most.
+                (source.here !== undefined || source.scope === "node") &&
+                  (people === undefined ? "@4xl:max-w-52" : "@4xl:max-w-104"),
               )}
             >
-              <Selectors {...source} filters={filters} onChange={setFilters} />
+              <Selectors {...source} people={people} filters={filters} onChange={setFilters} />
             </div>
             <div className="flex min-h-8 items-center justify-between gap-2">
               <Checkbox
@@ -368,7 +388,10 @@ function ExtraButton({
 function Activity(props: HistoryProps) {
   const { extra } = props;
   const [showExtra, setShowExtra] = useState(false);
-  const [filters, setFilters] = useState(initial);
+  const [chosen, setFilters] = useState(initial);
+  const people = useActivityPeople(props.scope);
+  // A right lost meanwhile takes the select away, so its choice must not go on narrowing the feed.
+  const filters = people === undefined ? { ...chosen, person: "" } : chosen;
   const query = useActivitySearch();
   const clear = () => {
     setFilters(initial);
@@ -378,6 +401,7 @@ function Activity(props: HistoryProps) {
     <section data-slot="group" aria-label="Activity" className="flex min-w-0 flex-col gap-3">
       <ActivityToolbar
         source={props}
+        people={people}
         filters={filters}
         setFilters={setFilters}
         search={query}

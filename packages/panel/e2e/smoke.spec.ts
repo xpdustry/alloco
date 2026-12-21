@@ -595,6 +595,26 @@ test("sends console commands, finds live output, and visits a saved run without 
   await expect(saved).toBeHidden();
 });
 
+test("shows who used a console, and narrows Activity to one person @mobile", async ({
+  page,
+  node,
+}) => {
+  await node.call("POST", `/v1/units/${node.paper}/console/commands`, { command: "list" });
+  await page.goto(`${node.paperPath}/history`);
+  const sent = page.getByRole("link", { name: "Sent console commands", exact: true }).first();
+  await expect(sent).toBeVisible();
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  const person = page.getByRole("combobox", { name: "Person", exact: true });
+  await person.click();
+  const narrowed = page.waitForRequest(/\/v1\/history\?.*person=per_/u);
+  await page.getByRole("option", { name: ADMIN.username, exact: true }).click();
+  await narrowed;
+  await expect(page.getByRole("button", { name: "Filters (1)" })).toBeVisible();
+  await expect(sent).toBeVisible();
+  await sent.click();
+  await expect(page).toHaveURL(/\/console$/u);
+});
+
 const searchSheet = async (page: Page) => {
   const sheet = page.getByRole("dialog", { name: "Search" });
   await expect(sheet).toHaveAttribute("data-slot", "sheet-content");

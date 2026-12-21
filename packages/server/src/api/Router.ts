@@ -3,6 +3,7 @@ import { FindMyWay } from "effect/http";
 import { HttpApiBuilder, HttpApiMiddleware } from "effect/http-api";
 import * as Layer from "effect/Layer";
 
+import * as ConsoleSends from "#lifecycle/ConsoleSends.ts";
 import * as RunHistory from "#lifecycle/RunHistory.ts";
 import * as UnitExec from "#lifecycle/UnitExec.ts";
 import * as AlertQueries from "#ops/AlertQueries.ts";
@@ -75,6 +76,7 @@ export const layer = (options: Security.Options, panel?: PanelAssets.Options) =>
       AlertQueries.layer,
       RunHistory.layer,
       UnitExec.layer,
+      ConsoleSends.layer,
       BudgetUsage.layer,
     ]),
     Layer.provide([Authentication.layer, Undeclared.layer]),

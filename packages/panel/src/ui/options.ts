@@ -4,6 +4,8 @@ export interface Option {
   readonly value: string;
   readonly label: string;
   readonly icon?: LucideIcon;
+  /** The name of the person the option stands for, shown with their face. */
+  readonly person?: string;
   readonly disabled?: boolean | undefined;
 }
 
