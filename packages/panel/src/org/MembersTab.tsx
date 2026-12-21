@@ -5,7 +5,7 @@ import { orgQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { membershipsQuery } from "../api/orgAdmin.ts";
 import { navigate, paths } from "../navigation/router.ts";
-import { GatedButton } from "../ui/GatedButton.tsx";
+import { AddButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { AddMemberButton, AddMemberDialog } from "./AddMember.tsx";
 import { InviteDialog, InvitesCard, useOrgInviteGate } from "./Invites.tsx";
@@ -21,11 +21,15 @@ function MembersActions({
   const invite = useOrgInviteGate(org);
   return (
     <>
-      <AddMemberButton scope={`org:${org}`} onClick={() => onOpen("add")} />
-      <GatedButton gate={invite} variant="default" onClick={() => onOpen("invite")}>
-        <Icon name="plus" />
+      <AddMemberButton
+        scope={`org:${org}`}
+        main={invite.state === "denied"}
+        onClick={() => onOpen("add")}
+      />
+      <AddButton gate={invite} variant="default" onClick={() => onOpen("invite")}>
+        <Icon name="link" className="@max-md/group:hidden" />
         Invite
-      </GatedButton>
+      </AddButton>
     </>
   );
 }

@@ -34,6 +34,8 @@ function probeTargets({ within }: { readonly within?: string | undefined }): Tou
     if (el.matches(":disabled, [aria-disabled=true]")) return null;
     // WCAG 2.5.8's equivalent exception: another control on the page that meets the size does the same.
     if (el.closest("[data-touch-exempt]")) return null;
+    // A permission nobody can change here: the keyboard reads along it, a finger has nothing to press.
+    if (el.matches("[data-still]")) return null;
     const style = getComputedStyle(el);
     // A control inside a sentence is WCAG's inline exception: its size is the text's.
     if (style.pointerEvents === "none" || style.display === "inline") return null;

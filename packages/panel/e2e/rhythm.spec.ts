@@ -5,7 +5,7 @@
 import { expect, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
-import { patchJson, type WorkerNode } from "./harness.ts";
+import { patchJson, type WorkerNode, withToken } from "./harness.ts";
 import { headOf, probeRhythm } from "./rhythm.ts";
 import { test, waitUntilSettled } from "./visualHelpers.ts";
 
@@ -33,7 +33,7 @@ const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>
     "/recipes",
   ],
   "a project": (node) =>
-    under(node.projectPath, ["builds", "volumes", "variables", "network", "new"]),
+    under(node.projectPath, ["builds", "volumes", "variables", "network", "access", "new"]),
   "a server": (node) =>
     under(node.paperPath, [
       "console",
@@ -43,12 +43,15 @@ const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>
       "variables",
       "volumes",
       "settings",
+      "access",
     ]),
   "an organisation's settings": (node) =>
-    ["settings", "budget", "integrations", "shared"].map((tab) => `${node.orgPath}/${tab}`),
+    ["settings", "members", "roles", "budget", "integrations", "shared"].map(
+      (tab) => `${node.orgPath}/${tab}`,
+    ),
   "the node's settings and your own": () => [
     "/settings",
-    ...under("/node", ["system", "logs", "history"]),
+    ...under("/node", ["people", "roles", "system", "logs", "history"]),
     "/account",
   ],
 };
@@ -116,6 +119,51 @@ test(
     await page.locator("main li button[aria-expanded=false]").first().click();
     await waitUntilSettled(page);
     await measure("operations");
+  },
+);
+
+test(
+  "keeps one rhythm on roles and people once they are open, and on an approval",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    // Six screens at four widths: more than a busy machine measures in the usual time.
+    test.slow();
+    await patchJson<{ roles: Array<Schemas["Role"]> }>(page, "**/v1/orgs/*/roles", ({ roles }) => {
+      const [first] = roles;
+      if (first === undefined) throw new Error("no role to repeat");
+      const name = "Community moderator for the survival and testing servers";
+      roles.push({ ...first, id: "rol_01m83gn9e8ef7bz15dxksj99sv", name, builtIn: false });
+    });
+    const { width = 0, height = 0 } = page.viewportSize() ?? {};
+    const widths = width < 768 ? [430, 390, 360, 320] : [1920, 1440, 1024, 800];
+    const measure = async (what: string) => {
+      for (const each of widths) {
+        await page.setViewportSize({ width: each, height });
+        await waitUntilSettled(page);
+        expect.soft(await page.evaluate(probeRhythm), `${what} at ${each}px`).toEqual([]);
+      }
+    };
+    const screens: ReadonlyArray<readonly [path: string, rows: ReadonlyArray<string | RegExp>]> = [
+      [`${node.orgPath}/roles`, [/^Owner/u, /^Community moderator/u]],
+      ["/node/roles", [/^Node Admin/u]],
+      [`${node.orgPath}/members`, [/^AD/u]],
+      [`${node.projectPath}/access`, [/^AD/u]],
+      ["/node/people", ["Where admin was added"]],
+    ];
+    for (const [path, rows] of screens) {
+      await page.goto(path);
+      for (const name of rows) {
+        const row = page.getByRole("main").getByRole("button", { name, expanded: false }).first();
+        await row.click();
+      }
+      await expect(page.getByRole("main").getByRole("tree").first()).toBeVisible();
+      await measure(`${path}, open`);
+    }
+    await withToken(node, async (path) => {
+      await page.goto(`${path}?add=console.exec:${node.map}&reason=Deploys+need+a+shell`);
+      await expect(page.getByRole("button", { name: /^Add \d/u })).toBeEnabled();
+      await measure("an approval");
+    });
   },
 );
 
@@ -200,6 +248,8 @@ const FILTERED: Readonly<Record<string, (node: WorkerNode) => string>> = {
   "Search volumes": (node) => `${node.projectPath}/volumes`,
   "Search recipes": () => "/recipes",
   "Filter by name, role or status": () => "/node/people",
+  "Find a role or permission": (node) => `${node.orgPath}/roles`,
+  "Find a person or role": (node) => `${node.orgPath}/members`,
 };
 
 for (const [search, pathOf] of Object.entries(FILTERED)) {
@@ -256,5 +306,44 @@ test(
     // The first step's curve leaves the line from on top of it: drawn otherwise, it looks thicker.
     const curve = await step.evaluate(drawn, "::before");
     expect(await page.locator("main [data-rail]:visible").first().evaluate(drawn)).toEqual(curve);
+  },
+);
+
+/** Each page that is one list, with the request its rows wait for. */
+const LISTS: Readonly<
+  Record<string, readonly [path: (node: WorkerNode) => string, request: string]>
+> = {
+  Members: [(node) => `${node.orgPath}/members`, "**/v1/memberships?*"],
+  Roles: [(node) => `${node.orgPath}/roles`, "**/v1/orgs/*/roles"],
+  "Node people": [() => "/node/people", "**/v1/people"],
+  "Node roles": [() => "/node/roles", "**/v1/node/roles"],
+};
+
+test(
+  "keeps the head of a list in place while it loads",
+  { tag: "@mobile" },
+  async ({ page, node }) => {
+    for (const [name, [pathOf, request]] of Object.entries(LISTS)) {
+      let answer = () => {};
+      const held = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      await page.route(request, async (route) => {
+        await held;
+        await route.continue();
+      });
+      await page.goto(pathOf(node));
+      const toolbar = page.getByRole("main").locator('[data-slot="group-toolbar"]').first();
+      const count = page
+        .getByRole("main")
+        .getByRole("status")
+        .filter({ hasText: /people|person|roles/u });
+      await expect(toolbar).toBeVisible();
+      await expect(count).toHaveCount(0);
+      const before = await toolbar.boundingBox();
+      answer();
+      await expect(count).toHaveText(/^\d+ (?:people|person|roles)$/u);
+      expect.soft(await toolbar.boundingBox(), name).toEqual(before);
+    }
   },
 );

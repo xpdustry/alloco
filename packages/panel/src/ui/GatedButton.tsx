@@ -38,3 +38,16 @@ export function GatedButton({
     </Tooltip>
   );
 }
+
+/**
+ * What adds to a list or invites to it, above the list: whoever may not do it does not see it. While
+ * that is being checked, or could not be, it is a `GatedButton`.
+ */
+export function AddButton({
+  gate,
+  ...props
+}: ComponentProps<typeof GatedButton> & {
+  readonly gate: ComponentProps<typeof GatedButton>["gate"] & { readonly state: string };
+}) {
+  return gate.state === "denied" ? null : <GatedButton gate={gate} {...props} />;
+}

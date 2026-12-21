@@ -11,6 +11,9 @@ export const holdTop = (dialog: HTMLElement | null) => {
   let height = 0;
   let margin = 0;
   let loading = true;
+  let from = 0;
+  let rise: Animation | undefined;
+  const risen = () => ({ marginTop: [`${from}px`, `${margin}px`] });
   const place = (smooth: boolean) => {
     const now = dialog.offsetHeight;
     const held = loading ? 0 : margin + (now - height) / 2;
@@ -22,10 +25,11 @@ export const holdTop = (dialog: HTMLElement | null) => {
     dialog.style.marginTop = `${margin}px`;
     const still = globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (smooth && held - margin > LEAP_PX && !still) {
-      dialog.animate(
-        { marginTop: [`${held}px`, `${margin}px`] },
-        { duration: 300, easing: "ease" },
-      );
+      from = held;
+      rise = dialog.animate(risen(), { duration: 300, easing: "ease" });
+    } else if (rise?.effect instanceof KeyframeEffect && rise.playState !== "finished") {
+      // The fold is still growing: end where it leaves the dialog, not where it was on the way.
+      rise.effect.setKeyframes(risen());
     }
   };
   const observer = new ResizeObserver(() => place(true));

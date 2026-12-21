@@ -1,6 +1,5 @@
 import { MissingRights } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
 import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
@@ -33,17 +32,17 @@ import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } fro
 import { useFolds } from "../org/useFolds.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import type { Shown } from "../ui/count.ts";
-import { ListCount } from "../ui/Count.tsx";
-import { SortedTable, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
+import { countOf } from "../ui/count.ts";
+import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { DialogCancel } from "../ui/DialogCancel.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { Frozen } from "../ui/FormSurface.tsx";
-import { Group } from "../ui/Group.tsx";
+import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -365,14 +364,17 @@ function PersonLabel({
   readonly me: string | undefined;
 }) {
   return (
-    <span className="flex min-w-0 items-center gap-3 @xs:@max-sm:gap-1.5">
+    <span className="flex min-w-0 items-start gap-3 @xs:@max-sm:gap-1.5">
       <Avatar size="sm">
         <AvatarFallback className="text-2xs">
           {person.username.slice(0, 2).toUpperCase()}
         </AvatarFallback>
       </Avatar>
-      <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>
-      {person.id === me ? <Badge tone="outline">You</Badge> : null}
+      {/* The badge drops under a name it has no room beside, before the name breaks. */}
+      <span className="flex min-h-6 min-w-0 flex-wrap items-center gap-x-3 gap-y-1 @xs:@max-sm:gap-x-1.5">
+        <span className="min-w-0 font-medium wrap-anywhere">{person.username}</span>
+        {person.id === me ? <Badge tone="outline">You</Badge> : null}
+      </span>
     </span>
   );
 }
@@ -399,7 +401,7 @@ function NodeRole({
   if (!role) return <span>Custom role</span>;
   return (
     <Popover>
-      <PopoverTrigger className="touch-target inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted">
+      <PopoverTrigger className="touch-target relative z-2 inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted">
         <RoleIcon id={grant.roleId} className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 wrap-anywhere">
           <span className="sr-only">View </span>
@@ -558,7 +560,6 @@ function WhereAdded({ person, me }: { readonly person: string; readonly me: stri
             names={namesOf(list)}
             named={list.roles}
             me={me}
-            className="m-0"
           />
         );
       }}
@@ -566,7 +567,36 @@ function WhereAdded({ person, me }: { readonly person: string; readonly me: stri
   );
 }
 
-/** A person's name, opening onto where they were added. */
+const whereId = (person: string) => `where-${person}`;
+
+/** The row under a person's: nothing until it is open, then it unfolds as any other. */
+function WhereRow({
+  person,
+  me,
+  open,
+}: {
+  readonly person: string;
+  readonly me: string;
+  readonly open: boolean;
+}) {
+  return (
+    <tr>
+      <td colSpan={6} className="p-0">
+        {/* Its words never size the columns: opening it leaves the rows above in place. */}
+        <Disclosure.Root open={open} className="contain-inline-size">
+          <Disclosure.Panel
+            id={whereId(person)}
+            className="border-t border-border/60 bg-background/40 px-4 py-4 whitespace-normal desk:pl-13"
+          >
+            <WhereAdded person={person} me={me} />
+          </Disclosure.Panel>
+        </Disclosure.Root>
+      </td>
+    </tr>
+  );
+}
+
+/** A person's name: pressed there or anywhere on the row, it opens onto where they were added. */
 function WhereToggle({
   person,
   me,
@@ -583,18 +613,12 @@ function WhereToggle({
     <button
       type="button"
       aria-expanded={open}
+      aria-controls={open ? whereId(person.id) : undefined}
       aria-label={`Where ${person.username} was added`}
-      className="touch-target -mx-1 flex max-w-full items-center gap-1 rounded-md px-1 text-left focus-ring hover:bg-muted/60 pointer-coarse:min-h-11"
+      className="flex w-full items-center text-left outline-none after:absolute after:inset-0 after:z-1 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset pointer-coarse:min-h-11 pointer-coarse:py-1.5"
       onClick={onToggle}
     >
       <PersonName person={person} me={me} />
-      <ChevronRight
-        aria-hidden
-        className={cn(
-          "size-4 shrink-0 text-muted-foreground motion-safe:transition-transform",
-          open && "rotate-90",
-        )}
-      />
     </button>
   );
 }
@@ -632,6 +656,9 @@ const SECTIONS = [
   },
 ] as const;
 
+/** Whether the viewer may do anything to anyone here: without it, no row has a menu. */
+const actsOn = (powers: Powers) => powers.manage || powers.impersonate || powers.entrust;
+
 /**
  * The people of the node in two sections, those with a role on it first. At rest only the first
  * with anyone in it is open; a filter searches both, opens all it finds, and leaves out the rest.
@@ -659,26 +686,23 @@ function PeopleSections({
   return (
     <>
       {shown.map(({ id, label, total, kept }) => (
-        <div key={id} className="border-b last:border-b-0">
-          <FoldSection
-            id={`section:${id}`}
-            label={label}
-            kept={kept.length}
-            total={total}
-            filtering={filtering}
-            open={folds.isOpen(id, id === first)}
-            onFold={() => folds.fold(id)}
-            className="px-1.5 py-1"
-          >
-            <PeopleTable
-              people={kept}
-              roles={roles}
-              opened={opened}
-              onOpen={(person) => setOpened(flipIn(opened, person))}
-              {...props}
-            />
-          </FoldSection>
-        </div>
+        <FoldSection
+          key={id}
+          id={`section:${id}`}
+          label={label}
+          kept={kept.length}
+          total={total}
+          open={folds.isOpen(id, id === first)}
+          onFold={() => folds.fold(id)}
+        >
+          <PeopleTable
+            people={kept}
+            roles={roles}
+            opened={opened}
+            onOpen={(person) => setOpened(flipIn(opened, person))}
+            {...props}
+          />
+        </FoldSection>
       ))}
       {shown.length === 0 ? (
         <p className="p-4 text-sm text-muted-foreground">No matching people.</p>
@@ -705,6 +729,7 @@ function PeopleTable({
   readonly onOpen: (person: string) => void;
 }) {
   const mobile = useShell() === "phone";
+  const acts = actsOn(powers);
   return (
     <SortedTable
       // Widths of their own, so the columns of both sections line up.
@@ -712,18 +737,23 @@ function PeopleTable({
         "Person",
         { label: "Node role", className: "w-1/4 phone:hidden" },
         { label: "Added", className: "w-1/6 max-lg:hidden" },
-        { label: "Sessions", end: true, className: "w-28" },
-        { label: "Actions", hidden: true, className: "w-16" },
+        { label: "Sessions", end: true, className: "w-28 phone:w-20" },
+        // The arrow stands just before the menu a row ends in, or ends the row where there is none.
+        { label: "Details", hidden: true, className: "w-8" },
+        ...(acts ? [{ label: "Actions", hidden: true, className: "w-12" }] : []),
       ]}
       rows={people}
-      // The fold clips its rows, so a heading sticks to the fold and not under the screen's header.
-      className="phone:[&_td]:pl-2 phone:[&_td:first-child]:pl-4 phone:[&_td:not(:last-child)]:pr-2 [&_th]:top-0 phone:[&_th]:pl-2 phone:[&_th:first-child]:pl-4 phone:[&_th:not(:last-child)]:pr-2"
+      // Two sections, two heads: under the section that sticks, they stay with their rows.
+      className="phone:[&_td:first-child:not([colspan])]:pl-4 phone:[&_td:not(:last-child)]:pr-2 phone:[&_td:not([colspan])]:pl-2 [&_td:nth-child(5):not(:last-child)]:pr-2 [&_td:nth-child(n+5)]:pl-2 [&_th]:relative [&_th]:top-auto [&_th]:z-0 phone:[&_th]:pl-2 phone:[&_th:first-child]:pl-4 phone:[&_th:not(:last-child)]:pr-2 [&_th:nth-child(5):not(:last-child)]:pr-2 [&_th:nth-child(n+5)]:pl-2"
       sortBy={PEOPLE_SORTS}
     >
       {(person) => (
         <Fragment key={person.id}>
-          <Tr>
-            <Td className="py-2">
+          <Tr
+            data-panel-open={opened.has(person.id) ? "" : undefined}
+            className="group relative border-t border-b-0 first:border-t-0"
+          >
+            <Td className="py-2 pointer-coarse:py-0">
               <WhereToggle
                 person={person}
                 me={me}
@@ -731,7 +761,7 @@ function PeopleTable({
                 onToggle={() => onOpen(person.id)}
               />
               {mobile && (
-                <div className="mt-2 pl-7.5 text-xs">
+                <div className="mt-1 pl-7.5 text-xs pointer-coarse:my-2">
                   <NodeRole person={person} roles={roles} />
                 </div>
               )}
@@ -740,51 +770,64 @@ function PeopleTable({
               {!mobile && <NodeRole person={person} roles={roles} />}
             </Td>
             <Td className="text-xs whitespace-nowrap text-muted-foreground max-lg:hidden">
-              <Time at={person.createdAt} />
+              <span className="relative z-2">
+                <Time at={person.createdAt} />
+              </span>
             </Td>
             <Td className="text-right text-xs text-muted-foreground tabular-nums">
               {person.activeSessionCount}
             </Td>
-            <Td className="text-right">
-              <RowActions
-                person={person}
-                busy={saving === person.id}
-                entries={entriesOf(person, me, powers, {
-                  update: (change) => onUpdate(person, change),
-                  ask: (asking) => onAsk(person, asking),
-                  view: () => onView(person),
-                })}
-              />
+            <Td>
+              <FoldGlyph className="block" />
             </Td>
+            {acts ? (
+              <Td className="text-right">
+                <span className="relative z-2 inline-flex">
+                  <RowActions
+                    person={person}
+                    busy={saving === person.id}
+                    entries={entriesOf(person, me, powers, {
+                      update: (change) => onUpdate(person, change),
+                      ask: (asking) => onAsk(person, asking),
+                      view: () => onView(person),
+                    })}
+                  />
+                </span>
+              </Td>
+            ) : null}
           </Tr>
-          {opened.has(person.id) ? (
-            <TableDetail columns={5} className="pt-0 pb-3">
-              <WhereAdded person={person.id} me={me} />
-            </TableDetail>
-          ) : null}
+          <WhereRow person={person.id} me={me} open={opened.has(person.id)} />
         </Fragment>
       )}
     </SortedTable>
   );
 }
 
-/** Who the list shows: a filter once it is long enough to need one, and how many. */
-function PeopleTools({
-  query,
-  onQuery,
-  ...count
-}: Shown & { readonly query: string; readonly onQuery: (query: string) => void }) {
-  const words = { one: "person", many: "people" };
-  if (Number(count.total) <= 5 && query === "") return <ListCount {...count} {...words} />;
+/** Adds an account, or invites someone onto the node: each for whoever may, the last one filled. */
+function PeopleActions({
+  powers,
+  onAdd,
+  onInvite,
+}: {
+  readonly powers: Powers;
+  readonly onAdd: () => void;
+  readonly onInvite: () => void;
+}) {
   return (
     <>
-      <QuickFilter
-        label="Filter by name, role or status"
-        placeholder="Name, role or status"
-        value={query}
-        onChange={onQuery}
-      />
-      <ListCount {...count} {...words} className="ml-1 @max-md/group:sr-only" />
+      {powers.manage ? (
+        <Button variant={powers.entrust ? "outline" : "default"} onClick={onAdd}>
+          <Icon name="plus" className="@max-md/group:hidden" />
+          <Words rest="person">Add</Words>
+        </Button>
+      ) : null}
+      {/* Inviting on the node hands out a node role: it takes giving access to the node. */}
+      {powers.entrust ? (
+        <Button variant="default" onClick={onInvite}>
+          <Icon name="link" className="@max-md/group:hidden" />
+          Invite
+        </Button>
+      ) : null}
     </>
   );
 }
@@ -815,38 +858,28 @@ function PeopleCard({ me }: { readonly me: string }) {
   return (
     <Group
       label="People"
-      toolbar={
-        people.data === undefined ? undefined : (
-          <PeopleTools
-            shown={people.data.people.filter((each) => matchesPerson(each, roles, needle)).length}
-            total={people.data.people.length}
-            query={query}
-            onQuery={setQuery}
-          />
+      counts={{ one: "person", many: "people" }}
+      count={
+        people.data &&
+        countOf(
+          people.data.people.filter((each) => matchesPerson(each, roles, needle)).length,
+          people.data.people.length,
         )
       }
+      toolbar={
+        <QuickFilter
+          label="Filter by name, role or status"
+          placeholder="Name, role or status"
+          value={query}
+          onChange={setQuery}
+        />
+      }
       actions={
-        powers.manage || powers.entrust ? (
-          <>
-            {/* Inviting on the node hands out a node role: it takes giving access to the node. */}
-            {powers.entrust ? (
-              <Button onClick={() => open(() => setInviting(true))}>
-                <Icon name="link" />
-                <span>
-                  Invite<span className="max-sm:sr-only"> person</span>
-                </span>
-              </Button>
-            ) : null}
-            {powers.manage ? (
-              <Button variant="default" onClick={() => open(() => setAdding(true))}>
-                <Icon name="plus" />
-                <span>
-                  Add<span className="max-sm:sr-only"> person</span>
-                </span>
-              </Button>
-            ) : null}
-          </>
-        ) : undefined
+        <PeopleActions
+          powers={powers}
+          onAdd={() => open(() => setAdding(true))}
+          onInvite={() => open(() => setInviting(true))}
+        />
       }
     >
       <ProblemBanner error={update.error ?? view.error} className="m-4" />

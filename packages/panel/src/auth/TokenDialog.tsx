@@ -7,6 +7,7 @@ import type { Schemas } from "../api/client.ts";
 import { useMe } from "../navigation/me.ts";
 import { LockedBecause, refusedIn, rowReason } from "../org/LockedBecause.tsx";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
+import { REMOVE_MARK, useRowFocus } from "../projects/rowFocus.ts";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
@@ -229,8 +230,10 @@ function ScopeRow({
         </button>
       </Tooltip>
       <RemoveButton
+        {...REMOVE_MARK}
         size="icon-xs"
-        className="absolute top-1.5 right-1.5"
+        inset
+        className="absolute top-1/2 right-1.5 -translate-y-1/2"
         label={`Remove ${label}`}
         disabled={pending}
         onClick={onRemove}
@@ -259,16 +262,18 @@ function ScopeList({
 }) {
   const taken = new Set(drafts.map((draft) => draft.scope));
   const free = directory.places.some((place) => !taken.has(place.scope));
+  const focus = useRowFocus<HTMLDivElement>();
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <span className="text-xs text-muted-foreground">Scopes</span>
       {drafts.length === 0 ? null : (
         <div
+          ref={focus.list}
           role="group"
           aria-label="Scopes on this token"
           className="flex flex-col gap-1 md:max-h-72 md:overflow-y-auto"
         >
-          {drafts.map((draft) => (
+          {drafts.map((draft, index) => (
             <ScopeRow
               key={draft.scope}
               label={placeLabel(directory.places, draft.scope)}
@@ -277,7 +282,10 @@ function ScopeList({
               selected={draft.scope === current}
               pending={pending}
               onPick={() => onPick(draft.scope)}
-              onRemove={() => onRemove(draft.scope)}
+              onRemove={() => {
+                onRemove(draft.scope);
+                focus.removed(index);
+              }}
             />
           ))}
         </div>

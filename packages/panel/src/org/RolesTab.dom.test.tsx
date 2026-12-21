@@ -219,14 +219,13 @@ const membership = (person: string, role: string, scope: string): Schemas["Membe
 });
 
 /** The sheet's own count of what it gives, as its outline's footer says it. */
-const tally = () =>
-  [...(sheet()?.querySelectorAll("p") ?? [])].find((each) =>
-    / of \d+ permissions$/u.test(each.textContent ?? ""),
-  )?.textContent;
+const tally = () => sheet()?.querySelector('[data-slot="tally"]')?.textContent;
 
-/** The headings the list puts its roles under, with what each says. */
+/** The headings the list puts its roles under, without their counts. */
 const headings = () =>
-  [...document.body.querySelectorAll<HTMLElement>("section > h3")].map((each) => each.textContent);
+  [...document.body.querySelectorAll<HTMLElement>("section > h3")].map((each) =>
+    each.textContent?.replace(/\d.*$/u, ""),
+  );
 
 /** The name field of the new-role sheet. */
 const nameField = () => {
@@ -335,10 +334,10 @@ describe("RolesTab", () => {
         each.getAttribute("aria-expanded"),
       ),
     ).toEqual(["false", "false", "false", "false", "false"]);
-    // Viewing console and files: what any access brings is said once, under the list, not counted.
+    // Viewing console and files: what any access brings is the page's to say, and not counted.
     await until(() => expect(disclosure("Deployer")?.textContent).toContain("No members"));
     expect(disclosure("Deployer")?.textContent).toContain(`2 of ${TOTAL} permissions`);
-    expect(document.body.textContent?.split(FLOOR_NOTE)).toHaveLength(2);
+    expect(document.body.textContent).not.toContain(FLOOR_NOTE);
   });
 
   it("unfolds a role onto what it holds and nothing else, and folds it back", async () => {

@@ -1,3 +1,4 @@
+import { BuiltInRoles } from "@alloco/contract/pure";
 /**
  * Shared Playwright test fixture and helpers against the worker's fake node.
  * Signs in and resolves seeded resources once per worker; fails any flow on unexpected console,
@@ -290,6 +291,24 @@ export const patchJson = <T>(
     },
     options,
   );
+
+/** Runs `run` with the page of a token that may only view one organisation, then revokes it. */
+export const withToken = async (node: WorkerNode, run: (path: string) => Promise<void>) => {
+  const { token } = await node.call<{ readonly token: { readonly id: string } }>(
+    "POST",
+    "/v1/me/tokens",
+    {
+      name: "e2e-approval",
+      grants: [{ scope: `org:${node.org}`, roleId: BuiltInRoles.VIEWER_ROLE_ID }],
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+    },
+  );
+  try {
+    await run(`/account/tokens/${token.id}`);
+  } finally {
+    await node.call("DELETE", `/v1/me/tokens/${token.id}`);
+  }
+};
 
 /** Holds matching requests until the returned release callback is invoked. */
 export const holdRoute = async (

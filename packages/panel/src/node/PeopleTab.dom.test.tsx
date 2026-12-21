@@ -171,7 +171,9 @@ describe("PeopleTab", () => {
   it("finds by node role only those who hold one", async () => {
     await mount({ node: ["members.read"] });
     await find("node");
-    const rows = [...document.body.querySelectorAll("tbody tr")].map((row) => row.textContent);
+    const rows = [...document.body.querySelectorAll("tbody tr:has(button)")].map(
+      (row) => row.textContent,
+    );
     expect(rows).toHaveLength(1);
     expect(rows[0]).toContain("Node Viewer");
   });
@@ -283,7 +285,7 @@ describe("PeopleTab", () => {
     await mount({ node: ["members.read", "node.access"] });
     const buttons = () =>
       [...document.body.querySelectorAll("button")].map((button) => button.textContent.trim());
-    expect(buttons()).toContain("Invite person");
+    expect(buttons()).toContain("Invite");
     expect(buttons()).not.toContain("Add person");
   });
 });

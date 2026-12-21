@@ -9,7 +9,7 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { OrgName } from "../org/ScopeName.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
+import { AddButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
@@ -103,10 +103,10 @@ function SharesCard({
           >
             All shares
           </Link>
-          <GatedButton gate={create} variant="outline" onClick={() => setSharing(true)}>
+          <AddButton gate={create} onClick={() => setSharing(true)}>
             <Icon name="plus" />
             Share
-          </GatedButton>
+          </AddButton>
         </>
       }
     >

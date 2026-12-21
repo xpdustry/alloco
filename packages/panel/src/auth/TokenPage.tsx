@@ -1,6 +1,5 @@
 import { Permissions, TokenExtension } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronRight } from "lucide-react";
 import { useState } from "react";
 
 import { tokensQuery, useUpdateToken } from "../api/auth.ts";
@@ -19,9 +18,9 @@ import {
 import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { useShell } from "../navigation/shell.ts";
+import { SectionBand } from "../org/FoldSection.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyValue } from "../ui/CopyValue.tsx";
@@ -29,11 +28,13 @@ import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { FactLine } from "../ui/ScreenHeader.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
@@ -128,7 +129,7 @@ function ChangeRow({
   return (
     <li
       className={cn(
-        "flex items-start gap-3 py-2.5",
+        "flex items-start gap-3 px-4 py-2.5",
         row.kind === "add" && !row.picked && "opacity-60",
       )}
     >
@@ -264,19 +265,16 @@ function GroupChanges({
 }) {
   const picked = group.rows.filter((row) => row.kind === "add" && row.picked).length;
   return (
-    <Disclosure.Root defaultOpen={!folded} className="flex flex-col">
-      <Disclosure.Trigger className="group flex min-h-7 items-center gap-1.5 rounded-sm text-left text-xs text-muted-foreground focus-ring hover:text-foreground pointer-coarse:min-h-11">
-        <ChevronRight
-          aria-hidden
-          className="size-3.5 shrink-0 group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
-        />
-        <span className="min-w-0 flex-1 truncate">{group.label}</span>
+    <Disclosure.Root defaultOpen={!folded} className="border-t border-border/60">
+      <Disclosure.Trigger className="group flex min-h-9 w-full items-center gap-2 px-4 py-1.5 text-left text-xs text-muted-foreground focus-ring-inset transition-colors hover:bg-accent/40 hover:text-foreground pointer-coarse:min-h-11">
+        <span className="min-w-0 flex-1 truncate font-medium">{group.label}</span>
         <span className="tabular-nums">
           {picked} of {group.rows.length} picked
         </span>
+        <FoldGlyph />
       </Disclosure.Trigger>
-      <Disclosure.Panel>
-        <ul aria-label={group.label} className="divide-y">
+      <Disclosure.Panel className="border-t border-border/60">
+        <ul aria-label={group.label} className="divide-y divide-border/60">
           {group.rows.map((row) => (
             <ChangeRow
               key={slotOf(row.change.addition)}
@@ -309,8 +307,8 @@ function PlaceChanges({
 }) {
   const phone = useShell() === "phone";
   return (
-    <div data-place={label} className="flex flex-col gap-2">
-      <h4 className="text-sm font-medium wrap-anywhere">{label}</h4>
+    <div data-place={label} className="not-first:border-t">
+      <SectionBand label={label} />
       {groups.map((group) => (
         <GroupChanges
           key={group.id}
@@ -375,20 +373,24 @@ function ExtensionCard({
     const where = placeLabel(directory.places, addition.scope);
     return from === "here" ? `Comes with ${what} here` : `Comes with ${what} on ${where}`;
   };
-  // Coming back would tick them all again, and add more than the person meant to.
-  const leave = useLeaveGuard(choice.unpicked.size > 0 && !update.isPending);
+  // Coming back would tick them all again, and add more than the person meant to: a request that is
+  // still on its way can be refused, so it asks then too.
+  const leave = useLeaveGuard(choice.unpicked.size > 0);
   const done = () => {
     leave.release();
     navigate(paths.token(token.id), { replace: true });
   };
   return (
-    <Card>
-      <CardBody className="flex flex-col gap-4">
-        <header className="flex flex-col gap-1">
-          <h2 className="text-base font-semibold break-words">
+    <>
+      <Group
+        icon="key"
+        title={
+          <span className="min-w-0">
             Add permissions to <span className="font-mono">{token.name}</span>?
-          </h2>
-          <p className="flex flex-wrap gap-x-3 gap-y-0.5 text-xs text-muted-foreground">
+          </span>
+        }
+        description={
+          <FactLine>
             <span>
               Owner <span className="text-foreground">{me.person.username}</span>
             </span>
@@ -400,18 +402,11 @@ function ExtensionCard({
                 <Time at={token.expiresAt} className="text-foreground" />
               )}
             </span>
-          </p>
-        </header>
-        {extension.reason === null ? null : <NoteFromLink reason={extension.reason} />}
-        <section aria-labelledby="requested" className="flex flex-col gap-1.5">
-          <div className="flex items-baseline justify-between gap-2">
-            <h3 id="requested" className="text-sm font-medium">
-              Requested changes
-            </h3>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {picked.length} selected
-            </span>
-          </div>
+          </FactLine>
+        }
+      >
+        <WideRow className="border-b">
+          {extension.reason === null ? null : <NoteFromLink reason={extension.reason} />}
           {unread === null ? null : (
             <ProblemBanner
               error={unread.error}
@@ -428,34 +423,27 @@ function ExtensionCard({
               onRetry={unchecked.retry}
             />
           )}
-          <div className="flex flex-col gap-4 border-y py-3" inert={update.isPending}>
-            {laidOut(directory, rows).map((place) => (
-              <PlaceChanges
-                key={place.scope}
-                label={place.label}
-                groups={place.groups}
-                long={rows.length > LONG}
-                say={say}
-                onPick={(row, next) =>
-                  setChoice((was) => repicked(ground, rows, was, row.change, next))
-                }
-              />
-            ))}
-          </div>
+        </WideRow>
+        <section aria-label="Requested changes" inert={update.isPending}>
+          {laidOut(directory, rows).map((place) => (
+            <PlaceChanges
+              key={place.scope}
+              label={place.label}
+              groups={place.groups}
+              long={rows.length > LONG}
+              say={say}
+              onPick={(row, next) =>
+                setChoice((was) => repicked(ground, rows, was, row.change, next))
+              }
+            />
+          ))}
         </section>
-        <section aria-labelledby="current" className="flex flex-col gap-1.5">
-          <h3 id="current" className="text-xs font-medium text-muted-foreground">
-            Current permissions
-          </h3>
-          <GrantChips directory={directory} grants={token.grants} all />
-        </section>
-        <ProblemBanner error={update.error} />
-        <footer className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <Icon name="shield" className="size-3.5 shrink-0" />
-            Bounded by your own access.
-          </span>
-          <div className="flex items-center justify-end gap-2">
+        <footer className="flex flex-col gap-3 border-t px-4 py-3.5">
+          <ProblemBanner error={update.error} />
+          <div className="flex flex-wrap items-center justify-end gap-x-2 gap-y-3 phone:[&_button]:grow">
+            <p className="mr-auto text-xs text-muted-foreground tabular-nums phone:basis-full">
+              {picked.length} selected. Bounded by your own access.
+            </p>
             <DialogCancel disabled={update.isPending} onClick={done} />
             <Button
               variant="default"
@@ -480,20 +468,25 @@ function ExtensionCard({
             </Button>
           </div>
         </footer>
-        {leave.asking ? (
-          <ConfirmDialog
-            title="Leave without adding permissions?"
-            confirmLabel="Leave"
-            cancelLabel="Keep choosing"
-            pending={false}
-            onConfirm={leave.discard}
-            onClose={leave.keep}
-          >
-            <p>Nothing was added. The ones you unticked will be ticked again next time.</p>
-          </ConfirmDialog>
-        ) : null}
-      </CardBody>
-    </Card>
+      </Group>
+      <Group icon="shield" title="Current permissions">
+        <WideRow>
+          <GrantChips directory={directory} grants={token.grants} all />
+        </WideRow>
+      </Group>
+      {leave.asking ? (
+        <ConfirmDialog
+          title="Leave without adding permissions?"
+          confirmLabel="Leave"
+          cancelLabel="Keep choosing"
+          pending={false}
+          onConfirm={leave.discard}
+          onClose={leave.keep}
+        >
+          <p>Nothing was added. The ones you unticked will be ticked again next time.</p>
+        </ConfirmDialog>
+      ) : null}
+    </>
   );
 }
 
@@ -513,8 +506,8 @@ function TokenCard({
       title="Agent token"
       actions={
         live ? (
-          <span className="inline-flex gap-1.5">
-            <Button variant="ghost" onClick={() => setAsking("edit")}>
+          <>
+            <Button onClick={() => setAsking("edit")}>
               <Icon name="edit" />
               Edit
             </Button>
@@ -522,7 +515,7 @@ function TokenCard({
               <Icon name="trash" />
               Revoke
             </Button>
-          </span>
+          </>
         ) : (
           <TokenState token={token} />
         )

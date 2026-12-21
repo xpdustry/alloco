@@ -4,6 +4,7 @@ import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
 
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { flipIn } from "../ui/flipIn.ts";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
@@ -77,7 +78,7 @@ function Mark({ held, comes }: { readonly held: boolean; readonly comes: boolean
 /** A cell one level wide and one line tall: what a row leads with. */
 function Lead({ children }: { readonly children?: ReactNode }) {
   return (
-    <span className="flex h-8 w-6 shrink-0 items-center justify-center pointer-coarse:h-11">
+    <span className="flex h-8 w-6 shrink-0 items-center justify-center pointer-coarse:not-in-data-still:h-11">
       {children}
     </span>
   );
@@ -100,13 +101,18 @@ function Rails({ line }: { readonly line: PermissionLine }) {
           <i
             className={cn(
               RAIL,
-              "top-0 left-1/2 h-4 w-1/2 rounded-bl-md border-b border-l pointer-coarse:h-5.5",
+              "top-0 left-1/2 h-4 w-1/2 rounded-bl-md border-b border-l pointer-coarse:not-in-data-still:h-5.5",
             )}
           />
         ) : (
           <>
             <i className={cn(RAIL, "inset-y-0 left-1/2 border-l")} />
-            <i className={cn(RAIL, "top-4 left-1/2 w-1/2 border-t pointer-coarse:top-5.5")} />
+            <i
+              className={cn(
+                RAIL,
+                "top-4 left-1/2 w-1/2 border-t pointer-coarse:not-in-data-still:top-5.5",
+              )}
+            />
           </>
         )}
       </span>
@@ -114,7 +120,7 @@ function Rails({ line }: { readonly line: PermissionLine }) {
   );
 }
 
-const TEXT = "min-w-0 py-1.5 text-sm leading-5 pointer-coarse:py-3";
+const TEXT = "min-w-0 py-1.5 text-sm leading-5 pointer-coarse:not-in-data-still:py-3";
 
 interface Props {
   readonly label: string;
@@ -155,7 +161,8 @@ interface Props {
   readonly query?: string;
   /** Read-only: what brings each permission held, said at the end of its row. */
   readonly through?: ((id: Permission) => ReactNode) | undefined;
-  readonly className?: string;
+  /** Without a box of its own, where a row or a popover holds it: its glyphs and counts end on their edges. */
+  readonly flush?: boolean;
 }
 
 const ALWAYS = () => true;
@@ -170,6 +177,18 @@ const holding =
   (id: Permission) =>
     listed(id) && (held.has(id) || brought(held, id, elsewhere));
 const NEVER = () => null;
+
+/** The groups an outline starts open: those with anything held, or while choosing, those half held. */
+const opensOn = (
+  groups: ReadonlyArray<GroupId>,
+  countOf: (group: GroupId) => { readonly held: number; readonly total: number },
+  editable: boolean,
+): ReadonlySet<GroupId> =>
+  new Set(
+    groups.filter((group) =>
+      editable ? stateOf(countOf(group)) === "some" : countOf(group).held > 0,
+    ),
+  );
 
 /**
  * Permissions as an outline: groups that fold, a permission ticking all it includes, what everyone
@@ -190,20 +209,15 @@ export function PermissionOutline({
   heldOnly = false,
   query: outside,
   through,
-  className,
+  flush = false,
 }: Props) {
   const held = settled(given, elsewhere);
   const blocked = blockedWith(held, blockedAlone);
   const listed = (id: Permission) =>
     (floor === "rows" || !isFloor(id)) && (given.has(id) || worth(id));
-  const [open, setOpen] = useState<ReadonlySet<GroupId>>(
-    () =>
-      new Set(
-        groups.filter((group) => {
-          const count = countIn(group, held, listed, "", elsewhere);
-          return onChange === undefined ? count.held > 0 : stateOf(count) === "some";
-        }),
-      ),
+  const editable = onChange !== undefined;
+  const [open, setOpen] = useState<ReadonlySet<GroupId>>(() =>
+    opensOn(groups, (group) => countIn(group, held, listed, "", elsewhere), editable),
   );
   const [typed, setQuery] = useState("");
   const query = outside ?? typed;
@@ -211,6 +225,8 @@ export function PermissionOutline({
   const [active, setActive] = useState<string | null>(null);
   const root = useRef<HTMLDivElement>(null);
   const lines = linesOf(groups, drawn, (group) => open.has(group), query, scope);
+  /** What a group unfolds, open or not: it goes on being drawn while it folds. */
+  const rowsOf = (group: GroupId) => linesOf([group], drawn, ALWAYS, query, scope).slice(1);
   const shown = groups.filter((group) => inView(group, listed, "").length > 0);
   const unfolded = shown.every((group) => open.has(group));
   const stop = lines.find((line) => keyOf(line) === active) ?? lines[0];
@@ -273,49 +289,76 @@ export function PermissionOutline({
     move();
   };
 
-  const count = tallyOf(held, listed, elsewhere, groups);
+  const row = (line: Line) => (
+    <Row
+      key={keyOf(line)}
+      line={line}
+      held={held}
+      elsewhere={elsewhere}
+      count={line.kind === "group" ? countOf(line.id) : undefined}
+      blocked={blocked}
+      listed={listed}
+      through={editable ? undefined : through}
+      editable={editable}
+      focusable={stop !== undefined && keyOf(stop) === keyOf(line)}
+      onFocus={() => setActive(keyOf(line))}
+      onFold={fold}
+      onTick={() => tick(line)}
+    />
+  );
+
   return (
-    <div className={cn("flex min-w-0 flex-col rounded-lg border", className)}>
-      {onChange === undefined ? null : (
+    <div className="flex min-w-0 flex-col gap-2">
+      {editable ? (
         <Toolbar
           query={query}
           unfolded={unfolded}
           onQuery={setQuery}
           onFoldAll={() => setOpen(unfolded ? new Set() : new Set(shown))}
         />
-      )}
-      {lines.length === 0 ? (
-        <NothingListed query={query} heldOnly={heldOnly} />
-      ) : (
-        <div
-          ref={root}
-          role="tree"
-          aria-label={label}
-          aria-multiselectable={onChange === undefined ? undefined : true}
-          className="flex flex-col p-1"
-          onKeyDown={onKeyDown}
-        >
-          {lines.map((line) => (
-            <Row
-              key={keyOf(line)}
-              line={line}
-              held={held}
-              elsewhere={elsewhere}
-              count={line.kind === "group" ? countOf(line.id) : undefined}
-              blocked={blocked}
-              listed={listed}
-              through={onChange === undefined ? through : undefined}
-              editable={onChange !== undefined}
-              focusable={stop !== undefined && keyOf(stop) === keyOf(line)}
-              onFocus={() => setActive(keyOf(line))}
-              onFold={fold}
-              onTick={() => tick(line)}
-            />
-          ))}
-        </div>
-      )}
-      <Foot noted={floor === "noted"} count={onChange === undefined ? undefined : count} />
+      ) : null}
+      <div className={cn(flush ? "-mx-2 px-1" : "rounded-lg border p-1")}>
+        {lines.length === 0 ? (
+          <NothingListed query={query} heldOnly={heldOnly} flush={flush} />
+        ) : (
+          <div
+            ref={root}
+            role="tree"
+            aria-label={label}
+            aria-multiselectable={editable || undefined}
+            onKeyDown={onKeyDown}
+          >
+            <Branches lines={lines} rowsOf={rowsOf} row={row} />
+          </div>
+        )}
+      </div>
+      <Foot
+        noted={floor === "noted"}
+        count={editable ? tallyOf(held, listed, elsewhere, groups) : undefined}
+      />
     </div>
+  );
+}
+
+/** Every group as a fold of its rows. */
+function Branches({
+  lines,
+  rowsOf,
+  row,
+}: {
+  readonly lines: ReadonlyArray<Line>;
+  readonly rowsOf: (group: GroupId) => ReadonlyArray<Line>;
+  readonly row: (line: Line) => ReactNode;
+}) {
+  return lines.map((line) =>
+    line.kind === "group" ? (
+      <Disclosure.Root key={keyOf(line)} render={<div role="none" />} open={line.open}>
+        {row(line)}
+        <Disclosure.Panel role="group" aria-label={line.label}>
+          {rowsOf(line.id).map(row)}
+        </Disclosure.Panel>
+      </Disclosure.Root>
+    ) : null,
   );
 }
 
@@ -333,7 +376,7 @@ function Toolbar({
 }) {
   const fold = unfolded ? "Fold all" : "Unfold all";
   return (
-    <div className="flex items-center gap-2 border-b p-2">
+    <div className="flex items-center gap-2">
       <QuickFilter
         label="Filter permissions"
         className="min-w-0 flex-1"
@@ -341,7 +384,15 @@ function Toolbar({
         onChange={onQuery}
       />
       <Tooltip content={fold}>
-        <Button variant="ghost" size="toolbar-icon" aria-label={fold} onClick={onFoldAll}>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="ends-row"
+          aria-label={fold}
+          // A search opens what it finds.
+          disabled={query.trim() !== ""}
+          onClick={onFoldAll}
+        >
           {unfolded ? <ChevronsDownUp /> : <ChevronsUpDown />}
         </Button>
       </Tooltip>
@@ -353,14 +404,21 @@ function Toolbar({
 function NothingListed({
   query,
   heldOnly,
+  flush,
 }: {
   readonly query: string;
   readonly heldOnly: boolean;
+  readonly flush: boolean;
 }) {
   const wanted = query.trim();
   const nothing = heldOnly ? "Nothing beyond what any access includes." : "Nothing to choose here.";
   return (
-    <p className="px-4 py-6 text-center text-sm text-muted-foreground">
+    <p
+      className={cn(
+        "text-muted-foreground",
+        flush ? "px-2 text-xs" : "px-4 py-6 text-center text-sm",
+      )}
+    >
       {wanted === "" ? nothing : `No permission matches “${wanted}”.`}
     </p>
   );
@@ -382,7 +440,7 @@ interface RowProps {
 }
 
 const ROW =
-  "flex min-h-8 cursor-pointer items-stretch rounded-md pr-2 focus-ring-inset hover:bg-muted/50 pointer-coarse:min-h-11";
+  "flex min-h-8 cursor-pointer items-stretch rounded-md pr-1 focus-ring-inset hover:bg-muted/50 pointer-coarse:not-data-still:min-h-11";
 
 function Row({ line, ...props }: RowProps & { readonly line: Line }) {
   return line.kind === "group" ? (
@@ -431,7 +489,7 @@ function GroupRow({
             type="button"
             tabIndex={-1}
             aria-hidden
-            className="flex size-6 items-center justify-center rounded-md hover:bg-foreground/10 pointer-coarse:size-10"
+            className="flex size-6 items-center justify-center rounded-md hover:bg-foreground/10 pointer-coarse:h-11"
             // Focus stays on the row, so the keys that follow act on the group clicked.
             onMouseDown={(event) => event.preventDefault()}
             onClick={(event) => {
@@ -466,7 +524,7 @@ function GroupRow({
   );
 }
 
-/** Under the rows: what any access brings, where it is not listed, and the tally while choosing. */
+/** Under the rows: the tally while choosing, and what any access brings, where it is not listed. */
 function Foot({
   noted,
   count,
@@ -474,15 +532,17 @@ function Foot({
   readonly noted: boolean;
   readonly count: { readonly held: number; readonly total: number } | undefined;
 }) {
+  if (!noted && count === undefined) return null;
   return (
-    <>
-      {noted ? <p className="px-3 pb-2 text-xs text-muted-foreground">{FLOOR_NOTE}</p> : null}
+    <p className="text-xs text-pretty text-muted-foreground tabular-nums">
       {count === undefined ? null : (
-        <p className="border-t px-3 py-2 text-xs text-muted-foreground tabular-nums">
+        <span data-slot="tally">
           <span className="text-foreground">{count.held}</span> of {count.total} permissions
-        </p>
+        </span>
       )}
-    </>
+      {noted && count !== undefined ? ". " : null}
+      {noted ? FLOOR_NOTE : null}
+    </p>
   );
 }
 
@@ -526,9 +586,11 @@ function PermissionRow({
       role="treeitem"
       data-row={keyOf(line)}
       aria-level={line.depth + 1}
-      aria-checked={editable ? on : undefined}
+      aria-checked={on}
       aria-disabled={editable && !tickable ? true : undefined}
       tabIndex={focusable ? 0 : -1}
+      // Only read, it needs no room for a finger.
+      data-still={editable ? undefined : ""}
       className={cn(ROW, !tickable && "cursor-default")}
       onFocus={onFocus}
       onClick={tickable ? onTick : undefined}

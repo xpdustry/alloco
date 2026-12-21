@@ -137,6 +137,8 @@ interface PageProps {
   readonly eyebrow?: ReactNode;
   readonly icon?: ReactNode;
   readonly description?: ReactNode;
+  /** A sentence on what the page holds: under the title, and on a phone above the content, as the header has one line. */
+  readonly about?: string | undefined;
   readonly actions?: ReactNode;
   readonly headerClassName?: string;
   /** Whose print the header wears. The desktop prints it for Fleet and projects only. */
@@ -193,7 +195,14 @@ function PhoneHeader({
  * their place whatever width a section asks for. Keep the same child tree across rotations, including
  * dialogs and drafts inside the active pane.
  */
-export function Page({ width = "content", scope, pane = false, children, ...header }: PageProps) {
+export function Page({
+  width = "content",
+  scope,
+  pane = false,
+  about,
+  children,
+  ...header
+}: PageProps) {
   const mobile = useShell() === "phone";
   const column = cn("mx-auto w-full min-w-0", WIDTHS[width]);
   return (
@@ -206,7 +215,7 @@ export function Page({ width = "content", scope, pane = false, children, ...head
         <PhoneHeader {...header} />
       ) : (
         <div className={cn("@container/page", column)}>
-          <DeskHeader {...header} />
+          <DeskHeader {...header} description={about ?? header.description} />
         </div>
       )}
       {mobile || header.nav === undefined ? null : <div className={column}>{header.nav}</div>}
@@ -217,6 +226,9 @@ export function Page({ width = "content", scope, pane = false, children, ...head
           !pane && "phone:gap-6 phone:page-gutter",
         )}
       >
+        {mobile && about !== undefined ? (
+          <p className="-mb-2 text-xs text-pretty text-muted-foreground">{about}</p>
+        ) : null}
         {children}
       </div>
     </div>

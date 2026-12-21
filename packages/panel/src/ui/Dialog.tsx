@@ -47,7 +47,15 @@ interface DialogProps {
   readonly finalFocus?: (() => HTMLElement | boolean) | undefined;
 }
 
-function Drawer({ title, description, children, footer, dismissible, finalFocus }: DialogProps) {
+function Drawer({
+  title,
+  description,
+  children,
+  footer,
+  dismissible,
+  finalFocus,
+  phone,
+}: DialogProps & { readonly phone: boolean }) {
   return (
     <SheetContent
       {...useInitialFocus()}
@@ -65,7 +73,9 @@ function Drawer({ title, description, children, footer, dismissible, finalFocus 
         {children}
       </ScrollArea>
       {footer === undefined ? null : (
-        <SheetFooter className="flex-row flex-wrap justify-end border-t">{footer}</SheetFooter>
+        <SheetFooter className="flex-row flex-wrap items-center justify-end border-t phone:[&_button]:grow">
+          <InSheet value={phone}>{footer}</InSheet>
+        </SheetFooter>
       )}
     </SheetContent>
   );
@@ -138,7 +148,7 @@ export function Dialog(props: DialogProps) {
   const body = { ...props, side, dismissible };
   return side === "right" ? (
     <Sheet open={open} onOpenChange={onOpenChange} disablePointerDismissal={!dismissible}>
-      <Drawer {...body} />
+      <Drawer {...body} phone={phone} />
     </Sheet>
   ) : (
     <Root open={open} onOpenChange={onOpenChange} disablePointerDismissal={!dismissible}>

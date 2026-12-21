@@ -1,7 +1,6 @@
 import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 import {
   Box,
-  ChevronDown,
   Folder,
   Crown,
   Eye,
@@ -13,8 +12,8 @@ import {
 } from "lucide-react";
 import { createElement } from "react";
 
-import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { PermissionOutline } from "./PermissionOutline.tsx";
 import { catalogOf, homeScope, NODE_HOME } from "./roles.ts";
 import { ScopeName } from "./ScopeName.tsx";
@@ -49,11 +48,12 @@ interface HeldRole {
 export function RoleHolds({
   role,
   scope,
-  className,
+  flush = false,
 }: {
   readonly role: HeldRole;
   readonly scope: string;
-  readonly className?: string;
+  /** Without a box of its own: see `PermissionOutline`. */
+  readonly flush?: boolean;
 }) {
   const at = scope === NODE_HOME ? homeScope(catalogOf(role.id, NODE_HOME)) : scope;
   const works = (id: Permissions.PermissionId) => Places.reaches(id, Places.kindOfScope(at));
@@ -65,7 +65,7 @@ export function RoleHolds({
       floor="noted"
       listed={works}
       scope={scope}
-      className={cn("border-0", className)}
+      flush={flush}
     />
   );
 }
@@ -74,15 +74,12 @@ export function RoleHolds({
 export function RolePreview({ role, scope }: { readonly role: HeldRole; readonly scope: string }) {
   return (
     <Disclosure.Root className="rounded-lg border px-3">
-      <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring data-panel-open:border-b pointer-coarse:min-h-11">
+      <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring pointer-coarse:min-h-11">
         Permissions
-        <ChevronDown
-          aria-hidden
-          className="size-4 text-muted-foreground group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
-        />
+        <FoldGlyph />
       </Disclosure.Trigger>
-      <Disclosure.Panel>
-        <RoleHolds role={role} scope={scope} className="-mx-2" />
+      <Disclosure.Panel className="border-t py-2">
+        <RoleHolds role={role} scope={scope} flush />
       </Disclosure.Panel>
     </Disclosure.Root>
   );

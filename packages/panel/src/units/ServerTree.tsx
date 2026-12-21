@@ -5,6 +5,7 @@ import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Checkbox } from "../ui/Field.tsx";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { ScrollArea } from "../ui/ScrollArea.tsx";
@@ -120,10 +121,7 @@ function GroupRow({
             <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
               {picked.count} of {group.servers.length}
             </span>
-            <Icon
-              name="chevronRight"
-              className="text-muted-foreground group-data-[panel-open]:rotate-90 motion-safe:transition-transform"
-            />
+            <FoldGlyph />
           </Disclosure.Trigger>
         </div>
         <Disclosure.Panel>

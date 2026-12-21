@@ -15,7 +15,7 @@ import { PendingFor, PendingHeader } from "../ui/ScreenHeader.tsx";
 import { BudgetTab } from "./BudgetTab.tsx";
 import { IntegrationsTab } from "./IntegrationsTab.tsx";
 import { MembersTab } from "./MembersTab.tsx";
-import { RolesTab } from "./RolesTab.tsx";
+import { ROLES_NOTE, RolesTab } from "./RolesTab.tsx";
 import { SettingsTab } from "./SettingsTab.tsx";
 import { shown, useOrgTabGates } from "./tabs.ts";
 
@@ -51,6 +51,7 @@ function OrgView({
       title={ORG_SETTINGS_LABELS[tab]}
       width="form"
       scope="org"
+      about={tab === "roles" && shown(gates.roles) ? ROLES_NOTE : undefined}
       up={metaOf({ page: "org", org: organisation.id, tab, role }).parent}
     >
       {shown(gates[tab]) ? (

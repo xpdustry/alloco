@@ -17,7 +17,6 @@ import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { LockedBecause, refusedIn, rowReason } from "./LockedBecause.tsx";
 import { quoted } from "./outline.ts";
@@ -68,11 +67,10 @@ function BuiltInSheet({ home, role, holders, actions, onClose }: SheetProps) {
     >
       <div className="flex flex-col gap-3">
         <Holders>{holders}</Holders>
-        <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-          <Icon name="info" className="mt-0.5 size-3.5 shrink-0" />
+        <Callout inline>
           Built-in roles are fixed. Duplicate this one to change what it gives.
-        </p>
-        <RoleHolds role={role} scope={homeScope(home)} className="rounded-lg border" />
+        </Callout>
+        <RoleHolds role={role} scope={homeScope(home)} />
       </div>
     </Dialog>
   );
@@ -185,6 +183,19 @@ function Moved({ onLoad }: { readonly onLoad: () => void }) {
   );
 }
 
+/** Why nothing was saved, or why saving waits. */
+function SheetNotice({
+  moved,
+  error,
+  onLoad,
+}: {
+  readonly moved: boolean;
+  readonly error: unknown;
+  readonly onLoad: () => void;
+}) {
+  return moved ? <Moved onLoad={onLoad} /> : <ProblemBanner error={error} />;
+}
+
 /** What the sheet says of its marked rows: ticks to clear before saving, and where they are lacked. */
 function Marked({
   home,
@@ -220,6 +231,7 @@ function Marked({
  * is a way back to the role as it is.
  */
 function SheetFooter({
+  notice,
   change,
   held,
   gate,
@@ -228,6 +240,8 @@ function SheetFooter({
   onDiscard,
   onSave,
 }: {
+  /** Why nothing was saved, or cannot be: in sight beside Save however long the outline is. */
+  readonly notice: ReactNode;
   readonly change: string;
   readonly held: boolean;
   readonly gate: Capability;
@@ -238,7 +252,8 @@ function SheetFooter({
 }) {
   return (
     <>
-      <span role="status" className="mr-auto self-center text-xs text-muted-foreground">
+      <div className="basis-full empty:hidden">{notice}</div>
+      <span role="status" className="mr-auto text-xs text-muted-foreground phone:basis-full">
         {change === "" ? "No changes" : change}
       </span>
       <Button variant="ghost" disabled={!held || pending} onClick={onDiscard}>
@@ -257,20 +272,24 @@ function SheetFooter({
   );
 }
 
+/** Whether `role` may be saved: not once someone else deleted it, whoever asks. */
+const useSaveGate = (home: RoleHome, role: Role, gone: boolean): Capability => {
+  const checked = useCapability(
+    gone ? null : { action: "role.update", targets: { ...homeTargets(home), role: role.id } },
+  );
+  return gone
+    ? deniedBecause("Someone else deleted this role. Nothing here can be saved.")
+    : checked;
+};
+
 /**
  * A role of `home`'s own, edited as a draft and saved whole: a tick brings what it includes, and
  * what the editor may not hand out shows off with the reason the checks gave.
  */
 function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps) {
-  const checked = useCapability(
-    gone ? null : { action: "role.update", targets: { ...homeTargets(home), role: role.id } },
-  );
-  const gate = gone
-    ? deniedBecause("Someone else deleted this role. Nothing here can be saved.")
-    : checked;
+  const gate = useSaveGate(home, role, gone);
   const update = useUpdateRole(home);
   const edit = useEdit(role, permissionsOf);
-  const draft: ReadonlySet<Permission> = new Set(edit.value);
   // What came with a tick since the draft last started over: unticking what brought it undoes it.
   const [along, setAlong] = useState<ReadonlySet<Permission>>(new Set());
   const restart = () => {
@@ -278,11 +297,14 @@ function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps
     edit.restart();
   };
   const editable = gate.allowed;
+  // Once it cannot be saved any more, a draft would pass for what the role gives.
+  const lost = !editable && gate.state !== "checking";
+  const draft: ReadonlySet<Permission> = new Set(lost ? role.permissions : edit.value);
   const locks = useBlocked(home, role, draft, editable);
   const change = changeText(edit.base.permissions, draft);
   // Every way out of the sheet, a page left behind included, asks first while there is a change
   // that could still be saved.
-  const leave = useLeaveGuard(change !== "" && !gone);
+  const leave = useLeaveGuard(change !== "" && !lost);
   const save = () =>
     update.mutate(
       {
@@ -295,8 +317,19 @@ function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps
       },
       { onSuccess: restart },
     );
+  const notice = (
+    <SheetNotice
+      moved={edit.moved && !gone}
+      error={update.error}
+      onLoad={() => {
+        setAlong(new Set());
+        edit.rebase(rebased(edit.base.permissions, edit.value, role.permissions));
+      }}
+    />
+  );
   const footer = editable ? (
     <SheetFooter
+      notice={notice}
       change={change}
       held={edit.touched}
       gate={gate}
@@ -313,32 +346,24 @@ function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps
       onClose={() => guarded(onClose)}
       title={role.name}
       description={
-        editable || gate.state === "checking"
-          ? "Saved changes apply at once to everyone with this role."
-          : "What this role gives everyone who holds it."
+        lost
+          ? "What this role gives everyone who holds it."
+          : "Saved changes apply at once to everyone with this role."
       }
       footer={footer}
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3" inert={update.isPending}>
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
           <Holders>{holders}</Holders>
           {actions}
         </div>
-        {editable || gate.state === "checking" ? null : (
-          <p className="flex items-start gap-1.5 text-xs text-muted-foreground">
-            <Icon name="lock" className="mt-0.5 size-3.5 shrink-0" />
+        {lost ? (
+          <Callout inline icon="lock">
             {gate.reason}
-          </p>
-        )}
-        {/* Above the outline, where it is seen: it is why Save waits. */}
-        {edit.moved && !gone ? (
-          <Moved
-            onLoad={() => {
-              setAlong(new Set());
-              edit.rebase(rebased(edit.base.permissions, edit.value, role.permissions));
-            }}
-          />
+            {edit.touched ? " Your unsaved changes are not shown." : null}
+          </Callout>
         ) : null}
+        {editable ? null : notice}
         {editable ? <Marked home={home} locks={locks} /> : null}
         <PermissionOutline
           label={`Permissions for ${role.name}`}
@@ -358,7 +383,6 @@ function CustomSheet({ home, role, gone, holders, actions, onClose }: SheetProps
               : undefined
           }
         />
-        <ProblemBanner error={update.error} />
         <DiscardDraft leave={leave}>Your changes to {role.name} have not been saved.</DiscardDraft>
       </div>
     </Dialog>
