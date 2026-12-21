@@ -64,6 +64,10 @@ const PATTERN_WORDS: ReadonlyArray<readonly [RegExp, string]> = [
     /^\^\[a-z0-9\]\[a-z0-9-\]/u,
     "Use lowercase letters, digits and dashes, starting with a letter or digit.",
   ],
+  [
+    /^\^\[a-z\]\[a-z0-9 -\]/u,
+    "Use lowercase letters, digits, spaces and dashes, starting with a letter.",
+  ],
   [/^\^\\\/\(\?:/u, "Use a full path that starts with /, such as /data."],
   [/^\^\\\/\[/u, "Start it with /."],
   [/^\^\[A-Za-z0-9-\]\+\\\//u, "Use owner/name, such as Anuken/Mindustry."],

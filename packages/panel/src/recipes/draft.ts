@@ -498,6 +498,7 @@ const STEP: Cover = {
 const FORM: Cover = {
   slug: true,
   name: true,
+  icon: true,
   description: true,
   kind: true,
   architectures: true,
