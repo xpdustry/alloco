@@ -42,6 +42,7 @@ import { panelButton } from "./panelButton.ts";
 import { noEmDashCopy, noMiddleDotCopy } from "./panelCopy.ts";
 import { panelCopyValue } from "./panelCopyValue.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
+import { panelRemove } from "./panelRemove.ts";
 import { panelSurface } from "./panelSurface.ts";
 import { panelTone } from "./panelTone.ts";
 import { preferCatchTags } from "./preferCatchTags.ts";
@@ -98,6 +99,7 @@ export default definePlugin({
     "no-width-keyed-target-size": noWidthKeyedTargetSize,
     "panel-button": panelButton,
     "panel-copy-value": panelCopyValue,
+    "panel-remove": panelRemove,
     "panel-surface": panelSurface,
     "panel-tone": panelTone,
     "panel-function-style": panelFunctionStyle,

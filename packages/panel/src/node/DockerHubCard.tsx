@@ -179,6 +179,7 @@ function Account({
         <span className="inline-flex gap-2">
           {set ? (
             <GatedButton gate={gate} variant="ghost" onClick={() => setOpen("remove")}>
+              <Icon name="trash" />
               Remove
             </GatedButton>
           ) : null}

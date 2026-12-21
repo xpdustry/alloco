@@ -34,15 +34,18 @@ const directionOf = (sorting: Sorting | undefined, label: string): Direction | n
   return sorting.sort.descending ? "descending" : "ascending";
 };
 
-function SortButton({
+/** A column's name as the button that sorts by it, no taller than the head it stands in. */
+export function SortButton({
   label,
   direction,
-  end,
+  end = false,
+  className,
   onToggle,
 }: {
   readonly label: string;
   readonly direction: Direction;
-  readonly end: boolean;
+  readonly end?: boolean;
+  readonly className?: string | undefined;
   readonly onToggle: () => void;
 }) {
   const Glyph = SORT_ICONS[direction];
@@ -53,6 +56,7 @@ function SortButton({
         "-mx-1.5 inline-flex h-7 items-center gap-1 rounded-sm px-1.5 focus-ring hover:bg-accent/60 hover:text-foreground motion-safe:transition-colors pointer-coarse:h-11",
         end && "flex-row-reverse",
         direction !== "none" && "text-foreground",
+        className,
       )}
       onClick={onToggle}
     >
@@ -77,7 +81,7 @@ function Th({
       aria-sort={direction ?? undefined}
       className={cn(
         // Sticky cells leave collapsed borders behind, so draw the bottom rule on the cell itself.
-        "sticky top-screen z-10 h-9 bg-card cell-inset text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
+        "sticky top-screen z-10 column-head bg-card cell-inset text-left whitespace-nowrap after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
         end && "text-right",
         wide && "max-sm:hidden",
         className,

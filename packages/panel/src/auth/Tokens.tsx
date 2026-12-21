@@ -194,7 +194,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
             ) : (
               <SortedTable
                 className={cn(
-                  "table-fixed @max-2xl:block @max-2xl:[&_tbody]:block @2xl:[&_td]:h-12 @max-2xl:[&_th]:flex-1 @max-2xl:[&_th]:bg-transparent @max-2xl:[&_th_button]:min-h-10 @max-2xl:[&_thead]:block @max-2xl:[&_thead_tr]:flex",
+                  "table-fixed @max-2xl:block @max-2xl:[&_tbody]:block @2xl:[&_td]:h-12 @max-2xl:[&_th]:flex-1 @max-2xl:[&_th]:bg-transparent @max-2xl:[&_thead]:block @max-2xl:[&_thead_tr]:flex",
                   list.length === 1 && "@max-2xl:[&_thead]:hidden",
                 )}
                 columns={[

@@ -18,6 +18,7 @@ import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { FormProblem, ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -227,16 +228,13 @@ function ScopeRow({
           </span>
         </button>
       </Tooltip>
-      <Button
-        variant="ghost"
+      <RemoveButton
         size="icon-xs"
-        aria-label={`Remove ${label}`}
+        className="absolute top-1.5 right-1.5"
+        label={`Remove ${label}`}
         disabled={pending}
-        className="absolute top-1.5 right-1.5 text-muted-foreground"
         onClick={onRemove}
-      >
-        <Icon name="close" />
-      </Button>
+      />
     </div>
   );
 }

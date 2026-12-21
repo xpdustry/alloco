@@ -519,6 +519,7 @@ function TokenCard({
               Edit
             </Button>
             <Button variant="destructive" onClick={() => setAsking("revoke")}>
+              <Icon name="trash" />
               Revoke
             </Button>
           </span>

@@ -509,9 +509,9 @@ describe("ServerTable", () => {
     const memoryHeader = headers.find((th) => th.textContent === "Memory");
     const networkHeader = headers.find((th) => th.textContent === "Network");
 
-    expect(cpuHeader?.getAttribute("aria-sort")).toBeNull();
+    expect(cpuHeader?.getAttribute("aria-sort")).toBe("none");
     expect(memoryHeader?.getAttribute("aria-sort")).toBe("descending");
-    expect(networkHeader?.getAttribute("aria-sort")).toBeNull();
+    expect(networkHeader?.getAttribute("aria-sort")).toBe("none");
 
     await act(async () => {
       cpuHeader?.querySelector("button")?.click();

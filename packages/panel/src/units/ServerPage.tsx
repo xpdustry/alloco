@@ -218,7 +218,8 @@ function Subtitle({ unit, network }: { readonly unit: Unit; readonly network: bo
       <div
         className={cn(
           "flex min-w-0 flex-1 gap-2 overflow-hidden",
-          (loading || address) && "max-sm:hidden",
+          // The image card says it too, but only to who may read the settings.
+          (loading || address) && unit.config !== null && "max-sm:hidden",
         )}
       >
         <RunsWhat unit={unit} />

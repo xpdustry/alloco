@@ -687,8 +687,15 @@ function IntegrationItem({
           align="end"
           className="ends-row"
           entries={[
-            { key: "edit", label: "Edit", onSelect: onEdit, ...refused },
-            { key: "remove", label: "Remove", onSelect: onRemove, danger: true, ...refused },
+            { key: "edit", label: "Edit", icon: "edit", onSelect: onEdit, ...refused },
+            {
+              key: "remove",
+              label: "Remove",
+              icon: "trash",
+              onSelect: onRemove,
+              danger: true,
+              ...refused,
+            },
           ]}
         />
       </span>

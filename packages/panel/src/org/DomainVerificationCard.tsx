@@ -7,9 +7,9 @@ import { orgDomainVerificationQuery, useRevokeProvenZone } from "../api/network.
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyValue } from "../ui/CopyValue.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Verification = Schemas["OrgDomainVerification"];
@@ -46,15 +46,11 @@ function Zones({
           }
         >
           {gate.state === "denied" ? null : (
-            <GatedButton
+            <RemoveButton
               gate={gate}
-              size="sm"
-              variant="ghost"
-              aria-label={`Revoke ${zone.zone}`}
+              label={`Revoke ${zone.zone}`}
               onClick={() => setAsking(zone.zone)}
-            >
-              Revoke
-            </GatedButton>
+            />
           )}
         </FieldRow>
       ))}

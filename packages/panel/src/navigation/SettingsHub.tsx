@@ -158,21 +158,15 @@ function PendingGroups() {
 
 /** A phone's list of every setting: the organisation's, the node's and the person's own. */
 function Hub({ me, org }: { readonly me: Schemas["Me"]; readonly org: string | null }) {
-  const { groups, counts, names } = useSettingsNav(me, org, true);
+  const { groups, names } = useSettingsNav(me, org, true);
   const switches = useHasOrgChoices();
   const release = useOfferedRelease(holdsOnNode(me, "node.settings"));
-  const asideOf = (item: SettingsItem) => {
-    if (item.id === "node.system" && release !== null)
-      return (
-        <span className="min-w-0 truncate text-xs text-info-foreground">
-          Update to {release.version}
-        </span>
-      );
-    const count = counts[item.id] ?? 0;
-    return count === 0 ? null : (
-      <span className="text-sm font-normal text-muted-foreground tabular-nums">{count}</span>
-    );
-  };
+  const asideOf = (item: SettingsItem) =>
+    item.id === "node.system" && release !== null ? (
+      <span className="min-w-0 truncate text-xs text-info-foreground">
+        Update to {release.version}
+      </span>
+    ) : null;
   return (
     <Page title="Settings" phone={{ meta: me.person.username }}>
       <div className="mx-auto flex w-full max-w-184 flex-col gap-6">

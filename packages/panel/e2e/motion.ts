@@ -120,3 +120,28 @@ export const motionOf = async (trigger: Locator, watch: Watch = "follow") => {
   if (reduced && watch === "follow" && moves > 2) issues.push(`moved ${moves} times`);
   return { issues: issues.slice(0, 6), path, travelled };
 };
+
+/** Runs in the page. Presses a box to tick, and names what in its list no longer stands where it did. */
+export const shiftsOf = (box: Locator) =>
+  box.evaluate(async (element: HTMLElement) => {
+    const list = element.closest("ul, [role=group], [role=menu], [role=dialog]") ?? document.body;
+    const parts = [list, ...list.querySelectorAll("*")].filter(
+      (part) => part.closest('[data-slot="checkbox-indicator"]') === null,
+    );
+    const places = () =>
+      parts.map((part) => {
+        const { left, top, width, height } = part.getBoundingClientRect();
+        return [left, top, width, height];
+      });
+    const before = places();
+    element.click();
+    for (let frame = 0; frame < 3; frame++)
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    return places().flatMap((now, index) => {
+      const by = Math.max(...now.map((at, side) => Math.abs(at - before[index]![side]!)));
+      const part = parts[index]!;
+      return part.isConnected && by > 0.05
+        ? [`${part.tagName} “${part.textContent?.trim().slice(0, 20)}” by ${by.toFixed(2)}px`]
+        : [];
+    });
+  });

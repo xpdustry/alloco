@@ -6,7 +6,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
 import { isCompactViewport, patchJson, test, type WorkerNode } from "./harness.ts";
-import { motionOf } from "./motion.ts";
+import { motionOf, shiftsOf } from "./motion.ts";
 import { waitUntilSettled } from "./visualHelpers.ts";
 
 const TRIGGERS = "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled])";
@@ -275,3 +275,12 @@ for (const [name, path] of DIALOGS) {
     }
   });
 }
+
+test("ticks a box without moving its list", { tag: "@mobile" }, async ({ page, node }) => {
+  await page.goto(`${node.orgPath}/settings`);
+  await page.getByRole("button", { name: "Chosen recipes" }).click();
+  const recipes = page.getByRole("list", { name: "Recipes" }).getByRole("checkbox");
+  await expect(recipes.first()).toBeVisible();
+  for (const press of ["ticking", "unticking"])
+    expect.soft(await shiftsOf(recipes.first()), press).toEqual([]);
+});

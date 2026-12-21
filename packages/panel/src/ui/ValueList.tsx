@@ -12,6 +12,7 @@ import { Button } from "./Button.tsx";
 import { Input } from "./Field.tsx";
 import { Icon } from "./Icons.tsx";
 import { insertedText, watchInserts } from "./insertedText.ts";
+import { RemoveButton } from "./RemoveButton.tsx";
 import {
   BLANK_PAIR,
   isBlankPair,
@@ -216,12 +217,9 @@ function Rows<Row>({
                 },
               })}
               <span className="flex h-8 shrink-0 items-center pointer-coarse:h-11">
-                <Button
+                <RemoveButton
                   data-row-remove=""
-                  size="icon-sm"
-                  variant="ghost"
-                  className="ends-row text-muted-foreground hover:text-destructive"
-                  aria-label={`Remove ${noun} ${index + 1}`}
+                  label={`Remove ${noun} ${index + 1}`}
                   disabled={disabled || (shown.length === 1 && isBlank(row))}
                   onClick={({ currentTarget }) => {
                     const beside = index + 1 < shown.length ? index + 1 : index - 1;
@@ -240,9 +238,7 @@ function Rows<Row>({
                     next?.focus();
                     drop(index);
                   }}
-                >
-                  <Icon name="trash" />
-                </Button>
+                />
               </span>
             </li>
           );

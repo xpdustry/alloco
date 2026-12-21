@@ -3,6 +3,7 @@ import { Fragment, useRef } from "react";
 import { Button } from "../ui/Button.tsx";
 import { Input } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import {
   freeBlock,
   laneOf,
@@ -199,15 +200,7 @@ function LaneRow({
           >
             Split
           </Button>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            className="ends-row text-muted-foreground hover:text-destructive"
-            aria-label={`Remove ${named}`}
-            onClick={onRemove}
-          >
-            <Icon name="close" />
-          </Button>
+          <RemoveButton label={`Remove ${named}`} onClick={onRemove} />
         </span>
       </div>
       {problem === null && stranded !== undefined ? (

@@ -11,6 +11,7 @@ import { Disclosure } from "../ui/Disclosure.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Pills } from "../ui/Pills.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { CheckOption } from "./DnsFields.tsx";
 import { type RouteDraft, type RoutingDraft, STATUSES, statusOf } from "./routing.ts";
 
@@ -134,16 +135,12 @@ function RouteRow({
         Forwards <code>{prefix}/example</code> as <code>/example</code> to the target port.
       </CheckOption>
       {/* Last in DOM order so Tab reaches the row's fields first; drawn in the header corner. */}
-      <Button
-        size="icon-sm"
-        variant="ghost"
-        className="absolute top-3 right-3 text-muted-foreground hover:text-destructive"
-        aria-label={`Remove route ${index + 1}`}
+      <RemoveButton
+        className="absolute top-3 right-3"
+        label={`Remove route ${index + 1}`}
         {...REMOVE_MARK}
         onClick={onRemove}
-      >
-        <Icon name="trash" />
-      </Button>
+      />
     </li>
   );
 }

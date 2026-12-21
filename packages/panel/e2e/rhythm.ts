@@ -214,6 +214,15 @@ export function probeRhythm(): ReadonlyArray<string> {
       problems.add(`${name}: ${round(top)}px above, ${round(left)}px left`);
   };
 
+  /** Every table's head is as tall as the next one's, whether its columns sort or not. */
+  const checkTableHead = (head: Element) => {
+    // A table in a row, such as a domain's checks, is part of that row.
+    if (!shown(head) || head.closest("td") !== null) return;
+    const { height } = head.getBoundingClientRect();
+    const right = matchMedia("(pointer: coarse)").matches ? 44 : 36;
+    if (!near(height, right, 1)) problems.add(`${words(head)}: a head of ${round(height)}px`);
+  };
+
   const checkText = (el: Element) => {
     if (el.childElementCount > 0 || el.scrollWidth <= el.clientWidth + 1 || !shown(el)) return;
     if (getComputedStyle(el).textOverflow !== "ellipsis") return;
@@ -248,6 +257,11 @@ export function probeRhythm(): ReadonlyArray<string> {
     .forEach(checkLevel);
   document.querySelectorAll('main [data-slot="button"]').forEach(checkWrap);
   document.querySelectorAll("main :is(ul, ol)").forEach(checkRows);
+  document
+    .querySelectorAll(
+      "main :is([data-table-frame], [data-server-table]) thead > tr, main div.column-head",
+    )
+    .forEach(checkTableHead);
   checkScrollbar();
   if (document.documentElement.dataset["shell"] === "phone" && innerWidth < 760)
     document.querySelectorAll('main [data-slot="card"]').forEach(checkMargin);

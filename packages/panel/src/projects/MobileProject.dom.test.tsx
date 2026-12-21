@@ -133,11 +133,11 @@ describe("Mobile ProjectPage & Fleet", () => {
     document.body.innerHTML = "";
   });
 
-  it("renders compact mobile header with back to Fleet, flat server list, attention filter, and address copy", async () => {
+  it("renders compact mobile header with back to Fleet, flat server list, and attention filter", async () => {
     const view = await mount();
     await until(() => {
       expect(view.host.textContent).toContain("mindustry");
-      expect(view.host.querySelector('button[aria-label="Details for survival"]')).not.toBeNull();
+      expect(view.host.textContent).toContain("survival");
     });
 
     const back = view.host.querySelector('a[aria-label="Back to Fleet"]');
@@ -149,13 +149,6 @@ describe("Mobile ProjectPage & Fleet", () => {
     expect(view.host.textContent).not.toContain("Exited with code 137");
 
     expect(view.host.querySelector('[aria-label="Server view"]')).toBeNull();
-    await press(view.host.querySelector('button[aria-label="Details for survival"]'));
-    await until(() => expect(view.host.textContent).toContain("203.0.113.7:25565"));
-    // Address copy works without navigating
-    const copy = view.host.querySelector('button[aria-label^="Copy 203.0.113.7:25565"]');
-    expect(copy).not.toBeNull();
-    await press(copy);
-    expect(view.writeText).toHaveBeenCalledWith("203.0.113.7:25565");
 
     // Attention filter narrows the flat list to halted server only
     const urgent = view.host.querySelector('button[aria-label="Needs attention, 1 server"]');

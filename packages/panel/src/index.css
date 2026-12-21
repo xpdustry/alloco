@@ -521,6 +521,10 @@
   grid-template-columns: clamp(14rem, 26%, 17rem) minmax(0, 1fr);
 }
 /* In narrow tables the column headers double as a compact sort bar. */
+/* What names the columns of a table or a list: one height everywhere, whether they sort or not. */
+@utility column-head {
+  @apply h-9 text-xs font-medium text-muted-foreground pointer-coarse:h-11;
+}
 @utility compact-sort {
   &,
   & > tbody {

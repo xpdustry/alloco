@@ -406,7 +406,7 @@ export function VolumesList({
             <>
               <div
                 ref={columns.ref}
-                className="hidden grid-cols-volume gap-x-3 border-b px-4 py-2 text-xs text-muted-foreground @2xl:grid @4xl:gap-x-5"
+                className="hidden column-head grid-cols-volume items-center gap-x-3 border-b px-4 @2xl:grid @4xl:gap-x-5"
               >
                 <span>Name</span>
                 <span>{server === undefined ? "Mounted on" : "Mount path"}</span>

@@ -21,6 +21,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { StatusDot, type DotTone } from "../ui/StatusDot.tsx";
 import { Time } from "../ui/Time.tsx";
 import { DockerHubCard } from "./DockerHubCard.tsx";
@@ -161,16 +162,7 @@ function BackupRow({
         <DataSize bytes={backup.sizeBytes} />
       </Td>
       <Td className="text-right">
-        <GatedButton
-          gate={gate}
-          variant="ghost"
-          size="icon-sm"
-          className="ends-row"
-          aria-label="Delete backup"
-          onClick={onDelete}
-        >
-          <Icon name="trash" />
-        </GatedButton>
+        <RemoveButton gate={gate} label="Delete backup" onClick={onDelete} />
       </Td>
     </Tr>
   );

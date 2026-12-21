@@ -13,6 +13,7 @@ import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { entryProblem } from "./approvedDomains.ts";
 import { FormDialog } from "./FormDialog.tsx";
 
@@ -117,15 +118,7 @@ function Entries({
           >
             <span className="min-w-0 flex-1 font-mono text-xs break-all">{entry}</span>
             {gate.state === "denied" ? null : (
-              <GatedButton
-                gate={gate}
-                size="xs"
-                variant="ghost"
-                aria-label={`Remove ${entry}`}
-                onClick={() => ask(entry)}
-              >
-                Remove
-              </GatedButton>
+              <RemoveButton gate={gate} label={`Remove ${entry}`} onClick={() => ask(entry)} />
             )}
           </li>
         ))}

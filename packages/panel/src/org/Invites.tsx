@@ -30,10 +30,12 @@ import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, FormLabel, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Group } from "../ui/Group.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { RemoveButton } from "../ui/RemoveButton.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { FormDialog } from "./FormDialog.tsx";
@@ -257,6 +259,7 @@ function InviteLink({
         <>
           {!list.allowed ? (
             <GatedButton variant="ghost" gate={withdraw} onClick={() => setConfirming(true)}>
+              <Icon name="trash" />
               Withdraw
             </GatedButton>
           ) : null}
@@ -905,15 +908,12 @@ function InviteRow({
       </div>
       <InviteState invite={invite} />
       {invite.state === "pending" ? (
-        <GatedButton
-          className="touch-target col-start-2 row-start-1 row-end-3 ml-auto"
+        <RemoveButton
+          className="col-start-2 row-start-1 row-end-3 ml-auto"
           gate={withdraw}
-          size="sm"
-          variant="outline"
+          label="Withdraw invite"
           onClick={onWithdraw}
-        >
-          Withdraw
-        </GatedButton>
+        />
       ) : null}
     </li>
   );
