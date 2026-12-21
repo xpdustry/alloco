@@ -153,6 +153,7 @@ export function VariablesPanel({
         </HeaderBar>
         {failure === null ? null : (
           <ProblemBanner
+            raised={false}
             className="m-4 mb-0"
             title="Could not load project variables"
             hint="Inherited variables are not shown."

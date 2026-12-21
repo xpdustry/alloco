@@ -16,13 +16,12 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { allOf } from "../org/gates.ts";
 import { recipeHintOf, type RecipeVariable } from "../projects/recipeFacts.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Alert, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
 import { RecipeValueInput } from "./RecipeValueInput.tsx";
 
 type Variable = Schemas["Variable"];
@@ -172,13 +171,9 @@ const useBase = (
 
 function MovedNotice({ moved }: { readonly moved: Moved | null }) {
   return moved === null ? null : (
-    <Alert variant="warning">
-      <Icon name="alert" />
-      <AlertTitle>{moved.title}</AlertTitle>
-      {moved.detail === null ? null : (
-        <AlertDescription className="wrap-anywhere">{moved.detail}</AlertDescription>
-      )}
-    </Alert>
+    <Callout tone="warning" title={moved.title}>
+      {moved.detail}
+    </Callout>
   );
 }
 
@@ -192,14 +187,10 @@ function HiddenNotice({
 }) {
   if (!fixed.has(name)) return null;
   return (
-    <Alert variant="warning">
-      <Icon name="alert" />
-      <AlertTitle className="wrap-anywhere">The recipe fixes {name}</AlertTitle>
-      <AlertDescription>
-        This server runs its recipe&apos;s own value of {name}, so this one has no effect while it
-        stays on this revision.
-      </AlertDescription>
-    </Alert>
+    <Callout tone="warning" title={`The recipe fixes ${name}`}>
+      This server runs its recipe&apos;s own value of {name}, so this one has no effect while it
+      stays on this revision.
+    </Callout>
   );
 }
 

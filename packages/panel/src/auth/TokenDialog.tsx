@@ -8,6 +8,7 @@ import { useMe } from "../navigation/me.ts";
 import { LockedBecause, refusedIn, rowReason } from "../org/LockedBecause.tsx";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { CopyField } from "../ui/CopyButton.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -80,10 +81,9 @@ function ExpiryField({
       <span className="text-xs text-muted-foreground">Expires</span>
       <Pills label="Expires" value={expiry} choices={EXPIRIES} onChange={onExpiry} />
       {expiry === "never" ? (
-        <p role="status" className="flex items-start gap-1.5 text-xs text-warning-foreground">
-          <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
+        <Callout inline tone="warning">
           This token stays active until you revoke it.
-        </p>
+        </Callout>
       ) : null}
     </div>
   );

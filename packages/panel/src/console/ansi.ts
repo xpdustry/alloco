@@ -6,6 +6,8 @@ import { cn } from "../ui/cn.ts";
 
 const ESC = "\u001b";
 
+// ANSI yellow is the program's own terminal colour, not a warning the panel raises.
+/* oxlint-disable alloco/panel-tone */
 const FOREGROUNDS: ReadonlyMap<string, string> = new Map([
   ["ansi-black", "text-stone-500"],
   ["ansi-red", "text-red-400"],
@@ -43,6 +45,7 @@ const BACKGROUNDS: ReadonlyMap<string, string> = new Map([
   ["ansi-bright-cyan", "bg-cyan-400/40"],
   ["ansi-bright-white", "bg-stone-400/50"],
 ]);
+/* oxlint-enable alloco/panel-tone */
 
 const DECORATIONS: ReadonlyMap<string, string> = new Map([
   ["bold", "font-bold"],

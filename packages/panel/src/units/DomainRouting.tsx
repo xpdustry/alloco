@@ -6,6 +6,7 @@ import { portsQuery, unitsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { REMOVE_MARK, useRowFocus } from "../projects/rowFocus.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -248,9 +249,9 @@ function PathRoutes({
         </p>
       )}
       {domain.redirect !== null ? (
-        <p role="status" className="text-xs text-warning">
+        <Callout inline tone="warning">
           Saving removes the redirect.
-        </p>
+        </Callout>
       ) : null}
       <div className="flex items-center gap-3">
         <Button
@@ -329,9 +330,9 @@ function RedirectFields({
         Forwards <code>/docs?page=2</code> to the same path on the target URL instead of its root.
       </CheckOption>
       {domain.routes.length > 0 ? (
-        <p role="status" className="text-xs text-warning">
+        <Callout inline tone="warning">
           Saving removes this domain's {plural(domain.routes.length, "path route", "path routes")}.
-        </p>
+        </Callout>
       ) : null}
     </>
   );

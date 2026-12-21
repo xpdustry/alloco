@@ -3,47 +3,56 @@ import type * as React from "react";
 
 import { cn } from "../cn.ts";
 
-const alertVariants = cva(
-  [
-    "relative grid w-full grid-cols-[0_1fr] items-center gap-y-0.5 border text-sm has-[>svg]:grid-cols-[calc(var(--spacing)*3)_1fr] [&>svg:not([class*=size-])]:size-4",
-    "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_[data-slot=alert-action]]:sm:row-end-3",
-    "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:items-start",
-    "has-[>[data-slot=alert-title]+[data-slot=alert-description]]:[&_svg]:translate-y-0.5",
-    "rounded-lg",
-    "px-3",
-    "py-2.5",
-    "has-[>svg]:gap-x-2.5",
-  ],
-  {
-    variants: {
-      variant: {
-        default: "bg-card text-card-foreground",
-        destructive: "border-destructive/30 bg-destructive/4 [&>svg]:text-destructive",
-        info: "border-info/30 bg-info/4 [&>svg]:text-info",
-        success: "border-success/30 bg-success/4 [&>svg]:text-success",
-        warning: "border-warning/30 bg-warning/4 [&>svg]:text-warning",
-        invert:
-          "border-invert bg-invert text-invert-foreground [&_[data-slot=alert-description]]:text-invert-foreground/70",
-      },
+/*
+ * ReUI's alert, restyled to the panel's callout: a tint of the tone over the surface beneath, a
+ * firmer edge, the title in the tone's ink and the body a step below the foreground. Feature code
+ * reaches it through ui/Callout.tsx, which picks the icon, the live region and the layout.
+ */
+const alertVariants = cva("relative border text-callout-body", {
+  variants: {
+    variant: {
+      default: "bg-card text-card-foreground",
+      note: "border-note-border bg-note-surface [--alert-ink:var(--note)] [--alert-title:var(--foreground)]",
+      destructive:
+        "border-destructive-border bg-destructive-surface [--alert-ink:var(--destructive-foreground)]",
+      info: "border-info-border bg-info-surface [--alert-ink:var(--info-foreground)]",
+      success: "border-success-border bg-success-surface [--alert-ink:var(--success-foreground)]",
+      warning: "border-warning-border bg-warning-surface [--alert-ink:var(--warning-foreground)]",
+      invert:
+        "border-invert bg-invert text-invert-foreground [&_[data-slot=alert-description]]:text-invert-foreground/70",
     },
-    defaultVariants: {
-      variant: "default",
+    layout: {
+      // Laid out in styles/callout.css: actions beside the text once the callout has room.
+      block: "rounded-xl px-4 py-3.5 text-sm in-data-[slot=card]:rounded-lg",
+      // One wrapping line inside a card or row: icon, text, then actions at the end.
+      inline: "flex flex-wrap items-center gap-x-2 gap-y-1.5 rounded-md px-3 py-2 text-xs",
     },
   },
-);
+  defaultVariants: {
+    variant: "default",
+    layout: "block",
+  },
+});
 
 function Alert({
   className,
   variant,
+  layout,
+  role = "alert",
+  children,
   ...props
 }: React.ComponentProps<"div"> & VariantProps<typeof alertVariants>) {
+  const block = (layout ?? "block") === "block";
   return (
     <div
       data-slot="alert"
-      role="alert"
-      className={cn(alertVariants({ variant }), className)}
+      data-layout={block ? "block" : "inline"}
+      role={role}
+      className={cn(alertVariants({ variant, layout }), className)}
       {...props}
-    />
+    >
+      {block ? <div data-slot="alert-grid">{children}</div> : children}
+    </div>
   );
 }
 
@@ -51,7 +60,7 @@ function AlertTitle({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="alert-title"
-      className={cn("col-start-2 line-clamp-1 min-h-4 font-medium tracking-tight", className)}
+      className={cn("font-semibold tracking-tight wrap-anywhere", className)}
       {...props}
     />
   );
@@ -61,10 +70,7 @@ function AlertDescription({ className, ...props }: React.ComponentProps<"div">) 
   return (
     <div
       data-slot="alert-description"
-      className={cn(
-        "col-start-2 grid min-w-0 justify-items-start gap-1 text-sm wrap-anywhere text-muted-foreground [&_p]:leading-relaxed",
-        className,
-      )}
+      className={cn("min-w-0 wrap-anywhere [&_p]:leading-relaxed [&>*+*]:mt-1", className)}
       {...props}
     />
   );
@@ -75,7 +81,7 @@ function AlertAction({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="alert-action"
       className={cn(
-        "flex gap-1.5 max-sm:col-start-2 max-sm:mt-2 max-sm:justify-start sm:col-start-3 sm:row-start-1 sm:justify-end sm:self-center",
+        "flex flex-wrap items-center gap-2 empty:hidden in-data-[layout=inline]:pointer-coarse:-my-1.5",
         className,
       )}
       {...props}

@@ -1,0 +1,82 @@
+/*
+ * Callout layout (ui/Callout.tsx over ui/reui/alert.tsx). Both layouts keep the icon and the text
+ * together in a lead group, so the icon stays on the text's first line however the rest wraps.
+ *
+ * A block callout is its own container: the lead, then the actions below it, indented to the text.
+ * Once it is 36rem wide, up to two actions sit beside the lead, and the shorter of the two is
+ * centred on the other; narrower, or with more actions, they wrap below it.
+ */
+@layer components {
+  [data-slot="alert-lead"] > svg {
+    color: var(--alert-ink);
+  }
+  [data-slot="alert-title"] {
+    color: var(--alert-title, var(--alert-ink));
+  }
+
+  /* Inline: the icon sits on the text's first line (a 16px line, a 14px icon). */
+  [data-slot="alert"][data-layout="inline"] > [data-slot="alert-lead"] > svg {
+    flex-shrink: 0;
+    margin-top: 1px;
+  }
+
+  [data-slot="alert"][data-layout="block"] {
+    container-type: inline-size;
+  }
+  [data-slot="alert-grid"] {
+    display: grid;
+    align-items: start;
+    /* Each track carries its own spacing, so a missing action or dismiss leaves no gap. */
+    grid-template-columns: minmax(0, 1fr) var(--alert-side, 0px) var(--alert-close, 0px);
+    &:has(> [data-slot="alert-dismiss"]) {
+      --alert-close: auto;
+    }
+    &:has(> [data-slot="alert-lead"] > svg) {
+      --alert-icon: 1.625rem;
+    }
+    > [data-slot="alert-lead"] {
+      grid-area: 1 / 1;
+      display: grid;
+      row-gap: 0.125rem;
+      grid-template-columns: var(--alert-icon, 0px) minmax(0, 1fr);
+      > svg {
+        grid-area: 1 / 1;
+        translate: 0 1px;
+      }
+      > [data-slot="alert-title"],
+      > [data-slot="alert-description"] {
+        grid-column: 2;
+      }
+    }
+    > [data-slot="alert-action"] {
+      grid-area: 2 / 1;
+      margin-top: 0.5rem;
+      margin-left: var(--alert-icon, 0px);
+    }
+    /* As tall as the title's line, so a 36px touch button overhangs into the padding instead of
+       pushing the body down. */
+    > [data-slot="alert-dismiss"] {
+      grid-area: 1 / 3;
+      height: 1.25rem;
+      align-items: center;
+      margin-left: 0.5rem;
+    }
+  }
+  @container (width >= 36rem) {
+    /* :has() can't nest, so "at most two actions" is a second, negated :has(). */
+    [data-slot="alert-grid"]:has(> [data-slot="alert-action"]:not(:empty)):not(
+        :has(> [data-slot="alert-action"] > :nth-child(3))
+      ) {
+      --alert-side: auto;
+      > [data-slot="alert-lead"] {
+        align-self: center;
+      }
+      > [data-slot="alert-action"] {
+        grid-area: 1 / 2;
+        align-self: center;
+        flex-wrap: nowrap;
+        margin: 0 0 0 1rem;
+      }
+    }
+  }
+}

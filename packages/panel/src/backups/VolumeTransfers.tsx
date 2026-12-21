@@ -17,12 +17,12 @@ import {
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { announce } from "../ui/Announcer.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import type { MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
@@ -441,11 +441,7 @@ function ImportProgress({
           Upload complete. alloco is storing the archive; it can no longer be cancelled.
         </p>
       ) : null}
-      {phase.kind === "lost" ? (
-        <Alert variant="warning" role="status">
-          <AlertDescription className="wrap-anywhere">{lostNote(volume)}</AlertDescription>
-        </Alert>
-      ) : null}
+      {phase.kind === "lost" ? <Callout tone="warning">{lostNote(volume)}</Callout> : null}
       {phase.kind === "uploaded" && !refused ? (
         <p className="flex items-center gap-2 text-xs text-muted-foreground">
           <Spinner />

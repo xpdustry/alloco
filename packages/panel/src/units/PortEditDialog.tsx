@@ -7,7 +7,7 @@ import { domainsQuery, useUpdatePort } from "../api/network.ts";
 import { MAX_PORT } from "../org/ports.ts";
 import { useOrgPorts } from "../projects/PortFields.tsx";
 import { Button } from "../ui/Button.tsx";
-import { cn } from "../ui/cn.ts";
+import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -26,20 +26,14 @@ function LinkedDomains({ notes }: { readonly notes: PortDomainNotes }) {
   return (
     <>
       {notes.kept === null ? null : (
-        <p
-          role="status"
-          className="rounded-md border border-info/30 bg-info/10 px-3 py-2 text-xs text-info-foreground"
-        >
+        <Callout inline tone="info">
           {notes.kept}
-        </p>
+        </Callout>
       )}
       {notes.direct === null ? null : (
-        <p
-          role="status"
-          className="rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs break-words text-warning-foreground"
-        >
+        <Callout inline tone="warning">
           {notes.direct}
-        </p>
+        </Callout>
       )}
     </>
   );
@@ -177,19 +171,11 @@ function RunningNote({
 }) {
   if (!running) return null;
   return (
-    <p
-      role="status"
-      className={cn(
-        "rounded-md border px-3 py-2 text-xs",
-        published
-          ? "border-warning/30 bg-warning/10 text-warning-foreground"
-          : "border-info/30 bg-info/10 text-info-foreground",
-      )}
-    >
+    <Callout inline tone={published ? "warning" : "info"}>
       {published
         ? `This server is running and currently holds this port. ${LIVE_PORT}`
         : "This server is running. The public port will be published the next time it starts."}
-    </p>
+    </Callout>
   );
 }
 

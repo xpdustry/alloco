@@ -17,12 +17,12 @@ import { countsOf, diffLines } from "../recipes/diff.ts";
 import { DiffLines } from "../recipes/DiffLines.tsx";
 import { BulletList } from "../ui/BulletList.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Field, Select } from "../ui/Field.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { RecipeValueInput } from "../variables/RecipeValueInput.tsx";
 import {
@@ -316,11 +316,9 @@ function MovePreview({
   return (
     <>
       {blockers.length === 0 ? null : (
-        <Alert variant="destructive">
-          <AlertDescription>
-            <BulletList lines={blockers} />
-          </AlertDescription>
-        </Alert>
+        <Callout tone="danger">
+          <BulletList lines={blockers} />
+        </Callout>
       )}
       <AskedValues asks={plan.asks} move={move} />
       <section aria-label="What changes" className="flex flex-col gap-2">

@@ -5,6 +5,7 @@ import type { Schemas } from "../api/client.ts";
 import { useCheckDomain, useSkipVerification } from "../api/network.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -174,10 +175,9 @@ export function DomainDiagnostics({
         </span>
       </div>
       {callouts.map((callout) => (
-        <p key={callout} role="status" className="flex gap-1.5 text-xs text-warning">
-          <Icon name="alert" className="mt-px size-3.5 shrink-0" />
+        <Callout key={callout} inline tone="warning">
           {callout}
-        </p>
+        </Callout>
       ))}
       {last !== null ? (
         <>

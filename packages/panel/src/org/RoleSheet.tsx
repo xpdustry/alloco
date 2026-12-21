@@ -13,6 +13,7 @@ import { failureOf } from "../api/remote.ts";
 import { useEdit } from "../api/seen.ts";
 import { guarded, useLeaveGuard } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -156,13 +157,10 @@ function Stuck({
 }) {
   if (ids.length === 0) return null;
   return (
-    <p className="flex items-start gap-1.5 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground">
-      <Icon name="alert" className="mt-0.5 size-3.5 shrink-0" />
-      <span>
-        You can't add {quoted(ids.map((id) => Permissions.labelOn(id, homeScope(home))))} where this
-        role is held, so untick {ids.length === 1 ? "it" : "them"} to save.
-      </span>
-    </p>
+    <Callout inline tone="warning">
+      You can't add {quoted(ids.map((id) => Permissions.labelOn(id, homeScope(home))))} where this
+      role is held, so untick {ids.length === 1 ? "it" : "them"} to save.
+    </Callout>
   );
 }
 
@@ -172,18 +170,18 @@ function Stuck({
  */
 function Moved({ onLoad }: { readonly onLoad: () => void }) {
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+    <Callout
+      inline
+      tone="warning"
+      actions={
+        <Button size="sm" variant="ghost" onClick={onLoad}>
+          Load their change
+        </Button>
+      }
     >
-      <span>
-        Someone else changed this role since you opened it. Load their change to keep your edits on
-        top of it, or discard yours to start again from theirs.
-      </span>
-      <Button size="sm" variant="ghost" className="pointer-coarse:min-h-10" onClick={onLoad}>
-        Load their change
-      </Button>
-    </div>
+      Someone else changed this role since you opened it. Load their change to keep your edits on
+      top of it, or discard yours to start again from theirs.
+    </Callout>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
@@ -13,15 +13,14 @@ import {
   useUpdateProgress,
 } from "../api/system.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
-import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Icon, type IconName } from "../ui/Icons.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Status = Schemas["SystemUpdateStatus"];
@@ -43,46 +42,6 @@ const RESTARTS: typeof STAGES = {
   done: { label: "Restarted", tone: "success" },
   rolled_back: { label: "Restart rolled back", tone: "danger" },
 };
-
-type NoticeTone = "muted" | "info" | "success" | "warning" | "danger";
-
-const NOTICE_ICONS: Readonly<Record<NoticeTone, IconName>> = {
-  muted: "info",
-  info: "info",
-  success: "check",
-  warning: "alert",
-  danger: "error",
-};
-
-export function Notice({
-  tone,
-  children,
-  busy = false,
-}: {
-  readonly tone: NoticeTone;
-  readonly children: ReactNode;
-  readonly busy?: boolean;
-}) {
-  return (
-    <div
-      role="status"
-      className={cn(
-        "flex items-start gap-2 rounded-md border px-3 py-2 text-xs",
-        tone === "muted" && "border-border bg-muted/40 text-muted-foreground",
-        tone === "info" && "border-info/30 bg-info/10 text-info-foreground",
-        tone === "success" && "border-success/30 bg-success/10 text-success-foreground",
-        tone === "warning" && "border-warning/30 bg-warning/10 text-warning-foreground",
-        tone === "danger" && "border-destructive/30 bg-destructive/10 text-destructive-foreground",
-      )}
-    >
-      <span aria-hidden className="relative mt-px grid size-3.5 shrink-0 place-items-center">
-        <Icon name={NOTICE_ICONS[tone]} className={cn("size-3.5", busy && "animate-grace-out")} />
-        {busy ? <Spinner role="presentation" className="absolute size-3.5" /> : null}
-      </span>
-      <div className="min-w-0 break-words">{children}</div>
-    </div>
-  );
-}
 
 function LatestRelease({ status }: { readonly status: Status }) {
   const release = status.available;
@@ -124,11 +83,9 @@ function LastUpdate({ status }: { readonly status: Status }) {
 function Recovery({ record }: { readonly record: Status["record"] }) {
   const what = record?.kind === "restart" ? "restart" : "update";
   return (
-    <Notice tone="warning">
+    <Callout tone="warning" title={`The ${what} was interrupted`}>
+      <p>Scheduled backups are paused until it finishes or rolls back.</p>
       <p>
-        The {what} was interrupted. Scheduled backups are paused until it finishes or rolls back.
-      </p>
-      <p className="mt-1">
         {record?.stage !== "running" ? (
           what === "restart" ? (
             "Resume to finish restoring alloco as it ran before the restart."
@@ -148,15 +105,15 @@ function Recovery({ record }: { readonly record: Status["record"] }) {
           </>
         )}
       </p>
-      <p className="mt-1">
+      <p>
         Run this on the host for the full <code>alloco update resume</code> command.
       </p>
       <CopyableValue
         text="docker exec alloco alloco update status"
         what="Recovery command"
-        className="mt-1 font-semibold [&>span]:break-normal"
+        className="font-semibold [&>span]:break-normal"
       />
-    </Notice>
+    </Callout>
   );
 }
 
@@ -170,47 +127,47 @@ function Followed({
   switch (progress.kind) {
     case "working":
       return (
-        <Notice tone="info" busy>
+        <Callout tone="info" busy>
           {progress.label}… The panel reconnects once alloco answers again.
-        </Notice>
+        </Callout>
       );
     case "done":
       return (
-        <Notice tone="success">
+        <Callout tone="success">
           Updated to <span className="font-mono">{progress.version}</span>.
-        </Notice>
+        </Callout>
       );
     case "rolled_back":
       return (
-        <Notice tone="danger">
-          The update rolled back. The previous release is running again.
-          {progress.failure === null ? null : <p className="mt-1">{progress.failure}</p>}
-        </Notice>
+        <Callout tone="danger" raised title="The update rolled back">
+          <p>The previous release is running again.</p>
+          {progress.failure === null ? null : <p>{progress.failure}</p>}
+        </Callout>
       );
     case "interrupted":
       return <Recovery record={status.record} />;
     case "stalled":
       return (
-        <Notice tone="danger">
-          The updater stopped before it began. Read why with{" "}
+        <Callout tone="danger" raised title="The updater stopped before it began">
+          Read why with{" "}
           <CopyableValue text="docker logs alloco-updater" what="Updater log command" /> on the
           host.
-        </Notice>
+        </Callout>
       );
     case "timed_out":
       return (
-        <Notice tone="warning">
-          <p>The update has taken more than 3 minutes. Check the updater log on the host.</p>
+        <Callout tone="warning" title="The update has taken more than 3 minutes">
+          <p>Check the updater log on the host.</p>
           <CopyableValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="mt-1 font-semibold [&>span]:break-normal"
+            className="font-semibold [&>span]:break-normal"
           />
-          <p className="mt-1">
+          <p>
             If the updater stopped before finishing, resume it with{" "}
             <CopyableValue text="docker start alloco-updater" what="Resume command" />.
           </p>
-        </Notice>
+        </Callout>
       );
   }
 }
@@ -257,16 +214,22 @@ function UpdateState({
   if (status.needsRecovery) return <Recovery record={status.record} />;
   if (status.inProgress) {
     return (
-      <Notice tone="info" busy>
+      <Callout tone="info" busy>
         An update is under way. This page follows it until it settles.
-      </Notice>
+      </Callout>
     );
   }
   if (status.record?.stage === "rolled_back" && status.record.failure !== null) {
+    const restart = status.record.kind === "restart";
     return (
-      <Notice tone="danger">
-        The previous release is running again. <span>{status.record.failure}</span>
-      </Notice>
+      <Callout tone="danger" title={restart ? "The restart rolled back" : "The update rolled back"}>
+        <p>
+          {restart
+            ? "The restarted node did not stay ready, so alloco runs as it did before."
+            : "The previous release is running again."}
+        </p>
+        <p>{status.record.failure}</p>
+      </Callout>
     );
   }
   return null;
@@ -284,10 +247,9 @@ function Body({
   return (
     <CardBody className="flex flex-col gap-4">
       {status.supported ? null : (
-        <Notice tone="muted">
-          <span className="font-medium text-foreground">Updating from the panel is off.</span>{" "}
+        <Callout icon="info" title="Updating from the panel is off">
           {status.unsupportedReason}
-        </Notice>
+        </Callout>
       )}
       <dl className="grid grid-cols-2 gap-3 lg:grid-cols-3 max-lg:[&>div:last-child]:col-span-2">
         <Detail label="Running version" mono>

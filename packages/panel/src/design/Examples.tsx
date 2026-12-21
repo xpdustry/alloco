@@ -5,6 +5,7 @@ import { BudgetFields } from "../org/BudgetFields.tsx";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
@@ -23,14 +24,17 @@ import { mindustry, projects } from "./samples.ts";
 function Example({
   title,
   description,
+  wide = false,
   children,
 }: {
   readonly title: string;
   readonly description: string;
+  /** Spans both columns, for examples that change with their width. */
+  readonly wide?: boolean;
   readonly children: ReactNode;
 }) {
   return (
-    <Card>
+    <Card className={wide ? "col-span-full" : undefined}>
       <CardHeader title={title} description={description} />
       <CardBody className="grid gap-4">{children}</CardBody>
     </Card>
@@ -287,6 +291,124 @@ export function Controls() {
   );
 }
 
+function Callouts() {
+  const [dismissed, setDismissed] = useState(false);
+  return (
+    <Example
+      wide
+      title="Callouts"
+      description="Pick the tone by meaning. Keep the title short and put what to do next in the actions."
+    >
+      <div data-callout-gallery="" className="grid gap-3">
+        <Callout tone="note" title="Backups stay on this node">
+          Add a destination in the organisation settings to keep a copy elsewhere.
+        </Callout>
+        <Callout
+          tone="info"
+          title="alloco 0.4.2 is ready"
+          actions={
+            <>
+              <Button size="sm">
+                <Icon name="refresh" />
+                Update node
+              </Button>
+              <Button size="sm">What&apos;s new</Button>
+            </>
+          }
+        >
+          Restarts the panel for about 20 seconds. Servers keep running.
+        </Callout>
+        <Callout tone="success" title="survival-eu is reachable">
+          Players can join at play.example.net:6567.
+        </Callout>
+        <Callout
+          tone="warning"
+          title="19 checks need refreshing"
+          actions={
+            <Button size="sm">
+              <Icon name="refresh" />
+              Run checks
+            </Button>
+          }
+        >
+          They last ran 3 days ago. Run them again to see the node&apos;s current state.
+        </Callout>
+        <Callout
+          tone="danger"
+          title="Setup failed"
+          actions={
+            <>
+              <Button size="sm">View steps</Button>
+              <Button size="sm">
+                <Icon name="trash" />
+                Delete
+              </Button>
+              <Button size="sm">
+                <Icon name="refresh" />
+                Retry
+              </Button>
+            </>
+          }
+        >
+          Three actions stay below the text at any width.
+        </Callout>
+        <Callout tone="danger" title="Ran out of memory">
+          This server used all of its 2 GiB memory limit and was stopped. Give it more memory in
+          Settings.
+        </Callout>
+        {dismissed ? (
+          <div>
+            <Button size="sm" onClick={() => setDismissed(false)}>
+              Show the dismissible note
+            </Button>
+          </div>
+        ) : (
+          <Callout
+            tone="note"
+            title="Ports are shared across the node"
+            onDismiss={() => setDismissed(true)}
+          >
+            Another project may already use a port you pick. alloco suggests a free one.
+          </Callout>
+        )}
+        <Callout tone="warning">
+          A body without a title for a one-off sentence that still needs to stand apart.
+        </Callout>
+        <Callout tone="info" busy>
+          Restarting alloco… The panel reconnects once alloco answers again.
+        </Callout>
+      </div>
+      <div className="grid gap-2">
+        <Callout inline tone="note">
+          Only a process that starts as root holds these capabilities.
+        </Callout>
+        <Callout inline tone="info">
+          This server is running. The public port will be published the next time it starts.
+        </Callout>
+        <Callout inline tone="success">
+          *.example.net is approved for this organisation, so no TXT record is needed.
+        </Callout>
+        <Callout
+          inline
+          tone="warning"
+          title="Updated elsewhere."
+          actions={
+            <Button size="sm" variant="ghost">
+              Reload latest
+            </Button>
+          }
+        >
+          Reload the latest version before saving.
+        </Callout>
+        <Callout inline tone="danger">
+          survival-eu-with-a-very-long-name-that-should-wrap-anywhere-on-a-narrow-phone could not be
+          reached.
+        </Callout>
+      </div>
+    </Example>
+  );
+}
+
 export function Feedback() {
   const [confirm, setConfirm] = useState(false);
   const [failed, setFailed] = useState(true);
@@ -317,6 +439,7 @@ export function Feedback() {
           </ConfirmDialog>
         ) : null}
       </Example>
+      <Callouts />
       <Example
         title="Notifications"
         description="Use a toast for a short acknowledgement. Keep actionable errors on the page."

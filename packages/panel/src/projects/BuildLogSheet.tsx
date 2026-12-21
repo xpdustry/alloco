@@ -20,6 +20,7 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
@@ -332,7 +333,7 @@ export function BuildLogSheet({
             </LogSheetDescription>
             <BuildDetails build={build} />
             {build.state === "needs_attention" ? (
-              <p className="text-xs text-warning-foreground">
+              <Callout inline tone="warning">
                 Review this build under Operations in{" "}
                 <Link
                   to={paths.project(org, build.projectId, "history")}
@@ -341,7 +342,7 @@ export function BuildLogSheet({
                   Activity
                 </Link>
                 .
-              </p>
+              </Callout>
             ) : null}
           </div>
           {build.error ? (

@@ -3,6 +3,7 @@ import { useState } from "react";
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { useRemoveMembership, useUpdateMembership } from "../api/orgAdmin.ts";
+import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { FormDialog } from "./FormDialog.tsx";
@@ -63,9 +64,9 @@ function EditAccess({
         onRole={setRole}
       />
       {moved ? (
-        <p role="alert" className="text-sm text-warning-foreground">
+        <Callout inline tone="warning">
           Access changed. Close and reopen to review the latest role.
-        </p>
+        </Callout>
       ) : null}
     </FormDialog>
   );

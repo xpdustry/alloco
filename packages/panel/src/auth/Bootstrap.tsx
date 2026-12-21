@@ -108,7 +108,7 @@ type Place = -1 | 0 | 1;
 const MARK = {
   [-1]: {
     button: "text-muted-foreground hover:text-foreground",
-    dot: "border-success/30 bg-success/10 text-success-foreground",
+    dot: "border-success-border bg-success-surface text-success-foreground",
   },
   0: { button: "text-foreground", dot: "border-brand bg-brand text-primary-foreground" },
   1: { button: "text-muted-foreground", dot: "" },

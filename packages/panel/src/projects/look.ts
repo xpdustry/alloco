@@ -209,6 +209,8 @@ export const COLOURS: ReadonlyArray<Colour> = [
     swatch: "bg-green-400",
   },
   { id: "lime", label: "Lime", bg: "bg-lime-300/15", fg: "text-lime-300", swatch: "bg-lime-300" },
+  // Lemon is a colour someone picks for their project, not a warning.
+  /* oxlint-disable alloco/panel-tone */
   {
     id: "yellow",
     label: "Lemon",
@@ -216,6 +218,7 @@ export const COLOURS: ReadonlyArray<Colour> = [
     fg: "text-yellow-200",
     swatch: "bg-yellow-200",
   },
+  /* oxlint-enable alloco/panel-tone */
   {
     id: "stone",
     label: "Taupe",

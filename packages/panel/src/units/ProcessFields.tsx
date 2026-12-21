@@ -1,5 +1,6 @@
 import { Advanced } from "../projects/Advanced.tsx";
 import { DEFAULT_OWNER } from "../projects/volumeCap.ts";
+import { Callout } from "../ui/Callout.tsx";
 import { Checkbox, Field, Input, Textarea } from "../ui/Field.tsx";
 import {
   CAPABILITIES,
@@ -104,9 +105,9 @@ function Capabilities({
         user, like nextcloud or linuxserver/*, need CHOWN, SETUID and SETGID.
       </p>
       {picked.length > 0 && !root ? (
-        <p role="status" className="text-xs text-warning-foreground">
+        <Callout inline tone="warning">
           Run as is not 0, so the capabilities ticked grant nothing.
-        </p>
+        </Callout>
       ) : null}
     </fieldset>
   );

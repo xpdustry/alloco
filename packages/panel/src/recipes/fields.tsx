@@ -7,6 +7,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { PortExposure } from "../projects/PortExposure.tsx";
 import { fieldsOf, recipeExposure } from "../projects/recipeFacts.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { TEMPLATE_HINT } from "../ui/codeTemplates.ts";
@@ -75,19 +76,20 @@ export function RefusedEdit({ className }: { readonly className?: string }) {
   const editor = useEditor();
   if (editor.refused === null) return null;
   return (
-    <div
-      role="alert"
-      className={cn(
-        "flex flex-wrap items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/5 px-3 py-2 text-sm",
-        className,
-      )}
+    <Callout
+      inline
+      tone="danger"
+      raised
+      className={className}
+      actions={
+        <Button size="sm" variant="ghost" onClick={editor.openYaml}>
+          <Icon name="code" />
+          Open YAML
+        </Button>
+      }
     >
-      <span className="min-w-0 flex-1 text-destructive-foreground">{editor.refused}</span>
-      <Button size="sm" variant="ghost" className="ml-auto" onClick={editor.openYaml}>
-        <Icon name="code" />
-        Open YAML
-      </Button>
-    </div>
+      {editor.refused}
+    </Callout>
   );
 }
 

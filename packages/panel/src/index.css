@@ -5,6 +5,7 @@
 @import "./styles/budget.css";
 @import "./styles/dock.css";
 @import "./styles/palettes.css";
+@import "./styles/callout.css";
 
 @font-face {
   font-family: "Paper Mono";
@@ -63,6 +64,23 @@
   --info-foreground: #7dd3fc;
   --invert: #faf8f5;
   --invert-foreground: #0c0b0a;
+
+  /*
+   * Callout tones (ui/Callout.tsx): a tint of each ink over whatever surface the callout sits on,
+   * with a firmer edge. Body copy stays a step below the foreground so the tone colours the title.
+   */
+  --note: var(--muted-foreground);
+  --note-surface: color-mix(in oklab, var(--note) 8%, transparent);
+  --note-border: color-mix(in oklab, var(--note) 35%, transparent);
+  --info-surface: color-mix(in oklab, var(--info-foreground) 8%, transparent);
+  --info-border: color-mix(in oklab, var(--info-foreground) 35%, transparent);
+  --success-surface: color-mix(in oklab, var(--success-foreground) 8%, transparent);
+  --success-border: color-mix(in oklab, var(--success-foreground) 35%, transparent);
+  --warning-surface: color-mix(in oklab, var(--warning-foreground) 8%, transparent);
+  --warning-border: color-mix(in oklab, var(--warning-foreground) 35%, transparent);
+  --destructive-surface: color-mix(in oklab, var(--destructive-foreground) 8%, transparent);
+  --destructive-border: color-mix(in oklab, var(--destructive-foreground) 35%, transparent);
+  --callout-body: color-mix(in oklab, var(--foreground) 86%, transparent);
 
   /* Study 9's graph inks: CPU, memory, disk, network in, network out. */
   --chart-1: #fdba74;
@@ -173,6 +191,18 @@
   --color-info-foreground: var(--info-foreground);
   --color-invert: var(--invert);
   --color-invert-foreground: var(--invert-foreground);
+  --color-note: var(--note);
+  --color-note-surface: var(--note-surface);
+  --color-note-border: var(--note-border);
+  --color-info-surface: var(--info-surface);
+  --color-info-border: var(--info-border);
+  --color-success-surface: var(--success-surface);
+  --color-success-border: var(--success-border);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-border: var(--warning-border);
+  --color-destructive-surface: var(--destructive-surface);
+  --color-destructive-border: var(--destructive-border);
+  --color-callout-body: var(--callout-body);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
   --color-chart-3: var(--chart-3);

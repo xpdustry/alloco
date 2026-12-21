@@ -14,6 +14,7 @@ import { systemStatusQuery, systemUpdateQuery } from "../api/system.ts";
 import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardBody, CardHeader, Detail, HeaderBar } from "../ui/Card.tsx";
 import { CopyableValue } from "../ui/CopyButton.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
@@ -348,15 +349,15 @@ const sentence = (detail: string) => {
 function LastError({ error }: { readonly error: Schemas["GatewayStatus"]["lastError"] }) {
   if (error === null) return null;
   return (
-    <div className="flex flex-col gap-0.5 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs">
-      <p className="font-medium text-destructive-foreground">
-        {isGatewayFailure(error.tag) ? ERROR_TITLES[error.tag] : "Gateway push failed"}
-      </p>
-      <p className="break-words">{sentence(error.detail)}</p>
-      <p className="text-muted-foreground">
+    <Callout
+      tone="danger"
+      title={isGatewayFailure(error.tag) ? ERROR_TITLES[error.tag] : "Gateway push failed"}
+    >
+      <p>{sentence(error.detail)}</p>
+      <p className="text-xs text-muted-foreground">
         <Time at={error.at} />
       </p>
-    </div>
+    </Callout>
   );
 }
 

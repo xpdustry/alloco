@@ -283,7 +283,7 @@ function LivePill({
     <Tooltip content={detail} className="min-w-0 shrink max-md:shrink-0">
       <span
         role="status"
-        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning/30 bg-warning/10 px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
+        className="flex min-w-0 shrink animate-in items-center gap-1.5 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-xs whitespace-nowrap text-warning-foreground duration-300 fill-mode-both fade-in motion-reduce:duration-0 max-md:w-full max-md:justify-center max-md:rounded-none max-md:border-x-0 max-md:border-t-0 md:delay-1000"
       >
         <StatusDot tone={state === "offline" ? "danger" : "warn"} className="size-1.5 shrink-0" />
         <span className="truncate">{LIVENESS_WORDS[state]}</span>

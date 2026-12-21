@@ -169,7 +169,7 @@ function IncidentRow({ org, incident }: { readonly org: string; readonly inciden
       className={cn(
         "flex min-h-14 w-full items-center gap-3 border-b px-4 py-3 text-left focus-ring-inset transition-colors",
         incident.tone === "danger"
-          ? "border-destructive/30 bg-destructive/12 text-destructive-foreground active:bg-destructive/20"
+          ? "border-destructive-border bg-destructive-surface text-destructive-foreground active:bg-destructive/20"
           : "border-attention/30 bg-attention/12 text-attention active:bg-attention/20",
       )}
     >

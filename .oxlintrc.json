@@ -532,6 +532,17 @@
           }
         ]
       }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
+      "excludeFiles": [
+        "packages/panel/src/ui/**",
+        "packages/panel/src/**/*.test.ts",
+        "packages/panel/src/**/*.test.tsx"
+      ],
+      "rules": {
+        "alloco/panel-tone": "error"
+      }
     }
   ]
 }

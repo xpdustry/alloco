@@ -19,6 +19,7 @@ import { paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, HeaderBar } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
@@ -30,7 +31,6 @@ import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -102,12 +102,7 @@ function RestoreOptions({
         </p>
       ) : null}
       {backup.includesManagedFiles ? (
-        <Alert variant="warning">
-          <Icon name="alert" />
-          <AlertDescription className="text-foreground">
-            Restoring managed files can bring back old secret values.
-          </AlertDescription>
-        </Alert>
+        <Callout tone="warning">Restoring managed files can bring back old secret values.</Callout>
       ) : null}
       {servers.length > 0 || volume === undefined ? (
         <Checkbox

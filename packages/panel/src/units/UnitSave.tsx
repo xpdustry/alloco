@@ -8,10 +8,10 @@ import { keys } from "../api/keys.ts";
 import { awaitOperation } from "../api/operations.ts";
 import { usePinned } from "../api/seen.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { Alert, AlertDescription, AlertTitle } from "../ui/reui/alert.tsx";
 import { toast } from "../ui/Toaster.tsx";
 import { holdPower } from "./PowerControls.tsx";
 import { type Edit, finished, rebase, saveThenRestart, seedOf, type Outcome } from "./unitSave.ts";
@@ -145,21 +145,17 @@ export function SaveNotice({ save }: { readonly save: UnitSave }) {
   if (outcome.kind === "rebased") {
     const words = rebasedWords(unit.name, outcome.both);
     return (
-      <Alert variant="warning">
-        <Icon name="alert" />
-        <AlertTitle>{words.title}</AlertTitle>
-        <AlertDescription>{words.detail}</AlertDescription>
-      </Alert>
+      <Callout tone="warning" title={words.title}>
+        {words.detail}
+      </Callout>
     );
   }
   if (outcome.kind === "restart-failed") {
     return (
       <div className="flex flex-col gap-3">
-        <Alert variant="warning">
-          <Icon name="restart" />
-          <AlertTitle>Saved, but {unit.name} did not restart</AlertTitle>
-          <AlertDescription>Retry restarting {unit.name} to apply your changes.</AlertDescription>
-        </Alert>
+        <Callout tone="warning" icon="restart" title={`Saved, but ${unit.name} did not restart`}>
+          Retry restarting {unit.name} to apply your changes.
+        </Callout>
         <ProblemBanner error={outcome.error} title="Could not restart" />
       </div>
     );

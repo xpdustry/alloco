@@ -8,6 +8,7 @@ import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { AddRangeDialog } from "../org/PortRanges.tsx";
 import { sharedServers } from "../shares/shares.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
@@ -85,25 +86,30 @@ export function PortReach({
     reason = `Every public port in this organisation's ranges is taken, so ${which.toLowerCase()} ${shut.length === 1 ? "stays" : "stay"} private and ${impact}. ${ASK_ADMIN}`;
   }
   return (
-    <div
-      role="note"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-sm"
-    >
-      <Icon name="alert" className="text-warning" />
-      <p className="min-w-0 flex-1 basis-60">{reason}</p>
-      {free ? (
-        <Button size="sm" onClick={() => change((previous) => ({ ...previous, ports: opened }))}>
-          <Icon name="globe" />
-          Make public
-        </Button>
-      ) : (
-        <GatedButton gate={ports.addRange} size="sm" onClick={() => setAdding(true)}>
-          <Icon name="plus" />
-          Add port range
-        </GatedButton>
-      )}
+    <>
+      <Callout
+        tone="warning"
+        actions={
+          free ? (
+            <Button
+              size="sm"
+              onClick={() => change((previous) => ({ ...previous, ports: opened }))}
+            >
+              <Icon name="globe" />
+              Make public
+            </Button>
+          ) : (
+            <GatedButton gate={ports.addRange} size="sm" onClick={() => setAdding(true)}>
+              <Icon name="plus" />
+              Add port range
+            </GatedButton>
+          )
+        }
+      >
+        {reason}
+      </Callout>
       {adding ? <AddRangeDialog org={ports.org} onClose={() => setAdding(false)} /> : null}
-    </div>
+    </>
   );
 }
 

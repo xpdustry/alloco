@@ -13,6 +13,7 @@ import {
 } from "../api/storage.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -104,17 +105,17 @@ function StaleDraft({
 }) {
   if (!stale) return null;
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+    <Callout
+      inline
+      tone="warning"
+      actions={
+        <Button size="sm" variant="ghost" onClick={onRestart}>
+          Reload latest
+        </Button>
+      }
     >
-      <span>
-        This policy was updated while you were editing. Reload the latest version before saving.
-      </span>
-      <Button size="sm" variant="ghost" onClick={onRestart}>
-        Reload latest
-      </Button>
-    </div>
+      This policy was updated while you were editing. Reload the latest version before saving.
+    </Callout>
   );
 }
 

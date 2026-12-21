@@ -144,6 +144,7 @@ export function StartOrderCard({ org, unit }: { readonly org: string; readonly u
     >
       {failure !== null ? (
         <ProblemBanner
+          raised={false}
           className="m-3"
           title="Could not load the organisation’s servers"
           error={failure.error}

@@ -48,19 +48,19 @@ const LEVEL_LOOK: Readonly<Record<LogLevel, LevelLook>> = {
     name: "Info",
     icon: "info",
     count: "info",
-    on: "border-info/40 bg-info/12 text-info-foreground",
+    on: "border-info-border bg-info-surface text-info-foreground",
   },
   WARN: {
     name: "Warnings",
     icon: "alert",
     count: "warn",
-    on: "border-warning/40 bg-warning/12 text-warning-foreground",
+    on: "border-warning-border bg-warning-surface text-warning-foreground",
   },
   ERROR: {
     name: "Errors",
     icon: "error",
     count: "error",
-    on: "border-destructive/40 bg-destructive/12 text-destructive-foreground",
+    on: "border-destructive-border bg-destructive-surface text-destructive-foreground",
   },
 };
 

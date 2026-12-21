@@ -24,6 +24,7 @@ import {
 import { FormDialog } from "../org/FormDialog.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { CodeArea } from "../ui/CodeArea.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
@@ -102,18 +103,18 @@ function BehindBanner({
   readonly onLoadLatest: () => void;
 }) {
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
+    <Callout
+      inline
+      tone="warning"
+      actions={
+        <Button size="sm" variant="ghost" onClick={onLoadLatest}>
+          Load latest
+        </Button>
+      }
     >
-      <span>
-        Revision #{recipe.latestRevision.number} was saved while you were editing. Copy your changes
-        from the YAML before loading it.
-      </span>
-      <Button size="sm" variant="ghost" onClick={onLoadLatest}>
-        Load latest
-      </Button>
-    </div>
+      Revision #{recipe.latestRevision.number} was saved while you were editing. Copy your changes
+      from the YAML before loading it.
+    </Callout>
   );
 }
 

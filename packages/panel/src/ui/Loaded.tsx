@@ -34,7 +34,7 @@ export function Remote<T>({
       return <Waiting className={className} />;
     case "failed":
       if (isNotFound(data.error)) {
-        return gone ?? <ProblemBanner className={className} error={data.error} />;
+        return gone ?? <ProblemBanner className={className} error={data.error} raised={false} />;
       }
       return (
         <ProblemBanner
@@ -42,6 +42,7 @@ export function Remote<T>({
           error={data.error}
           onRetry={data.retry}
           retrying={retrying}
+          raised={false}
         />
       );
     case "empty":

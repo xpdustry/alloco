@@ -20,6 +20,7 @@ import { keys } from "../api/keys.ts";
 import { isNotFound, isStale, ProblemError } from "../api/problem.ts";
 import { guarded, useLeaveGuard } from "../navigation/router.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { isSaveShortcut } from "../ui/CodeArea.tsx";
 import { copy } from "../ui/CopyButton.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
@@ -139,13 +140,9 @@ function Notice({
   readonly actions: ReactNode;
 }) {
   return (
-    <div
-      role="status"
-      className="m-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-warning/10 px-3 py-2 text-xs text-warning-foreground"
-    >
-      <span className="min-w-0 flex-1 basis-60">{children}</span>
-      <div className="flex flex-wrap gap-1">{actions}</div>
-    </div>
+    <Callout inline tone="warning" className="m-2" actions={actions}>
+      {children}
+    </Callout>
   );
 }
 

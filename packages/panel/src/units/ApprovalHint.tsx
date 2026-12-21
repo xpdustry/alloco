@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCapability } from "../api/capabilities.ts";
 import { orgDomainVerificationQuery } from "../api/network.ts";
 import { approvalHint } from "../org/approvedDomains.ts";
-import { Alert, AlertDescription } from "../ui/reui/alert.tsx";
+import { Callout } from "../ui/Callout.tsx";
 
 /** Says, while a claim is typed, that the node will verify `hostname` at once for `org`. */
 export function ApprovalHint({
@@ -23,8 +23,8 @@ export function ApprovalHint({
   });
   const hint = approvalHint(verification.data?.approvedDomains, hostname);
   return hint === null ? null : (
-    <Alert variant="success" role="status">
-      <AlertDescription>{hint}</AlertDescription>
-    </Alert>
+    <Callout tone="success" inline>
+      {hint}
+    </Callout>
   );
 }

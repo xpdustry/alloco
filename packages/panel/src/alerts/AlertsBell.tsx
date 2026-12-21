@@ -39,6 +39,7 @@ function Body({
     <>
       {failure === null ? null : (
         <ProblemBanner
+          raised={false}
           className="m-3"
           error={failure.error}
           title="Could not load all alerts"

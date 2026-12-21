@@ -706,7 +706,12 @@ function LoadingSource({
       {wizard.missing ? (
         <div className="flex flex-col items-start gap-3 max-md:p-4">
           {read.state === "failed" ? (
-            <ProblemBanner title="Could not load recipes" error={read.error} onRetry={read.retry} />
+            <ProblemBanner
+              className="self-stretch"
+              title="Could not load recipes"
+              error={read.error}
+              onRetry={read.retry}
+            />
           ) : (
             <p className="text-sm">This recipe is no longer available.</p>
           )}

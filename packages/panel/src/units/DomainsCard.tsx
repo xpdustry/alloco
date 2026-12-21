@@ -6,6 +6,7 @@ import { portsQuery } from "../api/catalog.ts";
 import type { Schemas } from "../api/client.ts";
 import { domainsQuery, useClaimDomain, useUpdateDomain } from "../api/network.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Card } from "../ui/Card.tsx";
 import { Table } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
@@ -461,10 +462,10 @@ function EditHttpDomain({
           onChange={setPicked}
         />
         {domain.provisionDns && !draft.provisionDns ? (
-          <p role="status" className="text-xs text-warning">
+          <Callout inline tone="warning">
             alloco will delete the DNS records it created for {domain.hostname}. Add your own
             records before saving so the site stays reachable.
-          </p>
+          </Callout>
         ) : null}
         <DomainRoutingFields
           unit={unit}

@@ -7,6 +7,7 @@ import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import { integrationsQuery } from "../api/orgAdmin.ts";
 import { Button } from "../ui/Button.tsx";
+import { Callout } from "../ui/Callout.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Menu } from "../ui/Menu.tsx";
@@ -269,9 +270,9 @@ export function BuildFields({
           </Field>
         ) : null}
         {failed ? (
-          <p role="status" className="text-xs text-warning-foreground sm:col-span-2">
+          <Callout inline tone="warning" className="sm:col-span-2">
             Couldn’t load Git integrations for private repositories.
-          </p>
+          </Callout>
         ) : null}
         <Paths form={form} problems={problems} set={set} setArgs={setArgs} />
       </fieldset>
