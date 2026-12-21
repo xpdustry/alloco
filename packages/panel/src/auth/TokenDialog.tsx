@@ -605,6 +605,7 @@ function TokenFooter({
         {refusal === null ? (
           <DialogCancel disabled={pending} onClick={onClose} />
         ) : (
+          // oxlint-disable-next-line alloco/panel-dialog -- Deny answers the agent that asked, so a sheet keeps it beside its ×.
           <Button variant="ghost" disabled={pending} onClick={onClose}>
             {refusal}
           </Button>

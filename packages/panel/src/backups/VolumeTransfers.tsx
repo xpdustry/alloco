@@ -83,7 +83,7 @@ function UploadProgress({ file, sent }: { readonly file: File; readonly sent: nu
         className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
       >
         <div
-          className="h-full rounded-full bg-primary transition-all"
+          className="h-full rounded-full bg-primary motion-safe:transition-all"
           style={{ width: `${percent}%` }}
         />
       </div>
@@ -271,9 +271,7 @@ function ImportFooter({
   if (phase.kind === "uploaded") {
     return refused ? (
       <>
-        <Button variant="ghost" onClick={onClose}>
-          Close
-        </Button>
+        <DialogCancel onClick={onClose}>Close</DialogCancel>
         <Button variant="destructive" onClick={onRetry}>
           Try again
         </Button>
@@ -583,27 +581,27 @@ function ExportDialog({
       title={exportTitle(volume, state)}
       description={exportDescription(volume, state)}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Close
-          </Button>
-          {settled ? (
+        settled ? (
+          <>
+            <DialogCancel onClick={onClose}>Close</DialogCancel>
             <Button variant={state.phase === "ready" ? "outline" : "default"} onClick={onExport}>
               Export again
             </Button>
-          ) : null}
-          {state.phase === "ready" ? (
-            <Button
-              variant="default"
-              nativeButton={false}
-              // A link streams to disk; a fetched Blob would hold the whole archive in memory.
-              render={<a href={backupArchiveHref(state.backup.id)} download />}
-            >
-              <Icon name="download" />
-              Download archive
-            </Button>
-          ) : null}
-        </>
+            {state.phase === "ready" ? (
+              <Button
+                variant="default"
+                nativeButton={false}
+                // A link streams to disk; a fetched Blob would hold the whole archive in memory.
+                render={<a href={backupArchiveHref(state.backup.id)} download />}
+              >
+                <Icon name="download" />
+                Download archive
+              </Button>
+            ) : null}
+          </>
+        ) : (
+          <Button onClick={onClose}>Close</Button>
+        )
       }
     >
       {state.phase === "ready" ? (

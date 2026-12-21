@@ -6,8 +6,13 @@ import { expect, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
 import { patchJson, type WorkerNode, withToken } from "./harness.ts";
-import { headOf, probeRhythm } from "./rhythm.ts";
+import { headOf, probeLook, probeRhythm } from "./rhythm.ts";
 import { test, waitUntilSettled } from "./visualHelpers.ts";
+
+const problemsOn = async (page: Page) => [
+  ...(await page.evaluate(probeRhythm)),
+  ...(await page.evaluate(probeLook)),
+];
 
 const under = (path: string, tabs: ReadonlyArray<string>) => [
   path,
@@ -76,7 +81,7 @@ for (const [area, screens] of Object.entries(AREAS)) {
       for (const each of widths) {
         await page.setViewportSize({ width: each, height });
         await waitUntilSettled(page);
-        expect.soft(await page.evaluate(probeRhythm), `${path} at ${each}px`).toEqual([]);
+        expect.soft(await problemsOn(page), `${path} at ${each}px`).toEqual([]);
       }
     }
   });
@@ -103,7 +108,7 @@ test(
       for (const each of widths) {
         await page.setViewportSize({ width: each, height });
         await waitUntilSettled(page);
-        expect.soft(await page.evaluate(probeRhythm), `${what} at ${each}px`).toEqual([]);
+        expect.soft(await problemsOn(page), `${what} at ${each}px`).toEqual([]);
       }
     };
     await page.goto(`${node.paperPath}/files`);
@@ -140,7 +145,7 @@ test(
       for (const each of widths) {
         await page.setViewportSize({ width: each, height });
         await waitUntilSettled(page);
-        expect.soft(await page.evaluate(probeRhythm), `${what} at ${each}px`).toEqual([]);
+        expect.soft(await problemsOn(page), `${what} at ${each}px`).toEqual([]);
       }
     };
     const screens: ReadonlyArray<readonly [path: string, rows: ReadonlyArray<string | RegExp>]> = [

@@ -249,7 +249,7 @@ const tipStyle = (hover: Hover): CSSProperties => {
     return {
       left: MARGIN + share * (width - 2 * MARGIN),
       ...(hover.below === null
-        ? { bottom: globalThis.innerHeight - Math.max(hover.top - CLEAR, TALLEST) }
+        ? { bottom: document.documentElement.clientHeight - Math.max(hover.top - CLEAR, TALLEST) }
         : { top: hover.below + CLEAR }),
       translate: `${-share * 100}%`,
     };

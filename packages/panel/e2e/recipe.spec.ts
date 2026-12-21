@@ -136,7 +136,9 @@ test("keeps a draft typed in the YAML until it parses, and says where it does no
     /Processes.*Added 300/u,
   );
 
-  await review.getByRole("button", { name: "Keep editing" }).click();
+  // A phone's sheet leaves "Keep editing" to its ×.
+  await expect(review.getByRole("button", { name: "Keep editing" })).toHaveCount(0);
+  await review.getByRole("button", { name: "Close", exact: true }).click();
   await page.getByRole("button", { name: /^Actions for / }).click();
   await page.getByRole("menuitem", { name: "Edit details" }).click();
   const dialog = page.getByRole("dialog", { name: /^Edit / });

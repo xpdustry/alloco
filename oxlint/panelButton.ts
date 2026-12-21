@@ -38,6 +38,9 @@ const overridesHeight = (value: string) =>
         /(?:^|:)!?(?:(?:min-|max-)?h|size)-/u.test(token),
     );
 
+/** `h-auto` hands the height to the content, so a floor under it is layout. */
+const fitsContent = (value: string) => /(?:^|\s)h-auto(?:\s|$)/u.test(value);
+
 const padsItself = (value: string) => /(?:^|[\s:])!?p[xytrblse]?-/u.test(value);
 
 export const panelButton = defineRule({
@@ -72,6 +75,20 @@ export const panelButton = defineRule({
         }
         if (!["Button", "GatedButton"].includes(name)) return;
         const size = attribute(node, "size")?.value;
+        const classes = attribute(node, "className")?.value;
+        const sized = size && contains(size, (value) => value.startsWith("toolbar"));
+        if (
+          !sized &&
+          classes &&
+          contains(classes, overridesHeight) &&
+          !contains(classes, fitsContent)
+        ) {
+          context.report({
+            node: classes,
+            message:
+              "A button's size already answers a mouse and a finger. Pick one of its sizes and remove the local height.",
+          });
+        }
         if (!size) return;
         if (
           contains(size, (value) => value.startsWith("icon") || value === "toolbar-icon") &&
@@ -85,9 +102,7 @@ export const panelButton = defineRule({
               "Name icon buttons with aria-label or aria-labelledby so the action is available without a tooltip.",
           });
         }
-        if (!contains(size, (value) => value === "toolbar" || value === "toolbar-icon")) return;
-        const classes = attribute(node, "className")?.value;
-        if (classes && contains(classes, overridesHeight)) {
+        if (sized && classes && contains(classes, overridesHeight)) {
           context.report({
             node: classes,
             message:

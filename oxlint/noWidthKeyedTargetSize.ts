@@ -33,7 +33,7 @@ const layoutWidth = (utility: string) => {
 };
 
 /** Variants split on colons outside brackets: `max-md:[&_a:hover]:h-10`. */
-const partsOf = (token: string) => {
+export const partsOf = (token: string) => {
   const parts: Array<string> = [];
   let depth = 0;
   let start = 0;

@@ -122,13 +122,12 @@ function ConfirmPowerStep({
       <SheetBody description={CONFIRM_TEXT[verb]}>
         {gate.allowed ? null : <p className="text-xs text-destructive-foreground">{gate.reason}</p>}
       </SheetBody>
-      <div className="flex shrink-0 gap-2 border-t px-4 pt-3 phone-sheet-bottom">
-        <Button variant="outline" className="h-11 flex-1" onClick={onBack}>
+      <div className="flex shrink-0 gap-2 border-t px-4 pt-3 phone-sheet-bottom [&_button]:min-h-11 [&_button]:grow">
+        <Button variant="outline" onClick={onBack}>
           Back
         </Button>
         <Button
           variant="destructive"
-          className="h-11 flex-1"
           loading={power.pending}
           disabled={!gate.allowed || power.locked}
           onClick={() => {

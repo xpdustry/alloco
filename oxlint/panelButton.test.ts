@@ -24,6 +24,21 @@ describe("alloco/panel-button", () => {
   rule.valid("leaves unrelated components alone", '<Thumbnail size="icon" />');
 });
 
+describe("a height at the call site", () => {
+  rule.invalid(
+    "rejects a height for touch",
+    '<Button size="xs" className="pointer-coarse:min-h-11" />',
+    [/Pick one of its sizes/u],
+  );
+  rule.invalid("rejects a height without a size", '<Button className="h-11 flex-1">Back</Button>');
+  rule.invalid(
+    "rejects a square of its own",
+    '<GatedButton size="icon-sm" aria-label={name} className={cn("size-9", ink)} />',
+  );
+  rule.valid("allows a floor under content", '<Button className="h-auto min-h-12 py-3" />');
+  rule.valid("allows a wider target", '<Button size="xs" className="pointer-coarse:min-w-11" />');
+});
+
 describe("toolbar expressions", () => {
   rule.invalid(
     "checks conditional sizes and templates",

@@ -283,9 +283,9 @@ function CommandShortcuts({
     >
       <Button
         type="button"
-        size="icon-sm"
+        size="icon-lg"
         variant="ghost"
-        className="size-9 shrink-0 text-foreground"
+        className="text-foreground"
         aria-label="Previous command"
         disabled={!hasPrevious}
         onPointerDown={keepFocus}
@@ -295,9 +295,9 @@ function CommandShortcuts({
       </Button>
       <Button
         type="button"
-        size="icon-sm"
+        size="icon-lg"
         variant="ghost"
-        className="size-9 shrink-0 text-foreground"
+        className="text-foreground"
         aria-label="Next command"
         disabled={!hasNext}
         onPointerDown={keepFocus}
@@ -311,9 +311,8 @@ function CommandShortcuts({
             <Button
               key={chip.label}
               type="button"
-              size="sm"
               variant="secondary"
-              className="h-8 min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
+              className="min-w-0 flex-1 rounded-md px-2 font-mono text-xs"
               onPointerDown={keepFocus}
               onClick={() => fillChip(chip.insert)}
             >
@@ -504,7 +503,8 @@ function CommandBar({
               variant={canSend ? "brand" : "secondary"}
               size="icon-lg"
               aria-label="Send"
-              className="size-11 shrink-0"
+              // oxlint-disable-next-line alloco/panel-button -- as tall as the message field it ends.
+              className="size-11"
               disabled={!canSend}
               onPointerDown={keepFocus}
             >

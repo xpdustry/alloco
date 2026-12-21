@@ -367,8 +367,7 @@ function SelectedScopeChips({
             type="button"
             variant="ghost"
             size="xs"
-            // Clear sits on a 24 px line with a mouse; any touchscreen gets a full-height target.
-            className="h-6 px-2 text-xs text-muted-foreground pointer-coarse:min-h-11"
+            className="text-muted-foreground"
             onClick={onClear}
           >
             Clear

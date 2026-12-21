@@ -75,3 +75,16 @@ export function resolveVariable(
 
 /** Normalizes file paths to forward slashes for path-scoped rules across operating systems. */
 export const posixFilename = (filename: string) => filename.replaceAll("\\", "/");
+
+/** Every static string under a node: the branches of a `cn` call, a template's text, a `cva` map. */
+export const stringsIn = (node: ESTree.Node): ReadonlyArray<string> => {
+  if (node.type === "Literal") return typeof node.value === "string" ? [node.value] : [];
+  if (node.type === "TemplateElement") return [node.value.raw];
+  return Object.entries(node).flatMap(([key, child]: [string, unknown]) =>
+    key === "parent"
+      ? []
+      : (Array.isArray(child) ? child : [child]).flatMap((each) =>
+          Option.match(asAstNode(each), { onNone: () => [], onSome: stringsIn }),
+        ),
+  );
+};

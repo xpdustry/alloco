@@ -491,6 +491,7 @@
       "rules": {
         "alloco/panel-button": "error",
         "alloco/panel-remove": "error",
+        "alloco/panel-dialog": "error",
         "alloco/panel-surface": "error",
         "alloco/no-native-title-tooltip": "error",
         "alloco/no-raw-resize-observer": "error",
@@ -554,6 +555,14 @@
       ],
       "rules": {
         "alloco/panel-tone": "error"
+      }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
+      "excludeFiles": ["packages/panel/src/**/*.test.ts", "packages/panel/src/**/*.test.tsx"],
+      "rules": {
+        "alloco/panel-motion": "error",
+        "alloco/panel-viewport": "error"
       }
     }
   ]

@@ -122,7 +122,7 @@ function Modal({
 export function Dialog(props: DialogProps) {
   const { open, onClose, side = "center", dismissible = true } = props;
   const { phone } = usePhoneSheet(open);
-  if (phone && side !== "right") {
+  if (phone) {
     return (
       <BottomSheet
         open={open}
