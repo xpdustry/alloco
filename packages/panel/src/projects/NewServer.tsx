@@ -26,6 +26,7 @@ import { Link } from "../navigation/Link.tsx";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { navigate, paths, useSearchParam } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
+import { allOf as allGates } from "../org/gates.ts";
 import { profileOf } from "../recipes/catalogue.ts";
 import { Button } from "../ui/Button.tsx";
 import { Card } from "../ui/Card.tsx";
@@ -501,6 +502,7 @@ function StepBody({
   names,
   body,
   created,
+  secrets,
   onCustomize,
 }: {
   readonly org: string;
@@ -512,6 +514,7 @@ function StepBody({
   readonly names: ReadonlyMap<string, string>;
   readonly body: ReturnType<typeof createOf>;
   readonly created: unknown;
+  readonly secrets: Capability;
   readonly onCustomize: () => void;
 }) {
   const { draft, change, set, recipe, facts, build } = wizard;
@@ -564,6 +567,7 @@ function StepBody({
         recipeKind={facts?.kind}
         recipeDescription={recipe && profileOf(recipe.latestRevision).description}
         build={build}
+        secrets={secrets}
         onCustomize={onCustomize}
       />
     ),
@@ -583,6 +587,7 @@ function StepBody({
         orgUnits={orgUnits}
         facts={facts}
         draft={draft}
+        secrets={secrets}
         change={change}
       />
     ),
@@ -822,16 +827,33 @@ const useStepHeading = (stage: StepId | "git") => {
   return heading;
 };
 
+/** Whether the draft explicitly sends a secret variable or secret install value. */
+const sendsSecrets = (draft: Draft, facts: Wizard["facts"]) =>
+  draft.variables.some((row) => row.secret && row.key.trim() !== "") ||
+  (facts?.variables.some((each) => each.secret && (draft.values[each.key] ?? "") !== "") ?? false);
+
+const submitGateOf = (
+  gate: Capability,
+  secrets: Capability,
+  draft: Draft,
+  facts: Wizard["facts"],
+) => (sendsSecrets(draft, facts) ? allGates([gate, secrets]) : gate);
+
 export function NewServer({ org, project }: { readonly org: string; readonly project: string }) {
   const mobile = useIsMobile();
   const gate = useCapability({ action: "unit.create", targets: { project } });
   const custom = useCapability({ action: "unit.custom", targets: { project } });
+  const secrets = useCapability({
+    action: "secret.write",
+    targets: { scope: `project:${project}` },
+  });
   const { usage } = useOrgUsageIfReadable(org);
   const orgUnits = useOrgUnits(org);
   const wizard = useWizard(org, project, custom);
   const { draft, change, context, step, setStep, steps } = wizard;
   const body = createOf(draft, context);
-  const { create, made, setMade, submit } = useServerCreation(org, project, body, gate);
+  const submitGate = submitGateOf(gate, secrets, draft, wizard.facts);
+  const { create, made, setMade, submit } = useServerCreation(org, project, body, submitGate);
   // Build arguments can contain secrets. Keep them in memory only, even when going Back.
   const editor = useBuildForm(org, project, wizard.git);
   const current = steps[step] ?? STEPS[0];
@@ -907,6 +929,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
                   names={names}
                   body={body}
                   created={create.error}
+                  secrets={secrets}
                   onCustomize={customize}
                 />
               </div>
@@ -914,7 +937,7 @@ export function NewServer({ org, project }: { readonly org: string; readonly pro
                 step={step}
                 last={step === steps.length - 1}
                 problem={problemFor(wizard, current.id, body)}
-                gate={gate}
+                gate={submitGate}
                 creating={create.isPending}
                 onBack={() => navigation.onPick(navigation.current - 1)}
                 onNext={() => {

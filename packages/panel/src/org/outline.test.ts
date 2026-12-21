@@ -31,6 +31,9 @@ describe("the permission outline", () => {
       ["files", 0],
       ["files.read", 1],
       ["files.write", 2],
+      ["backups.manage", 2],
+      ["volumes.manage", 1],
+      ["volumes.delete", 1],
     ]);
   });
 
@@ -60,16 +63,27 @@ describe("the permission outline", () => {
     expect(stateOf(countIn("power", held, (id) => id === "power.control"))).toBe("on");
     // Under a filter, among the rows it keeps.
     expect(countIn("power", held, everything, "restart")).toEqual({ held: 1, total: 1 });
-    expect(inView("node", everything, "View accounts")).toEqual(["people.read"]);
+  });
+
+  it("reads each permission as what it does where it is held, and finds it by that", () => {
+    const labels = (scope: string, query = "") =>
+      linesOf(["files", "access"], everything, () => true, query, scope).flatMap((line) =>
+        line.kind === "permission" ? [line.entry.label] : [],
+      );
+    expect(labels("node")).toContain("View accounts, members, roles and invites");
+    expect(labels("org:org_a")).toContain("View members, roles and invites");
+    expect(labels("unit:unt_a")).toContain("Resize and mount its volumes");
+    expect(labels("node", "accounts")).toEqual(["View accounts, members, roles and invites"]);
+    expect(labels("org:org_a", "accounts")).toEqual([]);
+    expect(inView("access", everything, "accounts", "node")).toEqual(["members.read"]);
   });
 
   it("keeps a floor permission only when nothing else on the place brings it", () => {
-    expect([...settled(["power.read"])]).toEqual(["power.read"]);
-    expect([...settled(["power.read", "network.read"])]).toEqual(["power.read"]);
-    expect([...settled(["network.read", "console.read"])]).toEqual(["console.read"]);
-    expect([...settled(["network.read"], true)]).toEqual([]);
-    expect([...ticked(new Set(["power.read"]), "files.read")]).toEqual(["files.read"]);
-    expect([...unticked(new Set(["power.read"]), "power.read")]).toEqual([]);
+    expect([...settled(["status.read"])]).toEqual(["status.read"]);
+    expect([...settled(["status.read", "console.read"])]).toEqual(["console.read"]);
+    expect([...settled(["status.read"], true)]).toEqual([]);
+    expect([...ticked(new Set(["status.read"]), "files.read")]).toEqual(["files.read"]);
+    expect([...unticked(new Set(["status.read"]), "status.read")]).toEqual([]);
   });
 
   it("takes away on untick what only that tick brought, and keeps what was chosen", () => {
@@ -98,9 +112,8 @@ describe("the permission outline", () => {
   });
 
   it("names what a permission brings from other groups, among what is listed", () => {
-    expect(beyondOf("backups.manage", everything).map((each) => each.id)).toEqual(["files.read"]);
     expect(beyondOf("node.access", everything).map((each) => each.id)).toEqual(["members.read"]);
-    expect(beyondOf("files.write", everything)).toEqual([]);
-    expect(beyondOf("backups.manage", (id) => id !== "files.read")).toEqual([]);
+    expect(beyondOf("backups.manage", everything)).toEqual([]);
+    expect(beyondOf("node.access", (id) => id !== "members.read")).toEqual([]);
   });
 });

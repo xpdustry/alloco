@@ -1,6 +1,7 @@
 import { BuiltInRoles, Permissions, Places } from "@alloco/contract/pure";
 import {
   Box,
+  ChevronDown,
   Folder,
   Crown,
   Eye,
@@ -13,6 +14,7 @@ import {
 import { createElement } from "react";
 
 import { cn } from "../ui/cn.ts";
+import { Disclosure } from "../ui/Disclosure.tsx";
 import { PermissionOutline } from "./PermissionOutline.tsx";
 import { catalogOf, homeScope, NODE_HOME } from "./roles.ts";
 import { ScopeName } from "./ScopeName.tsx";
@@ -33,21 +35,23 @@ export function RoleIcon({ id, className }: { readonly id: string; readonly clas
   return createElement(roleIcon(id), { "aria-hidden": true, className });
 }
 
+interface HeldRole {
+  readonly id: string;
+  readonly permissions: ReadonlyArray<Permissions.PermissionId>;
+}
+
 /**
  * What a role holds where it is held, read-only: each group with what of it the role gives, and
  * a line on what comes with any access. Only what can work there shows and counts: permissions of
  * the node on the node alone, creating servers on a project or above. An organisation's built-in
- * held on the node gives nothing of the node itself, so it reads as it does in an organisation.
+ * held on the node lists what an organisation's can, each as what it does on the node.
  */
 export function RoleHolds({
   role,
   scope,
   className,
 }: {
-  readonly role: {
-    readonly id: string;
-    readonly permissions: ReadonlyArray<Permissions.PermissionId>;
-  };
+  readonly role: HeldRole;
   readonly scope: string;
   readonly className?: string;
 }) {
@@ -60,9 +64,27 @@ export function RoleHolds({
       elsewhere
       floor="noted"
       listed={works}
-      onServer={at.startsWith("unit:")}
+      scope={scope}
       className={cn("border-0", className)}
     />
+  );
+}
+
+/** What the role picked in a form would give on `scope`, folded until asked for. */
+export function RolePreview({ role, scope }: { readonly role: HeldRole; readonly scope: string }) {
+  return (
+    <Disclosure.Root className="rounded-lg border px-3">
+      <Disclosure.Trigger className="group flex w-full items-center justify-between gap-2 py-2.5 text-sm font-medium focus-ring data-panel-open:border-b any-pointer-coarse:min-h-11">
+        Permissions
+        <ChevronDown
+          aria-hidden
+          className="size-4 text-muted-foreground group-data-[panel-open]:rotate-180 motion-safe:transition-transform"
+        />
+      </Disclosure.Trigger>
+      <Disclosure.Panel>
+        <RoleHolds role={role} scope={scope} className="-mx-2" />
+      </Disclosure.Panel>
+    </Disclosure.Root>
   );
 }
 

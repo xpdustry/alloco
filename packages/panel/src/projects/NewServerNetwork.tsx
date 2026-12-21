@@ -1,7 +1,8 @@
+import { Permissions } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type ReactNode } from "react";
 
-import { useCapability } from "../api/capabilities.ts";
+import { useCapability, type Capability } from "../api/capabilities.ts";
 import { orgSharesQuery } from "../api/shares.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { AddRangeDialog } from "../org/PortRanges.tsx";
@@ -170,13 +171,17 @@ function Ports({
   );
 }
 
+const SECRETS_LABEL = Permissions.permissionOf("secrets.manage").label;
+
 function VariableLine({
   row,
+  secretsBlocked,
   problem,
   onChange,
   onRemove,
 }: {
   readonly row: VariableRow;
+  readonly secretsBlocked: boolean;
   readonly problem: string | null;
   readonly onChange: (row: VariableRow) => void;
   readonly onRemove: () => void;
@@ -222,6 +227,7 @@ function VariableLine({
         className="col-start-2 row-start-1 items-center justify-self-center pointer-coarse:min-h-9 [&_button]:mt-0"
         label="Secret"
         checked={row.secret}
+        disabled={!row.secret && secretsBlocked}
         onCheckedChange={(secret) => onChange({ ...row, secret })}
       />
       <div className="flex w-20 shrink-0 items-center justify-end gap-1 pointer-coarse:gap-0">
@@ -255,14 +261,17 @@ function VariableLine({
 
 function Variables({
   rows,
+  secrets,
   onChange,
 }: {
   readonly rows: ReadonlyArray<VariableRow>;
+  readonly secrets?: Capability | undefined;
   readonly onChange: (rows: ReadonlyArray<VariableRow>) => void;
 }) {
   const focus = useRowFocus();
   // A revealed password belongs to its row even after an earlier row is removed.
   const [keys, setKeys] = useState(() => rows.map((_, index) => index));
+  const secretsBlocked = secrets !== undefined && !secrets.allowed;
   return (
     <section className="flex flex-col gap-3">
       <Heading title="Environment variables">
@@ -281,6 +290,9 @@ function Variables({
       </Heading>
       <p className="-mt-2 text-xs text-muted-foreground">
         These values override project variables.
+        {secretsBlocked
+          ? ` Secret variables take “${SECRETS_LABEL}”, which you don't have here.`
+          : ""}
       </p>
       {rows.length === 0 ? null : (
         <ul
@@ -292,6 +304,7 @@ function Variables({
             <VariableLine
               key={keys[index]}
               row={row}
+              secretsBlocked={secretsBlocked}
               problem={variableProblem(row, rows.slice(0, index))}
               onChange={(next) =>
                 onChange(rows.map((each, other) => (other === index ? next : each)))
@@ -475,6 +488,7 @@ export function NetworkStep({
   orgUnits,
   facts,
   draft,
+  secrets,
   change,
 }: {
   readonly org: string;
@@ -482,6 +496,7 @@ export function NetworkStep({
   readonly orgUnits: ReturnType<typeof useOrgUnits>;
   readonly facts: RecipeFacts | undefined;
   readonly draft: Draft;
+  readonly secrets?: Capability | undefined;
   readonly change: (next: (draft: Draft) => Draft) => void;
 }) {
   return (
@@ -496,6 +511,7 @@ export function NetworkStep({
       </Ports>
       <Variables
         rows={draft.variables}
+        secrets={secrets}
         onChange={(next) => change((previous) => ({ ...previous, variables: next }))}
       />
       <StartsAfter

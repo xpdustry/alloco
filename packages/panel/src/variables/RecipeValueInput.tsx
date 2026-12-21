@@ -16,6 +16,7 @@ export function RecipeValueInput({
   label,
   secret = variable.secret,
   invalid = false,
+  disabled = false,
   autoFocus,
   "aria-describedby": describedBy,
 }: {
@@ -27,12 +28,17 @@ export function RecipeValueInput({
   readonly label?: ReactNode;
   readonly secret?: boolean;
   readonly invalid?: boolean;
+  readonly disabled?: boolean;
   /** Focused when its dialog opens (see `Dialog`'s `data-autofocus`). */
   readonly autoFocus?: boolean | undefined;
   readonly "aria-describedby"?: string | undefined;
 }) {
   const described = { id, "aria-describedby": describedBy, "aria-invalid": invalid || undefined };
-  const shared = { ...described, "data-autofocus": autoFocus === true || undefined };
+  const shared = {
+    ...described,
+    disabled: disabled || undefined,
+    "data-autofocus": autoFocus === true || undefined,
+  };
   const text = {
     ...shared,
     value,
@@ -70,6 +76,7 @@ export function RecipeValueInput({
       return (
         <Select
           {...described}
+          disabled={disabled}
           className="w-full min-w-0 font-mono"
           options={(variable.options ?? []).map((option) => ({ value: option, label: option }))}
           value={value === "" ? (variable.defaultValue ?? "") : value}

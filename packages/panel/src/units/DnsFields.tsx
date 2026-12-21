@@ -27,7 +27,7 @@ export const useCloudflare = (org: string | undefined): Cloudflare => {
     scope === null ? null : { action: "network.read", targets: { scope } },
   );
   const write = useCapability(
-    scope === null ? null : { action: "network.write", targets: { scope } },
+    org === undefined ? null : { action: "integration.write", targets: { org } },
   );
   const query = useQuery({ ...integrationsQuery(org ?? ""), enabled: read.allowed });
   return {

@@ -7,7 +7,6 @@ import type { Schemas } from "../api/client.ts";
 import { membershipsQuery, useDeleteRole, useUpdateRole } from "../api/orgAdmin.ts";
 import { usePinned } from "../api/seen.ts";
 import { Link } from "../navigation/Link.tsx";
-import { useNodeTabs } from "../navigation/me.ts";
 import { guarded, paths } from "../navigation/router.ts";
 import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
@@ -38,7 +37,7 @@ const holdersPath = (home: RoleHome, role: string) =>
 
 const HOLDERS = "flex items-center gap-1.5 text-muted-foreground";
 
-/** How many people hold a role, leading to them where the viewer may open the page they are on. */
+/** How many people hold a role, leading to them: whoever reads the roles may read the people. */
 function PeopleHolding({
   home,
   role,
@@ -48,23 +47,15 @@ function PeopleHolding({
   readonly role: string;
   readonly people: number;
 }) {
-  const opens = useNodeTabs().includes("people") || home !== NODE_HOME;
-  const text = (
-    <>
-      <Icon name="users" />
-      <span className="text-foreground tabular-nums">{people}</span>
-      {people === 1 ? "member" : "members"}
-    </>
-  );
-  return opens ? (
+  return (
     <Link
       to={holdersPath(home, role)}
       className={cn(HOLDERS, "hover:text-foreground hover:underline")}
     >
-      {text}
+      <Icon name="users" />
+      <span className="text-foreground tabular-nums">{people}</span>
+      {people === 1 ? "member" : "members"}
     </Link>
-  ) : (
-    <span className={HOLDERS}>{text}</span>
   );
 }
 

@@ -156,7 +156,7 @@ const rowsIn = (
   group: GroupId,
   listed: (id: Permission) => boolean,
   wanted: string,
-  onServer = false,
+  scope: string,
 ): ReadonlyArray<PermissionLine> => {
   const whole = wanted === "" || matches(groupLabel(group), wanted);
   const children = (parent: Permission | null) =>
@@ -165,6 +165,7 @@ const rowsIn = (
     whole ||
     matches(entry.label, wanted) ||
     matches(entry.onServer, wanted) ||
+    matches(Permissions.labelOn(entry.id, scope), wanted) ||
     matches(entry.warns ?? "", wanted) ||
     children(entry.id).some(hit);
   const branch = (
@@ -175,11 +176,10 @@ const rowsIn = (
     const kept = entries.filter(hit);
     return kept.flatMap((entry, index) => {
       const last = index === kept.length - 1;
-      const shown = onServer ? { ...entry, label: entry.onServer } : entry;
       const line: PermissionLine = {
         kind: "permission",
         id: entry.id,
-        entry: shown,
+        entry: { ...entry, label: Permissions.labelOn(entry.id, scope) },
         depth,
         trail,
         last,
@@ -200,7 +200,9 @@ export const inView = (
   group: GroupId,
   listed: (id: Permission) => boolean,
   query: string,
-): ReadonlyArray<Permission> => rowsIn(group, listed, wantedOf(query)).map((line) => line.id);
+  scope = "",
+): ReadonlyArray<Permission> =>
+  rowsIn(group, listed, wantedOf(query), scope).map((line) => line.id);
 
 /**
  * The rows on show, in order: every group with something `listed`, and inside an open one its
@@ -211,12 +213,12 @@ export const linesOf = (
   listed: (id: Permission) => boolean,
   isOpen: (group: GroupId) => boolean,
   query: string,
-  /** Granted on a server: each permission reads as what it does there. */
-  onServer = false,
+  /** Where it is held: each permission reads as what it does there. */
+  scope = "",
 ): ReadonlyArray<Line> => {
   const wanted = wantedOf(query);
   return groups.flatMap((group): ReadonlyArray<Line> => {
-    const rows = rowsIn(group, listed, wanted, onServer);
+    const rows = rowsIn(group, listed, wanted, scope);
     if (rows.length === 0) return [];
     const open = wanted !== "" || isOpen(group);
     return [
@@ -233,8 +235,9 @@ export const countIn = (
   listed: (id: Permission) => boolean,
   query = "",
   elsewhere = false,
+  scope = "",
 ) => {
-  const all = inView(group, listed, query);
+  const all = inView(group, listed, query, scope);
   const on = all.filter((id) => held.has(id) || brought(held, id, elsewhere));
   return { held: on.length, total: all.length };
 };

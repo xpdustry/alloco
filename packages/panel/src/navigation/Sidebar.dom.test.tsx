@@ -22,9 +22,8 @@ const NODE_ADMIN: Schemas["Me"]["node"] = [
   "node.orgs",
   "node.orgs.delete",
   "node.recipes",
-  "node.operate",
   "node.settings",
-  "people.read",
+  "members.read",
   "people.manage",
   "people.impersonate",
   "node.access",
@@ -226,16 +225,9 @@ describe("Sidebar", () => {
     await sidebar.unmount();
   });
 
-  it("links the node's people for whoever only reads its accounts", async () => {
-    const sidebar = await mount(meWith(["people.read"]));
-    const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/people"]');
-    expect(node?.textContent?.trim()).toBe("Node");
-    await sidebar.unmount();
-  });
-
-  it("links the node's roles for whoever only gives access to the node", async () => {
+  it("links the node's people for whoever only gives access to the node", async () => {
     const sidebar = await mount(meWith(["members.read", "node.access"]));
-    const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/roles"]');
+    const node = sidebar.host.querySelector('[data-slot="sidebar-footer"] a[href="/node/people"]');
     expect(node?.textContent?.trim()).toBe("Node");
     await sidebar.unmount();
   });

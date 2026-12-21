@@ -140,6 +140,36 @@ describe("a new server from an app recipe", () => {
     expect(name?.placeholder).toBe("web");
   });
 
+  it("explains and locks custom secret install values when secret.write is denied", async () => {
+    const facts = recipeFactsOf(DATABASE);
+    const draft = { ...withRecipe(EMPTY, "rrv_db", facts, noRange), source: "recipe" as const };
+    const denied = {
+      state: "denied" as const,
+      allowed: false as const,
+      reason: "Requires Reveal and edit stored secrets.",
+      error: null,
+      retry: () => undefined,
+    };
+    const host = await rendered(
+      <BasicsStep
+        draft={draft}
+        set={() => undefined}
+        patch={() => undefined}
+        usage={undefined}
+        recipeVariables={facts.variables}
+        recipeKind={facts.kind}
+        build={undefined}
+        secrets={denied}
+        onCustomize={() => undefined}
+      />,
+    );
+    expect(host.textContent).toContain(
+      "Entering your own value takes “Reveal and edit stored secrets”, which you don't have here.",
+    );
+    const password = host.querySelector<HTMLInputElement>('input[type="password"]');
+    expect(password?.disabled).toBe(true);
+  });
+
   it("lists app recipes apart from game servers", async () => {
     const host = await rendered(
       <Sources recipes={[recipe("db", "Database", DATABASE), recipe("mc", "Minecraft", GAME)]} />,

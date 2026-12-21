@@ -389,9 +389,9 @@ describe("multi-scope invites UI", () => {
       ].map((row) => row.getAttribute("aria-label") ?? row.textContent);
     await until(() => expect(groups()).toContain("Console, 3 of 3"));
     // Creating servers and projects, and renaming the organisation, are not a server's.
-    expect(groups()).toContain("Servers and projects, 2 of 2");
+    expect(groups()).toContain("Servers and projects, 1 of 1");
     expect(groups()).toContain("Access, 3 of 3");
-    expect(groups()).toContain("Backups and volumes, 2 of 2");
+    expect(groups()).toContain("Files and storage, 4 of 4");
     expect(groups().join()).not.toContain("Node,");
     await view.unmount();
   });

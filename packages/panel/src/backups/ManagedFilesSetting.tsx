@@ -55,7 +55,7 @@ export const useManagedFilesSetting = (
     targets: { volume: volume.id },
   });
   const reveal = useCapability({
-    action: "config.write",
+    action: "secret.reveal",
     targets: { scope: `project:${volume.projectId}` },
   });
   const exclude = useIncludeManagedFiles("toast");

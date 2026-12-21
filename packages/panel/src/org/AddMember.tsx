@@ -14,6 +14,7 @@ import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import { namesOf } from "./nearest.ts";
 import { nameIn } from "./PersonAccess.tsx";
+import { RolePreview } from "./RoleAccess.tsx";
 import { PlaceAndRole, useAssignable } from "./RoleFields.tsx";
 import { viewerRoleOf } from "./roles.ts";
 
@@ -56,6 +57,7 @@ export function AddMemberDialog({
   const active = answered(people) ? people.data : [];
   const personId = active.some((item) => item.id === person) ? person : "";
   const roleId = role || viewerRoleOf(org);
+  const picked = roles.find((item) => item.id === roleId);
   // Someone holds one role on a place: the node refuses a second, so it is said before asking.
   const already = heldOn(members.data, personId, scope);
   const gate = useCapability(
@@ -70,12 +72,7 @@ export function AddMemberDialog({
       submitLabel="Add member"
       gate={gate}
       pending={grant.isPending}
-      ready={
-        personId !== "" &&
-        already === undefined &&
-        !members.isPending &&
-        roles.some((item) => item.id === roleId)
-      }
+      ready={personId !== "" && already === undefined && !members.isPending && picked !== undefined}
       error={grant.error}
       onSubmit={() => grant.mutate({ personId, scope, roleId }, { onSuccess: onClose })}
       onClose={onClose}
@@ -107,6 +104,7 @@ export function AddMemberDialog({
         onScope={setScope}
         onRole={setRole}
       />
+      {picked === undefined ? null : <RolePreview role={picked} scope={scope} />}
       {already === undefined ? null : (
         <p role="status" className="text-sm text-pretty wrap-anywhere text-warning-foreground">
           {active.find((each) => each.id === personId)?.username} is already {already.role}{" "}
@@ -131,7 +129,7 @@ export function AddMemberButton({
   readonly onClick: () => void;
 }) {
   const grant = useCapability({ action: "member.grant", targets: { scope } });
-  if (!useHoldsOnNode("people.read")) return null;
+  if (!useHoldsOnNode("members.read")) return null;
   return (
     <GatedButton gate={grant} size="toolbar" onClick={onClick}>
       <UserPlus aria-hidden />

@@ -274,7 +274,14 @@ export function EditFile({
       onClose={onClose}
       onSave={({ content, executable }) =>
         update.mutate(
-          { fileId: file.id, update: { content, executable, revision: edit.revision } },
+          {
+            fileId: file.id,
+            update: {
+              ...(content === edit.base.content ? {} : { content }),
+              ...(executable === edit.base.executable ? {} : { executable }),
+              revision: edit.revision,
+            },
+          },
           { onSuccess: onClose },
         )
       }

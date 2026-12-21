@@ -4,7 +4,6 @@ import { ChevronRight } from "lucide-react";
 import { Fragment, useId, useState, type ReactNode } from "react";
 
 import { rolesQuery } from "../api/auth.ts";
-import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
 import {
   membershipsQuery,
@@ -242,9 +241,7 @@ function DisableDialog({ person, onClose }: AskProps) {
 
 const NO_ROLE = "";
 
-/** The node's roles, read where the node lists them: to whoever may read its members. */
-const useNodeRoles = () =>
-  useQuery({ ...rolesQuery("node"), enabled: useHoldsOnNode("members.read") }).data?.roles;
+const useNodeRoles = () => useQuery(rolesQuery(NODE_HOME)).data?.roles;
 
 /** What no node role leaves someone with; a role of the node's own has no line to say of it. */
 const without = (leaves: boolean) =>
@@ -706,8 +703,6 @@ function PeopleTable({
   readonly onOpen: (person: string) => void;
 }) {
   const mobile = useIsMobile();
-  // Where someone was added comes from the node's member list, which reading people does not bring.
-  const opens = useCapability({ action: "member.list", targets: { scope: NODE_HOME } }).allowed;
   return (
     <SortedTable
       // Widths of their own, so the columns of both sections line up.
@@ -726,16 +721,12 @@ function PeopleTable({
         <Fragment key={person.id}>
           <Tr>
             <Td className="py-2">
-              {opens ? (
-                <WhereToggle
-                  person={person}
-                  me={me}
-                  open={opened.has(person.id)}
-                  onToggle={() => onOpen(person.id)}
-                />
-              ) : (
-                <PersonName person={person} me={me} />
-              )}
+              <WhereToggle
+                person={person}
+                me={me}
+                open={opened.has(person.id)}
+                onToggle={() => onOpen(person.id)}
+              />
               {mobile && (
                 <div className="mt-1 text-xs min-[390px]:pl-9">
                   <NodeRole person={person} roles={roles} />
@@ -763,7 +754,7 @@ function PeopleTable({
               />
             </Td>
           </Tr>
-          {opens && opened.has(person.id) ? (
+          {opened.has(person.id) ? (
             <TableDetail columns={5} className="pt-0 pb-3">
               <WhereAdded person={person.id} me={me} />
             </TableDetail>

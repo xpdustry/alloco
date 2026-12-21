@@ -9,17 +9,18 @@ import { workingOn } from "./tokenDraft.ts";
 import type { GrantDirectory } from "./useGrantDirectory.ts";
 
 /**
- * A permission as the catalog labels it: `Start, stop and restart`. On a server, what it does
+ * A permission as the catalog labels it: `Edit settings`. On a server, what it does
  * there: `Resize and mount its volumes`.
  */
 export const permissionLabel = (permission: Permissions.PermissionId, scope = "") =>
   Permissions.labelOn(permission, scope);
 
 /**
- * What a place held by its floor alone gives: the token sees it, its status and addresses, and no
- * more. Said so rather than by one floor permission's label, which tells only half of it.
+ * What `scope` held by its floor alone gives: the token sees it, its status and addresses, and no
+ * more. The node is no place to see, but every place in it is.
  */
-export const SEES_PLACE = "Sees this place";
+export const seesText = (scope: string) =>
+  scope === NODE_HOME ? "View status everywhere" : "Sees this place";
 
 /** Whether `granted` holds a place by its floor alone. */
 export const seesOnly = (granted: ReadonlyArray<Permissions.PermissionId>) =>
@@ -53,7 +54,7 @@ const named = (
     ? permissionLabel(first, scope)
     : `${permissionLabel(first, scope)} and ${granted.length - 1} more`;
 
-/** `Viewer + Start, stop and restart`, or `Viewer + Read files and 2 more`: a place's role and what is beside it. */
+/** `Viewer + Edit settings`, or `Viewer + Edit settings and 2 more`: a place's role and what is beside it. */
 const summaryOf = (
   directory: GrantDirectory,
   scope: string,
@@ -61,7 +62,7 @@ const summaryOf = (
 ) => {
   const role = entries.find((grant) => "roleId" in grant);
   const { sees, granted } = readGrants(scope, entries);
-  if (sees) return SEES_PLACE;
+  if (sees) return seesText(scope);
   const [only] = granted;
   const labels = [
     ...(role === undefined ? [] : [directory.roleName(scope, role.roleId)]),
@@ -77,7 +78,7 @@ const chipsOf = (
   entries: ReadonlyArray<Schemas["TokenGrant"]>,
 ) => {
   const { sees, granted } = readGrants(scope, entries);
-  if (sees) return [{ key: "sees", label: SEES_PLACE }];
+  if (sees) return [{ key: "sees", label: seesText(scope) }];
   return [
     ...entries.flatMap((grant) =>
       "roleId" in grant

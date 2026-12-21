@@ -10,7 +10,7 @@ import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { PermissionOutline } from "./PermissionOutline.tsx";
-import { listedIn, type RoleHome } from "./roles.ts";
+import { homeScope, listedIn, type RoleHome } from "./roles.ts";
 import { DiscardDraft } from "./RoleSheet.tsx";
 
 type Permission = Permissions.PermissionId;
@@ -118,6 +118,7 @@ export function NewRoleSheet({
           elsewhere
           floor="noted"
           listed={listedIn(home)}
+          scope={homeScope(home)}
           along={along}
           onChange={(next, came) => {
             setHeld(next);

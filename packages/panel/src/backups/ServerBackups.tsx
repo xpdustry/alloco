@@ -294,10 +294,6 @@ const useBackupActions = (project: string, backup: Backup) => {
     action: "backup.download",
     targets: { scope: `project:${project}`, resource: backup.id },
   });
-  const editConfig = useCapability({
-    action: "config.write",
-    targets: { scope: `project:${project}` },
-  });
   const reveal = useCapability({
     action: "secret.reveal",
     targets: { scope: `project:${project}` },
@@ -306,8 +302,8 @@ const useBackupActions = (project: string, backup: Backup) => {
   const removing = busy ? unfinishedReason(backup) : remove.reason;
   return {
     restore: actionOn(backup, restoreVolume, {
-      gate: editConfig,
-      why: "restoring it also needs permission to edit the project's configuration.",
+      gate: reveal,
+      why: "restoring it also needs permission to reveal the project's secrets.",
     }),
     download: actionOn(backup, downloadArchive, {
       gate: reveal,

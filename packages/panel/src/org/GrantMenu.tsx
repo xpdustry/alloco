@@ -115,7 +115,7 @@ export function GrantMenu({
 }: {
   readonly grant: Grant;
   /** The roles the list of members named. */
-  readonly named: ReadonlyArray<Role>;
+  readonly named: ReadonlyArray<Schemas["MembershipRole"]>;
   readonly me: string | undefined;
 }) {
   const { membership, place } = grant;

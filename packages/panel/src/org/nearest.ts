@@ -228,15 +228,9 @@ export interface Filter {
   readonly can: Permission | null;
   /** Holds this role somewhere listed. */
   readonly role: string | null;
-  /** What `can` also takes on this place, held on all of it: a custom image's to delete it. */
-  readonly also: ReadonlyArray<Permission>;
 }
 
-export const NO_FILTER: Filter = { text: "", can: null, role: null, also: [] };
-
-/** What deleting a server also takes while it runs a custom image, as the node asks it. */
-export const alsoToDo = (can: Permission | null, customImage: boolean): ReadonlyArray<Permission> =>
-  customImage && can === "servers.delete" ? ["servers.custom"] : [];
+export const NO_FILTER: Filter = { text: "", can: null, role: null };
 
 export const isFiltering = (filter: Filter) =>
   filter.text.trim() !== "" || filter.can !== null || filter.role !== null;
@@ -265,7 +259,6 @@ export const matches = (person: Person, filter: Filter): boolean => {
   return (
     (filter.role === null || grants.some((grant) => grant.membership.roleId === filter.role)) &&
     (filter.can === null || givingOf(person, filter.can).length > 0) &&
-    filter.also.every((each) => person.held.has(each)) &&
     (text === "" ||
       person.person.username.toLowerCase().includes(text) ||
       grants.some((grant) => nameOfRole(grant).toLowerCase().includes(text)))

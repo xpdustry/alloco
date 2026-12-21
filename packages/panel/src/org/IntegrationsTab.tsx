@@ -29,6 +29,7 @@ import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { brandOf, PROVIDER_BRANDS } from "./brands.ts";
 import { FormDialog } from "./FormDialog.tsx";
+import { allOf } from "./gates.ts";
 import {
   blankDraft,
   createOf,
@@ -372,10 +373,12 @@ function DiscordSends({
 function CreateIntegrationDialog({
   org,
   kind,
+  readsAll,
   onClose,
 }: {
   readonly org: string;
   readonly kind: Kind;
+  readonly readsAll: Capability;
   readonly onClose: () => void;
 }) {
   const create = useCreateIntegration(org);
@@ -385,6 +388,7 @@ function CreateIntegrationDialog({
       title="Add integration"
       description={COPY[draft.kind].description}
       submitLabel="Add integration"
+      {...(draft.kind === "discord" ? { gate: readsAll } : {})}
       pending={create.isPending}
       ready={isReady(draft, "create")}
       blocked={blockedOf(draft)}
@@ -413,29 +417,35 @@ function CreateIntegrationDialog({
 function EditIntegrationDialog({
   org,
   integration,
+  readsAll,
   onClose,
 }: {
   readonly org: string;
   readonly integration: Integration;
+  readonly readsAll: Capability;
   readonly onClose: () => void;
 }) {
   const update = useUpdateIntegration(org);
   const edit = useEdit(integration, draftOf);
   const changed = isChanged(edit.base, edit.value);
+  const payload = updateOf(edit.base, edit.value, edit.revision);
+  // Pointing a Discord webhook or changing what it sends exposes org-wide problems, so the node
+  // also requires reading settings on the whole organisation.
+  const needsReadsAll =
+    integration.kind === "discord" &&
+    (payload.credential !== undefined || payload.discord !== undefined);
   return (
     <FormDialog
       title={`Edit ${integration.name}`}
       description={COPY[integration.kind].description}
       submitLabel="Save"
+      {...(needsReadsAll ? { gate: readsAll } : {})}
       pending={update.isPending}
       ready={isReady(edit.value, "edit") && changed && !edit.moved}
       blocked={blockedOf(edit.value) ?? (changed ? null : "Nothing changed yet.")}
       error={update.error}
       onSubmit={() =>
-        update.mutate(
-          { integration: integration.id, update: updateOf(edit.base, edit.value, edit.revision) },
-          { onSuccess: onClose },
-        )
+        update.mutate({ integration: integration.id, update: payload }, { onSuccess: onClose })
       }
       onClose={onClose}
     >
@@ -503,12 +513,14 @@ function DiscordStatus({
   integration,
   discord,
   gate,
+  replaceGate,
   onEdit,
 }: {
   readonly org: string;
   readonly integration: Integration;
   readonly discord: NonNullable<Integration["discord"]>;
   readonly gate: Capability;
+  readonly replaceGate: Capability;
   readonly onEdit: () => void;
 }) {
   const test = useTestIntegration(org);
@@ -556,7 +568,7 @@ function DiscordStatus({
         </GatedButton>
         {discord.stopped ? (
           <GatedButton
-            gate={gate}
+            gate={replaceGate}
             size="xs"
             variant="outline"
             className="pointer-coarse:min-h-11"
@@ -579,12 +591,14 @@ function IntegrationItem({
   org,
   integration,
   gate,
+  discordGate,
   onEdit,
   onRemove,
 }: {
   readonly org: string;
   readonly integration: Integration;
   readonly gate: Capability;
+  readonly discordGate: Capability;
   readonly onEdit: () => void;
   readonly onRemove: () => void;
 }) {
@@ -651,7 +665,12 @@ function IntegrationItem({
               <Icon name="alert" />
               {COPY[integration.kind].missing}
             </span>
-            <GatedButton gate={gate} size="xs" variant="outline" onClick={onEdit}>
+            <GatedButton
+              gate={integration.kind === "discord" ? discordGate : gate}
+              size="xs"
+              variant="outline"
+              onClick={onEdit}
+            >
               {COPY[integration.kind].addSecret}
             </GatedButton>
           </div>
@@ -662,6 +681,7 @@ function IntegrationItem({
             integration={integration}
             discord={integration.discord}
             gate={gate}
+            replaceGate={discordGate}
             onEdit={onEdit}
           />
         )}
@@ -693,20 +713,34 @@ function AskDialog({
   org,
   asking,
   list,
+  readsAll,
   onClose,
 }: {
   readonly org: string;
   readonly asking: Asking;
   readonly list: ReadonlyArray<Integration> | undefined;
+  readonly readsAll: Capability;
   readonly onClose: () => void;
 }) {
   if (asking.kind === "create") {
-    return <CreateIntegrationDialog org={org} kind={asking.provider} onClose={onClose} />;
+    return (
+      <CreateIntegrationDialog
+        org={org}
+        kind={asking.provider}
+        readsAll={readsAll}
+        onClose={onClose}
+      />
+    );
   }
   const integration = list?.find((each) => each.id === asking.integration);
   if (integration === undefined) return null;
   return asking.kind === "edit" ? (
-    <EditIntegrationDialog org={org} integration={integration} onClose={onClose} />
+    <EditIntegrationDialog
+      org={org}
+      integration={integration}
+      readsAll={readsAll}
+      onClose={onClose}
+    />
   ) : (
     <RemoveDialog org={org} integration={integration} onClose={onClose} />
   );
@@ -746,7 +780,9 @@ function ProviderButton({
 
 export function IntegrationsTab({ org }: { readonly org: string }) {
   const integrations = useQuery(integrationsQuery(org));
-  const gate = useCapability({ action: "network.write", targets: { scope: `org:${org}` } });
+  const gate = useCapability({ action: "integration.write", targets: { org } });
+  const readsAll = useCapability({ action: "config.read", targets: { scope: `org:${org}` } });
+  const discordGate = allOf([gate, readsAll]);
   const [asking, setAsking] = useState<Asking | null>(null);
   const list = integrations.data?.integrations;
   return (
@@ -762,7 +798,7 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
               key={provider.kind}
               provider={provider}
               list={list}
-              gate={gate}
+              gate={provider.kind === "discord" ? discordGate : gate}
               onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
             />
           ))}
@@ -781,6 +817,7 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
                   org={org}
                   integration={integration}
                   gate={gate}
+                  discordGate={discordGate}
                   onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
                   onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
                 />
@@ -790,7 +827,13 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
         }
       </Loaded>
       {asking === null ? null : (
-        <AskDialog org={org} asking={asking} list={list} onClose={() => setAsking(null)} />
+        <AskDialog
+          org={org}
+          asking={asking}
+          list={list}
+          readsAll={readsAll}
+          onClose={() => setAsking(null)}
+        />
       )}
     </Card>
   );

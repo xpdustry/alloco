@@ -142,20 +142,18 @@ describe("TokenPage", () => {
     expect(note?.textContent).toContain("Not written by alloco");
     expect(note?.querySelector("blockquote")?.textContent).toBe("“<b>Deploy</b> the fix”");
     expect(note?.querySelector("b")).toBeNull();
-    expect(page.host.textContent).toContain("Edit files, create and download backups");
-    expect(page.host.textContent).toContain("Start, stop and restart");
+    expect(page.host.textContent).toContain("Edit files and create backups");
+    expect(page.host.textContent).toContain("Start, stop, restart and resolve alerts");
     expect(page.host.textContent).toContain("2 selected");
 
-    await act(async () => page.box("Start, stop and restart on Unknown server")?.click());
+    await act(async () =>
+      page.box("Start, stop, restart and resolve alerts on Unknown server")?.click(),
+    );
     expect(page.button("Add 1 permission")).toBeDefined();
     expect(page.host.textContent).toContain("1 selected");
-    await act(async () =>
-      page.box("Edit files, create and download backups on Unknown server")?.click(),
-    );
+    await act(async () => page.box("Edit files and create backups on Unknown server")?.click());
     expect(page.button("Add permissions")?.disabled).toBe(true);
-    await act(async () =>
-      page.box("Edit files, create and download backups on Unknown server")?.click(),
-    );
+    await act(async () => page.box("Edit files and create backups on Unknown server")?.click());
 
     await act(async () => page.button("Add 1 permission")?.click());
     await until(() => expect(globalThis.location.search).toBe(""));
@@ -174,9 +172,9 @@ describe("TokenPage", () => {
 
   it("refuses with an asked permission what came only with it, unless ticked back", async () => {
     const page = await open(link([`console.exec:${UNIT}`]));
-    await until(() => expect(page.button("Add 4 permissions")).toBeDefined());
+    await until(() => expect(page.button("Add 5 permissions")).toBeDefined());
     const exec = () => page.box("Run commands in the container on Unknown server");
-    const edit = () => page.box("Edit files, create and download backups on Unknown server");
+    const edit = () => page.box("Edit files and create backups on Unknown server");
     expect(page.host.textContent).toContain("Comes with “Run commands in the container”");
     await act(async () => exec()?.click());
     expect(page.button("Add permissions")?.disabled).toBe(true);
@@ -205,8 +203,8 @@ describe("TokenPage", () => {
         each.getAttribute("aria-label"),
       );
     const short = await open(link([`console.exec:${UNIT}`]));
-    await until(() => expect(short.button("Add 4 permissions")).toBeDefined());
-    expect(lists(short)).toEqual(["Console", "Files"]);
+    await until(() => expect(short.button("Add 5 permissions")).toBeDefined());
+    expect(lists(short)).toEqual(["Console", "Files and storage", "Settings"]);
     await short.unmount();
     const asked = ["power.control", "power.update", "servers.delete", "network.manage"];
     const long = await open(
@@ -252,16 +250,16 @@ describe("TokenPage", () => {
   });
 
   it("keeps the floor ticked and locked while anything else on its place is", async () => {
-    const page = await open(link([`files.read:${ORG_ID}`, `power.read:${ORG_ID}`]));
+    const page = await open(link([`files.read:${ORG_ID}`, `status.read:${ORG_ID}`]));
     await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
-    const status = () => page.box("View status and usage on Unknown organisation");
-    const files = () => page.box("View files and backups on Unknown organisation");
+    const status = () => page.box("View status, usage and addresses on Unknown organisation");
+    const files = () => page.box("View and download files and backups on Unknown organisation");
     expect(status()?.getAttribute("aria-checked")).toBe("true");
     expect(
       status()?.getAttribute("aria-disabled") ?? status()?.hasAttribute("data-disabled"),
     ).toBeTruthy();
     expect(status()?.closest("li")?.textContent).toContain(
-      "Comes with “View files and backups” here",
+      "Comes with “View and download files and backups” here",
     );
     await act(async () => status()?.click());
     expect(status()?.getAttribute("aria-checked")).toBe("true");
@@ -272,30 +270,6 @@ describe("TokenPage", () => {
     await act(async () => status()?.click());
     expect(status()?.getAttribute("aria-checked")).toBe("false");
     expect(page.button("Add permissions")?.disabled).toBe(true);
-    await page.unmount();
-  });
-
-  it("locks one floor beside the other, which either brings, and declines both at once", async () => {
-    const page = await open(link([`power.read:${ORG_ID}`, `network.read:${ORG_ID}`]));
-    await until(() => expect(page.button("Add 2 permissions")).toBeDefined());
-    const status = () => page.box("View status and usage on Unknown organisation");
-    const addresses = () => page.box("View addresses on Unknown organisation");
-    const locked = (box: HTMLElement | null) =>
-      box?.getAttribute("aria-disabled") ?? box?.hasAttribute("data-disabled");
-    expect(addresses()?.getAttribute("aria-checked")).toBe("true");
-    expect(locked(addresses())).toBeTruthy();
-    expect(addresses()?.closest("li")?.textContent).toContain(
-      "Comes with “View status and usage” here",
-    );
-    await act(async () => status()?.click());
-    expect(status()?.getAttribute("aria-checked")).toBe("false");
-    expect(addresses()?.getAttribute("aria-checked")).toBe("false");
-    expect(page.button("Add permissions")?.disabled).toBe(true);
-    // Either one alone grants both, and says so.
-    await act(async () => addresses()?.click());
-    expect(status()?.getAttribute("aria-checked")).toBe("true");
-    expect(locked(status())).toBeTruthy();
-    expect(page.button("Add 2 permissions")).toBeDefined();
     await page.unmount();
   });
 
@@ -330,8 +304,9 @@ describe("TokenPage", () => {
       undefined,
       { ...DEPLOY, grants: [] },
     );
-    // This node refuses its own permissions named `node.`, and what comes only with them.
-    const added = asked.filter((id) => !id.startsWith("node.")).length + 1;
+    // This node refuses its own permissions named `node.`, and what comes only with them. Reading
+    // its members comes with managing accounts too, beside what the server and organisation add.
+    const added = asked.filter((id) => !id.startsWith("node.")).length + 2;
     await until(() => expect(page.button(`Add ${added} permissions`)).toBeDefined());
     expect(page.host.textContent).not.toContain("Comes with “Give and change access to the node”");
     const places = [...page.host.querySelectorAll("[data-place]")];
@@ -392,7 +367,7 @@ describe("TokenPage", () => {
     await act(async () => page.button("Add 1 permission")?.click());
     await until(() =>
       expect(page.host.textContent).toContain(
-        `Missing “Edit files, create and download backups” on server ${UNIT}.`,
+        `Missing “Edit files and create backups” on server ${UNIT}.`,
       ),
     );
     expect(globalThis.location.search).not.toBe("");
@@ -507,7 +482,9 @@ describe("TokenPage on a token that follows a role", () => {
   it("counts what the role gives on that scope", async () => {
     const page = await openOnRole(BuiltInRoles.VIEWER_ROLE_ID);
     await until(() => expect(page.host.textContent).toContain("Already granted"));
-    expect(page.row("View files and backups")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.row("View and download files and backups")?.getAttribute("aria-disabled")).toBe(
+      "true",
+    );
     await until(() => expect(page.add()?.textContent).toBe("Add 1 permission"));
     expect(page.host.textContent).not.toContain(MAY_HOLD);
     await page.unmount();
@@ -546,12 +523,14 @@ describe("TokenPage on a token that follows a role", () => {
     await until(() =>
       expect(
         page.host
-          .querySelector('[role=checkbox][aria-label="View files and backups on Unknown server"]')
+          .querySelector(
+            '[role=checkbox][aria-label="View and download files and backups on Unknown server"]',
+          )
           ?.getAttribute("aria-checked"),
       ).toBe("true"),
     );
     // Whether the role already edits settings is still unknown, so nothing may be sent yet.
-    expect(page.row("Edit settings and secrets")?.getAttribute("aria-disabled")).toBe("true");
+    expect(page.row("Edit settings")?.getAttribute("aria-disabled")).toBe("true");
     expect(page.add()?.disabled).toBe(true);
     await act(async () => listed.resolve());
     await until(() => expect(page.add()?.textContent).toBe("Add 3 permissions"));
@@ -701,38 +680,40 @@ describe("TokenPage over the places that hold the one asked", () => {
 
   it("holds every row until it knows the server is in the organisation", async () => {
     const served = Promise.withResolvers<void>();
-    const page = await openPlaced([`files.read:${ORG}`, `power.read:${UNIT}`], served.promise);
+    const page = await openPlaced([`files.read:${ORG}`, `status.read:${UNIT}`], served.promise);
     await until(() => expect(page.checked()).toBeGreaterThan(0));
     await delivered();
     await delivered();
     // The checks answered, but not where the server is: files on the organisation would bring
     // the floor on it whatever its box says, so nothing may be picked yet.
-    const status = page.box("View status and usage");
+    const status = page.box("View status, usage and addresses");
     expect(status?.getAttribute("aria-checked")).toBe("false");
     expect(locked(status)).toBe(true);
-    expect(locked(page.box("View files and backups"))).toBe(true);
+    expect(locked(page.box("View and download files and backups"))).toBe(true);
     expect(page.add()?.disabled).toBe(true);
     await act(async () => served.resolve());
     await until(() => expect(page.host.textContent).toContain("xpdustry › games › lobby"));
     await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
-    const placed = page.box("View status and usage on xpdustry › games › lobby");
+    const placed = page.box("View status, usage and addresses on xpdustry › games › lobby");
     expect(placed?.getAttribute("aria-checked")).toBe("true");
     expect(locked(placed)).toBe(true);
     expect(placed?.closest("li")?.textContent).toContain(
-      "Comes with “View files and backups” on xpdustry",
+      "Comes with “View and download files and backups” on xpdustry",
     );
     await page.unmount();
   });
 
   it("offers no floor the token holds through the organisation before it knows the server is in it", async () => {
     const served = Promise.withResolvers<void>();
-    const page = await openPlaced([`power.read:${UNIT}`], served.promise, [
+    const page = await openPlaced([`status.read:${UNIT}`], served.promise, [
       { scope: `org:${ORG}`, permission: "files.read" },
     ]);
     await until(() => expect(page.checked()).toBeGreaterThan(0));
     await delivered();
     await delivered();
-    expect(page.box("View status and usage")?.getAttribute("aria-checked")).toBe("false");
+    expect(page.box("View status, usage and addresses")?.getAttribute("aria-checked")).toBe(
+      "false",
+    );
     expect(page.add()?.disabled).toBe(true);
     await act(async () => served.resolve());
     await until(() => expect(page.host.textContent).toContain("Already granted"));
@@ -742,9 +723,9 @@ describe("TokenPage over the places that hold the one asked", () => {
 
   it("settles a server it can never place as unknown, and lets it be picked", async () => {
     const gone = "unt_01kbx6z1yq8wqz3y3m2v9n4t5z";
-    const page = await openPlaced([`files.read:${ORG}`, `power.read:${gone}`], Promise.resolve());
+    const page = await openPlaced([`files.read:${ORG}`, `status.read:${gone}`], Promise.resolve());
     await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
-    const status = page.box("View status and usage on Unknown server");
+    const status = page.box("View status, usage and addresses on Unknown server");
     expect(status?.getAttribute("aria-checked")).toBe("true");
     expect(locked(status)).toBe(false);
     await act(async () => status?.click());
@@ -754,7 +735,7 @@ describe("TokenPage over the places that hold the one asked", () => {
   it("holds every row while the servers fail to list, says so, and settles once they answer", async () => {
     let down = true;
     const page = await openPlaced(
-      [`files.read:${ORG}`, `power.read:${UNIT}`],
+      [`files.read:${ORG}`, `status.read:${UNIT}`],
       Promise.resolve(),
       [],
       {
@@ -765,8 +746,8 @@ describe("TokenPage over the places that hold the one asked", () => {
     // A list that failed said nothing of where the server is: it is not unknown, only unread.
     expect(page.host.textContent).not.toContain("Unknown server");
     expect(page.host.querySelector("[role=alert]")).not.toBeNull();
-    expect(locked(page.box("View status and usage"))).toBe(true);
-    expect(locked(page.box("View files and backups"))).toBe(true);
+    expect(locked(page.box("View status, usage and addresses"))).toBe(true);
+    expect(locked(page.box("View and download files and backups"))).toBe(true);
     expect(page.add()?.disabled).toBe(true);
     down = false;
     await act(async () => page.button("Try again")?.click());
@@ -788,31 +769,39 @@ describe("TokenPage over the places that hold the one asked", () => {
     });
     client.setQueryData(keys.units(PROJECT), { cursor: "c1", units: [] });
     const served = Promise.withResolvers<void>();
-    const page = await openPlaced([`files.read:${ORG}`, `power.read:${UNIT}`], served.promise, [], {
-      client,
-    });
+    const page = await openPlaced(
+      [`files.read:${ORG}`, `status.read:${UNIT}`],
+      served.promise,
+      [],
+      {
+        client,
+      },
+    );
     await until(() => expect(page.checked()).toBeGreaterThan(0));
     await delivered();
     await delivered();
     expect(page.host.textContent).not.toContain("Unknown server");
-    expect(locked(page.box("View status and usage"))).toBe(true);
+    expect(locked(page.box("View status, usage and addresses"))).toBe(true);
     expect(page.add()?.disabled).toBe(true);
     await act(async () => served.resolve());
     await until(() => expect(page.host.textContent).toContain("xpdustry › games › lobby"));
     await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
-    expect(locked(page.box("View status and usage on xpdustry › games › lobby"))).toBe(true);
+    expect(locked(page.box("View status, usage and addresses on xpdustry › games › lobby"))).toBe(
+      true,
+    );
     await page.unmount();
   });
 
   it("locks a server's permission while the same one on its organisation is ticked, and frees it with it", async () => {
     const page = await openPlaced([`files.read:${ORG}`, `files.read:${UNIT}`], Promise.resolve());
     await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
-    const onOrg = () => page.box("View files and backups on xpdustry");
-    const onServer = () => page.box("View files and backups on xpdustry › games › lobby");
+    const onOrg = () => page.box("View and download files and backups on xpdustry");
+    const onServer = () =>
+      page.box("View and download files and backups on xpdustry › games › lobby");
     expect(onServer()?.getAttribute("aria-checked")).toBe("true");
     expect(locked(onServer())).toBe(true);
     expect(onServer()?.closest("li")?.textContent).toContain(
-      "Comes with “View files and backups” on xpdustry",
+      "Comes with “View and download files and backups” on xpdustry",
     );
     // Unticked, the organisation's grant would still read the server's files.
     await act(async () => onServer()?.click());
@@ -836,9 +825,9 @@ describe("TokenPage over the places that hold the one asked", () => {
   });
 
   it("lets an organisation's floor be declined beside a server asked inside it", async () => {
-    const page = await openPlaced([`power.read:${ORG}`, `files.read:${UNIT}`], Promise.resolve());
+    const page = await openPlaced([`status.read:${ORG}`, `files.read:${UNIT}`], Promise.resolve());
     await until(() => expect(page.add()?.textContent).toBe("Add 2 permissions"));
-    const status = () => page.box("View status and usage on xpdustry");
+    const status = () => page.box("View status, usage and addresses on xpdustry");
     // Reading the lobby's files shows the organisation, not its other servers: this row would.
     expect(status()?.getAttribute("aria-checked")).toBe("true");
     expect(locked(status())).toBe(false);
@@ -852,11 +841,11 @@ describe("TokenPage over the places that hold the one asked", () => {
   });
 
   it("offers an organisation's floor to a token that holds something on one server only", async () => {
-    const page = await openPlaced([`network.read:${ORG}`], Promise.resolve(), [
+    const page = await openPlaced([`status.read:${ORG}`], Promise.resolve(), [
       { scope: `unit:${UNIT}`, permission: "console.read" },
     ]);
     await until(() => expect(page.add()?.textContent).toBe("Add 1 permission"));
-    const addresses = page.box("View addresses on xpdustry");
+    const addresses = page.box("View status, usage and addresses on xpdustry");
     expect(addresses?.closest("li")?.textContent).not.toContain("Already granted");
     expect(locked(addresses)).toBe(false);
     await page.unmount();
@@ -868,7 +857,7 @@ describe("TokenPage over the places that hold the one asked", () => {
       refusing: () => down,
     });
     await until(() => expect(page.host.textContent).toContain("Couldn't check what you can give"));
-    expect(locked(page.box("View files and backups"))).toBe(true);
+    expect(locked(page.box("View and download files and backups"))).toBe(true);
     expect(page.add()?.disabled).toBe(true);
     down = false;
     await act(async () => page.button("Try again")?.click());

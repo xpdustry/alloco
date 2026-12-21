@@ -36,7 +36,7 @@ describe("ProblemError", () => {
     expect(error.missing).toEqual(body.missing);
     expect(error.problem).toMatchObject({ extendUrl: body.extendUrl });
     expect(describeProblem(error.problem).points).toEqual([
-      "Missing “Start, stop and restart” on server unt_01, membership in project prj_01, “Change settings, update and back up the node” on the node and a person signed in, not a token.",
+      "Missing “Start, stop, restart and resolve alerts” on server unt_01, membership in project prj_01, “Manage node settings, alerts, updates and backups” on the node and a person signed in, not a token.",
     ]);
   });
 
