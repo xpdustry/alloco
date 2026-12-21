@@ -6,15 +6,18 @@ import { useDeleteOrg, useRenameOrg } from "../api/orgAdmin.ts";
 import { useEdit } from "../api/seen.ts";
 import { BackupPolicies } from "../backups/Policies.tsx";
 import { navigate } from "../navigation/router.ts";
-import { Card, CardBody, CardHeader, Detail } from "../ui/Card.tsx";
+import { announce } from "../ui/Announcer.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { CopyableId } from "../ui/CopyButton.tsx";
-import { Field, Input } from "../ui/Field.tsx";
+import { Input } from "../ui/Field.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
+import { useUnsaved } from "../ui/UnsavedPill.tsx";
 import { ApprovedDomainsCard } from "./ApprovedDomainsCard.tsx";
 import { DomainVerificationCard } from "./DomainVerificationCard.tsx";
 import { RecipePolicyCard } from "./RecipePolicy.tsx";
@@ -25,91 +28,98 @@ const MAX_NAME = 64;
 
 const nameOf = (organisation: Organisation) => organisation.name;
 
-function NameCard({ organisation }: { readonly organisation: Organisation }) {
+function NameGroup({ organisation }: { readonly organisation: Organisation }) {
   const gate = useCapability({ action: "org.update", targets: { org: organisation.id } });
   const rename = useRenameOrg(organisation.id);
   const edit = useEdit(organisation, nameOf);
   const name = edit.value;
   const trimmed = name.trim();
   const changed =
-    trimmed !== "" && trimmed !== edit.base.name && trimmed.length <= MAX_NAME && !edit.moved;
+    gate.allowed &&
+    trimmed !== "" &&
+    trimmed !== edit.base.name &&
+    trimmed.length <= MAX_NAME &&
+    !edit.moved;
+  const save = () => {
+    if (changed) {
+      rename.mutate({ name: trimmed, revision: edit.revision }, { onSuccess: edit.restart });
+    }
+  };
+  const reset = () => {
+    edit.restart();
+    rename.reset();
+  };
+  const { onInput } = useUnsaved({
+    dirty: trimmed !== edit.base.name,
+    save,
+    reset,
+    saving: rename.isPending,
+    blocked: !changed,
+  });
   return (
-    <Card>
+    <SettingsGroup title="Organisation">
       <form
+        onInput={onInput}
         onSubmit={(event) => {
           event.preventDefault();
-          if (changed) {
-            rename.mutate({ name: trimmed, revision: edit.revision }, { onSuccess: edit.restart });
-          }
+          // The row shows the problem as it happens; Enter is when to say it out loud.
+          if (trimmed === "") announce("Enter a name.");
+          save();
         }}
       >
-        <CardHeader
-          title="Organisation"
-          actions={
-            gate.state === "denied" ? undefined : (
-              <GatedButton
-                gate={gate}
-                type="submit"
-                size="sm"
-                variant="default"
-                loading={rename.isPending}
-                disabled={!changed}
-              >
-                Save
-              </GatedButton>
-            )
-          }
-        />
-        <CardBody className="flex flex-col gap-3">
-          <Field label="Name">
-            {(id) => (
-              <Input
-                id={id}
-                maxLength={MAX_NAME}
-                disabled={!gate.allowed || rename.isPending}
-                value={name}
-                onChange={(event) => edit.set(event.target.value)}
-              />
-            )}
-          </Field>
-          <ChangedSince moved={edit.moved} onRestart={edit.restart} />
+        <FieldRow
+          label="Name"
+          description="Shown to members and in invites."
+          error={trimmed === "" ? "Enter a name." : null}
+        >
+          {(id, describedBy) => (
+            <Input
+              id={id}
+              maxLength={MAX_NAME}
+              aria-describedby={describedBy}
+              aria-invalid={trimmed === ""}
+              disabled={!gate.allowed || rename.isPending}
+              value={name}
+              onChange={(event) => edit.set(event.target.value)}
+            />
+          )}
+        </FieldRow>
+        <FieldRow label="ID" description="Use it in the CLI and API.">
+          <span className="min-w-0 font-mono text-xs">
+            <CopyableId id={organisation.id} what="Organisation ID" />
+          </span>
+        </FieldRow>
+        <FieldRow label="Created">
+          <span className="text-sm text-muted-foreground">
+            <Time at={organisation.createdAt} />
+          </span>
+        </FieldRow>
+        <div className="flex flex-col gap-3 border-t px-4 pt-3 pb-4 empty:hidden">
+          <ChangedSince moved={edit.moved} onRestart={reset} />
           <ProblemBanner error={rename.error} />
-          <dl className="flex min-w-0 flex-wrap items-start justify-between gap-3">
-            <Detail label="ID" mono>
-              <CopyableId id={organisation.id} what="Organisation ID" />
-            </Detail>
-            <div className="shrink-0">
-              <Detail label="Created">
-                <Time at={organisation.createdAt} />
-              </Detail>
-            </div>
-          </dl>
-        </CardBody>
+        </div>
       </form>
-    </Card>
+    </SettingsGroup>
   );
 }
 
-function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
+function DeleteGroup({ organisation }: { readonly organisation: Organisation }) {
   const gate = useCapability({ action: "org.delete", targets: { org: organisation.id } });
-  const remove = useDeleteOrg(organisation.id, () => navigate("/"));
+  // A rename left unsaved has nothing left to save into.
+  const remove = useDeleteOrg(organisation.id, () => navigate("/", { unguarded: true }));
   const [asking, setAsking] = useState(false);
   if (gate.state === "denied") return null;
   return (
-    <Card className="ring-destructive/40">
-      <CardBody className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-sm font-medium wrap-anywhere">Delete {organisation.name}</p>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            Only available once all projects have been removed. Deletes all members, roles, invites,
-            shares, and port ranges.
-          </p>
-        </div>
+    <SettingsGroup tone="danger">
+      <FieldRow
+        label={`Delete ${organisation.name}`}
+        description="Only available once all projects have been removed. Deletes all members, roles, invites, shares, and port ranges."
+      >
         <GatedButton gate={gate} variant="destructive" onClick={() => setAsking(true)}>
           <Icon name="trash" />
           Delete organisation
         </GatedButton>
-      </CardBody>
+      </FieldRow>
       {asking ? (
         <ConfirmDialog
           title={`Delete ${organisation.name}?`}
@@ -124,7 +134,7 @@ function DeleteCard({ organisation }: { readonly organisation: Organisation }) {
           <p className="font-medium text-foreground">This cannot be undone.</p>
         </ConfirmDialog>
       ) : null}
-    </Card>
+    </SettingsGroup>
   );
 }
 
@@ -132,13 +142,13 @@ export function SettingsTab({ organisation }: { readonly organisation: Organisat
   return (
     <div className="@container flex flex-col gap-2 md:gap-5">
       <div className="grid grid-cols-1 gap-2 md:gap-5 @3xl:grid-cols-2">
-        <NameCard organisation={organisation} />
+        <NameGroup organisation={organisation} />
         <RecipePolicyCard organisation={organisation} />
         <DomainVerificationCard org={organisation.id} />
         <ApprovedDomainsCard org={organisation.id} />
       </div>
       <BackupPolicies org={organisation.id} />
-      <DeleteCard organisation={organisation} />
+      <DeleteGroup organisation={organisation} />
     </div>
   );
 }

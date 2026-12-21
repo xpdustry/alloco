@@ -178,6 +178,21 @@ describe("history router leave guard", () => {
     expect(router.getSnapshot()).toBe("/o/org_1");
     expect(fake.browserPath()).toBe("/o/org_1");
   });
+
+  it("drops a held Back once the page leaves unguarded, such as after a delete", () => {
+    const fake = makeFakeHost("/o/org_1");
+    const router = createHistoryRouter(fake.host);
+    router.navigate("/o/org_1/settings");
+    const blocker = makeBlocker();
+    router.setBlocker(blocker.capture);
+
+    fake.host.history.go(-1);
+    expect(blocker.current()).not.toBeNull();
+    router.navigate("/", { unguarded: true });
+    blocker.run();
+    expect(router.getSnapshot()).toBe("/");
+    expect(fake.browserPath()).toBe("/");
+  });
 });
 
 describe("navigating by query alone", () => {

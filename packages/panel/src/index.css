@@ -609,6 +609,10 @@
   @media (width < 48rem) {
     bottom: calc(5rem + env(safe-area-inset-bottom));
   }
+  /* The unsaved changes pill lifts it out of the way (dock.css). */
+  @media (prefers-reduced-motion: no-preference) {
+    transition: bottom 200ms ease-out;
+  }
 }
 @utility toast-root {
   --gap: 0.625rem;

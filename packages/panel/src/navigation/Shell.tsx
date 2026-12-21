@@ -52,6 +52,7 @@ import { Spinner } from "../ui/shadcn/spinner.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
 import { formatRelative, useNow } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { UnsavedPill } from "../ui/UnsavedPill.tsx";
 import { usePlaceCrumbs, type Crumb } from "./crumbs.ts";
 import { Gone } from "./Gone.tsx";
 import { orgOr, rememberOrg, useLastOrg } from "./lastOrg.ts";
@@ -594,7 +595,11 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
           <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
             <ViewingBanner />
             <TopBar route={shown} org={shownOrg} pending={pending} />
-            <main id="main" tabIndex={-1} className="flex min-h-0 flex-1 flex-col outline-none">
+            <main
+              id="main"
+              tabIndex={-1}
+              className="relative flex min-h-0 flex-1 flex-col outline-none"
+            >
               <ScrollArea
                 className="flex-1"
                 viewportClassName="*:flex *:flex-col"
@@ -614,6 +619,7 @@ function Panel({ me, path }: { readonly me: Schemas["Me"]; readonly path: string
               {mobile && shown.page === "project" ? (
                 <ProjectDock org={shown.org} project={shown.project} tab={shown.tab} />
               ) : null}
+              <UnsavedPill />
             </main>
             {mobile && (shownOrg !== null || (orgs.isPending && shown.page === "root")) ? (
               <MobileNavigation route={shown} org={shownOrg} />

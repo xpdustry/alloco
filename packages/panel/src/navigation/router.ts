@@ -252,6 +252,15 @@ export const homeOf = (scope: string, org: string | null = null) => {
 };
 
 type Proceed = () => void;
+
+interface NavigateOptions {
+  readonly replace?: boolean;
+  /**
+   * Skips the leave prompt and drops any navigation it holds, for a page whose subject is gone, such
+   * as after deleting it.
+   */
+  readonly unguarded?: boolean;
+}
 type Blocker = (proceed: Proceed) => void;
 
 interface HistoryEntry {
@@ -304,6 +313,8 @@ export const createHistoryRouter = (host: RouterHost) => {
   let initialized = false;
   let bouncing = false;
   let replayAfterBounce: Proceed | null = null;
+  /** Counts unguarded navigations: each voids whatever the guard held before it. */
+  let voided = 0;
 
   const readLocation = () => locationOf(host);
   const readHref = () => `${host.location.pathname}${host.location.search}${host.location.hash}`;
@@ -328,17 +339,24 @@ export const createHistoryRouter = (host: RouterHost) => {
     notifyAll();
   };
 
+  const hold = (activeBlocker: Blocker, proceed: Proceed) => {
+    const since = voided;
+    activeBlocker(() => {
+      if (since === voided) proceed();
+    });
+  };
+
   const holdPop = (nextIdx: number | null, activeBlocker: Blocker) => {
     const delta = nextIdx === null ? 0 : nextIdx - currentIdx;
     if (delta === 0) {
       const targetHref = readHref();
       write(currentLocation, false);
-      activeBlocker(() => go(targetHref));
+      hold(activeBlocker, () => go(targetHref));
       return;
     }
     bouncing = true;
     host.history.go(-delta);
-    activeBlocker(() => {
+    hold(activeBlocker, () => {
       const replay = () => host.history.go(delta);
       if (bouncing) replayAfterBounce = replay;
       else replay();
@@ -380,7 +398,7 @@ export const createHistoryRouter = (host: RouterHost) => {
     host.addEventListener("popstate", onPopState);
   };
 
-  const guarded = (proceed: Proceed) => (blocker === null ? proceed() : blocker(proceed));
+  const guarded = (proceed: Proceed) => (blocker === null ? proceed() : hold(blocker, proceed));
 
   return {
     subscribe: (listener: () => void) => {
@@ -395,8 +413,12 @@ export const createHistoryRouter = (host: RouterHost) => {
       return currentLocation;
     },
     guarded,
-    navigate: (to: string, options: { readonly replace?: boolean } = {}) =>
-      guarded(() => go(to, options)),
+    navigate: (to: string, options: NavigateOptions = {}) => {
+      if (options.unguarded !== true) return guarded(() => go(to, options));
+      voided += 1;
+      replayAfterBounce = null;
+      go(to, options);
+    },
     /** Reflect a view within the mounted page. The draft stays mounted, so no leave prompt. */
     replaceView: (name: string, value: string | null) => {
       ensureInitialized();
@@ -452,6 +474,8 @@ export const useLeaveGuard = (active: boolean) => {
   }, [active]);
   return {
     asking: active && pending !== null,
+    /** A navigation is held, even once nothing is left to guard: discard lets it go on. */
+    waiting: pending !== null,
     keep: () => setPending(null),
     discard: () => {
       const next = pending?.proceed;
@@ -465,7 +489,7 @@ export const useLeaveGuard = (active: boolean) => {
 
 export const dropHash = () => browser?.dropHash();
 
-export const navigate = (to: string, options: { readonly replace?: boolean } = {}) =>
+export const navigate = (to: string, options: NavigateOptions = {}) =>
   browser?.navigate(to, options);
 
 export const replaceView = (name: string, value: string | null) =>

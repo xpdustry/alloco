@@ -10,12 +10,14 @@ import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
+import { FieldRow } from "../ui/FieldRow.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Meter } from "../ui/Meter.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
+import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { parseAmount, shownAmount } from "../ui/sliderStops.ts";
 import { toast } from "../ui/Toaster.tsx";
 import { unitView, StateBadge, StatePill } from "../units/UnitState.tsx";
@@ -174,6 +176,48 @@ function EditServer() {
   );
 }
 
+function SettingsRows() {
+  const [name, setName] = useState("survival");
+  const [watched, setWatched] = useState(true);
+  const [project, setProject] = useState(mindustry.id);
+  return (
+    <SettingsGroup title="Settings rows">
+      <FieldRow
+        label="Name"
+        description="Narrow the window: the field drops below its name."
+        error={name.trim() === "" ? "Enter a name." : null}
+      >
+        {(id, describedBy) => (
+          <Input
+            id={id}
+            aria-describedby={describedBy}
+            aria-invalid={name.trim() === ""}
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+          />
+        )}
+      </FieldRow>
+      <FieldRow label="Project" hint="Moving a server keeps its address.">
+        {(id, describedBy) => (
+          <Select
+            id={id}
+            aria-describedby={describedBy}
+            value={project}
+            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+            onValueChange={setProject}
+          />
+        )}
+      </FieldRow>
+      <FieldRow label="Alerts" description="Tell the project's members when it stops.">
+        <Checkbox label="Watch" checked={watched} onCheckedChange={setWatched} />
+      </FieldRow>
+      <FieldRow label="Created">
+        <span className="text-muted-foreground">10 Aug 2026</span>
+      </FieldRow>
+    </SettingsGroup>
+  );
+}
+
 const availability = [
   { value: "enabled", label: "Enabled" },
   { value: "disabled", label: "Disabled" },
@@ -271,6 +315,7 @@ export function Controls() {
         </div>
       </Example>
       <EditServer />
+      <SettingsRows />
       <Example title="Badges" description="Use short, explicit labels for state and resource kind.">
         <div className="flex flex-wrap gap-2">
           {(["neutral", "success", "info", "warning", "danger", "outline"] as const).map((tone) => (
