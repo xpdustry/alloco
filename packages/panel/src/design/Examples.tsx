@@ -6,18 +6,18 @@ import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Meter } from "../ui/Meter.tsx";
 import { Pills } from "../ui/Pills.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Switch } from "../ui/shadcn/switch.tsx";
 import { parseAmount, shownAmount } from "../ui/sliderStops.ts";
 import { toast } from "../ui/Toaster.tsx";
@@ -37,10 +37,11 @@ function Example({
   readonly children: ReactNode;
 }) {
   return (
-    <Card className={wide ? "col-span-full" : undefined}>
-      <CardHeader title={title} description={description} />
-      <CardBody className="grid gap-4">{children}</CardBody>
-    </Card>
+    <div className={wide ? "col-span-full" : undefined}>
+      <Group icon="eye" title={title} description={description}>
+        <CardBody className="grid gap-4">{children}</CardBody>
+      </Group>
+    </div>
   );
 }
 
@@ -182,7 +183,7 @@ function SettingsRows() {
   const [watched, setWatched] = useState(true);
   const [project, setProject] = useState(mindustry.id);
   return (
-    <SettingsGroup title="Settings rows">
+    <Group icon="sliders" title="Settings rows">
       <FieldRow
         label="Name"
         description="Narrow the window: the field drops below its name."
@@ -222,7 +223,7 @@ function SettingsRows() {
       <FieldRow label="Created">
         <span className="text-muted-foreground">10 Aug 2026</span>
       </FieldRow>
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -235,22 +236,22 @@ function BudgetExample() {
   const [disabled, setDisabled] = useState(false);
   const [draft, setDraft] = useState<BudgetDraft>(STARTING_DRAFT);
   return (
-    <Card>
-      <CardHeader
-        title="Resource budget"
-        actions={
-          <Pills
-            label="Resource budget state"
-            value={disabled ? "disabled" : "enabled"}
-            choices={availability}
-            onChange={(next) => setDisabled(next === "disabled")}
-          />
-        }
-      />
+    <Group
+      icon="gauge"
+      title="Resource budget"
+      actions={
+        <Pills
+          label="Resource budget state"
+          value={disabled ? "disabled" : "enabled"}
+          choices={availability}
+          onChange={(next) => setDisabled(next === "disabled")}
+        />
+      }
+    >
       <CardBody>
         <BudgetFields draft={draft} onChange={setDraft} disabled={disabled} />
       </CardBody>
-    </Card>
+    </Group>
   );
 }
 
@@ -259,8 +260,7 @@ function AllocationExample() {
   const amount = parseAmount(cpu);
   const remaining = amount === null ? null : 4 - amount;
   return (
-    <Card>
-      <CardHeader title="CPU allocation" />
+    <Group icon="cpu" title="CPU allocation">
       <CardBody>
         <div data-allocation="">
           <ResourceSlider
@@ -285,7 +285,7 @@ function AllocationExample() {
           />
         </div>
       </CardBody>
-    </Card>
+    </Group>
   );
 }
 

@@ -2,7 +2,7 @@ import type { Schemas } from "../api/client.ts";
 import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { PermissionOutline } from "../org/PermissionOutline.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Page } from "../ui/Page.tsx";
@@ -59,9 +59,10 @@ export function Account({ me, org }: { readonly me: Schemas["Me"]; readonly org:
     <Page
       headerClassName="flex-row items-center justify-between"
       width="form"
+      scope="you"
       eyebrow={<ScopeLabel scope="you" name={me.person.username} />}
       title="Account & tokens"
-      description={<CopyableId id={me.person.id} what="Person ID" />}
+      description={<CopyValue text={me.person.id} what="Person ID" long="unfold" />}
       actions={<NodeAccess held={me.node} />}
       up={metaOf({ page: "account" }).parent}
       phone={{ meta: me.person.username, actions: <NodeAccess held={me.node} round /> }}

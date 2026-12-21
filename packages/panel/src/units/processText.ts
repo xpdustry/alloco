@@ -1,6 +1,8 @@
 import { Bytes, Capabilities } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
+import { same } from "../api/seen.ts";
+import { filled, firstOf, rowProblems } from "../ui/valueRows.ts";
 
 export type Capability = Schemas["UnitCapability"];
 
@@ -28,8 +30,8 @@ export interface ProcessText {
   readonly user: string;
   readonly entrypoint: string;
   readonly workingDir: string;
-  /** Scratch (tmpfs) paths, one per line. */
-  readonly tmpfs: string;
+  /** Scratch (tmpfs) paths, a row each. */
+  readonly tmpfs: ReadonlyArray<string>;
   readonly console: boolean;
   readonly capAdd: ReadonlyArray<Capability>;
   /** `/dev/shm` in MiB; blank for its default. */
@@ -40,7 +42,7 @@ export const NO_PROCESS_TEXT: ProcessText = {
   user: "",
   entrypoint: "",
   workingDir: "",
-  tmpfs: "",
+  tmpfs: [],
   console: false,
   capAdd: [],
   shmMiB: "",
@@ -51,12 +53,6 @@ export const argsOf = (text: string) => {
   const kept = text.replace(/\n+$/u, "");
   return kept === "" ? [] : kept.split("\n");
 };
-
-export const linesOf = (text: string) =>
-  text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line !== "");
 
 const idOf = (text: string) => {
   const id = Number(text);
@@ -84,6 +80,10 @@ export const shmBytesIn = (text: string) => {
 
 const isAbsolute = (path: string) => path.startsWith("/");
 
+/** Why each scratch path cannot be used, in its place. */
+export const scratchProblems = (rows: ReadonlyArray<string>) =>
+  rowProblems(rows, (path) => (isAbsolute(path) ? null : "A scratch path must start with /."));
+
 /** What keeps the typed settings from being read, whatever the server's limits. */
 export const processTextProblem = (text: ProcessText): string | null => {
   if (text.user.trim() !== "" && userIn(text.user) === null) {
@@ -91,7 +91,8 @@ export const processTextProblem = (text: ProcessText): string | null => {
   }
   const workingDir = text.workingDir.trim();
   if (workingDir !== "" && !isAbsolute(workingDir)) return "Working directory must start with /.";
-  if (!linesOf(text.tmpfs).every(isAbsolute)) return "Each scratch path must start with /.";
+  const scratch = firstOf(scratchProblems(text.tmpfs));
+  if (scratch !== null) return scratch;
   return text.shmMiB.trim() !== "" && shmBytesIn(text.shmMiB) === null
     ? "Shared memory must be a whole number of MiB, 1 or more."
     : null;
@@ -111,7 +112,7 @@ export const processFieldsOf = (text: ProcessText) => {
   const user = userIn(text.user);
   const entrypoint = argsOf(text.entrypoint);
   const workingDir = text.workingDir.trim();
-  const tmpfs = linesOf(text.tmpfs);
+  const tmpfs = filled(text.tmpfs);
   const shmSizeBytes = shmBytesIn(text.shmMiB);
   return {
     ...(user === null ? {} : { user }),
@@ -141,7 +142,7 @@ export const processDraftOf = (process: Schemas["UnitProcess"]): ProcessDraft =>
   user: userText(process.user),
   entrypoint: listText(process.entrypoint),
   workingDir: process.workingDir ?? "",
-  tmpfs: process.tmpfs.map((entry) => entry.path).join("\n"),
+  tmpfs: process.tmpfs.map((entry) => entry.path),
   console: process.console,
   capAdd: capabilitiesIn(process.capAdd),
   shmMiB: shmText(process.shmSizeBytes),
@@ -158,9 +159,9 @@ const argsIn = (read: Schemas["UnitProcess"]["cmd"], typed: string) => {
 };
 
 /** Keeps each scratch path's size and mode; a new one takes the defaults. */
-const tmpfsIn = (read: Schemas["UnitProcess"]["tmpfs"], typed: string) => {
+const tmpfsIn = (read: Schemas["UnitProcess"]["tmpfs"], typed: ReadonlyArray<string>) => {
   const known = new Map(read.map((entry) => [entry.path, entry] as const));
-  return [...new Set(linesOf(typed))].map((path) => known.get(path) ?? { path });
+  return [...new Set(filled(typed))].map((path) => known.get(path) ?? { path });
 };
 
 /**
@@ -187,7 +188,7 @@ export const processInput = (
         : workingDir === ""
           ? null
           : workingDir,
-    tmpfs: draft.tmpfs === read.tmpfs ? process.tmpfs : tmpfsIn(process.tmpfs, draft.tmpfs),
+    tmpfs: same(draft.tmpfs, read.tmpfs) ? process.tmpfs : tmpfsIn(process.tmpfs, draft.tmpfs),
     console: draft.console,
     capAdd: sameCapabilities(draft.capAdd, process.capAdd)
       ? process.capAdd
@@ -206,14 +207,14 @@ export const processEditProblem = (
   memoryMiB: number,
 ): string | null => {
   const read = processDraftOf(process);
-  const typed = (key: "user" | "workingDir" | "tmpfs" | "shmMiB") =>
+  const typed = (key: "user" | "workingDir" | "shmMiB") =>
     draft[key] === read[key] ? "" : draft[key];
   return (
     processTextProblem({
       ...draft,
       user: typed("user"),
       workingDir: typed("workingDir"),
-      tmpfs: typed("tmpfs"),
+      tmpfs: same(draft.tmpfs, read.tmpfs) ? [] : draft.tmpfs,
       shmMiB: typed("shmMiB"),
     }) ?? shmProblem(processInput(process, draft).shmSizeBytes, memoryMiB)
   );

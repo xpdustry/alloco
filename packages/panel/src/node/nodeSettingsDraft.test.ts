@@ -2,14 +2,16 @@ import { NodeSettings } from "@alloco/contract/pure";
 import { describe, expect, it } from "vitest";
 
 import type { Schemas } from "../api/client.ts";
+import { BLANK_PAIR, pastedPairs } from "../ui/valueRows.ts";
 import {
   draftOf,
   editOf,
   endpointProblem,
   GATEWAY_CPU_STOPS,
   GATEWAY_MEMORY_STOPS,
-  headersProblem,
+  headerProblems,
   problemsOf,
+  splitHeaders,
   stopsWithin,
 } from "./nodeSettingsDraft.ts";
 
@@ -42,7 +44,14 @@ describe("node settings draft", () => {
           nodeName: "  eu-1 ",
           gatewayCores: "0.5",
           gatewayMemoryGiB: "1.5",
-          headers: { mode: "replace", text: ` Authorization=Bearer ${SECRET} ` },
+          headers: {
+            mode: "replace",
+            rows: [
+              { name: " Authorization ", value: ` Bearer ${SECRET} ` },
+              { name: "", value: " " },
+              { name: "X-Scope", value: "a=b" },
+            ],
+          },
         },
         SETTINGS,
       ),
@@ -51,8 +60,12 @@ describe("node settings draft", () => {
       nodeName: "eu-1",
       gatewayCpuMillis: 500,
       gatewayMemoryMib: 1536,
-      otlpHeaders: `Authorization=Bearer ${SECRET}`,
+      otlpHeaders: `Authorization=Bearer ${SECRET},X-Scope=a=b`,
     });
+    // Rows opened and left empty keep what is stored.
+    expect(
+      editOf({ ...draft, headers: { mode: "replace", rows: [{ name: "", value: "" }] } }, SETTINGS),
+    ).toEqual({});
     expect(editOf({ ...draft, headers: { mode: "remove" } }, SETTINGS)).toEqual({
       otlpHeaders: null,
     });
@@ -116,7 +129,7 @@ describe("node settings draft", () => {
       keepSystemBackups: "0",
       nodeName: "x".repeat(64),
       otlpEndpoint: `https://user:${SECRET}@otel.example`,
-      headers: { mode: "replace", text: SECRET },
+      headers: { mode: "replace", rows: [{ name: "", value: SECRET }] },
       gatewayCores: "0.05",
       gatewayMemoryGiB: "0.0625",
     });
@@ -124,14 +137,25 @@ describe("node settings draft", () => {
       keepSystemBackups: "Backups kept must be a whole number from 1 to 100000.",
       nodeName: "The name must be at most 63 characters.",
       otlpEndpoint: "Put credentials in the headers, not in the URL.",
-      headers: "Pair 1 is not Key=Value.",
+      headers: "Enter this header's name.",
       gatewayCores: "CPU must be from 0.1 to 64 cores, in steps of 0.001.",
       gatewayMemoryGiB: "Memory must be from 0.125 to 64 GiB.",
     });
     expect(JSON.stringify(problems)).not.toContain(SECRET);
-    expect(headersProblem("a=1,bad name=2")).toBe("Pair 2 has no valid header name.");
-    expect(headersProblem(` , `)).toBe("Enter at least one Key=Value pair.");
-    expect(headersProblem("A=1, B=x=y")).toBeUndefined();
+    const rows = [
+      { name: "A", value: "1" },
+      { name: "", value: "" },
+      { name: "bad name", value: SECRET },
+      { name: "B", value: `x=y,${SECRET}` },
+      { name: "C", value: "x".repeat(8192) },
+    ];
+    expect(headerProblems(rows)).toEqual([
+      null,
+      null,
+      { field: "name", message: "This is not a valid header name." },
+      { field: "value", message: "A value cannot hold a comma." },
+      { field: "value", message: "Headers must be at most 8192 characters in all." },
+    ]);
     expect(endpointProblem("ftp://otel.example")).toBe(
       "The endpoint must start with http:// or https://.",
     );
@@ -159,5 +183,41 @@ describe("node settings draft", () => {
         gatewayMemoryGiB: String(memory.at(-1)),
       }),
     ).toEqual({});
+  });
+
+  it("reads both spellings of a pasted header", () => {
+    expect(splitHeaders("Authorization: Basic YQ==\r\nX-Org=1, X-Scope=a=b\n")).toEqual([
+      { name: "Authorization", value: "Basic YQ==" },
+      { name: "X-Org", value: "1" },
+      { name: "X-Scope", value: "a=b" },
+    ]);
+    // A comma belongs to the value of a `Name: Value` line, never to the name of a next one.
+    expect(splitHeaders(`Authorization: x,${SECRET}=1`)).toEqual([
+      { name: "Authorization", value: `x,${SECRET}=1` },
+    ]);
+    expect(splitHeaders("X-Org")).toBeNull();
+  });
+
+  it("never puts what may be a secret in a header's name, nor drops it", () => {
+    const named = { name: "Authorization", value: "" };
+    const kept = { name: "Authorization", value: "old" };
+    const at = (before: string, text: string) => ({ before, text, after: "" });
+    const into = (row: typeof named, before: string, text: string) =>
+      pastedPairs(row, at(before, text), splitHeaders);
+    const token = `Bearer ${SECRET}`;
+    expect(into(BLANK_PAIR, "", `Authorization=${token}\n${SECRET}`)).toEqual([
+      { name: "Authorization", value: token },
+      { name: "", value: SECRET },
+    ]);
+    expect(into(BLANK_PAIR, "", token)).toEqual([{ name: "", value: token }]);
+    expect(into(BLANK_PAIR, "", `${SECRET}==`)).toEqual([{ name: "", value: `${SECRET}==` }]);
+    expect(into(BLANK_PAIR, "", `-H "Authorization: ${token}"`)).toEqual([
+      { name: "", value: `-H "Authorization: ${token}"` },
+    ]);
+    expect(into(named, "Authorization", token)).toEqual([{ name: "Authorization", value: token }]);
+    expect(into(named, "Authorization", `: ${token}`)).toEqual([
+      { name: "Authorization", value: token },
+    ]);
+    expect(into(kept, "Authorization", token)).toEqual([kept, { name: "", value: token }]);
   });
 });

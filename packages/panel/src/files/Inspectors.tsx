@@ -7,7 +7,7 @@ import { useDeleteKeyPatch, usePreviewManagedFile } from "../api/storage.ts";
 import { useShell } from "../navigation/shell.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { HeaderBar } from "../ui/Card.tsx";
+import { PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
@@ -305,7 +305,7 @@ export function KeysAside({
       aria-label="Managed keys"
       className="flex min-h-0 min-w-0 flex-col border-t xl:border-t-0 xl:border-l"
     >
-      <HeaderBar className="pr-2 pl-4 text-sm font-medium phone:pr-2">
+      <PaneBar className="text-sm font-medium">
         <Icon name="key" className="text-muted-foreground" />
         Managed keys
         <Badge tone="neutral" className="tabular-nums">
@@ -331,7 +331,7 @@ export function KeysAside({
             <Icon name="trash" />
           </GatedButton>
         </div>
-      </HeaderBar>
+      </PaneBar>
       <ScrollArea className="flex-1">
         <div className="px-4">
           <PatchEntries patch={patch} />

@@ -3,7 +3,7 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Popover, PopoverContent, PopoverTrigger } from "../ui/shadcn/popover.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -80,7 +80,7 @@ function OtherMounts({
                     {mount.readOnly ? "Read-only" : "Read/write"}
                   </span>
                 </div>
-                <CopyableValue what="Mount path" text={mount.target} />
+                <CopyValue what="Mount path" text={mount.target} long="unfold" />
               </li>
             );
           })}
@@ -99,31 +99,23 @@ function MountValue({
   readonly value: string;
   readonly readOnly: boolean;
 }) {
-  const path = label === "Mount path";
   return (
-    <CopyableValue
-      what={path ? "Mount path" : "Server name"}
-      text={value}
-      hint={false}
-      // The whole row copies, so it grows to 44 px on any touchscreen.
-      className="grid min-h-8 w-full px-2 font-sans text-sm pointer-coarse:min-h-11"
-      shown={
-        <span className="grid grid-cols-volume-detail items-center gap-3">
-          <span className="text-muted-foreground">{label}</span>
-          <span className="flex items-center gap-2">
-            <span className={cn("truncate", path ? "font-mono text-xs" : "font-medium")}>
-              {value}
-            </span>
-            {readOnly ? (
-              <>
-                <Icon name="lock" className="size-3.5 text-muted-foreground" />
-                <span className="sr-only">Read-only</span>
-              </>
-            ) : null}
-          </span>
-        </span>
-      }
-    />
+    <div className="grid min-h-8 grid-cols-volume-detail items-center gap-3 px-2 text-sm pointer-coarse:min-h-11">
+      <span className="text-muted-foreground">{label}</span>
+      <span className="flex min-w-0 items-center gap-2">
+        <CopyValue
+          what={label === "Mount path" ? "Mount path" : "Server name"}
+          text={value}
+          long="unfold"
+        />
+        {readOnly ? (
+          <>
+            <Icon name="lock" className="size-3.5 text-muted-foreground" />
+            <span className="sr-only">Read-only</span>
+          </>
+        ) : null}
+      </span>
+    </div>
   );
 }
 
@@ -185,7 +177,7 @@ export function VolumeMount({
           showServer ? "text-muted-foreground" : "-order-1",
         )}
       >
-        <CopyableValue what="Mount path" text={mount.target} truncate />
+        <CopyValue what="Mount path" text={mount.target} long="unfold" />
       </div>
     </div>
   );

@@ -274,9 +274,9 @@ describe("MobileFleet Home", () => {
     const view = await mount();
     try {
       await until(() => expect(view.host.textContent).toContain("2 of 3 running"));
-      expect(view.host.querySelectorAll('section[aria-label="Projects"] > ul > li')).toHaveLength(
-        2,
-      );
+      expect(
+        view.host.querySelectorAll('section[aria-label="Projects"] [data-slot="card"] > ul > li'),
+      ).toHaveLength(2);
       expect(view.host.querySelector('button[aria-label="Grid view"]')).toBeNull();
       expect(view.host.querySelector('button[aria-label="List view"]')).toBeNull();
     } finally {

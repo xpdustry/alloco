@@ -87,8 +87,12 @@ test("leaves a phone on its side the field being typed in, whole @touch", async 
   const command = page.getByRole("textbox", { name: "Command" });
   await expect(command).toBeEnabled();
   await command.focus();
+  // A dropped connection has a strip of its own to say so, and waits with it for the keyboard to go.
+  await page.context().setOffline(true);
+  await expect(page.getByRole("status").filter({ hasText: "Offline" })).toBeVisible();
   await setSimulatedKeyboard(page, tight);
   await expect.poll(() => inside(command)).toBe(true);
+  await page.context().setOffline(false);
   await setSimulatedKeyboard(page, null);
 
   await page.getByRole("button", { name: /^Switch server/u }).click();

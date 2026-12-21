@@ -102,7 +102,7 @@ export function FieldRow({
           "flex min-h-14 items-center gap-x-6 gap-y-2.5 px-4 py-2.5",
           // A control takes the row's width below its name; a value or a button wraps only when it must.
           column
-            ? "@max-lg/row:flex-col @max-lg/row:items-stretch @max-lg/row:py-3.5"
+            ? "@max-lg/row:flex-col @max-lg/row:items-stretch @max-lg/row:py-3.5 @lg/row:has-data-value-list:items-start"
             : "flex-wrap justify-between",
         )}
       >

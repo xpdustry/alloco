@@ -76,7 +76,7 @@ export const assertCleanLayout = async (page: Page, label: string) => {
   expect(report.clipped, `${label}: unexpected element clipping`).toEqual([]);
 };
 
-/** Checks desktop elevated card surfaces vs portrait continuous flat surfaces and idle touch scrollbars. */
+/** Checks that rounded cards stand off the page, that a phone's panes lie flat on it, and idle touch scrollbars. */
 export const assertSurfaceConsistency = async (page: Page, label: string) => {
   await checkCompactControls(page);
   const surface = await page.evaluate(() => {
@@ -93,11 +93,8 @@ export const assertSurfaceConsistency = async (page: Page, label: string) => {
           );
     const mismatchedCards = visible('[data-slot="card"]').flatMap((card) => {
       const { borderRadius: radius, backgroundColor: bg } = getComputedStyle(card);
-      // A phone tints the group whose rows cannot be undone, in place of its ring.
-      const tinted = card.dataset["tone"] === "danger";
-      const bad = mobile
-        ? radius !== "0px" || (bg === insetBg) === tinted
-        : radius === "0px" || bg === insetBg;
+      const flat = radius === "0px";
+      const bad = flat ? !mobile || bg !== insetBg : bg === insetBg;
       return bad ? [{ radius, bg, expectedBg: insetBg }] : [];
     });
     const mismatchedTableHeaders = mobile

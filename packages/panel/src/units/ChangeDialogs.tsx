@@ -6,12 +6,15 @@ import { same } from "../api/seen.ts";
 import { limitsDraftOf, limitsOf } from "../org/budget.ts";
 import { LimitSliders } from "../org/LimitSliders.tsx";
 import { processesProblem } from "../projects/limits.ts";
-import { cn } from "../ui/cn.ts";
+import type { ProjectUnits } from "../projects/orgUnits.ts";
+import type { SharedServer } from "../shares/shares.ts";
 import { Dialog } from "../ui/Dialog.tsx";
-import { Checkbox, Field, Input } from "../ui/Field.tsx";
+import { Field, Input } from "../ui/Field.tsx";
+import { Frozen } from "../ui/FormSurface.tsx";
 import { customized, ProcessAdvanced, TextArgs } from "./ProcessFields.tsx";
 import { processDraftOf, processEditProblem, processInput, shmProblem } from "./processText.ts";
-import { orderOptions, sameOrder, toggled, type OrderedServer } from "./startOrder.ts";
+import { ServerTree } from "./ServerTree.tsx";
+import { pickGroups, sameOrder } from "./startOrder.ts";
 import type { Edit } from "./unitSave.ts";
 import { SaveFooter, SaveNotice, useSeeded, useUnitSave, type UnitSave } from "./UnitSave.tsx";
 
@@ -43,12 +46,14 @@ function EditDialog({
       dismissible={save.pending === null}
       footer={<SaveFooter save={save} valid={valid} edit={edit} onClose={onClose} />}
     >
-      <div className="grid gap-4 sm:grid-cols-3">
-        <div className="empty:hidden sm:col-span-3">
-          <SaveNotice save={save} />
+      <Frozen pending={save.pending !== null}>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <div className="empty:hidden sm:col-span-3">
+            <SaveNotice save={save} />
+          </div>
+          {children}
         </div>
-        {children}
-      </div>
+      </Frozen>
     </Dialog>
   );
 }
@@ -174,14 +179,14 @@ export function ProcessDialog({
 
 export function StartOrderDialog({
   unit,
-  servers,
+  rows,
   shared,
   outsideNames,
   onClose,
 }: {
   readonly unit: Unit;
-  readonly servers: ReadonlyArray<OrderedServer>;
-  readonly shared: ReadonlySet<string>;
+  readonly rows: ReadonlyArray<ProjectUnits>;
+  readonly shared: ReadonlyArray<SharedServer>;
   readonly outsideNames: ReadonlyMap<string, string>;
   readonly onClose: () => void;
 }) {
@@ -190,12 +195,8 @@ export function StartOrderDialog({
     save,
     (basis) => basis.startsAfter,
   );
-  const [search, setSearch] = useState("");
-  const needle = search.trim().toLowerCase();
-  const choices = orderOptions(servers, save.basis, selected, shared, outsideNames);
-  const visible = choices.filter(({ name, project }) =>
-    `${project} ${name}`.toLowerCase().includes(needle),
-  );
+  // One unpicked here stays listed, so it can be picked again.
+  const keep = [...save.basis.startsAfter, ...selected];
   return (
     <EditDialog
       save={save}
@@ -205,55 +206,14 @@ export function StartOrderDialog({
       edit={() => ({ startsAfter: [...selected] })}
       onClose={onClose}
     >
-      {choices.length === 0 ? (
-        <p className="text-sm text-muted-foreground sm:col-span-3">No other servers available.</p>
-      ) : (
-        <div className="flex min-w-0 flex-col gap-2 sm:col-span-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <Input
-              type="search"
-              aria-label="Find a server or project"
-              placeholder="Find server…"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-            <span className="shrink-0 text-xs text-muted-foreground tabular-nums" role="status">
-              {selected.length} selected
-            </span>
-          </div>
-          <ul
-            aria-label="Wait for"
-            className={cn("max-h-80 overflow-y-auto", choices.length > 8 && "h-80")}
-          >
-            {visible.map(({ id, name, project, loops }) => (
-              <li key={id}>
-                <Checkbox
-                  className="flex w-full rounded-md p-2 hover:bg-muted pointer-coarse:py-3"
-                  label={
-                    <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 wrap-anywhere">
-                      <span className="font-medium">{name}</span>
-                      {project ? (
-                        <span className="text-xs text-muted-foreground">{project}</span>
-                      ) : null}
-                      {loops ? (
-                        <span className="ml-auto text-xs text-muted-foreground">
-                          Already waits for {unit.name}
-                        </span>
-                      ) : null}
-                    </span>
-                  }
-                  checked={selected.includes(id)}
-                  disabled={loops && !selected.includes(id)}
-                  onCheckedChange={() => setSelected(toggled(selected, id))}
-                />
-              </li>
-            ))}
-            {visible.length === 0 ? (
-              <li className="p-4 text-center text-sm text-muted-foreground">No matching servers</li>
-            ) : null}
-          </ul>
-        </div>
-      )}
+      <div className="min-w-0 sm:col-span-3">
+        <ServerTree
+          label="Wait for"
+          groups={pickGroups({ rows, unit, shared, keep, names: outsideNames })}
+          selected={selected}
+          onChange={setSelected}
+        />
+      </div>
     </EditDialog>
   );
 }

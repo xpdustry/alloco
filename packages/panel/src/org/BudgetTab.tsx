@@ -10,9 +10,10 @@ import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { useOrgUnits } from "../projects/orgUnits.ts";
 import { Badge } from "../ui/Badge.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -269,16 +270,16 @@ function BudgetCard({
   const gate = useCapability({ action: "org.setBudget", targets: { org: organisation.id } });
   const [editing, setEditing] = useState(false);
   return (
-    <Card>
-      <CardHeader
-        title="Resource budget"
-        actions={
-          <GatedButton gate={gate} size="sm" onClick={() => setEditing(true)}>
-            <Icon name="edit" />
-            Edit budget
-          </GatedButton>
-        }
-      />
+    <Group
+      icon="gauge"
+      title="Resource budget"
+      actions={
+        <GatedButton gate={gate} onClick={() => setEditing(true)}>
+          <Icon name="edit" />
+          Edit budget
+        </GatedButton>
+      }
+    >
       <CardBody className="flex flex-col gap-5">
         {usageRead.state === "failed" ? (
           <ProblemBanner
@@ -310,7 +311,7 @@ function BudgetCard({
       {editing ? (
         <BudgetDialog organisation={organisation} onClose={() => setEditing(false)} />
       ) : null}
-    </Card>
+    </Group>
   );
 }
 

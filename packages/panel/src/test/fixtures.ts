@@ -67,6 +67,20 @@ export const testUnit = ({
   ...unit,
 });
 
+/** A project named as its ID, with its servers read, as `useOrgUnits` gives it. */
+export const projectRow = (id: string, units: ReadonlyArray<Unit>) => ({
+  project: {
+    id,
+    organisationId: "org_1",
+    name: id,
+    subnet: "10.42.1.0/24",
+    revision: 1,
+    createdAt: "2026-11-23T00:00:00Z",
+  } satisfies Schemas["Project"],
+  units,
+  read: { state: "loaded", data: units } as const,
+});
+
 const kindOf = (scope: string): Schemas["MembershipPlace"]["kind"] => {
   if (scope === "node") return "node";
   if (scope.startsWith("org:")) return "org";

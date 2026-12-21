@@ -11,7 +11,6 @@ import {
 import type { Schemas } from "../api/client.ts";
 import { volumesQuery } from "../api/storage.ts";
 import { allOf } from "../org/gates.ts";
-import { Card } from "../ui/Card.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { mountableVolumes, mountGateOf, stuckOf, volumesGateOf } from "./mounts.ts";
@@ -41,13 +40,13 @@ function ProjectVolumes({ org, project }: { readonly org: string; readonly proje
   const [resizing, setResizing] = useState<Volume | null>(null);
   const [deleting, setDeleting] = useState<Volume | null>(null);
   const action = (
-    <GatedButton gate={createGate} size="toolbar" onClick={() => setCreating(true)}>
+    <GatedButton gate={createGate} onClick={() => setCreating(true)}>
       <Icon name="plus" />
       New volume
     </GatedButton>
   );
   return (
-    <Card className="@container min-w-0">
+    <>
       <VolumesList
         org={org}
         query={query}
@@ -66,7 +65,7 @@ function ProjectVolumes({ org, project }: { readonly org: string; readonly proje
       {deleting === null ? null : (
         <DeleteVolume volume={deleting} onClose={() => setDeleting(null)} />
       )}
-    </Card>
+    </>
   );
 }
 
@@ -233,13 +232,13 @@ function ServerVolumes({
     setDialog("mount");
   };
   const action = (
-    <GatedButton gate={addGate} size="toolbar" onClick={openMount}>
+    <GatedButton gate={addGate} onClick={openMount}>
       <Icon name="plus" />
       Mount volume
     </GatedButton>
   );
   return (
-    <Card className="@container min-w-0">
+    <>
       <VolumesList
         org={org}
         query={query}
@@ -292,7 +291,7 @@ function ServerVolumes({
           onClose={() => setChanging(null)}
         />
       )}
-    </Card>
+    </>
   );
 }
 

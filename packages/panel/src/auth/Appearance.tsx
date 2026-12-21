@@ -1,7 +1,7 @@
 import { ThemeSwatch } from "../navigation/ThemeMenu.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Pills } from "../ui/Pills.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { palettes, savePalette, usePalette } from "../ui/theme.ts";
 
 const THEMES = palettes.map(({ value, label }) => ({
@@ -14,10 +14,10 @@ const THEMES = palettes.map(({ value, label }) => ({
 export function Appearance() {
   const palette = usePalette();
   return (
-    <SettingsGroup title="Appearance">
+    <Group icon="palette" title="Appearance">
       <FieldRow label="Theme" description="Remembered in this browser.">
         <Pills label="Theme" value={palette} choices={THEMES} onChange={savePalette} />
       </FieldRow>
-    </SettingsGroup>
+    </Group>
   );
 }

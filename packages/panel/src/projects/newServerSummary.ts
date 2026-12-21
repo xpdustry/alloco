@@ -2,6 +2,7 @@ import { Bytes } from "@alloco/contract/pure";
 
 import type { Schemas } from "../api/client.ts";
 import type { BudgetDelta } from "../org/budgetPreview.ts";
+import { filled } from "../ui/valueRows.ts";
 import { capabilitiesIn } from "../units/processText.ts";
 import { presetOf } from "./AppPresets.ts";
 import { fromRecipe, quick, newVolumeNames, type Draft } from "./newServerDraft.ts";
@@ -97,7 +98,7 @@ const processRows = (
         ...optionalRow("Command", argsText(draft.command)),
         ...optionalRow("Working directory", draft.workingDir.trim()),
         ...optionalRow("Runs as", draft.user.trim() === "" ? "" : `UID ${draft.user.trim()}`),
-        ...optionalRow("Scratch paths", argsText(draft.tmpfs).replaceAll(" ", ", ")),
+        ...optionalRow("Scratch paths", filled(draft.tmpfs).join(", ")),
         ...optionalRow(
           "Shared memory",
           draft.shmMiB.trim() === "" ? "" : `${draft.shmMiB.trim()} MiB`,

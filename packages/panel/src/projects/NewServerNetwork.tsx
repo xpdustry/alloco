@@ -14,7 +14,8 @@ import { Checkbox, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
-import { toggled } from "../units/startOrder.ts";
+import { ServerTree } from "../units/ServerTree.tsx";
+import { pickGroups, toggled } from "../units/startOrder.ts";
 import { randomSecret } from "./AppPresets.ts";
 import {
   claimsFor,
@@ -345,23 +346,7 @@ function StartsAfter({
   readonly picker: Picker;
 }) {
   const [open, setOpen] = useState(false);
-  const [search, setSearch] = useState("");
   const { gate, shares, shared } = useSharedDependencies(org);
-  const groups = [
-    ...orgUnits.rows.map(({ project, units }) => ({ id: project.id, name: project.name, units })),
-    {
-      id: "shared",
-      name: "Shared with you",
-      units: shared.map((server) => ({ id: server.id, name: `${server.from} / ${server.name}` })),
-    },
-  ];
-  const needle = search.trim().toLowerCase();
-  const matches = groups.flatMap((group) => {
-    const units = group.units?.filter((unit) =>
-      `${group.name} ${unit.name}`.toLowerCase().includes(needle),
-    );
-    return units?.length ? [{ ...group, units }] : [];
-  });
   const loading =
     orgUnits.projects.isPending ||
     orgUnits.rows.some((row) => row.read.state === "loading") ||
@@ -370,24 +355,22 @@ function StartsAfter({
     orgUnits.projects.isError ||
     orgUnits.rows.some((row) => row.read.state === "failed") ||
     (gate.allowed && shares.isError);
-  const toggle = (id: string) => picker.onChange(toggled(picker.selected, id));
-  const close = () => {
-    setOpen(false);
-    setSearch("");
-  };
+  const groups = pickGroups({
+    rows: orgUnits.rows,
+    shared,
+    keep: loading || failed ? [] : picker.selected,
+  });
+  const close = () => setOpen(false);
   return (
     <section className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="mr-auto text-sm font-medium">Wait for</h3>
         {picker.selected.map((id) => {
-          const group = groups.find((g) => g.units?.some((unit) => unit.id === id));
-          const server = group?.units?.find((unit) => unit.id === id);
+          const group = groups.find((each) => each.servers.some((server) => server.id === id));
+          const server = group?.servers.find((each) => each.id === id);
+          const place = group?.project?.name ?? server?.from;
           const label =
-            group && server
-              ? group.id === "shared"
-                ? server.name
-                : `${group.name} / ${server.name}`
-              : id;
+            server === undefined ? id : place ? `${place} / ${server.name}` : server.name;
           return (
             <Button
               key={id}
@@ -396,7 +379,7 @@ function StartsAfter({
               title={label}
               size="sm"
               aria-label={`Remove ${label}`}
-              onClick={() => toggle(id)}
+              onClick={() => picker.onChange(toggled(picker.selected, id))}
             >
               <span className="truncate">{label}</span>
               <Icon name="close" />
@@ -421,61 +404,19 @@ function StartsAfter({
           description="Start once these servers are ready. If a readiness check times out, startup continues."
           onClose={close}
           footer={
-            <>
-              <span className="mr-auto text-xs text-muted-foreground">
-                {picker.selected.length} selected
-              </span>
-              <Button type="button" variant="default" onClick={close}>
-                Done
-              </Button>
-            </>
+            <Button type="button" variant="default" onClick={close}>
+              Done
+            </Button>
           }
         >
-          <div className="flex flex-col gap-3">
-            <Input
-              autoCapitalize="none"
-              autoCorrect="off"
-              type="search"
-              data-autofocus
-              aria-label="Find a server or project"
-              placeholder="Find server…"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-            <div className="flex max-h-80 flex-col gap-4 overflow-y-auto p-1">
-              {matches.map((group) => (
-                <fieldset key={group.id} className="flex min-w-0 flex-col gap-1">
-                  <legend className="mb-1 max-w-full truncate text-xs text-muted-foreground">
-                    {group.name}
-                  </legend>
-                  {group.units.map((unit) => (
-                    <Checkbox
-                      key={unit.id}
-                      className="min-w-0 rounded-md px-2 py-1 hover:bg-muted pointer-coarse:py-2.5"
-                      label={<span className="font-medium wrap-anywhere">{unit.name}</span>}
-                      checked={picker.selected.includes(unit.id)}
-                      onCheckedChange={() => toggle(unit.id)}
-                    />
-                  ))}
-                </fieldset>
-              ))}
-              {failed ? (
-                <p role="alert" className="text-sm text-destructive">
-                  Some servers could not be loaded.
-                </p>
-              ) : null}
-              {loading ? (
-                <p role="status" className="text-sm text-muted-foreground">
-                  Loading servers…
-                </p>
-              ) : null}
-              {!failed && !loading && matches.length === 0 ? (
-                <p role="status" className="text-sm text-muted-foreground">
-                  {needle ? "No matching servers." : "No other servers available."}
-                </p>
-              ) : null}
-            </div>
-          </div>
+          <ServerTree
+            label="Wait for"
+            groups={groups}
+            selected={picker.selected}
+            loading={loading}
+            failed={failed}
+            onChange={picker.onChange}
+          />
         </Dialog>
       ) : null}
     </section>

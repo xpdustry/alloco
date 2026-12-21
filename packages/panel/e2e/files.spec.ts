@@ -136,7 +136,7 @@ test("aligns Files headers, shortens paths over opaque gutters, and finds, wraps
     new: (await boxOf(page.getByRole("button", { name: "New", exact: true }))).height,
     upload: (await boxOf(page.getByRole("button", { name: "Upload", exact: true }))).height,
   }).toEqual({ find: 32, new: 32, upload: 32 });
-  for (const bar of await page.locator('main [data-slot="header-bar"]:visible').all()) {
+  for (const bar of await page.locator('main [data-slot="pane-bar"]:visible').all()) {
     expect((await boxOf(bar)).height, "930: header").toBe(48);
   }
   const explorer = await boxOf(page.getByText("Explorer", { exact: true }).locator(".."));

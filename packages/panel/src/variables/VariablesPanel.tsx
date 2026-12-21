@@ -7,11 +7,11 @@ import { recipeQuery, recipeRevisionQuery } from "../api/orgAdmin.ts";
 import { remoteOf } from "../api/remote.ts";
 import { variablesQuery, type VariableOwner } from "../api/variables.ts";
 import { recipeFactsOf, type RecipeVariable } from "../projects/recipeFacts.ts";
-import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, HeaderBar } from "../ui/Card.tsx";
+import { countOf } from "../ui/count.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -125,19 +125,23 @@ export function VariablesPanel({
   const { failure, loading } = inherited;
   return (
     <>
-      <Card className="@container min-w-0">
-        <HeaderBar className="@max-xl:flex-wrap">
-          <h2 className="flex flex-1 items-center gap-2 text-sm font-medium">
-            {owner.kind === "unit" ? "Custom variables" : "Variables"}
-            {!loading && rows.length > 0 && variables.data !== undefined ? (
-              <Badge size="sm" className="tabular-nums" aria-live="polite">
-                {matches.length === rows.length
-                  ? rows.length
-                  : `${matches.length} of ${rows.length}`}
-              </Badge>
-            ) : null}
-          </h2>
-          {rows.length > 0 ? (
+      <Group
+        className="@container"
+        icon="braces"
+        title={owner.kind === "unit" ? "Custom variables" : "Variables"}
+        count={
+          loading || rows.length === 0 || variables.data === undefined
+            ? undefined
+            : countOf(matches.length, rows.length)
+        }
+        actions={
+          <GatedButton gate={write} onClick={() => setPending({ kind: "add" })}>
+            <Icon name="plus" />
+            Add variable
+          </GatedButton>
+        }
+        toolbar={
+          rows.length > 0 ? (
             <VariableFilter
               rows={rows}
               query={query}
@@ -145,12 +149,9 @@ export function VariablesPanel({
               onQuery={setQuery}
               onFilter={setFilter}
             />
-          ) : null}
-          <GatedButton gate={write} size="toolbar" onClick={() => setPending({ kind: "add" })}>
-            <Icon name="plus" />
-            Add variable
-          </GatedButton>
-        </HeaderBar>
+          ) : undefined
+        }
+      >
         {failure === null ? null : (
           <ProblemBanner
             raised={false}
@@ -216,7 +217,7 @@ export function VariablesPanel({
             }}
           />
         ) : null}
-      </Card>
+      </Group>
       {owner.kind === "unit" &&
       variables.data?.builtins !== undefined &&
       variables.data.builtins.length > 0 ? (

@@ -89,12 +89,11 @@ export class NodeProbe extends Context.Service<NodeProbe, Shape>()("alloco/lifec
 
 type Check = Omit<Catalog.NodeHealthCheck, "ranAt">;
 
-const MiB = 1024 ** 2;
 const GiB = 1024 ** 3;
 const HEADROOM_SHARE = 0.1;
 
-const ceilMiB = (bytes: number) => Math.ceil(bytes / MiB);
-const floorMiB = (bytes: number) => Math.floor(bytes / MiB);
+/** CPUs as people count them: 2.5 for 2500 millicores. */
+const coresOf = (millis: number) => String(millis / 1000);
 
 const CGROUP_CONTROLLERS = ["cpu", "memory", "pids"] as const;
 
@@ -639,30 +638,29 @@ const budgetDimensions = (
   const dimensions: Array<BudgetDimension> = [];
   const { unlimited } = budgets;
   if (capacity.cpuMillis > 0) {
+    const [budget, host] = [coresOf(budgets.cpuMillis), coresOf(capacity.cpuMillis)];
     dimensions.push({
       over: budgets.cpuMillis > capacity.cpuMillis,
-      overText: `CPU budgets ${budgets.cpuMillis}m exceed host ${capacity.cpuMillis}m`,
-      summary: plusUnlimited(`${budgets.cpuMillis}m / ${capacity.cpuMillis}m CPU`, unlimited.cpu),
+      overText: `CPU budgets add up to ${budget} cores, ${coresOf(budgets.cpuMillis - capacity.cpuMillis)} more than the host has`,
+      summary: plusUnlimited(`${budget} of ${host} cores`, unlimited.cpu),
       unlimited: unlimited.cpu,
     });
   }
   if (capacity.memoryBytes > 0) {
-    const budgetMiB = ceilMiB(budgets.memoryBytes);
-    const hostMiB = floorMiB(capacity.memoryBytes);
+    const [budget, host] = [Bytes.format(budgets.memoryBytes), Bytes.format(capacity.memoryBytes)];
     dimensions.push({
       over: budgets.memoryBytes > capacity.memoryBytes,
-      overText: `memory budgets ${budgetMiB} MiB exceed host ${hostMiB} MiB`,
-      summary: plusUnlimited(`${budgetMiB} / ${hostMiB} MiB memory`, unlimited.memory),
+      overText: `Memory budgets add up to ${budget}, ${Bytes.format(budgets.memoryBytes - capacity.memoryBytes)} more than the host has`,
+      summary: plusUnlimited(`${budget} of ${host} memory`, unlimited.memory),
       unlimited: unlimited.memory,
     });
   }
   if (capacity.diskBytes > 0) {
-    const budgetMiB = ceilMiB(budgets.diskBytes);
-    const hostMiB = floorMiB(capacity.diskBytes);
+    const [budget, host] = [Bytes.format(budgets.diskBytes), Bytes.format(capacity.diskBytes)];
     dimensions.push({
       over: budgets.diskBytes > capacity.diskBytes,
-      overText: `disk budgets ${budgetMiB} MiB exceed host ${hostMiB} MiB`,
-      summary: plusUnlimited(`${budgetMiB} / ${hostMiB} MiB disk`, unlimited.disk),
+      overText: `Disk budgets add up to ${budget}, ${Bytes.format(budgets.diskBytes - capacity.diskBytes)} more than the host has`,
+      summary: plusUnlimited(`${budget} of ${host} disk`, unlimited.disk),
       unlimited: unlimited.disk,
     });
   }
@@ -696,7 +694,7 @@ export const organisationBudgets = (
       status: "report",
       found: Arr.join(
         Arr.map(over, (dimension) => dimension.overText),
-        "; ",
+        ". ",
       ),
       effect:
         "Servers across organisations can start past what the host physically has, risking CPU contention, OOM kills, or a full disk.",

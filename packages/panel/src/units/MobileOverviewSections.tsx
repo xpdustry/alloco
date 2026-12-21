@@ -1,12 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import {
-  Activity,
-  Archive,
-  ArrowUpRight,
-  ChevronRight,
-  Settings,
-  type LucideIcon,
-} from "lucide-react";
+import { Activity, Archive, ChevronRight, Settings, type LucideIcon } from "lucide-react";
 
 import type { Schemas } from "../api/client.ts";
 import { rowsOf, useConsole } from "../api/console.ts";
@@ -17,9 +10,13 @@ import { ConsoleLineRow, HoleRow } from "../console/ConsoleLine.tsx";
 import { consoleNotice } from "../console/ConsoleTab.tsx";
 import { consoleOf } from "../console/interactive.ts";
 import { useLogLook } from "../console/LogView.tsx";
+import { GroupLink } from "../navigation/GroupLink.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { Group } from "../ui/Group.tsx";
+import { Tile } from "../ui/Tile.tsx";
 import { Time } from "../ui/Time.tsx";
 
 type Unit = Schemas["Unit"];
@@ -41,28 +38,26 @@ export function MobileConsolePreview({
 }) {
   const title = consoleOf(unit).label;
   return (
-    <section aria-label={title} className="min-w-0 border-b border-border">
-      <Link
-        to={paths.server(org, unit.id, "console")}
-        className="flex min-h-11 items-center justify-between gap-2 px-4 focus-ring-inset active:bg-accent"
-      >
-        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
+    <Group
+      icon="terminal"
+      title={title}
+      actions={
+        <GroupLink to={paths.server(org, unit.id, "console")} about={title}>
           Open
-          <ArrowUpRight className="size-3.5" aria-hidden />
-        </span>
-      </Link>
+        </GroupLink>
+      }
+    >
       {pending ? (
         <div className={cn(PREVIEW, "text-muted-foreground")}>Connecting…</div>
       ) : (
         <LivePreview unit={unit.id} />
       )}
-    </section>
+    </Group>
   );
 }
 
 /** As tall empty as full, so the rows below stay where they are while lines come in. */
-const PREVIEW = "h-33.5 px-4 pb-3.5 text-xs";
+const PREVIEW = "h-36 px-4 py-3 text-xs";
 
 function LivePreview({ unit }: { readonly unit: string }) {
   const { lines, holes, status, notice } = useConsole(unit);
@@ -129,9 +124,11 @@ function QuickSection({
   return (
     <Link
       to={to}
-      className="flex min-h-12 items-center gap-3 px-4 py-2.5 text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
+      className="flex min-h-13 items-center gap-3 px-4 py-2 text-sm font-medium text-foreground focus-ring-inset active:bg-accent"
     >
-      <Icon className="size-4.5 shrink-0 text-muted-foreground" aria-hidden />
+      <Tile>
+        <Icon />
+      </Tile>
       <span className="min-w-0 flex-1 truncate">{label}</span>
       {at == null ? null : (
         <Time at={at} className="text-xs font-normal text-muted-foreground no-underline" />
@@ -164,28 +161,30 @@ export function MobileOverviewLinks({
   const latestBackup =
     backupsAllowed && backups.data ? latestBackupAt(unit, backups.data.backups) : null;
   return (
-    <nav aria-label="Quick sections" className="divide-y divide-border border-b border-border">
-      {backupsShown ? (
+    <nav aria-label="Quick sections">
+      <Card className="divide-y divide-border/60">
+        {backupsShown ? (
+          <QuickSection
+            to={paths.server(org, unit.id, "backups")}
+            icon={Archive}
+            label="Backups"
+            at={latestBackup}
+          />
+        ) : null}
         <QuickSection
-          to={paths.server(org, unit.id, "backups")}
-          icon={Archive}
-          label="Backups"
-          at={latestBackup}
+          to={paths.server(org, unit.id, "history")}
+          icon={Activity}
+          label="Activity"
+          at={history.data?.pages[0]?.entries[0]?.at ?? null}
         />
-      ) : null}
-      <QuickSection
-        to={paths.server(org, unit.id, "history")}
-        icon={Activity}
-        label="Activity"
-        at={history.data?.pages[0]?.entries[0]?.at ?? null}
-      />
-      {settingsShown ? (
-        <QuickSection
-          to={paths.server(org, unit.id, "settings")}
-          icon={Settings}
-          label="Settings"
-        />
-      ) : null}
+        {settingsShown ? (
+          <QuickSection
+            to={paths.server(org, unit.id, "settings")}
+            icon={Settings}
+            label="Settings"
+          />
+        ) : null}
+      </Card>
     </nav>
   );
 }

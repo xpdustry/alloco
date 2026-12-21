@@ -5,7 +5,7 @@ import type { Schemas } from "../api/client.ts";
 import type { VariableOwner } from "../api/variables.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -48,10 +48,10 @@ function ValueCell({ row }: { readonly row: VariableRow }) {
       </span>
     );
   return (
-    <CopyableValue
+    <CopyValue
       className="phone:text-muted-foreground"
       text={variable.value}
-      truncate
+      long="unfold"
       what={`${variable.key} value`}
     />
   );
@@ -164,7 +164,7 @@ export function VariableTable({
       {(row) => (
         <Tr
           key={`${row.owner.id}:${row.variable.key}`}
-          className="relative @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-3 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:px-4 phone:@max-xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
+          className="relative copy-room @max-xl:grid @max-xl:grid-cols-label-value @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-1 @max-xl:px-4 @max-xl:py-2 phone:@max-xl:gap-y-0 phone:@max-xl:py-1 @max-xl:[&>td]:h-auto @max-xl:[&>td]:px-0"
         >
           <Td className={cn("@max-xl:min-w-0", !showSource && "@max-xl:col-span-2")}>
             <div
@@ -173,11 +173,11 @@ export function VariableTable({
                 canEdit && !showSource && "@max-xl:me-8 phone:@max-xl:me-10",
               )}
             >
-              <CopyableValue
-                className="min-w-0 phone:font-semibold"
+              <CopyValue
+                className="phone:font-semibold"
                 text={row.variable.key}
                 what={`${row.variable.key} name`}
-                truncate
+                long="unfold"
               />
               {row.hidden === true ? <HiddenMark name={row.variable.key} /> : null}
             </div>

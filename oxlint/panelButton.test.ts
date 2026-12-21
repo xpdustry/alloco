@@ -46,7 +46,9 @@ describe("shared filter rows", () => {
     '<QuickFilter className={cn("flex-1", touch && "pointer-coarse:[&_button]:size-10")} />',
   );
   rule.invalid("keeps the picker at toolbar height", '<ViewPicker className="min-h-9" />');
-  rule.invalid("keeps the header bar at its shared height", '<HeaderBar className="h-14" />');
+  rule.invalid("keeps a pane's bar at its shared height", '<PaneBar className="h-14" />');
+  rule.invalid("keeps a pane's bar at its shared padding", '<PaneBar className="gap-1 px-4" />');
+  rule.valid("allows a pane's bar its own gaps", '<PaneBar className="justify-between gap-1" />');
   rule.valid(
     "allows filter layout and a named size",
     '<QuickFilter size="lg" className="w-full @md:max-w-56" />',

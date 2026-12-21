@@ -14,7 +14,7 @@ import {
 } from "../api/storage.ts";
 import { guarded, navigate, useRoutePath, useSearchParam } from "../navigation/router.ts";
 import { useFilePins, useTogglePin } from "../pins/pins.ts";
-import { Card } from "../ui/Card.tsx";
+import { Card, Pane } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Spinner } from "../ui/shadcn/spinner.tsx";
@@ -331,7 +331,7 @@ function Workspace({
   };
   return (
     <Transfers unit={unit.id} mounts={mounts} write={write} shown={nav.shown.path}>
-      <Card
+      <Pane
         ref={card}
         className={cn(
           "grid h-0 min-h-0 grow grid-rows-1 overflow-hidden own-scroller desk:min-h-96",
@@ -390,7 +390,7 @@ function Workspace({
           </FolderViews>
         </div>
         <TransferStatus />
-      </Card>
+      </Pane>
     </Transfers>
   );
 }

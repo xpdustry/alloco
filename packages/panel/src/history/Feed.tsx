@@ -394,7 +394,8 @@ function OperationRow({ operation, ...props }: RowProps & { readonly operation: 
         {open ? (
           <span
             aria-hidden
-            className="absolute top-9 bottom-0 left-6.5 hidden w-px bg-input group-last/entry:block"
+            data-rail=""
+            className="absolute top-9 bottom-0 left-6.5 hidden border-l border-input group-last/entry:block"
           />
         ) : null}
         <Line {...props} cue={open ? "open" : "closed"} />
@@ -735,7 +736,8 @@ export function Feed({
                     <li key={key} className="group/entry relative">
                       <span
                         aria-hidden
-                        className="absolute top-9 -bottom-2 left-6.5 w-px bg-input group-last/entry:hidden"
+                        data-rail=""
+                        className="absolute top-9 -bottom-2 left-6.5 z-1 border-l border-input group-last/entry:hidden"
                       />
                       {isGroup(item) ? (
                         <GroupRow

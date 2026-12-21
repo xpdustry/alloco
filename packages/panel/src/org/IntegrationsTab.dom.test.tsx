@@ -217,10 +217,8 @@ describe("IntegrationsTab", () => {
     if (!name || !url) throw new Error("the dialog lacks a field");
     await typed(name, "alerts");
     await typed(url, "https://discord.com/api/webhooks/1188000000000000001/token");
-    const roles = [...(dialog()?.querySelectorAll<HTMLInputElement>("input.font-mono") ?? [])].at(
-      -1,
-    );
-    if (roles === undefined) throw new Error("the dialog asks for no roles");
+    const roles = dialog()?.querySelector<HTMLInputElement>('[aria-label="Role ID 1"]');
+    if (!roles) throw new Error("the dialog asks for no roles");
     await typed(roles, "everyone");
     expect(dialog()?.textContent).toContain("“everyone” is not a role ID.");
     await typed(roles, "1188000000000000020");

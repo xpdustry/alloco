@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { Schemas } from "../api/client.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
@@ -96,7 +96,7 @@ function Destination({ destination }: { readonly destination: Backup["destinatio
   ) : (
     <div className="flex min-w-0 items-center gap-1 @max-2xl:justify-end">
       <span className="shrink-0 text-muted-foreground">S3</span>
-      <CopyableValue what="Bucket name" text={destination.bucket} truncate />
+      <CopyValue what="Bucket name" text={destination.bucket} long="unfold" />
     </div>
   );
 }
@@ -116,7 +116,7 @@ function BackupRow({
   return (
     <Tr
       className={cn(
-        "relative @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-3 @max-2xl:py-2 phone:@max-2xl:gap-y-0 phone:@max-2xl:px-4 phone:@max-2xl:py-1 pointer-coarse:[&_.copy-value]:min-h-11 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
+        "relative copy-room @max-2xl:grid @max-2xl:grid-cols-2 @max-2xl:items-center @max-2xl:gap-x-2 @max-2xl:gap-y-0.5 @max-2xl:px-4 @max-2xl:py-2 phone:@max-2xl:gap-y-0 phone:@max-2xl:py-1 @max-2xl:[&>td]:h-auto @max-2xl:[&>td]:px-0",
         state.tone === "danger" && "phone:bg-destructive/5",
       )}
     >
@@ -132,12 +132,7 @@ function BackupRow({
         ) : null}
       </Td>
       <Td className="@max-2xl:col-start-1 @max-2xl:row-start-3 @max-2xl:min-w-0">
-        <CopyableValue
-          className="touch-target"
-          text={backup.volume.name}
-          what="Volume name"
-          truncate
-        />
+        <CopyValue text={backup.volume.name} what="Volume name" long="unfold" />
       </Td>
       <Td className="@max-2xl:col-start-2 @max-2xl:row-start-3 @max-2xl:min-w-0 @max-2xl:text-right @2xl:@max-4xl:px-2">
         <Destination destination={backup.destination} />

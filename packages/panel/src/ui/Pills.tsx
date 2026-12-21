@@ -27,7 +27,7 @@ export function Pills<T extends string>({
     <ToggleGroup
       aria-label={label}
       value={[value]}
-      className="inline-flex w-fit max-w-full flex-wrap gap-0.5 rounded-lg border border-input bg-muted/40 p-0.5 dark:bg-input/30"
+      className="pills-track w-fit max-w-full flex-wrap gap-0.5 rounded-lg border border-input bg-muted/40 p-0.5 dark:bg-input/30"
       onValueChange={(next) => {
         const picked = choices.find((choice) => next.includes(choice.value));
         if (picked !== undefined) onChange(picked.value);

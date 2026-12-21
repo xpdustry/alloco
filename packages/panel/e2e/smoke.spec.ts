@@ -111,7 +111,7 @@ test("keeps one dock from Fleet to a server, and steps aside for the command bar
   const project = main.getByRole("link", { name: /^survival\b/u });
   await expect(project.getByText("CPU", { exact: true })).toBeVisible({ timeout: 12000 });
   const icon = await boxOf(project.locator("> :first-child"));
-  expect(icon.x).toBe(16);
+  expect(icon.x).toBe(32);
 
   const dock = page.getByRole("navigation", { name: "Main", exact: true });
   const places = dock.getByRole("link");
@@ -409,9 +409,7 @@ test(
   },
 );
 
-test("keeps Fleet creation controls aligned and independently tappable @phone", async ({
-  page,
-}) => {
+test("keeps Fleet creation controls aligned @phone", async ({ page }) => {
   await openHome(page);
   const main = page.getByRole("main");
   const project = main.getByRole("button", { name: "New project", exact: true });
@@ -419,9 +417,9 @@ test("keeps Fleet creation controls aligned and independently tappable @phone", 
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 });
     await atRest(page);
-    await expectCompactTarget(project);
-    await expectCompactTarget(server);
-    expect((await project.boundingBox())?.y).toBe((await server.boundingBox())?.y);
+    // touch.spec checks their 44px hit areas.
+    const [one, other] = [await boxOf(project), await boxOf(server)];
+    expect([one.y, one.height]).toEqual([other.y, other.height]);
   }
 });
 
@@ -485,7 +483,7 @@ test(
       await atRest(page);
       expect(
         await links.evaluateAll((rows) => rows.map((row) => row.getBoundingClientRect().height)),
-      ).toEqual([48, 48, 48]);
+      ).toEqual([52, 52, 52]);
     }
   },
 );
@@ -1122,8 +1120,7 @@ test("sorts files by size and copies a complete path from a long row @phone", as
     const table = page.getByRole("table");
     const size = table.getByRole("button", { name: "Size" });
     const folderPath = page.getByRole("button", { name: "Copy folder path" });
-    await expect(folderPath).toHaveCSS("padding-inline-end", "8px");
-    await expect(folderPath).toHaveCSS("height", "32px");
+    await expect(folderPath).toBeVisible();
     await expect(size).toHaveCSS("height", "32px");
     const box = await size.boundingBox();
     if (!box) throw new Error("Missing file sort control");
@@ -1763,13 +1760,22 @@ test("reviews a Grafana preset, resets the new server form, and selects startup 
   const pick = page.getByRole("button", { name: "Choose servers to wait for" });
   await pick.click();
   const dialog = page.getByRole("dialog", { name: "Wait for" });
-  await dialog.getByRole("searchbox").fill("LOBBY");
+  const find = dialog.getByRole("textbox", { name: "Find a project or server" });
+  await find.fill("LOBBY");
   await dialog.getByRole("checkbox", { name: "lobby", exact: true }).click();
   await dialog.getByRole("button", { name: "Done" }).click();
   const remove = page.getByRole("button", { name: "Remove survival / lobby" });
   await expect(remove).toBeVisible();
   await pick.click();
   await expect(dialog.getByRole("checkbox", { name: "lobby", exact: true })).toBeChecked();
+  // The list keeps its height whatever a search leaves, and Escape clears it before it closes.
+  const height = (await dialog.boundingBox())?.height;
+  await find.fill("no such server");
+  await expect(dialog.getByText("No matching servers.")).toBeVisible();
+  expect((await dialog.boundingBox())?.height).toBe(height);
+  await page.keyboard.press("Escape");
+  await expect(find).toHaveValue("");
+  await expect(dialog).toBeVisible();
   await page.keyboard.press("Escape");
   await remove.click();
   await expect(remove).toHaveCount(0);

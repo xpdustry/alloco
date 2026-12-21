@@ -10,9 +10,9 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { entryProblem } from "./approvedDomains.ts";
 import { FormDialog } from "./FormDialog.tsx";
 
@@ -182,12 +182,13 @@ export function ApprovedDomainsCard({ org }: { readonly org: string }) {
   const [approving, setApproving] = useState(false);
   if (!read.allowed) return null;
   return (
-    <SettingsGroup
+    <Group
+      icon="globe"
       title="Approved domains"
       description="A node admin can approve domains to skip TXT verification."
       actions={
         gate.state === "denied" ? undefined : (
-          <GatedButton gate={gate} size="sm" onClick={() => setApproving(true)}>
+          <GatedButton gate={gate} onClick={() => setApproving(true)}>
             <Icon name="plus" />
             Approve a domain
           </GatedButton>
@@ -205,6 +206,6 @@ export function ApprovedDomainsCard({ org }: { readonly org: string }) {
           />
         )}
       </Loaded>
-    </SettingsGroup>
+    </Group>
   );
 }

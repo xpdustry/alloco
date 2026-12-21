@@ -33,14 +33,16 @@ import { NODE_BUILT_IN_ROLES, NODE_HOME, roleNameOf, roleOf, roleSummaryOf } fro
 import { useFolds } from "../org/useFolds.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import type { Shown } from "../ui/count.ts";
+import { ListCount } from "../ui/Count.tsx";
 import { SortedTable, TableDetail, Td, Tr } from "../ui/DataTable.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
 import { Frozen } from "../ui/FormSurface.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -400,7 +402,7 @@ function NodeRole({
   if (!role) return <span>Custom role</span>;
   return (
     <Popover>
-      <PopoverTrigger className="touch-target inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted pointer-coarse:min-h-11">
+      <PopoverTrigger className="touch-target inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-lg border border-border/60 bg-muted/35 px-2 py-1 text-left text-xs focus-ring hover:bg-muted">
         <RoleIcon id={grant.roleId} className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="min-w-0 wrap-anywhere">
           <span className="sr-only">View </span>
@@ -606,6 +608,7 @@ const matchesPerson = (
 
 interface PeopleProps {
   readonly people: ReadonlyArray<Person>;
+  readonly roles: ReturnType<typeof useNodeRoles>;
   readonly me: string;
   readonly powers: Powers;
   readonly saving: string | undefined;
@@ -628,9 +631,15 @@ const SECTIONS = [
  * The people of the node in two sections, those with a role on it first. At rest only the first
  * with anyone in it is open; a filter searches both, opens all it finds, and leaves out the rest.
  */
-function PeopleSections({ people, ...props }: PeopleProps) {
-  const roles = useNodeRoles();
-  const [query, setQuery] = useState("");
+function PeopleSections({
+  people,
+  roles,
+  query,
+  ...props
+}: PeopleProps & {
+  readonly roles: ReturnType<typeof useNodeRoles>;
+  readonly query: string;
+}) {
   const [opened, setOpened] = useState<ReadonlySet<string>>(new Set());
   const needle = query.trim().toLowerCase();
   const filtering = needle !== "";
@@ -644,16 +653,6 @@ function PeopleSections({ people, ...props }: PeopleProps) {
   const shown = sections.filter((section) => section.kept.length > 0);
   return (
     <>
-      {people.length > 5 || query !== "" ? (
-        <div className="border-b px-4 py-2">
-          <QuickFilter
-            label="Filter by name, role or status"
-            className="max-w-sm"
-            value={query}
-            onChange={setQuery}
-          />
-        </div>
-      ) : null}
       {shown.map(({ id, label, total, kept }) => (
         <div key={id} className="border-b last:border-b-0">
           <FoldSection
@@ -727,7 +726,7 @@ function PeopleTable({
                 onToggle={() => onOpen(person.id)}
               />
               {mobile && (
-                <div className="mt-2 text-xs min-[390px]:pl-9">
+                <div className="mt-2 pl-7.5 text-xs">
                   <NodeRole person={person} roles={roles} />
                 </div>
               )}
@@ -764,6 +763,27 @@ function PeopleTable({
   );
 }
 
+/** Who the list shows: a filter once it is long enough to need one, and how many. */
+function PeopleTools({
+  query,
+  onQuery,
+  ...count
+}: Shown & { readonly query: string; readonly onQuery: (query: string) => void }) {
+  const words = { one: "person", many: "people" };
+  if (Number(count.total) <= 5 && query === "") return <ListCount {...count} {...words} />;
+  return (
+    <>
+      <QuickFilter
+        label="Filter by name, role or status"
+        placeholder="Name, role or status"
+        value={query}
+        onChange={onQuery}
+      />
+      <ListCount {...count} {...words} className="ml-1 @max-md/group:sr-only" />
+    </>
+  );
+}
+
 function PeopleCard({ me }: { readonly me: string }) {
   const people = useQuery(peopleQuery);
   const update = useUpdatePerson();
@@ -773,6 +793,9 @@ function PeopleCard({ me }: { readonly me: string }) {
     impersonate: useHoldsOnNode("people.impersonate"),
     entrust: useHoldsOnNode("node.access"),
   };
+  const roles = useNodeRoles();
+  const [query, setQuery] = useState("");
+  const needle = query.trim().toLowerCase();
   const [adding, setAdding] = useState(false);
   const [inviting, setInviting] = useState(false);
   const [asking, setAsking] = useState<{ readonly person: Person; readonly kind: Asking } | null>(
@@ -785,40 +808,49 @@ function PeopleCard({ me }: { readonly me: string }) {
     next();
   };
   return (
-    <Card>
-      <CardHeader
-        title="People"
-        count={people.data?.people.length}
-        stack={false}
-        actions={
-          powers.manage || powers.entrust ? (
-            <>
-              {/* Inviting on the node hands out a node role: it takes giving access to the node. */}
-              {powers.entrust ? (
-                <Button size="sm" onClick={() => open(() => setInviting(true))}>
-                  <Icon name="link" />
-                  <span>
-                    Invite<span className="max-sm:sr-only"> person</span>
-                  </span>
-                </Button>
-              ) : null}
-              {powers.manage ? (
-                <Button size="sm" variant="default" onClick={() => open(() => setAdding(true))}>
-                  <Icon name="plus" />
-                  <span>
-                    Add<span className="max-sm:sr-only"> person</span>
-                  </span>
-                </Button>
-              ) : null}
-            </>
-          ) : undefined
-        }
-      />
+    <Group
+      label="People"
+      toolbar={
+        people.data === undefined ? undefined : (
+          <PeopleTools
+            shown={people.data.people.filter((each) => matchesPerson(each, roles, needle)).length}
+            total={people.data.people.length}
+            query={query}
+            onQuery={setQuery}
+          />
+        )
+      }
+      actions={
+        powers.manage || powers.entrust ? (
+          <>
+            {/* Inviting on the node hands out a node role: it takes giving access to the node. */}
+            {powers.entrust ? (
+              <Button onClick={() => open(() => setInviting(true))}>
+                <Icon name="link" />
+                <span>
+                  Invite<span className="max-sm:sr-only"> person</span>
+                </span>
+              </Button>
+            ) : null}
+            {powers.manage ? (
+              <Button variant="default" onClick={() => open(() => setAdding(true))}>
+                <Icon name="plus" />
+                <span>
+                  Add<span className="max-sm:sr-only"> person</span>
+                </span>
+              </Button>
+            ) : null}
+          </>
+        ) : undefined
+      }
+    >
       <ProblemBanner error={update.error ?? view.error} className="m-4" />
       <Loaded query={people} className="m-4">
         {({ people: list }) => (
           <PeopleSections
             people={list}
+            roles={roles}
+            query={query}
             me={me}
             powers={powers}
             saving={
@@ -847,7 +879,7 @@ function PeopleCard({ me }: { readonly me: string }) {
           onClose={() => setAsking(null)}
         />
       )}
-    </Card>
+    </Group>
   );
 }
 

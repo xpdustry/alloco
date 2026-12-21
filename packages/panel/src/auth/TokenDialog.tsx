@@ -10,7 +10,7 @@ import { PermissionOutline } from "../org/PermissionOutline.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyField } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { Frozen } from "../ui/FormSurface.tsx";
@@ -1035,7 +1035,7 @@ function MintedDialog({
     >
       <div className="flex flex-col gap-2">
         <p className="text-sm">Copy it now. It is shown only once.</p>
-        <CopyField text={secret} what="Token" />
+        <CopyValue text={secret} what="Token" long="frame" />
         <p className="text-xs text-pretty text-muted-foreground">
           For MCP over HTTP, use this token at <code>{window.location.origin}/v1/mcp</code>. Run{" "}
           <code>alloco mcp setup --http --url {window.location.origin}</code> for client settings.

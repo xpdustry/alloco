@@ -7,7 +7,7 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -54,7 +54,7 @@ function Records({ rows }: { readonly rows: ReadonlyArray<DiagnosticRow> }) {
             <td className="py-1.5 font-mono text-muted-foreground">{row.type}</td>
             <td className="py-1.5 pr-2 wrap-anywhere @max-xl:col-span-2 @max-xl:pr-0">
               <span className="mr-2 text-muted-foreground @xl:hidden">Name</span>
-              <CopyableValue what="DNS name" text={row.name} />
+              <CopyValue what="DNS name" text={row.name} long="unfold" />
             </td>
             <td className="py-1.5 pr-2 wrap-anywhere @max-xl:col-span-2 @max-xl:pr-0">
               <span className="mr-2 text-muted-foreground @xl:hidden">Expected</span>

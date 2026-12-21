@@ -1,5 +1,6 @@
 /** Node settings for domain claims, under `domains` in `installation.settings_json`. */
 import { Gateway } from "@alloco/contract";
+import { DnsResolvers } from "@alloco/contract/pure";
 import * as Arr from "effect/Array";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -8,7 +9,6 @@ import { SqlClient } from "effect/sql";
 import { Conflict, Invalid } from "#store/Errors.ts";
 import * as Rows from "#store/Rows.ts";
 
-import * as DnsAddresses from "./DnsAddresses.ts";
 import { DEFAULT_RECURSIVE } from "./DnsCheck.ts";
 
 /** Fields are optional on disk: a node that never changed them stores none. */
@@ -38,7 +38,7 @@ export const read = SqlClient.SqlClient.use(
 
 const checkResolvers = (resolvers: ReadonlyArray<string>) => {
   const [bad] = Arr.flatMap(resolvers, (address) => {
-    const problem = DnsAddresses.resolverProblem(address);
+    const problem = DnsResolvers.problem(address);
     return problem === undefined ? [] : [`${address} ${problem}`];
   });
   return bad === undefined

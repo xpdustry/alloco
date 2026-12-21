@@ -9,10 +9,10 @@ import { useEdit } from "../api/seen.ts";
 import { Callout } from "../ui/Callout.tsx";
 import { Checkbox } from "../ui/Field.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Pills, type Choice } from "../ui/Pills.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Switch } from "../ui/shadcn/switch.tsx";
 import {
   allowedCount,
@@ -171,12 +171,12 @@ export function RecipePolicyCard({ organisation }: { readonly organisation: Orga
   const gate = useCapability({ action: "org.setRecipePolicy", targets: { org: organisation.id } });
   if (!shown(seen)) return null;
   return (
-    <SettingsGroup title="Recipes">
+    <Group icon="book" title="Recipes">
       {gate.state === "denied" ? (
         <PolicyFacts organisation={organisation} />
       ) : (
         <PolicyForm organisation={organisation} ready={gate.allowed} />
       )}
-    </SettingsGroup>
+    </Group>
   );
 }

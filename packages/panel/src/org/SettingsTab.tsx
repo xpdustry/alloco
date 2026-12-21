@@ -7,13 +7,13 @@ import { useEdit } from "../api/seen.ts";
 import { BackupPolicies } from "../backups/Policies.tsx";
 import { navigate } from "../navigation/router.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Input } from "../ui/Field.tsx";
 import { FieldRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 import { ApprovedDomainsCard } from "./ApprovedDomainsCard.tsx";
 import { DomainVerificationCard } from "./DomainVerificationCard.tsx";
@@ -33,7 +33,7 @@ function NameGroup({ organisation }: { readonly organisation: Organisation }) {
   const trimmed = name.trim();
   const problem = trimmed === "" ? "Enter a name." : null;
   return (
-    <SettingsGroup title="Organisation">
+    <Group icon="building" title="Organisation">
       <SettingsForm
         name="Organisation"
         dirty={trimmed !== edit.base.name}
@@ -68,7 +68,7 @@ function NameGroup({ organisation }: { readonly organisation: Organisation }) {
         </FieldRow>
         <FieldRow label="ID" description="Use it in the CLI and API.">
           <span className="min-w-0 font-mono text-xs">
-            <CopyableId id={organisation.id} what="Organisation ID" />
+            <CopyValue text={organisation.id} what="Organisation ID" long="unfold" />
           </span>
         </FieldRow>
         <FieldRow label="Created">
@@ -77,7 +77,7 @@ function NameGroup({ organisation }: { readonly organisation: Organisation }) {
           </span>
         </FieldRow>
       </SettingsForm>
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -88,7 +88,7 @@ function DeleteGroup({ organisation }: { readonly organisation: Organisation }) 
   const [asking, setAsking] = useState(false);
   if (gate.state === "denied") return null;
   return (
-    <SettingsGroup tone="danger">
+    <Group tone="danger">
       <FieldRow
         label={`Delete ${organisation.name}`}
         description="Only available once all projects have been removed. Deletes all members, roles, invites, shares, and port ranges."
@@ -112,7 +112,7 @@ function DeleteGroup({ organisation }: { readonly organisation: Organisation }) 
           <p className="font-medium text-foreground">This cannot be undone.</p>
         </ConfirmDialog>
       ) : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 

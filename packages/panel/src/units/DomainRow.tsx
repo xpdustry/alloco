@@ -7,7 +7,7 @@ import { useReleaseDomain, useUpdateDomain } from "../api/network.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Td, Tr } from "../ui/DataTable.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -131,9 +131,7 @@ function Destination({ unit, domain, ports }: Pick<RowProps, "unit" | "domain" |
       <div className="flex items-center gap-2">
         <CornerUpRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
         <Badge tone="outline">{domain.redirect.status}</Badge>
-        <span className="relative z-10 min-w-0">
-          <CopyableValue what="Redirect URL" text={domain.redirect.to} truncate />
-        </span>
+        <CopyValue what="Redirect URL" text={domain.redirect.to} long="unfold" />
       </div>
     );
   }
@@ -176,7 +174,7 @@ function DomainStatus({
 }) {
   return (
     <>
-      <Td>
+      <Td className="@max-4xl:order-3">
         {typeof facts.certificate === "string" ? (
           <span>{facts.certificate}</span>
         ) : (
@@ -187,7 +185,7 @@ function DomainStatus({
           </Badge>
         )}
       </Td>
-      <Td>
+      <Td className="@max-4xl:order-3">
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
           <span
             className={cn(
@@ -221,7 +219,7 @@ function DomainStatus({
           {facts.proxied ? <span className="text-muted-foreground">Proxied</span> : null}
         </div>
       </Td>
-      <Td className="text-muted-foreground">{facts.access}</Td>
+      <Td className="text-muted-foreground @max-4xl:order-3">{facts.access}</Td>
     </>
   );
 }
@@ -246,11 +244,12 @@ export function DomainRow(props: RowProps) {
     <Disclosure.Root open={open} onOpenChange={setOpen} render={({ children }) => <>{children}</>}>
       <Tr
         className={cn(
-          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-2 @max-4xl:px-3 @max-4xl:py-3 phone:@max-4xl:gap-y-1 phone:@max-4xl:px-4 phone:@max-4xl:py-1.5 phone:[&_.copy-value]:my-0 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0",
-          details && "border-b-0",
+          "group/row relative select-none @max-4xl:flex @max-4xl:flex-wrap @max-4xl:items-center @max-4xl:gap-x-3 @max-4xl:gap-y-1.5 @max-4xl:py-1.5 @max-4xl:pr-2 @max-4xl:pb-3 @max-4xl:pl-4 pointer-coarse:@max-4xl:gap-y-3 @max-4xl:[&>td]:h-auto @max-4xl:[&>td]:px-0 @max-4xl:[&>td]:py-0",
+          details && "border-b-0 @max-4xl:pb-1.5",
         )}
       >
-        <Td className="h-11 @max-4xl:min-w-0 @max-xl:min-h-10 @max-xl:w-full @xl:@max-4xl:w-2/5">
+        {/* Narrow, the name shares its line with the actions alone; the facts wrap below, each kept whole. */}
+        <Td className="h-11 @max-4xl:order-1 @max-4xl:min-w-0 @max-4xl:flex-1 @max-4xl:basis-beside-actions">
           <div className="flex min-w-0 items-center gap-2">
             <AddressLine
               address={
@@ -268,14 +267,14 @@ export function DomainRow(props: RowProps) {
             {choosable && domain.primary ? <PrimaryBadge /> : null}
           </div>
         </Td>
-        <Td className="py-1 @max-4xl:min-w-0 @max-4xl:py-0 @max-xl:w-full @xl:@max-4xl:flex-1">
+        <Td className="py-1 @max-4xl:order-3 @max-4xl:max-w-full @max-4xl:min-w-0">
           <Destination unit={unit} domain={domain} ports={ports} />
         </Td>
         <DomainStatus
           facts={facts}
           waiting={domain.kind === "http" && domain.acmeState === "waiting_for_dns"}
         />
-        <Td className="@max-4xl:ml-auto">
+        <Td className="@max-4xl:order-2 @max-4xl:shrink-0">
           <div className="flex min-h-11 items-center justify-end gap-1">
             <Disclosure.Trigger
               aria-label={`Details for ${domain.hostname}`}

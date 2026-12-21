@@ -40,6 +40,7 @@ import { noWallClockInTests } from "./noWallClockInTests.ts";
 import { noWidthKeyedTargetSize } from "./noWidthKeyedTargetSize.ts";
 import { panelButton } from "./panelButton.ts";
 import { noEmDashCopy, noMiddleDotCopy } from "./panelCopy.ts";
+import { panelCopyValue } from "./panelCopyValue.ts";
 import { panelFunctionStyle } from "./panelFunctionStyle.ts";
 import { panelSurface } from "./panelSurface.ts";
 import { panelTone } from "./panelTone.ts";
@@ -96,6 +97,7 @@ export default definePlugin({
     "no-wall-clock-in-tests": noWallClockInTests,
     "no-width-keyed-target-size": noWidthKeyedTargetSize,
     "panel-button": panelButton,
+    "panel-copy-value": panelCopyValue,
     "panel-surface": panelSurface,
     "panel-tone": panelTone,
     "panel-function-style": panelFunctionStyle,

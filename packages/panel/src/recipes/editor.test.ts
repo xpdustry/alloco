@@ -9,11 +9,12 @@ import {
   creationOf,
   editYaml,
   isBehind,
-  parseShareGroups,
   previousOf,
   revertOf,
   savedEdit,
-  shareGroupsText,
+  shareGroupRows,
+  shareGroupsIn,
+  splitShareGroups,
   shortHash,
   slugProblemOf,
   yamlUpdateOf,
@@ -174,21 +175,35 @@ describe("recipe revert", () => {
 });
 
 describe("recipe share groups", () => {
-  it("reads one name:gid a line and writes them back alike", () => {
-    const parsed = parseShareGroups("games:1000\n\n  backups : 1001 \n");
-    expect(parsed).toEqual({
-      groups: [
-        { name: "games", gid: 1000 },
-        { name: "backups", gid: 1001 },
-      ],
-    });
-    if ("groups" in parsed) expect(shareGroupsText(parsed.groups)).toBe("games:1000\nbackups:1001");
+  it("reads a name and a GID a row, empty rows aside, and writes them back alike", () => {
+    const groups = [
+      { name: "games", gid: 1000 },
+      { name: "backups", gid: 1001 },
+    ];
+    const [games, backups] = shareGroupRows(groups);
+    if (games === undefined || backups === undefined) throw new Error("no rows");
+    const rows = [games, { name: "", value: "" }, { ...backups, name: " backups " }];
+    expect(shareGroupsIn(rows)).toEqual({ groups, problems: [null, null, null] });
   });
 
-  it("says which line is not a group", () => {
-    expect(parseShareGroups("games:1000\ngames")).toEqual({
-      problem: "Line 2: use name:gid format with a GID of 1 or higher.",
-    });
-    expect(parseShareGroups("root:0")).toHaveProperty("problem");
+  it("splits pasted groups by line, one without a GID included", () => {
+    expect(splitShareGroups("games:1000\r\nmy backups")).toEqual([
+      { name: "games", value: "1000" },
+      { name: "my backups", value: "" },
+    ]);
+    expect(splitShareGroups("my backups")).toBeNull();
+  });
+
+  it("says which row is not a group", () => {
+    const rows = [
+      { name: "games", value: "1000" },
+      { name: "root", value: "0" },
+      { name: "", value: "12" },
+    ];
+    expect(shareGroupsIn(rows).problems.map((problem) => problem?.field)).toEqual([
+      undefined,
+      "value",
+      "name",
+    ]);
   });
 });

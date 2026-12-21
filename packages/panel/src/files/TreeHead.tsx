@@ -1,7 +1,7 @@
 import { ChevronLeft, Eye, EyeOff, FilePen, KeyRound, ListChevronsDownUp, Pin } from "lucide-react";
 import type { ReactNode } from "react";
 
-import { HeaderBar } from "../ui/Card.tsx";
+import { PaneBar } from "../ui/Card.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Button } from "../ui/shadcn/button.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "../ui/shadcn/tooltip.tsx";
@@ -78,7 +78,7 @@ export function TreeHead({
 }) {
   return (
     <>
-      <HeaderBar className="gap-1 px-2 phone:gap-0 phone:px-1">
+      <PaneBar className="gap-1 phone:gap-0">
         <Button
           size="toolbar-icon"
           variant="ghost"
@@ -96,7 +96,7 @@ export function TreeHead({
           onChange={onNeedle}
         />
         {actions}
-      </HeaderBar>
+      </PaneBar>
       <div className="flex min-h-9 shrink-0 flex-wrap items-center justify-end gap-x-1 border-b pr-2 pl-3 text-xs text-muted-foreground pointer-coarse:min-h-11 phone:pr-1 phone:pl-4">
         <span className="font-medium">Explorer</span>
         {filters}

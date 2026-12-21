@@ -8,10 +8,11 @@ import { membershipsQuery, useDeleteRole, useUpdateRole } from "../api/orgAdmin.
 import { usePinned } from "../api/seen.ts";
 import { Link } from "../navigation/Link.tsx";
 import { guarded, paths } from "../navigation/router.ts";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
+import { ListCount } from "../ui/Count.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -128,7 +129,7 @@ function CardActions({
   if (role.builtIn) {
     return (
       <GatedButton gate={duplicate} size="toolbar" onClick={() => onAsk("duplicate")}>
-        <Icon name="copy" />
+        <Icon name="duplicate" />
         Duplicate
       </GatedButton>
     );
@@ -212,9 +213,17 @@ interface Opened {
 const keptOf = (list: ReadonlyArray<Role> | undefined, home: RoleHome, query: string) =>
   list === undefined ? undefined : findIn(inRoleOrder(list, home), home, query);
 
-/** What the card counts: every role, or how many of them the filter keeps. */
-const countOf = (kept: number | undefined, all: number | undefined) =>
-  kept === undefined || kept === all ? all : `${kept} of ${all}`;
+/** How many roles there are, or how many of them the filter keeps, once they are read. */
+function RoleCount({
+  kept,
+  all,
+}: {
+  readonly kept: number | undefined;
+  readonly all: number | undefined;
+}) {
+  if (kept === undefined || all === undefined) return null;
+  return <ListCount shown={kept} total={all} one="role" many="roles" />;
+}
 
 const useMemberCounts = (home: RoleHome) => {
   const list = useQuery(membershipsQuery(homeScope(home))).data?.memberships;
@@ -261,17 +270,17 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
     });
   const found = keptOf(roles.data?.roles, home, query);
   return (
-    <Card className="@container">
-      <CardHeader
-        title="Roles"
-        count={countOf(found?.length, roles.data?.roles.length)}
-        actions={
-          <GatedButton gate={create} size="sm" variant="default" onClick={() => draft(BLANK)}>
-            <Icon name="plus" />
-            New role
-          </GatedButton>
-        }
-      />
+    <Group
+      className="@container"
+      label="Roles"
+      toolbar={<RoleCount kept={found?.length} all={roles.data?.roles.length} />}
+      actions={
+        <GatedButton gate={create} variant="default" onClick={() => draft(BLANK)}>
+          <Icon name="plus" />
+          New role
+        </GatedButton>
+      }
+    >
       <Loaded query={roles}>
         {() => (
           <RolesList
@@ -332,6 +341,6 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
           }}
         />
       )}
-    </Card>
+    </Group>
   );
 }

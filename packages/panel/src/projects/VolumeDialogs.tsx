@@ -20,6 +20,7 @@ import { Button } from "../ui/Button.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
+import { Frozen } from "../ui/FormSurface.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { ResourceSlider } from "../ui/ResourceSlider.tsx";
@@ -435,70 +436,72 @@ export function MountVolumeDialog({
           canCreate={onCreateVolume !== undefined}
         />
       ) : (
-        <form
-          id={formId}
-          className="grid gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            sendMounts(save, edit());
-          }}
-        >
-          <SaveNotice save={save} />
-          <Field
-            label="Volume"
-            hint={volume === undefined ? undefined : mountHint(volume)}
-            error={
-              volume === undefined && volumeId !== ""
-                ? "This volume is no longer available. Choose another."
-                : null
-            }
+        <Frozen pending={save.pending !== null}>
+          <form
+            id={formId}
+            className="grid gap-4"
+            onSubmit={(event) => {
+              event.preventDefault();
+              sendMounts(save, edit());
+            }}
           >
-            {(id, hint) => (
-              <div className="flex items-center gap-2">
-                <Select
+            <SaveNotice save={save} />
+            <Field
+              label="Volume"
+              hint={volume === undefined ? undefined : mountHint(volume)}
+              error={
+                volume === undefined && volumeId !== ""
+                  ? "This volume is no longer available. Choose another."
+                  : null
+              }
+            >
+              {(id, hint) => (
+                <div className="flex items-center gap-2">
+                  <Select
+                    id={id}
+                    className="min-w-0 flex-1"
+                    aria-describedby={hint}
+                    value={volume?.id ?? ""}
+                    placeholder="Choose a volume"
+                    options={available.map((each) => ({
+                      value: each.id,
+                      label: each.mounters.length === 0 ? each.name : `${each.name} (in use)`,
+                    }))}
+                    onValueChange={(next) => onDraft({ ...draft, volumeId: next })}
+                  />
+                  {onCreateVolume === undefined ? null : (
+                    <Button variant="outline" size="sm" onClick={onCreateVolume}>
+                      <Icon name="plus" />
+                      New
+                    </Button>
+                  )}
+                </div>
+              )}
+            </Field>
+            <Field
+              label={`Mount path in ${server.name}`}
+              error={target.trim() === "" ? null : problem}
+            >
+              {(id, hint) => (
+                <Input
                   id={id}
-                  className="min-w-0 flex-1"
+                  data-autofocus
+                  className="font-mono"
+                  placeholder="/data"
                   aria-describedby={hint}
-                  value={volume?.id ?? ""}
-                  placeholder="Choose a volume"
-                  options={available.map((each) => ({
-                    value: each.id,
-                    label: each.mounters.length === 0 ? each.name : `${each.name} (in use)`,
-                  }))}
-                  onValueChange={(next) => onDraft({ ...draft, volumeId: next })}
+                  aria-invalid={(target.trim() !== "" && problem !== null) || undefined}
+                  value={target}
+                  onChange={(event) => onDraft({ ...draft, target: event.target.value })}
                 />
-                {onCreateVolume === undefined ? null : (
-                  <Button variant="outline" size="sm" onClick={onCreateVolume}>
-                    <Icon name="plus" />
-                    New
-                  </Button>
-                )}
-              </div>
-            )}
-          </Field>
-          <Field
-            label={`Mount path in ${server.name}`}
-            error={target.trim() === "" ? null : problem}
-          >
-            {(id, hint) => (
-              <Input
-                id={id}
-                data-autofocus
-                className="font-mono"
-                placeholder="/data"
-                aria-describedby={hint}
-                aria-invalid={(target.trim() !== "" && problem !== null) || undefined}
-                value={target}
-                onChange={(event) => onDraft({ ...draft, target: event.target.value })}
-              />
-            )}
-          </Field>
-          <Checkbox
-            label="Mount read-only"
-            checked={readOnly}
-            onCheckedChange={(checked) => onDraft({ ...draft, readOnly: checked })}
-          />
-        </form>
+              )}
+            </Field>
+            <Checkbox
+              label="Mount read-only"
+              checked={readOnly}
+              onCheckedChange={(checked) => onDraft({ ...draft, readOnly: checked })}
+            />
+          </form>
+        </Frozen>
       )}
     </Dialog>
   );
@@ -617,39 +620,41 @@ export function MoveMountDialog({
         />
       }
     >
-      <form
-        id={formId}
-        className="grid gap-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          sendMounts(save, edit());
-        }}
-      >
-        <SaveNotice save={save} />
-        <Field
-          label={`Mount path in ${server.name}`}
-          error={shown ? problem : null}
-          hint={
-            <>
-              Currently at <span className="font-mono wrap-anywhere">{mount.target}</span>. Files
-              are unchanged.
-            </>
-          }
+      <Frozen pending={save.pending !== null}>
+        <form
+          id={formId}
+          className="grid gap-4"
+          onSubmit={(event) => {
+            event.preventDefault();
+            sendMounts(save, edit());
+          }}
         >
-          {(id, hint) => (
-            <Input
-              id={id}
-              data-autofocus
-              className="font-mono"
-              placeholder="/data"
-              aria-describedby={hint}
-              aria-invalid={(shown && problem !== null) || undefined}
-              value={target}
-              onChange={(event) => setTarget(event.target.value)}
-            />
-          )}
-        </Field>
-      </form>
+          <SaveNotice save={save} />
+          <Field
+            label={`Mount path in ${server.name}`}
+            error={shown ? problem : null}
+            hint={
+              <>
+                Currently at <span className="font-mono wrap-anywhere">{mount.target}</span>. Files
+                are unchanged.
+              </>
+            }
+          >
+            {(id, hint) => (
+              <Input
+                id={id}
+                data-autofocus
+                className="font-mono"
+                placeholder="/data"
+                aria-describedby={hint}
+                aria-invalid={(shown && problem !== null) || undefined}
+                value={target}
+                onChange={(event) => setTarget(event.target.value)}
+              />
+            )}
+          </Field>
+        </form>
+      </Frozen>
     </Dialog>
   );
 }

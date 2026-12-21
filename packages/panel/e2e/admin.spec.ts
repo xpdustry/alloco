@@ -85,14 +85,23 @@ test("checks the panel hostname, DNS resolvers, and new person username before s
   await hostname.fill("");
   await expect(save).toHaveCount(0);
 
-  const resolvers = page.getByRole("textbox", { name: "Fallback DNS resolvers" });
-  await resolvers.fill("");
-  await expectProblem(resolvers, "List one to four resolver addresses.");
-  await resolvers.fill("1.1.1.1, dns.example");
-  await expectProblem(resolvers, "dns.example is not an IP address.");
+  const resolvers = page.getByRole("list", { name: "Fallback DNS resolvers" });
+  const resolver = (row: number) =>
+    page.getByRole("textbox", { name: `Resolver ${row}`, exact: true });
+  const saved = await resolvers.getByRole("textbox").count();
+  for (let row = saved; row > 0; row--) {
+    await page.getByRole("button", { name: `Remove resolver ${row}`, exact: true }).click();
+  }
+  await expectProblem(resolver(1), "Enter at least one resolver address.");
+  await resolver(1).fill("1.1.1.1");
+  await page.getByRole("button", { name: "Add resolver" }).click();
+  await expect(resolver(2)).toBeFocused();
+  await page.keyboard.type("dns.example");
+  await expectProblem(resolver(2), "dns.example is not an IP address.");
+  await expect(resolver(1)).not.toHaveAttribute("aria-invalid");
   await expect(save).toBeDisabled();
-  await resolvers.fill("1.1.1.1, 2606:4700:4700::1111");
-  await expect(resolvers).not.toHaveAttribute("aria-invalid");
+  await resolver(2).fill("2606:4700:4700::1111");
+  await expect(resolver(2)).not.toHaveAttribute("aria-invalid");
   await expect(save).toBeEnabled();
   await noSideScroll(page);
   await page.getByRole("button", { name: "Discard" }).click();

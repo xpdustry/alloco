@@ -24,15 +24,15 @@ import { Button } from "../ui/Button.tsx";
 import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Checkbox } from "../ui/shadcn/checkbox.tsx";
 import { Time, useNow } from "../ui/Time.tsx";
 import { toast } from "../ui/Toaster.tsx";
@@ -509,16 +509,17 @@ function TokenCard({
   const [asking, setAsking] = useState<"edit" | "revoke" | null>(null);
   const live = isLive(token, now);
   return (
-    <SettingsGroup
+    <Group
+      icon="bot"
       title="Agent token"
       actions={
         live ? (
           <span className="inline-flex gap-1.5">
-            <Button size="sm" variant="ghost" onClick={() => setAsking("edit")}>
+            <Button variant="ghost" onClick={() => setAsking("edit")}>
               <Icon name="edit" />
               Edit
             </Button>
-            <Button size="sm" variant="destructive" onClick={() => setAsking("revoke")}>
+            <Button variant="destructive" onClick={() => setAsking("revoke")}>
               Revoke
             </Button>
           </span>
@@ -547,7 +548,7 @@ function TokenCard({
       </WideRow>
       {asking === "edit" ? <EditTokenDialog token={token} onClose={() => setAsking(null)} /> : null}
       {asking === "revoke" ? <RevokeDialog token={token} onClose={() => setAsking(null)} /> : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -569,7 +570,8 @@ export function TokenPage({ token: tokenId }: { readonly token: string }) {
   return (
     <Page
       title={token?.name ?? "Agent token"}
-      description={token ? <CopyableId id={token.id} what="Token ID" /> : undefined}
+      description={token ? <CopyValue text={token.id} what="Token ID" long="unfold" /> : undefined}
+      scope="you"
       eyebrow={<ScopeLabel scope="you" name={username} />}
       up={metaOf({ page: "token", token: tokenId }).parent}
       width="form"

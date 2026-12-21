@@ -5,11 +5,12 @@ import { useLogLook } from "../console/LogView.tsx";
 import { useShell } from "../navigation/shell.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardBody, CardHeader } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableId } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Imprime } from "../ui/Imprime.tsx";
 import { Meter } from "../ui/Meter.tsx";
@@ -72,7 +73,7 @@ export function Inspect({
         </Imprime>
         <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
           {mobile ? <StatePill unit={unit} /> : <StateBadge unit={unit} />}
-          <CopyableId id={unit.id} />
+          <CopyValue text={unit.id} what="ID" />
         </div>
         {consoleOpen ? (
           <pre
@@ -138,26 +139,26 @@ function ServerList({ project }: { readonly project: Project }) {
   );
   const [first] = visible;
   return (
-    <Card>
-      <CardHeader
-        title="Servers"
-        count={visible.length}
-        actions={
-          project.servers.length === 0 ? undefined : (
-            <div data-filter="" ref={filter}>
-              <QuickFilter
-                label="Filter servers"
-                placeholder="Filter"
-                value={query}
-                onChange={setQuery}
-                onOpenFirst={() => {
-                  if (first) select(first);
-                }}
-              />
-            </div>
-          )
-        }
-      />
+    <Group
+      icon="server"
+      title="Servers"
+      count={visible.length}
+      actions={
+        project.servers.length === 0 ? undefined : (
+          <div data-filter="" ref={filter}>
+            <QuickFilter
+              label="Filter servers"
+              placeholder="Filter"
+              value={query}
+              onChange={setQuery}
+              onOpenFirst={() => {
+                if (first) select(first);
+              }}
+            />
+          </div>
+        )
+      }
+    >
       {project.servers.length === 0 ? (
         <EmptyState icon="server" title="No servers yet">
           The {project.name} project is empty.
@@ -187,7 +188,7 @@ function ServerList({ project }: { readonly project: Project }) {
       {selected === null ? null : (
         <Inspect project={project} sample={selected} close={() => select(null)} />
       )}
-    </Card>
+    </Group>
   );
 }
 
@@ -201,8 +202,7 @@ export function Preview({
   return (
     <div data-preview="">
       <div className="grid content-start gap-4">
-        <Card>
-          <CardHeader title="Projects" />
+        <Group icon="folder" title="Projects">
           <CardBody className="grid gap-1">
             {projects.map((p) => (
               <button
@@ -220,7 +220,7 @@ export function Preview({
               </button>
             ))}
           </CardBody>
-        </Card>
+        </Group>
         <p className="hidden px-1 text-sm leading-relaxed text-muted-foreground desk:block">
           Open a server to inspect its state. Try observability for a long name and a halted server,
           or auth for an empty project.

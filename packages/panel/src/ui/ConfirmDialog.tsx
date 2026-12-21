@@ -1,7 +1,7 @@
 import { useId, useState, type ReactNode } from "react";
 
 import { Button } from "./Button.tsx";
-import { CopyChip } from "./CopyChip.tsx";
+import { CopyValue } from "./CopyValue.tsx";
 import { Input } from "./Field.tsx";
 import { ProblemBanner } from "./ProblemBanner.tsx";
 import {
@@ -57,7 +57,14 @@ export function ConfirmDialog({
         {typeToConfirm === undefined ? null : (
           <div className="flex flex-col gap-1.5">
             <label htmlFor={typedId} className="text-sm text-muted-foreground">
-              Type <CopyChip text={typeToConfirm} /> to confirm
+              Type{" "}
+              <CopyValue
+                text={typeToConfirm}
+                what="Name"
+                long="wrap"
+                className="mx-0 text-foreground"
+              />{" "}
+              to confirm
             </label>
             <Input
               id={typedId}

@@ -7,11 +7,11 @@ import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { SortedTable, Td, Tr } from "../ui/DataTable.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Button as MenuButton } from "../ui/shadcn/button.tsx";
@@ -166,25 +166,23 @@ export function Tokens({ org }: { readonly org: string | null }) {
   const [revoking, setRevoking] = useState<Schemas["AgentToken"] | null>(null);
   return (
     <>
-      <Card className="@container">
-        <CardHeader
-          title="Agent tokens"
-          count={tokens.data?.tokens.length}
-          stack
-          actions={
-            directory.places.length === 0 && directory.failure === null ? undefined : (
-              <span className="inline-flex gap-1.5">
-                <Button size="sm" onClick={() => navigate(paths.connect)}>
-                  Connect agent
-                </Button>
-                <Button size="sm" variant="default" onClick={() => setMinting(true)}>
-                  <Icon name="plus" />
-                  New token
-                </Button>
-              </span>
-            )
-          }
-        />
+      <Group
+        className="@container"
+        icon="bot"
+        title="Agent tokens"
+        count={tokens.data?.tokens.length}
+        actions={
+          directory.places.length === 0 && directory.failure === null ? undefined : (
+            <>
+              <Button onClick={() => navigate(paths.connect)}>Connect agent</Button>
+              <Button variant="default" onClick={() => setMinting(true)}>
+                <Icon name="plus" />
+                New token
+              </Button>
+            </>
+          )
+        }
+      >
         <Loaded query={tokens} className="m-4">
           {({ tokens: list }) =>
             list.length === 0 ? (
@@ -220,7 +218,7 @@ export function Tokens({ org }: { readonly org: string | null }) {
             )
           }
         </Loaded>
-      </Card>
+      </Group>
       {minting ? <MintTokenDialog org={org} onClose={() => setMinting(false)} /> : null}
       {editing === null ? null : (
         <EditTokenDialog token={editing} onClose={() => setEditing(null)} />

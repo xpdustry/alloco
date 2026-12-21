@@ -21,12 +21,13 @@ import type { Schemas } from "../api/client.ts";
 import { withheld } from "../api/problem.ts";
 import { dataOf, remoteOf } from "../api/remote.ts";
 import { Button } from "../ui/Button.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
+import { countOf } from "../ui/count.ts";
 import { DataSize } from "../ui/DataSize.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { LoadMore } from "../ui/LoadMore.tsx";
@@ -73,7 +74,7 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
     <li
       className={cn(
         // 10 px below the commit, so its 44 px copy target stays inside the card that clips the list.
-        "group relative grid grid-cols-build items-center gap-x-2 px-3 py-2 text-xs text-muted-foreground transition-colors @md:gap-x-3 @md:px-4 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide pointer-coarse:py-2.5 phone:px-4 phone:py-2.5",
+        "group relative grid grid-cols-build items-center gap-x-2 px-4 py-2 text-xs text-muted-foreground transition-colors @md:gap-x-3 @2xl:grid-cols-build-medium @4xl:grid-cols-build-wide pointer-coarse:py-2.5 phone:px-4 phone:py-2.5",
         highlight ?? "hover:bg-accent/40 has-focus-visible:bg-accent/40",
       )}
     >
@@ -105,13 +106,8 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
         {build.commit !== null ? (
           <>
             <span className="shrink-0 desk:@sm:hidden">{shortCommit(build.commit)}</span>
-            <span className="relative z-10 hidden shrink-0 desk:@sm:inline-flex">
-              <CopyableValue
-                truncate
-                text={build.commit}
-                what="Commit"
-                shown={shortCommit(build.commit)}
-              />
+            <span className="hidden shrink-0 desk:@sm:inline-flex">
+              <CopyValue text={build.commit} what="Commit" shown={shortCommit(build.commit)} />
             </span>
           </>
         ) : null}
@@ -151,7 +147,7 @@ function BuildRow({ build, onLog }: { readonly build: Build; readonly onLog: () 
 }
 
 /** How many builds are loaded, with `+` while older ones remain. */
-const countOf = (list: ReadonlyArray<Build>, more: boolean) =>
+const loadedOf = (list: ReadonlyArray<Build>, more: boolean) =>
   more ? `${list.length}+` : list.length;
 
 function BuildHistory({
@@ -233,7 +229,6 @@ const filterOf = (
     <QuickFilter
       label="Filter builds"
       placeholder={placeholder}
-      className="flex-1 @md/builds:w-44 @md/builds:flex-none @xl/builds:w-56"
       {...(query.trim() && first ? { onOpenFirst: () => onLog(first.id) } : {})}
       value={query}
       onChange={setQuery}
@@ -264,29 +259,23 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
     if (buildsOf(current).some((build) => build.id === id)) onLog(id);
     else toast("info", "Couldn’t load the new build", "Refresh Builds to open its log.");
   };
-  const loaded = list && countOf(list, builds.hasNextPage);
+  const loaded = list && loadedOf(list, builds.hasNextPage);
   const results = list ? filteredBuilds(list, query) : [];
   const filter = filterOf(list, builds.hasNextPage, query, setQuery, results[0], onLog);
   return (
-    <Card className="@container/builds">
-      <CardHeader
-        className={
-          filter
-            ? "@max-md/builds:flex @max-md/builds:[&>[data-slot=card-action]]:block @max-md/builds:[&>[data-slot=card-action]]:w-full @max-md/builds:[&>[data-slot=card-title]]:sr-only"
-            : undefined
-        }
-        title="Builds"
-        count={query.trim() && list ? `${results.length} of ${loaded}` : loaded}
-        actions={
-          <div className="flex min-w-0 items-center gap-2">
-            {filter}
-            <GatedButton gate={create} size="toolbar" onClick={() => setCreating(true)}>
-              <Icon name="plus" />
-              New build
-            </GatedButton>
-          </div>
-        }
-      />
+    <Group
+      className="@container/builds"
+      icon="hammer"
+      title="Builds"
+      count={query.trim() && loaded ? countOf(results.length, loaded) : loaded}
+      actions={
+        <GatedButton gate={create} onClick={() => setCreating(true)}>
+          <Icon name="plus" />
+          New build
+        </GatedButton>
+      }
+      toolbar={filter ?? undefined}
+    >
       <Remote
         data={read}
         retrying={builds.isFetching}
@@ -325,6 +314,6 @@ export function BuildsTab({ org, project }: { readonly org: string; readonly pro
           onStarted={started}
         />
       ) : null}
-    </Card>
+    </Group>
   );
 }

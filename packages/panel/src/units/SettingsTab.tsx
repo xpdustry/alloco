@@ -8,11 +8,11 @@ import { paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { CopyableId, CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { DataSize } from "../ui/DataSize.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { Time } from "../ui/Time.tsx";
 import { cores } from "../ui/Usage.tsx";
 import { LimitsDialog, ProcessDialog } from "./ChangeDialogs.tsx";
@@ -29,7 +29,7 @@ function Default({ children }: { readonly children: string }) {
 
 function Runtime({ unit }: { readonly unit: Unit }) {
   return (
-    <SettingsGroup title="Runtime">
+    <Group icon="pulse" title="Runtime">
       <FieldRow
         label="Desired state"
         value={unit.wantedState === "running" ? "Running" : "Stopped"}
@@ -39,18 +39,21 @@ function Runtime({ unit }: { readonly unit: Unit }) {
         value={unit.runtime.observedAt === null ? "Never" : <Time at={unit.runtime.observedAt} />}
       />
       <FieldRow label="Created" value={<Time at={unit.createdAt} />} />
-      <FieldRow label="Server ID" value={<CopyableId id={unit.id} what="Server ID" />} />
+      <FieldRow
+        label="Server ID"
+        value={<CopyValue text={unit.id} what="Server ID" long="unfold" />}
+      />
       <FieldRow
         label="Run ID"
         value={
           unit.runtime.runId === null ? (
             <Default>None</Default>
           ) : (
-            <CopyableId id={unit.runtime.runId} what="Run ID" />
+            <CopyValue text={unit.runtime.runId} what="Run ID" long="unfold" />
           )
         }
       />
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -58,7 +61,8 @@ function Resources({ org, unit }: { readonly org: string; readonly unit: Unit })
   const write = useCapability({ action: "config.write", targets: { scope: `unit:${unit.id}` } });
   const [editing, setEditing] = useState(false);
   return (
-    <SettingsGroup
+    <Group
+      icon="cpu"
       title="Resources"
       actions={<EditSetting label="Edit resources" gate={write} onClick={() => setEditing(true)} />}
     >
@@ -69,7 +73,7 @@ function Resources({ org, unit }: { readonly org: string; readonly unit: Unit })
         value={<span className="tabular-nums">{unit.limits.pidsLimit}</span>}
       />
       {editing ? <LimitsDialog org={org} unit={unit} onClose={() => setEditing(false)} /> : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -84,14 +88,12 @@ function Arguments({
 }) {
   if (args === null) return <Default>Image default</Default>;
   if (args.length === 0) return <Default>None</Default>;
-  const shown = args.map(shownArg);
   return (
-    <CopyableValue
+    <CopyValue
       what={label}
       text={args.join("\n")}
-      line={shown.join(" ")}
-      hint={<span className="font-mono whitespace-pre-line">{shown.join("\n")}</span>}
-      truncate
+      shown={args.map(shownArg).join(" ")}
+      long="unfold"
     />
   );
 }
@@ -109,7 +111,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
       return (
         <span className={PARTS}>
           <span>Console</span>
-          <CopyableValue what="Console line" text={check.doneLine} truncate />
+          <CopyValue what="Console line" text={check.doneLine} long="unfold" />
         </span>
       );
     case "tcp":
@@ -118,7 +120,7 @@ function Readiness({ check }: { readonly check: Schemas["UnitReadiness"] }) {
       return (
         <span className={PARTS}>
           <span>HTTP port {check.port}</span>
-          <CopyableValue what="Readiness path" text={check.path} truncate />
+          <CopyValue what="Readiness path" text={check.path} long="unfold" />
           <span className="text-muted-foreground">
             Expect {check.expectedStatus ?? "2xx or 3xx"}
           </span>
@@ -131,14 +133,14 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
   return (
     <>
       <FieldRow label="Image">
-        <CopyableValue text={process.image} what="Image" truncate />
+        <CopyValue text={process.image} what="Image" long="unfold" />
       </FieldRow>
       <FieldRow label="Pinned digest">
-        <CopyableValue
+        <CopyValue
           text={process.imageDigest}
           what="Image digest"
-          line={process.imageDigest.slice(process.imageDigest.lastIndexOf("@") + 1)}
-          truncate
+          shown={process.imageDigest.slice(process.imageDigest.lastIndexOf("@") + 1)}
+          long="unfold"
         />
       </FieldRow>
       <FieldRow label="Command">
@@ -151,11 +153,11 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
         {process.workingDir === null ? (
           <Default>Image default</Default>
         ) : (
-          <CopyableValue text={process.workingDir} what="Working directory" truncate />
+          <CopyValue text={process.workingDir} what="Working directory" long="unfold" />
         )}
       </FieldRow>
       <FieldRow label="User (UID:GID)">
-        <CopyableValue text={`${process.runsAs.uid}:${process.runsAs.gid}`} what="User" />
+        <CopyValue text={`${process.runsAs.uid}:${process.runsAs.gid}`} what="User" />
       </FieldRow>
       <FieldRow
         label="Shared memory"
@@ -171,7 +173,7 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
         {process.capAdd.length === 0 ? (
           <Default>None added</Default>
         ) : (
-          <CopyableValue text={process.capAdd.join(" ")} what="Capabilities" />
+          <CopyValue text={process.capAdd.join(" ")} what="Capabilities" long="unfold" />
         )}
       </FieldRow>
       <FieldRow
@@ -193,7 +195,7 @@ function ProcessFields({ process }: { readonly process: Schemas["UnitProcess"] }
                 key={entry.path}
                 className="flex min-h-8 min-w-0 items-center justify-between gap-3 text-sm pointer-coarse:min-h-11"
               >
-                <CopyableValue text={entry.path} what="Scratch path" truncate />
+                <CopyValue text={entry.path} what="Scratch path" long="unfold" />
                 <DataSize bytes={entry.sizeMiB * Bytes.MiB} />
               </li>
             ))}
@@ -217,15 +219,14 @@ function Process({
     useCapability({ action: "unit.custom", targets: { project: unit.projectId } }),
   ]);
   return (
-    <SettingsGroup
+    <Group
+      icon="terminal"
       title="Process"
       actions={
         unit.recipeId === null ? (
           <EditSetting label="Edit process" gate={write} onClick={() => setEditing(true)} />
         ) : (
-          <Badge tone="outline" size="sm">
-            Managed by recipe
-          </Badge>
+          <Badge tone="outline">Managed by recipe</Badge>
         )
       }
     >
@@ -233,7 +234,7 @@ function Process({
       {editing && unit.recipeId === null ? (
         <ProcessDialog unit={unit} process={process} onClose={() => setEditing(false)} />
       ) : null}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -247,15 +248,12 @@ function Mounts({
   readonly mounts: Schemas["UnitConfig"]["mounts"];
 }) {
   return (
-    <SettingsGroup
+    <Group
+      icon="disk"
       title="Mounts"
       actions={
         // Whoever reads these settings opens the Volumes tab too.
-        <Button
-          size="sm"
-          nativeButton={false}
-          render={<Link to={paths.server(org, unit.id, "volumes")} />}
-        >
+        <Button nativeButton={false} render={<Link to={paths.server(org, unit.id, "volumes")} />}>
           <Icon name="disk" />
           Volumes
         </Button>
@@ -278,11 +276,11 @@ function Mounts({
               </>
             }
           >
-            <CopyableValue text={mount.target} what="Mount path" truncate />
+            <CopyValue text={mount.target} what="Mount path" long="unfold" />
           </FieldRow>
         ))
       )}
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -293,26 +291,26 @@ function Mounts({
 export function SettingsTab({ org, unit }: { readonly org: string; readonly unit: Unit }) {
   const process = unit.config?.process;
   return (
-    <div className="@container mx-auto flex w-full min-w-0 flex-col gap-6 settings-titles phone:max-w-184">
-      <div className="flex flex-col gap-3 empty:hidden phone:px-4 phone:pt-4">
+    <div className="@container mx-auto flex w-full min-w-0 flex-col gap-7 phone:max-w-184">
+      <div className="flex flex-col gap-3 empty:hidden">
         <RestartNotes unit={unit} />
       </div>
-      <div className="grid min-w-0 items-start gap-6 desk:@4xl:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-6">
+      <div className="grid min-w-0 items-start gap-7 desk:@4xl:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-7">
           <Resources org={org} unit={unit} />
           {process ? (
             <Process unit={unit} process={process} />
           ) : (
-            <SettingsGroup title="Process">
+            <Group icon="terminal" title="Process">
               <WideRow className="text-sm text-muted-foreground">
                 {unit.config === null
                   ? "You don’t have permission to view this server’s configuration."
                   : "No process configured"}
               </WideRow>
-            </SettingsGroup>
+            </Group>
           )}
         </div>
-        <div className="flex min-w-0 flex-col gap-6">
+        <div className="flex min-w-0 flex-col gap-7">
           <Runtime unit={unit} />
           {unit.config === null ? null : (
             <Mounts org={org} unit={unit} mounts={unit.config.mounts} />

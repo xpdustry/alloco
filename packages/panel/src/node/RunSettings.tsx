@@ -10,10 +10,11 @@ import {
   useUpdateStartSettings,
 } from "../api/system.ts";
 import { FieldRow } from "../ui/FieldRow.tsx";
+import { Group } from "../ui/Group.tsx";
+import type { IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { SliderRow } from "../ui/ResourceSlider.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import {
   BUILD_BOUNDS,
   type Bound,
@@ -38,6 +39,7 @@ interface Save<S> {
 
 /** A group of limits that save together. */
 function SliderSettings<S extends Versioned, D extends Readonly<Record<string, string>>>({
+  icon,
   title,
   description,
   settings,
@@ -48,6 +50,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
   bounds,
   hints,
 }: {
+  readonly icon: IconName;
   readonly title: string;
   readonly description: string;
   readonly settings: S;
@@ -64,7 +67,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
     typeof body === "string" || !same({ ...body, revision: edit.base.revision }, edit.base);
   const keys = Object.keys(bounds).filter((key): key is keyof D & string => key in edit.value);
   return (
-    <SettingsGroup title={title} description={description}>
+    <Group icon={icon} title={title} description={description}>
       <SettingsForm
         name={title}
         dirty={edit.touched && changed}
@@ -110,7 +113,7 @@ function SliderSettings<S extends Versioned, D extends Readonly<Record<string, s
           );
         })}
       </SettingsForm>
-    </SettingsGroup>
+    </Group>
   );
 }
 
@@ -128,6 +131,7 @@ function BuildForm({
 }) {
   return (
     <SliderSettings
+      icon="hammer"
       title="Builds"
       description="Resource limits per Git build."
       settings={settings}
@@ -149,6 +153,7 @@ const START_HINTS: Partial<Record<keyof StartDraft, string>> = {
 function StartForm({ settings }: { readonly settings: Schemas["RevisedStartSettings"] }) {
   return (
     <SliderSettings
+      icon="play"
       title="Starts"
       description="Automatic starts after a reboot or crash."
       settings={settings}

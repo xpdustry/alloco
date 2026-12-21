@@ -77,7 +77,7 @@ function Th({
       aria-sort={direction ?? undefined}
       className={cn(
         // Sticky cells leave collapsed borders behind, so draw the bottom rule on the cell itself.
-        "sticky top-screen z-10 h-9 bg-card px-3 text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
+        "sticky top-screen z-10 h-9 bg-card cell-inset text-left text-xs font-medium whitespace-nowrap text-muted-foreground after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:border-b after:border-border phone:in-[[data-panel-page]]:bg-background",
         end && "text-right",
         wide && "max-sm:hidden",
         className,
@@ -183,8 +183,8 @@ export function Table({
 /** The visible width of a table that scrolls sideways, or null while it fits its frame. */
 const FrameWidth = createContext<number | null>(null);
 
-/** Matches `Td`'s `px-3` on each side. */
-const CELL_INSET = 24;
+/** Matches `cell-inset` at both ends of a row. */
+const ROW_INSET = 32;
 
 /**
  * A full-width row under another row (details, records, problems): its content stays as wide as
@@ -205,8 +205,8 @@ export function TableDetail({
     <Tr className="hover:bg-transparent">
       <Td colSpan={columns} className={cn("h-auto whitespace-normal", className)}>
         <div
-          className="sticky left-3 min-w-0 contain-inline-size"
-          style={width === null ? undefined : { width: Math.max(0, width - CELL_INSET) }}
+          className="sticky left-4 min-w-0 contain-inline-size"
+          style={width === null ? undefined : { width: Math.max(0, width - ROW_INSET) }}
         >
           {children}
         </div>
@@ -230,7 +230,7 @@ export function Tr({ className, ...props }: ComponentProps<"tr">) {
 export function Td({ className, ...props }: ComponentProps<"td">) {
   return (
     <td
-      className={cn("h-10 px-3 align-middle wrap-anywhere pointer-coarse:h-11", className)}
+      className={cn("h-10 cell-inset align-middle wrap-anywhere pointer-coarse:h-11", className)}
       {...props}
     />
   );

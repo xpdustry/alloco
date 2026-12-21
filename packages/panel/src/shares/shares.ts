@@ -13,7 +13,14 @@ export const activeShares = (shares: ReadonlyArray<Share>) =>
 export const sharesOf = (shares: ReadonlyArray<Share>, scope: string): ReadonlyArray<Share> =>
   activeShares(shares).filter((share) => share.scope === scope);
 
-export const sharedServers = (incoming: ReadonlyArray<Share>) =>
+/** Another organisation's server this one may wait for. */
+export interface SharedServer {
+  readonly id: string;
+  readonly name: string;
+  readonly from: string;
+}
+
+export const sharedServers = (incoming: ReadonlyArray<Share>): ReadonlyArray<SharedServer> =>
   activeShares(incoming).flatMap((share) => {
     const id = serverOf(share.scope);
     return id === null ? [] : [{ id, name: share.name, from: share.sourceOrganisationName }];

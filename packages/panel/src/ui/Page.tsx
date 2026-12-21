@@ -125,8 +125,11 @@ function DeskHeader({
   );
 }
 
-/** Content reads at about 72rem and a form at 46rem. A console, files and wide tables take it all. */
-const WIDTHS = { content: "max-w-288", form: "max-w-184", full: "max-w-none" } as const;
+/**
+ * Every screen shares one column, so nothing moves sideways between them: 100rem, past which a big
+ * monitor only adds air. A form is easier to read at 46rem.
+ */
+const WIDTHS = { content: "max-w-400", form: "max-w-184" } as const;
 
 interface PageProps {
   /** `undefined` while it loads. */
@@ -143,6 +146,10 @@ interface PageProps {
   /** The page's sections, as a `SectionNav`. Settings has none: the sidebar and the hub list its pages. */
   readonly nav?: ReactNode;
   readonly width?: keyof typeof WIDTHS;
+  /** Whether the content is one `Pane`, which a phone gives the whole screen. */
+  readonly pane?: boolean;
+  /** Whose settings these are. Its colour tints their icons. */
+  readonly scope?: "org" | "node" | "you" | undefined;
   /** Where the phone's shorter header differs: a one-line `meta`, and at most two round `actions`. */
   readonly phone?: {
     readonly title?: ReactNode;
@@ -186,13 +193,14 @@ function PhoneHeader({
  * their place whatever width a section asks for. Keep the same child tree across rotations, including
  * dialogs and drafts inside the active pane.
  */
-export function Page({ width = "content", children, ...header }: PageProps) {
+export function Page({ width = "content", scope, pane = false, children, ...header }: PageProps) {
   const mobile = useShell() === "phone";
-  const column = cn("mx-auto w-full min-w-0", WIDTHS[header.nav === undefined ? width : "content"]);
+  const column = cn("mx-auto w-full min-w-0", WIDTHS[width]);
   return (
     <div
       data-panel-page=""
-      className="flex w-full min-w-0 flex-1 flex-col desk:page-gap-6 desk:px-6 desk:pt-6 desk:pb-12"
+      data-scope={scope}
+      className="flex w-full min-w-0 flex-1 flex-col desk:page-gap-7 desk:px-6 desk:pt-6 desk:pb-12"
     >
       {mobile ? (
         <PhoneHeader {...header} />
@@ -202,21 +210,14 @@ export function Page({ width = "content", children, ...header }: PageProps) {
         </div>
       )}
       {mobile || header.nav === undefined ? null : <div className={column}>{header.nav}</div>}
-      <div className={cn(column, "flex flex-1 flex-col", width === "full" && WIDTHS.full)}>
-        <div
-          className={cn(
-            "@container/page flex w-full min-w-0 flex-1 flex-col desk:page-gap-6",
-            width === "form" && [
-              WIDTHS.form,
-              // A phone runs a form's cards together, so each stands well clear of the one before it.
-              "settings-titles phone:gap-6",
-            ],
-            // The phone's console and files run edge to edge.
-            width === "content" && "phone:gap-2",
-          )}
-        >
-          {children}
-        </div>
+      <div
+        className={cn(
+          column,
+          "@container/page flex flex-1 flex-col desk:page-gap-7",
+          !pane && "phone:gap-6 phone:page-gutter",
+        )}
+      >
+        {children}
       </div>
     </div>
   );

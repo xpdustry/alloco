@@ -19,28 +19,31 @@ import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { Callout } from "../ui/Callout.tsx";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Input, Select } from "../ui/Field.tsx";
 import { FieldRow, WideRow } from "../ui/FieldRow.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { SliderRow } from "../ui/ResourceSlider.tsx";
 import { SettingsForm } from "../ui/SettingsForm.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import { parseAmount } from "../ui/sliderStops.ts";
 import { cores } from "../ui/Usage.tsx";
+import { PairList } from "../ui/ValueList.tsx";
 import {
   type Draft,
   draftOf,
   editOf,
   GATEWAY_CPU_STOPS,
   GATEWAY_MEMORY_STOPS,
+  headerProblems,
   type Level,
   listed,
   problemsOf,
   recreatesGateway,
   SETTING_LABELS,
+  splitHeaders,
   stopsWithin,
 } from "./nodeSettingsDraft.ts";
 
@@ -80,45 +83,47 @@ function Waiting({ waiting, text }: { readonly waiting: boolean; readonly text: 
 function HeadersRow({
   settings,
   draft,
-  error,
   waiting,
   onChange,
 }: {
   readonly settings: Settings;
   readonly draft: Draft["headers"];
-  readonly error: string | undefined;
   readonly waiting: boolean;
   readonly onChange: (headers: Draft["headers"]) => void;
 }) {
   const stored = settings.hasOtlpHeaders;
   if (draft.mode === "replace") {
+    const label = stored ? "New OTLP headers" : "OTLP headers";
     return (
-      <FieldRow
-        label={<Label text={stored ? "New OTLP headers" : "OTLP headers"} waiting={waiting} />}
-        description="Key=Value pairs, separated by commas. Stored encrypted and never shown again."
-        error={error ?? null}
-        action={
+      <WideRow>
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="text-sm font-medium">
+              <Label text={label} waiting={waiting} />
+            </span>
+            <p className="text-xs text-pretty text-muted-foreground">
+              Stored encrypted and never shown again.
+            </p>
+          </div>
           <Button variant="ghost" size="sm" onClick={() => onChange({ mode: "keep" })}>
             {stored ? "Keep current" : "Cancel"}
           </Button>
-        }
-      >
-        {(id, describedBy) => (
-          <PasswordInput
-            id={id}
-            data-autofocus
-            autoComplete="off"
-            spellCheck={false}
-            aria-describedby={describedBy}
-            aria-invalid={error !== undefined}
-            className="font-mono"
-            toggleSubject="headers"
-            placeholder="Authorization=Bearer …"
-            value={draft.text}
-            onChange={(event) => onChange({ mode: "replace", text: event.target.value })}
-          />
-        )}
-      </FieldRow>
+        </div>
+        <PairList
+          label={label}
+          noun="header"
+          name={{ label: "Name", placeholder: "Authorization" }}
+          value={{ label: "Value", placeholder: "Bearer …" }}
+          split={splitHeaders}
+          pairs={draft.rows}
+          problems={headerProblems(draft.rows)}
+          onChange={(rows) => onChange({ mode: "replace", rows })}
+        >
+          {(input, row) => (
+            <PasswordInput {...input} toggleSubject={`the value of ${row.toLowerCase()}`} />
+          )}
+        </PairList>
+      </WideRow>
     );
   }
   const removing = draft.mode === "remove";
@@ -143,7 +148,7 @@ function HeadersRow({
           {removing ? "Headers will be removed" : "None"}
         </span>
       )}
-      <Button size="sm" onClick={() => onChange({ mode: "replace", text: "" })}>
+      <Button size="sm" onClick={() => onChange({ mode: "replace", rows: [] })}>
         {stored ? "Replace" : "Add headers"}
       </Button>
       {stored ? (
@@ -285,7 +290,6 @@ function NodeForm({
       <HeadersRow
         settings={settings}
         draft={draft.headers}
-        error={problems.headers}
         waiting={waiting.has("otlpHeaders")}
         onChange={(headers) => set({ headers })}
       />
@@ -356,10 +360,10 @@ function Outcome({ progress }: { readonly progress: UpdateProgress | undefined }
       return (
         <Callout tone="warning" title="The restart has not finished">
           <p>Read the updater's log on the host.</p>
-          <CopyableValue
+          <CopyValue
             text="docker logs --tail 50 alloco-updater"
             what="Updater log command"
-            className="font-semibold [&>span]:break-normal"
+            long="wrap"
           />
         </Callout>
       );
@@ -489,7 +493,7 @@ export function NodeSettingsCard() {
   const [started, setStarted] = useState<StartedUpdate | null>(null);
   if (!gate.allowed) return null;
   return (
-    <SettingsGroup title="Node settings" description="How alloco itself runs on this node.">
+    <Group icon="sliders" title="Node settings" description="How alloco itself runs on this node.">
       <Loaded query={read} className="m-4">
         {(settings) => (
           <NodeForm
@@ -499,6 +503,6 @@ export function NodeSettingsCard() {
           />
         )}
       </Loaded>
-    </SettingsGroup>
+    </Group>
   );
 }

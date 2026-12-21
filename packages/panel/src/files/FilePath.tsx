@@ -2,8 +2,8 @@ import type { ReactNode } from "react";
 
 import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
-import { HeaderBar } from "../ui/Card.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { PaneBar } from "../ui/Card.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
@@ -26,19 +26,16 @@ export function EntryName({ name, file }: { readonly name: string; readonly file
   );
 }
 
-// A compact control in the header: copy-value reserves the 44px hit area around its 32px paint.
-const PATH_CONTROL = "relative min-h-8 min-w-11 px-2 py-1";
-
 /** Leave the filename visible on small screens. Copy always includes its directory. */
 export function FilePath({ path }: { readonly path: string }) {
   const name = nameOf(path) || path;
   return (
-    <div className="min-w-0 flex-1">
-      <CopyableValue
+    // Its tint reaches past its text: the padding keeps that off the next button.
+    <div className="min-w-0 flex-1 pr-1">
+      <CopyValue
         text={path}
         what="File path"
-        className={PATH_CONTROL}
-        truncate
+        className="items-center"
         shown={
           // Only the directory shrinks, until the name alone is wider than the header.
           <span className="flex min-w-0 phone:flex-col">
@@ -68,7 +65,7 @@ export function FileHeader({
 }) {
   const mobile = useShell() === "phone";
   return (
-    <HeaderBar className="@container gap-1 px-2 phone:gap-0 phone:px-1 tight:not-focus-within:hidden">
+    <PaneBar className="@container gap-1 phone:gap-0 tight:not-focus-within:hidden">
       {mobile ? null : back}
       <FilePath path={path} />
       <div className="flex shrink-0 toolbar-icons">
@@ -82,7 +79,7 @@ export function FileHeader({
           </Button>
         )}
       </div>
-    </HeaderBar>
+    </PaneBar>
   );
 }
 
@@ -106,13 +103,12 @@ export function FolderPath({
   const zone = useDropZone(parent.to);
   if (mobile && current) {
     return (
-      <nav aria-label="Folder path" className="flex min-w-0 flex-1 items-center">
+      <nav aria-label="Folder path" className="flex min-w-0 flex-1 items-center pr-1">
         <div className="min-w-0 flex-1">
-          <CopyableValue
+          <CopyValue
             text={path}
             what="Folder path"
-            className={PATH_CONTROL}
-            truncate
+            className="items-center"
             shown={
               <span className="flex min-w-0 flex-col">
                 <span className="truncate text-2xs text-muted-foreground">{parent.to}/</span>
@@ -127,7 +123,7 @@ export function FolderPath({
   return (
     <nav
       aria-label="Folder path"
-      className="flex min-w-0 flex-1 items-center gap-1 font-mono text-xs phone:pl-1"
+      className="flex min-w-0 flex-1 items-center gap-1 pr-1 font-mono text-xs phone:pl-1"
     >
       {back}
       {current === undefined ? null : (
@@ -167,14 +163,7 @@ export function FolderPath({
           />
         </>
       )}
-      <CopyableValue
-        text={path}
-        shown={current?.part ?? root}
-        hint={current ? path : "Copy folder path"}
-        what="Folder path"
-        className={PATH_CONTROL}
-        truncate
-      />
+      <CopyValue text={path} shown={current?.part ?? root} what="Folder path" />
     </nav>
   );
 }

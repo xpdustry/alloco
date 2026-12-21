@@ -141,7 +141,7 @@ test("keeps a draft typed in the YAML until it parses, and says where it does no
   await page.getByRole("menuitem", { name: "Edit details" }).click();
   const dialog = page.getByRole("dialog", { name: /^Edit / });
   await checkTaskSurface(dialog);
-  const name = dialog.getByRole("textbox", { name: "Name" });
+  const name = dialog.getByRole("textbox", { name: "Name", exact: true });
   await name.fill(" ");
   await expect(name).toHaveAttribute("aria-invalid", "true");
   await expect(name).toHaveAccessibleDescription("Enter a name for this recipe.");
@@ -258,17 +258,15 @@ test("adds to a default of two lines and to a list of options through the form, 
     await message.pressSequentially("!");
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: /^MODE/u }).click();
-    const options = sheet.getByRole("textbox", { name: "Options" });
-    await options.press("ControlOrMeta+End");
-    await options.press("Enter");
-    await options.pressSequentially("d");
+    await sheet.getByRole("button", { name: "Add option" }).click();
+    await page.keyboard.type("d");
     await sheet.getByRole("button", { name: "Done" }).click();
-    // An option of two lines cannot be one line of the box: the YAML keeps it.
+    // An option of two lines cannot be one row of the list: the YAML keeps it.
     await page.getByRole("button", { name: /^ODD/u }).click();
     await expect(
       sheet.locator('[data-path="variables.ODD.options"]').getByText(/An option here spans lines/u),
     ).toBeVisible();
-    await expect(sheet.getByRole("textbox", { name: "Options" })).toHaveCount(0);
+    await expect(sheet.getByRole("list", { name: "Options" })).toHaveCount(0);
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: "Review and save" }).click();
     const review = page.getByRole("dialog", { name: "Review changes" });
@@ -307,9 +305,11 @@ variables:
     );
     await sheet.getByRole("button", { name: "Done" }).click();
     await page.getByRole("button", { name: /^MODE/u }).click();
-    await expect(sheet.getByRole("textbox", { name: "Options" })).toHaveValue(
-      "easy\nhard, really\nd",
-    );
+    for (const [index, option] of ["easy", "hard, really", "d"].entries()) {
+      await expect(
+        sheet.getByRole("textbox", { name: `Option ${index + 1}`, exact: true }),
+      ).toHaveValue(option);
+    }
   } finally {
     await node.call("DELETE", `/v1/recipes/${made.id}`);
   }

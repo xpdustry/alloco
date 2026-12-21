@@ -39,7 +39,7 @@ it("keeps the exact severity and trace context without repeating the raw line", 
   expect(host.textContent).not.toContain("Unset");
   expect(host.textContent).not.toContain("reason");
   expect(host.textContent).not.toContain(raw);
-  expect(host.querySelector('[aria-label="Copy log line as JSON" i]')).not.toBeNull();
+  expect(host.textContent).toContain("Copy JSON");
 });
 
 it("says when a line was logged once, revealing the exact instant on press", async () => {

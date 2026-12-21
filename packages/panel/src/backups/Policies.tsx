@@ -17,10 +17,10 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
-import { SettingsGroup } from "../ui/SettingsGroup.tsx";
 import {
   type DestinationDraft,
   destinationDraftOf,
@@ -332,7 +332,8 @@ export function BackupPolicies({ org }: { readonly org: string }) {
       </GatedButton>
     );
   return (
-    <SettingsGroup
+    <Group
+      icon="archive"
       title="Backup policies"
       count={list?.length}
       description="Shared across all volumes in this organisation. Automatic pruning only removes scheduled backups."
@@ -392,6 +393,6 @@ export function BackupPolicies({ org }: { readonly org: string }) {
           }}
         />
       )}
-    </SettingsGroup>
+    </Group>
   );
 }

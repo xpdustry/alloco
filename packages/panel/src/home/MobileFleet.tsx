@@ -1,5 +1,5 @@
 import type { UseQueryResult } from "@tanstack/react-query";
-import { ChevronRight, Folder, FolderPlus, Pin, Plus, TriangleAlert } from "lucide-react";
+import { ChevronRight, Folder, Pin, Plus, TriangleAlert } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 
 import type { Schemas } from "../api/client.ts";
@@ -10,8 +10,11 @@ import { paths } from "../navigation/router.ts";
 import { lookOf, type Look } from "../projects/look.ts";
 import { ProjectIcon } from "../projects/ProjectIcon.tsx";
 import { ProjectMenu } from "../projects/ProjectMenu.tsx";
+import { Card } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
+import { countOf } from "../ui/count.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { GroupHead } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
@@ -20,7 +23,6 @@ import { Button } from "../ui/shadcn/button.tsx";
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/shadcn/empty.tsx";
 import { Skeleton } from "../ui/shadcn/skeleton.tsx";
 import { StatusDot } from "../ui/StatusDot.tsx";
-import { Toolbar } from "../ui/Toolbar.tsx";
 import { cardOf } from "../units/card.ts";
 import { MobileReadings, type Load } from "../units/MobileReadings.tsx";
 import { liveOf, shareOf } from "../units/telemetry.ts";
@@ -128,24 +130,26 @@ function IncidentStrip({
   const rest = incidents.slice(MAX_SHOWN_INCIDENTS);
   return (
     <Disclosure.Root open={incidents.length > 0}>
-      <Disclosure.Panel render={<section aria-label="Incidents" />}>
-        {incidents.slice(0, MAX_SHOWN_INCIDENTS).map((incident) => (
-          <IncidentRow key={incident.unit.id} org={org} incident={incident} />
-        ))}
-        {rest.length > 0 ? (
-          <Disclosure.Root open={showAll} onOpenChange={setShowAll}>
-            <Disclosure.Panel>
-              {rest.map((incident) => (
-                <IncidentRow key={incident.unit.id} org={org} incident={incident} />
-              ))}
-            </Disclosure.Panel>
-            <Disclosure.Trigger className="flex min-h-10 w-full items-center justify-center gap-1.5 border-b border-attention/25 bg-attention/8 px-4 text-xs font-medium text-attention focus-ring-inset active:bg-attention/15">
-              {showAll
-                ? "Show fewer incidents"
-                : `Show ${rest.length} more ${rest.length === 1 ? "incident" : "incidents"}`}
-            </Disclosure.Trigger>
-          </Disclosure.Root>
-        ) : null}
+      <Disclosure.Panel render={<section aria-label="Incidents" />} className="mb-5">
+        <Card>
+          {incidents.slice(0, MAX_SHOWN_INCIDENTS).map((incident) => (
+            <IncidentRow key={incident.unit.id} org={org} incident={incident} />
+          ))}
+          {rest.length > 0 ? (
+            <Disclosure.Root open={showAll} onOpenChange={setShowAll}>
+              <Disclosure.Panel>
+                {rest.map((incident) => (
+                  <IncidentRow key={incident.unit.id} org={org} incident={incident} />
+                ))}
+              </Disclosure.Panel>
+              <Disclosure.Trigger className="flex min-h-10 w-full items-center justify-center gap-1.5 border-t border-attention/25 bg-attention/8 px-4 text-xs font-medium text-attention focus-ring-inset active:bg-attention/15">
+                {showAll
+                  ? "Show fewer incidents"
+                  : `Show ${rest.length} more ${rest.length === 1 ? "incident" : "incidents"}`}
+              </Disclosure.Trigger>
+            </Disclosure.Root>
+          ) : null}
+        </Card>
       </Disclosure.Panel>
     </Disclosure.Root>
   );
@@ -156,7 +160,7 @@ function IncidentRow({ org, incident }: { readonly org: string; readonly inciden
     <Link
       to={paths.server(org, incident.unit.id)}
       className={cn(
-        "flex min-h-14 w-full items-center gap-3 border-b px-4 py-3 text-left focus-ring-inset transition-colors",
+        "flex min-h-14 w-full items-center gap-3 px-4 py-3 text-left focus-ring-inset transition-colors not-last:border-b",
         incident.tone === "danger"
           ? "border-destructive-border bg-destructive-surface text-destructive-foreground active:bg-destructive/20"
           : "border-attention/30 bg-attention/12 text-attention active:bg-attention/20",
@@ -411,13 +415,11 @@ function FleetPlaceholder() {
   return (
     <div role="status">
       <span className="sr-only">Loading servers…</span>
-      <div className="flex min-h-14 items-center px-4">
+      <div className="flex min-h-11 items-center">
         <Skeleton className="h-4 w-20" />
       </div>
-      <div className="px-4 pb-3">
-        <Skeleton className="h-10" />
-      </div>
-      <div className="divide-y divide-border/64 border-y">
+      <Skeleton className="mt-2 mb-3 h-11" />
+      <Card className="divide-y divide-border/64">
         {PLACEHOLDERS.map((row) => (
           <div key={row} className="flex min-h-15.5 items-center gap-2.5 px-4">
             <Skeleton className="size-9 rounded-xl" />
@@ -428,7 +430,7 @@ function FleetPlaceholder() {
             <Skeleton className="h-8 w-20" />
           </div>
         ))}
-      </div>
+      </Card>
     </div>
   );
 }
@@ -458,48 +460,22 @@ function FleetProjects({
 }) {
   if (shown.length === 0) return null;
   return (
-    <ul className="divide-y divide-border/64 border-y border-border/64">
-      {shown.map(({ summary, only }) => (
-        <ProjectRow
-          key={summary.project.id}
-          org={org}
-          summary={summary}
-          only={only}
-          needle={needle}
-          look={lookOf(summary.project)}
-          pinned={pins.includes(summary.project.id)}
-          onTogglePin={() => onTogglePin(summary.project.id)}
-        />
-      ))}
-    </ul>
-  );
-}
-
-function FleetTools({
-  query,
-  onQueryChange,
-  onOpenFirst,
-  state,
-  onStateChange,
-}: {
-  readonly query: string;
-  readonly onQueryChange: (value: string) => void;
-  readonly onOpenFirst: () => void;
-  readonly state: StateFilter | null;
-  readonly onStateChange: (state: StateFilter | null) => void;
-}) {
-  return (
-    <div className="flex items-center gap-2 px-4 pb-3">
-      <QuickFilter
-        label="Filter projects and servers"
-        placeholder="Project or server"
-        className="flex-1"
-        value={query}
-        onChange={onQueryChange}
-        onOpenFirst={onOpenFirst}
-      />
-      <StateMenu state={state} onStateChange={onStateChange} />
-    </div>
+    <Card>
+      <ul className="divide-y divide-border/64">
+        {shown.map(({ summary, only }) => (
+          <ProjectRow
+            key={summary.project.id}
+            org={org}
+            summary={summary}
+            only={only}
+            needle={needle}
+            look={lookOf(summary.project)}
+            pinned={pins.includes(summary.project.id)}
+            onTogglePin={() => onTogglePin(summary.project.id)}
+          />
+        ))}
+      </ul>
+    </Card>
   );
 }
 
@@ -574,13 +550,12 @@ interface MobileFleetProps {
   readonly onTogglePin: (project: string) => void;
   readonly canCreateProject: boolean;
   readonly onCreateProject: () => void;
-  readonly newServer: ReactNode;
+  readonly actions: ReactNode;
 }
 
 function ProjectsSection({
   org,
   projects,
-  projectsRead,
   summaries,
   shown: visible,
   state,
@@ -593,49 +568,33 @@ function ProjectsSection({
   onTogglePin,
   canCreateProject,
   onCreateProject,
-  newServer,
+  actions,
 }: Omit<MobileFleetProps, "revealed" | "all">) {
   const heading = useRef<HTMLHeadingElement>(null);
   return (
-    <section className="flex min-w-0 flex-col" aria-label="Projects">
-      <Toolbar className="min-h-14 pr-2.5 pl-4">
-        <h2
-          ref={heading}
-          tabIndex={-1}
-          className="mr-auto flex items-center gap-1.5 font-heading tracking-heading outline-none"
-        >
-          Projects
-          {summaries.length > 0 ? (
-            <span className="text-xs font-normal text-muted-foreground tabular-nums">
-              {visible.length}
-            </span>
-          ) : null}
-        </h2>
-        {canCreateProject && projectsRead.state !== "empty" ? (
-          <Button
-            variant="ghost"
-            size="toolbar-icon"
-            aria-label="New project"
-            className="text-muted-foreground hover:text-foreground"
-            onClick={onCreateProject}
-          >
-            <FolderPlus />
-          </Button>
-        ) : null}
-        {newServer}
-      </Toolbar>
-
-      {summaries.length > 0 ? (
-        <FleetTools
-          query={query}
-          onQueryChange={onQueryChange}
-          onOpenFirst={onOpenFirst}
-          state={state}
-          onStateChange={onStateChange}
-        />
-      ) : null}
-
-      <Loaded query={projects} className="m-4">
+    <section className="@container/group flex min-w-0 flex-col gap-3" aria-label="Projects">
+      <GroupHead
+        heading={{ ref: heading, tabIndex: -1 }}
+        icon="folder"
+        title="Projects"
+        count={summaries.length === 0 ? undefined : countOf(visible.length, summaries.length)}
+        toolbar={
+          summaries.length === 0 ? null : (
+            <>
+              <QuickFilter
+                label="Filter projects and servers"
+                placeholder="Project or server"
+                value={query}
+                onChange={onQueryChange}
+                onOpenFirst={onOpenFirst}
+              />
+              <StateMenu state={state} onStateChange={onStateChange} />
+            </>
+          )
+        }
+        actions={actions}
+      />
+      <Loaded query={projects}>
         {() => (
           <>
             <FleetProjects

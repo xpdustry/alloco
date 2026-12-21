@@ -41,18 +41,17 @@ describe("ConfirmDialog", () => {
     document.body.innerHTML = "";
   });
 
-  it("copies the name from its chip and flashes that it did", async () => {
+  it("copies the name to type and flashes that it did", async () => {
     const writeText = vi.fn(async (_text: string) => undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
     const dialog = await open();
-    const chip = dialog.button("Copy pvp-test");
+    const chip = dialog.button("Copy name");
     expect(chip?.textContent).toBe("pvp-test");
     await act(async () => chip?.focus());
     await act(async () => chip?.click());
     expect(writeText).toHaveBeenCalledWith("pvp-test");
     expect(chip?.textContent).toBe("pvp-test");
-    expect(chip?.querySelector('[data-slot="copy-icon"]')).toBeNull();
-    expect(chip?.hasAttribute("data-copied")).toBe(true);
+    expect(chip?.querySelector('[data-slot="copy-check"]')).not.toBeNull();
     await act(async () => dialog.root.unmount());
   });
 
@@ -60,12 +59,12 @@ describe("ConfirmDialog", () => {
     vi.stubGlobal("navigator", {});
     const toasted = vi.spyOn(Toaster, "toast");
     const dialog = await open();
-    const chip = dialog.button("Copy pvp-test");
+    const chip = dialog.button("Copy name");
     await act(async () => chip?.click());
     expect(toasted).toHaveBeenCalledWith(
       "danger",
       "Could not copy to clipboard",
-      "Select the name and type it instead.",
+      "Copy the name manually.",
     );
     expect(chip?.textContent).toBe("pvp-test");
     toasted.mockRestore();

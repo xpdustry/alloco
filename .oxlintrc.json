@@ -536,6 +536,17 @@
     {
       "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
       "excludeFiles": [
+        "packages/panel/src/ui/CopyValue.tsx",
+        "packages/panel/src/**/*.test.ts",
+        "packages/panel/src/**/*.test.tsx"
+      ],
+      "rules": {
+        "alloco/panel-copy-value": "error"
+      }
+    },
+    {
+      "files": ["packages/panel/src/**/*.ts", "packages/panel/src/**/*.tsx"],
+      "excludeFiles": [
         "packages/panel/src/ui/**",
         "packages/panel/src/**/*.test.ts",
         "packages/panel/src/**/*.test.tsx"

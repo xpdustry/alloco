@@ -13,9 +13,9 @@ import {
 import type { ReactNode } from "react";
 
 import { Button } from "../ui/Button.tsx";
-import { HeaderBar } from "../ui/Card.tsx";
+import { PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
-import { copy } from "../ui/CopyButton.tsx";
+import { copy } from "../ui/CopyValue.tsx";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -54,7 +54,7 @@ function Options({
   readonly lines: ReadonlyArray<LogEntry>;
   readonly live: ConsoleControls | undefined;
 }) {
-  const copyLogs = () => void copy(logsText(lines), "Logs", () => {});
+  const copyLogs = () => void copy(logsText(lines), "Logs");
   if (!compact && live === undefined) {
     return (
       <Tooltip content="Copy logs">
@@ -143,7 +143,7 @@ export function LogTools({
   const toggles = useDisplayed();
   const hide = search.query !== null && "@max-2xl/log:hidden";
   return (
-    <HeaderBar className="@container/log px-2 phone:px-2 tight:not-focus-within:hidden">
+    <PaneBar className="@container/log tight:not-focus-within:hidden">
       <Toolbar className="min-h-0 min-w-0 flex-1">
         <div className={cn("mr-auto flex min-w-0 items-center gap-1", hide)}>{children}</div>
         <LogFind search={search} />
@@ -170,6 +170,6 @@ export function LogTools({
           />
         </div>
       </Toolbar>
-    </HeaderBar>
+    </PaneBar>
   );
 }

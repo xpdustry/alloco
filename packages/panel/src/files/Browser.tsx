@@ -6,7 +6,7 @@ import type { Schemas } from "../api/client.ts";
 import { filesQuery } from "../api/files.ts";
 import { useShell } from "../navigation/shell.ts";
 import { Button } from "../ui/Button.tsx";
-import { HeaderBar } from "../ui/Card.tsx";
+import { PaneBar } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Icon } from "../ui/Icons.tsx";
@@ -124,7 +124,7 @@ export function Browser({
       className="@container relative flex min-h-0 min-w-0 flex-1 flex-col"
       {...zone.target}
     >
-      <HeaderBar className="gap-1 px-2 phone:gap-0 phone:px-1">
+      <PaneBar className="gap-1 phone:gap-0">
         <FolderPath back={mobile ? null : back} root={root} path={path} onOpen={onNavigate} />
         <Tooltip content="Refresh folder">
           <Button
@@ -184,7 +184,7 @@ export function Browser({
         />
         <UploadButton directory={path} gate={write} nested={nested} mobile={mobile} />
         {mobile ? back : null}
-      </HeaderBar>
+      </PaneBar>
       <Loaded query={listing} className="m-3">
         {(data) => (
           <FolderEntries

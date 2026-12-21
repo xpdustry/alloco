@@ -39,8 +39,9 @@ export function RestartNotice({
       className={cn(
         "flex w-full shrink-0 items-center bg-warning/10 font-medium text-warning-foreground focus-ring-inset hover:bg-warning/15 active:bg-warning/20 tight:hidden",
         mobile
-          ? "min-h-11 gap-2 border-b px-4 text-sm"
-          : "mx-auto mb-(--page-tab-margin) min-h-10.5 max-w-288 gap-1 rounded-lg border border-warning/25 px-3 text-sm pointer-coarse:min-h-11",
+          ? // Against the header and both edges, whatever margin the screen has.
+            "-mx-(--page-gutter,0px) -mt-(--page-gutter,0px) min-h-11 w-auto gap-2 border-b px-4 text-sm"
+          : "mb-(--page-tab-margin) min-h-10.5 gap-1 rounded-lg border border-warning/25 px-3 text-sm pointer-coarse:min-h-11",
       )}
     >
       <Glyph aria-hidden className={mobile ? "size-4" : "size-3.5"} />

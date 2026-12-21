@@ -12,7 +12,7 @@ import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyButton } from "../ui/CopyButton.tsx";
+import { CopyAction } from "../ui/CopyValue.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -334,7 +334,7 @@ function LogEntry({ entry }: { readonly entry: Schemas["OperationOutput"] }) {
       <div className="flex items-center justify-between gap-2 text-xs">
         <span className={outcome.className}>{outcome.text}</span>
         <div className="flex items-center gap-1">
-          <CopyButton text={stripAnsi(entry.output)} what="Log" />
+          <CopyAction text={stripAnsi(entry.output)} what="Log" />
           <LogToggles look={look} stamps={false} />
         </div>
       </div>

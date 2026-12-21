@@ -2,7 +2,7 @@
  * Which IP addresses a domain check sends DNS questions to. A zone's delegation says where its
  * nameservers are, so whoever holds a zone chooses those addresses: a check asks one only when it
  * is a globally routable unicast address, never one inside the node, its networks, or a reserved
- * range. The recursive resolvers are the node admin's own choice and may be private.
+ * range. The recursive resolvers are the node admin's own choice and may be private: see `DnsResolvers`.
  */
 import * as NodeNet from "node:net";
 
@@ -41,11 +41,6 @@ const RESERVED_V6: ReadonlyArray<Subnet> = [
   ["3fff::", 20],
 ];
 
-const UNSPECIFIED: ReadonlyArray<string> = ["0.0.0.0", "::"];
-const MULTICAST_V4: Subnet = ["224.0.0.0", 4];
-const MULTICAST_V6: Subnet = ["ff00::", 8];
-const BROADCAST = "255.255.255.255";
-
 const MAPPED = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/u;
 
 const hextets = (network: string) => {
@@ -77,7 +72,6 @@ const reserved = listOf(RESERVED_V4, [
   ...Arr.map(RESERVED_V4, translated),
 ]);
 const routable = listOf([], [GLOBAL_V6, NAT64]);
-const multicast = listOf([MULTICAST_V4], [MULTICAST_V6]);
 
 interface Parsed {
   readonly family: "ipv4" | "ipv6";
@@ -106,13 +100,4 @@ export const publicAddress = (address: string): string | undefined => {
   return parsed.family === "ipv4" || routable.check(parsed.address, "ipv6")
     ? parsed.address
     : undefined;
-};
-
-/** Why `address` cannot be a recursive resolver, if it cannot: any address a server may listen on can. */
-export const resolverProblem = (address: string): string | undefined => {
-  const parsed = parse(address);
-  if (parsed === undefined) return "is not an IP address";
-  if (UNSPECIFIED.includes(parsed.address)) return "is the unspecified address";
-  if (parsed.address === BROADCAST) return "is the broadcast address";
-  return multicast.check(parsed.address, parsed.family) ? "is a multicast address" : undefined;
 };

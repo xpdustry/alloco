@@ -13,12 +13,12 @@ import { useVolumeTransfers } from "../backups/VolumeTransfers.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { allOf } from "../org/gates.ts";
-import { Badge } from "../ui/Badge.tsx";
-import { HeaderBar } from "../ui/Card.tsx";
-import { copy, CopyableValue } from "../ui/CopyButton.tsx";
+import { copy, CopyValue } from "../ui/CopyValue.tsx";
+import { countOf } from "../ui/count.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { followGrowth } from "../ui/followGrowth.ts";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
@@ -184,7 +184,7 @@ function VolumeActions({
       key: "copy-name",
       label: "Copy volume name",
       icon: "copy",
-      onSelect: () => void copy(volume.name, "Volume name", () => undefined),
+      onSelect: () => void copy(volume.name, "Volume name"),
     });
   }
   return (
@@ -269,7 +269,7 @@ function VolumeRow({
   return (
     <Disclosure.Root
       render={<li ref={row} />}
-      className="grid min-w-0 grid-cols-volume-phone items-center gap-x-3 px-3 pt-1 pb-3 text-xs @max-2xl:relative @max-2xl:isolate @max-2xl:select-none @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @2xl:transition-colors @2xl:hover:bg-accent/30 @4xl:gap-x-5 phone:px-4"
+      className="grid min-w-0 grid-cols-volume-phone items-center gap-x-3 px-4 pt-1 pb-3 text-xs @max-2xl:relative @max-2xl:isolate @max-2xl:select-none @2xl:min-h-14 @2xl:grid-cols-volume @2xl:py-1.5 @2xl:transition-colors @2xl:hover:bg-accent/30 @4xl:gap-x-5"
       onOpenChange={(open) => {
         if (open && row.current) followGrowth(row.current);
       }}
@@ -277,15 +277,15 @@ function VolumeRow({
       {compact ? (
         <VolumeTrigger volume={volume} />
       ) : (
-        <CopyableValue what="Volume name" text={volume.name} truncate />
+        <CopyValue what="Volume name" text={volume.name} long="unfold" />
       )}
       {/* The trigger spans the compact row. Only independent controls sit above it. */}
       <div className="min-w-0 @max-2xl:col-span-2 @max-2xl:grid @max-2xl:min-h-11 @max-2xl:items-center @2xl:col-start-3 @2xl:row-start-1 @max-2xl:[&_.cursor-help]:no-underline @max-2xl:[&_button]:relative @max-2xl:[&_button]:z-2">
         <VolumeUsage volume={volume} query={usage} />
       </div>
       {compact ? (
-        <Disclosure.Panel className="pointer-events-none z-2 col-span-2 -mx-3 min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
-          <div className="grid gap-2 px-3 pt-2 pb-1">
+        <Disclosure.Panel className="pointer-events-none z-2 col-span-2 -mx-4 min-w-0 [&_[data-slot=tooltip-trigger]]:pointer-events-auto [&_button]:pointer-events-auto">
+          <div className="grid gap-2 px-4 pt-2 pb-1">
             <div className="-mx-2 min-w-0">{mount}</div>
             {policy}
           </div>
@@ -366,32 +366,28 @@ export function VolumesList({
   );
   const shown = dataOf(result);
   return (
-    <>
-      <HeaderBar className="flex-wrap">
-        <h2 className="flex min-h-7 min-w-0 flex-1 items-center gap-2 text-sm font-medium">
-          Volumes
-          {shown !== undefined && shown.count > 0 ? (
-            <Badge size="sm" className="tabular-nums" aria-live="polite">
-              {shown.rows.length === shown.count
-                ? shown.count
-                : `${shown.rows.length} of ${shown.count}`}
-            </Badge>
-          ) : null}
-        </h2>
-        {(shown !== undefined && shown.count >= 5) || search !== "" ? (
+    <Group
+      className="@container"
+      icon="disk"
+      title="Volumes"
+      count={
+        shown === undefined || shown.count === 0
+          ? undefined
+          : countOf(shown.rows.length, shown.count)
+      }
+      description={notice}
+      toolbar={
+        (shown !== undefined && shown.count >= 5) || search !== "" ? (
           <QuickFilter
             label="Search volumes"
             placeholder={server === undefined ? "Name, server or path" : "Name or path"}
-            className="@max-xl:order-last @max-xl:mb-1 @max-xl:basis-full @xl:w-56"
             value={search}
             onChange={setSearch}
           />
-        ) : null}
-        {shown?.count === 0 ? null : headerAction}
-      </HeaderBar>
-      {notice ? (
-        <p className="border-b px-3 py-2 text-xs text-muted-foreground phone:px-4">{notice}</p>
-      ) : null}
+        ) : undefined
+      }
+      actions={shown?.count === 0 ? undefined : headerAction}
+    >
       <Remote data={result} className="m-4" retrying={query.isFetching}>
         {({ count, rows }) =>
           count === 0 ? (
@@ -403,14 +399,14 @@ export function VolumesList({
               <ServerEmpty org={org} server={server} mountButton={headerAction} />
             )
           ) : rows.length === 0 ? (
-            <p role="status" className="px-3 py-6 text-center text-sm text-muted-foreground">
+            <p role="status" className="px-4 py-6 text-center text-sm text-muted-foreground">
               No matching volumes
             </p>
           ) : (
             <>
               <div
                 ref={columns.ref}
-                className="hidden grid-cols-volume gap-x-3 border-b px-3 py-2 text-xs text-muted-foreground @2xl:grid @4xl:gap-x-5"
+                className="hidden grid-cols-volume gap-x-3 border-b px-4 py-2 text-xs text-muted-foreground @2xl:grid @4xl:gap-x-5"
               >
                 <span>Name</span>
                 <span>{server === undefined ? "Mounted on" : "Mount path"}</span>
@@ -447,6 +443,6 @@ export function VolumesList({
           )
         }
       </Remote>
-    </>
+    </Group>
   );
 }

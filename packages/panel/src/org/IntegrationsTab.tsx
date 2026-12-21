@@ -1,3 +1,4 @@
+import { DiscordIds } from "@alloco/contract/pure";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 
@@ -14,19 +15,22 @@ import { ProblemError } from "../api/problem.ts";
 import { useEdit } from "../api/seen.ts";
 import { PasswordInput } from "../auth/PasswordInput.tsx";
 import { type Brand, BrandIcon, brandTitle } from "../ui/BrandIcons.tsx";
-import { Card, CardHeader } from "../ui/Card.tsx";
+import { CardBody } from "../ui/Card.tsx";
 import { ChangedSince } from "../ui/ChangedSince.tsx";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { CopyableValue } from "../ui/CopyButton.tsx";
+import { CopyValue } from "../ui/CopyValue.tsx";
 import { Checkbox, Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon, type IconName } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { Time } from "../ui/Time.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
+import { ValueList } from "../ui/ValueList.tsx";
+import { firstOf } from "../ui/valueRows.ts";
 import { brandOf, PROVIDER_BRANDS } from "./brands.ts";
 import { FormDialog } from "./FormDialog.tsx";
 import { allOf } from "./gates.ts";
@@ -172,7 +176,12 @@ const problemsOf = (draft: Draft) => draftProblems(draft, COPY[draft.kind].secre
 /** The first field problem, shown on the disabled submit button. */
 const blockedOf = (draft: Draft) => {
   const problems = problemsOf(draft);
-  return problems.username ?? problems.secret ?? problems.pingUsers ?? problems.pingRoles;
+  return (
+    problems.username ??
+    problems.secret ??
+    firstOf(problems.pingUsers) ??
+    firstOf(problems.pingRoles)
+  );
 };
 
 const PLACEHOLDERS: Readonly<Record<Kind, string>> = {
@@ -292,16 +301,18 @@ function IntegrationFields({
         <>
           <PingField
             label="Ping people"
-            hint="User IDs a new problem pings, separated by commas. In Discord, turn on Developer Mode, then right-click someone › Copy User ID."
-            error={problems.pingUsers}
-            value={draft.pingUsers}
+            noun="user ID"
+            hint="A new problem pings them. In Discord, turn on Developer Mode, then right-click someone › Copy User ID."
+            problems={problems.pingUsers}
+            values={draft.pingUsers}
             onChange={(pingUsers) => onChange({ ...draft, pingUsers })}
           />
           <PingField
             label="Ping roles"
-            hint="Role IDs, separated by commas, from the server's settings › Roles › Copy Role ID."
-            error={problems.pingRoles}
-            value={draft.pingRoles}
+            noun="role ID"
+            hint="In the server's settings › Roles, right-click a role › Copy Role ID."
+            problems={problems.pingRoles}
+            values={draft.pingRoles}
             onChange={(pingRoles) => onChange({ ...draft, pingRoles })}
           />
           <DiscordSends draft={draft} onChange={onChange} />
@@ -314,28 +325,25 @@ function IntegrationFields({
 function PingField({
   label,
   hint,
-  error,
-  value,
-  onChange,
+  ...list
 }: {
   readonly label: string;
+  readonly noun: string;
   readonly hint: string;
-  readonly error: string | null;
-  readonly value: string;
-  readonly onChange: (value: string) => void;
+  readonly problems: ReadonlyArray<string | null>;
+  readonly values: ReadonlyArray<string>;
+  readonly onChange: (values: ReadonlyArray<string>) => void;
 }) {
   return (
-    <Field label={`${label} (optional)`} hint={hint} error={error}>
+    <Field label={`${label} (optional)`} hint={hint}>
       {(id, note) => (
-        <Input
+        <ValueList
           id={id}
-          autoComplete="off"
-          spellCheck={false}
           aria-describedby={note}
-          aria-invalid={error !== null}
-          className="font-mono"
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
+          label={label}
+          max={DiscordIds.MAX}
+          placeholder="1188000000000000010"
+          {...list}
         />
       )}
     </Field>
@@ -624,19 +632,19 @@ function IntegrationItem({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
           {integration.kind === "discord" ? (
             <span className="text-xs">
-              Webhook <CopyableValue what="Webhook ID" text={integration.address} />
+              Webhook <CopyValue what="Webhook ID" text={integration.address} long="unfold" />
             </span>
           ) : (
-            <CopyableValue what="Integration address" text={integration.address} />
+            <CopyValue what="Integration address" text={integration.address} long="unfold" />
           )}
           {integration.accessKeyId === null ? null : (
             <span className="text-xs">
-              Key <CopyableValue text={integration.accessKeyId} what="Access key ID" />
+              Key <CopyValue text={integration.accessKeyId} what="Access key ID" long="unfold" />
             </span>
           )}
           {integration.username === null ? null : (
             <span className="text-xs">
-              User <CopyableValue text={integration.username} what="Username" />
+              User <CopyValue text={integration.username} what="Username" long="unfold" />
             </span>
           )}
           <span className="inline-flex gap-1 text-xs desk:hidden">
@@ -769,46 +777,45 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
   const [asking, setAsking] = useState<Asking | null>(null);
   const list = integrations.data?.integrations;
   return (
-    <Card>
-      <section
-        aria-label="Add integration"
-        className="@container flex flex-col gap-2 border-b px-4 py-3"
-      >
-        <h2 className="text-xs font-medium text-muted-foreground">Add integration</h2>
-        <div className="grid grid-cols-2 items-center gap-2 @2xl:flex @2xl:flex-wrap">
-          {PROVIDERS.map((provider) => (
-            <ProviderButton
-              key={provider.kind}
-              provider={provider}
-              list={list}
-              gate={provider.kind === "discord" ? discordGate : gate}
-              onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
-            />
-          ))}
-        </div>
-      </section>
-      <CardHeader title="Integrations" count={list?.length} />
-      <Loaded query={integrations} className="m-4">
-        {({ integrations: loaded }) =>
-          loaded.length === 0 ? (
-            <p className="px-4 py-4 text-sm text-muted-foreground">No integrations connected.</p>
-          ) : (
-            <ul className="divide-y divide-border/60">
-              {loaded.map((integration) => (
-                <IntegrationItem
-                  key={integration.id}
-                  org={org}
-                  integration={integration}
-                  gate={gate}
-                  discordGate={discordGate}
-                  onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
-                  onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
-                />
-              ))}
-            </ul>
-          )
-        }
-      </Loaded>
+    <>
+      <Group icon="plus" title="Add integration">
+        <CardBody className="@container py-3">
+          <div className="grid grid-cols-2 items-center gap-2 @2xl:flex @2xl:flex-wrap">
+            {PROVIDERS.map((provider) => (
+              <ProviderButton
+                key={provider.kind}
+                provider={provider}
+                list={list}
+                gate={provider.kind === "discord" ? discordGate : gate}
+                onConnect={() => setAsking({ kind: "create", provider: provider.kind })}
+              />
+            ))}
+          </div>
+        </CardBody>
+      </Group>
+      <Group icon="plug" title="Connected" count={list?.length || undefined}>
+        <Loaded query={integrations} className="m-4">
+          {({ integrations: loaded }) =>
+            loaded.length === 0 ? (
+              <p className="px-4 py-4 text-sm text-muted-foreground">No integrations connected.</p>
+            ) : (
+              <ul className="divide-y divide-border/60">
+                {loaded.map((integration) => (
+                  <IntegrationItem
+                    key={integration.id}
+                    org={org}
+                    integration={integration}
+                    gate={gate}
+                    discordGate={discordGate}
+                    onEdit={() => setAsking({ kind: "edit", integration: integration.id })}
+                    onRemove={() => setAsking({ kind: "remove", integration: integration.id })}
+                  />
+                ))}
+              </ul>
+            )
+          }
+        </Loaded>
+      </Group>
       {asking === null ? null : (
         <AskDialog
           org={org}
@@ -818,6 +825,6 @@ export function IntegrationsTab({ org }: { readonly org: string }) {
           onClose={() => setAsking(null)}
         />
       )}
-    </Card>
+    </>
   );
 }

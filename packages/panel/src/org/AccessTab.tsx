@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { UserPlus, Users, UserRoundCog } from "lucide-react";
+import { UserPlus, UserRoundCog } from "lucide-react";
 import { useState } from "react";
 
 import { meQuery } from "../api/auth.ts";
@@ -9,6 +9,7 @@ import { membershipsQuery } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { SharesSection } from "../shares/SharesSection.tsx";
+import { Button } from "../ui/Button.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { Tooltip } from "../ui/Tooltip.tsx";
 import { AddMemberButton, AddMemberDialog } from "./AddMember.tsx";
@@ -24,14 +25,15 @@ function ManageMembers({ org }: { readonly org: string }) {
   if (!members.allowed || !manage.allowed) return null;
   return (
     <Tooltip content="Manage organisation members">
-      <Link
-        to={paths.org(org, "members")}
+      <Button
+        variant="outline"
+        nativeButton={false}
         aria-label="Manage organisation members"
-        className="touch-target inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-md px-1.5 text-xs text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:min-w-11"
+        render={<Link to={paths.org(org, "members")} />}
       >
-        <UserRoundCog aria-hidden className="hidden size-4 @sm:inline" />
+        <UserRoundCog aria-hidden className="@max-sm/group:hidden" />
         Manage
-      </Link>
+      </Button>
     </Tooltip>
   );
 }
@@ -49,14 +51,9 @@ function AccessList({ target }: { readonly target: Target }) {
   const me = useQuery(meQuery).data?.person.id;
   const [dialog, setDialog] = useState<"invite" | "add" | null>(null);
   return (
-    <div className="flex flex-col gap-2 desk:gap-4">
+    <>
       <WhoHasAccess
-        title={
-          <>
-            <Users aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-            <span>Who has access</span>
-          </>
-        }
+        title="Who has access"
         target={target}
         query={memberships}
         me={me}
@@ -65,12 +62,7 @@ function AccessList({ target }: { readonly target: Target }) {
           <>
             <ManageMembers org={target.org} />
             <AddMemberButton scope={scope} onClick={() => setDialog("add")} />
-            <GatedButton
-              gate={inviteGate}
-              size="sm"
-              variant="outline"
-              onClick={() => setDialog("invite")}
-            >
+            <GatedButton gate={inviteGate} variant="outline" onClick={() => setDialog("invite")}>
               <UserPlus aria-hidden />
               Invite
             </GatedButton>
@@ -85,6 +77,6 @@ function AccessList({ target }: { readonly target: Target }) {
       ) : null}
       <InvitesCard home={target.org} scope={scope} />
       <SharesSection org={target.org} scope={scope} />
-    </div>
+    </>
   );
 }

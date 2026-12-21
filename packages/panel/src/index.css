@@ -404,10 +404,40 @@
 @utility focus-ring-inset {
   @apply outline-none focus-visible:ring-3 focus-visible:ring-ring/35 focus-visible:ring-inset;
 }
-/* Some phones select text on a single tap to look it up: a tap here copies instead. */
+/*
+ * A value and its copy glyph (ui/CopyValue.tsx). Its tint reaches 4px past the text on both sides, so
+ * the text still lines up with what is above it. In a `copy-room`, whose
+ * lines sit close together, touch gives each line 44px so that hit areas do not overlap.
+ * Some phones select text on a single tap to look it up: a tap here copies instead.
+ */
 @utility copy-value {
-  @apply touch-target pointer-coarse:select-none;
+  @apply touch-target relative z-2 inline-flex min-w-0 items-start gap-1 rounded-md px-1 text-left align-middle font-mono text-xs tracking-tight pointer-coarse:select-none;
   @apply cursor-copy focus-ring hover:bg-muted focus-visible:bg-muted motion-safe:transition-colors;
+  margin: var(--copy-rise, 0px) -0.25rem;
+  max-width: calc(100% + 0.5rem);
+  min-height: var(--copy-room, 1.5rem);
+  padding-block: calc((var(--copy-room, 1.5rem) - 1rem) / 2);
+  &:has(> svg:only-child) {
+    @apply w-6 justify-center;
+  }
+  &[data-framed] {
+    @apply mx-0 w-full max-w-full border border-border bg-background p-2 hover:bg-muted;
+  }
+}
+/* Unfolds the value beside it. On touch its own width is its hit area, so neither covers the other. */
+@utility copy-unfold {
+  @apply touch-target relative z-2 inline-flex w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground focus-ring hover:bg-muted hover:text-foreground pointer-coarse:w-11;
+  height: var(--copy-room, 1.5rem);
+  margin: var(--copy-rise, 0px) 0 var(--copy-rise, 0px) 0.25rem;
+}
+@utility copy-room {
+  @media (pointer: coarse) {
+    --copy-room: 2.75rem;
+  }
+}
+/* Takes 20px of a dense line for its 24px paint, except where a `copy-room` gives it 44px. */
+@utility copy-tight {
+  --copy-rise: min(0px, var(--copy-room, 0px) - 0.125rem);
 }
 /* The active page's pip, on a sidebar entry's left edge (used as `before:pip`). */
 @utility pip {
@@ -614,6 +644,7 @@
     3px 3px 0 0 var(--color-card),
     3px 3px 0 1px var(--color-input);
 }
+/* Every piece of the rail is a border: a 1px box and a 1px border differ in width on a scaled screen. */
 /* Fork once off the event rail. Connect dots on the first line of each step,
    even when the previous label or status wraps. */
 @utility activity-branch {
@@ -624,7 +655,7 @@
   }
   &:not(:last-child)::after {
     content: "";
-    @apply absolute top-6 -bottom-2 left-6 w-px bg-input;
+    @apply absolute top-6 -bottom-2 left-6 border-l border-input;
   }
 }
 
@@ -781,7 +812,7 @@
   > :last-child {
     opacity: 0;
   }
-  [aria-expanded="true"] > & {
+  &[data-open] {
     grid-template-rows: 1fr;
     > :first-child {
       opacity: 0;
@@ -977,26 +1008,35 @@
   --dialog-at: calc(1 / 3);
   --dialog-share: 0.6;
 }
-/* Phone pages use one continuous surface. Keep framed cards in dialogs and sign-in. */
-@utility mobile-section {
+/* A tile takes its colour from where it stands: a settings page is tinted by whose it is. */
+@utility tile-ink {
+  color: var(--tile, var(--muted-foreground));
+  background-color: color-mix(in oklab, var(--tile, var(--muted-foreground)) 14%, transparent);
+}
+[data-scope="org"] {
+  --tile: var(--scope-org);
+}
+[data-scope="node"] {
+  --tile: var(--scope-node);
+}
+[data-scope="you"] {
+  --tile: var(--scope-you);
+}
+/* A phone gives a console, a log or a file the whole width: past the page's gutter, without a frame. */
+@utility pane-bleed {
   --surface: var(--background);
-  @apply rounded-none border-b bg-background ring-0 inset-shadow-none;
+  @apply -mx-(--page-gutter,0px) rounded-none border-b bg-background ring-0 inset-shadow-none;
 }
-/* A phone runs a settings screen's cards together, so each title stands a step above its rows. */
-@utility settings-titles {
+/* A phone keeps the title of a long group of settings in view while its rows go by. */
+@utility group-titles-stick {
   @variant phone {
-    & [data-slot="card"] h2 {
-      @apply text-base font-semibold;
+    & [data-slot="group-head"] {
+      @apply sticky top-screen z-10 -mx-(--page-gutter) -my-2 bg-background px-(--page-gutter) py-2;
     }
-  }
-}
-@utility node-settings {
-  & [data-slot="card-header"] {
-    @apply sticky top-screen z-10 rounded-none bg-background;
-  }
-  /* One heading sticks there: a table's scrolls away under its card's. */
-  & th {
-    @apply relative top-auto z-0;
+    /* One heading sticks there: a table's scrolls away under its group's. */
+    & th {
+      @apply relative top-auto z-0;
+    }
   }
 }
 /* Opaque as what it sits on: a sticky column that rows scroll under, on a card or on the page. */
@@ -1040,6 +1080,15 @@
     margin-block: calc((1lh - 2.75rem) / 2);
   }
 }
+/* A list as tall as its `--rows`, up to 20rem, whichever of them are folded or filtered out. */
+@utility rows-height {
+  --row: 2.25rem;
+  height: clamp(8rem, calc(var(--rows) * var(--row) + 0.625rem), 20rem);
+  @media (pointer: coarse) {
+    --row: 2.75rem;
+  }
+}
+
 @utility touch-target {
   @media (pointer: coarse) {
     position: relative;
@@ -1074,7 +1123,7 @@
 }
 /* Only icon groups can rely on the space reserved around every control. */
 /*
- * A card's header row: one height on every tab, so its divider holds still between them.
+ * A pane's bar: one height on every tab, so its divider holds still between them.
  * A mouse keeps 48px, even beside a touchscreen; touch-first screens and phones use 56px to clear 44px controls.
  */
 :root {
@@ -1086,25 +1135,35 @@
 @utility header-bar {
   min-height: var(--header-bar);
   padding-block: 0.375rem;
+  padding-inline: calc((var(--header-bar) - 2rem) / 2);
   @media (width < 48rem) {
     padding-block: 0.3125rem;
   }
   /* A touch-first screen grows the bar to 56px, so a 44px hit area keeps 6px of air. */
   @media (pointer: coarse) {
     padding-block: 0.375rem;
+    /* Its compact controls bring 6px of their own, which makes 12px beside them, as above them. */
+    padding-inline: 0.375rem;
+    & > :not([data-compact-control]):first-child {
+      margin-inline-start: 0.375rem;
+    }
+    & > [data-compact-control="toolbar"]:first-child {
+      margin-inline-start: 0.375rem;
+    }
   }
 }
 /*
- * Paint by role, hit by input. In a chrome bar (the app header and a card's header bar) a touch-first
+ * Paint by role, hit by input. In a chrome bar (the app header, a pane's bar and what stands above a card) a touch-first
  * screen paints controls at 36px and their 44px hit areas fit the 56px bar. Compact toolbar controls
  * keep 32px; rows, fields and buttons elsewhere paint 44px.
  */
 @layer utilities {
   @media (pointer: coarse) {
-    :is(.header-bar, [data-chrome-bar], [data-slot="card-action"])
+    :is(.header-bar, [data-chrome-bar], [data-slot="group-head"])
       :is(
         [data-slot="button"]:not([data-compact-control]),
         [data-slot="select-trigger"]:not([data-compact-control]),
+        [data-slot="dropdown-menu-trigger"]:not([data-compact-control]),
         [data-slot="input-group"],
         [data-slot="input"]
       ) {
@@ -1112,11 +1171,41 @@
     }
   }
 }
+/* All of a wrapping row but its two actions, so nothing else shares their line. */
+@utility basis-beside-actions {
+  flex-basis: calc(100% - 7rem);
+}
 /* A page's groups, spaced by a gap its tabs can read. */
 @utility page-gap-* {
   --page-gap: --spacing(--value(integer));
   --page-tab-margin: calc(1rem - var(--page-gap));
   gap: var(--page-gap);
+}
+/* Four choices a narrow row cannot hold in one line stand two by two, not three and one. */
+@utility pills-track {
+  display: inline-flex;
+  @container row (width < 24rem) {
+    &:has(> :nth-child(4):last-child) {
+      display: grid;
+      width: 100%;
+      grid-template-columns: 1fr 1fr;
+    }
+  }
+}
+/* A table's outer cells start and end where a card's other rows do. No weight, so a row may restate it. */
+@utility cell-inset {
+  padding-inline: 0.75rem;
+  &:where(:first-child) {
+    padding-left: 1rem;
+  }
+  &:where(:last-child) {
+    padding-right: 1rem;
+  }
+}
+/* A phone's page margin. What fills the width, such as a pane, reads it to step back over it. */
+@utility page-gutter {
+  --page-gutter: 1rem;
+  padding: 1rem var(--page-gutter) 0;
 }
 /* What sticks inside a screen stops below its header (ui/screenHeader.css). */
 @utility top-screen {
@@ -1132,7 +1221,7 @@
 /* The node's log toolbar, which takes two rows on a phone. Its day headings stop right below it. */
 @utility log-bar {
   @variant phone {
-    height: 6.25rem;
+    height: 6.75rem;
     align-content: center;
   }
   @variant tight {
@@ -1145,7 +1234,7 @@
 @utility top-log-bar {
   top: calc(var(--screen-top, 0px) + var(--header-bar));
   @variant phone {
-    top: calc(var(--screen-top, 0px) + 6.25rem);
+    top: calc(var(--screen-top, 0px) + 6.75rem);
   }
   @variant tight {
     top: calc(var(--screen-top, 0px) + var(--header-bar));

@@ -12,7 +12,7 @@ import { ConsolePreview } from "../console/ConsoleTab.tsx";
 import { useConsolePin } from "../console/LogView.tsx";
 import { RecentActivity } from "../history/Feed.tsx";
 import { summarize } from "../history/timeline.ts";
-import { CardLinkHeader } from "../navigation/CardLinkHeader.tsx";
+import { GroupLink } from "../navigation/GroupLink.tsx";
 import { Link } from "../navigation/Link.tsx";
 import { navigate, paths } from "../navigation/router.ts";
 import { OperationDetail } from "../operations/OperationDetail.tsx";
@@ -22,6 +22,7 @@ import { Card, CardBody } from "../ui/Card.tsx";
 import { cn } from "../ui/cn.ts";
 import { Dialog } from "../ui/Dialog.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
+import { Group } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -272,8 +273,8 @@ function StatCard({
     <>
       <div
         className={cn(
-          "flex justify-between gap-1 text-xs text-muted-foreground",
-          flat ? "items-baseline px-3.5 pt-2.5" : "items-center px-2.5 pt-2 @xl:px-3",
+          "flex justify-between gap-1 px-4 text-xs text-muted-foreground",
+          flat ? "items-baseline pt-2.5" : "items-center pt-2",
         )}
       >
         <span className={cn("shrink-0", flat && "text-foreground/80")}>{label}</span>
@@ -281,8 +282,8 @@ function StatCard({
       </div>
       <div
         className={cn(
-          "leading-6 font-semibold tracking-tight whitespace-nowrap",
-          flat ? "px-3.5 pt-0.5 pb-1 text-lg" : "px-2.5 text-base @xl:px-3 @xl:text-lg",
+          "px-4 leading-6 font-semibold tracking-tight whitespace-nowrap",
+          flat ? "pt-0.5 pb-1 text-lg" : "text-base @xl:text-lg",
         )}
       >
         {children}
@@ -505,13 +506,13 @@ function IdleUsage({
   );
   if (flat) {
     return (
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border bg-card px-4 py-3 text-xs tabular-nums">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-xs tabular-nums">
         {content}
       </div>
     );
   }
   return (
-    <Card className="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-3 py-3 text-xs tabular-nums">
+    <Card className="flex-row flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-xs tabular-nums">
       {content}
     </Card>
   );
@@ -608,7 +609,7 @@ function Cards({
       <div
         className={
           flat
-            ? "grid grid-cols-2 gap-px border-b border-border bg-border"
+            ? "grid grid-cols-2 gap-px bg-border"
             : "grid grid-cols-2 gap-2 @2xl:grid-cols-4 @2xl:gap-3"
         }
       >
@@ -685,7 +686,7 @@ function Cards({
             !plotted
               ? "pointer-events-none absolute inset-x-0 bottom-0 flex h-10 items-center justify-center px-2 text-center"
               : flat
-                ? "border-b border-border bg-card px-4 py-2"
+                ? "border-t border-border px-4 py-2"
                 : "px-1 pt-2",
           )}
         >
@@ -695,6 +696,9 @@ function Cards({
     </div>
   );
 }
+
+/** The phone lays the readings out in one card, a hairline between them. */
+const FRAME = "flex flex-col overflow-clip rounded-xl bg-card ring-1 ring-foreground/10";
 
 function Usage({
   unit,
@@ -735,7 +739,7 @@ function Usage({
     plotted: plot.plotted,
   });
   return (
-    <section aria-label="Usage" className={cn("flex flex-col", !flat && "gap-3")}>
+    <section aria-label="Usage" className={flat ? FRAME : "flex flex-col gap-3"}>
       <Cards
         unit={unit}
         current={current}
@@ -746,7 +750,7 @@ function Usage({
         flat={flat}
       />
       {metrics.isError ? (
-        <div className={flat ? "border-b border-border px-4 py-2.5" : undefined}>
+        <div className={flat ? "border-t border-border px-4 py-2.5" : undefined}>
           <ProblemBanner
             error={metrics.error}
             title="Could not load metrics"
@@ -771,9 +775,16 @@ function Activity({
 }) {
   const history = useInfiniteQuery(historyQuery(`unit:${unit.id}`));
   return (
-    <Card className="min-w-0">
-      <CardLinkHeader to={paths.server(org, unit.id, "history")}>Recent activity</CardLinkHeader>
-      <CardBody className="px-3 py-1.5">
+    <Group
+      icon="history"
+      title="Recent activity"
+      actions={
+        <GroupLink to={paths.server(org, unit.id, "history")} about="activity">
+          View all
+        </GroupLink>
+      }
+    >
+      <CardBody className="py-1.5">
         <Loaded query={history}>
           {(data) => (
             <RecentActivity
@@ -784,7 +795,7 @@ function Activity({
           )}
         </Loaded>
       </CardBody>
-    </Card>
+    </Group>
   );
 }
 
@@ -793,12 +804,10 @@ function SavedLogs({
   org,
   unit,
   runs,
-  mobile,
 }: {
   readonly org: string;
   readonly unit: Unit;
   readonly runs: ReadonlyArray<Schemas["UnitRun"]>;
-  readonly mobile: boolean;
 }) {
   // A stop event can arrive before run history records the exit.
   if (runs[0]?.exitedAt === null) return null;
@@ -809,7 +818,7 @@ function SavedLogs({
       to={`${paths.server(org, unit.id, "console")}?run=${encodeURIComponent(saved.id)}`}
       className={cn(
         "flex min-h-12 items-center gap-2 text-sm font-medium focus-ring-inset hover:bg-muted/50 active:bg-accent",
-        mobile ? "border-b px-4" : "rounded-xl border bg-card px-3",
+        "rounded-xl border bg-card px-4",
       )}
     >
       <span className="mr-auto">Open saved logs</span>
@@ -826,12 +835,10 @@ function RunAlerts({
   org,
   unit,
   consoleAllowed,
-  mobile,
 }: {
   readonly org: string;
   readonly unit: Unit;
   readonly consoleAllowed: boolean;
-  readonly mobile: boolean;
 }) {
   const power = useCapability({ action: "power.read", targets: { unit: unit.id } });
   const history = useInfiniteQuery({
@@ -842,9 +849,7 @@ function RunAlerts({
   const runs = power.allowed ? history.data?.pages[0]?.runs : undefined;
   const inactive = !isActive(unit.observedState);
   const saved =
-    inactive && consoleAllowed && runs ? (
-      <SavedLogs org={org} unit={unit} runs={runs} mobile={mobile} />
-    ) : null;
+    inactive && consoleAllowed && runs ? <SavedLogs org={org} unit={unit} runs={runs} /> : null;
   return (
     <>
       <SetupAlert org={org} unit={unit} />
@@ -881,15 +886,11 @@ export function Overview({
   readonly settingsShown?: boolean;
 }) {
   const [pinned] = useConsolePin(unit);
-  const alerts = (
-    <RunAlerts org={org} unit={unit} consoleAllowed={consoleAllowed} mobile={mobile} />
-  );
+  const alerts = <RunAlerts org={org} unit={unit} consoleAllowed={consoleAllowed} />;
   if (mobile) {
     return (
-      <div className="flex min-w-0 flex-col">
-        <div className="flex flex-col empty:hidden [&>[data-slot=alert]]:rounded-none [&>[data-slot=alert]]:border-x-0 [&>[data-slot=alert]]:border-t-0 [&>[data-slot=alert]]:px-4 [&>[data-slot=alert]]:py-3">
-          {alerts}
-        </div>
+      <div className="flex min-w-0 flex-col gap-6">
+        <div className="flex flex-col gap-3 empty:hidden">{alerts}</div>
         <Usage unit={unit} range={range} flat />
         {isActive(unit.observedState) && (consoleAllowed || consolePending) && pinned ? (
           <MobileConsolePreview key={unit.id} org={org} unit={unit} pending={consolePending} />
@@ -901,7 +902,7 @@ export function Overview({
           backupsAllowed={backupsAllowed}
           settingsShown={settingsShown}
         />
-        <ImageCard org={org} unit={unit} flat />
+        <ImageCard org={org} unit={unit} />
       </div>
     );
   }
@@ -914,7 +915,7 @@ export function Overview({
       {preview ? <ConsolePreview key={unit.id} org={org} unit={unit} /> : null}
       <div
         className={cn(
-          "grid min-w-0 items-start gap-3",
+          "grid min-w-0 items-start gap-x-6 gap-y-7",
           unit.config?.process != null && "@2xl:grid-cols-2",
         )}
       >

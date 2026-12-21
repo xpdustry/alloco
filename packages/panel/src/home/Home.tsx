@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { FolderPlus, Plus, X } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 
 import { AlertsBell } from "../alerts/AlertsBell.tsx";
 import { useCapabilities, useCapability } from "../api/capabilities.ts";
@@ -15,7 +15,9 @@ import { lookOf } from "../projects/look.ts";
 import { useOrgUnits, type ProjectUnits } from "../projects/orgUnits.ts";
 import { ProjectGlyph } from "../projects/ProjectIcon.tsx";
 import { Card } from "../ui/Card.tsx";
+import { countOf } from "../ui/count.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
+import { GroupHead } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Page } from "../ui/Page.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
@@ -85,14 +87,13 @@ const filter = (summaries: ReadonlyArray<Summary>, needle: string): ReadonlyArra
 };
 
 /** With no project yet, New server starts by naming one, so a first server is one click away. */
-function FirstServer({ org, compact }: { readonly org: string; readonly compact: boolean }) {
+function FirstServer({ org }: { readonly org: string }) {
   const gate = useCapability({ action: "project.create", targets: { org } });
   const openDialog = useShellDialog();
   if (!gate.allowed) return null;
   return (
     <Button
       variant="brand"
-      size={compact ? "toolbar" : "default"}
       onClick={() => openDialog({ kind: "new-project", org, forServer: true })}
     >
       <Plus />
@@ -105,25 +106,19 @@ function NewServer({
   org,
   allowed,
   first,
-  compact = false,
+  compact,
 }: {
   readonly org: string;
   /** The projects this person may create a server in. */
   readonly allowed: ReadonlyArray<ProjectUnits>;
   /** Whether there is no project yet to put a server in. */
   readonly first: boolean;
-  readonly compact?: boolean;
+  readonly compact: boolean;
 }) {
   const [only] = allowed;
-  if (first) return <FirstServer org={org} compact={compact} />;
+  if (first) return <FirstServer org={org} />;
   if (only === undefined) return null;
-  const triggerProps = compact
-    ? ({
-        variant: "ghost",
-        size: "toolbar",
-        className: "text-muted-foreground hover:text-foreground",
-      } as const)
-    : ({ variant: "brand" } as const);
+  const triggerProps = { variant: compact ? "outline" : "brand" } as const;
   if (allowed.length === 1) {
     return (
       <Button {...triggerProps} onClick={() => navigate(paths.newServer(org, only.project.id))}>
@@ -393,28 +388,31 @@ function FleetPage({
   );
 }
 
-function ProjectCount({
-  total,
-  count,
-  filtered,
-}: {
-  readonly total: number;
-  readonly count: number;
-  readonly filtered: boolean;
-}) {
+/** The server a search found, or the project when it is the project that matched. */
+const pathTo = (org: string, { summary, only }: ShownProject) => {
+  const unit = summary.units.find((each) => only?.has(each.id) === true);
+  return unit === undefined ? paths.project(org, summary.project.id) : paths.server(org, unit.id);
+};
+
+/** Starts a project or a server. A phone has room for one label, and spends no colour on it. */
+function ProjectActions({
+  onCreate,
+  ...server
+}: ComponentProps<typeof NewServer> & { readonly onCreate: (() => void) | null }) {
   return (
     <>
-      <h2 className="mr-auto flex items-center gap-2 text-lg font-heading tracking-heading">
-        Projects
-        {total > 0 ? (
-          <span className="text-sm font-normal text-muted-foreground tabular-nums">
-            {filtered ? `${count} of ${total}` : total}
-          </span>
-        ) : null}
-      </h2>
-      <span className="sr-only" role="status">
-        {filtered ? `${count} of ${total} projects` : ""}
-      </span>
+      {onCreate === null ? null : (
+        <Button
+          variant="outline"
+          size={server.compact ? "icon" : "default"}
+          aria-label="New project"
+          onClick={onCreate}
+        >
+          <FolderPlus />
+          {server.compact ? null : "New project"}
+        </Button>
+      )}
+      <NewServer {...server} />
     </>
   );
 }
@@ -434,7 +432,7 @@ export function Home({ org }: { readonly org: string }) {
   const [query, setQuery] = useState("");
   const [state, setState] = useState<StateFilter | null>(null);
   const [layout, setLayout] = useViewPreference("alloco_desktop_fleet_view", "cards", "list");
-  const toolbar = useRef<HTMLDivElement>(null);
+  const section = useRef<HTMLElement>(null);
   const needle = query.trim().toLowerCase();
   const shown = filter(summaries, needle);
   const visible = narrow(shown, state);
@@ -444,19 +442,24 @@ export function Home({ org }: { readonly org: string }) {
   const openMatch = () => {
     const match = visible.find(({ summary }) => state === null || summary.read === "loaded");
     if (needle === "" || match === undefined) return;
-    const unit = match.summary.units.find((each) => match.only?.has(each.id) === true);
-    navigate(
-      unit === undefined
-        ? paths.project(org, match.summary.project.id)
-        : paths.server(org, unit.id),
-    );
+    navigate(pathTo(org, match));
   };
 
   const clearFilters = () => {
     setQuery("");
     setState(null);
-    toolbar.current?.querySelector<HTMLInputElement>("input")?.focus();
+    section.current?.querySelector<HTMLInputElement>("input")?.focus();
   };
+
+  const actions = (
+    <ProjectActions
+      org={org}
+      allowed={allowed}
+      first={first}
+      compact={mobile}
+      onCreate={createProject.allowed && projectsRead.state !== "empty" ? addProject : null}
+    />
+  );
 
   const content = mobile ? (
     <MobileFleet
@@ -477,38 +480,42 @@ export function Home({ org }: { readonly org: string }) {
       onTogglePin={toggleProject}
       canCreateProject={createProject.allowed}
       onCreateProject={addProject}
-      newServer={<NewServer org={org} allowed={allowed} first={first} compact />}
+      actions={actions}
     />
   ) : (
-    <section className="@container flex min-w-0 flex-col gap-3" aria-label="Projects">
-      <div ref={toolbar} className="flex flex-wrap items-center gap-2">
-        <ProjectCount total={summaries.length} count={visible.length} filtered={filtered} />
-        <div className="order-last flex w-full flex-wrap items-center gap-2 @min-[54rem]:order-none @min-[54rem]:w-auto @min-[54rem]:flex-1 @min-[54rem]:justify-end">
-          <QuickFilter
-            label="Filter projects and servers"
-            className="flex-1 @min-[54rem]:max-w-64"
-            value={query}
-            onChange={setQuery}
-            onOpenFirst={openMatch}
-          />
-          {summaries.length > 0 ? (
-            <ViewControls
-              state={state}
-              onStateChange={setState}
-              layout={layout}
-              onLayoutChange={setLayout}
-              onClear={clearFilters}
+    <section
+      ref={section}
+      className="@container/group flex min-w-0 flex-col gap-3"
+      aria-label="Projects"
+    >
+      <GroupHead
+        icon="folder"
+        title="Projects"
+        count={summaries.length === 0 ? undefined : countOf(visible.length, summaries.length)}
+        toolbar={
+          <>
+            <QuickFilter
+              label="Filter projects and servers"
+              value={query}
+              onChange={setQuery}
+              onOpenFirst={openMatch}
             />
-          ) : null}
-        </div>
-        {createProject.allowed && projectsRead.state !== "empty" ? (
-          <Button variant="outline" aria-label="New project" onClick={addProject}>
-            <FolderPlus />
-            <span className="hidden @min-[22rem]:inline">New project</span>
-          </Button>
-        ) : null}
-        <NewServer org={org} allowed={allowed} first={first} />
-      </div>
+            {summaries.length > 0 ? (
+              <ViewControls
+                state={state}
+                onStateChange={setState}
+                layout={layout}
+                onLayoutChange={setLayout}
+                onClear={clearFilters}
+              />
+            ) : null}
+          </>
+        }
+        actions={actions}
+      />
+      <span className="sr-only" role="status">
+        {filtered ? `${visible.length} of ${summaries.length} projects` : ""}
+      </span>
       <Loaded query={projects}>
         {() => (
           <Tiles

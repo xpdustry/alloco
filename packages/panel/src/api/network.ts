@@ -120,8 +120,14 @@ export const domainSettingsQuery = readQuery(keys.domainSettings, (signal) =>
 export const useUpdateDomainSettings = () =>
   useAction(
     (body: Based<Schemas["DomainSettingsUpdate"]>) =>
-      send(api.PUT("/v1/node/gateway/domains", { body })),
-    { inline: true, success: "Domain settings saved", invalidates: () => [keys.domainSettings] },
+      read(api.PUT("/v1/node/gateway/domains", { body })),
+    {
+      inline: true,
+      success: "Domain settings saved",
+      // Shown at once: until a read lands, the form would go back to the resolvers it had.
+      landed: (saved, _, client) => client.setQueryData(keys.domainSettings, saved),
+      invalidates: () => [keys.domainSettings],
+    },
   );
 
 export const orgDomainVerificationQuery = (org: string) =>
