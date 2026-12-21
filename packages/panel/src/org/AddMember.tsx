@@ -9,7 +9,8 @@ import { peopleQuery } from "../api/people.ts";
 import { answered, remoteOf } from "../api/remote.ts";
 import { useHoldsOnNode } from "../navigation/me.ts";
 import { Field, Select } from "../ui/Field.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
+import { AddButton } from "../ui/GatedButton.tsx";
+import { Words } from "../ui/Group.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
 import { FormDialog } from "./FormDialog.tsx";
 import { namesOf } from "./nearest.ts";
@@ -119,21 +120,23 @@ export function AddMemberDialog({
 
 /**
  * "Add member" on `scope`: for whoever reads the node's accounts, as picking one takes, and may
- * hand out access there.
+ * hand out access there. It is the page's `main` action where it is the only one.
  */
 export function AddMemberButton({
   scope,
+  main = false,
   onClick,
 }: {
   readonly scope: string;
+  readonly main?: boolean;
   readonly onClick: () => void;
 }) {
   const grant = useCapability({ action: "member.grant", targets: { scope } });
   if (!useHoldsOnNode("members.read")) return null;
   return (
-    <GatedButton gate={grant} onClick={onClick}>
-      <UserPlus aria-hidden />
-      <span className="sr-only @[340px]:not-sr-only">Add member</span>
-    </GatedButton>
+    <AddButton gate={grant} variant={main ? "default" : "outline"} onClick={onClick}>
+      <UserPlus aria-hidden className="@max-md/group:hidden" />
+      <Words rest="member">Add</Words>
+    </AddButton>
   );
 }

@@ -42,12 +42,14 @@ function NodeAccess({
         {held.length === 0 ? (
           <p className="py-3 text-sm text-muted-foreground">Nothing on the node itself.</p>
         ) : (
-          <PermissionOutline
-            label="Node-wide permissions"
-            held={permissions}
-            listed={(permission) => permissions.has(permission)}
-            className="my-2 border-0"
-          />
+          <div className="py-2">
+            <PermissionOutline
+              label="Node-wide permissions"
+              held={permissions}
+              listed={(permission) => permissions.has(permission)}
+              flush
+            />
+          </div>
         )}
       </PopoverContent>
     </Popover>

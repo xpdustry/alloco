@@ -5,11 +5,12 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import type { Schemas } from "../src/api/client.ts";
-import { isCompactViewport, patchJson, test, type WorkerNode } from "./harness.ts";
+import { isCompactViewport, patchJson, test, type WorkerNode, withToken } from "./harness.ts";
 import { motionOf, shiftsOf } from "./motion.ts";
 import { waitUntilSettled } from "./visualHelpers.ts";
 
-const TRIGGERS = "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled])";
+const TRIGGERS =
+  "button[aria-expanded]:not([aria-haspopup], [role=combobox], [disabled]), [role=treeitem][aria-expanded]";
 
 /** Once a dialog has finished coming in. */
 const shown = async (dialog: Locator) => {
@@ -25,7 +26,8 @@ const checkFold = async (trigger: Locator, where: string, seen: Set<string>) => 
   );
   const label = `${where}: ${name}`;
   const wasOpen = (await trigger.getAttribute("aria-expanded")) === "true";
-  if (wasOpen) await trigger.evaluate((button: HTMLElement) => button.click());
+  // Shut first, and still, for what is measured to start from rest.
+  if (wasOpen) await motionOf(trigger);
   const opening = await motionOf(trigger);
   expect
     .soft(opening.issues, `${label} opening ${opening.path.map(Math.round).join(" ")}`)
@@ -38,6 +40,7 @@ const checkFold = async (trigger: Locator, where: string, seen: Set<string>) => 
     .soft(closing.issues, `${label} closing ${closing.path.map(Math.round).join(" ")}`)
     .toEqual([]);
   expect.soft(opening.travelled + closing.travelled, `${label} ends where it began`).toBeCloseTo(0);
+  if (wasOpen) await motionOf(trigger);
 };
 
 /** One fold of each kind under `root`: rows that look alike fold alike. */
@@ -64,13 +67,14 @@ const AREAS: Readonly<Record<string, (node: WorkerNode) => ReadonlyArray<string>
     `/recipes/${node.recipe}`,
   ],
   "a project": (node) =>
-    under(node.projectPath, ["builds", "volumes", "variables", "network", "history"]),
+    under(node.projectPath, ["builds", "volumes", "variables", "network", "access", "history"]),
   "a server": (node) =>
     under(node.paperPath, ["network", "backups", "variables", "volumes", "settings", "history"]),
   "the settings": (node) => [
     `${node.orgPath}/budget`,
+    `${node.orgPath}/members`,
     `${node.orgPath}/roles`,
-    ...under("/node", ["roles", "system", "logs", "history"]),
+    ...under("/node", ["people", "roles", "system", "logs", "history"]),
   ],
 };
 
@@ -108,7 +112,7 @@ const showTrouble = async (page: Page) => {
       kind: "backup_failed",
       severity: "warning",
       scope: "node",
-      subject: "vol_01m83gn9e8ef7bz15dxksj99sa",
+      subject: "volume:vol_01m83gn9e8ef7bz15dxksj99sv",
       summary: `Backup ${n} failed.`,
       detail: {},
       occurrences: 1,
@@ -237,6 +241,22 @@ for (const motion of ["no-preference", "reduce"] as const) {
       }
     });
 
+    test(
+      "folds a role's sheet and an approval calmly",
+      { tag: "@mobile" },
+      async ({ page, node }) => {
+        await page.goto(`${node.orgPath}/roles`);
+        await page.getByRole("button", { name: "Details of Viewer" }).click();
+        await shown(page.getByRole("dialog"));
+        await checkFolds(page.getByRole("dialog"), "role", new Set());
+        await withToken(node, async (path) => {
+          await page.goto(`${path}?add=console.exec:${node.map}`);
+          await waitUntilSettled(page);
+          await checkFolds(page.getByRole("main"), "approval", new Set());
+        });
+      },
+    );
+
     test("keeps the sidebar's page in step", async ({ page, node }) => {
       await page.goto(node.orgPath);
       await waitUntilSettled(page);
@@ -251,6 +271,7 @@ for (const motion of ["no-preference", "reduce"] as const) {
 
 const DIALOGS: ReadonlyArray<readonly [name: string, path: (node: WorkerNode) => string]> = [
   ["New build", (node) => `${node.projectPath}/builds`],
+  ["Invite", (node) => `${node.paperPath}/access`],
   ["Add port", (node) => `${node.mapPath}/network`],
   ["New token", () => "/account"],
 ];
@@ -283,4 +304,14 @@ test("ticks a box without moving its list", { tag: "@mobile" }, async ({ page, n
   await expect(recipes.first()).toBeVisible();
   for (const press of ["ticking", "unticking"])
     expect.soft(await shiftsOf(recipes.first()), press).toEqual([]);
+  // What is picked is listed under the choices, never above them.
+  await page.goto(`${node.orgPath}/members`);
+  await page.getByRole("button", { name: "Invite", exact: true }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByText("Projects & servers", { exact: true }).click();
+  const scopes = dialog.getByRole("group", { name: "Projects and servers" }).getByRole("checkbox");
+  await expect(scopes.first()).toBeVisible();
+  await shown(dialog);
+  for (const press of ["ticking", "unticking"])
+    expect.soft(await shiftsOf(scopes.first()), `${press} a scope`).toEqual([]);
 });

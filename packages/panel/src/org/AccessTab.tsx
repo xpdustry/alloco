@@ -1,5 +1,4 @@
 import { useQuery } from "@tanstack/react-query";
-import { UserPlus, UserRoundCog } from "lucide-react";
 import { useState } from "react";
 
 import { meQuery } from "../api/auth.ts";
@@ -9,13 +8,12 @@ import { membershipsQuery } from "../api/orgAdmin.ts";
 import { Link } from "../navigation/Link.tsx";
 import { paths } from "../navigation/router.ts";
 import { SharesSection } from "../shares/SharesSection.tsx";
-import { Button } from "../ui/Button.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
-import { Tooltip } from "../ui/Tooltip.tsx";
+import { AddButton } from "../ui/GatedButton.tsx";
+import { Icon } from "../ui/Icons.tsx";
 import { AddMemberButton, AddMemberDialog } from "./AddMember.tsx";
 import { InviteDialog, InvitesCard } from "./Invites.tsx";
 import { type Place, scopeOf } from "./nearest.ts";
-import { WhoHasAccess } from "./WhoHasAccess.tsx";
+import { NOTE_LINK, WhoHasAccess } from "./WhoHasAccess.tsx";
 
 type Target = Extract<Place, { readonly kind: "project" | "unit" }>;
 
@@ -24,17 +22,9 @@ function ManageMembers({ org }: { readonly org: string }) {
   const manage = useCapability({ action: "member.grant", targets: { scope: `org:${org}` } });
   if (!members.allowed || !manage.allowed) return null;
   return (
-    <Tooltip content="Manage organisation members">
-      <Button
-        variant="outline"
-        nativeButton={false}
-        aria-label="Manage organisation members"
-        render={<Link to={paths.org(org, "members")} />}
-      >
-        <UserRoundCog aria-hidden className="@max-sm/group:hidden" />
-        Manage
-      </Button>
-    </Tooltip>
+    <Link to={paths.org(org, "members")} className={NOTE_LINK}>
+      Manage organisation members
+    </Link>
   );
 }
 
@@ -58,14 +48,14 @@ function AccessList({ target }: { readonly target: Target }) {
         query={memberships}
         me={me}
         recipesOnly={recipesOnly}
+        elsewhere={<ManageMembers org={target.org} />}
         actions={
           <>
-            <ManageMembers org={target.org} />
             <AddMemberButton scope={scope} onClick={() => setDialog("add")} />
-            <GatedButton gate={inviteGate} variant="outline" onClick={() => setDialog("invite")}>
-              <UserPlus aria-hidden />
+            <AddButton gate={inviteGate} onClick={() => setDialog("invite")}>
+              <Icon name="link" className="@max-md/group:hidden" />
               Invite
-            </GatedButton>
+            </AddButton>
           </>
         }
       />

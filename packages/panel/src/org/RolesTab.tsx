@@ -10,13 +10,14 @@ import { Link } from "../navigation/Link.tsx";
 import { guarded, paths } from "../navigation/router.ts";
 import { cn } from "../ui/cn.ts";
 import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
-import { ListCount } from "../ui/Count.tsx";
-import { GatedButton } from "../ui/GatedButton.tsx";
-import { Group } from "../ui/Group.tsx";
+import { countOf } from "../ui/count.ts";
+import { AddButton, GatedButton } from "../ui/GatedButton.tsx";
+import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { Menu, type MenuEntry } from "../ui/Menu.tsx";
 import { NameDialog } from "../ui/NameDialog.tsx";
+import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { BLANK, NewRoleSheet, type Seed } from "./NewRoleSheet.tsx";
 import { FLOOR_NOTE } from "./PermissionOutline.tsx";
 import {
@@ -102,11 +103,13 @@ type Asking = "duplicate" | "rename" | "delete";
 const entryOf = (
   key: Asking,
   label: string,
+  icon: NonNullable<MenuEntry["icon"]>,
   gate: Capability,
   onAsk: (asking: Asking) => void,
 ): MenuEntry => ({
   key,
   label,
+  icon,
   onSelect: () => onAsk(key),
   disabled: !gate.allowed,
   reason: gate.reason,
@@ -128,20 +131,28 @@ function CardActions({
   const remove = useCapability({ action: "role.delete", targets: { ...at, role: role.id } });
   if (role.builtIn) {
     return (
-      <GatedButton gate={duplicate} size="toolbar" onClick={() => onAsk("duplicate")}>
+      <GatedButton gate={duplicate} onClick={() => onAsk("duplicate")}>
         <Icon name="duplicate" />
         Duplicate
       </GatedButton>
     );
   }
   const entries = [
-    entryOf("duplicate", "Duplicate", duplicate, onAsk),
-    entryOf("rename", "Rename", rename, onAsk),
-    entryOf("delete", "Delete", deletable(remove, role), onAsk),
+    entryOf("duplicate", "Duplicate", "duplicate", duplicate, onAsk),
+    entryOf("rename", "Rename", "edit", rename, onAsk),
+    entryOf("delete", "Delete", "trash", deletable(remove, role), onAsk),
   ];
   // Nothing in it for whoever may do nothing to the role.
   if (entries.every((entry) => entry.disabled === true)) return null;
-  return <Menu label={`Actions for ${role.name}`} align="end" toolbar entries={entries} />;
+  return (
+    <Menu
+      label={`Actions for ${role.name}`}
+      align="end"
+      className="ends-row"
+      toolbar
+      entries={entries}
+    />
+  );
 }
 
 interface AskProps {
@@ -213,18 +224,6 @@ interface Opened {
 const keptOf = (list: ReadonlyArray<Role> | undefined, home: RoleHome, query: string) =>
   list === undefined ? undefined : findIn(inRoleOrder(list, home), home, query);
 
-/** How many roles there are, or how many of them the filter keeps, once they are read. */
-function RoleCount({
-  kept,
-  all,
-}: {
-  readonly kept: number | undefined;
-  readonly all: number | undefined;
-}) {
-  if (kept === undefined || all === undefined) return null;
-  return <ListCount shown={kept} total={all} one="role" many="roles" />;
-}
-
 const useMemberCounts = (home: RoleHome) => {
   const list = useQuery(membershipsQuery(homeScope(home))).data?.memberships;
   return list === undefined ? undefined : holdingsOf(list, home);
@@ -238,6 +237,9 @@ const copyOf = (role: Role): Seed => ({
 });
 
 const NOBODY: Holding = { people: 0, memberships: 0 };
+
+/** What the page of a place's roles is headed by. */
+export const ROLES_NOTE = `${FLOOR_NOTE} Built-in roles are fixed: duplicate one to customise it.`;
 
 /**
  * The roles of `home`: an organisation's id, or `"node"` for the node's own roles. Each is a row
@@ -273,29 +275,35 @@ export function RolesTab({ home }: { readonly home: RoleHome }) {
     <Group
       className="@container"
       label="Roles"
-      toolbar={<RoleCount kept={found?.length} all={roles.data?.roles.length} />}
+      counts={{ one: "role", many: "roles" }}
+      count={found && roles.data && countOf(found.length, roles.data.roles.length)}
+      toolbar={
+        <QuickFilter
+          label="Find a role or permission"
+          placeholder="Role or permission"
+          value={query}
+          onChange={setQuery}
+        />
+      }
       actions={
-        <GatedButton gate={create} variant="default" onClick={() => draft(BLANK)}>
+        <AddButton gate={create} variant="default" onClick={() => draft(BLANK)}>
           <Icon name="plus" />
-          New role
-        </GatedButton>
+          <Words rest="role">New</Words>
+        </AddButton>
       }
     >
       <Loaded query={roles}>
-        {() => (
+        {({ roles: all }) => (
           <RolesList
             home={home}
+            roles={all}
             found={found ?? []}
             query={query}
-            onQuery={setQuery}
             members={counts}
             onOpen={openRole}
           />
         )}
       </Loaded>
-      <p className="border-t px-4 py-3 text-xs text-muted-foreground">
-        {FLOOR_NOTE} Built-in roles are fixed: duplicate one to customise it.
-      </p>
       {opened === undefined ? null : (
         <RoleSheet
           // A sheet is one role's: another role starts with its own draft, filter and groups.

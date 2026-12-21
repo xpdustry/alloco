@@ -20,6 +20,7 @@ import {
 } from "../api/orgAdmin.ts";
 import { peopleQuery } from "../api/people.ts";
 import { useHoldsOnNode, useMe } from "../navigation/me.ts";
+import { REMOVE_MARK, useRowFocus } from "../projects/rowFocus.ts";
 import { Badge, type BadgeTone } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
@@ -245,6 +246,7 @@ function InviteLink({
       <WithdrawDialog
         home={home}
         invite={made.invite}
+        roles={roles}
         onClose={() => setConfirming(false)}
         onWithdrawn={onClose}
       />
@@ -335,6 +337,9 @@ function FixedRole({
   );
 }
 
+/** The box of what is picked, tall enough for two lines of it. */
+const PICKED = "h-17 rounded-lg border border-dashed p-1.5 pointer-coarse:h-25";
+
 function SelectedScopeChips({
   selected,
   labels,
@@ -349,13 +354,13 @@ function SelectedScopeChips({
   readonly onClear: () => void;
 }) {
   const atLimit = selected.length >= MAX_INVITE_SCOPES;
+  // As tall with none picked as with two lines of them, and it scrolls from there: a dialog that
+  // grew would take the list above with it.
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+      <div className="flex min-h-6 items-center justify-between gap-2 text-xs text-muted-foreground pointer-coarse:min-h-11">
         <span className="tabular-nums">
-          {selected.length === 0
-            ? `Choose up to ${MAX_INVITE_SCOPES} projects or servers`
-            : `${selected.length} of ${MAX_INVITE_SCOPES} selected${atLimit ? " (limit reached)" : ""}`}
+          {`${selected.length} of ${MAX_INVITE_SCOPES} selected${atLimit ? " (limit reached)" : ""}`}
         </span>
         {selected.length > 0 ? (
           <Button
@@ -370,8 +375,18 @@ function SelectedScopeChips({
           </Button>
         ) : null}
       </div>
-      {selected.length > 0 ? (
-        <ul aria-label="Selected scopes" className="flex flex-wrap gap-1.5 pointer-coarse:gap-2">
+      {selected.length === 0 ? (
+        <p className={cn(PICKED, "grid place-items-center text-xs text-muted-foreground")}>
+          {`Choose up to ${MAX_INVITE_SCOPES} projects or servers`}
+        </p>
+      ) : (
+        <ul
+          aria-label="Selected scopes"
+          className={cn(
+            PICKED,
+            "flex flex-wrap content-start gap-1.5 overflow-y-auto pointer-coarse:gap-2",
+          )}
+        >
           {selected.map((scope) => {
             const label = labels.get(scope) ?? scope;
             const Glyph = scope.startsWith("unit:") ? Box : Folder;
@@ -406,7 +421,7 @@ function SelectedScopeChips({
             );
           })}
         </ul>
-      ) : null}
+      )}
     </div>
   );
 }
@@ -588,18 +603,19 @@ function OrgInviteScopePicker({
         </p>
       ) : (
         <div className="flex flex-col gap-2 pointer-coarse:gap-3">
+          <ScopeOptions
+            choices={choices}
+            selected={selected}
+            deniedScopes={deniedScopes}
+            onSet={onSet}
+          />
+          {/* Under the list, so a tick never moves what is ticked next. */}
           <SelectedScopeChips
             selected={selected}
             labels={choices.labels}
             deniedScopes={deniedScopes}
             onRemove={onRemove}
             onClear={onClear}
-          />
-          <ScopeOptions
-            choices={choices}
-            selected={selected}
-            deniedScopes={deniedScopes}
-            onSet={onSet}
           />
         </div>
       )}
@@ -911,7 +927,8 @@ function InviteRow({
         <RemoveButton
           className="col-start-2 row-start-1 row-end-3 ml-auto"
           gate={withdraw}
-          label="Withdraw invite"
+          label={`Withdraw the ${roleNameOf(roles, invite.roleId)} invite`}
+          {...REMOVE_MARK}
           onClick={onWithdraw}
         />
       ) : null}
@@ -922,11 +939,13 @@ function InviteRow({
 function WithdrawDialog({
   home,
   invite,
+  roles,
   onClose,
   onWithdrawn = onClose,
 }: {
   readonly home: RoleHome;
   readonly invite: Invite;
+  readonly roles: ReadonlyArray<Role> | undefined;
   readonly onClose: () => void;
   readonly onWithdrawn?: () => void;
 }) {
@@ -940,7 +959,9 @@ function WithdrawDialog({
       onClose={onClose}
       onConfirm={() => withdraw.mutate(invite.id, { onSuccess: onWithdrawn })}
     >
-      This link will stop working immediately.
+      <p>Its link gives {roleNameOf(roles, invite.roleId)} access to:</p>
+      <InviteScopeList home={home} scopes={inviteScopesOf(invite)} />
+      <p>It will stop working immediately.</p>
     </ConfirmDialog>
   );
 }
@@ -976,6 +997,7 @@ function InviteList({ home, scope }: InviteListProps) {
   const roleGate = useCapability({ action: "role.list", targets: homeTargets(home) });
   const roles = useQuery({ ...rolesQuery(home), enabled: roleGate.allowed });
   const [withdrawing, setWithdrawing] = useState<Invite | null>(null);
+  const focus = useRowFocus();
   const now = useNow();
   const links = invites.data && visibleInvites(invites.data.invites, scope, now);
   const authors = useAuthors(home, scope ?? homeScope(home), links);
@@ -993,7 +1015,11 @@ function InviteList({ home, scope }: InviteListProps) {
           !links?.length ? (
             <EmptyState icon="link" title="No invite links" />
           ) : (
-            <ul aria-label={title} className="@container divide-y divide-border/60 text-sm">
+            <ul
+              ref={focus.list}
+              aria-label={title}
+              className="@container divide-y divide-border/60 text-sm"
+            >
               {links.map((invite) => (
                 <InviteRow
                   key={invite.id}
@@ -1009,7 +1035,16 @@ function InviteList({ home, scope }: InviteListProps) {
         }
       </Loaded>
       {withdrawing === null ? null : (
-        <WithdrawDialog home={home} invite={withdrawing} onClose={() => setWithdrawing(null)} />
+        <WithdrawDialog
+          home={home}
+          invite={withdrawing}
+          roles={roleGate.allowed ? roles.data?.roles : undefined}
+          onClose={() => setWithdrawing(null)}
+          onWithdrawn={() => {
+            focus.removed(links?.findIndex(({ id }) => id === withdrawing.id) ?? 0);
+            setWithdrawing(null);
+          }}
+        />
       )}
     </Group>
   );

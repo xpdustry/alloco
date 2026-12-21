@@ -4,8 +4,8 @@ import { useId, useState } from "react";
 import type { Capability } from "../api/capabilities.ts";
 import { useCreateRole } from "../api/orgAdmin.ts";
 import { guarded, useLeaveGuard } from "../navigation/router.ts";
-import { Button } from "../ui/Button.tsx";
 import { Dialog } from "../ui/Dialog.tsx";
+import { DialogCancel } from "../ui/DialogCancel.tsx";
 import { Field, Input } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
 import { ProblemBanner } from "../ui/ProblemBanner.tsx";
@@ -73,9 +73,13 @@ export function NewRoleSheet({
       description="Nothing is made until you create it. You can change it afterwards."
       footer={
         <>
-          <Button variant="ghost" className="mr-auto" onClick={() => guarded(onClose)}>
-            Cancel
-          </Button>
+          {/* In sight beside Create role, however long the outline is. */}
+          {create.error === null ? null : (
+            <div className="basis-full">
+              <ProblemBanner error={create.error} />
+            </div>
+          )}
+          <DialogCancel onClick={() => guarded(onClose)} />
           <GatedButton
             gate={gate}
             variant="default"
@@ -89,7 +93,7 @@ export function NewRoleSheet({
         </>
       }
     >
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3" inert={create.isPending}>
         {/* The name alone is the form: Enter in the outline's filter must not make the role. */}
         <form
           id={formId}
@@ -110,8 +114,6 @@ export function NewRoleSheet({
             )}
           </Field>
         </form>
-        {/* Under the name, not past a long outline: a refusal is seen where Create role was pressed. */}
-        <ProblemBanner error={create.error} />
         <PermissionOutline
           label="Permissions for the new role"
           held={held}

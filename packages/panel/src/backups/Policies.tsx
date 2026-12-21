@@ -17,7 +17,7 @@ import { ConfirmDialog } from "../ui/ConfirmDialog.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Field, Input, Select } from "../ui/Field.tsx";
 import { GatedButton } from "../ui/GatedButton.tsx";
-import { Group } from "../ui/Group.tsx";
+import { Group, Words } from "../ui/Group.tsx";
 import { Icon } from "../ui/Icons.tsx";
 import { Remote } from "../ui/Loaded.tsx";
 import { Menu } from "../ui/Menu.tsx";
@@ -320,9 +320,9 @@ export function BackupPolicies({ org }: { readonly org: string }) {
   const readOnly = editing.state === "denied" && removing.state === "denied";
   const add =
     creating.state === "denied" ? undefined : (
-      <GatedButton gate={creating} size="sm" onClick={() => setAsking({ kind: "new" })}>
+      <GatedButton gate={creating} onClick={() => setAsking({ kind: "new" })}>
         <Icon name="plus" />
-        New policy
+        <Words rest="policy">New</Words>
       </GatedButton>
     );
   return (

@@ -9,18 +9,40 @@ import {
 import { Card } from "./Card.tsx";
 import { cn } from "./cn.ts";
 import type { Shown } from "./count.ts";
-import { CountText, countRoom } from "./Count.tsx";
+import { CountText, countRoom, ListCount } from "./Count.tsx";
 import { Icon, type IconName } from "./Icons.tsx";
 import { Badge } from "./reui/badge.tsx";
 import { Tile } from "./Tile.tsx";
 
-/** A title comes with its icon. Without one, `label` names the list for a screen reader. */
+/**
+ * A title comes with its icon. Without one, `label` names the list for a screen reader. A page that is
+ * one list says what it `counts` opposite the actions, and has its search in a line of its own.
+ */
 type Named =
-  | { readonly title: ReactNode; readonly icon: IconName; readonly label?: never }
-  | { readonly title?: never; readonly icon?: never; readonly label?: string };
+  | {
+      readonly title: ReactNode;
+      readonly icon: IconName;
+      readonly count?: Count;
+      readonly label?: never;
+      readonly counts?: never;
+    }
+  | {
+      readonly title?: never;
+      readonly icon?: never;
+      readonly count?: Count;
+      readonly label?: string;
+      readonly counts?: never;
+    }
+  | {
+      readonly title?: never;
+      readonly icon?: never;
+      readonly label: string;
+      readonly counts: { readonly one: string; readonly many: string };
+      /** `undefined` while it loads: its line keeps its height. */
+      readonly count: Shown | undefined;
+    };
 
 type HeadProps = Named & {
-  readonly count?: Count;
   readonly description?: ReactNode;
   /** Search and filters: beside the actions where there is room, in a row of their own where there is not. */
   readonly toolbar?: ReactNode;
@@ -34,7 +56,7 @@ const roomOf = (count: Shown): CSSProperties & Readonly<Record<"--count-room", s
   "--count-room": `calc(${countRoom(count)}ch + 0.5rem)`,
 });
 
-const given = (part: ReactNode) => part !== undefined && part !== null && part !== false;
+const given = (part: unknown) => part !== undefined && part !== null && part !== false;
 
 /** A group's name and count. */
 function GroupTitle({
@@ -74,8 +96,64 @@ export function Words({ rest, children }: { readonly rest: string; readonly chil
   return (
     <span>
       {children}
-      <span className="@max-sm/group:sr-only"> {rest}</span>
+      <span className="@max-md/group:sr-only"> {rest}</span>
     </span>
+  );
+}
+
+/** A group's title and the line about it, or either alone. */
+function GroupName({
+  heading,
+  title,
+  count,
+  description,
+}: {
+  readonly heading: Pick<ComponentProps<"h2">, "id" | "ref" | "tabIndex"> | undefined;
+  readonly title: ReactNode;
+  readonly count: Count;
+  readonly description: ReactNode;
+}) {
+  return (
+    <div
+      className={cn(
+        "mr-auto flex min-w-0 flex-1 flex-col gap-0.5",
+        // A title alone stays whole, and the actions take the next line when they must.
+        given(description) ? "basis-28 pr-2" : "basis-auto",
+      )}
+    >
+      {given(title) ? <GroupTitle {...heading} title={title} count={count} /> : null}
+      {given(description) ? (
+        <div className="text-xs text-pretty text-muted-foreground">{description}</div>
+      ) : null}
+    </div>
+  );
+}
+
+/** Where a head's search and filters go: beside a title that has room, under a count, or first. */
+const TOOLS = {
+  beside:
+    "order-last basis-full @3xl/group:order-none @3xl/group:basis-auto @3xl/group:*:data-quick-filter:w-60 @3xl/group:*:data-quick-filter:flex-none",
+  under: "order-last basis-full",
+  alone: "mr-auto flex-1 has-data-quick-filter:basis-56 *:data-quick-filter:max-w-sm",
+} as const;
+
+function GroupTools({
+  place,
+  children,
+}: {
+  readonly place: keyof typeof TOOLS;
+  readonly children: ReactNode;
+}) {
+  return (
+    <div
+      data-slot="group-toolbar"
+      className={cn(
+        "flex min-w-0 items-center gap-2 *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
+        TOOLS[place],
+      )}
+    >
+      {children}
+    </div>
   );
 }
 
@@ -85,6 +163,7 @@ export function GroupHead({
   icon,
   title,
   count,
+  counts,
   description,
   toolbar,
   actions,
@@ -99,32 +178,18 @@ export function GroupHead({
           <Icon name={icon} />
         </Tile>
       )}
-      {named ? (
-        <div
-          className={cn(
-            "mr-auto flex min-w-0 flex-1 flex-col gap-0.5",
-            // A title alone stays whole, and the actions take the next line when they must.
-            given(description) ? "basis-28 pr-2" : "basis-auto",
-          )}
-        >
-          {given(title) ? <GroupTitle {...heading} title={title} count={count} /> : null}
-          {given(description) ? (
-            <div className="text-xs text-pretty text-muted-foreground">{description}</div>
-          ) : null}
+      {counts === undefined ? null : (
+        <div className="mr-auto flex min-h-8 items-center pointer-coarse:min-h-9">
+          {typeof count === "object" ? <ListCount {...count} {...counts} /> : null}
         </div>
+      )}
+      {named ? (
+        <GroupName heading={heading} title={title} count={count} description={description} />
       ) : null}
       {given(toolbar) ? (
-        <div
-          data-slot="group-toolbar"
-          className={cn(
-            "flex min-w-0 items-center gap-2 *:data-quick-filter:min-w-0 *:data-quick-filter:flex-1",
-            named
-              ? "order-last basis-full @3xl/group:order-none @3xl/group:basis-auto @3xl/group:*:data-quick-filter:w-60 @3xl/group:*:data-quick-filter:flex-none"
-              : "mr-auto flex-1 has-data-quick-filter:basis-56 *:data-quick-filter:max-w-sm",
-          )}
-        >
+        <GroupTools place={counts === undefined ? (named ? "beside" : "alone") : "under"}>
           {toolbar}
-        </div>
+        </GroupTools>
       ) : null}
       {given(actions) ? (
         <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">{actions}</div>
@@ -152,7 +217,9 @@ export function Group({
   readonly children: ReactNode;
 }) {
   const id = useId();
-  const headed = [head.title, head.description, head.toolbar, head.actions].some(given);
+  const headed = [head.title, head.counts, head.description, head.toolbar, head.actions].some(
+    given,
+  );
   return (
     <section
       data-slot="group"

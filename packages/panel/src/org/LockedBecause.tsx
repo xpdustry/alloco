@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Capability } from "../api/capabilities.ts";
-import { Icon } from "../ui/Icons.tsx";
+import { Callout } from "../ui/Callout.tsx";
 
 /** What a row the person may not give says: where they lack it is said once, beside the outline. */
 const NOT_YOURS = "Not yours to give";
@@ -47,9 +47,8 @@ export function LockedBecause({
 }) {
   if (places.length === 0 && others.length === 0) return null;
   return (
-    <div className="flex items-start gap-1.5 text-xs text-muted-foreground">
-      <Icon name="lock" className="mt-0.5 size-3.5 shrink-0" />
-      <div className="flex min-w-0 flex-col gap-1">
+    <Callout inline icon="lock">
+      <div className="flex flex-col gap-1">
         {places.length === 0 ? null : (
           <p>
             {lead} You lack what is marked “{NOT_YOURS}”{" "}
@@ -66,6 +65,6 @@ export function LockedBecause({
           <p key={each}>{each}</p>
         ))}
       </div>
-    </div>
+    </Callout>
   );
 }

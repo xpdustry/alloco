@@ -1,15 +1,16 @@
 import { BuiltInRoles } from "@alloco/contract/pure";
-import { ChevronRight, PanelRightOpen, Pencil } from "lucide-react";
-import { type ReactNode, useId, useState } from "react";
+import { useState } from "react";
 
 import { useCapability } from "../api/capabilities.ts";
 import type { Schemas } from "../api/client.ts";
+import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
 import { cn } from "../ui/cn.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { flipIn } from "../ui/flipIn.ts";
-import { QuickFilter } from "../ui/QuickFilter.tsx";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
+import { SectionBand } from "./FoldSection.tsx";
 import { GROUP_IDS, inView, isFloor, type Permission, settled, tallyOf } from "./outline.ts";
 import { PermissionOutline } from "./PermissionOutline.tsx";
 import { RoleIcon } from "./RoleAccess.tsx";
@@ -76,109 +77,76 @@ const ORG_ROLES_NOTE =
  */
 export function RolesList({
   home,
+  roles: all,
   found,
   query,
-  onQuery,
   members,
   onOpen,
 }: {
   readonly home: RoleHome;
+  readonly roles: ReadonlyArray<Role>;
+  /** Those of `roles` the filter keeps, in the order they show. */
   readonly found: ReadonlyArray<Found>;
   readonly query: string;
-  readonly onQuery: (query: string) => void;
   /** Who holds each role, once known. */
   readonly members: ReadonlyMap<string, Holding> | undefined;
   readonly onOpen: (role: Role) => void;
 }) {
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(new Set());
   // Roles the filter unfolded and someone folded again: forgotten as the filter changes.
-  const [shut, setShut] = useState<ReadonlySet<string>>(new Set());
-  return (
-    <>
-      <div className="flex items-center border-b px-4 py-2.5">
-        <QuickFilter
-          label="Find a role or permission"
-          className="min-w-0 flex-1 @md:max-w-80"
-          value={query}
-          onChange={(next) => {
-            onQuery(next);
-            setShut(new Set());
-          }}
-        />
-      </div>
-      {found.length === 0 ? (
-        <EmptyState
-          icon="search"
-          title={`No role or permission matches “${query.trim()}”`}
-          className="py-8"
-        />
-      ) : (
-        <div className="flex flex-col p-1.5">
-          {splitRoles(found, (each) => each.role.id, home).map(({ group, roles }) => (
-            <RoleGroup key={group ?? "all"} group={group}>
-              {roles.map(({ role, by }) => {
-                const filtered = by === "permission";
-                return (
-                  <RoleItem
-                    key={role.id}
-                    home={home}
-                    role={role}
-                    open={filtered ? !shut.has(role.id) : unfolded.has(role.id)}
-                    query={filtered ? query : ""}
-                    members={
-                      members?.get(role.id)?.people ?? (members === undefined ? undefined : 0)
-                    }
-                    onFold={() =>
-                      filtered
-                        ? setShut(flipIn(shut, role.id))
-                        : setUnfolded(flipIn(unfolded, role.id))
-                    }
-                    onOpen={() => onOpen(role)}
-                  />
-                );
-              })}
-            </RoleGroup>
-          ))}
-        </div>
-      )}
-    </>
-  );
-}
-
-/** One heading's roles: a list of its own, named by its heading. Unheaded, simply the roles. */
-function RoleGroup({
-  group,
-  children,
-}: {
-  readonly group: string | null;
-  readonly children: ReactNode;
-}) {
-  const id = useId();
-  if (group === null) {
+  const [shut, setShut] = useState<{
+    readonly under: string;
+    readonly roles: ReadonlySet<string>;
+  }>({ under: query, roles: new Set() });
+  if (shut.under !== query) setShut({ under: query, roles: new Set() });
+  if (found.length === 0) {
     return (
-      <ul aria-label="Roles" className="flex flex-col">
-        {children}
-      </ul>
+      <EmptyState
+        icon="search"
+        title={`No role or permission matches “${query.trim()}”`}
+        className="py-8"
+      />
     );
   }
-  return (
-    <section aria-labelledby={id} className="flex flex-col not-first:mt-3">
-      <h3 id={id} className="px-2 pt-1 text-xs font-medium text-muted-foreground">
-        {group}
-      </h3>
-      {group === ORG_ROLES ? (
-        <p className="px-2 text-xs text-muted-foreground">{ORG_ROLES_NOTE}</p>
-      ) : null}
-      <ul aria-labelledby={id} className="mt-1 flex flex-col">
-        {children}
+  const everyone = splitRoles(all, (role) => role.id, home);
+  return splitRoles(found, (each) => each.role.id, home).map(({ group, roles }) => (
+    <section key={group ?? "all"} aria-label={group ?? "Roles"} className="not-first:border-t">
+      {group === null ? null : (
+        <SectionBand
+          label={group}
+          kept={roles.length}
+          total={everyone.find((each) => each.group === group)?.roles.length ?? roles.length}
+        >
+          {group === ORG_ROLES ? ORG_ROLES_NOTE : undefined}
+        </SectionBand>
+      )}
+      <ul
+        aria-label={group ?? "Roles"}
+        className={cn("divide-y divide-border/60", group !== null && "border-t border-border/60")}
+      >
+        {roles.map(({ role, by }) => {
+          const filtered = by === "permission";
+          return (
+            <RoleItem
+              key={role.id}
+              home={home}
+              role={role}
+              open={filtered ? !shut.roles.has(role.id) : unfolded.has(role.id)}
+              query={filtered ? query : ""}
+              members={members?.get(role.id)?.people ?? (members === undefined ? undefined : 0)}
+              onFold={() =>
+                filtered
+                  ? setShut({ under: query, roles: flipIn(shut.roles, role.id) })
+                  : setUnfolded(flipIn(unfolded, role.id))
+              }
+              onOpen={() => onOpen(role)}
+            />
+          );
+        })}
       </ul>
     </section>
-  );
+  ));
 }
-
-const TEXT = "min-w-0 py-1.5 text-sm leading-5 pointer-coarse:py-3";
-const ROW =
-  "flex min-h-8 min-w-0 flex-1 cursor-pointer items-stretch gap-1 rounded-md pr-2 text-left focus-ring-inset pointer-coarse:min-h-11";
 
 /** One role: its row folds onto what it holds, and its button opens it. */
 function RoleItem({
@@ -204,29 +172,24 @@ function RoleItem({
   const tally = tallyOf(settled(given, true), counted, true);
   return (
     <Disclosure.Root render={<li />} open={open} onOpenChange={onFold}>
-      <div className="flex items-center gap-1 rounded-md hover:bg-muted/50">
-        <Disclosure.Trigger className={ROW}>
-          <span className="flex w-6 shrink-0 items-center justify-center">
-            <ChevronRight
-              aria-hidden
-              className={cn(
-                "size-4 shrink-0 text-muted-foreground motion-safe:transition-transform",
-                open && "rotate-90",
-              )}
-            />
-          </span>
-          <span className="flex w-6 shrink-0 items-center justify-center">
+      <div className="relative flex items-center gap-2 px-4 py-2.5 transition-colors hover:bg-accent/40 @md:gap-3">
+        <Disclosure.Trigger className="group flex min-h-11 min-w-0 flex-1 items-center gap-2 text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-2 focus-visible:after:ring-ring focus-visible:after:ring-inset @md:gap-3">
+          <span className="grid size-8 shrink-0 place-items-center rounded-lg bg-muted/50 text-muted-foreground @md:size-9">
             <RoleIcon
               id={role.id}
-              className={cn(
-                "size-4 shrink-0",
-                role.id === BuiltInRoles.OWNER_ROLE_ID ? "text-chart-1" : "text-muted-foreground",
-              )}
+              className={cn("size-4.5", role.id === BuiltInRoles.OWNER_ROLE_ID && "text-chart-1")}
             />
           </span>
-          <span className={cn(TEXT, "flex flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5 pl-1")}>
-            <span className="min-w-0 font-medium wrap-anywhere">{role.name}</span>
-            <span className="flex basis-full flex-wrap gap-x-2.5 text-xs text-muted-foreground tabular-nums @md:ml-auto @md:basis-auto">
+          <span className="min-w-0 flex-1">
+            <span className="flex items-center gap-2">
+              <span className="min-w-0 text-sm font-medium wrap-anywhere">{role.name}</span>
+              {role.builtIn ? (
+                <Badge className="hidden @md:inline-flex" tone="outline">
+                  Built-in
+                </Badge>
+              ) : null}
+            </span>
+            <span className="mt-0.5 flex flex-wrap gap-x-2 text-xs text-muted-foreground tabular-nums @md:gap-x-2.5">
               <span>
                 {tally.held} of {tally.total} permissions
               </span>
@@ -237,10 +200,11 @@ function RoleItem({
               )}
             </span>
           </span>
+          <FoldGlyph />
         </Disclosure.Trigger>
         <OpenButton home={home} role={role} onOpen={onOpen} />
       </div>
-      <Disclosure.Panel>
+      <Disclosure.Panel className="border-t border-border/60 bg-background/40 px-4 py-3 @xl:pl-16">
         <PermissionOutline
           label={`What ${role.name} gives`}
           held={given}
@@ -250,7 +214,7 @@ function RoleItem({
           scope={homeScope(home)}
           heldOnly
           query={query}
-          className="mt-0.5 mb-2 ml-8 border-border/60 bg-muted/25 @max-md:ml-0"
+          flush
         />
       </Disclosure.Panel>
     </Disclosure.Root>
@@ -275,13 +239,12 @@ function OpenButton({
   const edits = !role.builtIn && gate.allowed;
   return (
     <Button
-      variant="ghost"
-      size="toolbar"
+      size="sm"
       aria-label={edits ? `Edit ${role.name}` : `Details of ${role.name}`}
-      className="w-22 shrink-0 self-start text-muted-foreground pointer-coarse:mt-1.5"
+      // One width whatever it says, so the arrows before it stand in one column.
+      className="relative w-16"
       onClick={onOpen}
     >
-      {edits ? <Pencil /> : <PanelRightOpen />}
       {edits ? "Edit" : "Details"}
     </Button>
   );

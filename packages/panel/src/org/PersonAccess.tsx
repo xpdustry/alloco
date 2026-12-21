@@ -71,8 +71,7 @@ const placesPhrase = (places: ReadonlyArray<string>) => {
     : `${places.slice(0, -1).join(", ")} and ${places.at(-1) ?? ""}`;
 };
 
-const PLACE_ROW = "flex min-h-8 items-center gap-2 pointer-coarse:min-h-11";
-const NOTE = "px-3 py-2.5 text-xs text-muted-foreground";
+const NOTE = "text-xs text-pretty text-muted-foreground";
 
 /**
  * One person opened: where they were added, each grant with what may be done to it, then what all
@@ -87,7 +86,6 @@ export function PersonAccess({
   me,
   can = null,
   recipesOnly = false,
-  className = "mt-0.5 mb-2 ml-8 @max-md:ml-0",
 }: {
   readonly person: Person;
   readonly target: Place;
@@ -99,7 +97,6 @@ export function PersonAccess({
   readonly can?: Permission | null;
   /** The organisation only runs recipes: some of what is held does nothing here. */
   readonly recipesOnly?: boolean;
-  readonly className?: string;
 }) {
   const grants = grantsOf(person);
   // On the node, what someone holds inside an organisation is that organisation's to show.
@@ -109,28 +106,29 @@ export function PersonAccess({
     .filter((scope) => !shown.some((place) => scopeOf(place) === scope))
     .map((scope) => nameIn(names, scope));
   return (
-    <div
-      className={cn("@container min-w-0 rounded-lg border border-border/60 bg-muted/25", className)}
-    >
-      <div className="border-b border-border/60 px-3 py-2 text-xs">
-        <p className="pb-1 text-muted-foreground">
+    <div className="@container/person flex min-w-0 flex-col gap-5">
+      <div className="text-sm">
+        <p className={NOTE}>
           Added in {grants.length} {grants.length === 1 ? "place" : "places"}
         </p>
         <ul aria-label={`Where ${person.person.username} was added`}>
           {grants.map((grant) => {
             const Glyph = GLYPHS[grant.place.kind];
             return (
-              <li key={grant.membership.id} className={PLACE_ROW}>
-                <Glyph aria-hidden className="size-3.5 shrink-0 text-muted-foreground" />
+              <li
+                key={grant.membership.id}
+                className="flex min-h-9 items-center gap-2 pointer-coarse:min-h-11"
+              >
+                <Glyph aria-hidden className="size-4 shrink-0 text-muted-foreground" />
                 <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 py-1">
                   <span className="min-w-0 font-medium wrap-anywhere">
                     {grant.scope === "node" ? "This node" : nameIn(names, grant.scope)}
                   </span>
-                  <span className="text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {grant.scope === here ? "here" : KIND[grant.place.kind]}
                   </span>
                   {/* A long role goes under a long place on a narrow screen, rather than squeeze it. */}
-                  <span className="flex min-w-0 items-center gap-1.5 @max-md:basis-full @md:ml-auto">
+                  <span className="flex min-w-0 items-center gap-1.5 text-xs @max-md/person:basis-full @md/person:ml-auto">
                     <GrantRole grant={grant} />
                     <span className="min-w-0 wrap-anywhere">{roleName(grant)}</span>
                   </span>
@@ -210,10 +208,10 @@ function Holds({
   // Held, yet refused to everyone here: said once, and marked on each row it touches.
   const refused = recipesOnly && [...held].some((id) => Permissions.RECIPES_ONLY_REFUSED.has(id));
   return (
-    <div className="border-b border-border/60 last:border-b-0">
-      <div className="flex items-start gap-2 pt-1 pr-1 pl-3 text-xs text-muted-foreground">
-        <p className="min-w-0 flex-1 py-1.5 wrap-anywhere pointer-coarse:py-3">
-          <span className="text-foreground tabular-nums">
+    <div className="flex flex-col gap-1.5">
+      <div className="flex min-h-8 items-center gap-2 text-sm text-muted-foreground">
+        <p className="min-w-0 flex-1 wrap-anywhere">
+          <span className="font-medium text-foreground tabular-nums">
             {count} of {total}
           </span>{" "}
           on {name}
@@ -225,24 +223,19 @@ function Holds({
           )}
         </p>
         {count === total ? null : (
-          <Button
-            variant="ghost"
-            size="sm"
-            className="shrink-0 text-muted-foreground"
-            onClick={() => setAll(!all)}
-          >
+          <Button size="sm" className="shrink-0" onClick={() => setAll(!all)}>
             {all ? "Show held only" : "Show all"}
           </Button>
         )}
       </div>
       {more.length === 0 ? null : (
-        <p className="px-3 pb-1 text-xs wrap-anywhere text-muted-foreground">
+        <p className={cn(NOTE, "wrap-anywhere")}>
           They hold more on {placesPhrase(more)}, through their{" "}
           {more.length === 1 ? "role" : "roles"} there.
         </p>
       )}
       {refused ? (
-        <p className="px-3 pb-1 text-xs text-muted-foreground">
+        <p className={NOTE}>
           This organisation runs recipes only, so nobody can run commands, custom servers or builds
           here yet.
         </p>
@@ -271,7 +264,7 @@ function Holds({
                   .join(", ")
             : undefined
         }
-        className="border-0 px-0.5 pb-1"
+        flush
       />
     </div>
   );

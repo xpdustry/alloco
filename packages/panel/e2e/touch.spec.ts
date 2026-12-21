@@ -148,3 +148,26 @@ test(
     ]);
   },
 );
+
+test(
+  "gives open roles, people and a role's sheet 44px targets",
+  { tag: "@touch" },
+  async ({ page, node }) => {
+    const open = async (path: string, name: RegExp) => {
+      await page.goto(path);
+      await waitUntilSettled(page);
+      await page.locator("main").getByRole("button", { name, expanded: false }).first().click();
+      await waitUntilSettled(page);
+    };
+    await open(`${node.orgPath}/roles`, /^Operator/u);
+    await expectNoMisses(page, "open role");
+    await page.getByRole("button", { name: "New role" }).click();
+    await expect(page.getByRole("dialog").getByRole("tree")).toBeVisible();
+    await waitUntilSettled(page);
+    await expectNoMisses(page, "new role", "[role=dialog]");
+    await open(`${node.orgPath}/members`, /admin/u);
+    await expectNoMisses(page, "open member");
+    await open("/node/people", /admin was added$/u);
+    await expectNoMisses(page, "open person");
+  },
+);

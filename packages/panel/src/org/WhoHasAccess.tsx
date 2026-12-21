@@ -1,6 +1,6 @@
 import { Permissions } from "@alloco/contract/pure";
 import type { UseQueryResult } from "@tanstack/react-query";
-import { Check, ChevronsUpDown, X } from "lucide-react";
+import { Check, X } from "lucide-react";
 import { type FocusEvent, type ReactNode, useEffect, useRef, useState } from "react";
 
 import type { Schemas } from "../api/client.ts";
@@ -9,18 +9,17 @@ import { useNodeTabs } from "../navigation/me.ts";
 import { paths } from "../navigation/router.ts";
 import { Badge } from "../ui/Badge.tsx";
 import { Button } from "../ui/Button.tsx";
-import { cn } from "../ui/cn.ts";
 import { countOf } from "../ui/count.ts";
-import { ListCount } from "../ui/Count.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { Select } from "../ui/Field.tsx";
 import { flipIn } from "../ui/flipIn.ts";
+import { FoldGlyph } from "../ui/FoldGlyph.tsx";
 import { Group } from "../ui/Group.tsx";
 import { Loaded } from "../ui/Loaded.tsx";
 import { QuickFilter } from "../ui/QuickFilter.tsx";
 import { Avatar, AvatarFallback } from "../ui/shadcn/avatar.tsx";
-import { FoldSection, ROW, SectionCount, STICKY, TEXT, Twist } from "./FoldSection.tsx";
+import { FoldSection, SectionBand } from "./FoldSection.tsx";
 import {
   askableOn,
   type Filter,
@@ -122,6 +121,8 @@ interface Props {
   readonly query: UseQueryResult<Schemas["MembershipList"]>;
   readonly me: string | undefined;
   readonly actions?: ReactNode;
+  /** A link to where more access is given, after the one to the node's. */
+  readonly elsewhere?: ReactNode;
   /** Holds this role somewhere listed, as the Roles page links to it; cleared by `onRole`. */
   readonly role?: string | null;
   readonly onRole?: (role: string | null) => void;
@@ -139,7 +140,7 @@ function Caveat({
 }) {
   if (can === null || !recipesOnly || !Permissions.RECIPES_ONLY_REFUSED.has(can)) return null;
   return (
-    <p className="border-b px-4 py-2 text-xs text-muted-foreground">
+    <p role="status" className="border-b px-4 py-2.5 text-xs text-pretty text-muted-foreground">
       This organisation runs recipes only, so nobody can do this here yet.
     </p>
   );
@@ -156,6 +157,7 @@ export function WhoHasAccess({
   query,
   me,
   actions,
+  elsewhere,
   role = null,
   onRole,
   recipesOnly = false,
@@ -187,51 +189,35 @@ export function WhoHasAccess({
       {...(title === undefined
         ? {
             label: "Members",
-            toolbar: counted && <ListCount {...counted} one="person" many="people" />,
+            count: counted,
+            counts: { one: "person", many: "people" },
           }
         : { title, icon: "users" as const, count: counted })}
       actions={actions}
-    >
-      <div ref={tools} className="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
-        <QuickFilter
-          label="Find a person or role"
-          className="min-w-36 flex-1 @max-md:basis-full"
-          value={text}
-          onChange={setText}
-        />
-        <Select
-          aria-label="Who can"
-          className="touch-target w-64 max-w-full @max-md:w-full"
-          value={can ?? ANYTHING}
-          options={[
-            { value: ANYTHING, label: "Any permission" },
-            ...Permissions.GROUPS.flatMap((group) => {
-              const options = askableOn(target)
-                .map((id) => Permissions.permissionOf(id))
-                .filter((each) => each.group === group.id)
-                .map((each) => ({
-                  value: each.id,
-                  label: Permissions.labelOn(each.id, here),
-                }));
-              return options.length === 0 ? [] : [{ group: group.label, options }];
-            }),
-          ]}
-          onValueChange={(next) =>
-            setCan(next === ANYTHING || !Permissions.isPermissionId(next) ? null : next)
-          }
-        />
-        {role === null ? null : (
-          <RoleChip
-            role={role}
-            named={list?.roles}
-            onClear={() => {
-              onRole?.(null);
-              // The chip goes with what it asked for: typing is where a filter goes next.
-              tools.current?.querySelector("input")?.focus();
-            }}
+      toolbar={
+        <div ref={tools} className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+          <QuickFilter
+            label="Find a person or role"
+            placeholder="Person or role"
+            className="min-w-32 flex-1 basis-32 @3xl/group:max-w-80"
+            value={text}
+            onChange={setText}
           />
-        )}
-      </div>
+          <WhoCan target={target} can={can} onCan={setCan} />
+          {role === null ? null : (
+            <RoleChip
+              role={role}
+              named={list?.roles}
+              onClear={() => {
+                onRole?.(null);
+                // The chip goes with what it asked for: typing is where a filter goes next.
+                tools.current?.querySelector("input")?.focus();
+              }}
+            />
+          )}
+        </div>
+      }
+    >
       <Caveat can={can} recipesOnly={recipesOnly} />
       <Loaded query={query} className="m-4">
         {(data) =>
@@ -262,25 +248,63 @@ export function WhoHasAccess({
           )
         }
       </Loaded>
-      {target.kind === "node" ? null : <NodeAccessNote />}
+      {target.kind === "node" ? null : <NodeAccessNote>{elsewhere}</NodeAccessNote>}
     </Group>
   );
 }
 
+/** Narrows the list to who can do one thing here. */
+function WhoCan({
+  target,
+  can,
+  onCan,
+}: {
+  readonly target: Place;
+  readonly can: Permission | null;
+  readonly onCan: (can: Permission | null) => void;
+}) {
+  const here = scopeOf(target);
+  return (
+    <Select
+      aria-label="Who can"
+      className="w-40 @3xl/group:w-64"
+      value={can ?? ANYTHING}
+      options={[
+        { value: ANYTHING, label: "Any permission" },
+        ...Permissions.GROUPS.flatMap((group) => {
+          const options = askableOn(target)
+            .map((id) => Permissions.permissionOf(id))
+            .filter((each) => each.group === group.id)
+            .map((each) => ({ value: each.id, label: Permissions.labelOn(each.id, here) }));
+          return options.length === 0 ? [] : [{ group: group.label, options }];
+        }),
+      ]}
+      onValueChange={(next) =>
+        onCan(next === ANYTHING || !Permissions.isPermissionId(next) ? null : next)
+      }
+    />
+  );
+}
+
+/** A link in the row that ends the list. */
+export const NOTE_LINK =
+  "touch-target rounded-sm font-medium text-foreground underline underline-offset-2 focus-ring";
+
 /** Who is left out of the list, and where to see them for whoever may. */
-function NodeAccessNote() {
+function NodeAccessNote({ children }: { readonly children: ReactNode }) {
   const linked = useNodeTabs().includes("people");
   return (
-    <p className="flex flex-wrap items-center gap-x-2 border-t px-4 py-2.5 text-xs text-muted-foreground pointer-coarse:py-3.5">
-      Access given through the node is not listed here.
-      {linked ? (
-        <Link
-          to={paths.node("people")}
-          className="touch-target rounded-sm font-medium text-foreground underline underline-offset-2 focus-ring"
-        >
-          See node access
-        </Link>
-      ) : null}
+    <p className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t px-4 py-3 text-xs text-muted-foreground pointer-coarse:py-3.5">
+      <span className="mr-auto">Access given through the node is not listed here.</span>
+      {/* One under the other, a finger still tells the links apart. */}
+      <span className="flex flex-wrap gap-x-4 gap-y-1.5 empty:hidden pointer-coarse:gap-y-7">
+        {linked ? (
+          <Link to={paths.node("people")} className={NOTE_LINK}>
+            See node access
+          </Link>
+        ) : null}
+        {children}
+      </span>
     </p>
   );
 }
@@ -401,12 +425,7 @@ function AccessList({ groups, isOpen, onMore, ...props }: ListProps) {
   const kept = useKeptFocus(keys);
   const anyone = groups.some((group) => group.people.length > 0);
   return (
-    <div
-      ref={kept.root}
-      className="flex flex-col p-1.5"
-      onFocus={kept.onFocus}
-      onBlur={kept.onBlur}
-    >
+    <div ref={kept.root} onFocus={kept.onFocus} onBlur={kept.onBlur}>
       {groups.map((group) => (
         <SectionGroup
           key={group.section.id}
@@ -437,7 +456,6 @@ function SectionGroup({
   groups,
   target,
   names,
-  filtering,
   onFold,
   onMore,
   ...props
@@ -451,21 +469,12 @@ function SectionGroup({
 }) {
   const { section, people, listed } = group;
   const label = sectionLabel(section, names);
-  // On a phone a server's page keeps its own header stuck above the tabs.
-  const below = target.kind === "unit" && "max-md:top-24";
   if (section.people.length === 0) {
     return (
-      <div>
-        <h3 data-row={sectionKey(section)} className={cn(STICKY, below, ROW, "cursor-default")}>
-          <span aria-hidden className="w-6 shrink-0" />
-          <span className={cn(TEXT, "flex-1 font-medium wrap-anywhere")}>{label}</span>
-          <SectionCount kept={0} total={0} filtering={filtering} />
-        </h3>
-        <p className="py-1.5 pr-3 pl-8 text-xs text-muted-foreground">
-          Nobody was added here.
-          {anyone ? " Everyone below has access from above." : null}
-        </p>
-      </div>
+      <SectionBand id={sectionKey(section)} label={label} kept={0} total={0} amongFolds>
+        Nobody was added here.
+        {anyone ? " Everyone below has access from above." : null}
+      </SectionBand>
     );
   }
   return (
@@ -474,22 +483,19 @@ function SectionGroup({
       label={label}
       kept={people.length}
       total={section.people.length}
-      filtering={filtering}
       open={open}
       onFold={() => onFold(section)}
-      className={cn(below)}
       beside={
         <>
           {section.kind === "above" && section.place !== null ? (
             <span className="text-xs text-muted-foreground">{KIND[section.place.kind]}</span>
           ) : null}
-          {open ? null : (
-            <Tallies section={section} groups={groups} target={target} names={names} />
-          )}
+          {/* Open or shut, so the heading keeps its height. */}
+          <Tallies section={section} groups={groups} target={target} names={names} />
         </>
       }
     >
-      <ul aria-label={label}>
+      <ul aria-label={label} className="divide-y divide-border/60">
         {listed.map((person) => (
           <PersonItem
             key={person.person.id}
@@ -501,19 +507,12 @@ function SectionGroup({
         ))}
       </ul>
       {people.length > listed.length ? (
-        <div className="flex flex-wrap items-center gap-x-3 py-1 pr-2 pl-8">
-          <span className="text-xs text-muted-foreground">
+        <div className="flex min-h-12 items-center justify-between gap-3 border-t border-border/60 px-4 py-2">
+          <span className="text-xs text-muted-foreground tabular-nums">
             Showing {listed.length} of {people.length}
           </span>
-          <Button
-            variant="ghost"
-            size="sm"
-            data-row={`more:${section.id}`}
-            className="pointer-coarse:min-h-10"
-            onClick={onMore}
-          >
+          <Button size="sm" data-row={`more:${section.id}`} onClick={onMore}>
             Show {Math.min(BATCH, people.length - listed.length)} more
-            <ChevronsUpDown aria-hidden className="size-3.5 text-muted-foreground" />
           </Button>
         </div>
       ) : null}
@@ -544,16 +543,12 @@ function PersonItem({
       open={open}
       onOpenChange={() => onShow(person.person.id)}
     >
-      <Disclosure.Trigger data-row={personKey(person)} className={cn(ROW, "pl-6 max-md:pl-2")}>
-        <span className="flex shrink-0 items-center pr-1.5">
-          <Face name={person.person.username} />
-        </span>
-        <span
-          className={cn(
-            TEXT,
-            "flex flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 pointer-coarse:py-2",
-          )}
-        >
+      <Disclosure.Trigger
+        data-row={personKey(person)}
+        className="group flex min-h-12 w-full items-center gap-3 px-4 py-2 text-left text-sm focus-ring-inset transition-colors hover:bg-accent/40"
+      >
+        <Face name={person.person.username} />
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5">
           <span className="min-w-0 font-medium wrap-anywhere">{person.person.username}</span>
           {person.person.id === me ? <Badge tone="outline">You</Badge> : null}
           {person.person.disabled ? <Badge tone="danger">Disabled</Badge> : null}
@@ -561,11 +556,9 @@ function PersonItem({
             <PersonSummary person={person} here={here} can={can} role={role} names={names} />
           </span>
         </span>
-        <span className="flex w-6 shrink-0 items-center justify-center">
-          <Twist open={open} />
-        </span>
+        <FoldGlyph />
       </Disclosure.Trigger>
-      <Disclosure.Panel>
+      <Disclosure.Panel className="border-t border-border/60 bg-background/40 px-4 py-4 @xl:pl-13">
         <PersonAccess
           person={person}
           target={target}
@@ -596,13 +589,8 @@ function RoleChip({
     BUILT_IN_ROLES.find((each) => each.id === role)?.name ??
     "Custom role";
   return (
-    <Button
-      variant="outline"
-      size="toolbar"
-      aria-label={`Show every role, not only ${name}`}
-      onClick={onClear}
-    >
-      <RoleIcon id={role} className="size-3.5 text-muted-foreground" />
+    <Button aria-label={`Show every role, not only ${name}`} onClick={onClear}>
+      <RoleIcon id={role} className="size-4 text-muted-foreground" />
       <span className="max-w-40 truncate">{name}</span>
       <X aria-hidden />
     </Button>

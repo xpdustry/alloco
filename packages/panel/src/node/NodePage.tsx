@@ -10,7 +10,7 @@ import { NODE_TAB_LABELS, type NodeTab } from "../navigation/router.ts";
 import { metaOf } from "../navigation/routes.ts";
 import { ScopeLabel } from "../navigation/SettingsNav.tsx";
 import { Stream } from "../navigation/Stream.tsx";
-import { RolesTab } from "../org/RolesTab.tsx";
+import { ROLES_NOTE, RolesTab } from "../org/RolesTab.tsx";
 import { Page } from "../ui/Page.tsx";
 import { Time } from "../ui/Time.tsx";
 import { HealthTab } from "./HealthTab.tsx";
@@ -57,6 +57,7 @@ export function NodePage({ me, tab }: { readonly me: string; readonly tab: NodeT
       eyebrow={scope}
       scope="node"
       description={<Facts node={node} />}
+      about={shown === "roles" ? ROLES_NOTE : undefined}
       width={WIDTHS[shown] ?? "form"}
       pane={shown === "logs"}
       phone={{ meta: scope }}

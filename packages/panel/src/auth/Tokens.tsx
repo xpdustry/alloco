@@ -175,10 +175,11 @@ export function Tokens({ org }: { readonly org: string | null }) {
           directory.places.length === 0 && directory.failure === null ? undefined : (
             <>
               <Button onClick={() => navigate(paths.connect)}>
+                <Icon name="plug" className="@max-md/group:hidden" />
                 <Words rest="agent">Connect</Words>
               </Button>
-              <Button variant="default" onClick={() => setMinting(true)}>
-                <Icon name="plus" className="@max-[21rem]/group:hidden" />
+              <Button onClick={() => setMinting(true)}>
+                <Icon name="plus" className="@max-md/group:hidden" />
                 <Words rest="token">New</Words>
               </Button>
             </>
